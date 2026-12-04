@@ -54,6 +54,15 @@ pub const LEAVE_STRENGTH_BELOW: f64 = 3.0;
 /// `MODEL_TOL`).
 const PLANE_TOL: f64 = 1.0e-7;
 
+/// The sine of the angle between two pieces' outward normals at a corner below which they
+/// turn back on each other and no plane meets both: the pin's literal in `turned_field`
+/// (`skin_ends.rs:864`), kept for parity. It is below [`smooth`]'s angle `EFF_ZERO_RAD`
+/// (asserted), so the two cannot read one corner two ways: pieces running on the same way
+/// within that angle are joined by [`smooth`] before this is asked, and what is left under it
+/// runs back.
+const TURNED_BACK: f64 = 1e-9;
+const _: () = assert!(TURNED_BACK < EFF_ZERO_RAD);
+
 /// The skin's degree across the sections with a leave.
 const DEGREE: usize = 3;
 
@@ -206,13 +215,13 @@ pub(super) fn left(
 /// A homogeneous derivative across a section at one control point: `(w P)'` and `w'` (0 on a
 /// polynomial skin).
 #[derive(Debug, Clone, Copy)]
-struct Homogeneous {
+pub(super) struct Homogeneous {
     xyz: [f64; 3],
     w: f64,
 }
 
 impl Homogeneous {
-    fn scale(self, s: f64) -> Self {
+    pub(super) fn scale(self, s: f64) -> Self {
         Self {
             xyz: self.xyz.map(|x| x * s),
             w: self.w * s,
@@ -222,7 +231,7 @@ impl Homogeneous {
 
 /// The homogeneous derivative across `today` along `v` at the end `which`, one per control
 /// point of its rows (along increasing `v`).
-fn across(today: &NurbsSurface<3>, which: End) -> Option<Vec<Homogeneous>> {
+pub(super) fn across(today: &NurbsSurface<3>, which: End) -> Option<Vec<Homogeneous>> {
     let kv = today.knot_vector(ParamAxis::V);
     let (q, t) = (kv.degree(), kv.knots());
     let net = today.weighted_points().unwrap_or_else(|| today.points());
@@ -408,6 +417,32 @@ impl AngleFrame {
         Ok(Self { n, counter })
     }
 
+    /// The frame of the end section `section` that today's homogeneous derivatives `field`
+    /// (one per control point, into the loft) leave, and whether the section closes (its
+    /// first and last control points within the plane tolerance).
+    pub(super) fn of_end(
+        section: &NurbsCurve<3>,
+        field: &[Homogeneous],
+    ) -> Result<(Self, bool), FrameFailure> {
+        let points: Vec<Vec3> = section
+            .points()
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect();
+        let leaves: Vec<Vec3> = field
+            .iter()
+            .zip(&points)
+            .enumerate()
+            .map(|(j, (l, p))| euclid(section, l, j, *p))
+            .collect();
+        let closed = match (points.first(), points.last()) {
+            (Some(a), Some(b)) => (*a - *b).length() < PLANE_TOL,
+            _ => false,
+        };
+        let frame = Self::of(&points, &leaves, closed, |n| winding(section, n))?;
+        Ok((frame, closed))
+    }
+
     /// The section's outward normal in its plane at the unit tangent `t`: `t × n`
     /// counter-clockwise (and for an open section), `n × t` otherwise.
     pub(super) fn outward(&self, t: Vec3) -> Vec3 {
@@ -417,6 +452,21 @@ impl AngleFrame {
             self.n.cross(t)
         }
     }
+}
+
+/// The weight of `section`'s control point `j` (1 on a polynomial curve).
+fn weight_of(section: &NurbsCurve<3>, j: usize) -> f64 {
+    section
+        .weights()
+        .and_then(|w| w.get(j))
+        .copied()
+        .unwrap_or(1.0)
+}
+
+/// The Euclidean leaving derivative at `section`'s control point `j` (at `at`) of the
+/// homogeneous one `l`: `(l_xyz − at l_w) / w`.
+fn euclid(section: &NurbsCurve<3>, l: &Homogeneous, j: usize, at: Vec3) -> Vec3 {
+    (Vec3::from_array(l.xyz) - at * l.w) * (1.0 / weight_of(section, j))
 }
 
 /// The leaving derivatives `field` (one per control point of `section`, into the loft) turned
@@ -430,30 +480,16 @@ fn turned_field(
     let off = || LoftError::Refused(LoftRefusal::LeaveOffPlane { end });
     let flat = || LoftError::Refused(LoftRefusal::LeaveTurnedFlat { end });
     let cpts = section.points();
-    let weights = section.weights();
     if cpts.len() != field.len() {
         return Err(LoftError::Defect(LoftDefect::Matching));
     }
-    let weight = |j: usize| weights.and_then(|w| w.get(j)).copied().unwrap_or(1.0);
-    let euclid = |l: &Homogeneous, j: usize, at: Vec3| -> Vec3 {
-        (Vec3::from_array(l.xyz) - at * l.w) * (1.0 / weight(j))
-    };
+    let weight = |j: usize| weight_of(section, j);
+    let euclid = |l: &Homogeneous, j: usize, at: Vec3| euclid(section, l, j, at);
     let points: Vec<Vec3> = cpts.iter().map(|p| Vec3::from_array(*p)).collect();
-    let leaves: Vec<Vec3> = field
-        .iter()
-        .zip(&points)
-        .enumerate()
-        .map(|(j, (l, p))| euclid(l, j, *p))
-        .collect();
-    let closed = match (points.first(), points.last()) {
-        (Some(a), Some(b)) => (*a - *b).length() < PLANE_TOL,
-        _ => false,
-    };
-    let frame =
-        AngleFrame::of(&points, &leaves, closed, |n| winding(section, n)).map_err(|e| match e {
-            FrameFailure::OffPlane => off(),
-            FrameFailure::Flat => flat(),
-        })?;
+    let (frame, closed) = AngleFrame::of_end(section, field).map_err(|e| match e {
+        FrameFailure::OffPlane => off(),
+        FrameFailure::Flat => flat(),
+    })?;
     let n = frame.n;
     let outward = |t: Vec3| frame.outward(t);
     let in_plane = |t: Vec3| (t - n * t.dot(n)).normalized().map(UnitVec3::as_vec);
@@ -503,7 +539,7 @@ fn turned_field(
                 let (n1, n2) = (outward(a), outward(b));
                 let m = n.cross(n1);
                 let across = m.dot(n2);
-                if across.abs() < 1e-9 {
+                if across.abs() < TURNED_BACK {
                     // Pieces that turn back on each other: no plane meets both.
                     inside(ll, b)
                 } else {

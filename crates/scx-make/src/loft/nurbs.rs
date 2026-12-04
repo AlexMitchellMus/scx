@@ -38,6 +38,23 @@ pub(super) fn curves(
     Ok(CompatibleCurves::from_curves(&out)?)
 }
 
+/// The sections as the skin takes them, and how many walls there are: [`curves`], or with
+/// `joins` [`runs`].
+pub(super) fn walled(
+    placed: &[Placed],
+    joins: Option<&[bool]>,
+    apex: Option<Point3>,
+    gap: f64,
+) -> Result<(CompatibleCurves<3>, usize), LoftError> {
+    match joins {
+        Some(joins) => runs(placed, joins, apex, gap),
+        None => Ok((
+            curves(placed, apex)?,
+            placed.first().map_or(0, |p| p.pieces.len()),
+        )),
+    }
+}
+
 /// The closed sections as [`curves`] writes them, with their pieces in the runs `joins` gives: run
 /// `j` of every section on `[j, j + 1]` ([`section_runs`]). And how many runs there are. Pieces
 /// meet within `gap`.

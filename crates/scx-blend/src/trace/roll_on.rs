@@ -191,6 +191,7 @@ fn march_piece(
         vanish: [None, None],
         zeros: [None, None],
         unrolled: [None, None],
+        swapped: [None, None],
         sampled: run.sampled(),
         // a roll-on piece marches from its seam knot, never choosing ([`super::Kept`])
         kept: None,
@@ -310,6 +311,7 @@ fn march_piece(
             // a roll-on piece runs from its seam to the join: nothing past either
             lims: lo_hi(limit),
             tol,
+            swapped: [None; 2],
         },
         whole: exit.is_none(),
     }))

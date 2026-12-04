@@ -728,6 +728,24 @@ part of it comes within the distance.
 
 **Follow-up:** none. The measurements are in research 88, "PF772 as built".
 
+### A point in space placed on a loft section (PF123 slice 5, 2026-12-04)
+
+`loft_section_point`, the reader a loft handle uses to put a dragged point back on its section. Instructions in user
+space per pair of calls (a point beside the 100 mm square's first side and one outside a circle of radius 30), the
+difference of 25 and 5 runs over 20, one core, branch pf123e against the pin's `loft_section_point`.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| a point by the square, a point by the circle | 1.7K | 4.0K | 2.3 |
+
+**Where the time goes.** scx reads the section as the loft does (`pieces_in`, the segments put in the section's axes,
+arcs and circles as angles) and asks the loft's own nearest point (`section::nearest`) for each piece. The pin reads
+its segments as they are. Both are a few microseconds a call; a handle asks once a pointer move.
+
+**Ideas left.** Keep the pieces of a section between calls, or read lines and arcs straight from the segments.
+
+**Follow-up:** none. The measurements are in research 88, "PF123 slice 5 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

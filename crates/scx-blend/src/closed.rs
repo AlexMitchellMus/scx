@@ -84,10 +84,15 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
     Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
+    pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
+
+pub(crate) mod still;
+
+use still::Turned;
 
 /// The share of the tolerance a closed-form run's bound may reach.
 const SHARE: f64 = 1e-3;
@@ -108,6 +113,9 @@ pub(crate) struct Closed {
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
     pub(crate) pole: Option<Pole>,
+    /// The centre of a ball that stands still along its edge, its blend's spine the ball's
+    /// great circle ([`still`]).
+    pub(crate) still: Option<Point3>,
 }
 
 /// A rail that stays at one point on the spine's axis: the ball's foot there while its
@@ -152,6 +160,8 @@ struct Rim<'a> {
     cands: Option<Vec<Candidate<'a>>>,
     nurbs: Vec<EdgeId>,
     boxes: OnceLock<Option<Boxes>>,
+    /// The cylinder or torus a NURBS face is, with the proved distance ([`still`]).
+    round: OnceLock<Option<(Surface, f64)>>,
 }
 
 /// The surfaces across a face's edges, each over its padded uv box: the tree over those
@@ -187,6 +197,7 @@ impl<'a> Rim<'a> {
                 cands: None,
                 nurbs: Vec::new(),
                 boxes: OnceLock::new(),
+                round: OnceLock::new(),
             };
         };
         let nurbs = cands
@@ -198,6 +209,7 @@ impl<'a> Rim<'a> {
             cands: Some(cands),
             nurbs,
             boxes: OnceLock::new(),
+            round: OnceLock::new(),
         }
     }
 
@@ -305,6 +317,8 @@ pub(crate) struct Ask<'a, 'r> {
 
 /// A closed-form run, ready for [`crate::Run`].
 pub(crate) struct Made {
+    /// The run's limits on its blend's spine: the asked ones, or a still ball's ([`still`]).
+    pub(crate) lims: [f64; 2],
     pub(crate) rails: [[f64; 2]; 2],
     pub(crate) ends: [[TraceEnd; 2]; 2],
     pub(crate) blend: Blend,
@@ -364,6 +378,40 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Made>, TraceError> {
+    let mut shape = match ask.blend.section() {
+        Section::Chord => match apex(ask, &side, budget, stop)? {
+            Some(shape) => Some(shape),
+            None => chord(ask, &side, budget, stop)?,
+        },
+        _ => ball(ask, &side, budget, stop)?,
+    };
+    // a ball that stands still is run along its own great circle
+    let still = match shape {
+        Some(_) => None,
+        None => still::turned(ask, &side, budget, stop)?,
+    };
+    let mut centre = None;
+    let own;
+    let ask = match still {
+        Some(Turned {
+            centre: c,
+            blend,
+            lims,
+            tm,
+            shape: turned,
+        }) => {
+            shape = Some(turned);
+            centre = Some(c);
+            own = blend;
+            &Ask {
+                lims,
+                tm,
+                blend: &own,
+                ..*ask
+            }
+        }
+        None => ask,
+    };
     let blend = ask.blend;
     let spine = blend.spine();
     let res = ask.body.resolution();
@@ -371,13 +419,6 @@ pub(crate) fn run(
         return Ok(None);
     };
     let supports = blend.supports();
-    let shape = match blend.section() {
-        Section::Chord => match apex(ask, &side, budget, stop)? {
-            Some(shape) => Some(shape),
-            None => chord(ask, &side, budget, stop)?,
-        },
-        _ => ball(ask, &side, budget, stop)?,
-    };
     let Some(Shape {
         rails: rails3,
         bound,
@@ -527,10 +568,20 @@ pub(crate) fn run(
                     return Ok(None);
                 };
                 budget.charge(1)?;
-                let Ok(pc) = pcurve_of(rail, s.surface(), over, res) else {
-                    return Ok(None);
-                };
-                pc
+                match pcurve_of(rail, s.surface(), over, res) {
+                    Ok(pc) => pc,
+                    // a still ball's circle inside a NURBS round's domain
+                    Err(_) if matches!(s.surface(), Surface::Nurbs(_)) => {
+                        let mid = rail.point(over.mid());
+                        let Some(pc) = foot_on(s.surface(), mid, None, budget, stop)?
+                            .and_then(|(uv, _)| pcurve_through(rail, s.surface(), uv, over, res))
+                        else {
+                            return Ok(None);
+                        };
+                        pc
+                    }
+                    Err(_) => return Ok(None),
+                }
             }
             Rail3::Point => {
                 let Some(pc) = pole.and_then(|p| constant2(p.uv)) else {
@@ -550,6 +601,7 @@ pub(crate) fn run(
         return Ok(None);
     };
     Ok(Some(Made {
+        lims: ask.lims,
         rails,
         ends,
         blend: out,
@@ -558,6 +610,7 @@ pub(crate) fn run(
             bound,
             leaves,
             pole,
+            still: centre,
         },
     }))
 }
@@ -984,9 +1037,10 @@ fn on_axis(spine: &Curve, p: Point3, scale: f64) -> bool {
     (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + scale)
 }
 
-/// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`.
+/// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`: its frame's z
+/// points away from there where its sense is reversed (D14).
 fn pole_sphere(c: Point3, r: f64, pole: Point3, sense: Sense) -> Option<ExactRound> {
-    let z = (pole - c).normalized()?.as_vec();
+    let z = (pole - c).normalized()?.as_vec() * sense.sign();
     let hint = if z.x.abs() <= z.y.abs() && z.x.abs() <= z.z.abs() {
         Vec3::new(1.0, 0.0, 0.0)
     } else if z.y.abs() <= z.z.abs() {

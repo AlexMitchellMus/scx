@@ -99,7 +99,7 @@ use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationEr
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
-    pcurve_edge_gap, pcurve_of, pcurve_of_projection,
+    pcurve_edge_gap, pcurve_of, pcurve_of_projection, pcurve_through,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -1863,6 +1863,12 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
+        // a closed chamfer's support is the pin's net of its offset face (research 88
+        // `PF960`): the rail's pcurve is read on the face's exact offset, not the net
+        let k = self.run.faces().iter().position(|&f| f == face);
+        if let Some(swap) = k.and_then(|k| self.run.swapped().get(k).copied().flatten()) {
+            return self.on_offset(s.rail(), face, curve, over, traced, swap);
+        }
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
             return Ok((pc, true, Some(0.0)));
         }
@@ -1898,6 +1904,52 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// The rail `rail`, traced on a closed chamfer's support net (unrolled) whose certified
+    /// distance from the face's exact offset is `swap`, as its pcurve on the face: its
+    /// same-parameter gap to `curve` read on the face's own offset at the pin's stations, each
+    /// taken home across the face's period ([`crate::unroll::home`]), within the traced bound
+    /// plus `swap` plus the tolerance. The run is the pin's sampled one (`TraceAtSeam`), so the
+    /// gap is owed, as on any sampled net. An uncertified net keeps the rail unbounded.
+    fn on_offset(
+        &self,
+        rail: &Curve2,
+        face: FaceId,
+        curve: &Curve,
+        over: Extent1d,
+        traced: Option<f64>,
+        swap: f64,
+    ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
+        let Some(traced) = traced else {
+            return Ok((rail.clone(), false, None));
+        };
+        // rounded up: the sum is widened by its own rounding
+        let traced = (traced + swap) * (1.0 + f64::EPSILON);
+        let reach = traced + self.tol;
+        let off = GeomError::RailOff {
+            edge: self.edge(),
+            face,
+            reach,
+            // a station's reading is no certified bound
+            at_least: None,
+        };
+        let surface = self
+            .body
+            .face(face)
+            .map(|f| f.surface().clone())
+            .ok_or(off)?;
+        let mut most = 0.0_f64;
+        for i in 0..=GAP_STATIONS {
+            let t = over.min() + over.length() * f64::from(i) / f64::from(GAP_STATIONS);
+            let (uv, _) = crate::unroll::home(&surface, rail.point(t));
+            let d = (surface.point(uv) - curve.point(t)).length();
+            if !(d <= reach) {
+                return Err(off);
+            }
+            most = most.max(d);
+        }
+        Ok((rail.clone(), false, Some(most.max(traced.max(self.tol)))))
     }
 
     /// The pcurve and its recorded bound from [`within`] or [`projected`], or the error.
@@ -1938,6 +1990,19 @@ impl Ctx<'_> {
         budget.charge(1)?;
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
             return Ok((pc, true, Some(0.0)));
+        }
+        // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
+        // run's own pcurve is
+        if self.run.closed().is_some_and(|c| c.pole.is_some())
+            && let Some(pc) = pcurve_through(
+                curve,
+                s.surface(),
+                s.rail().point(over.mid()),
+                over,
+                self.res,
+            )
+        {
+            return Ok((pc, true, Some(self.run.bound())));
         }
         let reach = self.run.bound() + self.tol;
         let ask = Projected {

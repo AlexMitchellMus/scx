@@ -24,7 +24,7 @@ use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, 
 
 use crate::patch::{Jet, Jet1, Patch};
 use crate::surface::Surface;
-use crate::{Procedural, cone, sphere, torus};
+use crate::{Definition, Procedural, cone, sphere, torus};
 
 /// The parts each arc is cut into. An interval form's excess shrinks with the part's width
 /// (first order); on a full turn of a tilted unit cylinder a quarter arc whole gives sides
@@ -176,6 +176,24 @@ impl Surface {
             Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
             Self::Nurbs(n) => nurbs_normal(n, uv),
             Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
+        }
+    }
+
+    /// A box holding, for every `(u, v)` in `uv`, a positive multiple of the surface's normal
+    /// `S_u x S_v`: [`Surface::normal_over`]'s, or an offset's read from its base
+    /// ([`Offset`](crate::Offset)), whose own length is not the offset's. For what asks only
+    /// which way the normal points.
+    ///
+    /// `None` as [`Surface::normal_over`], and for an offset past the box it was made over or
+    /// not proved free of folds.
+    #[must_use]
+    pub fn normal_direction_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
+        match self {
+            Self::Procedural(p) => match p.definition() {
+                Definition::Offset(o) => o.normal_direction_over(uv),
+                _ => self.normal_over(uv),
+            },
+            _ => self.normal_over(uv),
         }
     }
 

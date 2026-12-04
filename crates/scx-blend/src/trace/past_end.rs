@@ -100,6 +100,7 @@ fn march_past(
         zeros: [None, None],
         past: [true, true],
         unrolled: [None, None],
+        swapped: [None, None],
         sampled: run.sampled,
         kept: None,
     };

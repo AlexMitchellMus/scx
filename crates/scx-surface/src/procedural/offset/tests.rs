@@ -896,3 +896,173 @@ fn a_net_is_held_to_what_is_stated_of_it() {
     assert_eq!(e.kind(), ErrorKind::Refused);
     assert_eq!(refused(0.5, -1.0), ProceduralError::NotFinite);
 }
+
+/// The box of the normal's direction holds the direction of the jet's own normal, at points of
+/// boxes over a spline ring, a cylinder and a torus, reversed either way and both, and placed by
+/// a map that is no similarity and one that mirrors.
+#[test]
+fn the_normals_direction_is_the_bases() {
+    let fr = || tilted();
+    let mm = Length::from_mm;
+    let cylinder = Surface::Cylinder(Cylinder::new(fr(), mm(2.0), Sense::Forward).unwrap());
+    let torus = Surface::Torus(Torus::new(fr(), mm(3.0), mm(1.0), Sense::Forward).unwrap());
+    let shear = Affine::from_axes(
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::new(0.0, 0.25, -3.0),
+        Point3::new(1.0, -2.0, 0.5),
+    );
+    for (base, d, over) in [
+        (ring(), -0.25, boxed(0.0, 0.0, 4.0, 1.0)),
+        (cylinder, 0.5, boxed(0.1, 0.0, 0.9, 1.0)),
+        (torus, 0.5, boxed(0.1, 0.3, 0.2, 0.6)),
+    ] {
+        let p = offset(&base, d, over);
+        let (ru, _) = p.reversed(ParamAxis::U);
+        let (rv, _) = p.reversed(ParamAxis::V);
+        let (both, _) = ru.reversed(ParamAxis::V);
+        let (placed, _) = rv.transformed(&shear).unwrap();
+        for q in [p, ru, rv, both, placed] {
+            let Definition::Offset(o) = q.definition() else {
+                panic!("not an offset");
+            };
+            let (lo, hi) = (o.over().min(), o.over().max());
+            let w = (hi - lo) * 0.125;
+            for c in grid(
+                Extent2d::from_bounds(lo.x, lo.y, hi.x - w.x, hi.y - w.y).unwrap(),
+                4,
+            ) {
+                let cell = Extent2d::from_bounds(c.x, c.y, c.x + w.x, c.y + w.y).unwrap();
+                let n = o.normal_direction_over(cell).unwrap();
+                for uv in grid(cell, 2) {
+                    // the jet's unit normal times the middle's length lies in the cone of the box
+                    let m = o
+                        .normal_direction_over(boxed(uv.x, uv.y, uv.x, uv.y))
+                        .unwrap();
+                    let mid = Vec3::new(m.x.mid(), m.y.mid(), m.z.mid());
+                    let got = q.normal(uv, ABOVE).unwrap().as_vec();
+                    assert!(
+                        (mid.normalized().unwrap().as_vec() - got).length() < 1e-9,
+                        "{uv:?}"
+                    );
+                    let in_box = |x: f64, i: Ivl| i.lo - 1e-12 <= x && x <= i.hi + 1e-12;
+                    assert!(in_box(mid.x, n.x) && in_box(mid.y, n.y) && in_box(mid.z, n.z));
+                }
+            }
+        }
+    }
+}
+
+/// No direction is given past the box the fold check covers, by however little, nor where that
+/// check left a fold undecided.
+#[test]
+fn the_normals_direction_is_only_where_no_fold_is_proved() {
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let mut o = try_offset(&biquadratic(), 0.125, over, AIM).unwrap();
+    assert!(o.normal_direction_over(over).is_some());
+    for past in [
+        boxed(0.0, 0.0, 1.0_f64.next_up(), 1.0),
+        boxed(0.0, 0.0_f64.next_down(), 1.0, 1.0),
+    ] {
+        assert!(o.normal_direction_over(past).is_none());
+    }
+    let unproven = |fold| OffsetProof::Unproven {
+        ended: Ended::Floor,
+        fold,
+    };
+    o.proof = unproven(Fold::Clear);
+    assert!(o.normal_direction_over(over).is_some());
+    let at = Point2::new(0.5, 0.5);
+    o.proof = unproven(Fold::Undecided { at });
+    assert!(o.normal_direction_over(over).is_none());
+}
+
+/// A closed chamfer's support on the offset of an extruded ring whose fitted net meets itself at
+/// an angle at the cut: the Hermite net of the exact section, proved within the offset's own
+/// bound, closes exactly by the period (its end rows the same to the bit) and smoothly (one
+/// tangent on both sides of the cut), and is the offset at the same parameters.
+#[test]
+fn a_closed_chamfers_support_closes_by_the_period() {
+    let over = boxed(0.0, 0.0, 4.0, 1.0);
+    let fitted = try_offset(&ring(), -0.25, over, AIM).unwrap();
+    let o = from_net(&ring(), -0.25, fitted.net(), AIM);
+    // the fitted net's ends meet at an angle: the pin's reason to swap
+    let net = Surface::Nurbs(Arc::new(fitted.net().clone()));
+    let side = [Approach::Above; 2];
+    let ends = |v: f64| {
+        let a = net.normal(Point2::new(0.0, v), side).unwrap().as_vec();
+        let b = net.normal(Point2::new(4.0, v), side).unwrap().as_vec();
+        (a - b).length()
+    };
+    assert!(ends(0.5) > 1e-9, "{}", ends(0.5));
+    let mut budget = Budget::new(50_000_000);
+    let (s, bound) = o
+        .closed_chamfer_support(1e-6, &mut budget, &Stop::new())
+        .unwrap()
+        .expect("a support");
+    assert!(bound <= o.bound(), "{bound}");
+    assert_eq!(s.domain(), over);
+    assert!(scx_nurbs_surface::closure::ends_within(
+        &s,
+        ParamAxis::U,
+        0.0
+    ));
+    let sup = Surface::Nurbs(Arc::new(s));
+    let p = Procedural::new(o).unwrap();
+    for v in [0.0, 0.3, 1.0] {
+        let (a, b) = (Point2::new(0.0, v), Point2::new(4.0, v));
+        assert_eq!(sup.point(a), sup.point(b));
+        let du = |uv, s| sup.jet::<1>(uv, [s, Approach::Above]).get(1, 0).unwrap();
+        let turn = du(a, Approach::Above) - du(b, Approach::Below);
+        assert!(
+            turn.length() <= 1e-12 * du(a, Approach::Above).length(),
+            "{turn:?}"
+        );
+    }
+    for uv in grid(over, 16) {
+        let gap = sup.point(uv).distance(p.point(uv));
+        assert!(gap <= bound + 1e-12, "{uv:?}: {gap}");
+    }
+}
+
+/// The pin keeps the offset as the support where its section has a real corner at the cut,
+/// and where the base is no extrusion.
+#[test]
+fn a_closed_chamfers_support_is_only_where_the_pin_makes_one() {
+    let over = boxed(0.0, 0.0, 4.0, 1.0);
+    let support = |base: &Surface, tolerance: f64| {
+        let fitted = try_offset(base, -0.25, over, AIM).unwrap();
+        let o = from_net(base, -0.25, fitted.net(), AIM);
+        let mut budget = Budget::new(50_000_000);
+        o.closed_chamfer_support(tolerance, &mut budget, &Stop::new())
+            .unwrap()
+    };
+    assert!(support(&ring(), 1e-6).is_some());
+    // the pin's test of the ends is the lesser of the tolerance and a station's rounding: a
+    // loose tolerance does not keep the kink
+    assert!(support(&ring(), 1.0).is_some());
+    // the first leg turned off the last: a corner at the cut
+    let Surface::Nurbs(n) = ring() else {
+        unreachable!()
+    };
+    let mut points: Vec<[f64; 3]> = n.points().rows().flatten().copied().collect();
+    for j in [2, 3] {
+        points[j][0] += 0.3;
+    }
+    let cornered = n.with_points(Net::new(13, 2, points).unwrap()).unwrap();
+    assert_eq!(
+        cornered.clone().opened([true, true]).period(ParamAxis::U),
+        None
+    );
+    assert!(support(&Surface::Nurbs(Arc::new(cornered)), 1e-6).is_none());
+    // a cylinder is no NURBS extrusion's
+    let cylinder =
+        Surface::Cylinder(Cylinder::new(world(), Length::from_mm(2.0), Sense::Forward).unwrap());
+    let o = try_offset(&cylinder, 0.5, boxed(0.0, 0.0, 1.0, 1.0), AIM).unwrap();
+    let mut budget = Budget::new(1_000);
+    assert!(
+        o.closed_chamfer_support(1e-6, &mut budget, &Stop::new())
+            .unwrap()
+            .is_none()
+    );
+}
