@@ -18052,6 +18052,49 @@ Block (10, 5) now refuses after the section is built, at the trim, rather than i
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
 
+## PF605, the join, as built (12-04)
+
+The stray vertices of the stepped boss, the part of PF740 and PF605 that is not a tie. The ties themselves are still open, as PF605.
+
+**Cause.** Two tops up to a resolution (1e-5) apart are joined to one. An edge of the joined top that came from the other height is then up to a resolution off its plane and has no exact pcurve. `join_edges` removes a vertex in the middle of a straight run, but `apply_join` wrote the whole face again with exact pcurves, so it was refused (`NeedsFit`) for an edge the join does not touch, and the vertex stayed.
+
+**Fix.** A join rewrites a face from its kept uses (`Draft::kept_uses`, new, `scx-brep/src/pcurve.rs`), seeded once per face before the kept edge takes the joined curve: every use exact, as before, where the exact writer has each one; else, for the whole face, the pcurves, intervals and recorded bounds it holds, as they are. `apply_join` then resolves only the joined edge's uses. `join_edges` changes no face's surface, so a kept pcurve is always kept on the surface it was made for, and its bound is carried unchanged. A pole's use is still made from its neighbours. No limit moved.
+
+A refused join puts the pieces' uses back (`KeptUses::take` and `put_back`): dropping them, as the first version of this did, left the next join on the face without an exact pcurve for the piece, and every later join there was refused (a flat-root coil cut on a rod, `pin_move_2b`, failed the body check).
+
+A join is also left undone where the joined curve turns further round a face's surface than the body check follows. `apply_join` decides this first, from the joined curve alone, before it touches either edge: `scx_brep::turns_past_check` takes the curve's exact pcurve on the surface and asks the check's own sample test (`check::jumps`) of it. (The first version of this tried the join in the face writer and refused it there, as a `PcurveWriteError::ManyTurns`; that error is gone, and the writer is as on main.) A curve with no exact pcurve there is left to the writer, as before. With held pcurves a thread's crest, cut once a turn by the rod's seam, otherwise ran on across the seam into one edge of many turns, which the check refuses as a period jump. That coil cut is now 16 faces, 43 edges and 29 vertices (main: 16, 228, 214), the same volume to 4e-12, and its test asserts the counts.
+
+**The stepped boss**, two bosses side by side on a slab, one a step higher, 576 rows: steps about 0.5, 1 and 2 resolutions and 1e-12 to 1e-2 either side of each, upright and turned, high or low first, operands swapped (`zone_apart.rs`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`).
+
+- Under one resolution: 11 faces, 24 edges, 16 vertices, no stray vertex. Over it: 13, 30, 20, exact. Every built row passes the full contract.
+- 28 rows are still open, PF605's, all turned and within 1e-9 of one resolution; the test counts them. On main as merged 12-04 (with PF990, 88b92aece, found by bisecting the test's rows) they are 24 refused `Defect(Trace)`, 2 refused `Defect(Loops)` and 2 built as 12 faces, 27 edges, 18 vertices (one top joined in part, a vertex left on its run); before PF990 there were 28 `Trace` and no other open row. The four that are not `Trace` now are rows at 1 - 1e-10 resolutions, and main alone gives the same two `Loops` there. The pin builds the one it was asked, exactly one resolution, with both tops.
+- A joined top's volume is checked upright only. Turned, its faces are not exactly planar and the volume's own bound is too wide to say (PF783).
+
+**Where the pin is better.** At a step of one resolution the pin keeps two tops and its volumes are exact. Ours joins them, and is off by up to 4e-5 mm^3: 1e-8 of the solid and 2 to 3e-8 of its shells. The pin's own test allows 1e-8, so ours does not meet it. `a_boss_stepped_by_the_zone_stays_solid` runs now (it was ignored), but held to the step times the area that moves, not to the pin's 1e-8. Where we join is not moved (ruled 12-04).
+
+**What else changes.** The booleans and offset count files, recorded again on this branch, are the same to the byte. One corpus body changes topology: `booleans/21687-insert-intersect-chamfered-block-corner#7`, 8 faces, 19 edges, 13 vertices on main, 8, 18, 12 here (a vertex inside a straight run gone; its volume line is unchanged). Every other body of the booleans corpus has the same counts and the same kinds of pcurve.
+
+**Cost**, `case-cost.sh` on the final code (7acb5ebf3) against main aa14df7fa, instructions of the release difftest less the process's fixed cost: 980 cases, 6866.4G and 6868.1G, ratio 1.000; no case over the bar, and no case lands otherwise. The cases over +0.5%, all built, the same on both sides:
+
+| case | main | here | ratio |
+|---|---|---|---|
+| 20691-m1-thread-on-chamfered-1mm-boss | 3422.4M | 3520.6M | 1.029 |
+| 2552-thread-groove-cut-by-a-square-coil-in-a-bore | 3065.0M | 3098.4M | 1.011 |
+| 17439-cylinder-cavity-touching-a-wall-along-a-line | 21.4M | 21.6M | 1.006 |
+| 5324-sweep-square-round-closed-path-from-mid-edge | 229.2M | 231.5M | 1.010 |
+| 96-sweep-rectangle-round-a-mitred-corner | 29.7M | 29.9M | 1.007 |
+| 010-hole-tangent-to-end-face | 33.3M | 33.3M | 1.001 |
+
+(20691, 5324, 96 and 010: the least of five runs a side on one pinned core; the others from the single corpus run.) `t_slice`: 4 of 4 pass; the booleans and offset counts recorded again give no diff.
+
+**20691, traced.** Its body is the same on both sides: the same two joins go through and the same two are refused (`NeedsFit`), counted with temporary prints. Main resolves 38 uses exactly. Here the seed resolves the same 38, the two faces of two of the joins fall back to held, and the joins then resolve the joined edges' uses again: 46 in all. So the 8 extra are the pieces' own uses, resolved by the seed to decide exact or held, and then replaced by the joined edge's. That is +2.5% (84M; NURBS pcurves, whose exact form is checked against the curve, `scx_nurbs::deviation`). The turns check, up front, adds the other +0.4% (14M for 5 calls, measured by turning it off). Leaving the pieces out of the seed was tried: it changes which faces are held, and 20691 then refuses (`LoopOpen` writing a held face with the joined edge's exact pcurve). So the seed keeps them.
+
+**The coil cut** (`pin_move_2b`, its whole test: the cut and its twin, built twice): 311.3G instructions on main, 200.8G here (0.645), least of three on one pinned core; 43 edges where main left 228.
+
+**Tests added.** `scx-brep` `loops_tp::a_curve_of_eight_turns_is_past_what_the_check_follows`: a ring of 1 and 7 turns on a cylinder is not past the check, 8 and 20 are, and no curve on a plane is.
+
+**Sampled.** None new. Solidcore bugs: none.
+
 ## PF934 as built (2026-12-04)
 
 A round or chamfer whose end cap was put on the plane of an end face kept that cap as a face of its own, beside the face on the same plane. The solid was right, but the faces were not the pin's: 3369#3 had 13 faces and 27 edges where the pin has 11 and 25, and front-upright #17 had 14 and 31 where the pin has 13 and 30. The pin has no cap face there. `finish_nx1_end` (`fillet_corner/topology/nx1_end.rs`) closes the round on the end face's extended surface, and the rib becomes an edge of that face.
