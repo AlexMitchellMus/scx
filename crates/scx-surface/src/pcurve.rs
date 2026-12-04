@@ -368,6 +368,11 @@ pub fn pcurve_of(
 /// through `at`, as [`pcurve_of`]'s of one at a side of the domain: the caller has a point of
 /// the circle's, and no other is sought. `None` where the circle is no such iso curve within
 /// `res.approx()`, and for another curve or surface.
+///
+/// The iso may run over several quadratic spans (row `PF995`: a round's B-spline image over a
+/// face box a fitted end curve widens by a sliver past the quarter, a sliver span at each
+/// side): the span of the iso that holds `at` is read as the one arc, and the circle's
+/// interval must lie on that span's arc.
 #[must_use]
 pub fn pcurve_through(
     curve: &Curve,
@@ -382,20 +387,31 @@ pub fn pcurve_through(
     let tol = res.approx().mm();
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
-    [(ParamAxis::U, at.x), (ParamAxis::V, at.y)]
+    [(ParamAxis::U, at.x, at.y), (ParamAxis::V, at.y, at.x)]
         .into_iter()
-        .filter(|&(axis, _)| one_arc(s, axis))
-        .find_map(|(axis, f)| {
-            let iso = s.iso(axis, f).ok()?;
+        .filter(|&(axis, _, _)| s.knot_vector(other(axis)).degree() == 2)
+        .find_map(|(axis, f, along)| {
+            let iso = span_at(&s.iso(axis, f).ok()?, along)?;
             let (&[p0, p1, p2], &[w0, w1, w2]) = (iso.points(), iso.weights()?) else {
                 return None;
             };
             let net = (&[p0, p1, p2], &[w0, w1, w2]);
-            let kv = s.knot_vector(other(axis));
-            let pc = arc_pcurve(c, net, kv, (axis, f), over, tol)?;
+            let pc = arc_pcurve(c, net, iso.knot_vector(), (axis, f), over, tol)?;
             lifted(&pc, curve, surface, &ts, &points, tol).ok()?;
             Some(pc)
         })
+}
+
+/// The span of `iso` that holds the parameter `at`, on the same parameter
+/// ([`NurbsCurve::trimmed`] to its breakpoints, which inserts nothing where they are full
+/// knots): the last span for `at` at or past the domain's end, the first before its start.
+fn span_at(iso: &NurbsCurve<3>, at: f64) -> Option<NurbsCurve<3>> {
+    let breaks: Vec<f64> = iso.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let i = breaks
+        .partition_point(|&k| k <= at)
+        .clamp(1, breaks.len().checked_sub(1)?);
+    let (&lo, &hi) = (breaks.get(i - 1)?, breaks.get(i)?);
+    iso.trimmed(Extent1d::new(lo, hi)?).ok()
 }
 
 /// How a pcurve [`pcurve_standing`] gives stands to its curve.
