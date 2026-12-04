@@ -18932,3 +18932,58 @@ Mapping:
 **Sampled.** None. **Solidcore bugs.** None.
 
 **Left for the next slice.** `query::planar_disjoint::planar_interiors_disjoint` is ledgered `replaced`, but scx does not do that job today: tests/interiors.rs ignores tenon-in-slot (pin Yes) and crossing bars, rings sharing a wall and a sunk tenon (pin No). It is ported as bodyq slice 2.
+
+## bodyq port slice 2 as built (2026-12-04): the planar overlap-region proof of interiors
+
+**What the pin does.** `query::planar_disjoint::planar_interiors_disjoint` (#22050) is the last stage of `interiors_disjoint`, after the separating plane and cylinder. Every face whose box meets the two bodies' overlap box (grown by 16 tolerances) must be a plane with straight edges; curved loops and edges clear of the other body's grown box are dropped or replaced by chords. Then four checks run each way: polygon vertices, edges cut at the other's face planes, face pairs (coplanar overlap of one outward normal, a sub-tolerance slab, transverse crossing with a convexity test where an edge lies in a face) and one strict interior point per face. Points are classified strictly: within `eps` of an overlap face is on the boundary; under the body's tolerance, a unique nearest face tells the side. An overlap anywhere wins; any check that cannot decide makes the answer Undecided.
+
+**Why it is a port and not "replaced".** The ledger had these 34 keys as `replaced` by `contact::interiors`, but scx did not do this job. tests/interiors.rs ignored the tenon in its slot (the pin says Yes) and crossing bars, rings sharing a wall and a tenon sunk into the wall (the pin says No).
+
+**What scx does now.** `scx_bodyq::contact::planar` (new), called last in `contact::interiors`, following the pin's route function by function. In scx idiom:
+- `Extent3d` is the box;
+- the outward normal comes from the face's two shells' material (`FaceSide`);
+- a curved edge is boxed by `Edge::bounding_box` (grown by its accuracy) joined with its chord;
+- the tolerance is the body's coincidence;
+- the strict classifier asks `contact::material` (`classify_point`), and where that finds the point on the boundary while it is strictly off every overlap face, the pin's nearest-face rule decides;
+- the pin's caps on faces (256), segment pairs (65,536) and scan events (16,384) are budget charges (74 R6). Running out is `Exhausted`, never a verdict from part of the events;
+- classifier errors propagate; the pin mapped them to Undecided.
+
+The pin's constants are kept, each named in the module note: `eps = 1e-9` of the union box's diagonal (at least 1), 16 coincidences of growth, two coincidences for a slab, `-0.9999`, `1e-12` and `1e-18`. `contact::cylinder::origin_to_segment_2d` now calls the one 2D segment distance, `planar::segment_distance_2d`.
+
+Mapping:
+- pin `planar_interiors_disjoint` -> `contact::planar::interiors` (whole)
+- `extract_planar_faces` -> `planar_faces`; `extract_single_planar_face` and `void_side_faceuse` -> `planar_face`; `edge_certified_aabb` -> `edge_box` (whole)
+- `classify_point_strict` -> `classify_strict`; `check_vertices`, `check_edges`, `check_face_interiors`, `check_face_pairs`, `signed_range_on_plane`, `index_edge_faces`: the same names; `check_single_face_pair` -> `check_face_pair`; `check_edge_touching_face_interior` -> `edge_in_face_interior` (whole)
+- `dot2`, `cross2`, `sub2`, `point_in_polygon_2d`, `point_to_face_distance_3d`, `scanline_intervals_2d`, `face_interior_point_3d`, `polygons_2d_interiors_overlap`, `clip_line_to_face_2d`, `dedup_sorted`, `PlanarFace::{project_2d, lift_3d}`: the same names (whole); `dist_point_to_segment_2d` -> `segment_distance_2d` (whole)
+- `Aabb::{from_pair, intersect, inflated, meets, union, contains, from_segment}` -> `Extent3d::{from_corners, intersect, expanded, are_disjoint, union, contains_point, spanning}` (replaced by scx's box)
+
+**Results.** Each was Undecided before (verified by stubbing the stage out):
+- tenon in its slot at lifts 0, 3e-5 and 2: Disjoint;
+- the tenon flush in the bolt-holed plate's window: Disjoint, and pushed 0.05 into its wall: Overlap;
+- crossing bars (low and through, both orders): Overlap;
+- rings sharing a wall: Overlap;
+- tenon sunk 0.5, 1e-2, 1e-3, 1e-4 into the wall: Overlap.
+
+The cylinder through a box's wall stays Undecided (curved faces in the overlap), as in the pin.
+
+**Tests.** Un-ignored in scx-bodyq tests/interiors.rs:
+- `a_tenon_the_size_of_its_slot_only_touches_the_plate`;
+- `crossing_bars_are_proved_to_overlap_either_way_round`;
+- `rings_sharing_a_wall_are_proved_to_overlap`;
+- `a_tenon_sunk_into_the_wall_is_proved_to_overlap`.
+
+New:
+- `a_tenon_flush_in_a_window_of_a_plate_with_bolt_holes_only_touches_it` (the pin's window test; it exercises dropping a curved loop);
+- unit tests in `contact::planar`: `a_polygon_sweep_past_its_budget_is_exhausted_not_decided` (the pin's budget test), `squares_overlap_by_area_not_by_a_shared_side`, `a_point_is_inside_a_square_with_a_hole_only_off_the_hole`.
+
+The pin's other planar tests were already ported in tests/interiors.rs. None removed.
+
+**Cost.** instructions:u, one pinned core, whole test, without the stage -> with it:
+- `overlaps_it_cannot_prove_are_not_called_disjoint`: 111.84M -> 113.62M (+1.6%);
+- `a_tenon_pushed_into_the_wall_is_never_called_disjoint`: 63.82M -> 68.60M (+7.5%);
+- `a_peg_wider_than_its_bore_is_never_called_apart`: 363.18M -> 363.18M;
+- `a_pair_overlapping_by_less_than_the_coincidence_only_touches`: 34.02M -> 34.00M.
+
+The stage runs only where every earlier stage left the answer Undecided. Where it decides, scx-boolean's interference no longer needs its Boolean shared-volume ask.
+
+**Sampled.** None. **Solidcore bugs.** None.
