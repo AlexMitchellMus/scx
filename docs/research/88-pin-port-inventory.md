@@ -17668,6 +17668,8 @@ PF840b builds this pair, and on a merge with it both still build to its truths (
 | crown r1 | 256.4M | 159.6M | 1415.2M |
 | crown r2 | 296.3M | 168.5M | 1139.2M |
 
+- The corpora, every case run once per side against main 21fee346c: 6916.0G before and after. No case moves by more than the threshold.
+
 **Tests.**
 - `scx-blend` `tests/still_ball.rs`: every wall takes each edge first. That adds the front round first on the hollow and crowned walls, at radii 1 and 2, against the closed form (`three_edges_rounded_in_any_order_are_one_solid`), and turned, mirrored and scaled (`the_still_ball_moves_with_its_part`).
 - `chain.rs` `a_blended_joint_runs_on_under_the_pin_s_ten_degrees`: 0 to 9.999 degrees runs on, and 10.0001 up to 180 does not. Without a blend, only a parallel joint runs on.
