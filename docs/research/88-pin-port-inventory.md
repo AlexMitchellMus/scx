@@ -21818,3 +21818,45 @@ Tests added: `crates/scx-nurbs-surface/tests/planar_chart.rs`, porting the pin's
 The pin's `coincident_support_normal_obeys_chart_orientation` tests the ops `opposed` and goes with those rows.
 
 Sampled: none. Solidcore bugs: none.
+
+## surface port slice 8 as built (12-04)
+
+This slice ports the off-range half of the pin's `eval/collapse.rs` (PT64, LP2): a point or a trim curve a little past a NURBS net's knot range. It is in `scx_nurbs_surface::collapse::near`.
+
+**Points past the range.** `collapse_near(uv, reach)` asks `collapse` at the range's end with the reach less the point's shift. The shift is `onto_range`'s bound on how far the surface moves between the two points. It is twice the overrun times a bound on the partial along each direction off the range, each grown by the other direction's continuation when both are off. A point within `ON_RANGE_SLACK` (1e-9, the pin's `BOUNDARY_ROUNDING`) of the end is on it. Where the shift is not under the reach the point is refused by name (`CollapseCause::OffRange`, with the shift and the reach), never answered. `collapse_near_certified` answers "no pole" when the shift is between half the reach and the reach, as the pin's does.
+
+**Bounds.**
+- `partial_bound`: a polynomial net's bound on `|dS/dx|` over a strip, from the derivative net's controls on the spans the strip meets, grown for a strip past the range.
+- `rational_partial_bound` (private): a rational net's bound by the quotient rule over each span's Bézier piece. It is cut into halves up to `RATIONAL_BOUND_LEVELS` (6, the pin's) times until the bound is under a target. A weight that turns non-positive on a continued piece is refused (`ContinuedWeight`), and so are weight products that underflow (`WeightProducts`) and a bound that is not finite (`BoundNotFinite`). Past both ranges at once a rational net is refused (`RationalPastBoth`).
+- `strip_shift_bound`: the overrun times the partial bound over the strip.
+- `iso_within`: whether an iso-line's piece lies within a reach of a point, from each span's Bézier piece hull with its rounding.
+
+**Trim curves.** `pcurve_onto_knots(pcurve, tolerance)` clamps a 2D trim's controls onto the knot box. It gives the moved curve (`OntoKnots`) with a bound on how far the surface point moves. The move is refused (`Displacement`) where that bound is over the tolerance, and so is a tolerance that is not finite and positive (`Tolerance`). A curve already on the box is `None`.
+
+**Changes from the pin.**
+- The pin's `onto_range` also serves planes and surfaces of revolution. Those are other surface kinds here; this is the NURBS net's.
+- `iso_within` takes each span's Bézier piece (`bezier_piece`) in place of the pin's pcurve `segment`, the same hull.
+- The pin's refusals of a knot jump, a weight not positive and a pcurve with bad knots are `NurbsSurface` and `NurbsCurve` invariants here.
+- A closed direction is `period()`. A point in it is wrapped into the range before it is asked. A trim in it is refused (`Periodic`), as the pin's closed test refuses it.
+- The net is stored as Euclidean points and weights. The pin's homogeneous overflow test of `partial_bound` does not apply.
+
+**Rows.** 9 ledger rows ported: `collapse_near`, `collapse_near_certified`, `onto_range`, `iso_within`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots`.
+
+**Tests.** In `crates/scx-nurbs-surface/src/collapse/near/tests.rs`, ported from the pin's off-range tests:
+- a point past the range, and a pole past it;
+- a rational net a little past one range, and past both;
+- a circle's speed;
+- the STEP faces whose pcurves end past their patch (moon buggy, tork);
+- the upper half of the reach;
+- a periodic direction;
+- iso-line pieces;
+- a pcurve past both ranges;
+- the rounded corners of the pin's #15999: within the tolerance, in parts, past both refused, a rational pcurve, far from the origin;
+- weight products that underflow or overflow;
+- tiny weights;
+- a span times its weight overflowing;
+- what a rational net cannot bound;
+- the strip shift bound;
+- the rational bound over its strip.
+
+The pin's jump test is not ported because scx refuses those knots. Its homogeneous overflow test of `partial_bound` is not ported because the storage is Euclidean. No tests were removed.
