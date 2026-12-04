@@ -52,11 +52,12 @@
 //! [`NotAFillet::Kind`]: a face is read exactly or not at all.
 //!
 //! **Removal** is [`delete_faces`](crate::delete_faces) (`LO5`) over every face of the chains:
-//! the supports close the gap at their closed-form meet. `LO5` extends only analytic supports,
-//! whose surfaces are unbounded closed forms, so a grown support is exact and no face is grown
-//! without a bound; a gap it does not close (a NURBS or procedural support) comes back with
-//! its own typed cause ([`DeleteUnsupported`](crate::DeleteUnsupported)), never a
-//! grown net. Recertifying a grown procedural support is open (research 80 "BL19 as built").
+//! the supports close the gap where they meet. Analytic supports are unbounded closed forms;
+//! a NURBS support is continued past its domain by its end pieces, exactly and by a bounded
+//! growth (the pin's `grow_face`; `delete` module docs, "Continued neighbours"). A gap it
+//! does not close (a procedural support) comes back with its own typed cause
+//! ([`DeleteUnsupported`](crate::DeleteUnsupported)). Recertifying a grown procedural
+//! support is open (research 80 "BL19 as built").
 //!
 //! The cost of [`identify`] is the tangency proofs: one per rail of each face reached and of
 //! each round met across a transverse edge, and one per transverse edge between two rounds;
