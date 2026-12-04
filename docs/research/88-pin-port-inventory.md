@@ -17754,6 +17754,55 @@ The added work on every other end is the walk round the vertex, which was alread
 **Not in this row.** PF953 B (23831 edges 22 and 31 alone from about 0.85, the cove split at the step) goes on its own branch: the roll-on across the same-surface split decided up front, the run-on past a chain end decided up front, and `split_support` removed.
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF953 B as built (2026-12-04): a round rolled on over its support's split to a free end
+
+**The case.** 23831's edges 22 and 31 (the slope's edge and the one above it) blended alone, on the part whose cove is split at the step (y = 29, edge E32, a same-surface split). They end at the step's vertex, where the lower cove, the z = 14 top, the slope and the upper cove meet. The rail on the upper cove crosses the split onto the lower cove before the end. On main, sizes to 0.8 were built by `split_support`'s merge-and-retry (PF937): refused once, blended again on a copy with the split merged out, the split imprinted back. From about 0.85 the rail also leaves the lower cove over its smooth edge with the slanted front, and both tries were refused (`EndFaces`, `Crossing`).
+
+**What solidcore does.** `make_nx1_corner_topology` (topology.rs 632-990): at the vertex of four edges both side edges are the same (equal curvatures across the split, so no tangent side), the corner is not mixed and `corner_total` is 4, so it takes the global merge: the blend is run on and cut by the whole body. Measured on the pin at the vertex: total 4, same [true, true], tangent and seam [false, false], mixed false.
+
+**What scx does.** The roll-on is decided in the plan, before any trace of the end:
+- `plan::free_end_at` and `plan::splits`, beside pf1002's `at_smooth_end` and `before_cap` in `onto_ends`: an end is read again where it is a free end the pin merges (`free_end_at`: no other asked edge at the vertex, an edge there between two faces of one surface (`one_surface`) bounding a support of the round, and the pin's corner reading gives the global merge), and a smooth crossing at such an end is the roll-on to it (`splits`) where the seam ends at the vertex, splits the rail's support and the face across is on the support's own surface. That reading is `same_sides`, extended rather than walked twice: it now returns `EndSides { sides, merges }`, `merges` being the pin's `!mixed && corner_total > 3`. A tangent side between two surfaces leaves `merges` false (the pin's seam side, read conservatively). The pin's walk past tangent edges only marks same sides where the other is not, so it never makes a mixed corner a merge, and `closes_onto_vertex` is `EndKind::Vanishes`, read before; neither is needed here.
+- The piece is pf1002's roll-on to an end (`Toward::End`), with one more target: where the kept end is a boundary (a free end) the march runs to the run's end and the rails end where each leaves its face. No second roll-on.
+- The piece's leaves are read once in the plan, smooth seams included (`Planned::rolled_leaves`): the rail on the lower cove leaves across its tangent edge with the front, which reads as a double root otherwise.
+- The end is cut by the chain round the vertex with the split left out (`Plan::end_others`, as pf1002's cap leaves its seam out): [z14] while the rail stays on the cove, [z14, front] across E4 once it reaches the front.
+- In insert the piece's rails are put in their supports' loops after the corner's edges are trimmed (`free_pieces`): the gap on the lower cove is the one those trims leave, and the split is re-ended at the rail like any other edge at the end.
+- The run-on past a chain end is decided up front (`Ready::ahead`): at an End cut by a chain that holds a face a rail leaves onto beyond the faces round the vertex, the trace runs on past that end before the first net. The BL7n-a reach retry (`RibNeedsGeneral`) is not: whether a rib needs more than the net is known only after the net, so it stays and is filed as PF1008.
+- `split_support`'s PF937 part is removed: the free-end branch of `merged`, the put-back (`imprint_curves`, `put_back`) and its lineage (`told`). Its PF899 part stays (PF996).
+
+**Volumes and counts.** Every size upright, turned and mirrored, the full check upright and at the range's ends. Rounds are within 3e-7 of the pin, as before. Chamfers are measured about the end vertex (moved with the part) and are within 3.6e-7 of the integrals of the removed sections, computed apart from both kernels (the PF937 rows' and 33229.3551110915 at chamfer 1). The tests bound them by what the kernel claims of what the blend made, in place of PF937's hand-picked 2e-5 (`vol_within_claim`): each new face within the zone of its true surface (zone times area) and each of their edges within the zone of both faces, so a gap the integrator closes about its reference point (zone times length times distance); about 5e-4 to 8e-4 here.
+
+*Why the chamfer seemed to drift when turned.* Measured about the box's middle, as `scx_mass::volume` does, the chamfers stood 1.8e-5 (upright), 2.02e-5 (turned; 1.80e-5 before this change) and -3.1e-6 (mirrored) off the integral at 0.8. That is not the chamfer's surface: its rails lie on their supports to 2e-10 and its areas agree to 3e-8 in every placement. It is the cut of the piece past the split by the z = 14 top (the edge between the top and that piece), which stands 1.3e-6 off the piece's surface over 1.26 mm, inside the resolution. The boundary is open there by that much (about 1.3e-6 mm^2 of normal), and the integrator closes it about its reference point: the volume moved 2.585e-5 per 20 mm of reference height upright, and not at all for the uncut part. The box's middle sits at another height from that edge in each placement (z 0 upright against the edge at 14, which accounts for the whole 1.8e-5), so each placement read a different error; this change cuts that edge anew, which moved the turned reading by 2.2e-6. About the end vertex every placement is within 3.6e-7 of the integral, as the pin is (7e-8 at 0.8): the geometry did not move away from truth. Counts are the pin's 16/38/24 plus one face, three edges and two vertices for the piece at the other join (PF528) and one face, two edges and one vertex for this piece.
+
+| Size | Chamfer, pin | Chamfer, scx | Round, pin | Round, scx | Before |
+|---|---|---|---|---|---|
+| 0.5 | 33231.2395232685 | 33231.2395349059 | 33231.6181287144 | 33231.6181287147 | built, PF937 retry |
+| 0.8 | 33230.2436804161 | 33230.2436985103 | 33231.1864309037 | 33231.1864309036 | built, PF937 retry |
+| 1.0 | 33229.3551109495 | 33229.3551313159 | 33230.7981497850 | 33230.7981497842 | refused |
+| 1.2 | 33228.3022219466 | 33228.3022438702 | 33230.3345354557 | 33230.3345354547 | refused |
+
+Sizes 0.1 to 0.8 move by at most 2.2e-6 (chamfers) and 3e-10 (rounds) from the PF937 retry's volumes.
+
+**PF953 A's cases** (the step on the joined blocks, 0.5 to 4, chamfer and round, three placements): the same volume to the last printed digit and the same counts before and after, cost within 0.03%.
+
+**Cost** (user instructions of one blend call, release, one core; the body's making subtracted):
+
+| Call | Before | After | Solidcore |
+|---|---|---|---|
+| chamfer 0.5 | 561M | 443M | 427M |
+| round 0.5 | 1044M | 545M | 5534M |
+| chamfer 1 | 643M (refused) | 640M | 760M |
+| round 1 | 932M (refused) | 1321M | 8523M |
+| chamfer 1.2 | 623M (refused) | 595M | 1394M |
+| round 1.2 | 871M (refused) | 1473M | 8515M |
+
+The retry is gone, so the sizes built before cost less (the round of 0.5 about half). The rounds of 1 and 1.2 are dearer than the refusals they replace and about a sixth of the pin's.
+
+**Merged onto PF1002 and PF968 (12-04).** PF1002 as merged reads an end again only where `at_smooth_end` holds, and refuses a rollover the march does not build by name (`TraceError::RollOn`), with no fallback. The free end is read under its own up-front gate (`free_end_at`, its structural tests before the corner reading), each end keeping which gate let it in, so `before_cap` is asked only at smooth ends and `splits` only at free ends. A free-end piece the march does not build is refused as `RollOn` too, as PF1002's are. PF968's derived bound in `a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both` is kept as merged. With PF968's marched curves the round of 1 moved from 8e-10 to 4.5e-7 off the pin upright (33230.7981502385 against 33230.7981497850; turned 1.4e-7, mirrored 9e-8) and the round of 1.2 to 5.1e-7 (33230.3345359629 against 33230.3345354557). With PF968's scx-ssi and scx-surface reverted on this tree the round of 1 is back within 3e-7, so it is that change, not this one. `a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front` therefore bounds its rounds as PF968's ruling does the step's (the resolution times the area the blend made, about 8.4e-5 and 1.0e-4; no new constant), and PF1009 is where 3e-7 comes back. The chamfers moved nearer the pin: 33229.3551109497 at 1 and 33228.3022219468 at 1.2 upright, against the pin's 33229.3551109495 and 33228.3022219466.
+
+**Not in this row.** PF1008 (the reach retry up front). PF996 (PF899's split past the contact). The smooth front of radius 6 and the crease front (`an_edge_between_two_surfaces_is_not_taken_for_a_split`) are still refused, so their expectation is unchanged; the pin's run on those bodies was not had (its extrude refused both profiles as written).
+
+Sampled: none. Solidcore bugs: none new.
 ## PF982 as built (2026-12-04): a line rim between two other faces
 
 **Cause.** At the end of a line rim between two other faces (the side turning into a round, the top bending down, both tangent at the vertex) scx capped the blend: `plan::end_at` read the end as `AtSmooth` wherever the edge past the vertex ran on smoothly (an exact ellipse under a bend of 10), and `free_cap` (BL14i, BL38a) took the two-end-face end with a curved end face where it was read `OnEndFace` (a fitted edge under a bend of 30). The pin does neither. Its `continuing_edges` (blend_corner/end.rs) takes an edge run on only `along_its_face`, sharing a face with the blended edge; and its nx1 end (`make_nx1_corner_topology`, `finish_nx1_end`) with both side edges the same, bending as the round's edge does or smooth, runs the blend on and cuts it by both end faces (BL14h's corner, the "same sides" rule recorded under PF923).
