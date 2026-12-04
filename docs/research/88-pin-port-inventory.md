@@ -17627,6 +17627,62 @@ Sampled: none. Solidcore bugs: none new.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
 
+## PF989 as built (2026-12-04): a ledge round as wide as the base
+
+**The case.** 12342 as in PF978: a wall 4 wide (x from 16 to 20) on a base 7 wide (x from 16 to 23), the ledge's top at z = -40. The wall's upright edge at (20, 20) is rounded 1 and the ledge's at (23, 20) is rounded 7, as wide as the base. Solidcore builds 9405.831822927443, 11/25/16, its check clean. scx refused it: `Blocked` upright, and `Interacts` turned or mirrored (`Corner` before later merges).
+
+**Cause.** There were two causes.
+
+- At 7 the ledge round's rail on the front face lies along the base's far edge at x = 16. That is PF835's rest (`trace/rest.rs`): the round is read as off the face. But `rests` took the front face as used up, because it checked the face's vertices only across the rail. The front face is L-shaped (the wall's front runs on up to z = 2), so every vertex lay within that band, though the face runs far past the rail along the edge.
+  - Upright, nothing read the rest, the first foot fell inside by rounding, and the ledge's round alone was refused (`RunOut`).
+  - Turned or mirrored, the foot fell outside, and the round alone was built off its face.
+- Off its face, the pair goes to the crease trim. The wall's round also runs on the front face, so every two regions must be proved apart. The two rounds' end cuts lie on the ledge's top from either side. But `apart` took two cuts on one end face only where PF978's `meet` or PF899b's `covered` proof had flagged one of them.
+
+**What scx does now.**
+
+- `rests` takes a face as used up only where its vertices also lie within the rail's span along the edge, within the zone.
+- `apart` takes any two cuts on one planar end face, coplanar within the gap and facing apart (`back_to_back`), whatever entry made them. Each region lies in its own closed half-space of that plane (`region` refuses cuts that cross inside it), so the two share only the plane. The Booleans then take each away in turn, as the pin's overflow passes do (the ledge's round first, then the wall's).
+- `Cut`'s `met` and `covered` flags had no other reader and are removed.
+
+**Volumes.** The closed form is PF978's, `9520 - 42 taken(w, 4) - 10 taken(l, 7)`, with `taken` clipped at the face's width. Every case below was run upright, turned and mirrored, in both orders, with the full check and the contract (`over_ledge.rs`, `a_ledge_round_as_wide_as_the_base`).
+
+| Wall, ledge | Closed form | Solidcore | scx | Counts (both) | Before |
+|---|---|---|---|---|---|
+| 1, 7 (the row) | 9405.831822927443 | 9405.831822927443 | 9405.831822927443 | 11/25/16 | refused |
+| 1, 7.01 | 9405.531165992119 | 9405.531165992117 | 9405.531165992117 | 11/25/16 | refused |
+| 5, 7 | 9190.921694020253 | 9190.921694020253 | 9190.921694020253 | 9/21/14 | built, same |
+| 7 alone | 9414.84510006475 | 9414.84510006475 | 9414.845100064751 | 10/22/14 | refused upright |
+
+**Builds where the pin refuses** (ruled 2026-12-04, kept). A ledge round wider than the base, beside the wall's round, is cut at the base's back face. The two regions meet back to back on the ledge's top. scx builds these at the closed form with the check clean, where solidcore refuses them `NoRoom` (`a_ledge_round_wider_than_the_base_where_the_pin_finds_no_room`):
+
+| Wall, ledge | Closed form | scx | Counts | Solidcore |
+|---|---|---|---|---|
+| 5, 7.5 | 9175.390857192324 | 9175.390857192324 | 9/21/14 | `NoRoom` |
+| 5, 9 | 9123.74176005146 | 9123.74176005146 | 10/23/15 | `NoRoom` |
+| 1, 7.5 | 9390.300986099513 | 9390.300986099512 | 11/26/17 | `NoRoom` |
+| 1, 9 | 9338.65188895865 | 9338.65188895865 | 11/26/17 | `NoRoom` |
+
+**Tests changed on purpose.**
+
+- `a_leaning_wall_or_a_ledge_round_past_its_face_is_refused` is now `a_leaning_wall_is_refused`. Its ledge-round asserts (5 with 7.5 and 9, refused `Interacts`) are gone: those pairs now build, and the new test above holds them.
+- `either_side_of_two_rounds_that_run_out` drops its assert that 1 with 7.5 is refused, for the same reason.
+
+**Cost.** User instructions of one blend call, release, one core. Solidcore's figure is its call less the part's construction.
+
+| Wall, ledge | Before | After | Solidcore |
+|---|---|---|---|
+| 1, 7 (the row) | 87.4M (refused) | 32.8M | 344M |
+| 7 alone | 53.8M (refused) | 16.8M | 140M |
+| 5, 7 | 88.4M | 35.0M | 326M |
+| 1, 7.5 | 0.65M (refused) | 34.3M | 92.7M (refused) |
+| 1, 5 (PF978's meet) | 38.47M | 38.48M | 447M |
+| 1, 2 (insert) | 2.790M | 2.791M | 129M |
+
+The rest now reads the front face at 7 (it went down a longer route before), which is why 5 with 7 costs less. The fillet and blend-replay corpora cost the same before and after, within noise: 2228.66G and 2228.57G, and 733.58G and 733.57G.
+
+**Corpora.** No row moves.
+
+**Sampled.** None. **Solidcore bugs.** None new.
 ## PF933 as built (2026-12-04): unequal rounds turning at a sharp edge are mitred
 
 **Cause.** `corner::classify` sent a turn (two rounds meeting a sharp third edge) to the setback when its radii differed (`sizes` gave `UnequalSizes`), so `setback::turn_hole` filled it. The pin sets no corner back unless every edge at the vertex is blended (`classify_setback`, three or more edges, all of them in the solver). A turn has a sharp edge, so the pin mitres it whatever the radii, through `calc_nx2_vert_fillet_x_fillet` and `srf_srf_intersection` of the two rounds.
