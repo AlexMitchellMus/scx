@@ -375,7 +375,11 @@ impl Work<'_> {
                     Contact::Crossing => Ok((t, uv)),
                     Contact::Tangent => self.settled(&rim, t, uv),
                 }
-                .map(|(t, uv)| self.point(&rim, t, uv, contact)),
+                .and_then(|(t, uv)| {
+                    let uv = self.on_patch(&rim, t, uv)?;
+                    self.point(&rim, t, uv, contact);
+                    Ok(())
+                }),
                 CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => self.stretch(&rim, t),
                 CurveSurfaceHit::Overlap { t } => self.short(&rim, t),
             };
@@ -394,6 +398,16 @@ impl Work<'_> {
             on.s.invert(p, None, Some(&on.e), self.budget, self.stop)?
                 .into_foot();
         Ok((f.at, f.distance))
+    }
+
+    /// `uv`, where the side at `t` meets the other patch; the nearest point of the patch where
+    /// `uv` is past its end, within the tolerance: past the end of a part of a closed net that
+    /// starts at its seam, `uv` is at the net's other end, and is not the place of the corner.
+    fn on_patch(&mut self, rim: &Rim, t: f64, uv: Point2) -> Result<Point2, Cut> {
+        if rim.other.e.contains_point(uv, EFF_ZERO) {
+            return Ok(uv);
+        }
+        Ok(self.foot(rim.other, rim.curve.point(t))?.0)
     }
 
     /// Adds the side's point at `t`, met at `uv` of the other patch: not at a pole of either,
