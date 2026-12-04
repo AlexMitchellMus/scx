@@ -12,23 +12,16 @@
 //! rows past the side change with the step (the steps mirror the last), so no one curve
 //! carries every ask, as the Natural continuation's does.
 //!
-//! **Measured.** The length is the certified [`NurbsCurve::length_bracket`] of the grown
-//! surface's iso curve across the side at the box's middle, halved to `STOP d / 2` wide (the
-//! pin's `REL`). A bracket narrowed to that is measured to the stop; one held wider by its
-//! rounding ([`Short::Floor`]) is measured where it is at most `1e-6 d` wide (the pin's
-//! rounding part, `ROUNDING`), its width then the allowance; one the piece cap stopped
-//! ([`Short::Cap`]) is not measured (the pin's leaf that did not converge). The construction's
-//! own rounding bound ([`SideExtension::extension`]) must also be at most `1e-6 d`.
-//!
-//! The bracket is asked `REL` times the distance wide, and one short of the distance is asked
-//! again `REL` times its own length wide (the pin's enclosure is relative to the length it
-//! measures). The bracket's pieces are halved, so it closes slower than the pin's enclosure:
-//! past a length of about 8 on a curved cubic row it stops at its piece cap short of the
-//! stop, where the pin's still meets (a parity gap; see the length across a side, PT47).
+//! **Measured.** The length is the grown surface's length across the side at the box's
+//! middle, [`NurbsSurface::length_across_side`] (the pin's), its leaves cut to `REL = STOP / 2`
+//! of their own length. It is measured to the stop (the pin's `exact`) where every leaf
+//! converged, its truncation part is at most `STOP d` and its rounding part at most `1e-6 d`
+//! (`ROUNDING`); the construction's own rounding bound ([`SideExtension::extension`]) must
+//! also be at most `1e-6 d`. A length past the measure's leaf budget
+//! ([`AcrossError::Leaves`]) is no measurement, as a leaf not converged.
 //!
 //! **Refusals**, each naming a distance that works where one was found (one extension of that
-//! length was measured to the stop; asking for it solves anew, and near the piece cap that
-//! ask may itself be refused naming a distance a little shorter):
+//! length was measured to the stop; asking for it solves anew):
 //! - a weight not positive past the side bounds the bracket; where even the longest positive
 //!   ask is short of `d`, [`SurfaceError::WeightVanishes`], naming the longest workable
 //!   distance found by backing off from it;
@@ -44,9 +37,9 @@
 //! | solidcore at the pin (`surface/extend.rs`) | here |
 //! |---|---|
 //! | `solve`, `reaches`, `finish`, `Moved`, `Asked`, `Try`, `Made` | [`solve`] and its private names |
-//! | `exact`, `Says`, `says`, `stop_allowance`, `workable` | [`exact`], [`Says`], [`says`], [`allowance`], [`workable`], on a [`Measured`] bracket |
+//! | `exact`, `Says`, `says`, `stop_allowance`, `workable` | [`exact`], [`Says`], [`says`], [`allowance`], [`workable`], on an [`Across`] |
 //! | `below_resolution`, `below_least_step` | [`below_least_step`] |
-//! | `Surface::length_across_side` (the `Across` enclosure, its truncation and rounding parts) | [`measure`]: the iso curve's certified length bracket, its width the parts |
+//! | `Surface::length_across_side` (the `Across` enclosure, its truncation and rounding parts) | [`NurbsSurface::length_across_side`] on the grown surface |
 //! | `keeps` (the source's net kept bit for bit) | not here: [`SideRows::grown`] keeps it, tested there |
 
 // `!(lo < m && m < hi)` is the test that stops on a NaN too, as the pin's.
@@ -57,10 +50,9 @@ use std::sync::Arc;
 
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs::arc_length::ArcLengthError;
-use scx_nurbs::length::{LengthError, Short};
 use scx_nurbs_surface::{
-    Boundary, ExactContinuity, Growth, NurbsSurface, ParamAxis, SideExtension, SideRows,
+    Across, AcrossError, Boundary, ExactContinuity, Growth, NurbsSurface, ParamAxis, SideExtension,
+    SideRows,
 };
 
 use super::{ByDistance, ContinueAs, Continuity, Extended, Joint};
@@ -85,57 +77,30 @@ const BACK_OFFS: usize = 30;
 /// The pin's `BISECTIONS`: halvings to find the longest positive or workable ask.
 const BISECTIONS: usize = 60;
 
-/// A length across measured: its certified bracket and why it is wider than asked.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Measured {
-    lower: f64,
-    upper: f64,
-    short: Option<Short>,
-}
-
-impl Measured {
-    fn mid(&self) -> f64 {
-        0.5 * (self.lower + self.upper)
-    }
-
-    /// Every piece converged (the pin's `converged`): narrowed as asked, or held by its
-    /// rounding alone.
-    fn converged(&self) -> bool {
-        self.short != Some(Short::Cap)
-    }
-}
-
 /// An extension made: its surface (none where its net overflowed) and the construction's
 /// rounding bound (infinite: none).
 type Made = (Option<SideExtension>, f64);
 
 /// An ask made: the ask, its extension and its length (none: not measured).
-type Asked = (f64, Made, Option<Measured>);
+type Asked = (f64, Made, Option<Across>);
 
 /// An ask and its length's middle less the distance.
 type Try = Option<(f64, f64)>;
 
 /// Whether a length `b` of an extension whose bound is `extension` is measured to the stop at
-/// `d` (the pin's `exact`): converged, held by rounding at most `1e-6 d`, and the bound at most
-/// `1e-6 d`.
-fn exact(b: &Measured, extension: f64, d: f64) -> bool {
-    let rounding = match b.short {
-        None => 0.0,
-        Some(Short::Floor) => b.upper - b.lower,
-        Some(Short::Cap) => return false,
-    };
-    rounding <= ROUNDING * d && extension <= ROUNDING * d
+/// `d` (the pin's `exact`): every leaf converged, its truncation part at most `STOP d`, and
+/// its rounding part and the bound each at most `1e-6 d`.
+fn exact(b: &Across, extension: f64, d: f64) -> bool {
+    b.converged
+        && b.truncation <= STOP * d
+        && b.rounding <= ROUNDING * d
+        && extension <= ROUNDING * d
 }
 
 /// How near `d` a length counts as at `d` (the pin's `stop_allowance`): the stop, or the
-/// bracket's own width where its rounding holds it wider.
-fn allowance(b: &Measured, d: f64) -> f64 {
-    let held = if b.short.is_some() {
-        b.upper - b.lower
-    } else {
-        0.0
-    };
-    (STOP * d).max(held)
+/// enclosure's own truncation and rounding parts where wider.
+fn allowance(b: &Across, d: f64) -> f64 {
+    (STOP * d).max(b.truncation + b.rounding)
 }
 
 /// What a length proves of the distance.
@@ -153,11 +118,11 @@ enum Says {
 
 /// What the length `b` (none: no measurement) of an extension whose bound is `extension`
 /// proves of `d` (the pin's `says`).
-fn says(b: Option<&Measured>, extension: f64, d: f64) -> Says {
+fn says(b: Option<&Across>, extension: f64, d: f64) -> Says {
     let Some(b) = b else {
         return Says::Unproved;
     };
-    if !b.converged() || !extension.is_finite() {
+    if !b.converged || !extension.is_finite() {
         return Says::Unproved;
     }
     let tol = allowance(b, d);
@@ -174,22 +139,22 @@ fn says(b: Option<&Measured>, extension: f64, d: f64) -> Says {
 
 /// The distance an ask works for, where its length is measured to the stop at its own lower
 /// end (the pin's `workable`): asking for that distance is met by this very extension.
-fn workable(b: Option<&Measured>, extension: f64) -> Option<f64> {
+fn workable(b: Option<&Across>, extension: f64) -> Option<f64> {
     let l = b?.lower;
     (l > 0.0 && says(b, extension, l) == Says::Met).then_some(l)
 }
 
 /// Whether the length `b` is measured and proved to reach `d` within its allowance (the pin's
 /// `reaches`): at the least step, the shortest the side carries.
-fn reaches(b: Option<&Measured>, extension: f64, d: f64) -> bool {
-    b.is_some_and(|b| b.converged() && extension.is_finite() && b.lower >= d - allowance(b, d))
+fn reaches(b: Option<&Across>, extension: f64, d: f64) -> bool {
+    b.is_some_and(|b| b.converged && extension.is_finite() && b.lower >= d - allowance(b, d))
 }
 
 /// The side's least step made and measured is proved past `d` (the pin's `below_least_step`
 /// with `below_resolution`).
 fn below_least_step(
     made: &dyn Fn(f64) -> Result<Option<Made>>,
-    across: &dyn Fn(&Made) -> Result<Option<Measured>>,
+    across: &dyn Fn(&Made) -> Result<Option<Across>>,
     least: f64,
     d: f64,
 ) -> Result<bool> {
@@ -209,15 +174,15 @@ fn below_least_step(
 #[allow(clippy::too_many_lines)]
 fn solve(
     made: &dyn Fn(f64) -> Result<Option<Made>>,
-    across: &dyn Fn(&Made) -> Result<Option<Measured>>,
+    across: &dyn Fn(&Made) -> Result<Option<Across>>,
     least: f64,
     range: f64,
     d: f64,
-) -> Result<(Made, Measured)> {
+) -> Result<(Made, Across)> {
     if below_least_step(made, across, least, d)? {
         return Err(SurfaceError::BelowLeastStep { distance: d });
     }
-    let finish = |s: Made, b: Option<Measured>| -> Result<(Made, Measured)> {
+    let finish = |s: Made, b: Option<Across>| -> Result<(Made, Across)> {
         let b = b.ok_or(SurfaceError::Defect {
             reason: "a length met is a length measured",
         })?;
@@ -480,18 +445,14 @@ pub(super) fn by_distance(
     let high = is_high(side);
     let rows = SideRows::of(n, side)?;
     let end = rows.end()?;
-    let (span, along) = match axis {
-        ParamAxis::U => (dom.x_interval(), dom.y_interval().mid()),
-        ParamAxis::V => (dom.y_interval(), dom.x_interval().mid()),
+    let span = match axis {
+        ParamAxis::U => dom.x_interval(),
+        ParamAxis::V => dom.y_interval(),
     };
     let at = if high { span.max() } else { span.min() };
     if at.partial_cmp(&end) != Some(Ordering::Equal) {
         return Err(SurfaceError::SideNotAtFormEnd { at, end });
     }
-    let other = match axis {
-        ParamAxis::U => ParamAxis::V,
-        ParamAxis::V => ParamAxis::U,
-    };
     let made = |product: bool, e: f64| -> Result<Option<Made>> {
         let grown = if product {
             rows.ruled_product(e)?
@@ -509,40 +470,15 @@ pub(super) fn by_distance(
             Growth::Unproved => Some((None, f64::INFINITY)),
         })
     };
-    let across = |m: &Made| -> Result<Option<Measured>> {
+    let across = |m: &Made| -> Result<Option<Across>> {
         let Some(x) = &m.0 else {
             return Ok(None);
         };
-        let iso = x.surface.iso(other, along)?;
-        let have = iso.domain();
-        let range = if high {
-            Extent1d::new(end, have.max())
-        } else {
-            Extent1d::new(have.min(), end)
-        }
-        .ok_or(SurfaceError::Defect {
-            reason: "a grown surface's iso curve reaches past the side",
-        })?;
-        // the pin's enclosure is relative to the length measured: one short of the distance
-        // is narrowed again to its own length's share, so the distance it works for is
-        // measured to the stop at that length
-        let bracket = iso.length_bracket(range, REL * distance).and_then(|b| {
-            let own = REL * b.lower;
-            if b.lower > 0.0 && own < REL * distance && b.width() > own {
-                iso.length_bracket(range, own)
-            } else {
-                Ok(b)
-            }
-        });
-        match bracket {
-            Ok(b) => Ok(Some(Measured {
-                lower: b.lower,
-                upper: b.upper,
-                short: b.short,
-            })),
-            // a piece with no certified points: no measurement, as a leaf not converged
-            Err(LengthError::Span { .. }) => Ok(None),
-            Err(e) => Err(SurfaceError::Across(ArcLengthError::Bracket(e))),
+        match x.surface.length_across_side(&dom, side, REL) {
+            Ok(b) => Ok(Some(b)),
+            // past the measure's leaf budget: no measurement, as a leaf not converged
+            Err(AcrossError::Leaves) => Ok(None),
+            Err(e) => Err(SurfaceError::AcrossSide(e)),
         }
     };
     let least = rows.least_step()?;
@@ -615,49 +551,65 @@ pub(super) fn by_distance(
 mod tests {
     use super::*;
 
-    fn m(lower: f64, upper: f64, short: Option<Short>) -> Measured {
-        Measured {
+    /// A length with its enclosure, its truncation and rounding parts, and whether every
+    /// leaf converged.
+    fn m(lower: f64, upper: f64, truncation: f64, rounding: f64, converged: bool) -> Across {
+        Across {
             lower,
             upper,
-            short,
+            truncation,
+            rounding,
+            converged,
+            resolution: 0.0,
         }
     }
 
-    /// The pin's `says` and `workable` on the bracket's parts: met within the stop, short,
-    /// past, and a bracket the piece cap stopped unproved; rounding held to `1e-6 d`.
+    /// An exact length of `x`.
+    fn at(x: f64) -> Across {
+        m(x, x, 0.0, 0.0, true)
+    }
+
+    /// The pin's `says` and `workable` on the enclosure's parts: met within the stop, short,
+    /// past, and a length whose leaves did not converge unproved; the truncation part held to
+    /// the stop and the rounding part to `1e-6 d`.
     #[test]
     fn a_length_says_met_short_past_or_unproved() {
         let d = 2.0;
         assert_eq!(
-            says(Some(&m(2.0 - 1e-10, 2.0 + 1e-10, None)), 0.0, d),
+            says(Some(&m(2.0 - 1e-10, 2.0 + 1e-10, 2e-10, 0.0, true)), 0.0, d),
             Says::Met
         );
-        assert!(matches!(says(Some(&m(1.0, 1.0, None)), 0.0, d), Says::Short(f) if f == -1.0));
-        assert!(matches!(says(Some(&m(3.0, 3.0, None)), 0.0, d), Says::Past(f) if f == 1.0));
+        assert!(matches!(says(Some(&at(1.0)), 0.0, d), Says::Short(f) if f == -1.0));
+        assert!(matches!(says(Some(&at(3.0)), 0.0, d), Says::Past(f) if f == 1.0));
         assert_eq!(
-            says(Some(&m(1.9, 2.1, Some(Short::Cap))), 0.0, d),
+            says(Some(&m(1.9, 2.1, 0.0, 0.0, false)), 0.0, d),
             Says::Unproved
         );
         assert_eq!(says(None, 0.0, d), Says::Unproved);
-        // held by rounding: met where the width is at most 1e-6 d, unproved past it
+        // the rounding part: met where it is at most 1e-6 d, its width then the allowance
         assert_eq!(
-            says(Some(&m(2.0 - 1e-7, 2.0 + 1e-7, Some(Short::Floor))), 0.0, d),
+            says(Some(&m(2.0 - 1e-7, 2.0 + 1e-7, 0.0, 2e-7, true)), 0.0, d),
             Says::Met
         );
         assert_eq!(
-            says(Some(&m(2.0 - 1e-5, 2.0 + 1e-5, Some(Short::Floor))), 0.0, d),
+            says(Some(&m(2.0 - 1e-5, 2.0 + 1e-5, 0.0, 2e-5, true)), 0.0, d),
+            Says::Unproved
+        );
+        // the truncation part past the stop is not measured to it
+        assert_eq!(
+            says(Some(&m(2.0 - 1e-8, 2.0 + 1e-8, 2e-8, 0.0, true)), 0.0, d),
             Says::Unproved
         );
         // the construction's bound counts as rounding
-        assert_eq!(says(Some(&m(2.0, 2.0, None)), 1e-5, d), Says::Unproved);
-        assert_eq!(
-            says(Some(&m(2.0, 2.0, None)), f64::INFINITY, d),
-            Says::Unproved
-        );
+        assert_eq!(says(Some(&at(2.0)), 1e-5, d), Says::Unproved);
+        assert_eq!(says(Some(&at(2.0)), f64::INFINITY, d), Says::Unproved);
         // a workable distance is the lower end, met by the same extension
-        assert_eq!(workable(Some(&m(1.0, 1.0 + 1e-10, None)), 0.0), Some(1.0));
-        assert_eq!(workable(Some(&m(1.0, 1.1, Some(Short::Cap))), 0.0), None);
-        assert!(reaches(Some(&m(2.0, 2.5, None)), 0.0, d));
-        assert!(!reaches(Some(&m(1.0, 2.5, None)), 0.0, d));
+        assert_eq!(
+            workable(Some(&m(1.0, 1.0 + 1e-10, 1e-10, 0.0, true)), 0.0),
+            Some(1.0)
+        );
+        assert_eq!(workable(Some(&m(1.0, 1.1, 0.0, 0.0, false)), 0.0), None);
+        assert!(reaches(Some(&m(2.0, 2.5, 0.5, 0.0, true)), 0.0, d));
+        assert!(!reaches(Some(&m(1.0, 2.5, 1.5, 0.0, true)), 0.0, d));
     }
 }

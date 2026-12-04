@@ -46,10 +46,15 @@
 //!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
 //!   surfaces with paired lines are;
 //! - [`NurbsSurface::extended_side`]: a side extended by a G1, G2 or ruled continuation.
+//! - [`NurbsSurface::length_across_side`]: how far a surface runs past one side of a box,
+//!   as a certified enclosure ([`across`], PT47).
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
+pub mod across;
+#[cfg(test)]
+mod across_tests;
 mod bernstein;
 pub mod closure;
 mod collapse;
@@ -93,6 +98,7 @@ pub mod sweeps;
 mod sweeps_tests;
 mod toward;
 
+pub use across::{Across, AcrossError};
 pub use bernstein::BernsteinForm;
 pub use collapse::{Collapse, ON_RANGE_SLACK, OntoKnots, PoleNormal, RATIONAL_BOUND_LEVELS};
 pub use compatible::CompatibleSurfaces;
