@@ -15,10 +15,11 @@
 //! inside its edge's reach, records its certified distance ([`standing_off`]), and one not proved
 //! within it is refused, [`PcurveWriteError::PastReach`]; `None` is only for one exact up to
 //! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
-//! lifting check runs at the approximation tolerance, half the zone, so the check's
-//! sampling (9 parameters; a sinusoidal miss between two of them is at most
-//! `1 / cos(pi / 8)` of the larger sampled one) still leaves the pcurve within the zone
-//! everywhere.
+//! lifting check runs at the approximation tolerance, half the zone, at 9 parameters. A line
+//! or a conic misses sinusoidally, at most `1 / cos(pi / 8)` of the larger sampled miss between
+//! two of them, so its pcurve is within the zone everywhere. A spline may do anything there: on
+//! an analytic surface it is bounded over the whole edge ([`between_samples`]), and one that no
+//! bound decides owes [`Owed::CurveOnSurface`].
 //!
 //! The rules it keeps (07 §3 rule 5, 63 §6.7, the checks of [`finish`](crate::finish)):
 //!
@@ -51,7 +52,7 @@ use std::sync::Arc;
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -64,7 +65,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
-    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve, standing_of,
+    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_off_plane, spline_pcurve,
+    standing_of,
 };
 
 use crate::document::Document;
@@ -702,6 +704,10 @@ impl Draft {
                                     };
                                     certified(gap)
                                 }
+                                // On it at the samples: a spline may leave it between them.
+                                Standing::Exact if bound.is_none() && proof.is_none() => {
+                                    between_bound(edge, surface, &pc, curve, interval, zone, re)?
+                                }
                                 _ => bound,
                             };
                             (pc, false, bound, proof)
@@ -1075,22 +1081,7 @@ fn standing_off(
     zone: f64,
     re: f64,
 ) -> Result<Length, PcurveWriteError> {
-    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
-    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
-    /// search that runs out is refused below, not recorded.
-    const WORK: u64 = 4096;
-    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
-    /// points, or one closed bound) before it can bound anything, and a traced edge may have
-    /// tens of thousands.
-    const PER_KNOT: u64 = 8;
-    let knots = match curve {
-        Curve::Nurbs(n) => n.knots().len(),
-        _ => 0,
-    } + match pc {
-        Curve2::Nurbs(n) => n.knots().len(),
-        _ => 0,
-    };
-    let work = WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64));
+    let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let search = |aim| {
@@ -1114,6 +1105,123 @@ fn standing_off(
     } else {
         Err(PcurveWriteError::PastReach { edge, gap })
     }
+}
+
+/// The points a use's gap search evaluates at most.
+fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
+    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
+    /// search that runs out gives no bound.
+    const WORK: u64 = 4096;
+    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
+    /// points, or one closed bound) before it can bound anything, and a traced edge may have
+    /// tens of thousands.
+    const PER_KNOT: u64 = 8;
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    } + match pc {
+        Curve2::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    };
+    WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64))
+}
+
+/// How a spline edge on an analytic surface stands to a pcurve that meets it to rounding at
+/// the samples of [`Standing::Exact`], between them ([`between_samples`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Between {
+    /// Within a thousandth of the zone of it everywhere, the width a line or conic's own gap
+    /// is searched to, or not a spline on an analytic surface.
+    Exact,
+    /// Proved within this distance of it.
+    Within(Length),
+    /// Proved farther from it than the reach at some point.
+    Off(Bracket),
+    /// Neither: the search ended first.
+    Undecided,
+}
+
+/// Whether `curve` stays within `reach` of `pc`'s image on `surface` over all of `over`,
+/// for a pcurve found on it at samples alone (research 91, row 1). Nine samples say nothing
+/// of a spline between them, which has as many freedoms as control points. A spline on a
+/// plane is bounded by its control points, any other by [`pcurve_edge_gap`].
+#[must_use]
+pub fn between_samples(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    zone: Length,
+    reach: Length,
+) -> Between {
+    if !matches!(curve, Curve::Nurbs(_))
+        || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_))
+    {
+        return Between::Exact;
+    }
+    let (zone, reach) = (zone.mm(), reach.mm());
+    let fine = zone / 1024.0;
+    let judge = |upper: f64| {
+        if upper <= fine {
+            Some(Between::Exact)
+        } else if upper <= reach {
+            Some(Between::Within(Length::from_mm(upper)))
+        } else {
+            None
+        }
+    };
+    if let Surface::Plane(plane) = surface
+        && let Some(found) = spline_off_plane(curve, pc, plane, over).and_then(|d| judge(d.mm()))
+    {
+        return found;
+    }
+    let aim = Aim::Decide {
+        allowance: fine,
+        width: zone / 64.0,
+    };
+    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+    match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
+        Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => match judge(gap.upper()) {
+            Some(found) => found,
+            None if gap.lower() > reach => Between::Off(gap),
+            None => Between::Undecided,
+        },
+        Err(_) => Between::Undecided,
+    }
+}
+
+/// The record of a use whose curve is on its pcurve at the samples ([`between_samples`]).
+///
+/// # Errors
+///
+/// [`PcurveWriteError::PastReach`] for a curve proved past the edge's reach `re` between them.
+fn between_bound(
+    edge: EdgeId,
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    re: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    let [zone, reach] = [zone, re].map(Length::from_mm);
+    match between_samples(surface, pc, curve, interval, zone, reach) {
+        Between::Exact => Ok(None),
+        Between::Within(gap) => Ok(certified(gap)),
+        Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
+        Between::Undecided => Ok(undecided(reach)),
+    }
+}
+
+/// The record of a use whose curve was seen within `reach` of its pcurve at samples and
+/// proved neither there nor off it between them ([`Between::Undecided`]).
+#[must_use]
+pub fn undecided(reach: Length) -> Option<Arc<Recorded>> {
+    let basis = Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    };
+    Accuracy::new(reach).map(|acc| Arc::new(Recorded { acc, basis }))
 }
 
 /// A use's record of a certified gap.
@@ -1142,7 +1250,7 @@ fn given_bound(
         return Ok(g.bound.clone());
     }
     match standing_of(&g.pcurve, curve, surface, interval) {
-        Standing::Exact => Ok(None),
+        Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, re),
         Standing::Near => {
             standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, re).map(certified)
         }

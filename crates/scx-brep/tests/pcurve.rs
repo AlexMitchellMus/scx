@@ -20,12 +20,13 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Given,
+    Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Given,
     PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    between_samples, undecided,
 };
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1287,4 +1288,110 @@ fn a_first_loop_wound_clockwise_is_refused() {
         d.exact_face_loops(&plane, &[hole], &doc).unwrap_err(),
         PcurveWriteError::Reversed { lp: 0 }
     );
+}
+
+/// A closed spline through `pts`, of degree `p` and clamped.
+fn spline(p: usize, pts: Vec<[f64; 3]>) -> Curve {
+    let n = pts.len();
+    let mut knots = vec![0.0; p];
+    knots.extend(
+        (0..=n - p).map(|k| {
+            f64::from(u32::try_from(k).unwrap()) / f64::from(u32::try_from(n - p).unwrap())
+        }),
+    );
+    knots.extend(vec![1.0; p]);
+    let knots = KnotVector::new(p, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+}
+
+/// A spline on its surface at the nine samples its pcurve is checked at, and off it between
+/// them (research 91, row 1): inside the zone its use records the proved distance, past it
+/// the body is refused, and one that lies on the surface has no record.
+#[test]
+fn a_spline_off_its_surface_between_samples_is_recorded_or_refused() {
+    for f in frames() {
+        let plane = Surface::Plane(Plane::new(f));
+        let wall = Surface::Cylinder(Cylinder::new(f, mm(10.0), Sense::Forward).unwrap());
+        // 16 straight pieces, the odd corners `h` off the surface: a ring on the plane, a
+        // ruling of the wall run up and back
+        let ring = |h: f64| {
+            let at = |k: i32| {
+                let (s, c) = fmath::sin_cos(TAU * f64::from(k % 16) / 16.0);
+                let up = if k % 2 == 1 { h } else { 0.0 };
+                let p = f.origin() + *f.x() * c + f.z().cross(*f.x()) * s + *f.z() * up;
+                [p.x, p.y, p.z]
+            };
+            spline(1, (0..=16).map(at).collect())
+        };
+        let ruling = |h: f64| {
+            let at = |k: i32| {
+                let out = if k % 2 == 1 { h } else { 0.0 };
+                let p = f.origin() + *f.x() * (10.0 + out) + *f.z() * f64::from(k);
+                [p.x, p.y, p.z]
+            };
+            spline(1, (0..=16).map(at).collect())
+        };
+        let written = |s: &Surface, c: Curve| {
+            let (mut d, _) = solid();
+            let v = [0.0, 1.0].map(|t| vertex(&mut d, c.point(t)));
+            let v = if c.point(0.0) == c.point(1.0) {
+                [v[0]; 2]
+            } else {
+                v
+            };
+            let e = edge(&mut d, c, span(0.0, 1.0), v);
+            d.exact_loops(s, &[vec![(e, FWD), (e, REV)]], &doc())
+                .map(|recs| recs[0].uses[0].bound.clone())
+        };
+        for (s, at) in [(&plane, &ring as &dyn Fn(f64) -> Curve), (&wall, &ruling)] {
+            assert_eq!(written(s, at(0.0)), Ok(None), "{s:?}");
+            let r = written(s, at(3e-6)).unwrap().unwrap();
+            let got = r.acc.length().mm();
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            assert!((3e-6 * (1.0 - 1e-6)..3.01e-6).contains(&got), "{got}");
+            let off = written(s, at(1.0));
+            assert!(
+                matches!(off, Err(PcurveWriteError::PastReach { .. })),
+                "{off:?}"
+            );
+        }
+    }
+}
+
+/// A spline that neither proof decides owes [`Owed::CurveOnSurface`]: a rosette of 400 waves
+/// on a plane whose pcurve is a hair from the curve's own projection, so its control points
+/// say nothing of it, and the search ends on its limit with no point off the plane.
+#[test]
+fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
+    let plane = Plane::new(Frame::WORLD);
+    let n = 4000;
+    let pts: Vec<[f64; 3]> = (0..=n)
+        .map(|k| {
+            let a = TAU * f64::from(k % n) / f64::from(n);
+            let r = 1000.0 + 50.0 * fmath::sin_cos(400.0 * a).0;
+            let (s, c) = fmath::sin_cos(a);
+            [r * c, r * s, 0.0]
+        })
+        .collect();
+    let c = spline(3, pts);
+    let s = Surface::Plane(plane);
+    let pc = pcurve_of(&c, &s, span(0.0, 1.0), doc().resolution()).unwrap();
+    let zone = doc().resolution().zone();
+    let own = between_samples(&s, &pc, &c, span(0.0, 1.0), zone, zone);
+    assert_eq!(own, Between::Exact);
+    let Curve2::Nurbs(n) = &pc else {
+        panic!("{pc:?}")
+    };
+    let mut pts = n.points().to_vec();
+    pts[5][0] = pts[5][0].next_up();
+    let hair = NurbsCurve::new(KnotVector::new(3, n.knots().to_vec()).unwrap(), pts, None).unwrap();
+    let hair = Curve2::Nurbs(Arc::new(hair));
+    let got = between_samples(&s, &hair, &c, span(0.0, 1.0), zone, zone);
+    assert_eq!(got, Between::Undecided);
+    // its record
+    let r = undecided(zone).unwrap();
+    let basis = Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    };
+    assert_eq!((r.acc.length(), r.basis), (zone, basis));
 }

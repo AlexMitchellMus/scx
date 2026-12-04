@@ -460,6 +460,52 @@ fn lifted(
     })
 }
 
+/// Whether `pc` is `curve`'s own projection onto `plane`, bit for bit as [`pcurve_of`] makes it.
+#[must_use]
+pub fn is_projection(curve: &Curve, pc: &Curve2, plane: &Plane) -> bool {
+    on_plane(curve, plane).as_ref() == Some(pc)
+}
+
+/// How far a spline `curve` stands from `pc`'s image on `plane` over `over`, at most, where
+/// `pc` is the curve's own projection as [`pcurve_of`] makes it; `None` for any other pcurve,
+/// or a curve that is no spline with positive weights. The gap is then the curve's height
+/// over the plane, and each span lies in the hull of its own control points.
+#[must_use]
+pub fn spline_off_plane(
+    curve: &Curve,
+    pc: &Curve2,
+    plane: &Plane,
+    over: Extent1d,
+) -> Option<Length> {
+    let Curve::Nurbs(c) = curve else {
+        return None;
+    };
+    if !is_projection(curve, pc, plane) || c.weights().is_some_and(|w| !w.iter().all(|w| *w > 0.0))
+    {
+        return None;
+    }
+    let (o, z) = (plane.frame().origin(), *plane.frame().z());
+    let (knots, p) = (c.knots(), c.degree());
+    let (mut far, mut size) = (0.0_f64, o.x.abs().max(o.y.abs()).max(o.z.abs()));
+    let mut seen = false;
+    for (k, w) in knots.windows(2).enumerate() {
+        let &[a, b] = w else {
+            continue;
+        };
+        if !(a < b && b > over.min() && a < over.max()) {
+            continue;
+        }
+        for q in c.points().get(k.checked_sub(p)?..=k)? {
+            seen = true;
+            far = far.max((Point3::new(q[0], q[1], q[2]) - o).dot(z).abs());
+            size = q.iter().fold(size, |m, x| m.max(x.abs()));
+        }
+    }
+    // The height's own rounding and that of the plane's axes.
+    let upper = far + gamma(64) * size;
+    (seen && upper.is_finite()).then(|| Length::from_mm(upper))
+}
+
 /// How a pcurve its caller already holds stands to `curve` over `over`, by the samples
 /// [`pcurve_standing`] takes. A miss that is not a number is [`Standing::Near`].
 #[must_use]
