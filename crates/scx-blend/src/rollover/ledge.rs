@@ -92,8 +92,8 @@ fn ledge(
     if !square || !ruled_along || !crate::corner::straight(body, ring.convex, tol) {
         return Ok(false);
     }
-    Ok(crate::corner::tangent_at(body, ring.seam, v, budget, stop)?
-        && !crate::corner::tangent_at(body, rim, v, budget, stop)?
+    Ok(crate::corner::smooth_at(body, ring.seam, v, budget, stop)?
+        && !crate::corner::smooth_at(body, rim, v, budget, stop)?
         && !matches!(
             character(body, rim, 0.0, budget, stop),
             Ok(Character::Sharp(Bend::Concave))

@@ -139,7 +139,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the traced rib from the exact intersection of the two surfaces (a Krawczyk box per station and a span bound between them), and over each whole step a bound of each pcurve, on its surface, from the rib's curve at the same parameter.
 - Pin method: `solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs:1961`)
-- Sites: 4: `scx-blend/src/geom.rs:3098 (marched_rib)`, `scx-blend/src/insert.rs:6124 (continuation)`, `scx-blend/src/turn.rs:791 (marched_mitre)`, `scx-blend/src/turn.rs:1800 (march_rounds)`
+- Sites: 4: `scx-blend/src/geom.rs:3114 (marched_rib)`, `scx-blend/src/insert.rs:6174 (continuation)`, `scx-blend/src/turn.rs:791 (marched_mitre)`, `scx-blend/src/turn.rs:1800 (march_rounds)`
 - Cases: 11: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16, fillets_count: 2708-fillet-curvature-continuous-angled-ends#3, fillets_count: 4369-fillet-boss-base-arc-running-out-at-outer-wall#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3
 
 ### `OverflowNotLine`
@@ -158,7 +158,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a period-aware rail certificate across the wrap, and the net's span certificates.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3503 (on_net)`, `scx-blend/src/trace.rs:1143 (run)`
+- Sites: 2: `scx-blend/src/geom.rs:3519 (on_net)`, `scx-blend/src/trace.rs:1145 (run)`
 - Cases: 7: fillets_count: 1213-round-end-circle-of-bent-tube#3, fillets_count: 15858-chamfer-spline-loft-larger-end-rim#4, fillets_count: 15858-round-circle-loft-larger-end-rim#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4, fillets_count: 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4, fillets_count: 15858-round-spline-loft-equal-sections-rim#4, fillets_count: 15858-round-spline-loft-larger-end-rim#4
 
 ### `RailsCross`
@@ -171,42 +171,42 @@ place leaves that table in the change that does.
 
 - Proof owed: the station system solved in the span's local frame (supports and spine moved by their centre), after which the centred certificate the pin uses (`blend::fillet_section::certificate`) closes as it does in place.
 - Pin method: `solidcore::blend::fillet_section::certificate::gn_certify_span_reusing` (`solidcore-kernel/src/blend/fillet_section/certificate.rs:4351`)
-- Sites: 1: `scx-blend/src/geom.rs:3515 (on_net)`
+- Sites: 1: `scx-blend/src/geom.rs:3531 (on_net)`
 - Cases: none
 
 ### `RibTangentEnd`
 
 - Proof owed: what `Owed::RibTrace` owes away from the end, the pcurves' bound over each whole step or span included, and a bound of the closing piece `[0, t*]` next to the end, where no Krawczyk box exists (the surfaces' normals agree there).
 - Pin method: `solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with` (`solidcore-blend/src/blend/fillet_geom/tangent_end_rib.rs:705`)
-- Sites: 3: `scx-blend/src/geom.rs:3096 (marched_rib)`, `scx-blend/src/turn.rs:787 (marched_mitre)`, `scx-blend/src/turn.rs:1798 (march_rounds)`
+- Sites: 3: `scx-blend/src/geom.rs:3112 (marched_rib)`, `scx-blend/src/turn.rs:787 (marched_mitre)`, `scx-blend/src/turn.rs:1798 (march_rounds)`
 - Cases: 26: blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.55, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.6, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.65, blend_replay_count: round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.7, fillets_count: 12060-round-circular-shoulder-between-tangent-walls#0, fillets_count: 12060-round-closed-shoulder-at-tangent-seam#0, fillets_count: 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3, fillets_count: 1207-fillet-bar-top-edge-after-boss-arc-round#3, fillets_count: 20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#12, fillets_count: 851-fillet-arc-and-upright#3, fillets_count: 851-fillet-top-front-and-arc#3, fillets_count: every-block-cylinder-crease-top-edge-after-arc-round-r1#3, fillets_count: every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain#3, fillets_count: every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain#3, fillets_count: report-drafted-peg-front-round-r2#3, fillets_count: report-fillet-bar-top-edge-running-tangent-into-cylinder#3, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5, fillets_count: report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3, fillets_count: report-fillet-concave-arc-bar-top-into-cylinder#3, fillets_count: report-peg-front-and-concave-rounds-together-r2#5, fillets_count: report-peg-front-and-concave-rounds-together-r5#5, fillets_count: report-peg-front-curvature-round-r2#3, fillets_count: report-peg-step-front-and-concave-rounds-together-r2#5, fillets_count: report-peg-step-front-round-r2#3
 
 ### `NurbsEdgeFoot`
 
 - Proof owed: the certificate that the contact's topology (on the edge versus crossing it) is what imprint builds.
 - Pin method: `solidcore::curve::curve::p6::Curve::drop_point` (`solidcore-kernel/src/curve/curve/p6.rs:687`)
-- Sites: 3: `scx-boolean/src/contact.rs:778 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:121 (record_sampled)`
+- Sites: 3: `scx-boolean/src/contact.rs:782 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:121 (record_sampled)`
 - Cases: 30: booleans_count: booleans/1195-text-cut-into-plate#6, booleans_count: booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9, booleans_count: booleans/3968-hole-as-wide-as-a-cones-top#6, booleans_count: booleans/4011-mirror-of-cut-under-wall#6, booleans_count: booleans/4431-tapered-text-cut-over-block-edge#6, booleans_count: booleans/4701-join-disc-on-tapered-ring#6, booleans_count: booleans/4825-tapered-pocket-with-small-corner-radius#6, booleans_count: booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6, booleans_count: crashes/4092-loft-ribs-rounded-pad-union-panics#6, booleans_count: crashes/4542-join-fluted-wall-on-revolved-base#6, booleans_count: ladder/04-spline-profiles/010-part-bezier-window#6, booleans_count: ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6, booleans_count: ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6, booleans_count: ladder/06-threads/017-external-m10-chamfered-tip#6, booleans_count: ladder/06-threads/018-external-m10-both-hands#6, booleans_count: ladder/06-threads/023-external-1-2-npt#6, booleans_count: ladder/06-threads/027-external-m10-chamfered-start#6, booleans_count: ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6, booleans_count: plastic/cov-plastic-assign-rule-overrides-the-active-rule#6, booleans_count: plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6, booleans_count: plastic/cov-rest-round-hollow-drafted#6, booleans_count: shell/391-deboss-text-on-flange-of-filleted-shelled-body#6, booleans_count: sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6, booleans_count: sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6, booleans_count: sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6, booleans_count: sweeps/396-loft-join-standing-on-a-box-face#6, booleans_count: sweeps/844-join-two-overlapping-swept-arc-walls#6, booleans_count: threads/2038-join-two-threaded-bodies#6, booleans_count: threads/20691-m1-thread-on-chamfered-1mm-boss#6, booleans_count: threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6
 
 ### `MitreNet`
 
 - Proof owed: each span's certificate (the Hermite bound of the certified net), which on NURBS supports takes about seventy times the spans the sampled fit needs.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 1: `scx-blend/src/geom.rs:3506 (on_net)`
+- Sites: 1: `scx-blend/src/geom.rs:3522 (on_net)`
 - Cases: 12: blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.002, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.02, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.05, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.1, blend_replay_count: blend.rs::a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins#d0.2, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.002, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.02, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.05, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.1, blend_replay_count: blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2, fillets_count: 12034-round-loft-square-to-circle-circular-rim#0, fillets_count: 3779-fillet-all-spline-spans#3
 
 ### `TracedSpan`
 
 - Proof owed: a certified bound of the branch at half the zone, span by span (the march's Krawczyk test and residual enclosures closed on the spans that stop short today, beside a node or on a long rational span).
 - Pin method: `solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy` (`solidcore-kernel/src/intersect/surface_intersector/p1.rs:1392`)
-- Sites: 2: `scx-local/src/replace.rs:911 (record)`, `scx-ssi/src/general/sampled.rs:554 (sampled_deviation)`
+- Sites: 2: `scx-local/src/replace.rs:911 (record)`, `scx-ssi/src/general/sampled.rs:701 (sampled_deviation)`
 - Cases: 1: offset_replay_count: cone-side-broken-by-a-hole-shell-in-2-open-bottom
 
 ### `SideFaceTurn`
 
 - Proof owed: a certified bound of the marched cut from the two exact surfaces (a Krawczyk box per station and a span bound between them, as `Owed::RibTrace`).
 - Pin method: `solidcore::blend::fillet_geom::p5::FilletBrep::calc_fillet_int_side_face_with_context_and_error_info` (`solidcore-blend/src/blend/fillet_geom/p5.rs:1740`)
-- Sites: 1: `scx-blend/src/corner.rs:3432 (side_turn)`
+- Sites: 1: `scx-blend/src/corner.rs:3497 (side_turn)`
 - Cases: 2: blend_replay_count: boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet, fillets_count: 851-fillet-top-front-and-upright#3
 
 ### `MatchSeam`
@@ -269,7 +269,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the rails' certificate at about the pin's step, the station system enclosed in the support's local frame about the span so the far centre cancels.
 - Pin method: `solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy` (`solidcore-blend/src/blend/fillet_intersector.rs:1414`)
-- Sites: 2: `scx-blend/src/geom.rs:3500 (on_net)`, `scx-blend/src/trace.rs:1422 (march_run)`
+- Sites: 2: `scx-blend/src/geom.rs:3516 (on_net)`, `scx-blend/src/trace.rs:1424 (march_run)`
 - Cases: 1: fillets_count: 14755-round-between-cone-and-plane-chamfers#0
 
 ### `ProjectFit`
@@ -337,9 +337,9 @@ place leaves that table in the change that does.
 
 ### `TangentContact`
 
-- Proof owed: a certified bound of the branch at the tangency (the zero set's two branches enclosed through the node, or the contact line's distance from both surfaces), where no Krawczyk box exists.
+- Proof owed: a certified bound of the branch at the tangency (the zero set's two branches enclosed through the node, or the contact line's distance from both surfaces), where no Krawczyk box exists. On a branch proved a tangency a span end is placed by the contact solve instead of the crossing solve (row `PF692`, `scx_ssi::general::refit`): the surface points there are within a sixteenth of the approximation tolerance of each other as computed. The pin places it by `SurfaceIntersector::refine_point`, a crossing solve taken at ten times the tolerance on a tangent curve, and judges the span by the same `test_span_accuracy`. Owed for it: an enclosure of that gap.
 - Pin method: `solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy` (`solidcore-kernel/src/intersect/surface_intersector/p1.rs:1392`)
-- Sites: 2: `scx-ssi/src/general/sampled.rs:79 (refit_within)`, `scx-ssi/src/general/sampled.rs:549 (sampled_deviation)`
+- Sites: 2: `scx-ssi/src/general/sampled.rs:84 (refit_within)`, `scx-ssi/src/general/sampled.rs:696 (sampled_deviation)`
 - Cases: none
 
 ### `ChordTouch`
@@ -381,7 +381,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the two ribs from their exact intersections (PF526).
 - Pin method: `solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge` (`solidcore-blend/src/blend/blend_corner/end.rs:3789`)
-- Sites: 1: `scx-blend/src/geom.rs:2930 (crest_march)`
+- Sites: 1: `scx-blend/src/geom.rs:2946 (crest_march)`
 - Cases: 3: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.3, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.5
 
 ### `FacesJoint`
@@ -416,13 +416,13 @@ place leaves that table in the change that does.
 
 - Proof owed: every meeting of the two rails enclosed, a touch's included, and the rails proved apart beside it.
 - Pin method: `solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails` (`solidcore-blend/src/blend/fillet_executive/session/touching_rails.rs:95`)
-- Sites: 2: `scx-blend/src/insert.rs:4390 (touch_knots)`, `scx-blend/src/insert.rs:4436 (touch_knots)`
+- Sites: 2: `scx-blend/src/insert.rs:4440 (touch_knots)`, `scx-blend/src/insert.rs:4486 (touch_knots)`
 - Cases: none
 
 ### `RailEnd`
 
 - Proof owed: the rail's crossings isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
 - Pin method: `solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (`solidcore-blend/src/blend/fillet_solver/p3.rs:1427`)
-- Sites: 4: `scx-blend/src/insert.rs:3294 (open_run_outs)`, `scx-blend/src/insert.rs:4225 (rails)`, `scx-blend/src/insert.rs:4247 (rails)`, `scx-blend/src/turn.rs:2156 (exact_side_turn)`
+- Sites: 4: `scx-blend/src/insert.rs:3344 (open_run_outs)`, `scx-blend/src/insert.rs:4275 (rails)`, `scx-blend/src/insert.rs:4297 (rails)`, `scx-blend/src/turn.rs:2156 (exact_side_turn)`
 - Cases: none
 <!-- sampled-ledger:end -->
