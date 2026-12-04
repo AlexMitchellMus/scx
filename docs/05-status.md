@@ -139,7 +139,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the traced rib from the exact intersection of the two surfaces (a Krawczyk box per station and a span bound between them), and over each whole step a bound of each pcurve, on its surface, from the rib's curve at the same parameter.
 - Pin method: `solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context` (`solidcore-blend/src/blend/fillet_geom/p2.rs:1961`)
-- Sites: 4: `scx-blend/src/geom.rs:3095 (marched_rib)`, `scx-blend/src/insert.rs:6069 (continuation)`, `scx-blend/src/turn.rs:791 (marched_mitre)`, `scx-blend/src/turn.rs:1800 (march_rounds)`
+- Sites: 4: `scx-blend/src/geom.rs:3095 (marched_rib)`, `scx-blend/src/insert.rs:6119 (continuation)`, `scx-blend/src/turn.rs:791 (marched_mitre)`, `scx-blend/src/turn.rs:1800 (march_rounds)`
 - Cases: 13: blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.1, blend_replay_count: blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.11, fillets_count: 1207-fillet-straight-edge-ending-on-boss#3, fillets_count: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12, fillets_count: 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12, fillets_count: 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12, fillets_count: 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16, fillets_count: 22821-round-concave-edge-ends-on-split-cove#2, fillets_count: 2708-fillet-curvature-continuous-angled-ends#3, fillets_count: 4369-fillet-boss-base-arc-running-out-at-outer-wall#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-curvature#3, fillets_count: every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3, fillets_count: report-round-inside-corner-ending-on-coves#13
 
 ### `OverflowNotLine`
@@ -185,7 +185,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the certificate that the contact's topology (on the edge versus crossing it) is what imprint builds.
 - Pin method: `solidcore::curve::curve::p6::Curve::drop_point` (`solidcore-kernel/src/curve/curve/p6.rs:687`)
-- Sites: 3: `scx-boolean/src/contact.rs:778 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:120 (record_sampled)`
+- Sites: 3: `scx-boolean/src/contact.rs:778 (ef)`, `scx-boolean/src/geom.rs:234 (edge_foot)`, `scx-boolean/src/imprint.rs:121 (record_sampled)`
 - Cases: 30: booleans_count: booleans/1195-text-cut-into-plate#6, booleans_count: booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9, booleans_count: booleans/3968-hole-as-wide-as-a-cones-top#6, booleans_count: booleans/4011-mirror-of-cut-under-wall#6, booleans_count: booleans/4431-tapered-text-cut-over-block-edge#6, booleans_count: booleans/4701-join-disc-on-tapered-ring#6, booleans_count: booleans/4825-tapered-pocket-with-small-corner-radius#6, booleans_count: booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6, booleans_count: crashes/4092-loft-ribs-rounded-pad-union-panics#6, booleans_count: crashes/4542-join-fluted-wall-on-revolved-base#6, booleans_count: ladder/04-spline-profiles/010-part-bezier-window#6, booleans_count: ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6, booleans_count: ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6, booleans_count: ladder/06-threads/017-external-m10-chamfered-tip#6, booleans_count: ladder/06-threads/018-external-m10-both-hands#6, booleans_count: ladder/06-threads/023-external-1-2-npt#6, booleans_count: ladder/06-threads/027-external-m10-chamfered-start#6, booleans_count: ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6, booleans_count: plastic/cov-plastic-assign-rule-overrides-the-active-rule#6, booleans_count: plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6, booleans_count: plastic/cov-rest-round-hollow-drafted#6, booleans_count: shell/391-deboss-text-on-flange-of-filleted-shelled-body#6, booleans_count: sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6, booleans_count: sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6, booleans_count: sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6, booleans_count: sweeps/396-loft-join-standing-on-a-box-face#6, booleans_count: sweeps/844-join-two-overlapping-swept-arc-walls#6, booleans_count: threads/2038-join-two-threaded-bodies#6, booleans_count: threads/20691-m1-thread-on-chamfered-1mm-boss#6, booleans_count: threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6
 
 ### `MitreNet`
@@ -353,7 +353,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the curve's distance from the surface over each stretch (`scx_nurbs::deviation` over the patch's iso curves or a certified foot), and none off it between the stations.
 - Pin method: `solidcore::surface::surface::p8::Surface::coincident_drop` (`solidcore-kernel/src/surface/surface/p8.rs:3205`)
-- Sites: 1: `scx-boolean/src/imprint.rs:116 (record_sampled)`
+- Sites: 1: `scx-boolean/src/imprint.rs:117 (record_sampled)`
 - Cases: none
 
 ### `MorphFit`
@@ -416,13 +416,13 @@ place leaves that table in the change that does.
 
 - Proof owed: every meeting of the two rails enclosed, a touch's included, and the rails proved apart beside it.
 - Pin method: `solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails` (`solidcore-blend/src/blend/fillet_executive/session/touching_rails.rs:95`)
-- Sites: 2: `scx-blend/src/insert.rs:4355 (touch_knots)`, `scx-blend/src/insert.rs:4401 (touch_knots)`
+- Sites: 2: `scx-blend/src/insert.rs:4405 (touch_knots)`, `scx-blend/src/insert.rs:4451 (touch_knots)`
 - Cases: none
 
 ### `RailEnd`
 
 - Proof owed: the rail's crossings isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
 - Pin method: `solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops` (`solidcore-blend/src/blend/fillet_solver/p3.rs:1427`)
-- Sites: 4: `scx-blend/src/insert.rs:3259 (open_run_outs)`, `scx-blend/src/insert.rs:4190 (rails)`, `scx-blend/src/insert.rs:4212 (rails)`, `scx-blend/src/turn.rs:2156 (exact_side_turn)`
+- Sites: 4: `scx-blend/src/insert.rs:3309 (open_run_outs)`, `scx-blend/src/insert.rs:4240 (rails)`, `scx-blend/src/insert.rs:4262 (rails)`, `scx-blend/src/turn.rs:2156 (exact_side_turn)`
 - Cases: none
 <!-- sampled-ledger:end -->

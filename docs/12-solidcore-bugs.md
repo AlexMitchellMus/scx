@@ -184,11 +184,12 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **A slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.**
 
-- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The post's wall is two faces, whose seams come down to the two points where the rims meet the foot. All four top edges are chamfered in one call.
-- Truth: the volume with the seams elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
-- solidcore: 16234.139541423, 2.1e-4 too big, in a body its own check passes. The same by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its own body with the seam on the far side gives 16256.919616 and 16257.218277. With the seam on the far side, equal chamfers are right too. Where a turn is refused, its source builds the convex and the concave chamfer together instead; that this is what happens here is inferred from the result, not traced.
-- scx: refuses (`blend_via_setback`, `Crowded`).
-- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_refused_turn_is_refused`; research 88, "PF917 as built".
+- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The rims meet the foot at two cusps, (25, ±10, 10). All four top edges are chamfered in one call. Two bodies are wrong: the post's wall in two faces, with an edge between them down each cusp, and the wall in one face with its seam down the cusp at y = -10.
+- Truth: the volume with the seam elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
+- solidcore, equal chamfers of 1 on all four: 16234.139541423 on both of those bodies, 2.1e-4 too big, and its own check passes them. On the wall in two faces by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its body with the seam on the far side gives 16256.919616 and 16257.218277. With the wall in one face and the seam on the far side, or down the cusp at y = +10, it gives the truth.
+- solidcore, the two rims and the end's arc alone: the truth, 16220.360346449, on the wall in two faces, but refused (`NoRoom`) on the wall in one face with its seam down y = -10. With the seam down y = +10 it builds the same blend. Where a turn is refused, its source builds the convex and the concave chamfer together instead. On the one-face wall the refusal of the first turn is measured. On the two-face wall that the second turn is refused is inferred from the result, not traced.
+- scx: the truth on every one of these bodies. Where the seam is the wall's own it is turned away from the cusp. Where a notch leaves it nowhere to go, the blend is refused, and the edges are never built together.
+- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_wall_in_two_faces_is_chamfered_as_one`, `a_seam_down_a_cusp_is_turned_out_of_the_way` and `a_refused_turn_is_refused`; research 88, "PF915 as built".
 - Seen: current pin.
 
 ### `near-tangent-boolean-wrong-solid`
