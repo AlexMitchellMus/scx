@@ -1029,6 +1029,7 @@ impl KeptUses {
     }
 
     /// Takes out what is kept of `edge`'s uses: its curve, interval or ends changed.
+    #[must_use]
     pub fn take(&mut self, edge: EdgeId) -> Self {
         Self {
             items: [true, false]
