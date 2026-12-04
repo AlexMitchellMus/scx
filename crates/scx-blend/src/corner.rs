@@ -56,6 +56,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod quadric_ball;
+mod support_ball;
 mod swept;
 
 use core::fmt;
@@ -573,6 +574,14 @@ pub fn classify(
                 route => route,
             },
         },
+        // three equal convex rounds beside a straight tangent seam of a plane into a cylinder
+        // (row `PF2`, #19092): the pin's support change ([`support_ball`]), a torus about the
+        // cylinder's axis and a sphere
+        CornerKind::Meet { bend: Some(_) }
+            if blended.len() == 3 && support_ball::takes(body, plan, asks, corner) =>
+        {
+            CornerRoute::Built(CornerEvent::Ball)
+        }
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
             chord_corner(body, plan, asks, corner, opts)
@@ -1935,7 +1944,7 @@ pub(crate) struct Cap {
 
 /// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), its spokes in
 /// the run's support order; `None` where no plane cap closes it: a support with
-/// no one edge at `v` besides `e`, or one whose edge leans over the round (the cap would cut
+/// no one edge at `v` besides `e` (collapsed edges, a sphere's poles, not counted), or one whose edge leans over the round (the cap would cut
 /// it: a held cap, research 80 `BL10` Open), or runs through the foot but is no line or ends
 /// short of it.
 pub(crate) fn cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Option<Cap> {
@@ -2135,9 +2144,13 @@ pub(crate) fn cap_by(
         None => None,
         Some(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
     };
+    // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
+    // could cut: no spoke runs along it, and it is passed over as the pin's cap edges, the
+    // side faces cut by the cap's plane (`calc_end_cap_edges`), pass over every edge there
     let others: Vec<EdgeId> = body
         .vertex(v)?
         .edges()
+        .filter(|x| !matches!(x.shape(), EdgeShape::Collapsed))
         .map(scx_brep::Edge::id)
         .filter(|&x| x != e && Some(x) != seam)
         .collect();
@@ -2241,8 +2254,9 @@ pub(crate) fn cap_by(
 /// The curve of a cap's spoke from its rail's end `at` to the vertex `point`, and its
 /// interval: a line, or on a cylinder that the cap's `plane` cuts, the arc it cuts square to
 /// the axis, the ellipse it cuts at a slant (row `PF973`), and a line along a ruling where it
-/// holds the axis's direction. Where the plane cuts another curved `support` the line is off
-/// it, which [`spokes_hold`] refuses.
+/// holds the axis's direction; on a sphere, the arc of the circle it cuts (row `PF974`).
+/// Where the plane cuts another curved `support` the line is off it, which [`spokes_hold`]
+/// refuses.
 pub(crate) fn spoke_curve(
     plane: &Surface,
     point: Point3,
@@ -2274,6 +2288,17 @@ pub(crate) fn spoke_curve(
             }
             return None;
         }
+    }
+    // a plane cuts a sphere in a circle about the plane's normal, centred at the sphere's
+    // centre's foot on the plane (row PF974; the pin's `calc_end_cap_edges` cuts every side
+    // face by the cap's plane, here in closed form): the short arc from the rail's end
+    if let (SpokeKind::Lean, Surface::Sphere(s), Surface::Plane(p)) = (kind, support, plane) {
+        let n = Vec3::from(p.frame().z());
+        let o = s.frame().origin();
+        let d = (point - o).dot(n);
+        let r = s.radius().mm();
+        let rho = (r * r - d * d).max(0.0).sqrt();
+        return arc(o + n * d, n, rho, at, point).ok();
     }
     let line = Line::through(at, point).ok()?;
     Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?))
@@ -4376,7 +4401,8 @@ pub(crate) fn apex(
 /// `BL13`), the torus instead ([`suitcase_ball`]); where four supports' inner planes meet
 /// on one ridge, two spheres and the round along it ([`ridge_ball`], row `BL29c`): one
 /// builder for all, read from the radii and the supports. Three rounds beside curved faces are
-/// [`quadric_ball`]'s.
+/// [`quadric_ball`]'s, and three beside a plane's tangent seam into a cylinder
+/// [`support_ball`]'s.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ball(
     body: &Brep,
@@ -4389,6 +4415,9 @@ pub(crate) fn ball(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CornerFace>, CornerError> {
+    if let Some(faces) = support_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
+        return Ok(faces);
+    }
     if let Some(face) = quadric_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
         return Ok(vec![face]);
     }
@@ -5064,19 +5093,33 @@ mod spokes {
         }
     }
 
-    /// A great circle of a sphere is a cap's cut too, and no spoke is made of it.
+    /// A plane cuts a sphere in a circle (row `PF974`): the arc of a great circle and of a
+    /// small one is held, a foot off the small one by twice the approximation tolerance is
+    /// not.
     #[test]
-    fn a_line_is_not_held_to_a_sphere() {
-        let s = Sphere::new(
-            frame(Point3::ORIGIN, 0.0),
-            Length::from_mm(R),
-            Sense::Forward,
+    fn a_planes_cut_of_a_sphere_is_held_and_a_foot_off_it_is_not() {
+        let s = Surface::Sphere(
+            Sphere::new(
+                frame(Point3::ORIGIN, 0.0),
+                Length::from_mm(R),
+                Sense::Forward,
+            )
+            .unwrap(),
         );
-        let cut = Surface::Plane(Plane::new(frame(Point3::ORIGIN, 0.0)));
-        let (a, b) = (
-            Point3::new(R, 0.0, 0.0),
-            Point3::new(R * fmath::cos(0.3), R * fmath::sin(0.3), 0.0),
-        );
-        assert!(!holds(&cut, &Surface::Sphere(s.unwrap()), a, b));
+        let off = 2.0 * res().approx().mm();
+        for h in [0.0, 0.6 * R, -0.3 * R] {
+            let cut = Surface::Plane(Plane::new(frame(Point3::new(0.0, 0.0, h), 0.0)));
+            let rho = (R * R - h * h).sqrt();
+            let on = |angle: f64, out: f64| {
+                Point3::new(
+                    (rho + out) * fmath::cos(angle),
+                    (rho + out) * fmath::sin(angle),
+                    h,
+                )
+            };
+            assert!(holds(&cut, &s, on(0.0, 0.0), on(0.3, 0.0)), "{h}");
+            assert!(holds(&cut, &s, on(1.0, 0.0), on(-0.5, 0.0)), "{h}");
+            assert!(!holds(&cut, &s, on(0.0, 0.0), on(0.3, off)), "{h}");
+        }
     }
 }

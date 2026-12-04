@@ -405,6 +405,44 @@ impl Curve {
     }
 }
 
+impl Curve {
+    /// The curve's NURBS form over `over` ([`Curve::nurbs_form`]) with its domain `over`:
+    /// the form's knots moved and scaled from its domain onto `over` (a circle's or an
+    /// ellipse's form runs over the extent mapped onto its arcs' parameter; every other
+    /// kind's already runs over `over`). Its ends are the curve's points at `over`'s ends;
+    /// inside, its parameter is not the curve's (its map is [`NurbsForm::map`] composed with
+    /// the move). For callers that join forms end to start on the curves' own intervals
+    /// (a draft's joined edges, the constructors of `scx-make`).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::nurbs_form`].
+    pub fn nurbs_over(&self, over: Extent1d) -> crate::Result<NurbsCurve<3>> {
+        let form = self.nurbs_form(over)?;
+        let curve = Arc::unwrap_or_clone(form.curve);
+        let from = curve.domain();
+        if from == over {
+            return Ok(curve);
+        }
+        let (f0, f1) = (from.min(), from.max());
+        let (t0, t1) = (over.min(), over.max());
+        let scale = (t1 - t0) / (f1 - f0);
+        let knots = curve
+            .knots()
+            .iter()
+            .map(|&k| match k {
+                // the ends exactly
+                _ if k == f0 => t0,
+                _ if k == f1 => t1,
+                _ => t0 + (k - f0) * scale,
+            })
+            .collect();
+        let k = KnotVector::new(curve.degree(), knots)?;
+        let weights = curve.weights().map(<[f64]>::to_vec);
+        Ok(NurbsCurve::new(k, curve.points().to_vec(), weights)?)
+    }
+}
+
 fn ellipse_form(e: &Ellipse, over: Extent1d) -> crate::Result<(NurbsCurve<3>, FormMap)> {
     conic_form(
         e.frame(),
@@ -494,4 +532,86 @@ fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3
         vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
         Some(vec![1.0, w, 1.0]),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::Circle;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+
+    fn frame() -> Frame {
+        Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// `nurbs_over` runs over the extent asked: its domain is `over`, its ends are the
+    /// curve's points at `over`'s ends, and every point of it is a point of its curve (the
+    /// form's, at the mapped parameter, checked against [`Curve::nurbs_form`]'s map).
+    #[test]
+    fn nurbs_over_runs_over_the_extent_on_the_curve() {
+        let mm = Length::from_mm;
+        let curves: Vec<(Curve, Extent1d)> = vec![
+            (
+                Circle::new(frame(), mm(2.5), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-0.5, 2.9).unwrap(),
+            ),
+            (
+                Circle::new(frame(), mm(2.5), Sense::Reversed)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(0.3, 1.0).unwrap(),
+            ),
+            (
+                Ellipse::new(frame(), mm(3.0), mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.0, 4.0).unwrap(),
+            ),
+            (
+                Hyperbola::new(frame(), mm(1.5), mm(0.7), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.2, 0.9).unwrap(),
+            ),
+            (
+                Parabola::new(frame(), mm(0.4), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-2.0, 1.0).unwrap(),
+            ),
+        ];
+        for (c, over) in curves {
+            let n = c.nurbs_over(over).unwrap();
+            assert_eq!(n.domain(), over);
+            let form = c.nurbs_form(over).unwrap();
+            let (f, g) = (form.curve.domain(), over);
+            let at = |n: &NurbsCurve<3>, u: f64| {
+                let [x, y, z] = n.point(u, scx_nurbs::Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            };
+            for i in 0..=64 {
+                let s = f64::from(i) / 64.0;
+                let (u, v) = (
+                    g.min() + s * (g.max() - g.min()),
+                    f.min() + s * (f.max() - f.min()),
+                );
+                let d = (at(&n, u) - at(&form.curve, v)).length();
+                assert!(d <= 1e-13, "{c:?} at {u}: {d}");
+            }
+            for t in [over.min(), over.max()] {
+                let p = at(&n, t);
+                assert!((p - c.point(t)).length() <= 1e-13, "{c:?} end {t}");
+            }
+        }
+    }
 }

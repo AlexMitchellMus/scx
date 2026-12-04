@@ -23,8 +23,9 @@
 //! and `t_b`; its bound is the larger of the two halves' upper length brackets plus the
 //! rounding of evaluating the curve there ([`point_rounding`]). When the bisection reaches
 //! the parameter resolution before the gap closes the result is refused
-//! ([`ArcLengthError::NotResolved`]); the pin returned it flagged unconverged and its
-//! one caller refused it.
+//! ([`ArcLengthError::NotResolved`]), after the bound is judged: a bound past the accuracy
+//! is [`ArcLengthError::BelowFloor`] first, as the pin's one caller judged its unconverged
+//! result.
 //!
 //! A length provably past the curve's end (above the upper bracket of the whole span)
 //! returns the end ([`AtLength::PastEnd`]) with the evaluation's rounding as its bound; the
@@ -236,10 +237,14 @@ impl NurbsCurve<3> {
         if upper_b <= s {
             (a, upper_a) = (b, upper_b);
         }
+        // a bisection that reaches the parameter resolution first is unresolved: judged after
+        // the bound, so a floor past the accuracy is reported as that (the pin's order)
+        let mut resolved = true;
         while upper_b - upper_a > eps {
             let m = 0.5 * (a + b);
             if m == a || m == b {
-                return Err(ArcLengthError::NotResolved);
+                resolved = false;
+                break;
             }
             let upper = between(m)?.1;
             if upper <= s {
@@ -259,7 +264,8 @@ impl NurbsCurve<3> {
         while lower_d - lower_c > eps {
             let m = 0.5 * (c + d);
             if m == c || m == d {
-                return Err(ArcLengthError::NotResolved);
+                resolved = false;
+                break;
             }
             let lower = between(m)?.0;
             if lower >= s {
@@ -288,6 +294,9 @@ impl NurbsCurve<3> {
                 accuracy,
                 floor: bound,
             });
+        }
+        if !resolved {
+            return Err(ArcLengthError::NotResolved);
         }
         Ok(AtLength::Reached {
             param: middle,

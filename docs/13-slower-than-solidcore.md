@@ -19,6 +19,20 @@ Each entry gives:
 
 ## Entries
 
+### The drafted peg's front and concave rounds together (PF1014, fillets, 2026-12-04)
+
+scx `pf1014` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh fillets <case> pf1014`: user-mode instructions on one core.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| fillets/report-drafted-peg-front-and-concave-rounds-together-r2#5 | 5.70G | 13.86G | 2.43 |
+
+**Where the time goes.** Not split by stage. On main the case was refused after 4.43G (case-cost, main 889451f82); the rest is the build it now finishes: two passes of the roll-over, the rib marched on the continued end face past the seam, and the contract check and volume, which the scx figure includes. The run-out end PF1014 adds is one inversion of the rail point on the seam and one on the end face's surface; it adds no search.
+
+**Ideas left** (estimates): a profile of the build, compared with the straight peg's (`report-peg-front-and-concave-rounds-together-r2#5`), to find which pass costs more on the cone (not measured).
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ### A hollow lofted tube cut in half and joined (PF693, booleans/1140, 2026-12-04)
 
 scx `pf1140` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh booleans <case> pf1140`: user-mode instructions on one core.
@@ -218,6 +232,8 @@ at once, as solidcore does, which saves the second net. Find that the cut does n
 certified. None has been tried.
 
 **Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
+
+**PF1008 (2026-12-04).** One net now, run on past both ends before it is built, as solidcore does: 100.7G against main's 157.5G and solidcore's 17.6G (5.7 times; `pin-cost.sh` on the pin 08ddd4cd09). The ideas below for the second net are spent; the certificate's cost remains.
 
 ### A round on the larger end of a circle loft (PF717, 2026-12-04)
 
@@ -582,6 +598,26 @@ is not known.
 high-degree rational pieces (shared with PF755).
 
 **Follow-up:** none yet. The measurements are in research 88, "PF907 group 2 as built".
+
+### Nets run on past every cut end (PF1008, 2026-12-04)
+
+scx `pf1008` against solidcore 08ddd4cd09 and main 9f0b69e2, user-mode instructions on one core: solidcore's op with `coord/pin-cost.sh fillets <case>`, main and scx with `coord/case-cost.sh`.
+
+| Case | solidcore | main | scx | Ratio |
+|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 7.82G | 20.97G | 131.2G | 16.8 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 5.98G | 7.27G | 29.35G | 4.9 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 7.35G | 62.31G | 185.8G | 25.3 |
+
+**Why.** As solidcore does, the trace is run on past every end cut by one end face before the net is built, by half the trace's span, so that the end face's cut can run past where the rails leave (research 88 "PF1008 as built"). On these three the cut lies within the rails' span, so main's narrower net held it, and the net over the run-on part is built and certified for nothing. On the 1207 bar the run-on is 426 march spans and about 1600 more net spans than main's 2137; on the crease block, 1886 of its 5673 net spans stop at the bisection floor, all in the run-on part.
+
+**Where the time goes.** In a profile of the 1207 r0-5 case, the net certificates' series arithmetic (`scx_surface::blend::net::ser` mul, add, sub) takes about 45%, the patch enclosures (`scx_nurbs_surface::enclose`) about 10%, as in PF891's entry.
+
+**Tried.** Bounding the net only over the spans the face keeps (built: it keeps the crease block building) leaves the cost, since every span is still certified when the net is made. Nothing else was tried in the time.
+
+**Ideas left** (estimates). Run on only as far as the end face's cut can reach: a span past the end whose sections all lie clear of the end face (for a plane, every section's hull on the far side) ends the run-on, since the cut is one curve from rail to rail and cannot pass it; on square ends that is one or two spans, and these three would cost about main's. Or certify the run-on spans only where a cut lies on them. A cheaper certificate (PF755) helps both.
+
+**Follow-up:** PF1026.
 
 ## Refused cases that cost more than before
 
@@ -1038,3 +1074,17 @@ Each Booleans case was run before and after, one core, the process cost taken of
   extra work is spread out: the 15 largest increases make up half of the 108G, on lofts, sweeps and modelled threads.
   2992 was already 2.86 times solidcore before this change.
 - Tried: nothing. A search can't be skipped up front: these are real spline edges with no other bound.
+
+Found on 2026-12-04 (boolean port slice 1). **A refused case that now builds, far slower than solidcore.** The call
+alone, user instructions, one core (pin-cost), solidcore at the current pin. The rim step now marches the curves from
+the patch sides' starts (research 88, "boolean port slice 1 as built"), so the pair that refused is answered and the
+cut builds. Follow-up: PF986.
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `3604-cut-with-g2-swept-tool-along-projected-edge#6` | 6.8G | 238.2G | 35.2 | PF986 |
+
+- Where the time goes: most of it was spent before this change too, when the call refused at 186.5G (whole case):
+  the certified survey of the pairs the rim step is asked about (see the PF693 entry above, 12.8 s on one pair in
+  `loops::Survey::plans`). The march from the starts and its certification add about 52G.
+- Tried: nothing beyond the measurement; PF986 holds the survey's cost.
