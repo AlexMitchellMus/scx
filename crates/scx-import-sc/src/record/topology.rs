@@ -10,8 +10,8 @@ use crate::Value;
 
 /// The newest record schema this reader reads: solidcore's schema 5, which adds the offset
 /// definitions (`offset`, `blend_offset`) to schema 4 and changes nothing else. A schema-5 body
-/// without them reads as schema 4 does; one with them is unsupported by name
-/// ([`RecordCause::Unread`]), as this reader does not build an offset by its definition.
+/// without them reads as schema 4 does. One with an offset of a blend is unsupported by name
+/// ([`RecordCause::Unread`]), as this reader does not build that definition.
 pub const VERSION: u64 = 5;
 /// The oldest record schema this reader reads.
 pub const OLDEST_VERSION: u64 = 4;

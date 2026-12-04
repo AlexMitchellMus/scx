@@ -16,6 +16,9 @@ use scx_import_sc::record::{
 };
 use scx_num::error::ErrorKind;
 
+/// An edit of an offset definition's record.
+type OffsetEdit = fn(&mut OffsetDefinitionRecord);
+
 fn refused(b: &Brep) -> (Site, C) {
     let Err(e) = b.validate() else {
         panic!("accepted")
@@ -763,6 +766,50 @@ fn blend_definitions_are_checked_for_structure() {
         })),
         None
     );
+
+    // Offsets.
+    let offset_with = |f: OffsetEdit| {
+        let mut d = OffsetDefinitionRecord {
+            base: net(),
+            distance: -0.5,
+            bound: 1e-6,
+            map: ParameterMapRecord {
+                a: [0.0; 2],
+                b: [1.0; 2],
+                swapped: false,
+            },
+        };
+        f(&mut d);
+        blend_why(BlendDefinition::Offset(Box::new(d)))
+    };
+    let bad_offset: [(OffsetEdit, Option<(&str, W)>); 8] = [
+        (|_| {}, None),
+        (
+            |o| o.base.v_knots.push(1.0),
+            Some(("offset.base", W::SurfaceKnotCount)),
+        ),
+        (
+            |o| o.distance = f64::NAN,
+            Some(("offset", W::DefinitionNumbers)),
+        ),
+        (
+            |o| o.bound = f64::INFINITY,
+            Some(("offset", W::DefinitionNumbers)),
+        ),
+        (
+            |o| o.map.a[1] = f64::NAN,
+            Some(("offset", W::DefinitionNumbers)),
+        ),
+        (
+            |o| o.distance = 0.0,
+            Some(("offset.distance", W::OffsetDistance)),
+        ),
+        (|o| o.bound = -1e-9, Some(("offset.bound", W::OffsetBound))),
+        (|o| o.map.b[0] = 0.0, Some(("offset.map", W::OffsetMap))),
+    ];
+    for (edit, want) in bad_offset {
+        assert_eq!(offset_with(edit), want);
+    }
 
     // Exact rounds.
     assert_eq!(

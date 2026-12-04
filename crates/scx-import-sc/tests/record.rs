@@ -788,30 +788,39 @@ fn open_reports_bytes_or_path() {
 }
 
 /// Schema 5 adds only the offset definitions (pin record `VERSION` 5): a schema-5 body without
-/// them reads as the same body at schema 4, and one with them is unsupported by name, at its
-/// field, not refused as a variant the schema does not name.
+/// them reads as the same body at schema 4. An offset's is read (the samples' round trip); an
+/// offset of a blend's is unsupported by name, at its field, not refused as a variant the schema
+/// does not name. An offset missing a field or with one the schema does not name is refused
+/// there.
 #[test]
-fn schema_5_reads_as_4_and_names_its_offset_definitions_unsupported() {
+fn schema_5_reads_as_4_and_names_its_offset_definitions() {
     let tree = w::saved(&saved());
     let four = map(&set(&tree, &["solid", "version"], Value::Unsigned(4))).unwrap();
     let five = map(&set(&tree, &["solid", "version"], Value::Unsigned(5))).unwrap();
     assert_eq!(four, five);
     let five = set(&tree, &["solid", "version"], Value::Unsigned(5));
-    for what in ["offset", "blend_offset"] {
-        let def = Value::Object(
-            scx_import_sc::Object::new(vec![(what.to_owned(), Value::Null)]).unwrap(),
-        );
-        let e = map(&set(
+    let refused = |what: &str, v: Value| {
+        let def = Value::Object(scx_import_sc::Object::new(vec![(what.to_owned(), v)]).unwrap());
+        map(&set(
             &five,
             &["solid", "faces", "11", "surface", "definition"],
             def,
         ))
-        .unwrap_err();
-        assert_eq!(
-            e.path_text(),
-            format!("solid.faces[11].surface.definition.{what}")
-        );
-        assert_eq!(e.cause, RecordCause::Unread { what });
-        assert_eq!(e.kind(), ErrorKind::Unsupported);
-    }
+        .unwrap_err()
+    };
+    let e = refused("blend_offset", Value::Null);
+    assert_eq!(
+        e.path_text(),
+        "solid.faces[11].surface.definition.blend_offset"
+    );
+    let what = "blend_offset";
+    assert_eq!(e.cause, RecordCause::Unread { what });
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+
+    let e = refused("offset", Value::Null);
+    assert_eq!(e.path_text(), "solid.faces[11].surface.definition.offset");
+    assert_eq!(e.kind(), ErrorKind::Refused);
+    let unknown = scx_import_sc::Object::new(vec![("way".to_owned(), Value::Null)]).unwrap();
+    let e = refused("offset", Value::Object(unknown));
+    assert_eq!(e.kind(), ErrorKind::Refused);
 }
