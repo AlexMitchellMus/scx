@@ -270,7 +270,21 @@ stations and spans. Nothing stands out apart from the number of spans.
 **Ideas left** (none tried). The exact rational surface solidcore writes for a round between a plane and a cylinder,
 which has no net to fit. Fewer spans where the centre's ellipse turns sharply.
 
-**Follow-up:** no row yet. The measurements are in research 88, "PF901 group 11 as built".
+**Follow-up:** PF929, the exact rational surface (after parity). The measurements are in research 88, "PF901 group 11
+as built".
+
+### A round whose ball touches beyond a narrow arc (PF900, 2026-12-04)
+
+User instructions of the one call, without reading the case and the checks after it, on branch `pf900`. Solidcore
+builds the call; scx refused it before.
+
+| Call | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `round-slot-back-wall-across-a-rounded-groove-r0-9#25` | 1.835G | 0.001G, refused | 7.31G, built | 4.0 |
+
+It is the slot and the path of the chamfer above, and the same ideas apply.
+
+**Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
 ### A chamfer on a hole's rim that runs over a rounded edge (PF770, 2026-12-04)
 
