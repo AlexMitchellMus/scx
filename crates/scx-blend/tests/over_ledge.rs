@@ -12,8 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, CreaseError, InsertError, RollWhy, Size, blend};
-use scx_boolean::{BooleanError, BooleanUnsupported};
+use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -315,44 +314,19 @@ fn two_rounds_that_run_out_where_the_pin_finds_no_room() {
 /// Just past the two sizes where the case degenerates (the ledge's foot within 1e-3 of the
 /// wall's face at 3, the two arcs crossing by up to 4e-6 at 4) the pair is built (row
 /// `PF983`), in either order and placed every way, at the closed form; the pin refuses these
-/// sizes inside the blend, so this builds beyond it. Mirrored at 3.0001 and 3.001, the first
-/// Boolean leaves a 2-gon a few 1e-9 wide on the cap plane, beside the wall's corner, that
-/// the second cannot class: refused with the Boolean's cause, as before (row `PF991`). At
-/// 3.00004 mirrored the 2-gon's turn is not certified: refused by type (`LoopSense`).
+/// sizes inside the blend, so this builds beyond it. Mirrored too (row `PF991`): the cusp a
+/// few 1e-9 wide between the ledge round's arc and the cap's line, cut 1e-4 from where they
+/// meet, is one edge, not a face of its own. The round meets the face below along that 1e-4,
+/// then along its tangent seam: one vertex and edge more than at 2 (10/24/16).
 #[test]
 fn just_past_where_the_case_degenerates_the_pair_is_built() {
     for ledge in [3.00004, 3.0001, 3.001, 4.001, 4.003, 4.005] {
         let want = rounded([WALL, BASE], [1.0, ledge]);
         for map in [Map::IDENTITY, turned(), mirrored()] {
             let got = both([WALL, BASE, 0.0], [1.0, ledge], &map);
-            if map.name == "mirrored" && ledge < 4.0 {
-                let refused = got.unwrap_err();
-                let named = if ledge == 3.00004 {
-                    matches!(
-                        &refused,
-                        InsertError::Crease {
-                            cause: CreaseError::Boolean(BooleanError::Unsupported(
-                                BooleanUnsupported::LoopSense { .. }
-                            )),
-                            ..
-                        }
-                    )
-                } else {
-                    matches!(
-                        &refused,
-                        InsertError::Unrolled {
-                            why: RollWhy::Boolean { .. },
-                            ..
-                        }
-                    )
-                };
-                assert!(named, "{ledge} {refused:?}");
-                assert_eq!(refused.kind(), ErrorKind::Unsupported);
-                continue;
-            }
             let out = got.unwrap_or_else(|e| panic!("{ledge} {}: {e:?}", map.name));
             sound(&out);
-            assert_eq!(counts(&out), [11, 26, 17], "{ledge} {}", map.name);
+            assert_eq!(counts(&out), [10, 25, 17], "{ledge} {}", map.name);
             assert!(
                 (vol(&out) - want).abs() <= 1e-11 * want,
                 "{ledge} {}",
