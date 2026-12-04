@@ -18,10 +18,8 @@
 
 use std::sync::Arc;
 
-use scx_blend::{
-    BlendAsk, Blended, Chamfer, CreaseError, InsertError, RollWhy, SetbackWhy, Size, blend,
-};
-use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -500,28 +498,12 @@ fn a_rail_resting_on_another_edge_ends_there() {
             (-0.99, [12, 28, 18]),
             (0.0, [12, 28, 18]),
             (0.99, [12, 28, 18]),
-            (1.0, [0; 3]),
+            (1.0, [12, 28, 18]),
             (1.5, [12, 28, 18]),
             (2.0, [12, 28, 18]),
         ] {
             let leg = s + zones * zone;
             let got = run(&body, vec![e], leg, Section::Chord);
-            if zones == 1.0 {
-                let failed = got.unwrap_err();
-                assert!(
-                    matches!(
-                        &failed,
-                        InsertError::Crease {
-                            cause: CreaseError::Boolean(BooleanError::Defect(
-                                BooleanDefect::Trace { .. }
-                            )),
-                            ..
-                        }
-                    ),
-                    "{s}: {failed:?}"
-                );
-                continue;
-            }
             let out = got
                 .unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"))
                 .done

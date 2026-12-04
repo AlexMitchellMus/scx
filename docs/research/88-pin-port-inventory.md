@@ -17360,7 +17360,7 @@ This is the pin's boundary-curve step for a face pair the certified intersection
 
 **Builds where the pin refuses** (ruled 2026-12-04, kept). From a ledge round just above 3 to about 4.97447, solidcore refuses the pair: `BlendFailed` just above 3 to about 3.01, `NoRoom` from 3.05 to 4.95, and `TooLarge` at exactly 4, where the two end arcs touch at (19, 20). scx builds these sizes at the closed form with the full check clean, for example 3.5 at 9484.69799787888 (10/24/16) and 4.5 at 9467.529850950677 (11/26/17) (`two_rounds_that_run_out_where_the_pin_finds_no_room`). My reading of the pin's upper boundary: at 4.97447 the ledge's rib crosses the wall's end arc at 45.007 degrees, the arc's middle, and the pin's capping finds room from there on. Nothing in the body changes there.
 
-**Refusals near the two degenerate sizes** (row `PF983`). Just past 3, where the ledge round's foot reaches the wall's face (3.00004 to 3.001), and just past 4, where the arcs touch (4.001 to 4.005), the Boolean taking a region away does not finish. scx refuses those sizes Unsupported with the Boolean's cause (`RollWhy::Boolean`), in both orders and every placement (`where_the_boolean_does_not_finish_the_pair_is_refused`, at 3.0001 and 4.003). Solidcore refuses them too (`BlendFailed` near 3, `NoRoom` near 4), and scx refused them before this row (`PastFace`). Since PF983 these sizes build, except mirrored 3.00004 to 3.001 (see "PF983 as built").
+**Refusals near the two degenerate sizes** (row `PF983`). Just past 3, where the ledge round's foot reaches the wall's face (3.00004 to 3.001), and just past 4, where the arcs touch (4.001 to 4.005), the Boolean taking a region away does not finish. scx refuses those sizes Unsupported with the Boolean's cause (`RollWhy::Boolean`), in both orders and every placement (`where_the_boolean_does_not_finish_the_pair_is_refused`, at 3.0001 and 4.003). Solidcore refuses them too (`BlendFailed` near 3, `NoRoom` near 4), and scx refused them before this row (`PastFace`). Since PF983 these sizes build, and since PF991 mirrored 3.00004 to 3.001 too (see "PF983 as built" and "PF991 as built").
 
 **Cost.** User instructions of one blend call, release, one core. Solidcore's is its first call.
 
@@ -17512,10 +17512,60 @@ The pin has no op to compare: it refuses all the 12342 sizes inside the blend. T
 
 **Open.**
 
-- `PF990`: the as-wide basin chamfer exactly 1e-5 past the rim. The front edge lies 1.0000000000065e-5 off the crease, a hair past coincidence, so it is not judged along it, yet the merge puts both edges' ends on the same two points. Face 5 then has two coincident straight edges between one pair of vertices, a 2-gon `next` cannot trace (`Defect(Trace)`, as on main). The pin builds 12/28/18 there. Pinned by both tests above.
-- `PF991`: the mirrored 3.0001 and 3.001 pairs (above).
+- `PF990`: the as-wide basin chamfer exactly 1e-5 past the rim. The front edge lies 1.0000000000065e-5 off the crease, a hair past coincidence, so it is not judged along it, yet the merge puts both edges' ends on the same two points. Face 5 then has two coincident straight edges between one pair of vertices, a 2-gon `next` cannot trace (`Defect(Trace)`, as on main). The pin builds 12/28/18 there. Pinned by both tests above. (Since built: see "PF990 as built".)
+- `PF991`: the mirrored 3.0001 and 3.001 pairs (above). (Since built: see "PF991 as built".)
 
 Sampled: none. Solidcore bugs: none new.
+## PF990 as built (2026-12-04): a straight piece held on a straight edge at both ends runs along it
+
+**Cause.** PF838b's as-wide basin chamfer exactly one zone (1e-5) past the rim. The slab's front edge and the chamfer's crease are both straight. The merge puts both ends of each on the same two points (gaps up to 4.3e-6). Their middles stand 1.0000000000065e-5 apart, 6.5e-17 past coincidence, so `judge`'s samples were not within coincidence of the crease, and the piece was kept as a cut. b's face 5 then had a boundary edge and a cut between one pair of vertices, two coincident straight edges. `next` ties between them, and the 2-gon cannot be traced (`Defect(Trace)`). The pin builds 12/28/18 there.
+
+**Change.** `faceface.rs` `judge` first asks `line_on_line`: a Line piece judged against one face, with both ends at merged points held on one Line boundary edge `e` of that face (`held_on`), runs along `e`, with no sampling. This is exact, not a wider test. The distance from a point moving along one segment to the line of another is the absolute value of an affine function of its parameter, so it is convex and greatest at an end; so is the distance between the two segments' points at the same fraction. At both ends the merge has already made them one point, so the two are one segment at the merge's own resolution. Line against Line only: a curve may bow away between its ends, and its samples decide. One face only: against a pair of faces the piece must also lie inside the other, which the samples decide. No new constant. scx's own route; the pin keeps the old front edge within its 2e-5 tolerance.
+
+**Result.** The basin at exactly one zone builds 12/28/18, as the pin does, at the exact chamfer's volume within 1e-9 (144511.670522), every placement and scaled by 0.31 (`basin_walls.rs`, `a_rail_resting_on_another_edge_ends_there`). The Boolean alone: `pf983.rs`, `a_basin_end_face_pinched_on_the_crease_is_split_there`.
+
+**Tests.** No pin PR (the pin builds it in the blend; no Boolean test of its own). The 1-zone row of `a_rail_resting_on_another_edge_ends_there` asserted the `Crease` `Defect(Trace)` refusal; it now asserts 12/28/18 and the volume, as the 1.5- and 2-zone rows do. The `basin1e-5` pair in `pf983.rs` asserted `Defect(Trace)`; it now asserts the build. Both changes are on purpose.
+
+**Cost.** The Boolean alone, user instructions, one core, best of 3, op only:
+
+| Case | Main | pf990 |
+|---|---|---|
+| basin 1 zone | 6.87M (Defect) | 8.89M (built) |
+| basin 1.5 zones | 9.48M | 9.31M |
+| ledge 3.0001 upright | 15.30M | 15.01M |
+| ledge 4.003 upright | 22.97M | 22.46M |
+
+The built cases are a little cheaper: a straight piece held on a straight edge skips its samples. The 1-zone build costs less than the 1.5-zone one. `case-cost.sh` main 69d45848 against 88b92aec, 980 cases: 6803.7 against 6803.6 Ginstr, no case over threshold.
+
+**Sampled.** None. **Solidcore bugs.** None new.
+
+## PF991 as built (2026-12-04): a cusp between a line and an arc within coincidence is one edge
+
+**Cause.** 12342 wall 1, ledge round 3.00004 to 3.001, mirrored. The first crease subtract's region b has a triangular cap whose arc 30 (the round's profile) meets its line 32 at a tangent at b's vertex 11. a's wall cuts both 1e-4 from that point, at the wall's corner P2. Between the two cuts the arc and the line stand at most d^2/2r = 1.7e-9 apart. PF983's pinch split kept the cusp between them as a 2-gon face. At 3.0001 and 3.001 the second subtract could not class it (`Defect(Classify)`, `Defect(Seeds)` on a's face 16), and pf978 mapped that Defect to `RollWhy::Boolean`. At 3.00004 the 2-gon's turn was not certified (`Unsupported(LoopSense)`). Upright and turned, the same cusp was kept as a face too. Those bodies were valid and exact in volume, one face, edge and vertex over the resolution-level body (11/26/17 through the blend).
+
+**Change.** `imprint.rs` `Build::alike` runs once after the stage-4 pieces are written, before any face. Two pieces of one operand's split edges, joining the same two draft vertices, beside an uncut face of both, where one is a Line, are folded into the line's draft edge (`Draft::merge_edge`, so lineage records it). The condition is that the other piece is bounded within the two edges' coincidence of the line piece. The bound is in closed form on the line's frame (`Build::within`, `distance_range`: exact for a line, circle or ellipse): across the line in two directions, and past its ends along it. A NURBS or other piece is left alone. `pinched_cycles` drops a part that runs out along one edge and back. Pieces another edge already shares are left alone. No new constant. This is scx's own route; the pin refuses these sizes inside the blend.
+
+**Result.** Every placement of 3.00004, 3.0001, 3.001, 4.001, 4.003 and 4.005 now builds, both orders, at the closed form `9520 - 42 taken(1, 4) - 10 taken(l, 7)` within 4e-16 relative, with the full check and the contract (`over_ledge.rs`, `just_past_where_the_case_degenerates_the_pair_is_built`). The count is 10/25/17 throughout. This corrects PF983's 11/26/17, which counted the cusp face. It is one vertex and edge more than at 2 (10/24/16). The fold leaves the round meeting the face below along the 1e-4 stretch, then along its tangent seam: a degree-2 vertex between two edges of the same two faces at a right angle. That is the honest body at the zone. Upright and turned, the first subtract is 9/21/14 (was 10/22/14), and 4.003 is 10/25/17 (was 11/26/17).
+
+pf978's `Err(BooleanError::Defect(cause)) if entry == Entry::Meet` arm in `crease.rs` `take` has no callers left and is removed, with `RollWhy::Boolean` and `Ready::entry`. A Boolean Defect on the crease path is a `Crease` error again, as on every other path.
+
+**Tests.** No pin PR (the pin refuses these sizes). `pf983.rs`: `a_cusp_between_a_line_and_an_arc_is_one_edge` (new), with the first subtract of mirrored 3.0001 and 3.00004 at 9/21/14 and the closed form. Text records of the operands are in `tests/data/pf983`. Counts in `a_cap_pinched_at_the_walls_corner_is_split_there` and `a_short_arc_beside_a_corner_runs_along_the_arc_holding_its_ends` change as above. `over_ledge.rs`: the mirrored refusals (`RollWhy::Boolean` at 3.0001 and 3.001, `LoopSense` at 3.00004) are removed on purpose, because those cases build now. The test asserts 10/25/17 in every placement.
+
+**Cost.** The Boolean alone, user instructions, one core, best of 3, op only:
+
+| Case | Main | pf991 |
+|---|---|---|
+| ledge 3.0001 upright | 15.30M | 15.49M (+1.2%) |
+| ledge 3.0001 turned | 13.57M | 13.75M (+1.3%) |
+| ledge 3.0001 mirrored, first subtract | 11.92M | 12.11M (+1.6%) |
+| ledge 3.00004 mirrored, first subtract | 10.59M (LoopSense) | 13.58M (built) |
+| ledge 4.003 upright | 22.97M | 23.72M (+3.2%) |
+| basin 1.5 zones (no fold) | 9.48M | 9.54M (+0.7%) |
+
+On a fold, the faces using the folded edge fit its pcurves; that is the added work. The pin has no op to compare: it refuses these sizes inside the blend. `case-cost.sh` main 69d45848 against d77d7980, 980 cases: 6803.6 Ginstr on both sides, no case over threshold. No corpus row moves.
+
+**Sampled.** None. **Solidcore bugs.** None new.
+
 ## PF943 as built (2026-12-04): an oblique cut stops at the span's end
 
 **Cause.** `near-steinmetz-e1b24bcd75f17656` (brep-conformance) takes two equal cylinders of radius 3.663962852026617, one along x and one along y, with the second's axis raised 1.243810145078653e-5. Their section is one closed curve, which is traced as two. Each cylinder's seam crosses it: a's at (r, r, 0) and b's at (r, r, eps), a little over one zone apart. In `faceface::sections`, the merged point at a's crossing found no foot on the curve that ends at b's crossing, so it went to `oblique_cut`. There, the curve's nearest point over the span is the span's end, at b's crossing. The oblique bound (distance within `d / s`, where `s` is the sine of half the angle between the walls) is about a foot, and it accepted that end. That curve was cut at its end for both crossings. The section on b's wall then missed b's seam vertex, the wall stayed one face round the cut, and `classify` seeded its two sides in and out (`BooleanDefect::Seeds`). All seven results were refused.
@@ -17648,6 +17698,64 @@ Sampled: none. Solidcore bugs: none new.
 The corpora (`case-cost.sh`, one run each), main to here: 6803.6 to 6803.3 in all, no case over the bar. Three cases take the run-out instead of the crease and cost less: `1080-fillet-sloped-basin-1-mm-rim-r0-5` 0.741 to 0.636, `...-r0-5-4-edges` 0.566 to 0.460, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges` 0.673 to 0.637. Every other case is the same.
 
 **Sampled.** None. Solidcore bugs: none.
+
+## PF979 as built (2026-12-04): a blended chain runs on at the pin's tangency tolerance
+
+**Cause.** When scx rounds the front edge of a hollow or crowned wall first, the round ends in a fitted NURBS rib. That rib's end tangents are 1.3e-4 and 7.6e-4 rad off the next edge's. `chain.rs` `Turns` let a joint run on only within the two edges' recorded accuracies (PF898). So the next chain, the round over the corner, was refused (`Station`, `Undecided`) on scx's own body. The pin builds it.
+
+**Solidcore's functions.** `fillet_corner/g1.rs` `test_g1_continuity` (`sm_TestG1Continuity`) folds the angle between the end tangents into [0, 90°] and holds it under `tan_tol_deg`. That tolerance is 10 degrees where the caller gives none (`fillet_executive/p2.rs:645`). Callers:
+- `fillet_corner/p3.rs` `create`, at two edges alone at a vertex (about 1176): a Join;
+- `blend_corner.rs` `classify` (about 289), at three or four edges.
+
+**As built.** `chain.rs` `Turns::joint` is the pin's test, `TANGENCY_TOL` = 10°.
+- *Where it applies.* A chain blended at some size runs on over a joint turned by less than 10°. A chain with no size runs on only where the tangents are parallel to rounding; that decision is unchanged.
+- *One difference from the pin.* A joint that turns back does not run on, because a chain runs one way.
+- *Order.* `continues` answers parallel first, then PF840's `fitted_joint`, then the 10° rule. pf840's rows keep their route.
+- *The tolerance is a cited constant, not a `BlendOptions` field.* scx's blend options carry none of the pin's tolerances.
+- *Removed.* `Tangent.loose` and `Tangent.recorded`, `tangent_at`'s `recorded` parameter, and `Turns::run_on` (the record-based rule). `accuracy` stays, for its other readers.
+
+**The Join.** `Chain::rolled` records each turned joint (`Chain::turns_at`). In `trace.rs` `trace_links`, a pass before the "again" runs takes each turned joint not beside a still ball. It finds the section of one link's run that holds the other run's end ball (`centre::end_ball`, `closed::still::section`, shared with PF896's still ball). That link is then run again to that section. This is one section both blends reach, as in the pin's Join. It is decided at planning from the turn, not after a failed splice.
+
+**Rows that moved.** In `fillets_count.txt`, two rows change only their cause. Both stay refused at the same rank, and the pin builds both:
+- `report-peg-concave-round-then-front-round-r2#3`: `trace_roll_on` to `blend_unbounded`;
+- `report-peg-concave-round-r3-then-front-round-r1-5#3`: the same.
+
+PF840b builds this pair, and on a merge with it both still build to its truths (9404.7898115, 9440.0337085, within 1e-5). No row of `booleans_count.txt` or `blend_replay_count.txt` moves. PF840's three rows keep their build.
+
+**The pin, run on the still_ball corner.** The second round is run after the front round, with every check clean. The pin builds each at 10/21/13; scx builds each at 10/22/13, the extra edge being the sphere's collapsed pole edge, as in PF896 B.
+
+| case | pin volume | scx |
+|---|---|---|
+| hollow r1 | 1601.7336399876428 | closed form within 1e-9 |
+| hollow r2 | 1586.3463607130789 | closed form within 1e-9 |
+| crown r1 | 342.1903849136044 | closed form within 1e-9 |
+| crown r2 | 324.4142756343105 | closed form within 1e-9 |
+
+**Costs.** Instructions per op: the second round, release, one pinned core, best of three, the first round taken off. Main refused all four.
+
+| | main (refused) | here | pin |
+|---|---|---|---|
+| hollow r1 | 222.9M | 9.1M | 1195.8M |
+| hollow r2 | 242.6M | 9.0M | 924.4M |
+| crown r1 | 256.4M | 159.6M | 1415.2M |
+| crown r2 | 296.3M | 168.5M | 1139.2M |
+
+- The corpora, every case run once per side against main 21fee346c: 6916.0G before and after. No case moves by more than the threshold.
+
+**Tests.**
+- `scx-blend` `tests/still_ball.rs`: every wall takes each edge first. That adds the front round first on the hollow and crowned walls, at radii 1 and 2, against the closed form (`three_edges_rounded_in_any_order_are_one_solid`), and turned, mirrored and scaled (`the_still_ball_moves_with_its_part`).
+- `chain.rs` `a_blended_joint_runs_on_under_the_pin_s_ten_degrees`: 0 to 9.999 degrees runs on, and 10.0001 up to 180 does not. Without a blend, only a parallel joint runs on.
+- No pin PR brought tests for this test.
+- `roll_on.rs`: `a_turn_on_a_shared_face_with_unsettled_runs_is_refused` (PF528) is removed on purpose. It proved that a turn sharing the front face, with both runs unsettled, is refused. At its lean of 1e-5 the joint (1e-6 rad) now runs on under 10 degrees, so no unsettled turn is left (`coord/test-gaps.md`).
+  - In its place, `a_turn_under_the_pins_tolerance_runs_on_as_one_chain` checks leans of plus and minus 1e-5. Each builds one chain, a Solid, with no unsettled crossing.
+  - Its volume is within the body's approximation tolerance over the chamfer's faces (2.5e-4) of the file's formula. It is 1.7e-5 off.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Open.**
+- PF995: a NURBS front round on a curved wall (`still_ball.rs` `as_nurbs`) is refused `Undecided` before the still ball is read. It was refused before PF979 too (`Station`).
+- PF1006 (on main before PF979): on `roll_on.rs`'s leaning prism, the chamfer fails `InsertError::Loop` at leans 3e-4 and 1e-4, and the first round fails `NotOnSurface` at 3e-5. The pin builds all three (10/22/14, check clean), though its volumes differ from the file's formula by about 0.95 times the lean.
+- PF1001: one route for a joint that a fitted edge hides. PF840 runs on with the spine's end turned (Sampled `RibTangentEnd`), where the pin Joins. Sending those joints through this Join needs the roll-on splice (`insert.rs` `splice_piece`) changed: the Join's runs leave `InsertError::Loop` there.
 
 
 ## PF989 as built (2026-12-04): a ledge round as wide as the base

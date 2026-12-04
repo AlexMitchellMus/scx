@@ -67,6 +67,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
+use crate::split_faces::distance_range;
 
 /// Two directions closer than this, in radians, are one: the chords decide.
 const TIE: f64 = 1e-7;
@@ -229,6 +230,7 @@ pub(crate) fn imprint(
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
+    b.alike()?;
     b.reach()?;
     let shells = b.shells()?;
     for side in Side::BOTH {
@@ -967,6 +969,137 @@ impl Build<'_> {
             c.dedup();
         }
         Ok(())
+    }
+
+    /// Folds together two pieces of one operand's split edges that join the same two draft
+    /// vertices beside an uncut face of both, where one is straight and the other stays within
+    /// coincidence of it over its whole length (`PF991`): they are one edge, the straight
+    /// one, and the face between them is no face. A round's arc leaving a cap's line at a
+    /// tangent, both cut 1e-4 from the tangent point, leaves a cusp between the cuts at most
+    /// 1.7e-9 wide, which the pinch split would otherwise keep as a face of its own: one no
+    /// later operation can find a point inside of away from its rim. The bound is in closed
+    /// form ([`Build::within`]), and the reach is the two edges' coincidence. Pieces another
+    /// edge shares keep theirs.
+    fn alike(&mut self) -> Result<(), BooleanError> {
+        let mut by_ends: Vec<(Side, [VertexId; 2], EdgeId, usize)> = self
+            .edges
+            .iter()
+            .filter(|(_, ps)| ps.len() > 1)
+            .flat_map(|(&(side, e), ps)| {
+                ps.iter().enumerate().filter_map(move |(k, p)| {
+                    let mut v = p.ends;
+                    v.sort_unstable();
+                    (p.t.is_some() && v[0] != v[1] && !p.shared).then_some((side, v, e, k))
+                })
+            })
+            .collect();
+        by_ends.sort_unstable();
+        let pairs: Vec<_> = by_ends
+            .chunk_by(|p, q| p.0 == q.0 && p.1 == q.1)
+            .filter_map(|run| match *run {
+                [(side, _, e, k), (_, _, f, j)] if e != f => Some((side, (e, k), (f, j))),
+                _ => None,
+            })
+            .collect();
+        for (side, p, q) in pairs {
+            let body = self.ops.of(side);
+            let (Some(ep), Some(eq)) = (body.edge(p.0), body.edge(q.0)) else {
+                continue;
+            };
+            let beside = ep.fins().any(|x| {
+                !self.cut.contains_key(&(side, x.face)) && eq.fins().any(|y| y.face == x.face)
+            });
+            if !beside {
+                continue;
+            }
+            let straight = |e: scx_brep::Edge<'_>| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            };
+            let (line, other) = if straight(ep) {
+                (p, q)
+            } else if straight(eq) {
+                (q, p)
+            } else {
+                continue;
+            };
+            let (Some(lp), Some(op)) = (self.piece(side, line), self.piece(side, other)) else {
+                continue;
+            };
+            let reach = self.ops.coincidence(
+                crate::geom::recorded(ep.accuracy()),
+                crate::geom::recorded(eq.accuracy()),
+            );
+            if !self.within(side, (line.0, lp), (other.0, op), reach) {
+                continue;
+            }
+            // The straight piece's draft edge runs from its start, or its end where it runs
+            // against its operand edge.
+            let [s0, s1] = lp.ends;
+            let start = if lp.reversed { s1 } else { s0 };
+            self.draft
+                .merge_edge(op.edge, lp.edge)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            if let Some(o) = self
+                .edges
+                .get_mut(&(side, other.0))
+                .and_then(|ps| ps.get_mut(other.1))
+            {
+                o.edge = lp.edge;
+                o.reversed = op.ends[0] != start;
+                o.shared = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// `side`'s piece `(edge, index)`.
+    fn piece(&self, side: Side, (edge, k): (EdgeId, usize)) -> Option<Piece> {
+        self.edges.get(&(side, edge))?.get(k).copied()
+    }
+
+    /// Whether every point of the piece `other` of `side` is within `reach` of the straight
+    /// piece `line`: bounded in closed form on `line`'s frame ([`distance_range`]: exact for a
+    /// line, a circle and an ellipse), by how far it stands off `line` across it and past its
+    /// ends along it.
+    fn within(
+        &self,
+        side: Side,
+        line: (EdgeId, Piece),
+        other: (EdgeId, Piece),
+        reach: f64,
+    ) -> bool {
+        let body = self.ops.of(side);
+        let curve = |e: EdgeId| match body.edge(e).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { curve, .. }) => Some(curve),
+            _ => None,
+        };
+        let (Some(lc), Some(oc), Some(tl), Some(to)) =
+            (curve(line.0), curve(other.0), line.1.t, other.1.t)
+        else {
+            return false;
+        };
+        let a = lc.point(tl.min());
+        let Some((len, u)) = (lc.point(tl.max()) - a).length_and_unit() else {
+            return false;
+        };
+        let Ok([_, y, z]) = u.as_vec().make_unit_ortho_vectors(None) else {
+            return false;
+        };
+        let far = |n: Vec3| distance_range(oc, to, a, n);
+        let (Some(along), Some(h1), Some(h2)) = (far(u.as_vec()), far(y.as_vec()), far(z.as_vec()))
+        else {
+            return false;
+        };
+        let off = |(lo, hi): (f64, f64)| lo.abs().max(hi.abs());
+        let past = (-along.0).max(along.1 - len).max(0.0);
+        let (x, y) = (off(h1), off(h2));
+        x * x + y * y + past * past <= reach * reach
     }
 
     /// Records as an edge's accuracy how far its curve ends from a vertex, where that is
@@ -1876,6 +2009,11 @@ fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<V
             }
         }
     }
+    // A part that runs out along one edge and back (two pieces folded into one,
+    // [`Build::alike`]) bounds nothing.
+    cycles.retain(|c| {
+        !matches!(c.as_slice(), [p, q] if halves.get(*p).zip(halves.get(*q)).is_some_and(|(x, y)| x.edge == y.edge && x.sense != y.sense))
+    });
     path.is_empty().then_some(cycles)
 }
 

@@ -98,8 +98,8 @@
 //! capped the same way. The two regions lie on either side of the plane, so the order does not
 //! change the body, and what each leaves on the plane (the ledge's top, the wall's underside)
 //! meets the other's only where the two caps' arcs cross. Where the test fails the insert
-//! answers as before. A Boolean that then fails (row `PF983`) is the pair's refusal, as before,
-//! with the Boolean's cause ([`RollWhy::Boolean`]).
+//! answers as before. The Boolean builds the near-coincident sizes just past 3 and 4 (rows
+//! `PF983`, `PF991`), so it answers there as anywhere else.
 //!
 //! **Two regions on either side of one end face** (row `PF989`, pin #12342 with the wall's
 //! round 1 and the ledge's 7). Wherever two rounds' cuts lie on one planar end face, coplanar
@@ -393,7 +393,6 @@ enum Entry {
 /// The rounds and their regions, every check passed: what [`take`] takes away.
 struct Ready {
     overflow: Overflow,
-    entry: Entry,
     rounds: Vec<Round>,
     regions: Vec<(Brep, FaceId)>,
     /// The end faces each region runs on through, by round.
@@ -714,7 +713,6 @@ fn prepare(
     }
     Ok(Ready {
         overflow,
-        entry,
         rounds,
         regions,
         cuts_of,
@@ -735,7 +733,6 @@ fn take(
 ) -> Result<Creased, InsertError> {
     let Ready {
         overflow,
-        entry,
         rounds,
         regions,
         cuts_of,
@@ -785,14 +782,6 @@ fn take(
             Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
                 return Err(refuse(RollWhy::Cap {
                     vertex: ran_on.unwrap_or(r.ends[0]),
-                }));
-            }
-            // entered by [`meet`]'s test, a Boolean that fails is the pair's refusal, as the
-            // insert refused it before, with the Boolean's cause (row PF983)
-            Err(BooleanError::Defect(cause)) if entry == Entry::Meet => {
-                return Err(refuse(RollWhy::Boolean {
-                    edge: r.edge,
-                    cause,
                 }));
             }
             Err(e) => {
