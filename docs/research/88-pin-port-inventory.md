@@ -20371,10 +20371,15 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 - `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
 - `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
 - `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit`, from the #25102 follow-up. Legs 4 and a sagitta of 3 are refused with the rod's overhang bound, (c/2) tan 22.5° = 1.1716, within 2e-4 below. Both beads build at that fit.
+**Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
 
-The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no port, because scx has one bead function. Its crown cases are scx's existing closed-form tests.
+## ops port slice 6 as built (2026-12-04): what a pick on an edge means for an extrusion's end; cancellation; app feature rows deferred
 
-**Costs.** No code changed.
+**What.**
+- New `scx_bodyq::edge_end` (`edge_end`, `EdgeEnd`, `MAX_PICK_TOLERANCE`): the pin's ops `pick::edge_end`, which the application's extrusion To a point reads. It says what a point picked for the end of an extrusion stands for when it lies on or near an edge:
+  - `Face`: the one face there the extrusion does not run along;
+  - `Both`: faces that each could end it but meet at a crease, so the pick's own level stands;
+  - `NotEdge`: anything else.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
@@ -20518,6 +20523,29 @@ Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the c
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None. **Solidcore bugs.** None.
+  The edges come from `pick_at` (distance to the curve over its interval or to an end), within the larger of four times the tolerance and the tolerance plus the slack, so every edge the rules read is found. A periodic face's own seam is passed over. The rules are the pin's:
+  - the nearest edge within the tolerance;
+  - an edge between other faces less than four times as far makes the pick none of them;
+  - edges within the slack of the nearest are one pick, their faces together;
+  - faces whose picked edges are all proved tangent (`tangent_all_along` at `SMOOTH_ANGLE`) are one surface, and anything unproved counts as a crease, as the pin's `Some(true)` test.
+
+  The slack is the body's zone (at least 1e-9) plus 1e-7 of its box diagonal; the pin took the record's tolerance.
+- New `scx_surface::sweep_along` (`runs_along`, `SMOOTH_ANGLE`, `ANGLE_TOLERANCE`): the pin's kernel `eval::sweep_along`. A sweep runs along a plane whose normal is square to it and a cylinder whose axis is parallel to it, to `1e-6` on the sine or cosine. The ledger had it as not-needed, with no caller; ops `pick::edge_end` calls it.
+
+**Decided, no code.**
+- ops `cancel` (4 rows): replaced by `scx_num::budget::Stop`, the caller's flag passed by reference to every routine. There is no thread-local scope; nested work shares one `Stop`.
+- The application's feature-crate rows (`plate_contact`, `scan_align`, `machinability`, `section_reach`, `bore_copies`, `frame_trim`, `develop`, `cam`; 62 not-ported rows) are SolidCraft feature math, not the pin's solidcore (coordinator ruling 12-04). They stay not-ported, each with the scx crate it would join, noted "deferred: app feature crate, not in pin".
+
+**Tests.**
+- `scx-bodyq/tests/edge_end.rs`:
+  - `an_edge_pick_for_an_extrusion_takes_the_face_that_ends_it`, on the 10 x 20 x 30 box;
+  - `an_edge_pick_between_a_plane_and_a_curved_face_at_an_angle_is_both`, on the world cylinder, plus its seam passed over.
+
+  Both are the pin's ops tests.
+- `scx-surface/tests/sweep_along.rs`: the pin's kernel tests `a_sweep_runs_along_planes_holding_it_and_cylinders_about_it` and `the_angle_tolerance_decides_a_nearly_held_direction`. The pin's `PlaneThrough` and the not-finite direction cases have no scx counterpart: a direction is a `UnitVec3`.
+- None removed.
+
+**Corpora, cost.** New entry points only. **Sampled.** None. **Solidcore bugs.** None.
 
 ## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
 
