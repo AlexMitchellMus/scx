@@ -60,6 +60,11 @@ in `pin_run`, through the recorder (`record --all fillets`).
 
 On main these ten were refused, at 0.074G.
 
+Since PF830 (2026-12-04) the edges are built in any order. Walked from the groove's end the chain
+was refused, at 0.043G a call; it now builds at 4.225G, as the other walk does (4.224G), with one
+more trace of the chain the other way before the trim. Measured on `s1p65-top5p1-d0p4`, the operation
+alone, five calls on one body.
+
 `18823-chamfer-slot-wall-edge-running-on-into-a-round` takes the same path and **was already over
 the limit on main**: 4.573G against solidcore's 0.554G, 8.3 times. It is now 4.194G, 7.6 times. It
 is listed here because it is slow for the same reasons, not because it slowed down.
@@ -407,7 +412,7 @@ Taking the splits out is not seen in the profile. It has not been split by stage
 
 **Ideas left:** none tried.
 
-**Follow-up:** no row yet. The measurements are in research 88, "PF898 step 1 as built".
+**Follow-up:** PF955. The measurements are in research 88, "PF898 step 1 as built".
 
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 
@@ -447,6 +452,27 @@ profile was taken of the arc rim.
 **Ideas left:** as PF936's.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
+
+### A root round ending flush with an overhanging cap (PF897, 2026-12-04)
+
+scx `pf897` (53c4286f0) against solidcore 08ddd4cd09: fillets `cov-junction-boss-tilt-40-root-round#3`, a tilted boss's
+root rounded 1.5. User-mode instructions of the one blend call, on one core of one machine, best of 3: on both sides,
+eleven calls less one, less eleven loads less one, over ten (the difftest's and the recorder's `OPS` hooks, research
+88 "PF897 as built").
+
+| Call | solidcore | scx | Ratio |
+|---|---|---|---|
+| round 1.5 | 2.903e9 | 8.283e9 | 2.85 |
+
+- Main refused this call (`PastFace`) after 7.154e9, already 2.5 times solidcore's whole call. The seam turn PF897
+  added is a small part of the rest.
+- Where the time goes, from a profile of the call: about 70% in the round's net, enclosing its spans
+  (`scx_surface::blend::net::ser` products 23%, `scx_num::interval` products and `point_times` 24%, `patch::Jet2` 13%,
+  `scx_curve::hull::blossoms` 10%). The round between a tilted cylinder and a plane is a net, not an exact torus.
+- Tried: nothing.
+- Ideas left (estimates): a cheaper enclosure of the net's series. The same hot spots lead the pocket rounds'
+  profile in research 88 (PF511's measurement), so it would serve both.
+- Follow-up: none yet.
 
 ### A cap at a slant and a join past a smooth crossing (PF973, 2026-12-04)
 
@@ -838,3 +864,35 @@ one core; solidcore's on its body of the same shape (research 88, "PF962 as buil
 
 - Where the time goes: not profiled. Main refused the call after 330.3M at 1.0.
 - Tried: nothing.
+
+Found on 2026-12-04 (PF693, the step). **A refused call that now goes further before it is refused.** Whole case,
+user instructions (case-cost), 2c0cccc8a against main 569a02bad. Refused before and after. Two face pairs that meet
+only at a corner are now answered as a touch (`Owed::BoundaryCurve`), so the Boolean goes on to pairs main never
+reached. Follow-up: PF986.
+
+| Case | Before | After | Ratio |
+|---|---|---|---|
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 19.0G | 180.0G | 9.47 |
+
+- Where the time goes, timed per face pair with the step's two answers in: main refuses at the 11th pair. On the
+  branch the step answers it and the 14th (64 ms each); the 15th pair, which main never reaches, takes 12.8 s in the
+  certified search (`loops::Survey::plans`, its critical-point roots, `gap::pcurve_edge_gap`) and is answered; the
+  17th is refused, then the step spends 0.98 s finding no answer for it.
+- Ideas left: find why the 15th pair's critical-point survey costs 12.8 s; and make the step give up at once on a
+  pair where no side of one patch runs along the other, before its search of the rest.
+
+Found on 2026-12-04 while building Owed 99. Each spline edge on a NURBS or procedural face is now checked between its
+samples (research 88, "Owed 99 as built"). In the Booleans corpus most of the new work is on given trim curves on
+NURBS faces, which nothing bounded before. The corpus total went from 3254.1G to 3361.9G (1.033) and no row moved.
+Each Booleans case was run before and after, one core, the process cost taken off; solidcore's is the call alone.
+
+| Case | solidcore | scx before | scx after | Ratio after | Follow-up |
+|---|---|---|---|---|---|
+| `crashes/2992-join-disk-and-36-twisted-loft-blades#111` | 144.3G | 412.6G | 421.5G | 2.92 | PF988 |
+| `sweeps/2005-closed-sweep-twisted-cut-inside-a-torus#6` | 11.8G | 5.0G | 13.1G | 1.11 | PF988 |
+| `sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6` | 12.3G | 0.66G | 1.23G | 0.10 | none needed |
+
+- Where the time goes: in 2005, 16 given NURBS pcurves on NURBS faces are searched with `pcurve_edge_gap`. The
+  extra work is spread out: the 15 largest increases make up half of the 108G, on lofts, sweeps and modelled threads.
+  2992 was already 2.86 times solidcore before this change.
+- Tried: nothing. A search can't be skipped up front: these are real spline edges with no other bound.

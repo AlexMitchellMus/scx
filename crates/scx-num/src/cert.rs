@@ -432,6 +432,16 @@ pub enum Owed {
     /// curve's distance from the surface over each stretch (`scx_nurbs::deviation` over the
     /// patch's iso curves or a certified foot), and of its distance from zero off them.
     CoincidentRange,
+    /// Two NURBS patches met along their own sides (row PF693, the pin's
+    /// `find_boundary_start_points_under` with `add_boundary_curve`): a range of one patch's side
+    /// that lies on the other patch is a curve of the intersection. The distance of that curve
+    /// from both patches is a bound, recorded as computed. What else the patches have in common
+    /// is read as the pin reads it: where the curve is coincident (the normals and curvatures
+    /// agree at its middle, `compute_curve_type`) nothing more is looked for, otherwise the
+    /// rest is searched in the pieces of the patches that do not meet a curve already found.
+    /// Owed: that the patches do not meet away from the curves found by more than the
+    /// resolution, beside a curve and, at a coincident one, anywhere.
+    BoundaryCurve,
     /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
     /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
     /// map's images on a grid refined until the fit is within a quarter of the aim at every
@@ -516,11 +526,17 @@ pub enum Owed {
     /// it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
     /// where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
     MovedRound,
+    /// Whether a spline edge keeps within its reach of a plane, cylinder, cone, sphere or torus
+    /// between the nine samples its pcurve meets it at to rounding (research 91, row 1; the
+    /// pin's `check_uv_trim_curve_at` looks at the two ends only). Given only where the control
+    /// points on a plane and the gap search on the rest end with neither answer: a curve proved
+    /// past the reach is refused. Owed: that gap enclosed within the reach.
+    CurveOnSurface,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 45] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -553,6 +569,7 @@ impl Owed {
         Self::TangentContact,
         Self::ChordTouch,
         Self::CoincidentRange,
+        Self::BoundaryCurve,
         Self::MorphFit,
         Self::FootNet,
         Self::ColumnRise,
@@ -564,6 +581,7 @@ impl Owed {
         Self::RailMeetings,
         Self::RailEnd,
         Self::MovedRound,
+        Self::CurveOnSurface,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -602,6 +620,7 @@ impl Owed {
             Self::TangentContact => "TangentContact",
             Self::ChordTouch => "ChordTouch",
             Self::CoincidentRange => "CoincidentRange",
+            Self::BoundaryCurve => "BoundaryCurve",
             Self::MorphFit => "MorphFit",
             Self::FootNet => "FootNet",
             Self::ColumnRise => "ColumnRise",
@@ -613,6 +632,7 @@ impl Owed {
             Self::RailMeetings => "RailMeetings",
             Self::RailEnd => "RailEnd",
             Self::MovedRound => "MovedRound",
+            Self::CurveOnSurface => "CurveOnSurface",
         }
     }
 
@@ -684,6 +704,9 @@ impl Owed {
             }
             Self::ChordTouch => "crates/sketch/src/profiles.rs::chord_crossing_from_sampling",
             Self::CoincidentRange => "solidcore::surface::surface::p8::Surface::coincident_drop",
+            Self::BoundaryCurve => {
+                "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under"
+            }
             Self::MorphFit => "solidcore::deform::brep::deform_brep",
             Self::FootNet => "solidcore::blend::foot_blend::FootBlend::prove_feet",
             Self::ColumnRise => "solidcore::query::face_rise::spline_face_rise",
@@ -701,6 +724,7 @@ impl Owed {
             }
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
             Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
+            Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
         }
     }
 }
