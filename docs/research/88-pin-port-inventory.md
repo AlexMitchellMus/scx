@@ -17516,3 +17516,55 @@ Sampled: none. Solidcore bugs: none new.
 **Cost** (`instructions:u`, op only, size 1, one pinned core, best of 3; branch, main, pin, in millions). Line rim, bend 30: chamfer 102.5, 63.5, 248.5; round 213.2, 64.5, 2789.9. Bend 10: chamfer 61.3, refused 59.0, 44.7 (1.37x the pin); round 71.3, 61.9, 2784.0. Bar, bend 30: chamfer 175.2, 65.4, 1800.2; round 426.8, 66.3, 4607.8. Bend 10: chamfer 63.0, refused 60.7, 43.5 (1.45x the pin); round 72.8, 63.6, 2750.5. Above main because main capped where the pin runs on and cuts; every case is within 1.5x the pin. Corpora (`case-cost.sh`, main 6ee72423 against this branch, 980 cases): total 6560.4 to 6560.2 Ginstr, no case over 1.2x and no refused case up more than 2%.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
+
+## PF979 as built (2026-12-04): a blended chain runs on at the pin's tangency tolerance
+
+**Cause.** When scx rounds the front edge of a hollow or crowned wall first, the round ends in a fitted NURBS rib. That rib's end tangents are 1.3e-4 and 7.6e-4 rad off the next edge's. `chain.rs` `Turns` let a joint run on only within the two edges' recorded accuracies (PF898). So the next chain, the round over the corner, was refused (`Station`, `Undecided`) on scx's own body. The pin builds it.
+
+**Solidcore's functions.** `fillet_corner/g1.rs` `test_g1_continuity` (`sm_TestG1Continuity`) folds the angle between the end tangents into [0, 90°] and holds it under `tan_tol_deg`. That tolerance is 10 degrees where the caller gives none (`fillet_executive/p2.rs:645`). Callers:
+- `fillet_corner/p3.rs` `create`, at two edges alone at a vertex (about 1176): a Join;
+- `blend_corner.rs` `classify` (about 289), at three or four edges.
+
+**As built.** `chain.rs` `Turns::joint` is the pin's test, `TANGENCY_TOL` = 10°.
+- *Where it applies.* A chain blended at some size runs on over a joint turned by less than 10°. A chain with no size runs on only where the tangents are parallel to rounding; that decision is unchanged.
+- *One difference from the pin.* A joint that turns back does not run on, because a chain runs one way.
+- *Order.* `continues` answers parallel first, then PF840's `fitted_joint`, then the 10° rule. pf840's rows keep their route.
+- *The tolerance is a cited constant, not a `BlendOptions` field.* scx's blend options carry none of the pin's tolerances.
+- *Removed.* `Tangent.loose` and `Tangent.recorded`, `tangent_at`'s `recorded` parameter, and `Turns::run_on` (the record-based rule). `accuracy` stays, for its other readers.
+
+**The Join.** `Chain::rolled` records each turned joint (`Chain::turns_at`). In `trace.rs` `trace_links`, a pass before the "again" runs takes each turned joint not beside a still ball. It finds the section of one link's run that holds the other run's end ball (`centre::end_ball`, `closed::still::section`, shared with PF896's still ball). That link is then run again to that section. This is one section both blends reach, as in the pin's Join. It is decided at planning from the turn, not after a failed splice.
+
+**Rows that moved.** In `fillets_count.txt`, two rows change only their cause. Both stay refused at the same rank, and the pin builds both:
+- `report-peg-concave-round-then-front-round-r2#3`: `trace_roll_on` to `blend_unbounded`;
+- `report-peg-concave-round-r3-then-front-round-r1-5#3`: the same.
+
+PF840b builds this pair, and on a merge with it both still build to its truths (9404.7898115, 9440.0337085, within 1e-5). No row of `booleans_count.txt` or `blend_replay_count.txt` moves. PF840's three rows keep their build.
+
+**The pin, run on the still_ball corner.** The second round is run after the front round, with every check clean. The pin builds each at 10/21/13; scx builds each at 10/22/13, the extra edge being the sphere's collapsed pole edge, as in PF896 B.
+
+| case | pin volume | scx |
+|---|---|---|
+| hollow r1 | 1601.7336399876428 | closed form within 1e-9 |
+| hollow r2 | 1586.3463607130789 | closed form within 1e-9 |
+| crown r1 | 342.1903849136044 | closed form within 1e-9 |
+| crown r2 | 324.4142756343105 | closed form within 1e-9 |
+
+**Costs.** Instructions per op: the second round, release, one pinned core, best of three, the first round taken off. Main refused all four.
+
+| | main (refused) | here | pin |
+|---|---|---|---|
+| hollow r1 | 222.9M | 9.1M | 1195.8M |
+| hollow r2 | 242.6M | 9.0M | 924.4M |
+| crown r1 | 256.4M | 159.6M | 1415.2M |
+| crown r2 | 296.3M | 168.5M | 1139.2M |
+
+**Tests.**
+- `scx-blend` `tests/still_ball.rs`: every wall takes each edge first. That adds the front round first on the hollow and crowned walls, at radii 1 and 2, against the closed form (`three_edges_rounded_in_any_order_are_one_solid`), and turned, mirrored and scaled (`the_still_ball_moves_with_its_part`).
+- `chain.rs` `a_blended_joint_runs_on_under_the_pin_s_ten_degrees`: 0 to 9.999 degrees runs on, and 10.0001 up to 180 does not. Without a blend, only a parallel joint runs on.
+- No pin PR brought tests for this test.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Open.**
+- PF995: a NURBS front round on a curved wall (`still_ball.rs` `as_nurbs`) is refused `Undecided` before the still ball is read. It was refused before PF979 too (`Station`).
+- PF1001: one route for a joint that a fitted edge hides. PF840 runs on with the spine's end turned (Sampled `RibTangentEnd`), where the pin Joins. Sending those joints through this Join needs the roll-on splice (`insert.rs` `splice_piece`) changed: the Join's runs leave `InsertError::Loop` there.
