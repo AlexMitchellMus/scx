@@ -1148,6 +1148,18 @@ fn face(
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
+/// The spine parameter a rail's run ends at where it leaves its face in the certified window
+/// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there,
+/// else the window's middle. A run that ended within rounding of the knot would put the knot
+/// in its net (row PF766); the pin's surface is skinned through the traced sections and has
+/// no knot of the spine's.
+fn leaves_at(spine: &Curve, own: f64, [a, b]: [f64; 2]) -> f64 {
+    match spine {
+        Curve::Nurbs(n) if a <= own && own <= b && n.knots().contains(&own) => own,
+        _ => 0.5 * (a + b),
+    }
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -1185,11 +1197,14 @@ fn ready(
             }
         }
     }
+    let tv = match edge.shape() {
+        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
+        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
+    };
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
-        for ((end, t), at) in r.iter_mut().enumerate().zip(traced) {
+        for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
-                let [a, b] = l.t();
-                *t = 0.5 * (a + b);
+                *t = leaves_at(blend.spine(), own, l.t());
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
             }
@@ -1198,10 +1213,6 @@ fn ready(
     // at a smooth vertex's cap (row BL10) both rails stop at the vertex's spine parameter,
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
-    let tv = match edge.shape() {
-        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
-        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
-    };
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
     // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
@@ -1583,10 +1594,11 @@ fn build(
 /// stands where no such end is refused, the trace does not run on, or the wider net does
 /// not land the cut either.
 ///
-/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
-/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
-/// wider net does not answer by itself: on the corpus that retry built no case and cost
-/// one refused case a second, larger net, several times the pin's whole run.
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried, once. Where that net
+/// lands the cut at the end it ran on past and the reach is refused at the other end's face,
+/// the trace runs on past that end too, for one more net over both (PF766's third step):
+/// the pin runs on past every open end at once. A [`GeomError::RibTrace`] is the cut's trace
+/// left unresolved inside the net, which a wider net does not answer by itself.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,
@@ -1598,54 +1610,79 @@ fn on_net_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let GeomError::RibNeedsGeneral { face, .. } = refused else {
-        return Err(refused);
-    };
-    let at = |end: usize| {
-        past.get(end).copied().unwrap_or(false)
-            && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face)
-    };
     let mut run = ctx.run.clone();
     let mut wide = along;
-    let mut grown = false;
-    for end in (0..2).filter(|&end| at(end)) {
-        let Some(on) = crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
-            |cause| match cause {
-                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                _ => GeomError::Stopped,
-            },
-        )?
-        else {
-            continue;
-        };
-        let spans = on.spans();
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
-            continue;
-        };
-        let reached = if end == 0 { first.t()[0] } else { last.t()[1] };
-        wide = if end == 0 {
-            Extent1d::new(reached.min(wide.min()), wide.max())
-        } else {
-            Extent1d::new(wide.min(), reached.max(wide.max()))
-        }
-        .unwrap_or(wide);
-        run = on;
-        grown = true;
-    }
-    if !grown {
-        return Err(refused);
-    }
-    let on = Ctx {
-        run: &run,
-        blend: run.blend(),
-        ..*ctx
+    let mut grown = [false; 2];
+    let mut reach = match refused {
+        GeomError::RibNeedsGeneral { face, .. } => Some(face),
+        _ => None,
     };
-    match on.on_net(wide, overs, ends, budget, stop) {
-        Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => Err(e),
-        // The wider net does not land the cut either: the rails' net's refusal says why.
-        Err(_) => Err(refused),
-        built => built,
+    // one net past the ends the refusal names, and one more where it then names the other
+    while let Some(face) = reach.take() {
+        let mut more = false;
+        for (end, asked) in runs_on(face, ends, past, grown).into_iter().enumerate() {
+            let Some(done) = grown.get_mut(end).filter(|_| asked) else {
+                continue;
+            };
+            let Some((on, over)) = run_on(ctx, &run, wide, end, budget, stop)? else {
+                continue;
+            };
+            (run, wide) = (on, over);
+            (*done, more) = (true, true);
+        }
+        if !more {
+            break;
+        }
+        let on = Ctx {
+            run: &run,
+            blend: run.blend(),
+            ..*ctx
+        };
+        match on.on_net(wide, overs, ends, budget, stop) {
+            Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+            Err(GeomError::RibNeedsGeneral { face, .. }) => reach = Some(face),
+            // the wider net does not land the cut either: the rails' net's refusal says why
+            Err(_) => break,
+            built => return built,
+        }
     }
+    Err(refused)
+}
+
+/// The ends the trace is run on past for a refusal that names `face`: those the face cuts,
+/// where `past` allows it and the trace has not been run on before (`grown`). So each end is
+/// run on past once at most, and a refusal naming neither end's face, or one past which the
+/// trace has run on, ends the retries.
+fn runs_on(face: FaceId, ends: [EndAt; 2], past: [bool; 2], grown: [bool; 2]) -> [bool; 2] {
+    let [a, b] = ends.map(|e| matches!(e, EndAt::Cut(_, f) if f == face));
+    [a && past[0] && !grown[0], b && past[1] && !grown[1]]
+}
+
+/// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
+/// grown to where it reached. `None` where it does not run on.
+fn run_on(
+    ctx: &Ctx<'_>,
+    run: &Run,
+    wide: Extent1d,
+    end: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Run, Extent1d)>, GeomError> {
+    let on = crate::trace::past_end(ctx.body, run, ctx.run, end, ctx.tol, budget, stop).map_err(
+        |cause| match cause {
+            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+            _ => GeomError::Stopped,
+        },
+    )?;
+    Ok(on.and_then(|on| {
+        let (first, last) = (on.spans().first()?, on.spans().last()?);
+        let over = if end == 0 {
+            Extent1d::new(first.t()[0].min(wide.min()), wide.max())
+        } else {
+            Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+        };
+        Some((on, over.unwrap_or(wide)))
+    }))
 }
 
 struct Ctx<'a> {
@@ -4299,17 +4336,86 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, projected};
-    use scx_curve::{Circle, Curve};
+    use super::{EndAt, Off, Projected, leaves_at, projected, runs_on};
+    use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Surface};
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// A rail whose certified window holds the edge's end on a knot of its spine ends on that
+    /// knot (row PF766). A window that holds the edge's end off a knot, or no knot of the
+    /// edge's end, keeps its middle to the bit, as does one on a spine with no knots.
+    #[test]
+    fn a_rail_leaving_at_its_spines_end_knot_ends_on_it() {
+        let end = 16.389607926718973;
+        let p = |x: f64| [x, x * x, 0.0];
+        let curve = NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 5.0, end, end, end, end]).unwrap(),
+            [0.0, 1.0, 2.0, 3.0, 4.0].map(p).to_vec(),
+            None,
+        )
+        .unwrap();
+        let spine = Curve::Nurbs(std::sync::Arc::new(curve));
+        let held = [16.389607926717684, 16.38960792672027];
+        assert_ne!(0.5 * (held[0] + held[1]), end);
+        assert_eq!(leaves_at(&spine, end, held), end);
+        assert_eq!(leaves_at(&spine, 0.0, [-1.2685e-12, 1.2643e-12]), 0.0);
+        // the window's own bounds are held, what is a step outside them is not
+        assert_eq!(leaves_at(&spine, end, [end, end + 1e-12]), end);
+        let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
+        for (own, w) in [
+            (end, [end.next_up(), end + 3e-12]),
+            (end, [end - 3e-12, end.next_down()]),
+            (end, [15.1, 15.3]),
+            // the edge ends inside the spine, or the window is about another knot
+            (12.0, [12.0 - 1e-12, 12.0 + 3e-12]),
+            (end, [5.0 - 1e-12, 5.0 + 3e-12]),
+        ] {
+            assert_eq!(leaves_at(&spine, own, w).to_bits(), middle(w).to_bits());
+        }
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        assert_eq!(
+            leaves_at(&line, end, held).to_bits(),
+            middle(held).to_bits()
+        );
+    }
+
+    /// The trace is run on past an end only where the refusal names the face that cuts it and
+    /// only once (row PF891): a second net is the other end's, and there is no third.
+    #[test]
+    fn the_trace_runs_on_past_the_end_a_refusal_names_once() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&frame, mm(5.0), mm(8.0), &doc)
+            .unwrap()
+            .body;
+        let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        let (f, g, other) = (faces[0], faces[1], faces[2]);
+        let v = body.vertices().next().unwrap().id();
+        let ends = [EndAt::Cut(v, f), EndAt::Cut(v, g)];
+        let (both, no) = ([true; 2], [false; 2]);
+        assert_eq!(runs_on(f, ends, both, no), [true, false]);
+        assert_eq!(runs_on(g, ends, both, no), [false, true]);
+        // the net over the first end's run names the other end, then neither again
+        assert_eq!(runs_on(g, ends, both, [true, false]), [false, true]);
+        assert_eq!(runs_on(f, ends, both, [true, false]), no);
+        assert_eq!(runs_on(f, ends, both, both), no);
+        assert_eq!(runs_on(g, ends, both, both), no);
+        // a face at neither end, an end that may not run on, an end no face cuts
+        assert_eq!(runs_on(other, ends, both, no), no);
+        assert_eq!(runs_on(g, ends, [true, false], no), no);
+        assert_eq!(runs_on(f, [EndAt::Corner(v); 2], both, no), no);
+        // one face cuts both ends: both at once, for one net
+        assert_eq!(runs_on(f, [EndAt::Cut(v, f); 2], both, no), both);
+    }
 
     fn cylinder() -> Surface {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();

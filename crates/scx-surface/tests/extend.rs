@@ -28,6 +28,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus, extend,
+    extend_by_margin,
 };
 
 fn frame() -> Frame {
@@ -289,4 +290,63 @@ fn a_small_cylinder_arc_extends_far_beyond_its_size_on_its_cylinder() {
             "by ({du}, {dv}): off the cylinder by {worst:e}"
         );
     }
+}
+
+/// A cubic tube round z closed in u, its rows leaning outwards and up with v.
+fn tube() -> NurbsSurface<3> {
+    let ring = [
+        [5.0, 0.0],
+        [5.0, 4.0],
+        [-1.0, 7.0],
+        [-6.0, 2.0],
+        [-5.0, -5.0],
+        [5.0, -4.0],
+        [5.0, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|v| [x * (1.0 + v), y * (1.0 + v), 3.0 * v]))
+        .collect();
+    let u = [0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0];
+    NurbsSurface::new(
+        KnotVector::new(3, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// PF717: a net that closes is continued past its rims only. Across its cut it is met by
+/// whole periods, not by the end span's polynomial, and the continued net still closes.
+#[test]
+fn a_closed_net_is_continued_past_its_rims_only() {
+    let open = tube();
+    let n = open.clone().with_period(ParamAxis::U).unwrap();
+    let s = Surface::from(n.clone());
+    // Across the cut alone nothing is continued.
+    let across = extend(&s, boxed(0.75, 0.0, 1.25, 1.0)).unwrap();
+    assert!(across.joints.is_empty() && across.surface == s);
+    let wide = extend(&s, boxed(0.75, -0.25, 1.25, 1.5)).unwrap();
+    assert!(wide.joints.iter().all(|j| j.axis == ParamAxis::V));
+    assert_eq!(wide.joints.len(), 2);
+    let Surface::Nurbs(w) = &wide.surface else {
+        panic!("a net")
+    };
+    assert_eq!(w.period(ParamAxis::U), Some(1.0));
+    assert_eq!(w.domain(), boxed(0.0, -0.25, 1.0, 1.5));
+    for i in 0..=16 {
+        let u = 0.75 + 0.5 * f64::from(i) / 16.0;
+        let [x, y, _] = open.point([u % 1.0, 0.0], [Approach::Above; 2]).unwrap();
+        for v in [-0.25, 0.5, 1.5] {
+            // The tube's rows are the first one scaled and lifted.
+            let want = Point3::new(x * (1.0 + v), y * (1.0 + v), 3.0 * v);
+            let got = wide.surface.point(Point2::new(u, v));
+            assert!(got.distance(want) < 1e-12, "{u} {v} {got:?} {want:?}");
+        }
+    }
+    // A face all the way round is grown past its rims and stays one turn.
+    let (_, to) = extend_by_margin(&s, boxed(0.0, 0.0, 1.0, 1.0), 1.0);
+    assert_eq!(to.x_interval(), n.domain().x_interval());
+    assert!(to.y_interval().min() < 0.0 && 1.0 < to.y_interval().max());
 }

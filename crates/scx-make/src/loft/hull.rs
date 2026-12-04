@@ -55,6 +55,7 @@ use super::section::{Piece, Section, area_centroid, closed, pieces_in};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
+use crate::face_nurbs::face_surface;
 
 /// The faces of a [`loft_hull`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -909,10 +910,7 @@ fn build(walls: &[Wall], place: &Place, doc: Document) -> Result<Built, MakeErro
                     top,
                     EdgeUse::new(ruling(j)?, Sense::Reversed, line(p(0.0, 0.0), y)?),
                 ];
-                asm.face_records(
-                    Surface::Nurbs(Arc::new(surface)),
-                    vec![LoopRecord::new(uses)],
-                )?
+                asm.face_records(face_surface(Arc::new(surface)), vec![LoopRecord::new(uses)])?
             }
         };
         faces.push(face);

@@ -358,6 +358,12 @@ pub enum Why {
     Spline,
 }
 
+/// A net as a face's surface: periodic where its ends are proved one curve and join smoothly,
+/// as an analytic kind is, so a seam or a rim run on across the cut is on it.
+fn net(n: NurbsSurface<3>) -> Surface {
+    Surface::Nurbs(std::sync::Arc::new(n).with_smooth_periods())
+}
+
 /// A face's surface as the kernel's, and how.
 ///
 /// # Errors
@@ -372,7 +378,7 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
             .as_ref()
             .and_then(nurbs_surface)
             .ok_or(B::Structure(record::StructureCause::LabelWithoutForm))??;
-        Ok(Surface::Nurbs(std::sync::Arc::new(n)))
+        Ok(net(n))
     };
     let mm = Length::from_mm;
     let exact = |s: Surface| -> Result<(Surface, Kept), B> {
@@ -442,10 +448,7 @@ pub(crate) fn surface(f: &record::Face, allowance: f64) -> Result<(Surface, Kept
         s @ (S::Spline { .. } | S::RationalSpline { .. }) => {
             let n =
                 nurbs_surface(s).ok_or(B::Structure(record::StructureCause::FormOnWrongKind))??;
-            Ok((
-                Surface::Nurbs(std::sync::Arc::new(n)),
-                Kept::Form(Why::Spline),
-            ))
+            Ok((net(n), Kept::Form(Why::Spline)))
         }
     }
 }
