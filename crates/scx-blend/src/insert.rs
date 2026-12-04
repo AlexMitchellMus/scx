@@ -97,7 +97,7 @@ use scx_surface::{
     curve_curve_gap, pcurve_of, spline_pcurve,
 };
 
-use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
+use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
 use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
@@ -2054,17 +2054,8 @@ fn flattened(
         }
         Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
     };
-    // the flattened body's edges are its own: its trace chooses afresh
-    match blend_once(&flat, asks, opts, cx, &mut Choice::default()) {
-        Ok(Blended { done, made, fills }) => {
-            let changes = first.then(done.changes, &done.body, |o| o);
-            let report = reported(&done.body, budget.used() + done.report.work);
-            Ok(Some(Blended {
-                done: Done::new(done.body, changes, report),
-                made,
-                fills,
-            }))
-        }
+    match on_edited(&flat, first, asks, opts, cx, budget) {
+        Ok(made) => Ok(Some(made)),
         Err(e)
             if e.kind() == ErrorKind::Unsupported
                 || matches!(e, InsertError::CornerSolve { .. }) =>
@@ -2126,20 +2117,61 @@ fn blend_metered(
     {
         return Ok(done);
     }
-    // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
-    // routed path refuses, built in two passes, the convex round first; where it does not
-    // build, the refusal stands
-    let cusps =
+    // the corner Roll-over at a cusp (row PF22, pin #23442) or a ledge (row PF901, pin #10876):
+    // a convex and a concave round the routed path refuses at their corner, built in two
+    // passes, the convex round first; where it does not build, the refusal stands
+    let mut corners =
         crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
+    corners.extend(crate::rollover::ledge::ledges(
+        body,
+        &plan,
+        asks,
+        tolerance.mm(),
+        budget,
+        cx.stop,
+    )?);
     let mut refused = None;
-    if !cusps.is_empty() {
-        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, budget, cx)? {
+    if !corners.is_empty() {
+        match crate::rollover::cusp::roll(body, &plan, asks, &corners, opts, budget, cx)? {
             Rolled::Built(made) => return Ok(*made),
             Rolled::Refused(why) => refused = why,
         }
     }
-    passes(body, &plan, &routes, asks, opts, cx, choice, budget)
-        .map_err(|e| e.after_rolling(refused))
+    match passes(body, &plan, &routes, asks, opts, cx, choice, budget) {
+        // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
+        // leaves it: blended on the body with the two faces one (the second pass, and the same
+        // chain asked as its own later feature)
+        Err(e) if !crate::rollover::cusp::passes_on(&e) => {
+            if let Some((level, first)) = crate::rollover::ledge::level(body, &plan, cx) {
+                match on_edited(&level, first, asks, opts, cx, budget) {
+                    Err(why) if !crate::rollover::cusp::passes_on(&why) => {}
+                    answer => return answer,
+                }
+            }
+            Err(e.after_rolling(refused))
+        }
+        made => made,
+    }
+}
+
+/// `asks` blended on `edited`, which `first` made of the body they were asked on, with the
+/// changes of both. The edited body's edges are its own, so its trace chooses afresh.
+fn on_edited(
+    edited: &Brep,
+    first: Changes,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &Budget,
+) -> Result<Blended, InsertError> {
+    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx, &mut Choice::default())?;
+    let changes = first.then(done.changes, &done.body, |o| o);
+    let report = reported(&done.body, budget.used() + done.report.work);
+    Ok(Blended {
+        done: Done::new(done.body, changes, report),
+        made,
+        fills,
+    })
 }
 
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
@@ -2242,12 +2274,12 @@ fn passes(
         if routes
             .iter()
             .any(|(v, r)| *v == at && *r == CornerRoute::Built(CornerEvent::Mixed))
-            && let Some(edges) =
+            && let Some(ring) =
                 corner::mixed_rounds(body, plan, asks, corner, tolerance.mm(), budget, cx.stop)?
         {
             return Err(InsertError::MixedRounds {
                 vertex: at,
-                edges,
+                edges: [ring.convex, ring.concave],
                 rolled: None,
             });
         }
@@ -2807,6 +2839,7 @@ fn once_routed(
             .map_err(|cause| InsertError::Geom { chain, cause })?,
         };
         refuse_ends(
+            body,
             plan,
             routes,
             &fills,
@@ -3407,6 +3440,7 @@ fn continued(
 /// overflow's run is the overflow's; an end face that does not cut both rails needs a cap),
 /// and a cut at a vertex of more than three edges.
 fn refuse_ends(
+    body: &Brep,
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
     fills: &[(VertexId, CornerFill)],
@@ -3432,8 +3466,13 @@ fn refuse_ends(
                                 | CornerRoute::ConcaveNxN
                         )
                     );
+                    // so is the leave at a stepped turn (row PF528): the rail ends where the
+                    // two chamfers meet, short of it or run on past it
                     if let Some(&o) = unsettled
                         && !mixed
+                        && !plan
+                            .corner(*vertex)
+                            .is_some_and(|c| crate::turn::stepped(body, plan, c))
                     {
                         return Err(InsertError::Overflow(Box::new(o)));
                     }
@@ -3732,6 +3771,8 @@ impl Insert<'_> {
         let mut cuts = Vec::new();
         let mut capped = Vec::new();
         let mut spokes = Vec::new();
+        // each side face's cut, its blend face's chain and run, and how far off its pcurves are
+        let mut side_cuts = Vec::new();
         let mut crests = Vec::new();
         // the corners whose two end faces' shared edge is not at the vertex (row BL7n-b)
         let mut past: Vec<(VertexId, EdgeId)> = Vec::new();
@@ -3822,6 +3863,7 @@ impl Insert<'_> {
                             face,
                             ribs: two,
                             cut_first,
+                            off,
                         } => {
                             let [mitre, cut] = &**two;
                             let shared = self.shared(*vertex, Some(*slot), mitre)?;
@@ -3830,6 +3872,7 @@ impl Insert<'_> {
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             self.grow(*face, cut)?;
                             cuts.push((*face, id, on_face.clone(), cut.over()));
+                            side_cuts.push((id, *face, (c, r), *off));
                             let chain = if *cut_first {
                                 vec![id, shared]
                             } else {
@@ -4189,6 +4232,14 @@ impl Insert<'_> {
         }
         for face in touched {
             self.fit_face(face, &new_edges)?;
+        }
+        for (id, face, (c, r), [on_blend, on_face]) in side_cuts {
+            let blend = ids.get(c).and_then(|x| x.get(r)).copied();
+            for (face, off) in [(blend, on_blend), (Some(face), on_face)] {
+                if let (Some(face), Some(off)) = (face, off) {
+                    self.stands_off(face, id, off)?;
+                }
+            }
         }
         for f in all.iter().flatten() {
             self.draft.remove_edge(f.edge());
@@ -5050,10 +5101,31 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval: a line, or
+    /// on a cylinder the cap's plane cuts square to its axis (the round's edge one of its
+    /// rulings), the arc the plane cuts. Where the plane cuts a curved support otherwise no
+    /// spoke is built: the line is off the support, and its pcurve there refuses it.
+    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
+        let bad = InsertError::Rib { vertex: cap.vertex };
+        let support = self.draft.face(s.face).map(|f| &f.record().surface);
+        if let (SpokeKind::Lean, Some(Surface::Cylinder(c)), Surface::Plane(p)) =
+            (s.kind, support, &cap.plane)
+        {
+            let axis = Vec3::from(c.frame().z());
+            if axis.cross(Vec3::from(p.frame().z())).length() <= corner::FLUSH {
+                let o = c.frame().origin();
+                let centre = o + axis * (cap.point - o).dot(axis);
+                return corner::arc(centre, axis, c.radius().mm(), at, cap.point).map_err(|_| bad);
+            }
+        }
+        let line = Line::through(at, cap.point).map_err(|_| bad.clone())?;
+        Ok((Curve::Line(line), Extent1d::new(0.0, 1.0).ok_or(bad)?))
+    }
+
     /// Adds `cap`'s face on its rib `rib` (over `over`) and its two spokes (row `BL10`): each
-    /// spoke a line from its rail's end to the vertex, put in the gap its support leaves, or
-    /// where the support's next edge runs through the rail's end, that edge cut back to it
-    /// and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
+    /// spoke ([`Self::spoke`]) from its rail's end to the vertex, put in the gap its support
+    /// leaves, or where the support's next edge runs through the rail's end, that edge cut
+    /// back to it and the spoke put in the gap its other face leaves. The spokes go to `edges` and the
     /// faces they enter to `faces`.
     fn add_cap(
         &mut self,
@@ -5141,8 +5213,7 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            let line = Curve::Line(Line::through(at, cap.point).map_err(|_| bad.clone())?);
-            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| bad.clone())?;
+            let (line, unit) = self.spoke(cap, s, at)?;
             let id = self.draft.add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: line.clone(),
@@ -5627,6 +5698,22 @@ impl Insert<'_> {
         if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
             g.accuracy = Some(Arc::clone(rec));
         }
+    }
+
+    /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use
+    /// with no bound is read as exact.
+    fn stands_off(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let bound = certified(off).map_err(|Uncertified| bad.clone())?;
+        self.draft
+            .edit_face(face, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == id {
+                        u.bound = Some(Arc::clone(&bound));
+                    }
+                }
+            })
+            .ok_or(bad)
     }
 
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
@@ -7678,9 +7765,14 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
     if b <= tol {
         return Ok(None);
     }
+    certified(b).map(Some)
+}
+
+/// The record of a use proved to be within `b` of its edge.
+fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
     let acc = Accuracy::new(length).ok_or(Uncertified)?;
-    Ok(Some(Arc::new(Recorded {
+    Ok(Arc::new(Recorded {
         acc,
         basis: Basis::Certified(Cert {
             claim: Claim::PcurveOnSurface,
@@ -7688,7 +7780,7 @@ fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Unce
             method: Method::Krawczyk,
             reads: Reads::NONE,
         }),
-    })))
+    }))
 }
 
 /// The recorded accuracy of a use on a sampled net: far out, its certificate stopped at the

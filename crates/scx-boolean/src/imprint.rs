@@ -247,6 +247,17 @@ fn stated_record(cert: Cert) -> Option<Arc<Recorded>> {
     })
 }
 
+/// What a closed form proves of a curve the section stands within `near` of
+/// ([`scx_ssi::analytic::IntersectionCurve::near`]), by interval arithmetic.
+const fn near_cert(near: Length) -> Cert {
+    Cert {
+        claim: Claim::CurveToIntersection,
+        bound: near,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    }
+}
+
 /// The origin an entity of `side` stands for in the draft's lineage.
 const fn origin(side: Side, on: &On) -> Origin {
     let entity = match *on {
@@ -571,7 +582,8 @@ impl Build<'_> {
             // distance from the true intersection, or from each surface where they touch; and each side's pcurve's from the curve on
             // its use, so that whatever reads the body (its mass, its checks) reads the
             // trim at its own accuracy. A curve taken by the pin's sampled span test (BO40)
-            // records its Sampled deviation on the edge instead.
+            // records its Sampled deviation on the edge instead, and a closed form's curve that
+            // answers a near pair its proved distance from the section (PF895).
             let mut geom = EdgeGeom::new(
                 EdgeShape::Curve {
                     curve: s.curve.clone(),
@@ -583,7 +595,9 @@ impl Build<'_> {
                 Some(r) => Some(Arc::clone(r)),
                 None => s
                     .stated
-                    .and_then(|st| stated_record(st.curve.cert(Reads::NONE))),
+                    .map(|st| st.curve.cert(Reads::NONE))
+                    .or_else(|| (s.near > Length::ZERO).then(|| near_cert(s.near)))
+                    .and_then(stated_record),
             };
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
