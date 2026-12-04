@@ -721,6 +721,22 @@ fn polygon_rounding(net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -
     Polygon::of(net).map_or(f64::INFINITY, |p| p.along(net, axis, range))
 }
 
+/// Where along `u` a line of `net` at `u` read from above is evaluated, as a range for
+/// [`Polygon::along`]: just above `u`, and at or past either end of the domain the end span,
+/// which the line reads there. No span lies past an end, and over none the bound would read
+/// nothing: the last attempt then stopped at a blend net's end at 1e-12, the rounding of its
+/// short spans' partials unread.
+fn read_span(net: &NurbsSurface<3>, u: f64) -> (f64, f64) {
+    let d = net.domain();
+    let (first, last) = (d.min().x, d.max().x);
+    if u >= last {
+        (last.next_down(), last)
+    } else {
+        let u = u.max(first);
+        (u, u.next_up())
+    }
+}
+
 /// What [`polygon_rounding`] reads of a whole net, once: its roundings and its polygon's
 /// largest point and weights. Only the reach over the knot gaps depends on the spans.
 #[derive(Clone, Copy)]
@@ -1028,11 +1044,11 @@ impl Inner<'_> {
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
         let mut line = jets.iso_u(u, Approach::Above);
-        // The span at `u` from above, as the line is read.
+        // The span the line is read on.
         let terms = match self.polygon {
             Some((net, polygon)) => {
                 self.terms
-                    .with_du(polygon.along(net, ParamAxis::U, (u, u.next_up())))
+                    .with_du(polygon.along(net, ParamAxis::U, read_span(net, u)))
             }
             None => self.terms,
         };
@@ -1654,6 +1670,38 @@ mod tests {
         assert!(worst <= bound + placed, "{worst} against {bound}");
         assert!(worst > gamma(PCURVE_ROUNDINGS) * d[0], "{worst}");
         assert!(bound > 1000.0 * gamma(PCURVE_ROUNDINGS) * d[0], "{bound}");
+    }
+
+    /// A line read at or past either end of a net is evaluated on the end span, and the
+    /// polygon bound is read there: over the range just above the upper end it would read no
+    /// span and bound nothing, as it did at a blend net's end (a box's rounded corner whose
+    /// foot is rounded on, at 1e-12).
+    #[test]
+    fn a_line_at_a_nets_end_reads_its_end_span() {
+        let points: Vec<[f64; 3]> = (0..4)
+            .flat_map(|i| (0..2).map(move |j| [5.0 + 1e-4 * f64::from(i), f64::from(j), 3.3]))
+            .collect();
+        let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(4, 2, points).unwrap();
+        let surface = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let whole = polygon_rounding(&surface, ParamAxis::U, (0.0, 1.0));
+        assert!(whole > 0.0);
+        assert_eq!(
+            polygon_rounding(&surface, ParamAxis::U, (1.0, 1.0_f64.next_up())),
+            0.0
+        );
+        for u in [
+            0.0_f64.next_down(),
+            0.0,
+            0.5,
+            1.0_f64.next_down(),
+            1.0,
+            1.0_f64.next_up(),
+        ] {
+            let span = read_span(&surface, u);
+            assert_eq!(polygon_rounding(&surface, ParamAxis::U, span), whole, "{u}");
+        }
     }
 
     /// A net of short spans far out (a blend's net traced at the floor): its `u` derivative

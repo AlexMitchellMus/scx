@@ -570,3 +570,84 @@ fn deformation_refusals() {
     );
     assert!(r.is_err(), "{r:?}");
 }
+
+/// The planar cubic Bezier's turn `B' × B''` (z part) at `u`, from its control points.
+fn turn_at(c: [Point3; 4], u: f64) -> f64 {
+    let d = [c[1] - c[0], c[2] - c[1], c[3] - c[2]];
+    let first =
+        (d[0] * ((1.0 - u) * (1.0 - u)) + d[1] * (2.0 * u * (1.0 - u)) + d[2] * (u * u)) * 3.0;
+    let second = ((d[1] - d[0]) * (1.0 - u) + (d[2] - d[1]) * u) * 6.0;
+    first.cross(second).z
+}
+
+fn hermite_net(pts: [Point3; 2], tans: [Vec3; 2], s: scx_curve::HermiteScales) -> [Point3; 4] {
+    [
+        pts[0],
+        pts[0] + tans[0] * (s.start / 3.0),
+        pts[1] - tans[1] * (s.end / 3.0),
+        pts[1],
+    ]
+}
+
+#[test]
+fn a_faired_hermite_has_three_equal_legs() {
+    // the pin's `fair_blend` points and tangents: the legs are t, t, t with
+    // t² - 8√2 t + 16 = 0, the least root 4√2 - 4
+    let pts = [p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0)];
+    let tans = [Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, -1.0, 0.0)];
+    let t = 4.0 * 2f64.sqrt() - 4.0;
+    for no_inflection in [false, true] {
+        let s = scx_curve::fair_hermite(pts, tans, no_inflection).unwrap();
+        let net = hermite_net(pts, tans, s);
+        for (a, b) in [(0, 1), (1, 2), (2, 3)] {
+            assert!((net[a].distance(net[b]) - t).abs() < 1e-12, "{net:?}");
+        }
+    }
+}
+
+#[test]
+fn a_faired_hermite_kept_from_inflecting_does_not() {
+    // leaving along x from the origin and arriving at (4, 1) along (1, 1): the equal legs
+    // (t = 1.48...) put the end's inner point just below the start's tangent line, an S; the
+    // cut brings it onto that line, so the blend turns one way only
+    let pts = [p(0.0, 0.0, 0.0), p(4.0, 1.0, 0.0)];
+    let tans = [Vec3::X, Vec3::new(1.0, 1.0, 0.0)];
+    let turns = |c| {
+        (0..=40)
+            .map(|i| turn_at(c, f64::from(i) / 40.0))
+            .collect::<Vec<_>>()
+    };
+    let free = hermite_net(
+        pts,
+        tans,
+        scx_curve::fair_hermite(pts, tans, false).unwrap(),
+    );
+    assert!(free[2].y < 0.0, "{free:?}");
+    let t = turns(free);
+    assert!(
+        t.iter().any(|&x| x > 0.0) && t.iter().any(|&x| x < 0.0),
+        "{t:?}"
+    );
+    let s = scx_curve::fair_hermite(pts, tans, true).unwrap();
+    let cut = hermite_net(pts, tans, s);
+    assert!(cut[2].y.abs() < 1e-12, "{cut:?}");
+    assert!(turns(cut).iter().all(|&x| x >= -1e-12), "{cut:?}");
+    // both scales are cut by the one fraction
+    let f = scx_curve::fair_hermite(pts, tans, false).unwrap();
+    assert!((s.start / f.start - s.end / f.end).abs() < 1e-15 && s.start < f.start);
+}
+
+#[test]
+fn fair_hermite_refusals() {
+    let pts = [p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0)];
+    assert_eq!(
+        scx_curve::fair_hermite(pts, [Vec3::new(0.0, 0.0, 0.0), Vec3::X], false),
+        Err(BlendError::NoTangent { side: Side::From })
+    );
+    assert_eq!(
+        scx_curve::fair_hermite(pts, [Vec3::Y, Vec3::Y], true),
+        Err(BlendError::Parallel)
+    );
+    // parallel tangents are fine without the inflection test
+    assert!(scx_curve::fair_hermite(pts, [Vec3::Y, Vec3::Y], false).is_ok());
+}
