@@ -44,6 +44,7 @@ mod thin_lens;
 mod thin_wall;
 mod tilt_area;
 mod torus_slab;
+mod torus_touch;
 mod tp_kernel_contact;
 mod tp_kernel_d;
 mod tp_kernel_lump;

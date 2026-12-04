@@ -3396,15 +3396,21 @@ impl Ctx<'_> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
         match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], self.res) {
-            Closed::Solved(Intersection::Pieces { curves, .. }) => Ok(curves
-                .into_iter()
-                .map(|p| CutPiece {
-                    curve: p.curve,
-                    traced: None,
-                    loose: false,
-                })
-                .collect()),
-            Closed::Solved(_) => Err(general),
+            // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
+            // rib records no distance from the section.
+            Closed::Solved(Intersection::Pieces { curves, .. })
+                if curves.iter().all(|c| c.near == Length::ZERO) =>
+            {
+                Ok(curves
+                    .into_iter()
+                    .map(|p| CutPiece {
+                        curve: p.curve,
+                        traced: None,
+                        loose: false,
+                    })
+                    .collect())
+            }
+            Closed::Solved(Intersection::Empty | Intersection::Coincident(_)) => Err(general),
             _ => {
                 let within = self.res.approx();
                 let traced = scx_ssi::general::intersect(

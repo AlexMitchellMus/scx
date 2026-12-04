@@ -553,6 +553,10 @@ fn rib(
     match analytic::section_by_plane(&r.surface, &be, plane, &pe, res) {
         Closed::Solved(Intersection::Pieces { curves, .. }) => {
             for piece in curves {
+                // A near pair's curve is no section to the zone.
+                if piece.near > Length::ZERO {
+                    continue;
+                }
                 let curve = piece.curve;
                 let mut feet = [0.0; 2];
                 let mut near = true;

@@ -1672,11 +1672,15 @@ impl Work<'_, '_> {
         // (research 80 OF3n), held to the same bar.
         match analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res) {
             Closed::Solved(Intersection::Coincident(_)) => Ok(NewCurve::Coincident),
-            Closed::Solved(Intersection::Pieces { curves, points }) => {
+            // A near pair's curve is no section to the zone: its edge would have to record how
+            // far it stands off, and the new edges here record only what is traced.
+            Closed::Solved(Intersection::Pieces { curves, points })
+                if curves.iter().all(|c| c.near == Length::ZERO) =>
+            {
                 let only_points = curves.is_empty() && !points.is_empty();
                 Ok(NewCurve::Pieces(curves, only_points))
             }
-            Closed::Solved(_) => Ok(NewCurve::Pieces(Vec::new(), false)),
+            Closed::Solved(Intersection::Empty) => Ok(NewCurve::Pieces(Vec::new(), false)),
             _ => self.traced(e, (&sa, &ea), (&sb, &eb)),
         }
     }
@@ -1758,6 +1762,7 @@ impl Work<'_, '_> {
                         span: fit.domain(),
                         curve: Curve::Nurbs(fit),
                         contact,
+                        near: Length::ZERO,
                     });
                     continue;
                 }
@@ -1771,6 +1776,7 @@ impl Work<'_, '_> {
                 curve: Curve::Nurbs(b.curve),
                 span,
                 contact,
+                near: Length::ZERO,
             });
         }
         let touches = t.touches.iter().map(|x| x.point).collect();
