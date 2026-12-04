@@ -17677,6 +17677,28 @@ Sampled: none. Solidcore bugs: none new.
 
 **Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
 
+## PF985 as built (2026-12-04): the uneven corner's route decided up front
+
+**Was.** PF837 fills the gap at a corner of unequal walls (`crease.rs`, `uneven`). Where a region or its Boolean then failed (Unsupported or Defect), the corner answered `NotMirror`, the refusal it had before. That is how BL23's run-out still built `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges` a million millimetres out: there the region's Boolean fails (`SsiPair` `Uncertified`, or `LooseSection`).
+
+**The pin's rule.** The gap patch is decided from topology and the rails alone, before anything is built (`fillet_corner/p3.rs` `adjust_topology_nx2_with`, WR-644). It applies to an Nx2 bevel whose two rails meet the side edge more than `approx_tol_3d` apart, at a vertex of three edges whose common face is concave there (`p1::check_face_complimentary_corner_concavity`). Before that, a rail that leaves its face past its planar end face runs out at that end face; in scx that is BL23's run-out plan, and the corner is that plan's.
+
+**Now.** The crease trim decides the route in `prepare`, as each end cut is made. On an overflow BL23 takes (`beyond`: a rail leaving past its planar end face), a cut with a gap refuses `NotMirror` at once, as `beyond` already refuses the run-on (`Cap`). BL23 then runs the rail out at the end face, in place and far alike. Both fallbacks are gone, the region's and the Boolean's, and so is `Ready::uneven_at`. A Boolean that fails at an uneven corner now answers its own error (`InsertError::Crease`, `blend_crease`), Defect or Unsupported, not a refusal.
+
+**Rows.** None moves: `fillets_count` and `blend_replay_count` are unchanged after blessing. `r0-5-4-edges` in place goes through BL23 rather than the crease and gives the same body: 15/34/22 on both makes of the test basin, the volume and area within 3e-11 of each other; the far copy is unchanged bit for bit. In `wide_fillets_corpus_transformed` the far copies of `...-r4-2-edges#3` and `...-r4-4-edges#3` (PF839) are still refused `NotPlanar` (the setback route at the turn), as before. On the test basin a million millimetres out, the four r4 rounds of the swept make now answer the Boolean's own error (`blend_crease`, `SsiPair` `Uncertified`) where they answered `NotMirror`; the lofted make and the two-edge r4 are unchanged (`ViaSetback` `NotPlanar`, and built). The two known causes are reworded so they no longer say `NotMirror`.
+
+**Tests.** No test removed. `rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin` is unchanged except its doc, which now names the route (BL23, in place and far). The pin has no test of its own for this decision; the existing basin tests cover both routes.
+
+**Cost.** User instructions in G, release, one pinned core, best of three, the op with its check (`pin-cost.sh`), main 69d458481 against here:
+
+| case | pin | main | here | here to the pin |
+|---|---|---|---|---|
+| `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges#3` | 0.703 | 0.561 | 0.456 | 0.65 |
+
+The corpora (`case-cost.sh`, one run each), main to here: 6803.6 to 6803.3 in all, no case over the bar. Three cases take the run-out instead of the crease and cost less: `1080-fillet-sloped-basin-1-mm-rim-r0-5` 0.741 to 0.636, `...-r0-5-4-edges` 0.566 to 0.460, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges` 0.673 to 0.637. Every other case is the same.
+
+**Sampled.** None. Solidcore bugs: none.
+
 ## PF693 as built, the 1140 rows (2026-12-04): a sliver of a patch, and a crossing at a corner
 
 Branch `pf1140`, after "PF693 as built, the step" (above). Both 1140 rows now build.
