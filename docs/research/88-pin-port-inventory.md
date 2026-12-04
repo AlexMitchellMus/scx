@@ -17505,7 +17505,11 @@ Sampled: none. Solidcore bugs: none new.
 
 **Corpus.** A side-channel log wherever the linear rule picks a root other than the end. In the tests of scx-surface, scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (2755, all pass), it fires 2205 times. In 1846 of those the root is within 1e-12 of the end. 28 move it 1e-2 or more, all in tests that still meet their closed forms (hair_through, thin_lens, pin_move_pm1_8c, ops_cases tolerance blocks, the cleanup crease tests).
 
-In the corpora it fires on one booleans row by more than 1e-6 (21687-insert-intersect-chamfered-block-corner#7, 1.5e-4, still `built truth`) and on blend replay cases eight times (0.06 to 0.075, ends 2.6e-6 to 5.2e-6 off). Blessing every corpus (booleans, fillets, blend, step, offset, cadir, defeature, sketch, p21) changes no count file.
+In the corpora it fires on one booleans row by more than 1e-6 (21687-insert-intersect-chamfered-block-corner#7, 1.5e-4, still `built truth`) and on blend replay cases eight times (0.06 to 0.075, ends 2.6e-6 to 5.2e-6 off). Neither moves its result.
+- 21687#7 measures 2.286585285 either way. That is against the truth of 2.2865796601054 and the pin's 2.286579660, so the 5.6e-6 gap is main's, not this change's. It costs one more unit of work, 886 against 885.
+- In the blend cases, a corner turned 5e-5 or 1e-4 degree off straight, the root is the corner at t = 1 and the end 0.06 to 0.075 past it. The volumes are bit-identical (5380.683914755819 against the closed form 5380.683914755818); the replay records no pin volume.
+
+Blessing every corpus (booleans, fillets, blend, step, offset, cadir, defeature, sketch, p21) changes no count file.
 
 Among the 40 near-coincident-boxes cases, beside the three above, four change only which face a refusal names (4af6, aeec, b2a6, ec1f). None builds less. The 24 near-steinmetz cases are unchanged.
 
