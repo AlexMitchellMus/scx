@@ -20,5 +20,6 @@ mod replace;
 mod round_walls;
 mod seam_step;
 mod src_c_local;
+mod subdivide;
 mod tp_kernel_untrim;
 mod untrim;
