@@ -112,6 +112,7 @@ use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
 use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
+use crate::trim_image::KNOT_RANGE_SLACK;
 
 mod flat;
 mod stretches;
@@ -712,6 +713,65 @@ struct Job {
     span: [usize; 2],
 }
 
+/// Merges each job whose clip, in one direction, is no wider than the rounding at the knot it
+/// lies against into its neighbour across that knot (the job with the same clip in the other
+/// direction that ends on that knot), so the search never sees the sliver; the neighbour's clip
+/// grows to cover it. Its box stays its own patch's (the sliver's is the whole next patch's
+/// hull): over the sliver the neighbour's patch moves only by rounding, well inside the `tol`
+/// its box is grown by. Only a thin job looks for its neighbour, so the pass is linear in the
+/// jobs where there is no sliver. u first, then v, so a corner sliver goes to its u neighbour and
+/// then, with it, to the v neighbour.
+///
+/// Such a sliver is a patch the clip reaches only by rounding: a face's uv box made from its
+/// trim curves passes a knot of the surface by the rounding of whatever made those curves
+/// (booleans/1140: v to 0.25 + 1.2e-15, past the knot at 0.25 by 5.4 units in the last place
+/// of 1). On it no box can be halved, and Krawczyk neither proves nor excludes a root near the
+/// knot, so the search would halt `Undecided`. The cutoff is that rounding: a parameter made
+/// by rounded arithmetic from values of the size of the knot `k` is off by some units in the
+/// last place of `max(|k|, 1)`, bounded as a trim piece's range past the knots is,
+/// [`KNOT_RANGE_SLACK`] (64 units) times `max(|k|, 1)`. Over that stretch the neighbour is its
+/// own polynomial continued past the knot (as [`NurbsSurface::partials_over_piece`] encloses
+/// it), off the surface by the parameter's rounding times the partials: the rounding of a
+/// point on the knot line. The pin reads the face's domain by tolerance, with no pieces. A
+/// sliver with no neighbour among the jobs (nothing else meets the clip) is kept.
+fn merge_slivers(jobs: &mut Vec<Job>, boxes: &mut Vec<Extent3d>) {
+    // a clip as [along the direction merged, across it], and back (the swap is its own inverse)
+    let turn = |c: [Ivl; 2], v: bool| {
+        let [x, y] = c;
+        if v { [y, x] } else { [x, y] }
+    };
+    for v in [false, true] {
+        let mut i = 0;
+        while let Some(&s) = jobs.get(i) {
+            let [along, across] = turn(s.clip, v);
+            let (lo, hi) = (along.lo, along.hi);
+            let thin = |k: f64| hi - lo <= KNOT_RANGE_SLACK * k.abs().max(1.0);
+            // most jobs are no sliver: only a thin one looks for its neighbour
+            let next = (thin(lo) || thin(hi))
+                .then(|| {
+                    jobs.iter().enumerate().position(|(n, j)| {
+                        let [ja, jc] = turn(j.clip, v);
+                        n != i
+                            && jc.lo == across.lo
+                            && jc.hi == across.hi
+                            && ((ja.hi == lo && thin(lo)) || (ja.lo == hi && thin(hi)))
+                    })
+                })
+                .flatten();
+            let Some(n) = next else {
+                i += 1;
+                continue;
+            };
+            if let Some(j) = jobs.get_mut(n) {
+                let [ja, jc] = turn(j.clip, v);
+                j.clip = turn([ja.hull(along), jc], v);
+            }
+            jobs.remove(i);
+            boxes.remove(i);
+        }
+    }
+}
+
 /// The item of a tree node: the first patch below it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Item {
@@ -855,6 +915,7 @@ impl<'a> Search<'a> {
             });
             boxes.push(b);
         }
+        merge_slivers(&mut jobs, &mut boxes);
         let all = boxes.iter().copied().reduce(Extent3d::union)?;
         let (range, closed) = range(c, ce, &all)?;
         let pieces = nurbs_pieces(c, range);
@@ -1974,7 +2035,7 @@ impl<'a> Search<'a> {
                 let t2 = t + TAU;
                 (lo..=hi).contains(&t) || (wraps && (lo..=hi).contains(&t2))
             };
-            if whole || (side(true) && side(false)) {
+            if whole || (side(true) && side(false) && !self.only_a_crossing(run, &roots, inside)) {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
@@ -2024,6 +2085,34 @@ impl<'a> Search<'a> {
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
         Ok(hits)
+    }
+
+    /// Whether a run that reaches the curve's ends or the extent's edge on both sides is no
+    /// overlap but the stretch within `tol` about one crossing: it has no turning piece (every
+    /// piece is monotone in `delta`), and Krawczyk proved one root inside it, unique in its
+    /// region ([`Search::take_root`]; one found again on a neighbouring patch is the same
+    /// point within `tol`). A curve that starts on a face's edge and crosses the surface there
+    /// has such a run: the stretch about the crossing reaches the curve's end on one side
+    /// and the edge on the other. It is read as the crossing, as the pin's intersector,
+    /// which works by tolerance, gives one point there. A run that lies along the surface has
+    /// a turning piece and stays an overlap.
+    fn only_a_crossing(
+        &self,
+        run: &[Stretch],
+        roots: &[Root],
+        inside: impl Fn(f64) -> bool,
+    ) -> bool {
+        if run.iter().any(|s| s.turning) {
+            return false;
+        }
+        let mut found = roots
+            .iter()
+            .filter(|r| inside(r.t))
+            .map(|r| self.c.point(r.t));
+        let Some(first) = found.next() else {
+            return false;
+        };
+        found.all(|p| p.distance(first) <= self.tol)
     }
 
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign

@@ -723,111 +723,46 @@ fn trace_links(
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
-    let go = |e: EdgeId,
-              m: crate::chain::Measured,
-              first: Option<f64>,
-              joins: [Option<VertexId>; 2],
-              beside: [Option<EdgeId>; 2],
-              on: [Option<f64>; 2],
-              budget: &mut Budget| {
-        run(
-            body,
-            rims,
-            e,
-            m,
-            first,
-            joins,
-            beside,
-            size,
-            section,
-            tolerance.mm(),
-            past,
-            neighbours,
-            centred,
-            kept,
-            on,
-            budget,
-            stop,
-        )
+    let ask_of = |e: EdgeId,
+                  m: crate::chain::Measured,
+                  joins: [Option<VertexId>; 2],
+                  beside: [Option<EdgeId>; 2]| LinkAsk {
+        body,
+        rims,
+        e,
+        m,
+        joins,
+        beside,
+        size,
+        section,
+        tol: tolerance.mm(),
+        past,
+        neighbours,
+        centred,
+        kept,
+        stop,
     };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.edge(), centred, first));
-        let has_prev = k > 0 || chain.is_closed();
-        let has_next = k + 1 < n || chain.is_closed();
-        let (start_join, end_join) = if link.is_forward() {
-            (has_prev, has_next)
-        } else {
-            (has_next, has_prev)
-        };
-        let edge = body
-            .edge(link.edge())
-            .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?;
-        let joins = [
-            start_join.then(|| edge.start().id()),
-            end_join.then(|| edge.end().id()),
-        ];
-        // the links across the joins, the run's start side first
-        let prev = k
-            .checked_sub(1)
-            .or_else(|| chain.is_closed().then(|| n - 1));
-        let next = (k + 1 < n)
-            .then_some(k + 1)
-            .or_else(|| chain.is_closed().then_some(0));
-        let edge_of = |i: Option<usize>| i.and_then(|i| links.get(i)).map(crate::chain::Link::edge);
-        let beside = if link.is_forward() {
-            [edge_of(prev), edge_of(next)]
-        } else {
-            [edge_of(next), edge_of(prev)]
-        };
+        let (joins, beside) = link_context(body, chain, k, *link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
             asked.push((m, None, joins, beside, [None; 2]));
             runs.push(r.clone());
             continue;
         }
-        let go =
-            |on, first, budget: &mut Budget| go(link.edge(), m, first, joins, beside, on, budget);
         let (_, tv) = curve_of(body, link.edge())?;
-        // a link of a longer chain whose feet are off its faces at its middle (a wall standing
-        // over the chain's end, an end running out past the body's outline) starts where
-        // they are on (row `PT15e`): its first station is tried toward each join in turn,
-        // the march then reaching the end as from the middle, and at each join last, in
-        // closed form only
-        let mut first = None;
-        let mut most_on = crate::runout::RUN_ON;
-        let mut r = match go([None; 2], None, budget) {
-            Err(outside @ TraceError::StartsOutside { face, .. })
-                if n > 1 && !split_at_join(body, face, joins) =>
-            {
-                let mut found = None;
-                for t in starts(tv, joins) {
-                    budget.charge(1)?;
-                    // the trace before started the link here, and ran it on already
-                    if let Some(r) = same(Some(t)) {
-                        most_on = 0;
-                        found = Some((t, r.clone()));
-                        break;
-                    }
-                    match go([None; 2], Some(t), budget) {
-                        Ok(r) => {
-                            found = Some((t, r));
-                            break;
-                        }
-                        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
-                            return Err(e);
-                        }
-                        // a station that does not trace from there is no start: the link
-                        // stays off its faces, as from its middle
-                        Err(_) => {}
-                    }
-                }
-                let (t, r) = found.ok_or(outside)?;
-                first = Some(t);
-                restarted.push((link.edge(), t));
-                r
-            }
-            r => r?,
-        };
+        let ask = ask_of(link.edge(), m, joins, beside);
+        let Started {
+            first,
+            out: mut r,
+            before: ran_on,
+        } = started::<Whole, _>(&ask, n, tv, same, budget)?;
+        if let Some(t) = first {
+            restarted.push((link.edge(), t));
+        }
+        // the trace before ran a restarted link on already
+        let most_on = if ran_on { 0 } else { crate::runout::RUN_ON };
         // a rail that ran out at an open end short of its support's edge there runs on
         // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
         let mut on = [None; 2];
@@ -846,7 +781,7 @@ fn trace_links(
                     *slot = w;
                 }
             }
-            r = go(on, first, budget)?;
+            r = ask.run::<Whole>(first, on, budget)?;
         }
         *off |= off_own(body, &r);
         asked.push((m, first, joins, beside, on));
@@ -877,9 +812,53 @@ fn trace_links(
             }
         }
     }
+    // a joint that turns within the pin's tangency tolerance (row `PF979`): the sections square
+    // to each link's own edge at the vertex hold two balls `size` times the turn apart, so one
+    // link runs on or back to the section of its spine that holds the other's ball there, one
+    // section both reach (the pin's Join). The next link moves where its spine has that
+    // section, else the one before
+    let pairs = n - usize::from(!chain.is_closed());
+    for k in 0..pairs {
+        let next = (k + 1) % n;
+        let (Some(a), Some(b), Some(la), Some(lb)) =
+            (runs.get(k), runs.get(next), links.get(k), links.get(next))
+        else {
+            continue;
+        };
+        let still = |r: &Run| r.closed().is_some_and(|c| c.still.is_some());
+        let edge = body
+            .edge(la.edge())
+            .ok_or_else(|| TraceError::NoEdge { edge: la.edge() })?;
+        let v = if la.is_forward() {
+            edge.end().id()
+        } else {
+            edge.start().id()
+        };
+        if still(a) || still(b) || !chain.turns_at(v) {
+            continue;
+        }
+        let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        let mut moved = None;
+        for (from, fe, to, te, j) in [(a, ea, b, eb, next), (b, eb, a, ea, k)] {
+            let Some((c, _)) = centre::end_ball(body, from, fe, budget)? else {
+                continue;
+            };
+            if let Some(t) = closed::still::section(body, to, te, c)? {
+                moved = Some((j, te, t));
+                break;
+            }
+        }
+        if let Some((j, end, t)) = moved
+            && let Some((_, _, _, _, on)) = asked.get(j)
+            && let Some(slot) = again.get_mut(j)
+            && let Some(to) = slot.get_or_insert(*on).get_mut(end)
+        {
+            *to = Some(t);
+        }
+    }
     for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
         if let Some(on) = on {
-            *r = go(r.edge(), m, first, joins, beside, on, budget)?;
+            *r = ask_of(r.edge(), m, joins, beside).run::<Whole>(first, on, budget)?;
             *off |= off_own(body, r);
         }
     }
@@ -888,6 +867,250 @@ fn trace_links(
         restarted,
         centred,
     })
+}
+
+/// A link's joins (its edge's start vertex, then its end's, where the chain goes on there)
+/// and the links across them, the run's start side first.
+type Context = ([Option<VertexId>; 2], [Option<EdgeId>; 2]);
+
+/// The [`Context`] of `link`, link `k` of `chain`.
+fn link_context(
+    body: &Brep,
+    chain: &Chain,
+    k: usize,
+    link: crate::chain::Link,
+) -> Result<Context, TraceError> {
+    let links = chain.links();
+    let n = links.len();
+    let has_prev = k > 0 || chain.is_closed();
+    let has_next = k + 1 < n || chain.is_closed();
+    let (start_join, end_join) = if link.is_forward() {
+        (has_prev, has_next)
+    } else {
+        (has_next, has_prev)
+    };
+    let edge = body
+        .edge(link.edge())
+        .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?;
+    let joins = [
+        start_join.then(|| edge.start().id()),
+        end_join.then(|| edge.end().id()),
+    ];
+    let prev = k
+        .checked_sub(1)
+        .or_else(|| chain.is_closed().then(|| n - 1));
+    let next = (k + 1 < n)
+        .then_some(k + 1)
+        .or_else(|| chain.is_closed().then_some(0));
+    let edge_of = |i: Option<usize>| i.and_then(|i| links.get(i)).map(crate::chain::Link::edge);
+    let beside = if link.is_forward() {
+        [edge_of(prev), edge_of(next)]
+    } else {
+        [edge_of(next), edge_of(prev)]
+    };
+    Ok((joins, beside))
+}
+
+/// How far [`run`] traces a link (row `PF987`): the whole run, or only as far as its first
+/// station, to read whether that station starts on the link's faces.
+trait Reach {
+    /// What the trace gives.
+    type Out;
+    /// The answer for a traced run.
+    fn ran(run: Run) -> Self::Out;
+    /// The answer where the first station is on both faces, if the trace stops there.
+    fn first_on() -> Option<Self::Out>;
+}
+
+/// The whole run.
+struct Whole;
+
+impl Reach for Whole {
+    type Out = Run;
+    fn ran(run: Run) -> Run {
+        run
+    }
+    fn first_on() -> Option<Run> {
+        None
+    }
+}
+
+/// Only the first station (row `PF987`): the link starts on its faces.
+struct FirstStation;
+
+impl Reach for FirstStation {
+    type Out = ();
+    fn ran(_: Run) {}
+    fn first_on() -> Option<()> {
+        Some(())
+    }
+}
+
+/// One link's run as [`trace_links`] asks it, all but where it starts and how far its rails
+/// run on past an open end.
+struct LinkAsk<'a, 'b> {
+    body: &'a Brep,
+    rims: &'a closed::Rims<'b>,
+    e: EdgeId,
+    m: crate::chain::Measured,
+    joins: [Option<VertexId>; 2],
+    beside: [Option<EdgeId>; 2],
+    size: &'a Size,
+    section: Section,
+    tol: f64,
+    past: &'a [FaceId],
+    neighbours: bool,
+    centred: bool,
+    kept: Kept<'a>,
+    stop: &'a Stop,
+}
+
+impl LinkAsk<'_, '_> {
+    /// [`run`] from `first` (the edge's middle where `None`), its rails run on to `on`.
+    fn run<R: Reach>(
+        &self,
+        first: Option<f64>,
+        on: [Option<f64>; 2],
+        budget: &mut Budget,
+    ) -> Result<R::Out, TraceError> {
+        run::<R>(
+            self.body,
+            self.rims,
+            self.e,
+            self.m,
+            first,
+            self.joins,
+            self.beside,
+            self.size,
+            self.section,
+            self.tol,
+            self.past,
+            self.neighbours,
+            self.centred,
+            self.kept,
+            on,
+            budget,
+            self.stop,
+        )
+    }
+}
+
+/// Where a link starts ([`started`]): the station it is first traced from (`None` at its
+/// middle), the answer there, and whether that answer is the trace before's.
+struct Started<O> {
+    first: Option<f64>,
+    out: O,
+    before: bool,
+}
+
+/// The link of `ask`, in a chain of `n` links, traced from where it starts. A link of a
+/// longer chain whose feet are off its faces at its middle (a wall standing over the chain's
+/// end, an end running out past the body's outline) starts where they are on (row `PT15e`):
+/// its first station is tried toward each join in turn, the march then reaching the end as
+/// from the middle, and at each join last, in closed form only. `same` gives the trace
+/// before's run where that started the link at the station given; `tv` is the edge's
+/// parameter range.
+fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
+    ask: &LinkAsk<'_, '_>,
+    n: usize,
+    tv: [f64; 2],
+    same: S,
+    budget: &mut Budget,
+) -> Result<Started<R::Out>, TraceError> {
+    match ask.run::<R>(None, [None; 2], budget) {
+        Err(outside @ TraceError::StartsOutside { face, .. })
+            if n > 1 && !split_at_join(ask.body, face, ask.joins) =>
+        {
+            for t in starts(tv, ask.joins) {
+                budget.charge(1)?;
+                // the trace before started the link here, and ran it on already
+                if let Some(r) = same(Some(t)) {
+                    return Ok(Started {
+                        first: Some(t),
+                        out: R::ran(r.clone()),
+                        before: true,
+                    });
+                }
+                match ask.run::<R>(Some(t), [None; 2], budget) {
+                    Ok(out) => {
+                        return Ok(Started {
+                            first: Some(t),
+                            out,
+                            before: false,
+                        });
+                    }
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    // a station that does not trace from there is no start: the link
+                    // stays off its faces, as from its middle
+                    Err(_) => {}
+                }
+            }
+            Err(outside)
+        }
+        r => r.map(|out| Started {
+            first: None,
+            out,
+            before: false,
+        }),
+    }
+}
+
+/// Row `PF987`: the edge and face of the first link of `chain` where that link's first
+/// station starts off the face, as [`trace`] (or, with `neighbours`, [`trace_across_seams`])
+/// starts that link: at its middle, then toward its join (row `PT15e`). Only the first
+/// stations are traced, never the run; `None` where one is on both faces, or the link is
+/// refused another way. The pin judges each edge of a chain on its own (one fillet solver
+/// per edge, `FilletExecutive::load_fillet_solver`), so it reads an end link's overflow from
+/// either end; this reads the other end's link of a walk that stopped at its first.
+///
+/// # Errors
+///
+/// The budget's and the stop's, and those of reading the chain's links.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn first_link_off(
+    body: &Brep,
+    chain: &Chain,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    neighbours: bool,
+    kept: Kept<'_>,
+    rims: &closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(EdgeId, FaceId)>, TraceError> {
+    let Some(link) = chain.links().first() else {
+        return Ok(None);
+    };
+    let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
+    let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let Some(m) = measured.first().copied() else {
+        return Ok(None);
+    };
+    let (joins, beside) = link_context(body, chain, 0, *link)?;
+    let ask = LinkAsk {
+        body,
+        rims,
+        e: link.edge(),
+        m,
+        joins,
+        beside,
+        size,
+        section,
+        tol: tolerance.mm(),
+        past: &[],
+        neighbours,
+        centred: false,
+        kept,
+        stop,
+    };
+    let (_, tv) = curve_of(body, link.edge())?;
+    let none = |_: Option<f64>| -> Option<&Run> { None };
+    match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
+        Err(TraceError::StartsOutside { edge, face }) => Ok(Some((edge, face))),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Ok(_) | Err(_) => Ok(None),
+    }
 }
 
 /// Whether run `r` lies off its edge's own faces (row `BL16u`).
@@ -1121,7 +1344,7 @@ impl<'a> Own<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(
+fn run<R: Reach>(
     body: &Brep,
     rims: &closed::Rims<'_>,
     e: EdgeId,
@@ -1139,7 +1362,7 @@ fn run(
     on: [Option<f64>; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Run, TraceError> {
+) -> Result<R::Out, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
     // round can be the closed form ([`closed`])
@@ -1406,7 +1629,7 @@ fn run(
             tol,
         };
         if let Some(m) = closed::run(&ask, |j, uv| tracer.point_side(j, uv), budget, stop)? {
-            return Ok(Run {
+            return Ok(R::ran(Run {
                 edge: e,
                 faces: reading.faces,
                 blend: m.blend,
@@ -1422,7 +1645,7 @@ fn run(
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
-            });
+            }));
         }
     }
     // a march is not started at a join: chamfers that another way builds trace from there
@@ -1470,7 +1693,7 @@ fn run(
     // first one's error stands.
     let ring = beside.iter().all(|b| *b == Some(e));
     let go = |tracer: &Tracer<'_>, budget: &mut Budget| {
-        march_run(
+        march_run::<R>(
             tracer,
             &reading,
             tm,
@@ -1532,7 +1755,7 @@ fn run(
     };
     for &k in slots.iter().filter(|&&k| on_face(k)) {
         if let Some(run) = neighbour::on_neighbour(&tracer, &start, k, budget, stop)? {
-            return Ok(run);
+            return Ok(R::ran(run));
         }
     }
     traced
@@ -1542,7 +1765,7 @@ fn run(
 /// joins), its first feet within `reach` of the edge, and the run it traces. The first
 /// station is seeded at `seeds`, else at the feet of the points `again` where given.
 #[allow(clippy::too_many_arguments)]
-fn march_run(
+fn march_run<R: Reach>(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     tm: f64,
@@ -1554,7 +1777,7 @@ fn march_run(
     section: Section,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Run, TraceError> {
+) -> Result<R::Out, TraceError> {
     let e = tracer.edge;
     let [start_join, end_join] = joins;
     let [s0, s1] = tracer.blend.supports();
@@ -1602,6 +1825,10 @@ fn march_run(
             UvSide::Inside | UvSide::Near => {}
             UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
         }
+    }
+    // the first station is on both faces: a trace that asks no more ends here (row `PF987`)
+    if let Some(out) = R::first_on() {
+        return Ok(out);
     }
     budget.charge(1)?;
     let mut start_joint = None;
@@ -1758,7 +1985,7 @@ fn march_run(
     )
     .map_err(|cause| TraceError::Blend { cause })?;
     let exact = blend.exact();
-    Ok(Run {
+    Ok(R::ran(Run {
         edge: e,
         faces: reading.faces,
         blend,
@@ -1774,7 +2001,7 @@ fn march_run(
         lims,
         tol: tracer.tol,
         swapped: tracer.swapped,
-    })
+    }))
 }
 
 /// The closing pieces a rail runs on over: a leg's where the rail vanishes at its end.
