@@ -1005,7 +1005,7 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 ### `coil-overlapping-itself`
 
-**A coil whose turns overlap.** A rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072 covers some places twice. The sweep covers itself, and the conformance suite it comes from expects a refusal. solidcore builds the union of the turns on purpose (#24205; 30 faces, volume 82.521678695893, which is the closed form `pi (R^2 - r^2)(height + pitch)`) and does not say that they overlap. scx also builds the union of most such coils, and refuses this one because its copies' crossings are not decided (`Screw(Meeting(Planar(Undecided)))`), which is a gap of ours. Evidence: research 88, "PF656 as built" and "PF940 as built". Current pin.
+**A coil whose turns overlap.** A rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072 covers some places twice. The sweep covers itself, and the conformance suite it comes from expects a refusal. solidcore builds the union of the turns on purpose (#24205; 30 faces, volume 82.521678695893, which is the closed form `pi (R^2 - r^2)(height + pitch)`) and does not say that they overlap. scx also builds the union of most such coils, and refuses this one because its copies' crossings are not decided (`Screw(Meeting(Planar(Undecided)))`), which is a gap of ours (PF969). Evidence: research 88, "PF656 as built" and "PF940 as built". Current pin.
 
 ### `bevelled-chamfer-corner`
 

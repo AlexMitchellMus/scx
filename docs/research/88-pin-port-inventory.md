@@ -15788,7 +15788,7 @@ These were skipped as `nurbs`, the cause the Boolean names when a NURBS operand'
 
 The case PF957 describes is the strip's, so it is closed here.
 
-**Two entries beside them.** The suite's near-parallel boxes `73b2b6c1d7746cfd` are in `docs/12-solidcore-bugs.md` (`near-parallel-boxes-union-and-intersection-swapped`): the truth there is exact rational arithmetic on the twelve planes. The coil `e3ff`, two turns at a pitch a third of its height, is `coil-overlapping-itself`: the pin builds the union of the turns with 30 faces and 82.521678695893, which is `pi (R^2 - r^2)(height + pitch)`. We refuse it, and that is a gap of ours.
+**Two entries beside them.** The suite's near-parallel boxes `73b2b6c1d7746cfd` are in `docs/12-solidcore-bugs.md` (`near-parallel-boxes-union-and-intersection-swapped`): the truth there is exact rational arithmetic on the twelve planes. The coil `e3ff`, two turns at a pitch a third of its height, is `coil-overlapping-itself`: the pin builds the union of the turns with 30 faces and 82.521678695893, which is `pi (R^2 - r^2)(height + pitch)`. We refuse it, and that is a gap of ours (PF969).
 
 **Tests.** The suite's cases are not copied; each test has its own body and truth.
 
@@ -15800,6 +15800,17 @@ The case PF957 describes is the strip's, so it is closed here.
 
 **Sampled.** No site. Solidcore bugs: `near-parallel-boxes-union-and-intersection-swapped`; `coil-overlapping-itself` under the differences by choice.
 
-**Cost** (user instructions, the same host for both sides, main acc0c6d57 against the branch on it).
+**Cost.** Every case of the fillets, booleans and blend replay corpora, user instructions on one host, main a74784b04 against the branch merged with it: 980 cases, 9360.3G against 9359.0G. No case is over 1.2 of its cost on main, and none refused on both sides is over 1.02.
 
-COST
+The operations newly built, one run each in wall time on the same host, the pin's beside them:
+
+| Case | Refused before | Now | Pin |
+|---|---|---|---|
+| `long-chains-6e30ab4eef7a3843`, common | 72 ms | 71 ms | 774 ms |
+| `long-chains-a0f3e2601048fa85`, common | 95 ms | 95 ms | 154 ms |
+| `long-chains-ca61bec171d9a0a8`, common | 1 ms | 1 ms | 43 ms |
+| `helices-981b33567805cb48`, union | 32 ms | 44 ms | 48 ms |
+| `far-from-origin-0f8e2893f49dad06`, union | 91 ms | 88 ms | 165 ms |
+| `thread-runout-m12-83db98d7527e898a`, union | 1119 ms | 860 ms | 1534 ms |
+
+The unions of the first two long chains take 3.2 s and 5.8 s, where the pin takes 0.27 s. They built before this change, at the same cost.
