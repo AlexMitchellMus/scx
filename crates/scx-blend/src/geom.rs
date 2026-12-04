@@ -99,6 +99,7 @@ use scx_surface::{
 };
 
 use crate::closed::{Pole, constant2, constant3};
+use crate::corner::CornerError;
 use crate::plan::Seam;
 use crate::rib_march::Miss;
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
@@ -415,7 +416,9 @@ pub enum FaceEnd {
     /// A turn whose side rails reach the sharp edge apart (row `BL64a`, the pin's
     /// `FilletXSideFace`): the deeper round ends on the mitre it shares with the shallower
     /// one by `slot`, then on its cut by the shallower one's side face `face`, which takes
-    /// that rib in its loop. `ribs` is the mitre, then the cut (boxed: two ribs make the end
+    /// that rib in its loop. Both chamfers of a turn that share no support end so (row
+    /// `PF528`): each on the seam they share, then on its cut on one of the other's supports.
+    /// `ribs` is the mitre, then the cut (boxed: two ribs make the end
     /// larger than the others); the chain from rail 0's end runs the cut first where
     /// `cut_first`.
     SideCut {
@@ -423,12 +426,15 @@ pub enum FaceEnd {
         vertex: VertexId,
         /// The mitre's slot.
         slot: usize,
-        /// The shallower round's side face, cut.
+        /// The face cut: the shallower round's side face, or the other chamfer's support.
         face: FaceId,
         /// The mitre, then the cut.
         ribs: Box<[Rib; 2]>,
         /// Whether rail 0's end is the cut's.
         cut_first: bool,
+        /// How far at most the cut stands from its pcurve on the blend face and from the one on
+        /// `face`, for its two uses' records; `None` where the pcurve is a closed form.
+        off: [Option<f64>; 2],
     },
     /// A chamfer mitred at a corner of three or more chamfers (row `BL22`): the face ends
     /// on a chain of straight ribs, from its rail 0's end to its rail 1's end, each shared
@@ -3799,6 +3805,40 @@ fn projected(
         .map_err(|_| Off::Gap(None))?;
     let gap = within(surface, &pc, curve, over, [tol, reach], budget, stop)?.1;
     Ok((pc, gap))
+}
+
+/// [`projected`] for a corner's rib: the pcurve of `curve`'s projection onto `surface` and
+/// its certified gap, within `reach`.
+///
+/// # Errors
+///
+/// [`CornerError::Apart`] where the gap is not proved within `reach`;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+pub(crate) fn dropped(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Curve2, f64), CornerError> {
+    let tol = res.approx().mm();
+    projected(
+        curve,
+        surface,
+        over,
+        Projected { res, tol, reach },
+        budget,
+        stop,
+    )
+    .map_err(|e| match e {
+        Off::Gap(gap) => CornerError::Apart {
+            gap: gap.unwrap_or(f64::INFINITY),
+        },
+        Off::Exhausted(x) => CornerError::Exhausted(x),
+        Off::Stopped => CornerError::Stopped,
+    })
 }
 
 /// How many stations [`sampled_gap`] reads along a rail.
