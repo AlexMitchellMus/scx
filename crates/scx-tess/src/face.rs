@@ -1158,17 +1158,14 @@ fn grid_face(
         if grid.ask().is_set() { &sized } else { &plain };
     // Display guides: placed as constraints after the crease lines, so a crossing of one
     // splits both, then read back off the triangles.
-    let placed = guides
-        .map(|g| g.place(mesh, lines, face, s, grid, budget))
-        .transpose()?;
+    if let Some(g) = guides {
+        g.place(mesh, lines, face, s, grid, budget)?;
+    }
     let from = mesh.triangles.len();
     refine(
         mesh, face, s, grid.scale, chord, bound, grid.zone, None, budget, stop,
     )?;
-    match (guides, placed) {
-        (Some(g), Some(placed)) => g.collect(&placed, mesh, from, face.id(), s),
-        _ => Ok(()),
-    }
+    guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
 
 /// Buffers reused from face to face.
