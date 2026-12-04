@@ -9,7 +9,9 @@
 //!
 //! **The truth.** For two supports, each a cylinder or a cone, and a ball of radius `r`, the
 //! ball's centre runs on the intersection of the supports offset by `± r` (the spine), solved
-//! in closed form: one angle on the first offset surface, then a quadratic along its ruling.
+//! in closed form: one angle on one offset surface, then a quadratic along its ruling. Where
+//! the spine turns back on the first one's rulings the angle no longer follows it, so it is
+//! solved from the second one's as well.
 //! A point `p` of the round is off the envelope by `|dist(p, spine) - r|`. Each closing face
 //! takes the pair of the faces around it, and the offset signs, its middle agrees with. A rail
 //! point (the grid's `v` ends) must also lie on one of the two supports.
@@ -108,15 +110,19 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
             f.surface().point(uv)
         };
         // the offsets the face's middle agrees with
-        let mut best: Option<(Spine, [Ruled; 2])> = None;
+        let mut best: Option<([Spine; 2], [Ruled; 2])> = None;
         let mut fit = f64::INFINITY;
         for (i, c1) in around.iter().enumerate() {
             for c2 in around.iter().skip(i + 1) {
                 for (s1, s2) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-                    let Some(s) = Spine::new(c1.offset(s1 * r), c2.offset(s2 * r)) else {
+                    let (a, b) = (c1.offset(s1 * r), c2.offset(s2 * r));
+                    let (Some(s), Some(t)) = (Spine::new(a, b), Spine::new(b, a)) else {
                         continue;
                     };
-                    let e = (0..=V).map(|j| s.off(at(U / 2, j), r)).fold(0.0, f64::max);
+                    let s = [s, t];
+                    let e = (0..=V)
+                        .map(|j| off(&s, at(U / 2, j), r))
+                        .fold(0.0, f64::max);
                     if e < fit {
                         fit = e;
                         best = Some((s, [*c1, *c2]));
@@ -130,19 +136,19 @@ pub(super) fn check(body: &Brep, r: Option<f64>, zone: f64) -> Result<(), String
                 f.id()
             )
         })?;
-        let (mut off, mut rail) = (0.0f64, 0.0f64);
+        let (mut most, mut rail) = (0.0f64, 0.0f64);
         for i in 0..=U {
             for j in 0..=V {
                 let p = at(i, j);
-                off = off.max(spine.off(p, r));
+                most = most.max(off(&spine, p, r));
                 if j == 0 || j == V {
                     rail = rail.max(c1.off(p).min(c2.off(p)));
                 }
             }
         }
-        if !(off <= zone && rail <= zone) {
+        if !(most <= zone && rail <= zone) {
             return Err(format!(
-                "forward: face {:?} is {off:e} off the envelope, its rails {rail:e} off their \
+                "forward: face {:?} is {most:e} off the envelope, its rails {rail:e} off their \
                  supports (zone {zone:e})",
                 f.id()
             ));
@@ -208,7 +214,12 @@ fn perp(z: Vec3) -> Vec3 {
     x * (1.0 / x.length())
 }
 
-/// The intersection of two offset supports: the rolling ball's centre.
+/// `|dist(p, spine) - r|`, on the spine solved from either support.
+fn off(s: &[Spine; 2], p: Point3, r: f64) -> f64 {
+    (s[0].dist(p).min(s[1].dist(p)) - r).abs()
+}
+
+/// The intersection of two offset supports: the rolling ball's centre, solved from the first.
 struct Spine {
     c1: Ruled,
     c2: Ruled,
@@ -263,8 +274,8 @@ impl Spine {
         (self.c1.r + self.c1.k * t > 0.0 && rr + ss * t > 0.0).then_some(q + d * t)
     }
 
-    /// `|dist(p, spine) - r|`: the nearest coarse sample, refined.
-    fn off(&self, p: Point3, r: f64) -> f64 {
+    /// `p`'s distance to the spine: the nearest coarse sample, refined.
+    fn dist(&self, p: Point3) -> f64 {
         let mut best = f64::INFINITY;
         let mut near = 0.0;
         for &(th, c) in &self.coarse {
@@ -293,6 +304,6 @@ impl Spine {
             }
             best = best.min(d(0.5 * (lo + hi)));
         }
-        (best - r).abs()
+        best
     }
 }
