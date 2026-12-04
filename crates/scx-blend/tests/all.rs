@@ -61,6 +61,7 @@ mod query;
 mod rails_cross;
 mod relations;
 mod rim_full_width;
+mod ring_end;
 mod roll_on;
 mod run_on;
 mod run_out;
