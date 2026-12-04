@@ -21010,6 +21010,28 @@ Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the f
 
 **Sampled.** One site: `Source::fit` (`GuidedFit`, wire 110). The fit is accepted once its two-way distance, read at stations (`Source::measure`, the pin's method), is within tolerance. Owed: that distance enclosed over the whole trim. `singular_corner` is a flag that the docs say certifies nothing, and the regularity proof's candidate directions are only proposed; outward Bernstein bounds decide. **Solidcore bugs.** None.
 
+## blend-solver port slice 1 as built
+
+**Scope.** The 62 partial and not-ported ledger rows of the pin's `blend/fillet_solver/`: `p2` (the rail's crossing of a face boundary, the cliff roll-over side face, the roll-over side edge), `p5` (classification of a rail against its face), `p5/recovery` (rollover recovery) and `p5/rails_fit` (the WR-302/631 rails-fit judgement). This slice maps them and ports the pin's integration tests for the behaviour; no library code changes.
+
+**Mapping.** The pin classifies each rail against its face into sampled intervals, joins (WR-301, #485) and squeezes them (the 50 approx-tol rule), then recovers rail by rail: a tangent hit swaps the offset surface to the face beyond and retraces, a cliff hit builds the cliff roll-over. scx decides the same cases before the trace:
+- certified crossings (`leave::leaves`, BL7a; G1 crossings BL47) replace the classification, joining and squeezing (no sampled slivers to connect);
+- the plan's `Overflow` and `overflow::plan_overflow` (BL16, BL25) replace the dispatch;
+- the trace's roll-on (`trace::roll_on`, BL47b; PF1002 for the #2406 Ends) replaces the tangent recovery, its splits and the #2406 `keeps_round`/`retraced_end`/`end_sections`;
+- the crease trim (`crease.rs`, BL36c/d/e) replaces the convex cliff roll-over;
+- the rails are traced over the edge's span only, so #17646's `in_span_stretches` is the trace's design.
+The `RecoveryOps`/`OwnSolver`/`RailAdapter` trait seams, accessor seams and SMLib table lookups are not needed. Ledger: 19 replaced, 38 not needed, 5 left partial (notes tagged "blend-solver slice 1").
+
+**Left (partial, 5 rows).** `create_cliff_roll_over_side_fg`, `Recovery::segments` and `rails_fit_their_faces_with_crossings_with_ops`: the concave crease, where a concave round's rail runs under a finite wall (WR-631 `finite_concave_crash_bar`): the pin builds `B u W` (1550 + 10A + 10B), scx refuses `RollWhy::Concave` (row BL36d). `find_rollover_side_edge` and `side_edge_across_rolled_edge`: the face beyond on another surface (PF967, #15767).
+
+**Differences from the pin, found by the ported tests.**
+- WR-631 stepped bar, round 4 at (10, 5) (rail runs past the step's foot into the wall): the pin refuses `RoundIntoMaterial`; scx builds the body less the corner region clipped to the 3 wide step, `1700 - 20 removed_area(4, 3, 5)` = 1632.1687, the pin's own construction rule for its cliff overflow. Held for the coordinator's ruling.
+- WR-631 stepped bar, concave round 8 at (7, 5) (past the step's rim and the wall's top): the pin refuses `ConcaveOverflow`; scx builds 1813.72, a ball rolled on the step's rim whose contact on the wall's plane is at y = 5 + sqrt 39, above the wall's top: a lip above the top face. Ignored test (`a_concave_round_past_both_rims_is_refused`), ruling asked.
+- WR-631 concave round wholly off its support (the slot): the pin refuses `ConcaveOverflow`; scx builds `B u W` = 1800 + 20 (6 - 9 pi/4 + sqrt 2 + 4.5 asin(1/3)), exact to 1e-8. Truth over pin: a buildable case the pin refuses, not a wrong body.
+
+**Tests.** New file `crates/scx-blend/tests/rails_off_faces.rs`, eight tests ported from the pin's integration tests: `issue_2175` (closed chamfer rails refused at its smooth End, as the pin), `wr302` (rail back on its face beyond the boss, built), `issue_1024` (rail through a boundary vertex past the edge end, built), `issue_1467` (round just past the face, closed form), `wr631_cliff_overflow_choice` (stepped bar, closed forms; the crash and both-rims cases ignored as Open; the wholly-off case built to truth; the concave crash plus an unrelated convex overflow refused in either order). Removed: none. The pin's `p5/tests.rs` unit tests drive the `RecoveryOps` seams and are not portable.
+
+**Cost.** No library change. **Sampled.** None. **Solidcore bugs.** None (the wholly-off refusal is a refusal of a buildable case, not a wrong body).
 ## nurbs port slice 1 as built (12-04): the held fit refined where it misses, points followed as the pin
 
 Area `nurbs` (brief area-port-1204), first slice. The pin's curve network (`nurbs::network`) fits every curve and every cross-boundary field in one common cubic space per direction, refined where a fit misses (#24605), checked at the quarter points and the midpoint of each span (#24831). scx keeps every curve exact (`scx_make::patch::gordon`, `across`), so the only fits are the derivatives across a held curve (`across::fit_across`). Before this slice that fit doubled every span until every quarter point was within `1e-4` of the derivative's largest size. It now follows the pin's refinement:

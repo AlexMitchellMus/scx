@@ -75,6 +75,7 @@ mod quadric_ball;
 mod query;
 mod rails_along;
 mod rails_cross;
+mod rails_off_faces;
 mod relations;
 mod remove_nurbs;
 mod rim_full_width;
