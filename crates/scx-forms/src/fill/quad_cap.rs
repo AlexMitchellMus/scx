@@ -2,13 +2,12 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_fill/quad_cap.rs` (pin
 // 08ddd4cd09), which has no upstream.
 // Changes: a piece is a `NurbsCurve<3>` on its share of the side (the pin's degree, knots and
-// homogeneous controls); spaces are `KnotVector`s; the pin's `spline_space::embed` (Bezier
-// degree elevation, then Boehm insertion of the target's extra knots) is the private `embed`
-// below on `NurbsCurve<4>` (homogeneous coordinates as a polynomial curve) and scx-nurbs'
-// `elevate` and `insert_knot`, the same exact operators rounded their way; the result is a
+// homogeneous controls); spaces are `KnotVector`s; the pin's `spline_space::embed` is
+// scx-nurbs' `NurbsCurve::embed` on `NurbsCurve<4>` (homogeneous coordinates as a polynomial
+// curve), the same exact operators rounded their way; the result is a
 // `NurbsSurface<3>` straight from the Coons net (the pin rounded Cartesian points back through
-// their weights); the plane of a planar rim is the private `planar_frame`, the pin's
-// `eval::planar_tensor::PlanarTensor::of` on this net.
+// their weights); the plane of a planar rim is the pin's `eval::planar_tensor::PlanarTensor::of`
+// on this net, `scx_nurbs_surface::planar_chart::PlanarTensor::of`.
 //! Exact directed side normalisation and compatible tensor preparation for quad caps. Joins
 //! keep the preceding endpoint within the fill's 1e-9 corner tolerance; bottom and top own
 //! tolerated tensor corner joins. No side is sampled or refitted.
@@ -18,13 +17,14 @@
 //! | `Piece`, `CapSupport`, `MAX_PIECES`, `MAX_AXIS_CONTROLS` | [`Piece`], [`CapSupport`], [`MAX_PIECES`], [`MAX_AXIS_CONTROLS`] |
 //! | `construct`, `support` | [`construct`], [`support`] (ops' wrappers fold in) |
 //! | private `project`, `valid`, `join`, `interior`, `compatible`, `simple_planar_rim` | private, same names (`project` is the fill's `usable`) |
-//! | `spline_space::{Space, embed}` | `KnotVector`, private `embed` |
-//! | `eval::planar_tensor::PlanarTensor::of` | private `planar_frame` |
+//! | `spline_space::{Space, embed}` | `KnotVector`, `NurbsCurve::embed` (through a private adapter) |
+//! | `eval::planar_tensor::PlanarTensor::of` | [`scx_nurbs_surface::planar_chart::PlanarTensor::of`] |
 
-use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::coons::{Homogeneous, Rows};
 use scx_nurbs_surface::parameter_line::{homogeneous_net, homogeneous_points};
+use scx_nurbs_surface::planar_chart::PlanarTensor;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::{FormsError, Result, invalid};
@@ -36,9 +36,6 @@ pub const MAX_PIECES: usize = 64;
 pub const MAX_AXIS_CONTROLS: usize = 256;
 /// The highest degree of a side (the pin's `eval::plan::MAX_SPLINE_DEGREE`).
 const MAX_DEGREE: usize = 16;
-/// A planar control hull's thickness, relative to its size (the pin's `PlanarTensor::of`,
-/// `64 eps`).
-const PLANAR_HULL: f64 = 64.0 * f64::EPSILON;
 /// A planar rim's angular and advance margin, relative to its squared size (the pin's
 /// `128 eps`).
 const RIM_MARGIN: f64 = 128.0 * f64::EPSILON;
@@ -114,53 +111,10 @@ fn space(
 }
 
 /// The controls in `to` of the spline with homogeneous controls `row` in `from`, which `to`
-/// contains: the same domain, a degree at least as high (a single Bezier span `from` when it
-/// rises), every knot of `from` among `to`'s. Exact: Bezier degree elevation to `to`'s
-/// degree, then Boehm insertion of each knot `to` adds (the pin's `spline_space::embed`).
+/// contains (the pin's `spline_space::embed`, through [`NurbsCurve::embed`]).
 fn embed(from: &KnotVector, row: &[Homogeneous], to: &KnotVector) -> Result<Vec<Homogeneous>> {
-    let (fd, td) = (from.domain(), to.domain());
-    if row.len() != from.point_count()
-        || fd.min() != td.min()
-        || fd.max() != td.max()
-        || from.degree() > to.degree()
-    {
-        return Err(invalid(
-            OP,
-            "embedding target does not contain the source space",
-        ));
-    }
-    let mut curve = NurbsCurve::<4>::new(from.clone(), row.to_vec(), None)?;
-    let rise = to.degree() - from.degree();
-    if rise > 0 {
-        if from.point_count() != from.degree() + 1 {
-            return Err(invalid(OP, "multi-span degree elevation is not supported"));
-        }
-        curve = curve.elevate(rise)?;
-    }
-    // The knots `to` adds: a merge of the two sorted vectors.
-    let mut missing = Vec::new();
-    let mut have = curve.knots().iter().peekable();
-    for &x in to.knots() {
-        match have.peek() {
-            Some(&&k) if k == x => {
-                have.next();
-            }
-            Some(&&k) if k < x => {
-                return Err(invalid(OP, "embedding target lacks a source knot"));
-            }
-            _ => missing.push(x),
-        }
-    }
-    if have.next().is_some() {
-        return Err(invalid(OP, "embedding target lacks a source knot"));
-    }
-    for x in missing {
-        curve = curve.insert_knot(x, 1)?;
-    }
-    if curve.knots() != to.knots() {
-        return Err(invalid(OP, "embedding knots differ from the target"));
-    }
-    Ok(curve.points().to_vec())
+    let curve = NurbsCurve::<4>::new(from.clone(), row.to_vec(), None)?;
+    Ok(curve.embed(to)?.points().to_vec())
 }
 
 /// Two opposite sides in one space: the higher degree (a lower-degree side must be one
@@ -298,6 +252,10 @@ pub fn support(sides: [&[Piece<'_>]; 4]) -> Result<CapSupport<NurbsSurface<3>>> 
             let space = if source.degree() == degree {
                 source.clone()
             } else {
+                // The pin's refusal: a piece of lower degree rises as one Bezier span only.
+                if source.point_count() != source.degree() + 1 {
+                    return Err(invalid(OP, "multi-span degree elevation is not supported"));
+                }
                 let raised = space(degree, 0.0, 1.0, [])?;
                 row = embed(source, &row, &raised)?;
                 raised
@@ -368,41 +326,19 @@ pub fn support(sides: [&[Piece<'_>]; 4]) -> Result<CapSupport<NurbsSurface<3>>> 
     }
 }
 
-/// The plane of a net whose whole control hull lies in it within [`PLANAR_HULL`] of its
-/// size: the point at the domain's middle and two unit directions, `S_u` and `n x S_u`.
-fn planar_frame(surface: &NurbsSurface<3>) -> Option<(Point3, Vec3, Vec3)> {
-    let mid = [ParamAxis::U, ParamAxis::V].map(|axis| {
-        let d = surface.knot_vector(axis).domain();
-        (d.min() + d.max()) * 0.5
-    });
-    let jet = surface.jet::<1>(mid, [Approach::Above; 2]).ok()?;
-    let origin = Point3::from_array(jet.get(0, 0)?);
-    let u = Vec3::from_array(jet.get(1, 0)?).normalized()?.as_vec();
-    let dv = Vec3::from_array(jet.get(0, 1)?).normalized()?.as_vec();
-    let normal = u.cross(dv).normalized()?.as_vec();
-    let controls = homogeneous_net(surface);
-    let anchor = project(*controls.first()?)?;
-    let mut scale: f64 = 0.0;
-    let mut distance = (origin - anchor).dot(normal).abs();
-    for &control in &controls {
-        let offset = project(control)? - anchor;
-        scale = scale.max(offset.length());
-        distance = distance.max(offset.dot(normal).abs());
-    }
-    if !scale.is_finite() || distance > PLANAR_HULL * scale {
-        return None;
-    }
-    Some((origin, u, normal.cross(u)))
-}
-
 // A positive-weight side stays inside its control hull. Each side advances along its chord
 // and stays in its own open angular sector about the centre. This proves the four trimmed
 // curves form one simple wire even where a Coons chart of the interior folds at a nearly
 // tangent corner.
 fn simple_planar_rim(tensor: &NurbsSurface<3>) -> bool {
-    let Some((origin, pu, pv)) = planar_frame(tensor) else {
+    let domain = [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let d = tensor.knot_vector(axis).domain();
+        [d.min(), d.max()]
+    });
+    let Some(PlanarTensor { origin, u, v }) = PlanarTensor::of(tensor, domain) else {
         return false;
     };
+    let (pu, pv) = (u.as_vec(), v.as_vec());
     let nu = tensor.knot_vector(ParamAxis::U).point_count();
     let nv = tensor.knot_vector(ParamAxis::V).point_count();
     let controls = homogeneous_net(tensor);
@@ -457,6 +393,7 @@ fn simple_planar_rim(tensor: &NurbsSurface<3>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_nurbs::Approach;
     type OwnedPiece = ([f64; 2], usize, Vec<f64>, Vec<[f64; 4]>);
     type Sides = [Vec<([f64; 2], NurbsCurve<3>)>; 4];
     const ABOVE: [Approach; 2] = [Approach::Above; 2];
