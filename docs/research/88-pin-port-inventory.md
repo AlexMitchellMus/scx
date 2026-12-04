@@ -18121,4 +18121,20 @@ Branch `pf987`. PF830 traced an open chain a second time, from its other end, wh
 
 **Cost** (release, `instructions:u`, one pinned core, best of three, the blend call alone: the run less one that only makes the part). `chain_beside_a_window` at s 1.65, each of the 24 orders: main 4.2083G mean, here 4.2073G (0.99976), each order within -3.5M to +2.4M of main. The pin takes 1.07G on the corpus case (docs/13, PF106), unchanged. `case-cost.sh` main 954e4a255 against 2f4f420fe: 980 cases, total net 6797.0 Ginstr before and 6797.1 after, ratio 1.000, no case over threshold.
 
+## PF999 as built (2026-12-04): a cusp's splits of one surface taken out before the roll-over
+
+**Cause.** The drafted peg (`report-drafted-peg-front-and-concave-rounds-together-r2#5`) was not a `classify_mixed` difference: the pin's answers true too. The pin's roll-over then takes out the splits of one surface at the cusp first (#23441, `roll_over`'s `remove_splits_of_one_sweep`), so the cusp is the corner of three edges; scx skipped any cusp with an edge beyond the seam.
+
+**Built.** `rollover::cusp::splits_out`: at a refused cusp whose mixed rounds' ring holds, each edge at the vertex that is not asked and lies between two faces on one surface (`scx_surface::same_surface` over the union of the two faces' boxes, PF968; same side out, which that test does not read) is taken out. One face is put on the other's surface (`own_splits::put`) and the pair is merged across the edge, and the asks are blended on that body.
+
+**Heal.** `Draft::merge_faces_across` always takes the asked edge out. Where the pair also meets across a seam, the twins in step with it go and the others stay as the seam. This is the pin's rule: its merge removes the edge and keeps the other edge between the two faces as the seam (`whole_turn_seam`). Before, the first twin in one uv window went, which could be the far one. `merge_faces` is unchanged. The existing callers' results do not change: 980 corpus cases kept their status and cost (ratio 1.000). `split_support` already required that the asked edge be the one removed.
+
+**Still refused.** The drafted peg's pass 1 now builds; pass 2 is refused at the concave arc's other end, where the merged cone's seam runs on from the vertex (row PF1014). The case stays refused, now with that reason.
+
+**Tests.** `heal::the_asked_edge_goes_and_the_far_twin_stays_as_the_seam` (scx-brep): either shared line of a two-lune cylinder wall goes when asked, and the other stays as the seam. The old rule fails it. The pin's `issue_2953_drafted_peg` is ported with PF1014.
+
+**Corpus.** No status moves.
+
+**Cost.** case-cost against the pf968 tip: total 5086.8 against 5090.4 Ginstr (1.001). One case is flagged: the drafted peg, refused on both sides, 0.81 to 4.44 Ginstr, because it now runs the roll-over's first pass before the refusal. That is the pin's path, and it builds with PF1014.
+
 **Sampled.** None. **Solidcore bugs.** None.
