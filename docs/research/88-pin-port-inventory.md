@@ -16951,3 +16951,19 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 **Sampled.** No site. Solidcore bugs: `as-wide-rim-chamfer-just-past-edge-invalid`.
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
+
+## PF976 as built (2026-12-04)
+
+**Cause.** `corner::two_end_faces` takes exactly three other edges, so an end whose two plane walls have faces between them (the corner cut by planes through the vertex) fell through to `classify`'s `Crowded`. The pin closes such an end on one wall (shape "five" in the probe: total 5, two cliffs, rule 2 picks face 13, x = 10, rule 4 runs the other rail on to its plane).
+
+**Built.** `corner::end_faces` walks the faces round the vertex, support 0, `F`, the faces between, `G`, support 1, each next along one of the corner's edges and every edge taken once, and returns `[F, G]` with the edges between. `free_cap::end_plane` (PF922, PF963) takes those edges, with the same conditions; its tie bound counts all of the vertex's edges. `classify` routes the end to the geometry step where `free_cap::on_end_plane` holds, for chamfers too. The cap is built only where `proved` clears every face near it, the faces between included; otherwise the end is the typed `geom_end_plane` refusal, no fallback. Three other edges keep the one-edge `two_end_faces` ask; `end_faces` runs only with more than three, so the common end does no new work. Where a chain is found but `end_plane` does not apply, the end goes on as on main.
+
+**A face between that cuts the cap.** None is possible with plane faces: at the corner of `cap_on_end_face`, a plane through the vertex that takes the upright's corner (the edge between the walls) and keeps the blended edge and both side edges has a normal with `n_x > 0`, `n_y < 0` and `n_x + n_y / 4 < n_z`, and taking the cap's lower foot needs `n_z < -n_y / 4`: no such normal. The refusal is tested with the hollow of `a_face_in_the_way_is_refused` under a five-edge vertex. A cut that also takes a side edge leaves three other edges, not this row's end: there the chamfer is refused `Crossing` and the round builds, as on main.
+
+**Corpus.** No end reaches the new route (side-channel probe over all of scx-blend, the fillets corpus and blend replay): no corpus row moves. `end_faces` found a chain of two edges between at 20 ends in the fillets corpus, and `end_plane` took none of them; they end as on main.
+
+**Tests.** `cap_on_end_face::a_face_between_the_walls_ends_on_the_squarer`: the five-edge chamfer and round of 1 as is, turned, tilted and mirrored (the body's maps), at the four-edge closed form off the cut body (21909.970273 and 21911.985778 as is), whole check Solid. `two_faces_between_the_walls_end_on_the_squarer`: three edges between. `a_face_in_the_way_at_five_edges_is_refused`: `GeomError::EndPlane` for chamfer and round. `three_edges_keep_their_rule` is the three-edge half of the old `three_and_five_edges_keep_their_rules`; its five-edge half held the `Crowded` refusal, which was wrong (the pin builds it, and so does scx now), and is replaced on purpose by the five-edge test above.
+
+**Cost** (`instructions:u`, pf963 47fe45b4e against this branch, built the same way, new and changed tests skipped): scx-blend's tests 12373.60e9 to 12373.73e9 (+0.001%), its unit tests 9.941e9 to 9.952e9 (+0.1%); the fillets corpus 2183.172e9 to 2183.141e9 (unchanged); blend replay 644.575e9 to 644.614e9 (+0.006%). On the three-edge end the added work is one length test.
+
+**Sampled.** None. **Solidcore bugs.** None new.
