@@ -18,6 +18,11 @@ corpus (`kernel_cases/fillets`, Apache-2.0). `tests/boundary.rs` and `tests/mend
 | `wrong_rail_crosses_an_upright.txt` | 851-fillet-arc-and-upright, the wrong body scx built before PF821 |
 | `wrong_loops_cross.txt` | cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip, a wrong body scx built |
 
+`rounds_close_to_a_corner.txt` (`tests/poles.rs`) is the two rounds of scx's own
+`rounds_that_all_run_to_zero_at_a_vertex_meet_there`, radius 0 to 2 from the
+corner. `round_closed_at_its_last_row.txt` and `round_closed_at_both_ends.txt` (the same file)
+are one round of the same 10 mm block's top front edge, radius 1 to 0 and the quadratic 0, 1, 0.
+
 `strip_at_a_near_straight_corner.txt` is the concave round of scx's own
 `blends_join_at_a_near_straight_corner_only_within_the_vertex_check`, its corner 0.005 degrees
 off straight.
