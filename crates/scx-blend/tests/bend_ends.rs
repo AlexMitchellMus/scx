@@ -14,8 +14,8 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, Size,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, RollWhy,
+    Size, blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
@@ -402,8 +402,8 @@ fn a_rim_whose_part_widens_past_the_vertex_is_refused_as_it_was() {
 
 /// The upright of a box whose two top edges are rounded by 5 and 3, rounded itself: the top
 /// edge it runs on into is an arc, tangent there. The round builds with the pin's volumes; at
-/// 0.42 and 0.418 its first end rib, some microns long, is not closed and the round is
-/// refused (row `PF947`; the pin builds both).
+/// 0.418 its first end rib, some microns long, is not closed, and at 0.42 the rib is and the
+/// cap after it is not its end face's (row `PF947`; the pin builds both).
 #[test]
 fn an_upright_round_runs_on_into_the_top_round() {
     let q = Point2::new;
@@ -423,15 +423,22 @@ fn an_upright_round_runs_on_into_the_top_round() {
         let got = mass(&body) - mass(&out);
         assert!((got - off).abs() < 1e-6, "{r}: {got} {off}");
     }
-    for r in [0.418, 0.42] {
-        let err = blend(&body, at, Section::Circle, r).unwrap_err();
-        let short = matches!(
-            err,
-            InsertError::Geom {
-                cause: GeomError::RibTrace { .. },
-                ..
-            }
-        );
-        assert!(short, "PF947, {r}: {err:?}");
-    }
+    let err = blend(&body, at, Section::Circle, 0.418).unwrap_err();
+    let short = matches!(
+        err,
+        InsertError::Geom {
+            cause: GeomError::RibTrace { .. },
+            ..
+        }
+    );
+    assert!(short, "PF947, 0.418: {err:?}");
+    let err = blend(&body, at, Section::Circle, 0.42).unwrap_err();
+    let cap = matches!(
+        err,
+        InsertError::Unrolled {
+            why: RollWhy::Cap { .. },
+            ..
+        }
+    );
+    assert!(cap, "PF947, 0.42: {err:?}");
 }
