@@ -16952,9 +16952,9 @@ A loft whose first try builds runs the code it ran before (the way is one compar
 
 Branch `pf830`. Issue 18823's chain beside a window, its four edges (the slope's link, the window's top edge, the round's link and the groove's) chamfered 0.4 in one call: 12 of the 24 orders were refused where the bands are apart, every order whose first chain link given was the groove's.
 
-**Cause.** The planner builds an open chain from one end, in the direction of the first given link, and the trace stops at the first link whose foot starts off its face (`StartsOutside`). Walked from the slope's end it stops on the groove's link, off the wall (a face of every link), and the plan past the face continues the wall and trims (BL63d, `off_among`). Walked from the groove's end it stops on the slope's link, off the slope, a face of that link alone, so `off_among` gave nothing and the call was refused.
+**Cause** (corrected by PF987). The planner builds an open chain from one end, in the direction of the first given link, and the trace stops at the first link whose foot starts off its face (`StartsOutside`). Both end links start off a face, so either walk stops at the first link it traces. Walked from the groove's end it stops on the groove's link, off the wall (a face of every link), and the plan past the face continues the wall and trims (BL63d, `off_among`). Walked from the slope's end it stops on the slope's link, off the slope, a face of that link alone, so `off_among` gave nothing and the call was refused.
 
-**What was built.** `plan.rs`: an open chain of more than one link whose trace starts off a face not of every link is traced the other way too, and that walk is taken where it starts off a face of every link. Otherwise the first answer stands. Only a chain already off its face pays for it.
+**What was built.** `plan.rs`: an open chain of more than one link whose trace starts off a face not of every link is traced the other way too, and that walk is taken where it starts off a face of every link. Otherwise the first answer stands. Only a chain already off its face pays for it. PF987 replaced the second walk with a read of the other end link's first station (88 PF987 as built).
 
 **Beside the truth.** Every one of the 24 orders, at s 1.65 and 1.85, builds 4961.453016 against 4961.45291 by quadrature (within 0.003), a solid with two faces more. The two walks differ by 5e-11. The overlapping bands (s 1.75, 1.8, 1.9, 1.95) stay refused in every order.
 
@@ -17926,3 +17926,25 @@ Corpora (`case-cost.sh`, fillets, booleans and blend replay, 980 cases, base pf9
 **Pin tests.** The pin has no test of its own for this route on 12342 beyond the corpus cases (`fillets/12342-*`, built before and after) and `issue_2845_stepped_wall.rs` (the wall alone and both rounds that fit, covered by `over_ledge.rs` and the corpus rows).
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF987 as built (12-04)
+
+Branch `pf987`. PF830 traced an open chain a second time, from its other end, where the first walk stopped off a face that is not a face of every link. That is a retry shape: the second walk was there only to find the face the chain is off.
+
+**The pin.** It has no rule for which end of a chain goes first: it never walks a chain. `FilletExecutive::load_fillet_solver` (solidcore-blend `fillet_executive/p1.rs`) loads one fillet solver per edge, and each edge's fit and overflow are judged on that edge alone, so both end edges are read in every order. The only chain ordering in the pin (`fix_edge_chain_list`, `collect_tangent_edge_sequence_narrow`, `create_smooth_edge_sequence`) joins edge curves, and the last runs only from the pin's session tests.
+
+**Cause, found again.** On issue 18823's chain beside a window (`chain_beside_a_window.rs`), both end links start off a face at their first station, and each end link is read the same from either end (its joins and the links beside it do not change with the walk). The trace stops at the first link it traces, so the walk only chose which end's answer was seen: the groove's link off the wall, a face of every link, or the slope's off the slope alone. 88 PF830 as built and the test's comment said the slope-off stop came on a later link; it is the first link walked. Both are corrected.
+
+**Built** (coordinator ruling (b), 12-04).
+- `trace.rs` `first_link_off`: the first link of a chain read as the trace reads it (at its middle, then toward its join, row `PT15e`), each start only as far as its first station. It gives that link's edge and the face its first station starts off, or `None`. `run` and `march_run` take a `Reach` type (`Whole`, `FirstStation`); with `FirstStation` the march ends once the first station is on both faces, and a closed-form run or a run on a smooth neighbour counts as on. The start rule of `trace_links` is now one function, `started`, used by the trace and by `first_link_off`.
+- `plan.rs`: where an open chain's trace starts off a face not of every link, the other end's link is read with `first_link_off` on the chain turned round. Where that link is off a face of every link, the chain is taken from that end and is off that face, as PF830's second walk gave; otherwise the first answer stands. The second walk is gone.
+- Differences from PF830, all in cases no corpus row reaches: a second walk could also stop at a middle link off a face of every link, or a centred retrace (row `PF900`) could build the other walk. Neither is read now; only the other end link is.
+- Pin map: `FilletExecutive::load_fillet_solver` (one solver per edge) -> `scx_blend::trace::first_link_off` (partial: only the other end link of a walk is read on its own).
+
+**Rows.** None moves. The corpora (fillets, blend_replay, booleans) blessed on the branch leave the count files unchanged. On main only one call reaches the PF830 branch, a two-link chain whose other walk stopped on the same link and face (not taken), and the one-station read gives the same answer.
+
+**Tests.** `chain_beside_a_window.rs` (both tests, every order of the four edges) passes unchanged; its comment is corrected. None added or removed: the one body that reaches the new read is in that file. The pin has no test of its own for this route.
+
+**Cost** (release, `instructions:u`, one pinned core, best of three, the blend call alone: the run less one that only makes the part). `chain_beside_a_window` at s 1.65, each of the 24 orders: main 4.2083G mean, here 4.2073G (0.99976), each order within -3.5M to +2.4M of main. The pin takes 1.07G on the corpus case (docs/13, PF106), unchanged. `case-cost.sh` main 954e4a255 against 2f4f420fe: 980 cases, total net 6797.0 Ginstr before and 6797.1 after, ratio 1.000, no case over threshold.
+
+**Sampled.** None. **Solidcore bugs.** None.
