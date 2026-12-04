@@ -1570,11 +1570,11 @@ fn build(
 /// stands where no such end is refused, the trace does not run on, or the wider net does
 /// not land the cut either.
 ///
-/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
-/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
-/// wider net does not answer by itself: on the corpus that retry built no case and cost
-/// one refused case (`4143-fillet-notch-rim-on-bspline-ramp#3`) a second, larger net,
-/// several times the pin's whole run.
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried, once. Where that net
+/// lands the cut at the end it ran on past and the reach is refused at the other end's face,
+/// the trace runs on past that end too, for one more net over both (PF766's third step):
+/// the pin runs on past every open end at once. A [`GeomError::RibTrace`] is the cut's trace
+/// left unresolved inside the net, which a wider net does not answer by itself.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,
@@ -1586,54 +1586,73 @@ fn on_net_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let GeomError::RibNeedsGeneral { face, .. } = refused else {
-        return Err(refused);
-    };
-    let at = |end: usize| {
-        past.get(end).copied().unwrap_or(false)
-            && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face)
-    };
     let mut run = ctx.run.clone();
     let mut wide = along;
-    let mut grown = false;
-    for end in (0..2).filter(|&end| at(end)) {
-        let Some(on) = crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
-            |cause| match cause {
+    let mut grown = [false; 2];
+    let mut reach = match refused {
+        GeomError::RibNeedsGeneral { face, .. } => Some(face),
+        _ => None,
+    };
+    // one net past the ends the refusal names, and one more where it then names the other
+    while let Some(face) = reach.take() {
+        let mut more = false;
+        for end in 0..2 {
+            let open = past.get(end).copied().unwrap_or(false)
+                && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face);
+            let Some(done) = grown.get_mut(end).filter(|g| open && !**g) else {
+                continue;
+            };
+            let Some((on, over)) = run_on(ctx, &run, wide, end, budget, stop)? else {
+                continue;
+            };
+            (run, wide) = (on, over);
+            (*done, more) = (true, true);
+        }
+        if !more {
+            break;
+        }
+        let on = Ctx {
+            run: &run,
+            blend: run.blend(),
+            ..*ctx
+        };
+        match on.on_net(wide, overs, ends, budget, stop) {
+            Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+            Err(GeomError::RibNeedsGeneral { face, .. }) => reach = Some(face),
+            // the wider net does not land the cut either: the rails' net's refusal says why
+            Err(_) => break,
+            built => return built,
+        }
+    }
+    Err(refused)
+}
+
+/// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
+/// grown to where it reached. `None` where it does not run on.
+fn run_on(
+    ctx: &Ctx<'_>,
+    run: &Run,
+    wide: Extent1d,
+    end: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Run, Extent1d)>, GeomError> {
+    let on =
+        crate::trace::past_end(ctx.body, run, end, ctx.tol, budget, stop).map_err(|cause| {
+            match cause {
                 crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
                 _ => GeomError::Stopped,
-            },
-        )?
-        else {
-            continue;
-        };
-        let spans = on.spans();
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
-            continue;
-        };
-        let reached = if end == 0 { first.t()[0] } else { last.t()[1] };
-        wide = if end == 0 {
-            Extent1d::new(reached.min(wide.min()), wide.max())
+            }
+        })?;
+    Ok(on.and_then(|on| {
+        let (first, last) = (on.spans().first()?, on.spans().last()?);
+        let over = if end == 0 {
+            Extent1d::new(first.t()[0].min(wide.min()), wide.max())
         } else {
-            Extent1d::new(wide.min(), reached.max(wide.max()))
-        }
-        .unwrap_or(wide);
-        run = on;
-        grown = true;
-    }
-    if !grown {
-        return Err(refused);
-    }
-    let on = Ctx {
-        run: &run,
-        blend: run.blend(),
-        ..*ctx
-    };
-    match on.on_net(wide, overs, ends, budget, stop) {
-        Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => Err(e),
-        // The wider net does not land the cut either: the rails' net's refusal says why.
-        Err(_) => Err(refused),
-        built => built,
-    }
+            Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+        };
+        Some((on, over.unwrap_or(wide)))
+    }))
 }
 
 struct Ctx<'a> {
