@@ -316,6 +316,7 @@ pub struct Planned {
     leaves: Vec<Vec<Leave>>,
     seams: Vec<Seam>,
     rolled: Vec<Run>,
+    past_end: Option<PastEnd>,
     /// The leaves of each of `rolled` that runs to a free end (row `PF953`), where its rails
     /// leave their faces for the end faces' cut; none for the others.
     rolled_leaves: Vec<Vec<Leave>>,
@@ -369,6 +370,13 @@ impl Planned {
     #[must_use]
     pub fn leaves(&self) -> &[Vec<Leave>] {
         &self.leaves
+    }
+
+    /// Row `PF997`: the chain's end link traced past the chain's end, both its rails on their
+    /// supports continued, where the run before it leaves across its supports' side edges at
+    /// that end.
+    pub(crate) const fn past_end(&self) -> Option<PastEnd> {
+        self.past_end
     }
 
     /// Each end of run `i` that is a roll-on's section at a smooth seam (row `BL47b`): the
@@ -1397,6 +1405,23 @@ fn plan_body(
             }
             t => t,
         };
+        // row PF997: an end link off its face from the start is traced past the chain's end
+        // where the run before it leaves across its supports' side edges at that end
+        let mut past_end = None;
+        let traced = match traced {
+            Err(TraceError::StartsOutside { edge, face })
+                if !past && !neighbours && same.is_none() && bend == Bend::Concave =>
+            {
+                match beyond_the_end(body, &chain, edge, a, tolerance, kept, &rims, budget, stop)? {
+                    Some((t, at)) => {
+                        past_end = Some(at);
+                        Ok(t)
+                    }
+                    None => Err(TraceError::StartsOutside { edge, face }),
+                }
+            }
+            t => t,
+        };
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
                 body,
@@ -1512,6 +1537,7 @@ fn plan_body(
                         let ends_there = match ev.get(l.end()).copied() {
                             Some(v) => {
                                 face_holds(body, l.onto(), v)
+                                    || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
                             }
                             None => false,
@@ -1598,6 +1624,7 @@ fn plan_body(
             leaves: left,
             seams,
             rolled,
+            past_end,
             rolled_leaves,
         });
     }
@@ -1950,9 +1977,12 @@ fn end_at(
     // A rail that runs out at this end of its run.
     let [s, _] = ends(body, e)?;
     let side = usize::from(s != v);
+    // a link past the chain's end (row PF997) runs on to the march's limit: its End is the
+    // end face's
     let runs_out = ctx
         .chains
         .iter()
+        .filter(|p| p.past_end.is_none_or(|at| at.link != e))
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
         .find(|r| r.edge() == e)
@@ -2570,6 +2600,140 @@ fn past_end_faces(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
+}
+
+/// Row `PF997`: an end link of a chain traced past the chain's end ([`beyond_the_end`]): the
+/// link, the vertex it joins the run before it at, and the chain's end vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PastEnd {
+    pub(crate) link: EdgeId,
+    pub(crate) join: VertexId,
+    pub(crate) end: VertexId,
+    /// The end face rail 0 of the run before leaves onto.
+    pub(crate) face: FaceId,
+}
+
+impl PastEnd {
+    /// Whether leave `l` of `run`, at its edge's end vertex `v`, crosses its support's side
+    /// edge at the chain's end ([`side_crossing`]).
+    fn takes(self, body: &Brep, run: &Run, l: &Leave, v: VertexId) -> bool {
+        side_crossing(body, run, l, v, self.link, self.join, self.end)
+    }
+}
+
+/// Row `PF997`: whether leave `l` of `run`, at its edge's end vertex `v`, is at `join`, where
+/// `run` meets the chain's end link `link`, and crosses its support's side edge at the chain's
+/// end `end`: the edge at that end, other than the end link, along the support (the pin's
+/// `side_edge_ends` through `leaves_past_an_end`, read for the run before the link past the
+/// end).
+fn side_crossing(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    link: EdgeId,
+    join: VertexId,
+    end: VertexId,
+) -> bool {
+    if v != join || run.edge() == link || l.edge() == link {
+        return false;
+    }
+    let Some(support) = run.faces().get(l.rail()).copied() else {
+        return false;
+    };
+    body.edge(l.edge())
+        .is_some_and(|x| x.ends().contains(&end) && x.fins().any(|f| f.face == support))
+}
+
+/// Row `PF997`: where `link`, an end link of the open chain `chain` of more than one link, is
+/// off its face from its first station (the trace's [`TraceError::StartsOutside`]), the
+/// chain traced with that link's rails on their supports continued
+/// ([`crate::trace::trace_past_end`]), where every rail of the run before it leaves at their
+/// join across its support's side edge at the chain's end ([`PastEnd::takes`]): the pin's rail
+/// past the end, which the end trims (`leaves_past_an_end`, `side_edge_ends`, solidcore-blend
+/// `fillet_solver/p5/rails_fit.rs`). `None` where the link is no such end link, the trace
+/// past it does not finish, or a rail of the run before stays on its face to the join, so
+/// the chain is off its face as before ([`Overflow::Off`]).
+#[allow(clippy::too_many_arguments)]
+fn beyond_the_end(
+    body: &Brep,
+    chain: &Chain,
+    link: EdgeId,
+    ask: &BlendAsk,
+    tolerance: Length,
+    kept: Kept<'_>,
+    rims: &crate::closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Trace, PastEnd)>, PlanError> {
+    let links = chain.links();
+    if chain.is_closed() || links.len() < 2 {
+        return Ok(None);
+    }
+    let (first, last) = (links.first(), links.last());
+    let k = if first.is_some_and(|l| l.edge() == link) {
+        1
+    } else if last.is_some_and(|l| l.edge() == link) {
+        links.len() - 2
+    } else {
+        return Ok(None);
+    };
+    let Some(&before) = links.get(k) else {
+        return Ok(None);
+    };
+    // the end link's vertices: the join with the link before, and the chain's end
+    let [s, t] = ends(body, link)?;
+    let join = if ends(body, before.edge())?.contains(&s) {
+        s
+    } else {
+        t
+    };
+    let end = if join == s { t } else { s };
+    let trace = match crate::trace::trace_past_end(
+        body,
+        chain,
+        &ask.size,
+        ask.section,
+        tolerance,
+        link,
+        kept,
+        rims,
+        budget,
+        stop,
+    ) {
+        Ok(t) => t,
+        Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Some(run) = trace.runs().iter().find(|r| r.edge() == before.edge()) else {
+        return Ok(None);
+    };
+    // the end of the run before at the join
+    let end_at = usize::from(ends(body, run.edge())?[1] == join);
+    let ls = match crate::leave::leaves(body, run, budget, stop) {
+        Ok(ls) => ls,
+        Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let crossing = |rail: usize| {
+        ls.iter().find(|l| {
+            l.rail() == rail
+                && l.end() == end_at
+                && side_crossing(body, run, l, join, link, join, end)
+        })
+    };
+    let (Some(l0), Some(_)) = (crossing(0), crossing(1)) else {
+        return Ok(None);
+    };
+    let at = PastEnd {
+        link,
+        join,
+        end,
+        face: l0.onto(),
+    };
+    Ok(Some((trace, at)))
 }
 
 /// Whether a loop of `face` passes through `v`.
