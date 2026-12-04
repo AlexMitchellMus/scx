@@ -14106,6 +14106,22 @@ scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 
 
 **Sampled.** No new site and no new tag; these rounds record none. Solidcore bugs: none. Its refusals of both edges are gaps, not wrong answers.
 
+## PF912 as built (12-04), with PF913
+
+A test and two records; no kernel code changed.
+
+**PF912: the chord round on half a pipe with a branch.** The tee of #25171 (pipe 20, branch 8) cut through the branch's axis and along the pipe's, with a round 3 wide where the two meet. It was built before PF791, and refused `Insert Unbounded { edge 7, face 0 }` after it. PF892 fixed it (its `geom::leaves_at`, above), before this branch was done.
+
+- *What was wrong.* The run of the round started 7.0e-16 before its spine's end knot, so the net had a span that short. PF791 shows that the branch proved inside a span is the one at its ends: the end's box of the root has to lie in the region where the span's root is the only one. On a span that short the region's radius is its least, 1.2e-12, at every depth of halving, and the end's box was 1.7e-11 wide. So the net was never certified.
+- *Why it builds now.* The run ends on the knot where its window holds it. The short span is gone, and PF791's proof is as it was.
+- *What was tried and left out.* The proof in the other direction: the span's root at the end is in the span's box of the root, so where that box lies in the end's region, it is the end's root. That is sound, and builds the half tee without PF892. With PF892 no case of the fillets and blend_replay corpora needs it.
+- *Who is right.* The pin refuses the round (`BlendFailed`, status 1001), and builds the cut tee alone.
+
+**PF913: a refused closed saddle.** `wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join` went from 2.02G to 57.4G instructions with PF791, refused as before (`blend_corner_End(AtSmooth)`). Its spine has 6990 knots inside the run, and a span now ends at each: its two marches have 4242 and 5167 spans where they had 154 and 98, in 21229 and 23462 tries where there were 630 and 420. That is PF792's work, so it is filed there and in docs/13. The refusal was not moved ahead of the march, where it would cost nothing: whether a run vanishes at an end is read from its rails, and some ends of this kind are turned into more edges to round.
+
+**Tests.** `scx-offset` `pin_move_pm1_8c.rs` `half_a_pipe_with_a_branch_takes_a_chord_round`: a solid, its volume within 1e-6 of half the whole tee's, which is symmetric about the cut. The whole tee's is integrated over the exact round and the cylinders, from no body. It gives 156386.531717021.
+
+**Sampled.** None. Solidcore bugs: none.
 ## PF901 group 16 as built (12-04)
 
 **What was wrong.** Three curvature-continuous rounds at a step's corner, two convex and one concave (`cov-fillet-g2-mixed-corner#0`), were planned as rounds that meet, and the trace of one against another is refused as procedural: `BL9: plan_trace trace_procedural`. scx had no fill for a corner of both convexities.
