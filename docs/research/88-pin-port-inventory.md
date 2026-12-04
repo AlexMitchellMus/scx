@@ -10481,7 +10481,7 @@ Groups: `t_offset::offset_point` 2.8896 M to 2.8906 M, `t_local::t_local` 96.21 
 
 **Ledger.** `reach::two_parallel` and both `is_kept_pinch` are `replaced` by `touches_hold`; the extinct-column functions by `planar_offset`; the functions that part a pinch were `not-ported` here and are `replaced` since PF741.
 
-**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch; built since, below), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; main does the same).
+**Open.** PF740 (features exactly one zone apart), PF741 (a move that parts a touch; built since, below), PF742 (#25171's shell), PF743 (its blend is slow), PF744 (a step of up to two zones joined on the higher top; built since, below).
 
 **Checks.** fmt; clippy on scx-local, scx-offset and scx-difftest with all targets; nextest scx-local and scx-offset; the `t_offset` and `t_local` difftest groups; xtask lint; pin-ledger.
 ## PF741 as built (12-03)
@@ -12292,6 +12292,37 @@ The one is `blends_join_at_a_near_straight_corner_only_within_the_vertex_check#k
 **Ledger.** The pin has no function that merges a net's spans before meshing, so no row changes.
 
 **Left.** Step C (a lattice with a side for each direction), and PF852 (meshing only the triangles round a fold again).
+
+### PF728 step B, its fault at a point a round closes to (12-04)
+
+`scx-blend`'s `rounds_that_all_run_to_zero_at_a_vertex_meet_there` met a triangle without area on step
+B's mesh. Where a round closes to a point, that point is a whole line of the face's `uv`, and the rail
+from it is straight. A triangle from the point to two samples of the rail has an area in `uv` and none
+in space. The mesher asked of it only that its normal is within 90 degrees of the surface's, and its
+normal is rounding, so it passed by chance. The check never had a test for it; step B's wider lattice
+lays such triangles where the finer one did not.
+
+**What is built** (`scx-tess` `curved.rs`, `along_ruling`). A triangle with a corner on a pole, and its
+three points on one line to the rounding of three evaluated points (`ON_LINE`, 80 eps of the face's
+largest coordinate, derived there), fails the check and gets its centroid's point as any failing one
+does. It passes if that point is on the line too, since no point added would part it.
+
+**Tests.** `tests/poles.rs` meshes three bodies at 150 chords from 0.02 of the diagonal down to 0.0001:
+two rounds closed at their first row, one closed at its last, and one closed at both ends. The first two
+fail without the fix, at 10 and 4 of the chords; the third has curved rails, so it has no three points on
+a line, and passes either way. The bound has unit tests at 0.999 and 1.001 of it, and one that the points
+of 200 straight rational cubics are within it.
+
+**The other bodies.** Of the 513 of PF725's corpora (without `1213-round-end-*`), 508 read and 503 mesh
+at 0.005. Step B changed the meshes of 96 of them. None has a triangle without area at any of seven
+settings (chords 0.02, 0.01, 0.005, 0.002 and 0.001; 0.005 with angle 0.35; 0.02 with angle 0.2), with
+step B or before it. With the fix and without it the meshes are the same to the bit at all seven.
+
+**Left.** `report-round-branch-tube-under-flange-ledge#20` at chords near 0.01 and 0.007 has two folds in
+the mesh oracle's sense on step B's mesh and none on the one before. Its round meets the plane at a knife
+edge of 16 degrees. A triangle of the round whose corners are all on the rail is flat in the plane there,
+and is 37 degrees from the round's own normal at one corner, where the oracle allows 30 for such an edge.
+
 ## PF841 as built (12-03)
 
 Branch `pf841`. The march of a rib on a torus, a cylinder or a spline gave the rib's edge pcurves that left it by up to 2.3e-4, with a record of 5e-6. The march is PF791's (`rib_march.rs`, from its branch, landed here alone); PF841 adds the record's reading of each step's pcurves, its margin, the closing chord, and the tests.
@@ -12531,6 +12562,43 @@ The two refusals pay for looking for a common point of the edges. In their other
 **Tests.** `tests/mend.rs`, seven: the four bodies; a vertex at 0, 0.5 and 0.95 of the resolution is put in, at 1.05 and 10 times it is refused; near misses in closed form; orders of faces and edges; a notch's corner close inside an arc is mended where the gap is 1.1 and 2 times the resolution, and refused on the body's first cap where it is 0.99 and 0.5 times, with the outline begun at each of its 7 sides; the three wrong bodies stay refused, at two chords, flat and with the angle bound. `boundary.rs` has one on the limit of rounds and one that tells a crossing of edges from one of chords, each pair in both orders (a true crossing is refused at once); `scx-curve` one on `proved_apart`. `tests/boundary.rs` `a_round_that_folds_back_across_its_edges_is_meshed_again` closes PF725's gap: with the mend across an edge turned off by hand it fails with two folds. In `tests/plan.rs`, the thin wall that a plan used to leave out now meshes, so that test asks for its whole mesh and `a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` uses PF819's wrong body.
 
 **Sampled.** None: every distance is proved. Solidcore bugs: none.
+
+## PF744 as built (2026-12-03)
+
+**Was.** `planar_offset` joined offset planes and corners within `xsect`, two zones. A boss stepped by one to two zones (#25159's body) and shelled closed came out with its cavity's two tops as one, so the wall over one half was too thin by the step: a closed solid with the wrong volume.
+
+**Now.** It joins within the zone, the distance within which two places are one, throughout `planar.rs`. A raw offset's corners are meets of three planes, good to rounding, and need no more. The slab pad (10) and probe (100) stay the same multiples, so both are half as long in millimetres; `SLAB_PAD` and `SLAB_PROBE` say what each must exceed: three zones, and 13.
+
+**Tests** (`pin_move_pm1_8c.rs`). `a_stepped_boss_shells_to_its_step_at_every_wall`: steps of 0.5, 0.99, 1, 1.01, 1.1, 1.5, 1.9, 2, 2.1, 3 and 10 zones, walls 0.5, 0.9, 1 and 1.2, the bosses and the operands in either order, and each turned: 352 shells, all closed solids.
+- Over one zone the volume is exact: the largest error is 2.4e-12.
+- At one zone and below, the union has already joined the tops, at either height by operand order. The shell is off by the step over the area that moves, `2w` at most for a cavity `w` wide, and no more.
+
+The test fails on main's code. `a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops` now holds its volume to 1e-12 relative.
+
+**Costs**, against the branch's base, before main's PF740 was merged in. Instructions of the shell alone, one core, best of 3, in millions:
+
+| Step, wall | Main | Now | Change |
+|---|---|---|---|
+| 1.5 zones, 0.5 | 8.44, wrong | 10.01 | +18.6% |
+| 1.5 zones, 0.9 | 8.52, wrong | 10.08 | +18.4% |
+| 1.5 zones, 1.2 | 5.94 | 6.54 | +10.1% |
+| 100 zones, 0.5 | 10.295 | 10.295 | 0 |
+| 100 zones, 0.9 | 10.303 | 10.303 | 0 |
+| 100 zones, 1.2 | 6.513 | 6.513 | 0 |
+
+A step of one to two zones now costs what any step does. At wall 1.2 main was exact too, and cheaper for having joined the tops.
+
+| Group | Main | Now | Change |
+|---|---|---|---|
+| `t_offset_replay` | 141,482,397,027 | 141,482,352,244 | -0.000% |
+| `t_taper` | 357,613,682 | 357,638,053 | +0.007% |
+| `t_local` | 96,407,814 | 96,408,198 | +0.000% |
+
+The op of each of the 109 replay cases, main against now: at most +0.29% where it is over 20,000 instructions; below that the two differ by less than 800 instructions, the noise of the subtraction. The count file is unchanged.
+
+**Open.**
+- A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
+- PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
 
 ## PF765 as built (12-03)
 

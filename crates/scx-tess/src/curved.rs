@@ -25,9 +25,10 @@
 //! spanning several and failing.
 //!
 //! **The check.** Every triangle is tested on its corners: its normal within 90° of the
-//! surface normal at its centroid, its sides within the edge-length bound, and its sag
-//! within the chord: for a cylinder or cone the largest `2 rho_i sin²((phi_i - mid)/2)` over
-//! its corners, `mid` the middle of its angle span (the radial deficit `sum w_i rho_i -
+//! surface normal at its centroid, its area not only rounding where it has a corner on a pole
+//! ([`along_ruling`]), its sides within the edge-length bound, and its sag within the chord:
+//! for a cylinder or cone the largest `2 rho_i sin²((phi_i - mid)/2)` over its corners,
+//! `mid` the middle of its angle span (the radial deficit `sum w_i rho_i -
 //! |sum w_i b_i|` of a point at weights `w` is at most `max_i (rho_i - d . b_i)` for any unit
 //! `d`, here the one at `mid`), for a sphere or torus `rho - sqrt(rho² - R²)` with `R` its
 //! smallest enclosing circle and `rho` the least radius of curvature (exact for a sphere: the
@@ -384,6 +385,18 @@ pub(crate) fn folds(n: Vec3, m: Vec3) -> bool {
     const LEAST: f64 = -0.99;
     n.dot(m) < LEAST * n.length() * m.length()
 }
+
+/// The most that twice a triangle's area can be where its corners are evaluated points of one
+/// straight line, per its longest side `L` and the largest coordinate `M` of its face's points.
+///
+/// A point of a rational bicubic net is six rounds of `a (1 - t) + b t`, three each way, each
+/// within `1.5 eps` of its terms' sizes, on the coordinates and on the weight, then a division:
+/// with the net's own rounding within `19 eps M` a coordinate (the weights are positive, so the
+/// sizes sum to `M` times the weight) and `33 eps M` in length. Three corners within `e` of a
+/// line make a triangle no higher than `2 e` over its longest side: `66 eps M L`. The cross
+/// product of two sides is rounded by under `3.5 eps L^2`, with `L <= 2 sqrt(3) M` under
+/// `13 eps M L`.
+const ON_LINE: f64 = 80.0 * f64::EPSILON;
 
 /// The most times [`refine`] mends a face's folds before it gives up.
 const UNFOLDS: usize = 16;
@@ -876,6 +889,14 @@ pub(crate) fn refine(
     let mut shaped = 0;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
+    // Read only of a face with a pole ([`along_ruling`]).
+    let size = if s.pole.contains(&true) {
+        s.at.iter().fold(0.0, |m: f64, p| {
+            m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+        })
+    } else {
+        0.0
+    };
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
     // chord again, until a round adds none. Then the folds, and all of it again for the points
     // mending them moved.
@@ -924,13 +945,13 @@ pub(crate) fn refine(
                     continue;
                 }
                 match bound(&c) {
-                    Some(h) => {
+                    Some(h) if !along_ruling(&c, longest, size, surface) => {
                         worst = worst.max(h.sag);
                         if h.leans {
                             leaning.push(*t);
                         }
                     }
-                    None => added.push(centroid(c.uv)),
+                    _ => added.push(centroid(c.uv)),
                 }
             }
             if added.is_empty() {
@@ -1050,6 +1071,23 @@ pub(crate) fn refine(
     mesh.chord_bound
         .push((id, chord.max(Length::from_mm(worst))));
     Ok(())
+}
+
+/// Whether the triangle `c`, its longest side `longest`, joins a pole to two points of one
+/// straight line of `surface` through it (a cone's ruling, the rail of a round that closes to a
+/// point), `size` the largest coordinate of the face's points. It has area in `uv`, where the
+/// pole is a line, and none in space: its normal, and so its bound, is rounding ([`ON_LINE`]).
+/// False where its centroid's point is on that line too, as no point added would part it.
+fn along_ruling(c: &Corners, longest: f64, size: f64, surface: &Surface) -> bool {
+    c.pole.contains(&true) && {
+        let [p, q, r] = c.at;
+        let off = |a: Point3, b: Point3, c: Point3| (b - a).cross(c - a).length();
+        let most = ON_LINE * size * longest;
+        off(p, q, r) <= most && {
+            let g = surface.point(centroid(c.uv));
+            off(p, q, g).max(off(q, r, g)).max(off(r, p, g)) > most
+        }
+    }
 }
 
 /// The normal of `t`'s triangle, the way round it is, of any length.
@@ -1625,6 +1663,93 @@ mod tests {
         }
         s.segments = vec![[0, 1], [1, 2], [2, 0]];
         (s, surface)
+    }
+
+    /// A triangle from a cone's apex, a pole, to a point 4 down one ruling and one 2 down it,
+    /// `off` from it in space, its `uv` centroid at longitude `turn` from the ruling.
+    fn from_apex(off: f64, turn: f64) -> (Corners, Surface) {
+        let surface: Surface = scx_surface::Cone::new(
+            Frame::WORLD,
+            Length::from_mm(0.0),
+            FRAC_PI_4,
+            Sense::Forward,
+        )
+        .unwrap()
+        .into();
+        let c = Corners {
+            uv: [[3.0 * turn, 0.0], [0.0, 4.0], [0.0, 2.0]].map(|[u, v]| Point2::new(u, v)),
+            at: [[0.0; 3], [4.0, 0.0, 4.0], [2.0, off, 2.0]].map(|[x, y, z]| Point3::new(x, y, z)),
+            pole: [true, false, false],
+        };
+        (c, surface)
+    }
+
+    #[test]
+    fn a_pole_triangle_is_along_a_ruling_up_to_its_points_rounding() {
+        // `off` is the triangle's height over its longest side, the apex to the far point.
+        let longest = 32.0_f64.sqrt();
+        for size in [4.0, 1e3] {
+            let most = ON_LINE * size;
+            let along = |off, turn| {
+                let (c, surface) = from_apex(off, turn);
+                along_ruling(&c, longest, size, &surface)
+            };
+            for off in [0.0, 0.5 * most, 0.999 * most] {
+                assert!(along(off, 0.1) && along(-off, 0.1), "{size}: {off}");
+                // No point off the ruling to part it with.
+                assert!(!along(off, 0.0), "{size}: {off}");
+            }
+            for off in [1.001 * most, 2.0 * most, 1e-3] {
+                assert!(!along(off, 0.1) && !along(-off, 0.1), "{size}: {off}");
+            }
+            let (mut c, surface) = from_apex(0.0, 0.1);
+            c.pole = [false; 3];
+            assert!(!along_ruling(&c, longest, size, &surface));
+        }
+    }
+
+    #[test]
+    fn three_points_evaluated_on_a_straight_line_are_within_the_rounding() {
+        // Rational cubics along lines through points near and far from the origin.
+        let knots =
+            || scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut worst = 0.0_f64;
+        for k in 0..200_u32 {
+            let f = |m: u32| f64::from(k * m % 101) / 101.0 - 0.5;
+            let far = if k % 2 == 0 { 1.0 } else { 1e3 };
+            let (o, d) = (
+                [f(7) * far, f(11) * far, f(13) * far],
+                [f(17), f(19), f(23)],
+            );
+            let at = |i: f64| [0, 1, 2].map(|j: usize| o[j] + d[j] * i / 3.0);
+            let w = vec![1.0, 0.6 + f(29), 0.6 + f(31), 1.0];
+            let curve =
+                scx_nurbs::NurbsCurve::new(knots(), [0.0, 1.0, 2.0, 3.0].map(at).to_vec(), Some(w))
+                    .unwrap();
+            let point = |t| {
+                let [x, y, z] = curve.point(t, Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            };
+            let size = [0.0, 3.0]
+                .map(at)
+                .iter()
+                .flatten()
+                .fold(0.0, |m: f64, x| m.max(x.abs()));
+            for i in 1..40 {
+                let t = f64::from(i) / 80.0;
+                let [p, q, r] = [point(0.0), point(t), point(2.0 * t)];
+                let off = (q - p).cross(r - p).length();
+                let longest = (r - p).length().max((q - p).length()).max((r - q).length());
+                worst = worst.max(off / (longest * size));
+            }
+        }
+        assert!(worst <= ON_LINE, "{:.1} eps", worst / f64::EPSILON);
+        // Not so wide as to say nothing: rounding is there to bound.
+        assert!(
+            worst > 0.25 * f64::EPSILON,
+            "{:.1} eps",
+            worst / f64::EPSILON
+        );
     }
 
     #[test]

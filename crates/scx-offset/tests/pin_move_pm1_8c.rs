@@ -31,6 +31,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::fmath::{acos, cos, sin, sin_cos, tan};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -193,14 +194,93 @@ fn a_stepped_boss_inset_by_half_its_width_stays_solid() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-/// A step of two zones, the planar offset's joining distance: at wall 0.9 the cavity's two
-/// tops are joined on the higher one, so the wall over the lower boss is the step too thin
-/// (PF744) and the volume 6e-9 off, within the 1e-8 the pin's test allows.
+/// A step of two zones, the largest this path once joined: both tops of the cavity stay, a
+/// wall under each boss.
 #[test]
-fn a_boss_stepped_by_two_zones_joins_its_cavitys_tops() {
+fn a_boss_stepped_by_two_zones_keeps_both_its_cavitys_tops() {
     let mut fails = Vec::new();
-    stepped_boss(2.000_02, 2.0, 1e-8, &mut fails);
+    stepped_boss(2.000_02, 2.0, 1e-12, &mut fails);
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// Row PF744. The stepped boss of #25159 with one half `s` higher, shelled closed at four
+/// walls, united in either order of bosses and operands, and turned. For `t < 1` the cavity is
+/// the block's and, over `w = 2 - 2t` of x, up to a wall under the low top over `4 - 2t` of y
+/// and `s` further over `w` of it; from `t = 1` on it is the block's alone.
+///
+/// A step over the zone is two faces, and the volume is exact. One within it may be read as
+/// one top at either height, so the volume may be off by the step over the area that moves:
+/// at most the low half's, 4 of the solid and `2w` of the cavity. The solid is measured
+/// unturned: its joined top stands off some of its corners by the step, and what leaks from
+/// the volume there depends on the turn (by up to 4e-5 at half a zone, `PF783`), the same for
+/// the solid and its shell.
+///
+/// The pin's cavity is too big here: `bug:thin-step-shell-cavity-too-big`.
+#[test]
+fn a_stepped_boss_shells_to_its_step_at_every_wall() {
+    let zone = Document::default().resolution().zone().mm();
+    let mut fails = Vec::new();
+    for zones in [0.5, 0.99, 1.0, 1.01, 1.1, 1.5, 1.9, 2.0, 2.1, 3.0, 10.0] {
+        let s = zones * zone;
+        let moved = if zones > 1.005 { 0.0 } else { s };
+        for (by, body) in stepped_bosses(s) {
+            let case = format!("{zones} zones, {by}");
+            let solid = vol(&body);
+            let off = solid - (4000.0 + 4.0 * (4.0 + s));
+            if !by.ends_with("turned") && off.abs() > 4.0 * moved + 1e-10 {
+                fails.push(format!("{case}: the solid is off by {off:e}"));
+            }
+            for t in [0.5_f64, 0.9, 1.0, 1.2] {
+                let (w, inner) = ((2.0 - 2.0 * t).max(0.0), 20.0 - 2.0 * t);
+                let cavity = inner * inner * (10.0 - 2.0 * t) + w * (2.0 * (4.0 - 2.0 * t) + w * s);
+                match with_cx(|cx| shell(&body, &[], mm(-t), Join::Extend, cx)) {
+                    Err(e) => fails.push(format!("{case}, wall {t}: {e:?}")),
+                    Ok(done) => {
+                        let off = vol(&done.body) - (solid - cavity);
+                        let class = class(&done.body);
+                        if class != Class::Solid || off.abs() > 2.0 * w * moved + 1e-10 {
+                            fails.push(format!("{case}, wall {t}: {class:?}, off by {off:e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// The 20 x 20 x 10 block with the two bosses of #25159, 2 and `2 + s` tall, however it is
+/// made: each order of the bosses and of the operands, and each turned about a skew axis and
+/// moved.
+fn stepped_bosses(s: f64) -> Vec<(String, Brep)> {
+    let slab = block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    let high = block([-1.0, -2.0, 10.0], [2.0, 2.0, 2.0 + s]);
+    let low = block([-1.0, 0.0, 10.0], [2.0, 2.0, 2.0]);
+    let mut made = Vec::new();
+    for (order, first, then) in [("high first", &high, &low), ("low first", &low, &high)] {
+        for swapped in [false, true] {
+            let unite = |a: &Brep, b: &Brep| {
+                let (a, b) = if swapped { (b, a) } else { (a, b) };
+                op(a, b, BooleanOp::Union).unwrap()
+            };
+            let body = unite(&unite(&slab, first), then);
+            let turned = turned(&body);
+            let by = format!("{order}{}", if swapped { ", operands swapped" } else { "" });
+            made.push((format!("{by}, turned"), turned));
+            made.push((by, body));
+        }
+    }
+    made
+}
+
+/// `b` turned about a skew axis and moved.
+fn turned(b: &Brep) -> Brep {
+    let doc = Document::default();
+    let turn =
+        Affine::rotation(Point3::new(3.7, -11.3, 5.9), Vec3::new(0.3, -0.5, 0.8), 0.7).unwrap();
+    let mut d = b.edit();
+    d.transform(&turn, &doc).unwrap();
+    d.finish(&doc).unwrap().0
 }
 
 /// The pin's own second step, exactly the resolution high.
