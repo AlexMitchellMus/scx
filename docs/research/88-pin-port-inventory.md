@@ -14216,7 +14216,7 @@ The loft line of docs/14 is PF123, in five slices: lofted sheets and open sectio
 
 **Where the sheet differs from the pin's, on purpose:**
 
-- Three or more closed sections on parallel planes, in order, are skinned at their heights, as scx's solid loft does, and not at their chord lengths. So the sheet's walls are the solid's, and their areas differ from the pin's sheet by as much as 12% where a section is far off to the side. The test `a_closed_sheet_is_the_solid_loft_s_walls` holds them to the solid's area less its ends.
+- Closed sections on parallel planes take the solid loft's choice between chord lengths and heights ("PF949 as built"), so the sheet's walls are the solid's. The pin's sheet always takes chord lengths. The test `a_closed_sheet_is_the_solid_loft_s_walls` holds them to the solid's area less its ends.
 - A flat wall is a plane with its own edges. The pin does this too. A wall closed across the sections, or a round wall of one column, is left a spline.
 - A circle lofted to a point gives a cone (65π for radius 5 and height 12). The pin refuses it.
 - A sheet that would cross itself is refused, and the pin builds it (`bug:loft-sheet-crosses-itself`). So are sections that meet at an inner point, which the pin splits there and builds (PF946, open). No pin test does that.
@@ -14379,3 +14379,73 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 `check` under `Scope::Full` after every body the fillets corpus builds: 8723.30G on main, 8735.21G here (+11.9G, +0.14%). Over the booleans corpus, case by case with a limit of 1200 s each: the 124 cases that finished on both binaries cost 40,876.6G on main and 41,011.5G here (+134.8G, +0.33%). The run was stopped there, so 210 of the 334 cases are not compared. Seven of those (threads and the pleated loft) ran into the limit on main's binary; five of the seven did here too, and the other two had not finished here.
 
 Nothing else asks for it: the `contract` tests cost 10260.15M on main and 10260.14M here, the `since` tests 178.86M on both.
+
+## PF949 as built (2026-12-04)
+
+**What was wrong.** A loft through three or more parallel sections was always skinned at their planes' heights. That was a ruling of 11-30 (81 §34c, D5), made because a chord-length skin can dip below its first plane. It fixed that loft and broke others: the heights put every section at the right height, but nothing holds the skin's other coordinates near the sections. Circles of radius 20, 10 and 20 at z 0, 5 and 40 gave a wall that went through its own axis, and circles of 30, 50, 15 and 25 at z 0, 10, 60 and 80 a solid 31% too big. The pin test that shows both had been marked as not applicable (D in 81).
+
+**The rule** (`scx-make/src/loft/slab.rs`, one function for solids and sheets). It is the pin's `SectionPlanes`, but for the last line of the table:
+
+| Condition | Limit | Test in `slab.rs` or `loft_slab_tp.rs` |
+|---|---|---|
+| The skin is made at the sections' chord lengths, averaged over the columns. A closed section's last piece's start counts twice | | `the_corner_before_the_first_one_counts_twice` |
+| Heights are thought of only for three or more sections, each in a plane or a point | | `heights_need_three_planes_strictly_in_order` |
+| The planes are parallel to the first, either way up | 1e-4 degrees, strict | `planes_are_parallel_within_a_ten_thousandth_of_a_degree` |
+| Their heights strictly rise or strictly fall, and the last is finite | none | `heights_need_three_planes_strictly_in_order` |
+| A control point of the chord-length skin is outside the slab between the end planes | the zone, 1e-5 | `heights_are_tried_only_past_the_zone_outside_the_slab` |
+| The second skin can be made | | `heights_that_make_no_skin_leave_the_chord_lengths` |
+| Its control points reach less far out of the slab or the sections' box, axis by axis. A tie keeps the chord lengths | none, strict | `heights_are_kept_only_where_they_reach_less_far` |
+| Not the pin's: or the chord-length skin is proved to come back through an end section, and the second is not | the zone | `lofts_that_would_cross_their_own_ends_take_the_heights`, `a_point_is_inside_only_farther_than_the_zone_from_the_curve` |
+
+Sections on planes that are not parallel keep their chord lengths (`sections_on_turned_planes_are_at_their_chord_lengths`). Square ends go on the skin that is kept (`square_ends_are_on_the_chord_length_skin`). A section that is a point is on a plane of any angle at its own height; the pin has no such section here.
+
+**The crossing.** An isocurve that leaves the slab beside an end section meets that section's plane again before the next section. If it does so at a point inside the end section and farther than the zone from its curve, the wall passes through the solid's end face. The point is inside if the section's curve turns through a whole circle about it, counted over pieces whose control points are all farther than the zone to one side of it, so the answer holds for the curve and not for samples of it. The isocurves looked at are those at the knots and midway between them. A crossing that none of them meets is not found, and the pin's choice then stands. A closed sheet has no end face, but takes the same choice, so that it stays the solid's walls.
+
+Two of the lofts of squares need it (`bug:loft-crosses-its-own-end`). Main made both at the heights and they stay as they were. scx's full check is clean on the first. On the second it reads its four walls as folded at samples, which main's did too (`SurfaceHealth`): each wall is a side of one square at every height, so it has no fold.
+
+**The lofts of squares**, each (x, y, side, z) by its low corner. Volumes, then the walls' areas:
+
+| Sections | Pin | Main | Now |
+|---|---|---|---|
+| (0,0,10,0) (8,1,8,2) (8,0,10,10) | 754.255569, 465.232526, crosses itself | 635.416667, 521.716875 | as main |
+| the same and (20,0,10,11) | −864.152807, 952.833935, crosses itself | 848.153634, 998.574825 | as main |
+| (0,0,10,0) (1,1,8,2) (0,0,10,10) | 667.542196, 343.219278 | 635.416667, 338.230360 | as the pin |
+| (0,0,10,0) (1,1,8,5) (2,1,9,12) | 853.785130, 412.825965 | 853.431510, 412.749847 | as the pin |
+| (0,0,10,0) (1,1,8,5) (−1,−1,12,9) (0,0,10,16) | 1842.316313, 729.808756 | 1901.182899, 754.265429 | as the pin |
+| (0,0,10,0) (1,1,8,5) (0,0,10,10) | 754.666667, 356.251602 | the same | the same, bit for bit |
+| (−5,−5,10,0) (−20,−20,40,0.5) (−5,−5,10,10), dips beside its first section | 9828.266538, 3459.365066 | 155016.620499, 56621.382470 | as the pin |
+
+**The waist and the bulge** (the pin's test, run again on the pin): 16791.357595207 and 272283.392700575 as whole closed curves, 16667.289291105 and 272870.491599361 as their sixteen pieces, 17876.631395459 and 267653.951550467 as circles. scx has all six to 1e-9. The flux through the walls gives the first four without `scx-mass`, and a closed form the circles.
+
+**Other bodies that changed**, all the pin's now but the neck:
+
+| Test | Before | Now | Pin |
+|---|---|---|---|
+| `a_loft_whose_net_turns_back_across_uneven_sections_is_valid` | 2229.529986 | 2358.809966 | 2358.809966 |
+| `a_loft_wall_bulging_between_its_sections_is_boxed_to_the_bulge` | 5148.004462 | 5151.931328 | 5151.931328 |
+| `rational_sections_leave_along_the_direction_everywhere` | 119.250552 | 118.977899 | 118.977899 |
+| `three_squares_out_of_line_keep_curved_walls` | 772400 | 772375.431541 | 772375.431541 |
+| `a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one` (the sheet's area) | 229967.138259 | 230082.969613 | 230082.969613 |
+| `a_lofted_neck_flaring_wider_than_twice_the_wall_on_a_cylinder_is_refused` (the neck) | 395.436042 | 391.011576 | 395.436042, and other values elsewhere (`bug:loft-shape-depends-on-place`) |
+
+The dome's test took its truth from a surface written at the planes' heights. It takes it from the lofted sheet now, whose area is held to the pin's.
+
+**The corner that counts twice.** Neither kernel's choice is more right. scx counted the first corner given, the pin counts the one before. For uneven sections that are not symmetric it moves the volume by up to 3e-4 relative (853.601612 to 853.848048 over the four starts of the fourth loft above), so scx takes the pin's.
+
+**PF950: the waist as main built it.** Circles of radius 20, 10 and 20 about the z axis at z 0, 5 and 40, at the parameters 0, 1/8 and 1: the radius is 20 − (2/35) h (40 − h), which is 0 at h = 12.93 and 27.07 and −2.857 at h = 20. The wall's middle row of control points is at the radius −180/7 and the height 20. Its volume reads 8685.328261353. scx's check says nothing of it at the import or the full scope, with nothing undecided. The same body put into the pin as a record reads the same volume, and the pin's full check reports no failure. So the gap is in both, and PF950 is not a parity row.
+
+**Costs**, instructions per loft in user space (the difference of 120 and 20 lofts, over 100):
+
+| Loft | Main | Now | Pin |
+|---|---|---|---|
+| two rectangles | 438,627 | 474,519 | 7,485,685 |
+| two circles | 3,852,970 | 3,862,407 | 77,641,704 |
+| three rectangles, uneven, in the slab | 1,698,812 | 1,706,986 | 107,223,482 |
+| circles 20, 10, 20 | 4,045,236 | 4,043,946 | 152,768,472 |
+| the carved top of six rectangles: second skin, kept by reach | 2,348,490 | 2,467,026 | 245,197,587 |
+| three squares to the side: second skin, kept by the crossing | 1,698,359 | 2,138,241 | 78,799,159 |
+| three squares flared: second skin, crossing looked for and not found | 1,698,656 | 2,152,719 | 202,061,138 |
+
+The second skin and the crossing are paid for only where the first skin leaves the slab. The two rectangles cost 8% more because the chord lengths are now measured for every loft.
+
+**Sampled.** No site.

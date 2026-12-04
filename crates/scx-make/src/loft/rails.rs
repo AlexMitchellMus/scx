@@ -119,6 +119,7 @@ pub(super) fn loft_rails_within(
     let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
+        plan.plain = plan.skin(&plan.curves, &plan.v)?;
     }
     let guides = Railed::new(&plan, rails, fit, doc.resolution().zone().mm())?;
     guided(&plan, &guides, tolerance, *doc, budget, stop)
@@ -244,7 +245,6 @@ impl<'a> Railed<'a> {
         fit: RailFit,
         res: f64,
     ) -> Result<Self, LoftError> {
-        let plain = plan.skin(&plan.curves, &plan.v)?.surface;
         let mut normals: Vec<Vec3> = Vec::with_capacity(plan.placed.len());
         for p in &plan.placed {
             let prev = normals.last().copied().unwrap_or(p.n);
@@ -304,7 +304,7 @@ impl<'a> Railed<'a> {
             Parts {
                 rails,
                 crossed,
-                plain,
+                plain: plan.plain.surface.clone(),
                 v: plan.v.clone(),
                 normals,
                 anchors,
