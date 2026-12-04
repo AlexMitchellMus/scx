@@ -191,6 +191,19 @@ pub enum ProceduralError {
         /// Why the search stopped.
         ended: Ended,
     },
+    /// A net given for an offset is not within the bound stated with it: somewhere over the
+    /// box it is surely farther from the offset. `Refused`.
+    NotAsStated {
+        /// The bound stated, in the model's units.
+        stated: f64,
+        /// The certified bound when the check stopped, past it.
+        bound: f64,
+    },
+    /// A net given for an offset covers more than its base's domain. `Refused`.
+    PastBase {
+        /// The direction.
+        axis: ParamAxis,
+    },
     /// An offset folds over its box: at `at` (the base's uv) a factor `1 - k d` of the
     /// offset's area element is not proved positive even as a point ([`Offset`]). `Refused`.
     SelfIntersecting {
@@ -243,6 +256,8 @@ impl ProceduralError {
             | Self::ZeroPitch
             | Self::Corner { .. }
             | Self::EndScale { .. }
+            | Self::NotAsStated { .. }
+            | Self::PastBase { .. }
             | Self::SelfIntersecting { .. }
             | Self::NoNormal { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
@@ -269,6 +284,8 @@ impl ProceduralError {
             Self::Inexact { .. } => "procedural_not_exact",
             Self::Fit(_) => "procedural_fit",
             Self::NotWithin { .. } => "procedural_not_within",
+            Self::NotAsStated { .. } => "procedural_not_as_stated",
+            Self::PastBase { .. } => "procedural_past_base",
             Self::SelfIntersecting { .. } => "procedural_self_intersecting",
             Self::NoNormal { .. } => "procedural_no_normal",
             Self::Nested { .. } => "procedural_nested",
@@ -314,6 +331,16 @@ impl fmt::Display for ProceduralError {
                 f,
                 "the in-volume surface's fit stopped ({ended}) at {bound}, past its aim"
             ),
+            Self::NotAsStated { stated, bound } => write!(
+                f,
+                "the offset's net is stated to be within {stated} of it and is not (proved within {bound})"
+            ),
+            Self::PastBase { axis } => {
+                write!(
+                    f,
+                    "the offset's net runs past its base's domain along {axis:?}"
+                )
+            }
             Self::SelfIntersecting { at, radius } => write!(
                 f,
                 "the offset folds at ({}, {}), where the radius of curvature is {radius}",
