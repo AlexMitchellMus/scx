@@ -458,15 +458,11 @@ impl Draft {
         let mut kept = KeptUses::new();
         let mut held = false;
         for (u, _, _, _) in &uses {
-            match self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) {
-                Ok(item) => {
-                    kept.items.insert((u.edge, u.sense == Sense::Forward), item);
-                }
-                Err(_) => {
-                    held = true;
-                    break;
-                }
-            }
+            let Ok(item) = self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) else {
+                held = true;
+                break;
+            };
+            kept.items.insert((u.edge, u.sense == Sense::Forward), item);
         }
         if held {
             kept = KeptUses::new();
