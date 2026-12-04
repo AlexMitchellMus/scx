@@ -32,6 +32,8 @@
 //!   needs that no two moved segments meet (research 78 `TA3b`);
 //! - [`fill`]: a channel between two walls filled and closed by a flat, convex, blended or
 //!   concave face, as a validated region (research 88 PT34);
+//! - [`bridge`]: the line touching two walls (a line or an arc each) from one side, and the walls
+//!   cut back to it, ready for [`fill`] (#18500);
 //! - [`wire3d`]: the planar loops 3-D sketch wires close in planes of their own, and the round
 //!   of a corner between two 3-D lines (research 88 PT40);
 //! - [`spline`]: sketch splines through fit points or over control points, open or closed,
@@ -51,6 +53,7 @@
 mod arc_conversion;
 mod boolean;
 mod bounds;
+pub mod bridge;
 pub mod cell_grid;
 mod cert;
 mod contact;

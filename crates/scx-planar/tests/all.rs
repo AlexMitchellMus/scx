@@ -5,6 +5,7 @@
 mod arc_conversion;
 mod boolean_chorded;
 mod bounds;
+mod bridge;
 mod cell_grid;
 mod circles;
 mod control_spline;

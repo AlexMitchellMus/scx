@@ -22928,3 +22928,16 @@ Class tally of the 16: 1 refused-by-name, 15 unsupported. Nothing differs. Only 
 ## record-small slice 4 follow-up (12-05): defeature replay count re-blessed
 
 After main's delete_faces change, four extrusion cases of `issue_3093_extrusion_defeature.rs` (the converted `extrusion.smb` input) no longer end at `Unsupported:Delete:Surface` but at `Refused:Delete:GapDoesNotClose:NoMeet`: three stay "unsupported" rows (the pin's cancel, partition and kept-feature behaviours are not replayed whatever scx answers), one (`the_extrusion_defeatures_to_the_same_solid_at_any_reach`) moves from "unsupported" to "differs": the pin removes the extrusion feature, scx refuses it by name (the gap between the neighbours does not close). Re-blessed on purpose: nothing got worse (both ended without the pin's solid), the cause is now typed and named, and the case is a live result gap for the defeature area (the extrusion's surface of extrusion is accepted now, the neighbours' meeting is not found).
+## record-small port slice 6 as built (12-04): the planar bridge
+
+`prism::bridge` (#18500, 15 ledger keys) is `scx_planar::bridge::{bridge, Bridge, BridgeError, BridgeInvalid}`, next to `fill`.
+
+**Mapping.**
+- `solidcore::prism::bridge::{bridge, Bridge}` -> `scx_planar::bridge::{bridge, Bridge}` (whole: same route, same closed forms; takes a `Resolution` for the pin's `zone_tol_3d`).
+- `bridge::{valid, at, along, ends, reach, touchers, normals_with, touching, on_arc_towards, nearest, highest_crossing, nearest_on_line, touch, piece}` -> private functions of `scx_planar::bridge` (whole; `valid` is the conversion to `Wall`, a checked line or arc, so no `_ =>` branches).
+- `FillFailure::{NoTouchingLine, FaceBelowRoot}` -> the same two variants added to `scx_planar::fill::FillFailure`, carried by `BridgeError::Refused { why, fit }`; the pin's `InvalidInput` strings -> `BridgeInvalid`.
+- `solidcore_ops::prism::bridge_walls` (ops) is not touched: its kernel half now exists.
+
+**Tests.** The pin has no unit test of bridge. Added `tests/bridge.rs`: two equal rounds (toes, normal, depth, pieces against closed forms), a lowered face (toes at `asin(0.75)`), a face at the root (the refusal and its fit builds), a line beside an arc, a line crossing an arc (walls end at one point), and each typed refusal.
+
+**Sampled.** None: the closed forms decide with the zone as the pin does, no sampling. **Solidcore bugs:** none found.

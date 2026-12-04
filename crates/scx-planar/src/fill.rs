@@ -203,6 +203,11 @@ impl fmt::Display for FillFailure {
                 f,
                 "{side}: the sides beyond blended toes do not run along the chord between them"
             ),
+            Self::NoTouchingLine => f.write_str("no line touches both walls from that side"),
+            Self::FaceBelowRoot { below } => write!(
+                f,
+                "a face {below} below the touching line reaches the walls' root"
+            ),
         }
     }
 }
@@ -249,6 +254,15 @@ pub enum FillFailure {
     BlendedToesOffChord {
         /// Which face.
         side: FillSide,
+    },
+    /// No line touches both walls of a bridge from the side asked ([`crate::bridge`]), or the
+    /// walls' nearest points are not on the walls.
+    NoTouchingLine,
+    /// A bridge's face lowered by `below` reaches a wall's root ([`crate::bridge`]). The fit is
+    /// the deepest `below` that builds.
+    FaceBelowRoot {
+        /// The depth asked for.
+        below: f64,
     },
 }
 
