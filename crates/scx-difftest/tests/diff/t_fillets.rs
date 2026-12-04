@@ -114,7 +114,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
     (
@@ -122,10 +122,6 @@ const DIFFERS: [(&str, &str); 6] = [
         "bug:mitred-round-turn",
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
-    (
-        "report-chamfer-slanted-side-front-upright-corner#17",
-        "PF922",
-    ),
     (
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",

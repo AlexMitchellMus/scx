@@ -7,6 +7,7 @@ mod bands_cross;
 mod basin_walls;
 mod bend_ends;
 mod cap_at_cliff;
+mod cap_on_end_face;
 mod centre_conic;
 mod chain_beside_a_window;
 mod chain_end_at_boss;
