@@ -218,18 +218,15 @@ fn round(body: &Brep, at: &[Point3], r: f64) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    // the contract is the input's to keep: a crowned wall's NURBS round, its image over a box
-    // a rounding (3e-14) past the quarter, has a sliver span on which the volume's sign is
-    // not decided before the round (row PF995)
-    let proved = scx_check::contract(body, &mut cx, Contacts::Refused).is_ok();
+    // the input keeps the contract, a crowned wall's NURBS round too (its image over a box a
+    // rounding past the quarter has a span 3e-14 wide, row PF1020)
+    scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
     let body = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?
         .done
         .body;
     let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    if proved {
-        scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
-    }
+    scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     Ok(body)
 }
 
