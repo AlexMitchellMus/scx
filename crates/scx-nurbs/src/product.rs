@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Products of a B-spline function and a curve, and derivative curves (nurbs slice 7).
+//! Products of a B-spline function and a curve, sums of curves, and derivative curves (nurbs
+//! slices 7 and 8).
 //!
 //! A scalar B-spline function is a [`NurbsCurve<1>`]: the pin's `CurveFunction` (SMLib's
 //! `NL_CFUN`) is a polynomial curve of one coordinate with its own storage, here the curve.
@@ -13,6 +14,7 @@
 //! | `CurveFunction::deriv` (`N_CrvFuncDeriv`) | [`NurbsCurve::derivative_curve`] |
 //! | `CurveFunction::refine` | [`NurbsCurve::insert_knot`], once per missing breakpoint |
 //! | `make_knots_compatible` (the products' knot merge) | `map_domain` and the exact breakpoint union below |
+//! | `Curve::sum_diff` (`N_CrvSumDiffCrv`) | [`NurbsCurve::sum`], [`NurbsCurve::difference`] |
 //!
 //! The product runs the pin's loop: each pair of Bezier pieces is extracted by insertion,
 //! multiplied, and the knots between neighbouring products are removed down to the
@@ -36,6 +38,10 @@
 //! - A rational factor or a rational curve's derivative curve is [`NurbsError::Rational`]
 //!   (the pin's functions are polynomial by type), and an unclamped input
 //!   [`NurbsError::Unclamped`] (the pin indexes past such a knot vector).
+//! - Sums take the pin's two routes: polynomial curves are raised to one degree and knot
+//!   vector ([`CompatibleCurves::from_curves`](crate::CompatibleCurves::from_curves)) and
+//!   their points added; when either is rational the sum is `(N_a D_b + N_b D_a) / (D_a D_b)`
+//!   by the products above. The pin merges knots within `1e-12`; here they stay two.
 //! - The function product rounds as the curve product, `m (f g)` per term; the pin's
 //!   scalar Bezier product rounds `(m f) g`.
 
@@ -45,7 +51,7 @@ use crate::bezier::elevation_matrix;
 use crate::compatible::map_domain;
 use crate::curve::{MISSING_POINT, split_weights};
 use crate::point::{Control, Weighted};
-use crate::{KnotVector, MAX_DEGREE, NurbsCurve, NurbsError, Result};
+use crate::{CompatibleCurves, KnotVector, MAX_DEGREE, NurbsCurve, NurbsError, Result};
 
 impl<const D: usize> NurbsCurve<D> {
     /// The product `f C` of the function `f` and the curve, of degree `p + q`: for a
@@ -167,6 +173,105 @@ impl<const D: usize> NurbsCurve<D> {
 }
 
 /// The curve's homogeneous control points, unit weights for a polynomial curve.
+impl<const D: usize> NurbsCurve<D> {
+    /// The curve `C + other` (the pin's `sum_diff` with `Plus`), over the longer of the two
+    /// domains, the other's parameter mapped affinely onto it (this curve's domain when they
+    /// are as long). Polynomial curves give a polynomial curve at the higher degree on the
+    /// union of their knots; when either is rational the sum is the rational curve
+    /// `(N_a D_b + N_b D_a) / (D_a D_b)` of the numerators `N` and denominators `D`.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsError::Unclamped`] unless both knot vectors are clamped; the errors of
+    /// [`NurbsCurve::elevate`] (polynomial curves) or of [`NurbsCurve::times`] (rational);
+    /// [`NurbsError::PointNotFinite`] when a point overflows.
+    pub fn sum(&self, other: &Self) -> Result<Self> {
+        self.combined(other, |a, b| a + b)
+    }
+
+    /// The curve `C - other` (the pin's `sum_diff` with `Minus`), as [`NurbsCurve::sum`].
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsCurve::sum`].
+    pub fn difference(&self, other: &Self) -> Result<Self> {
+        self.combined(other, |a, b| a - b)
+    }
+
+    fn combined(&self, other: &Self, op: impl Fn(f64, f64) -> f64) -> Result<Self> {
+        if !self.knot_vector().is_clamped() || !other.knot_vector().is_clamped() {
+            return Err(NurbsError::Unclamped);
+        }
+        let (a, b) = on_one_domain(self, other)?;
+        let add = |p: &[[f64; D]], q: &[[f64; D]]| -> Vec<[f64; D]> {
+            p.iter()
+                .zip(q)
+                .map(|(x, y)| {
+                    let mut r = *x;
+                    for (r, &y) in r.iter_mut().zip(y) {
+                        *r = op(*r, y);
+                    }
+                    r
+                })
+                .collect()
+        };
+        if !a.is_rational() && !b.is_rational() {
+            let both = CompatibleCurves::from_curves(&[a.into_owned(), b.into_owned()])?;
+            let n = both.knot_vector().point_count();
+            let (p, q) = both.points().split_at(n);
+            return Self::new(both.knot_vector().clone(), add(p, q), None);
+        }
+        let (num_a, den_a) = parts(&a)?;
+        let (num_b, den_b) = parts(&b)?;
+        let den = den_b.times(&den_a)?;
+        let left = num_a.times(&den_b)?;
+        let right = num_b.times(&den_a)?;
+        if left.knots() != right.knots() || left.knots() != den.knots() {
+            return Err(NurbsError::Defect {
+                why: "a rational sum's products differ in knots",
+            });
+        }
+        let weights = den.points().iter().map(|&[w]| w).collect();
+        Self::from_homogeneous(
+            den.knot_vector().clone(),
+            add(left.points(), right.points()),
+            weights,
+        )
+    }
+}
+
+/// `a` and `b` on one domain: the shorter mapped onto the longer, `b` onto `a` on a tie.
+fn on_one_domain<'a, const D: usize>(
+    a: &'a NurbsCurve<D>,
+    b: &'a NurbsCurve<D>,
+) -> Result<(Cow<'a, NurbsCurve<D>>, Cow<'a, NurbsCurve<D>>)> {
+    let (a0, a1) = (a.domain().min(), a.domain().max());
+    let (b0, b1) = (b.domain().min(), b.domain().max());
+    if (a0, a1) == (b0, b1) {
+        Ok((Cow::Borrowed(a), Cow::Borrowed(b)))
+    } else if b1 - b0 > a1 - a0 {
+        Ok((map_domain(a, b0, b1)?, Cow::Borrowed(b)))
+    } else {
+        Ok((Cow::Borrowed(a), map_domain(b, a0, a1)?))
+    }
+}
+
+/// The numerator (homogeneous points as a polynomial curve) and the denominator (the
+/// weights as a function) of a curve; unit weights for a polynomial one.
+fn parts<const D: usize>(c: &NurbsCurve<D>) -> Result<(NurbsCurve<D>, NurbsCurve<1>)> {
+    let kv = c.knot_vector().clone();
+    match (c.weighted_points(), c.weights()) {
+        (Some(weighted), Some(weights)) => Ok((
+            NurbsCurve::new(kv.clone(), weighted.to_vec(), None)?,
+            NurbsCurve::new(kv, weights.iter().map(|&w| [w]).collect(), None)?,
+        )),
+        _ => Ok((
+            c.clone(),
+            NurbsCurve::new(kv, vec![[1.0]; c.points().len()], None)?,
+        )),
+    }
+}
+
 fn homogeneous<const D: usize>(c: &NurbsCurve<D>) -> Vec<Weighted<D>> {
     match (c.weighted_points(), c.weights()) {
         (Some(weighted), Some(weights)) => weighted

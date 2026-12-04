@@ -21674,3 +21674,17 @@ Branch `area-nurbs-7`, on slice 6. Scope: the pin's scalar B-spline functions (`
   - The `funcs_basic` sizing tests (`curve_sizing_and_compact`, `surface_sizing`, `*_rejects_unrepresentable_allocations_*`, `surface_sizing_checks_the_whole_grid_*` and `oversized_requests_preserve_*`): storage plumbing with no counterpart.
   - The evaluation tests (`curve_eval_matches_bernstein`, `curve_derivs`, `surface_eval_bilinear`, `curve_param_out_of_bounds` and `curve_short_values_is_invalid_input`) are the curve's and surface's own evaluation tests.
 - Ledger: 49 keys. The Bezier product rows had been mapped to `bezier::split` and now point at the product. `times_line` in `scx-nurbs-surface` skin strips (a linear factor times the homogeneous curve as a polynomial `NurbsCurve<4>`) can become a call to `times` when that crate's owner next touches it.
+
+## nurbs port slice 8 as built
+
+Branch `area-nurbs-8`, on slice 7. Scope: the pin's `Curve::sum_diff` (`N_CrvSumDiffCrv`, row PT902 in part).
+
+- `NurbsCurve::sum` and `NurbsCurve::difference` (`scx-nurbs` `product.rs`) take the pin's two routes:
+  - polynomial curves are raised to one degree and knot vector (`CompatibleCurves::from_curves`), and their points are added;
+  - when either curve is rational, the result is `(N_a D_b ± N_b D_a) / (D_a D_b)`, built from slice 7's `times` on the numerators (homogeneous points as a polynomial curve) and the denominators (the weights as a function).
+- The domains work as for the products: the sum is over the longer domain (the first curve's on a tie), and the other curve's parameter is mapped onto it. Knots are compared exactly, and neither input changes.
+- Mapping only:
+  - `Curve::reparam_end_weights` is already ported, as `scx_nurbs_surface::skin::rails::end_weights` beside its one caller (the pin's p5 rail weights).
+  - `Curve::non_rat_first_deriv` is slice 7's `derivative_curve`.
+- Tests (`scx-nurbs` `tests/product.rs`): `sums_and_differences_evaluate_to_the_sum` (the pin's `sum_and_difference`) and `a_sum_of_unlike_curves_is_over_the_longer_domain` (degrees 2 and 3, different knots, a domain three times as long, one rational curve; both orders).
+- The pin's `nlib.crv_adv_p2` goldens record only a sum's output, not its inputs, so they cannot be replayed here.

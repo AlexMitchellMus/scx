@@ -310,3 +310,118 @@ fn products_agree_with_the_pins_goldens() {
     assert!(cases > 50, "{cases}");
     assert!(same_knots * 10 >= cases * 9, "{same_knots} of {cases}");
 }
+
+fn cubic() -> NurbsCurve<3> {
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(
+        kv,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [3.0, 2.0, 1.0],
+            [4.0, 0.0, 1.0],
+            [6.0, -1.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+fn quarter_circle() -> NurbsCurve<3> {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(
+        kv,
+        vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap()
+}
+
+fn at3(c: &NurbsCurve<3>, u: f64) -> [f64; 3] {
+    c.point(u, Approach::Below).unwrap()
+}
+
+fn close3(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() < tol)
+}
+
+/// The pin's `sum_and_difference` (crv_adv p2): polynomial curves and a rational one.
+#[test]
+fn sums_and_differences_evaluate_to_the_sum() {
+    let a = cubic();
+    let kv = a.knot_vector().clone();
+    let b = NurbsCurve::new(
+        kv,
+        a.points().iter().map(|p| p.map(|x| 2.0 * x)).collect(),
+        None,
+    )
+    .unwrap();
+    let s = a.sum(&b).unwrap();
+    let d = a.difference(&b).unwrap();
+    for k in 0..=5 {
+        let u = f64::from(k) / 5.0;
+        let (pa, pb) = (at3(&a, u), at3(&b, u));
+        assert!(close3(
+            at3(&s, u),
+            [pa[0] + pb[0], pa[1] + pb[1], pa[2] + pb[2]],
+            1e-12
+        ));
+        assert!(close3(
+            at3(&d, u),
+            [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]],
+            1e-12
+        ));
+    }
+    let q = quarter_circle();
+    let r = q.sum(&q).unwrap();
+    let (p, c) = (at3(&r, 0.3), at3(&q, 0.3));
+    assert!((p[0] - 2.0 * c[0]).abs() < 1e-12 && (p[1] - 2.0 * c[1]).abs() < 1e-12);
+}
+
+/// Curves of other degrees, knots and domains, one rational: the sum is over the longer
+/// domain, the other curve's parameter mapped onto it.
+#[test]
+fn a_sum_of_unlike_curves_is_over_the_longer_domain() {
+    let a = cubic();
+    let q = quarter_circle();
+    let long = {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.5, 3.0, 3.0, 3.0]).unwrap();
+        NurbsCurve::new(
+            kv,
+            vec![
+                [0.0, 1.0, 2.0],
+                [1.0, -1.0, 0.5],
+                [2.0, 0.0, 1.0],
+                [0.5, 2.0, -1.0],
+            ],
+            None,
+        )
+        .unwrap()
+    };
+    let s = a.sum(&long).unwrap();
+    assert_eq!(s.degree(), 3);
+    assert_eq!((s.domain().min(), s.domain().max()), (0.0, 3.0));
+    let r = q.difference(&long).unwrap();
+    assert!(r.is_rational());
+    let t = long.sum(&q).unwrap();
+    for k in 0..=12 {
+        let u = 3.0 * f64::from(k) / 12.0;
+        let (pa, pl, pq) = (at3(&a, u / 3.0), at3(&long, u), at3(&q, u / 3.0));
+        assert!(close3(
+            at3(&s, u),
+            [pa[0] + pl[0], pa[1] + pl[1], pa[2] + pl[2]],
+            1e-12
+        ));
+        assert!(close3(
+            at3(&r, u),
+            [pq[0] - pl[0], pq[1] - pl[1], pq[2] - pl[2]],
+            1e-12
+        ));
+        assert!(close3(
+            at3(&t, u),
+            [pl[0] + pq[0], pl[1] + pq[1], pl[2] + pq[2]],
+            1e-12
+        ));
+    }
+}
