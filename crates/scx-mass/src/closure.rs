@@ -17,7 +17,9 @@
 //!
 //! Both are the flux of the volume integrands through a surface the face's boundary does not
 //! reach, so only the volume terms ([`Set::volume_start`]) take them; the area is the face's
-//! own. A use with no recorded accuracy has an exact pcurve and gets nothing.
+//! own. An edge with a recorded accuracy on any of its uses is closed on all of them
+//! ([`crate::face::closing`]), an exact one by a strip of no width; an edge with none gets
+//! nothing.
 //!
 //! The strip is integrated along `t` by the face's own step control (a tenth of the
 //! accuracy, its estimate in the face's error); both are polynomial of degree 4 across the
@@ -25,6 +27,8 @@
 //! count is the tube between the recorded surface and the closed one, `pi tol^2 L` for a
 //! use of length `L` and bound `tol`, and a ball `4/3 pi tol^3` at a corner: each is added
 //! to the error by the divergence of each integrand over that volume ([`model_error`]).
+//! Where the strip or the corner is found wider than the records say (a use off by more than
+//! any of its edge's bounds), that width is taken for `tol`, so the gap shows in the error.
 
 use scx_curve::Curve;
 use scx_num::fmath;
@@ -43,7 +47,7 @@ use crate::rounding::gamma;
 pub(crate) struct Strip<'a> {
     /// The edge's curve.
     pub(crate) edge: &'a Curve,
-    /// The use's recorded bound, in millimetres.
+    /// The largest bound recorded on the edge's uses, in millimetres.
     pub(crate) tol: f64,
     /// The vertex the use starts at, and the one it ends at, in the loop's direction.
     pub(crate) start: Point3,
@@ -184,6 +188,8 @@ fn ruled_rounding(
 ///
 /// With `rounding` (the surface's [`Terms`] and the bounds' slice), also the value's
 /// rounding from the two points' ([`ruled_rounding`]) and the reference's subtraction.
+///
+/// Returns the strip's width there, which the records promise is within its `tol`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn strip_at(
     set: Set,
@@ -195,7 +201,7 @@ pub(crate) fn strip_at(
     t: f64,
     out: &mut [f64],
     rounding: Option<(Terms, &mut [f64])>,
-) -> Result<(), Fail> {
+) -> Result<f64, Fail> {
     let j = surface.jet::<1>(uv, [Approach::Above; 2]);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);
@@ -212,7 +218,7 @@ pub(crate) fn strip_at(
         let d = at + strip.terms.rounding(e.point) + (ab(p) + ab(c)) * gamma(1);
         ruled_rounding(set, (p, dp), (c, de * sign), d, r);
     }
-    Ok(())
+    Ok((c - p).length())
 }
 
 /// The corner fan over `points` (about the reference): the polygon's triangles from its

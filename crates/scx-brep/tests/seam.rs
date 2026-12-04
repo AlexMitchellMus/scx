@@ -125,12 +125,13 @@ fn turn_then_turn_back_is_the_identity_per_kind() {
 
 /// The axis bound (`SE1b`): a cone or sphere face whose loops meet the apex or pole is
 /// placed at the default tolerance, the exact curves through the axis meeting the seam
-/// there only within the vertex's tolerance; with that vertex's accuracy tightened to
-/// nought, the same face is refused by name where a piece of its loops stands on the axis.
+/// there only within the vertex's tolerance. A record inside the resolution never tightens
+/// that (01 §2.1): with the vertex's set to nought, the face is placed as it was. The refusal
+/// past the tolerance is `seam.rs`'s own test.
 #[test]
-fn a_pole_on_the_loops_needs_its_vertex_tolerance() {
+fn a_small_record_at_a_pole_does_not_tighten_its_tolerance() {
     let mut tightened = 0;
-    for (kind, apex) in [(Kind::Cone, true), (Kind::Sphere, false)] {
+    for kind in [Kind::Cone, Kind::Sphere] {
         for (size, seed) in (1..=3).flat_map(|n| (0..3).map(move |s| (n, s))) {
             let b = body(kind, seed, size);
             for f in closed(&b) {
@@ -156,12 +157,12 @@ fn a_pole_on_the_loops_needs_its_vertex_tolerance() {
                 if on_axis.is_empty() {
                     continue;
                 }
-                match seam_room(&b, f, &Region::Loops) {
-                    Ok(SeamRoom::Turn { .. }) => {}
+                let room = match seam_room(&b, f, &Region::Loops) {
+                    Ok(room @ SeamRoom::Turn { .. }) => room,
                     Ok(SeamRoom::Clear { .. })
                     | Err(SeamError::NoGap { .. } | SeamError::SeamShape { .. }) => continue,
                     Err(e) => panic!("{what}: {e}"),
-                }
+                };
                 let mut d = b.edit();
                 for &v in &on_axis {
                     d.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
@@ -170,13 +171,11 @@ fn a_pole_on_the_loops_needs_its_vertex_tolerance() {
                     }));
                 }
                 let (tight, _) = d.finish(&doc()).unwrap();
-                match seam_room(&tight, f, &Region::Loops) {
-                    Err(SeamError::ApexInRegion { face }) if apex => assert_eq!(face, f),
-                    Err(SeamError::PoleInBand { face }) if !apex => assert_eq!(face, f),
-                    // Only the seam and the rims meet the axis: no piece of the hull does.
-                    Ok(_) => continue,
-                    other => panic!("{what}: {other:?}"),
-                }
+                assert_eq!(
+                    seam_room(&tight, f, &Region::Loops).unwrap(),
+                    room,
+                    "{what}"
+                );
                 tightened += 1;
             }
         }

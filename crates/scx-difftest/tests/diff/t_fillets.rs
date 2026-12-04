@@ -12,8 +12,8 @@
 //! `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
 //! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
-//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on a case's one blend
-//! call when that call is its last step; a case whose expected outcome is a refusal takes a
+//! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on the case's last step
+//! where that is its one blend or makes its one result; a case whose expected outcome is a refusal takes a
 //! refusal as correct. [`TRUTHS`] has the volumes worked out here where a case names none.
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
@@ -27,6 +27,12 @@
 //! when it meets its truth or, with none, the pin's volume, and fails the gate otherwise;
 //! it ranks below a certified build, so a certified call turning Sampled fails too. `SCX_BLESS_FILLETS=1` rewrites the file. The whole table, scx and pin side by side,
 //! goes to `fillets_outcomes.txt` in the test's temporary directory.
+//!
+//! **Differences from the pin** (row `PF924`). Where both sides build and their volumes differ
+//! by more than `1e-7` of the pin's and `1e-3` mm³, the line ends in `differs=<bucket>`,
+//! whatever the verdict: a truth's own tolerance may be far wider. It changes no rank. A call
+//! that differs where the count records no difference fails, and so does one, blessed or not,
+//! with no reason in [`DIFFERS`] or [`KNOWN`]. A recorded difference that goes away does not.
 //!
 //! **Meshes** ([`deviation`]): nine of the bodies it builds, each meshed within its chord.
 //!
@@ -47,6 +53,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::t_booleans::{bucket, rel};
 use super::{boundaries, sampled};
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, InsertError, SetBack, Size, SizeError, TurnChoice,
@@ -72,6 +79,7 @@ use crate::pin_cache::{self, Dec, Pins};
 
 mod deviation;
 mod forward;
+mod read_back;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
 const COUNT: &str = include_str!("fillets_count.txt");
@@ -102,19 +110,54 @@ const KNOWN: [(&str, &str); 1] = [(
     "pin volume off by its own record (first edge's weight for every edge); no truth yet",
 )];
 
-/// Volumes worked out here for calls whose case names none, with their relative tolerance.
+/// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
+/// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
+/// and judge its answer against the truth before adding one.
+const DIFFERS: [(&str, &str); 5] = [
+    ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
+    ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
+    (
+        "every-pocket-floor-and-rim-edges-r2#3",
+        "bug:mitred-round-turn",
+    ),
+    ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
+    (
+        "report-chamfer-slanted-side-front-upright-corner#17",
+        "PF922",
+    ),
+];
+
+/// Volumes worked out here, with their relative tolerance, for calls whose case names none
+/// or a wrong one: they come before the case's.
 ///
 /// `4143-fillet-notch-rim-on-bspline-ramp#3` (row `PF891`): the plate less its slot and notch,
 /// 27603.900382286 by quadrature, less what the ball leaves uncovered at the rim, 86.843367787:
 /// the column between the ramp and the ball's canal over each point of the canal, its centre on
 /// the two offsets (9 from the notch's axis, 4 under the ramp), cut at the wall. 12 by 16, 20
 /// by 30 and 30 by 50 Gauss points agree to 1e-9.
-const TRUTHS: [(&str, usize, f64, f64); 1] = [(
-    "4143-fillet-notch-rim-on-bspline-ramp",
-    3,
-    27517.057014499,
-    ACCURACY,
-)];
+///
+/// `every-pocket-rim-edges-r2#3` and `every-pocket-floor-and-rim-edges-r2#3`
+/// (`bug:mitred-round-turn`): the cases mitre the two rim rounds at each corner of the pocket,
+/// which takes `r³ (5/3 - π/2)` there. The ball turning about the corner's edge takes the
+/// spandrel turned a quarter about it, `(π/2) r³ (5/6 - π/4)`. With the spandrel
+/// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
+/// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
+/// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
+const TRUTHS: [(&str, usize, f64, f64); 3] = [
+    (
+        "4143-fillet-notch-rim-on-bspline-ramp",
+        3,
+        27517.057014499,
+        ACCURACY,
+    ),
+    ("every-pocket-rim-edges-r2", 3, 20911.749780915474, ACCURACY),
+    (
+        "every-pocket-floor-and-rim-edges-r2",
+        3,
+        20994.522664680597,
+        ACCURACY,
+    ),
+];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -136,8 +179,8 @@ struct Call {
     /// The record the call's body starts from.
     record: Json,
     trusted: bool,
-    /// The hand-derived volume and its tolerance, where the call is the case's one blend and
-    /// its last step.
+    /// The hand-derived volume and its tolerance, where the call is the case's last step and
+    /// its one blend or makes its one result.
     truth: Option<(f64, Json)>,
     /// The case expects a refusal.
     refusal_expected: bool,
@@ -260,6 +303,19 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     }
 }
 
+/// The volumes of a call both sides build, scx's first, where they differ by more than
+/// `1e-7` of the pin's and `1e-3` mm³.
+fn differs(scx: &Land, pin: &Land) -> Option<[f64; 2]> {
+    match (scx, pin) {
+        (Land::Built { volume: Ok(s), .. }, Land::Built { volume: Ok(p), .. })
+            if (s - p).abs() > (1e-7 * p.abs()).max(1e-3) =>
+        {
+            Some([*s, *p])
+        }
+        _ => None,
+    }
+}
+
 /// The rank a landing holds in the count (higher is further on).
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
@@ -340,15 +396,20 @@ fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
             let Some(rec) = source.get(&input) else {
                 continue;
             };
-            let truth = match (blends.as_slice(), e["volume_mm3"].as_f64()) {
-                ([only], Some(v)) if *only == i && i + 1 == steps.len() => {
+            let truth = TRUTHS
+                .iter()
+                .find(|(c, k, ..)| *c == name && *k == i)
+                .map(|&(.., v, rel)| (v, serde_json::json!({ "rel": rel })))
+                .or_else(|| {
+                    let result = || match (case["result"].as_array()?.as_slice(), &s["outputs"]) {
+                        ([r], Json::Array(o)) => Some(o.as_slice() == [r["made"].clone()]),
+                        _ => None,
+                    };
+                    let own = i + 1 == steps.len()
+                        && (blends.as_slice() == [i] || result().unwrap_or(false));
+                    let v = e["volume_mm3"].as_f64().filter(|_| own)?;
                     Some((v, e["tolerance"].clone()))
-                }
-                _ => TRUTHS
-                    .iter()
-                    .find(|(c, k, ..)| *c == name && *k == i)
-                    .map(|&(.., v, rel)| (v, serde_json::json!({ "rel": rel }))),
-            };
+                });
             out.push(Call {
                 case: name.clone(),
                 index: i,
@@ -1364,15 +1425,29 @@ fn fillets_corpus_progress() {
     let mut fails = Vec::new();
     for r in &rows {
         let _ = writeln!(table, "{}", row_line(r));
+        let off = differs(&r.scx, &r.pin);
         let _ = writeln!(
             count,
-            "{} {} {} pin={} {}",
+            "{} {} {} pin={} {}{}",
             r.key,
             r.scx.category(),
             verdict_name(r.verdict),
             r.pin.category(),
-            cause(&r.scx)
+            cause(&r.scx),
+            off.map_or_else(String::new, |[s, p]| format!(
+                " differs={}",
+                bucket(rel(s, p))
+            ))
         );
+        if let Some([s, p]) = off
+            && !DIFFERS.iter().chain(&KNOWN).any(|(k, _)| *k == r.key)
+        {
+            fails.push(format!(
+                "{}: scx's volume {s:.9} is not the pin's {p:.9}, and DIFFERS has no reason: \
+                 judge both against the truth first",
+                r.key
+            ));
+        }
         *by.entry(format!("{} {}", r.scx.category(), verdict_name(r.verdict)))
             .or_default() += 1;
         *pin_by
@@ -1416,16 +1491,19 @@ fn fillets_corpus_progress() {
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str)> = COUNT
+    let blessed: BTreeMap<&str, (&str, &str, bool)> = COUNT
         .lines()
         .filter_map(|l| {
             let mut w = l.split(' ');
-            Some((w.next()?, (w.next()?, w.next()?)))
+            let key = w.next()?;
+            let (cat, verdict) = (w.next()?, w.next()?);
+            let off = w.next_back().is_some_and(|w| w.starts_with("differs="));
+            Some((key, (cat, verdict, off)))
         })
         .collect();
     for r in &rows {
         let now = rank(r.scx.category(), r.verdict);
-        let was = blessed.get(r.key.as_str()).map(|(c, v)| {
+        let was = blessed.get(r.key.as_str()).map(|(c, v, _)| {
             let v = match *v {
                 "truth" => Verdict::Met,
                 "MISSED" => Verdict::Missed,
@@ -1442,6 +1520,15 @@ fn fillets_corpus_progress() {
                 r.key,
                 r.scx.category(),
                 r.scx.why()
+            ));
+        }
+        if let Some([s, p]) = differs(&r.scx, &r.pin)
+            && blessed.get(r.key.as_str()).is_some_and(|(.., off)| !off)
+        {
+            fails.push(format!(
+                "{}: scx's volume {s:.9} is not the pin's {p:.9}, and {COUNT_FILE:?} records no \
+                 difference: run the pin and judge it before blessing",
+                r.key
             ));
         }
     }

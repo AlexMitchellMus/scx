@@ -11,7 +11,10 @@
 //! projection's pcurve, and its bound records the certified gap that leaves. And an edge
 //! that records its own accuracy (a traced section's distance from the true intersection,
 //! `QK3c`): its exact form is the chart's of a curve that far off, so the use records that
-//! distance through [`chart_gap`], on the edge's basis. Exact here means within the body's resolution: `pcurve_of`'s
+//! distance through [`chart_gap`], on the edge's basis. A form that stands off the surface,
+//! inside its edge's reach, records its certified distance ([`standing_off`]), and one not proved
+//! within it is refused, [`PcurveWriteError::PastReach`]; `None` is only for one exact up to
+//! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
 //! lifting check runs at the approximation tolerance, half the zone, so the check's
 //! sampling (9 parameters; a sinusoidal miss between two of them is at most
 //! `1 / cos(pi / 8)` of the larger sampled one) still leaves the pcurve within the zone
@@ -60,8 +63,9 @@ use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Surface,
-    pcurve_edge_gap, pcurve_of, pcurve_of_projection, spline_pcurve,
+    Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
+    fitted_pcurve_gap, pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve,
+    standing_of,
 };
 
 use crate::document::Document;
@@ -177,19 +181,29 @@ pub enum PcurveWriteError {
         /// Its cause.
         cause: GapError,
     },
+    /// The edge's pcurve, given or an exact form, is not proved within the edge's reach (its
+    /// accuracy, or the zone) of its curve: `gap` lies past the reach or still straddles it
+    /// where the search ended. No smaller record is written for it.
+    PastReach {
+        /// The edge.
+        edge: EdgeId,
+        /// The certified gap.
+        gap: Bracket,
+    },
 }
 
 impl PcurveWriteError {
     /// [`ErrorKind::Unsupported`] for what a fitted or a further writer would give
-    /// ([`Self::NeedsFit`], [`Self::NoCurveUse`], [`Self::CollapsedRun`]), and for a
-    /// pcurve cause of that kind; [`ErrorKind::Refused`] for the rest, which the caller
+    /// ([`Self::NeedsFit`], [`Self::NoCurveUse`], [`Self::CollapsedRun`],
+    /// [`Self::PastReach`]), and for a pcurve cause of that kind; [`ErrorKind::Refused`] for the rest, which the caller
     /// fixes in the topology (split, add a seam or a pole edge) or the geometry.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NeedsFit { .. } | Self::NoCurveUse { .. } | Self::CollapsedRun { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NeedsFit { .. }
+            | Self::NoCurveUse { .. }
+            | Self::CollapsedRun { .. }
+            | Self::PastReach { .. } => ErrorKind::Unsupported,
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Fit { cause, .. } => cause.kind(),
@@ -221,6 +235,7 @@ impl PcurveWriteError {
             Self::NoCurveUse { .. } => "pcurve_no_curve_use",
             Self::CollapsedRun { .. } => "pcurve_collapsed_run",
             Self::Gap { .. } => "pcurve_gap_unbounded",
+            Self::PastReach { .. } => "pcurve_past_reach",
             Self::Fit { cause, .. } => cause.name(),
         }
     }
@@ -265,6 +280,12 @@ impl fmt::Display for PcurveWriteError {
                 f,
                 "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
             ),
+            Self::PastReach { edge, gap } => write!(
+                f,
+                "edge {edge}: its pcurve is {} to {} mm off its curve, not proved within its reach",
+                gap.lower(),
+                gap.upper()
+            ),
             Self::Fit { edge, cause } => write!(f, "edge {edge}: no fitted pcurve: {cause}"),
         }
     }
@@ -281,7 +302,8 @@ impl From<Absent> for PcurveWriteError {
 impl Draft {
     /// The loop records of a face on `surface` whose loops run through `loops`' edges in
     /// their senses (the first loop the outer one), every use given its exact pcurve as
-    /// the [module](self) says, every `bound` `None` but a recorded edge's ([`chart_gap`]).
+    /// the [module](self) says, every `bound` `None` but a recorded edge's ([`chart_gap`]) and that of
+    /// a form off the surface ([`standing_off`]).
     /// For [`Draft::add_face`].
     ///
     /// # Errors
@@ -651,13 +673,14 @@ impl Draft {
                     _ => None,
                 };
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
-                    (g.pcurve.clone(), false, g.bound.clone(), None)
+                    let bound = given_bound(g, surface, curve, interval, zone, re)?;
+                    (g.pcurve.clone(), false, bound, None)
                 } else {
-                    let exact = pcurve_of(curve, surface, interval, res);
+                    let exact = pcurve_standing(curve, surface, interval, res);
                     match (exact, mode) {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
-                        (Ok(pc), mode) => {
+                        (Ok((pc, standing)), mode) => {
                             let bound = view.accuracy().and_then(|r| on_chart_of(surface, r));
                             // A curve proved near the surface: its exact form's gap is the
                             // chart's of that distance. A recorded edge's use has its bound.
@@ -668,6 +691,20 @@ impl Draft {
                                 .flatten()
                                 .find_map(|n| n.bound_for(curve, &interval, surface))
                                 .and_then(|off| chart_gap(surface, off));
+                            // A form the curve stands off says by how much, inside the
+                            // resolution too (01 §2.1): the volume is closed across it.
+                            let bound = match standing {
+                                Standing::Near if bound.is_none() => {
+                                    let gap = match proof {
+                                        Some(gap) => gap,
+                                        None => standing_off(
+                                            edge, surface, &pc, curve, interval, zone, re,
+                                        )?,
+                                    };
+                                    certified(gap)
+                                }
+                                _ => bound,
+                            };
                             (pc, false, bound, proof)
                         }
                         (
@@ -690,7 +727,8 @@ impl Draft {
                                 return Err(refusal(edge, cause, re));
                             };
                             if let Some(g) = given {
-                                (g.pcurve, false, g.bound, None)
+                                let bound = given_bound(&g, surface, curve, interval, zone, re)?;
+                                (g.pcurve, false, bound, None)
                             } else {
                                 let rec = view.accuracy().map(|r| r.acc.length().mm());
                                 let target = Target { zone, re, rec };
@@ -1015,6 +1053,100 @@ fn certified_gap(
             why: Short::Exhausted(_) | Short::Precision,
         }) if reached.upper().is_finite() => Ok(reached),
         r => r,
+    }
+}
+
+/// How far a pcurve's edge curve stands off it over the whole use, certified, where that is
+/// more than rounding ([`Standing::Near`]). A line or conic on an analytic surface is
+/// searched to a thousandth of the zone; with a spline in it the gap is only proved within
+/// the zone, which costs a fraction of that and is all the check asks; one not proved there
+/// is searched to a sixty-fourth of the zone. The answer is the bracket's upper end.
+///
+/// # Errors
+///
+/// [`PcurveWriteError::PastReach`] for a gap past the edge's reach `re`, or whose search ended
+/// before either answer, and
+/// [`PcurveWriteError::Gap`] for one with no bound.
+fn standing_off(
+    edge: EdgeId,
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    re: f64,
+) -> Result<Length, PcurveWriteError> {
+    /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
+    /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
+    /// search that runs out is refused below, not recorded.
+    const WORK: u64 = 4096;
+    /// And as many for each knot of the edge and its pcurve: a search reads every span (four
+    /// points, or one closed bound) before it can bound anything, and a traced edge may have
+    /// tens of thousands.
+    const PER_KNOT: u64 = 8;
+    let knots = match curve {
+        Curve::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    } + match pc {
+        Curve2::Nurbs(n) => n.knots().len(),
+        _ => 0,
+    };
+    let work = WORK.saturating_add(PER_KNOT.saturating_mul(knots as u64));
+    let spline = matches!(curve, Curve::Nurbs(_))
+        || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    let search = |aim| {
+        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        match fitted_pcurve_gap(surface, pc, curve, &interval, aim, &mut budget, &stop) {
+            Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Ok(gap),
+            Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
+        }
+    };
+    let fine = zone / 64.0;
+    let mut gap = search(if spline {
+        Aim::Against(zone)
+    } else {
+        Aim::Width(zone / 1024.0)
+    })?;
+    if spline && gap.upper() > zone && gap.lower() <= re {
+        gap = search(Aim::Width(fine))?;
+    }
+    if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
+        Ok(Length::from_mm(gap.upper()))
+    } else {
+        Err(PcurveWriteError::PastReach { edge, gap })
+    }
+}
+
+/// A use's record of a certified gap.
+fn certified(gap: Length) -> Option<Arc<Recorded>> {
+    let cert = crate::use_proof::certificate(gap);
+    Accuracy::new(cert.bound).map(|acc| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(cert),
+        })
+    })
+}
+
+/// The record of a given pcurve of a curve edge: its own, or where it has none and the curve
+/// stands off it by more than rounding, its gap ([`standing_off`]). An edge recorded on one
+/// of its faces only leaks more volume than one recorded on neither.
+fn given_bound(
+    g: &Given,
+    surface: &Surface,
+    curve: &Curve,
+    interval: Extent1d,
+    zone: f64,
+    re: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    if g.bound.is_some() {
+        return Ok(g.bound.clone());
+    }
+    match standing_of(&g.pcurve, curve, surface, interval) {
+        Standing::Exact => Ok(None),
+        Standing::Near => {
+            standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, re).map(certified)
+        }
     }
 }
 
@@ -1829,17 +1961,10 @@ impl Fitter<'_> {
             return None;
         }
         let acc = Accuracy::new(Length::from_mm(bound))?;
-        let recorded = (bound > t.zone).then(|| {
-            Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::PcurveOnSurface,
-                    bound: Length::from_mm(bound),
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            })
-        });
+        // The curve is off the surface (`pcurve_of` refused it), so the use says by how much,
+        // inside the zone too (01 §2.1).
+        let basis = Basis::Certified(crate::use_proof::certificate(Length::from_mm(bound)));
+        let recorded = Some(Arc::new(Recorded { acc, basis }));
         self.out.push(FittedUse {
             edge,
             bound,
@@ -1919,7 +2044,8 @@ impl Fitter<'_> {
         } else {
             Basis::Unproven(cert)
         };
-        let recorded = (!proved || bound > t.zone).then(|| Arc::new(Recorded { acc, basis }));
+        // A fit is never exact, so its use says by how much inside the zone too (01 §2.1).
+        let recorded = Some(Arc::new(Recorded { acc, basis }));
         // Lost accuracy is a raise past D10's sum, or wherever the bound is unproven.
         let sum = t.re + t.zone + g;
         let raise = (!proved || bound > sum)
@@ -1956,7 +2082,8 @@ impl Fitter<'_> {
 /// where it would otherwise fit: for a use of a curve edge with no exact pcurve, and for a
 /// collapsed edge at no pole the writer knows (a NURBS face's pole line), in place of the
 /// point it would write. It is moved by whole periods and joined like any other use;
-/// `bound` is recorded on the use as it is.
+/// `bound` is recorded on the use as it is; a curve edge's with none gets the gap the writer
+/// finds, if it has one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Given {
     /// The edge.
@@ -1969,7 +2096,7 @@ pub struct Given {
     /// The interval a collapsed edge's pcurve runs over; a curve edge's use runs over its
     /// edge's interval.
     pub interval: Extent1d,
-    /// The record it carries: `None` within the zone.
+    /// The record it carries, `None` where its caller knows of none.
     pub bound: Option<Arc<Recorded>>,
 }
 

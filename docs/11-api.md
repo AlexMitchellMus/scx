@@ -40,7 +40,7 @@ is resolved by running `cargo xtask api` on the merged tree, not by hand.
 ## Depending on the kernel
 
 The crates are not on crates.io (`publish = false`). Depend on them from the repository by name,
-for example `scx-brep = { git = "https://github.com/brett19/scx" }`. Take only the crates you
+for example `scx-brep = { git = "https://github.com/tangency-labs/scx" }`. Take only the crates you
 need: a crate pulls in only the crates below it ([01 §1.4](01-architecture.md#14-choosing-a-subset)).
 
 | To do this | Depend on |

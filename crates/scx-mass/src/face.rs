@@ -238,16 +238,30 @@ fn pieces(
     Ok((out, corners))
 }
 
-/// The edge a use with a recorded accuracy is closed onto; `None` for a use within the
-/// body's resolution (an exact pcurve, nothing to close) or one of a collapsed edge.
+/// The distance within which `u` is closed onto its edge: the largest bound recorded on any
+/// of the edge's uses, or `None` where none has one (every pcurve exact, nothing to close).
+///
+/// The edge decides, not the use: closing some of its uses and not the others is right only
+/// if those others are exact, and a body from a writer that left an inexact one unrecorded
+/// (or a file from before 01 §2.1) would leak more than with none closed. An exact use's
+/// strip is zero to its rounding.
+pub(crate) fn closing(u: scx_brep::Use<'_>) -> Option<f64> {
+    u.edge()
+        .uses()
+        .filter_map(scx_brep::Use::bound)
+        .map(|r| r.acc.length().mm())
+        .reduce(f64::max)
+}
+
+/// The edge a use is closed onto ([`closing`]); `None` for a collapsed edge's.
 fn strip(u: scx_brep::Use<'_>) -> Option<Strip<'_>> {
-    let bound = u.bound()?;
+    let tol = closing(u)?;
     let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
         return None;
     };
     Some(Strip {
         edge: curve,
-        tol: bound.acc.length().mm(),
+        tol,
         start: u.start().point(),
         end: u.end().point(),
         terms: closure::EdgeTerms::of(curve),
@@ -1358,6 +1372,7 @@ fn attempt(
                 ends.sort_by(f64::total_cmp);
                 ends.dedup();
             }
+            let mut wide = strip.tol;
             for w in ends.windows(2) {
                 let [a, b] = *w else { continue };
                 let share = len / total * (b - a) / width;
@@ -1382,17 +1397,12 @@ fn attempt(
                     meter,
                     |t, out, _| {
                         let rounding = out.rounds.then_some((strip_terms, out.rounding));
-                        closure::strip_at(
-                            set,
-                            surface,
-                            &strip,
-                            sign,
-                            shift,
-                            p.at(t),
-                            t,
-                            out.value,
-                            rounding,
-                        )
+                        let at = p.at(t);
+                        let w = closure::strip_at(
+                            set, surface, &strip, sign, shift, at, t, out.value, rounding,
+                        )?;
+                        wide = wide.max(w);
+                        Ok(())
                     },
                 )
                 .map_err(|f| fail(at, f))?;
@@ -1407,7 +1417,7 @@ fn attempt(
             }
             closure::model_error(
                 set,
-                std::f64::consts::PI * strip.tol * strip.tol * length,
+                std::f64::consts::PI * wide * wide * length,
                 size,
                 &mut error,
             );
@@ -1435,6 +1445,14 @@ fn attempt(
             .iter()
             .chain(&to.strip)
             .fold(0.0_f64, |m, s| m.max(s.tol));
+        let tol = [
+            (q_end, e_end),
+            (q_start, e_start),
+            (e_end, vertex),
+            (e_start, vertex),
+        ]
+        .iter()
+        .fold(tol, |m, (a, b)| m.max((*a - *b).length()));
         let polygon = [q_end, e_end, vertex, e_start, q_start].map(|p| p - reference);
         let mut fan = [0.0; MAX_COMPONENTS];
         closure::fan(set, &polygon, &mut fan);
