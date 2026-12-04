@@ -41,6 +41,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
+use scx_nurbs::length::{LengthBracket, LengthError};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use crate::arcs::Arcs;
@@ -258,6 +259,188 @@ impl Curve {
             }
         })
     }
+
+    /// The curve's length over `range` as a certified bracket no wider than `width` where
+    /// the rounding lets it be (the pin's `Curve::length_reached`): a line's and a circle's
+    /// are their speed times the parameter's span, every other kind's its form's over `range`
+    /// ([`NurbsCurve::length_bracket`]), a bracket wider than asked returned as it stands
+    /// with [`LengthBracket::short`] naming why.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Length`] for a `width` not finite and not negative; those of
+    /// [`Curve::nurbs_form`] for `range`, and the causes of the form's bracket.
+    pub fn length_bracket(&self, range: Extent1d, width: f64) -> crate::Result<LengthBracket> {
+        if !(width.is_finite() && width >= 0.0) {
+            return Err(LengthError::Width { width }.into());
+        }
+        let speed = match self {
+            Self::Line(l) => l.direction().length(),
+            Self::Circle(c) => c.radius().mm(),
+            _ => {
+                let form = self.nurbs_form(range)?;
+                return Ok(form.curve.length_bracket(form.curve.domain(), width)?);
+            }
+        };
+        // the speed (a vector's length, or exact), the span and their product, each rounded
+        let length = speed * (range.max() - range.min());
+        let rounding = gamma(4) * length;
+        Ok(LengthBracket {
+            lower: (length - rounding).max(0.0),
+            upper: length + rounding,
+            pieces: 1,
+            short: None,
+        })
+    }
+
+    /// Whether the curve's length over `range` is at most `limit`, certified (the pin's
+    /// `Curve::proved_length_at_most`): `Some(true)` where proved at most, `Some(false)`
+    /// where proved more, `None` where `most` pieces or the rounding do not settle it. A
+    /// line's and a circle's from their closed forms, every other kind's from its form's
+    /// ([`NurbsCurve::length_at_most`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::length_bracket`], with [`LengthError::Width`] for the limit.
+    pub fn length_at_most(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        most: usize,
+    ) -> crate::Result<Option<bool>> {
+        if !(limit.is_finite() && limit >= 0.0) {
+            return Err(LengthError::Width { width: limit }.into());
+        }
+        if let Self::Line(_) | Self::Circle(_) = self {
+            let b = self.length_bracket(range, 0.0)?;
+            return Ok(if b.upper <= limit {
+                Some(true)
+            } else if b.lower > limit {
+                Some(false)
+            } else {
+                None
+            });
+        }
+        let form = self.nurbs_form(range)?;
+        Ok(form
+            .curve
+            .length_at_most(form.curve.domain(), limit, most)?)
+    }
+
+    /// The ends of the curve over `range` and how far each may be from the exact one: the
+    /// evaluated points within the rounding of their form's degree (the pin's
+    /// `ends_with_rounding`). `None` where the rounding is not finite.
+    fn ends_with_rounding(&self, range: Extent1d) -> Option<(Point3, Point3, f64)> {
+        let degree = match self {
+            Self::Line(_) => 1,
+            Self::Nurbs(n) => n.degree(),
+            _ => 2,
+        };
+        let (p, q) = (self.point(range.min()), self.point(range.max()));
+        let size = [p.x, p.y, p.z, q.x, q.y, q.z]
+            .iter()
+            .fold(0.0_f64, |m, v| m.max(v.abs()));
+        let e = point_rounding(degree, size);
+        e.is_finite().then_some((p, q, e))
+    }
+
+    /// Whether the curve over `range` and `other` over `other_range` are proved within
+    /// `budget` of each other: every point of each within `budget` of a point of the other,
+    /// rounding included (the pin's `Curve::proved_within`, #17098).
+    ///
+    /// A curve of length at most `L` whose ends are `c` apart lies in the ellipse with its
+    /// ends as foci and major axis `L`, every point of which is within the semi-minor axis
+    /// `b = sqrt(L^2 - c^2) / 2` of the chord; every point of the chord is within `b` of the
+    /// curve. So each curve is within its `b` of its chord, and the two chords, paired end to
+    /// end either way round, within the larger end distance of each other. `L` is
+    /// [`Curve::length_bracket`]'s upper end, asked as narrow as the budget needs. `false`
+    /// where no bound fits the budget: a length or end with no certified bound, or curves
+    /// farther apart.
+    #[must_use]
+    pub fn proved_within(
+        &self,
+        range: Extent1d,
+        other: &Self,
+        other_range: Extent1d,
+        budget: f64,
+    ) -> bool {
+        if !(budget.is_finite() && budget > 0.0) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (
+            self.ends_with_rounding(range),
+            other.ends_with_rounding(other_range),
+        ) else {
+            return false;
+        };
+        let dist = |p: Point3, q: Point3| (p - q).length() * (1.0 + gamma(4));
+        let ends = dist(a.0, b.0)
+            .max(dist(a.1, b.1))
+            .min(dist(a.0, b.1).max(dist(a.1, b.0)))
+            + 2.0 * (a.2 + b.2);
+        // what is left of the budget for the two curves' distances to their chords
+        let room = (budget - ends) / (2.0 * (1.0 + gamma(4)));
+        if room.is_nan() || room <= 0.0 {
+            return false;
+        }
+        [(self, range, a), (other, other_range, b)]
+            .into_iter()
+            .all(|(curve, r, (p, q, e))| {
+                // the exact chord is at least the computed one less both ends' rounding
+                let chord = (((p - q).length() - 2.0 * e) * (1.0 - gamma(4))).max(0.0);
+                // the longest length whose semi-minor axis is `room`
+                let longest = (chord * chord + 4.0 * room * room).sqrt() * (1.0 - gamma(4));
+                let width = longest - chord;
+                if width.is_nan() || width <= 0.0 {
+                    return false;
+                }
+                let Ok(bracket) = curve.length_bracket(r, width) else {
+                    return false;
+                };
+                let upper = bracket.upper;
+                let semi_minor =
+                    (upper * upper - chord * chord).max(0.0).sqrt() * 0.5 * (1.0 + gamma(4));
+                !semi_minor.is_nan() && semi_minor <= room
+            })
+    }
+}
+
+impl Curve {
+    /// The curve's NURBS form over `over` ([`Curve::nurbs_form`]) with its domain `over`:
+    /// the form's knots moved and scaled from its domain onto `over` (a circle's or an
+    /// ellipse's form runs over the extent mapped onto its arcs' parameter; every other
+    /// kind's already runs over `over`). Its ends are the curve's points at `over`'s ends;
+    /// inside, its parameter is not the curve's (its map is [`NurbsForm::map`] composed with
+    /// the move). For callers that join forms end to start on the curves' own intervals
+    /// (a draft's joined edges, the constructors of `scx-make`).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::nurbs_form`].
+    pub fn nurbs_over(&self, over: Extent1d) -> crate::Result<NurbsCurve<3>> {
+        let form = self.nurbs_form(over)?;
+        let curve = Arc::unwrap_or_clone(form.curve);
+        let from = curve.domain();
+        if from == over {
+            return Ok(curve);
+        }
+        let (f0, f1) = (from.min(), from.max());
+        let (t0, t1) = (over.min(), over.max());
+        let scale = (t1 - t0) / (f1 - f0);
+        let knots = curve
+            .knots()
+            .iter()
+            .map(|&k| match k {
+                // the ends exactly
+                _ if k == f0 => t0,
+                _ if k == f1 => t1,
+                _ => t0 + (k - f0) * scale,
+            })
+            .collect();
+        let k = KnotVector::new(curve.degree(), knots)?;
+        let weights = curve.weights().map(<[f64]>::to_vec);
+        Ok(NurbsCurve::new(k, curve.points().to_vec(), weights)?)
+    }
 }
 
 fn ellipse_form(e: &Ellipse, over: Extent1d) -> crate::Result<(NurbsCurve<3>, FormMap)> {
@@ -349,4 +532,86 @@ fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3
         vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
         Some(vec![1.0, w, 1.0]),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::Circle;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+
+    fn frame() -> Frame {
+        Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// `nurbs_over` runs over the extent asked: its domain is `over`, its ends are the
+    /// curve's points at `over`'s ends, and every point of it is a point of its curve (the
+    /// form's, at the mapped parameter, checked against [`Curve::nurbs_form`]'s map).
+    #[test]
+    fn nurbs_over_runs_over_the_extent_on_the_curve() {
+        let mm = Length::from_mm;
+        let curves: Vec<(Curve, Extent1d)> = vec![
+            (
+                Circle::new(frame(), mm(2.5), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-0.5, 2.9).unwrap(),
+            ),
+            (
+                Circle::new(frame(), mm(2.5), Sense::Reversed)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(0.3, 1.0).unwrap(),
+            ),
+            (
+                Ellipse::new(frame(), mm(3.0), mm(1.0), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.0, 4.0).unwrap(),
+            ),
+            (
+                Hyperbola::new(frame(), mm(1.5), mm(0.7), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-1.2, 0.9).unwrap(),
+            ),
+            (
+                Parabola::new(frame(), mm(0.4), Sense::Forward)
+                    .unwrap()
+                    .into(),
+                Extent1d::new(-2.0, 1.0).unwrap(),
+            ),
+        ];
+        for (c, over) in curves {
+            let n = c.nurbs_over(over).unwrap();
+            assert_eq!(n.domain(), over);
+            let form = c.nurbs_form(over).unwrap();
+            let (f, g) = (form.curve.domain(), over);
+            let at = |n: &NurbsCurve<3>, u: f64| {
+                let [x, y, z] = n.point(u, scx_nurbs::Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            };
+            for i in 0..=64 {
+                let s = f64::from(i) / 64.0;
+                let (u, v) = (
+                    g.min() + s * (g.max() - g.min()),
+                    f.min() + s * (f.max() - f.min()),
+                );
+                let d = (at(&n, u) - at(&form.curve, v)).length();
+                assert!(d <= 1e-13, "{c:?} at {u}: {d}");
+            }
+            for t in [over.min(), over.max()] {
+                let p = at(&n, t);
+                assert!((p - c.point(t)).length() <= 1e-13, "{c:?} end {t}");
+            }
+        }
+    }
 }

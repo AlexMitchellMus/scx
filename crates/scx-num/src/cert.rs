@@ -511,11 +511,12 @@ pub enum Owed {
     SpineFrame,
     /// A weld bead's shaped end (row `FB-c`, the pin's `FootRamp` and `LegLaw`,
     /// `scx_weld::bead` with a tapered or rounded `BeadEnd`): over a taper's or a round's zone the
-    /// legs and the sagitta shrink with the end's share to the tip, each foot is searched by
-    /// Newton at its station and the zone's net interpolated through the scaled rows, checked
-    /// at the midpoints, and each scaled section's sagitta checked against its own station
-    /// bound there. Owed: the pin's proof of the feet under the leg law over the part of the
-    /// zone it reaches (`prove_law`, to a quarter of the legs), and the zone's net enclosed.
+    /// legs and the sagitta shrink with the end's share to the tip. The feet are proved under
+    /// the leg law from the whole section to a quarter of the legs (the pin's `prove_law`);
+    /// nearer the tip each foot is searched by Newton at its station, as in the pin. The
+    /// zone's net is interpolated through the scaled rows, checked at the midpoints, and each
+    /// scaled section's sagitta checked against its own station bound there. Owed: the feet
+    /// nearer the tip than a quarter of the legs, and the zone's net enclosed.
     FootRamp,
     /// Whether the rails of two blends on one support meet, and where (row `PF853`, the pin's
     /// `SessionObjects::split_touching_rails`, `scx_blend::touch`): the pair's nearest samples
@@ -569,11 +570,22 @@ pub enum Owed {
     /// proved at that degree (a deeper subdivision or an exact sign of its fundamentals), or
     /// the setbacks grown to the least that certifies (the pin's open question, #13775).
     ConvexFill,
+    /// A seam the STEP reader adds to a closed NURBS face whose loops have no closed-form
+    /// pcurve (row `PF121`, the pin's `assembly::seams` `spline_axis_in` and its `winding`,
+    /// `SAMPLES` = 16; `scx_step`'s seam pass): each use is lifted as the polyline through
+    /// the feet of 16 samples, each foot moved by whole periods next to the last, and from
+    /// that polyline the reader decides which loops wind, which iso line the seam takes and
+    /// where a rim crosses it (the crossing itself bisected on the feet). Between two samples
+    /// a pcurve could travel half a period or cross the line twice unseen. Recorded on the
+    /// seam edge. Owed: an enclosure of each use's pcurve between samples (its travel per
+    /// step under half a period, and each bracketed crossing the only one there), as the
+    /// closed-form pcurves have.
+    SeamWinding,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -622,6 +634,7 @@ impl Owed {
         Self::CurveOnSurface,
         Self::VanishingNet,
         Self::ConvexFill,
+        Self::SeamWinding,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -676,6 +689,7 @@ impl Owed {
             Self::CurveOnSurface => "CurveOnSurface",
             Self::VanishingNet => "VanishingNet",
             Self::ConvexFill => "ConvexFill",
+            Self::SeamWinding => "SeamWinding",
         }
     }
 
@@ -772,6 +786,7 @@ impl Owed {
             Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
             Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
+            Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
         }
     }
 }

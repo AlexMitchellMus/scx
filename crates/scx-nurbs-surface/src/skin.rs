@@ -33,6 +33,7 @@
 //! | `create_skin_srf_boundary_derivs`, `_continuity` (homogeneous derivative strips) | [`Skin::Open`] with [`Edge::Held`] (derivative polygons, on the row's weights when rational) or [`Edge::Homogeneous`] (the pin's homogeneous meaning) |
 //! | `create_skin_spine` with derivatives at every section (`knots_derivs`, `interp_first_derivs_and_knots` per column) | [`skin_tangents`] |
 //! | weights clamped to `[1e-3, 100]` | a weight not positive is refused (`NurbsSurface` checks) |
+//! | `create_skin_srf_boundary_continuity` with derivative surfaces (`der`, `bnd`, `cnt`) | [`skin_strips`] (its docs) |
 //!
 //! # Closed skins
 //!
@@ -51,10 +52,14 @@ use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_nurbs::deviation::{self, DeviationError};
 use scx_nurbs::fit::{self, End, FitError, MAX_END_ORDER};
-use scx_nurbs::{Approach, BasisDerivs, CompatibleCurves, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, BasisDerivs, CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 
 use crate::fit::{Edge, SurfaceFitError, interpolate_rows, interpolate_rows_tangents};
-use crate::{Net, NurbsSurface, ParamAxis};
+use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+
+mod strips;
+
+pub use strips::{Continuity, DPER, LPER, Strip, StripSkin, skin_strips};
 
 /// The highest degree along `v` a [`Skin::Closed`] takes: its seam holds `ceil((q - 1) / 2)`
 /// derivatives at the start, at most [`MAX_END_ORDER`].
@@ -138,6 +143,18 @@ pub enum SkinError {
     Through(DeviationError),
     /// A rational skin's weights are within the bound's rounding of zero, so no bound holds.
     WeightsLost,
+    /// The sections and the strips' derivative curves of [`skin_strips`] cannot be made one
+    /// knot vector. A context frame over the curves' error.
+    Compatible(NurbsError),
+    /// A G1 [`Strip`] of [`skin_strips`] whose derivative across its side is zero at an end of
+    /// the section: no direction to keep.
+    FlatStrip {
+        /// The section (the first or the last).
+        section: usize,
+    },
+    /// The knot removal of [`skin_strips`] could not be made (a tolerance that is negative or
+    /// not finite). A context frame over the surface's error.
+    Removal(NurbsSurfaceError),
     /// A step failed through the module's own fault. A bug.
     Defect {
         /// The step.
@@ -152,10 +169,13 @@ impl SkinError {
         match self {
             Self::Fit(e) => e.kind(),
             Self::Gap(e) | Self::Through(e) => e.kind(),
+            Self::Compatible(e) => e.kind(),
+            Self::Removal(e) => e.kind(),
             Self::NotClosed { .. }
             | Self::Coincidence { .. }
             | Self::TooFewSections { .. }
             | Self::Seam
+            | Self::FlatStrip { .. }
             | Self::WeightsLost => ErrorKind::Refused,
             Self::ClosedDegree { .. } => ErrorKind::Unsupported,
             Self::Defect { .. } => ErrorKind::Defect,
@@ -175,6 +195,9 @@ impl SkinError {
             Self::Gap(_) => "skin_gap",
             Self::Through(_) => "skin_through",
             Self::WeightsLost => "skin_weights_lost",
+            Self::Compatible(_) => "skin_compatible",
+            Self::FlatStrip { .. } => "skin_flat_strip",
+            Self::Removal(_) => "skin_removal",
             Self::Defect { .. } => "skin_defect",
         }
     }
@@ -199,6 +222,16 @@ impl fmt::Display for SkinError {
             Self::Gap(_) => f.write_str("the closure gap could not be bounded"),
             Self::Through(_) => f.write_str("the bound through the sections could not be formed"),
             Self::WeightsLost => f.write_str("a weight is within the bound's rounding of zero"),
+            Self::Compatible(_) => {
+                f.write_str("the sections and strips cannot share one knot vector")
+            }
+            Self::FlatStrip { section } => {
+                write!(
+                    f,
+                    "a G1 strip has no derivative at an end of section {section}"
+                )
+            }
+            Self::Removal(_) => f.write_str("the knot removal could not be made"),
             Self::Defect { why } => write!(f, "internal defect: {why}"),
         }
     }
@@ -209,6 +242,8 @@ impl std::error::Error for SkinError {
         match self {
             Self::Fit(e) => Some(e),
             Self::Gap(e) | Self::Through(e) => Some(e),
+            Self::Compatible(e) => Some(e),
+            Self::Removal(e) => Some(e),
             _ => None,
         }
     }

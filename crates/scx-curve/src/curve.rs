@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, CurveJet2};
 use scx_num::trig::Trig;
@@ -205,6 +206,45 @@ impl Curve {
         let (p, q) = (point3(*p), point3(*q));
         let velocity = (q - p) / over.length();
         Line::new(p - velocity * over.min(), velocity).ok()
+    }
+
+    /// The start and unit direction of the line this curve lies on over `interval`, within
+    /// `tol`: a line as it is, or a NURBS curve with positive weights whose control points
+    /// all lie within `tol` of the line through its ends and run along it one way. With
+    /// positive weights the curve is a convex combination of its control points (the strong
+    /// convex hull property), so it stands no farther from the line than they do, and points
+    /// running one way cover the segment between its ends once. `None` for anything else,
+    /// and for ends at one place.
+    #[must_use]
+    pub fn line_within(&self, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
+        let unit = |v: Vec3| {
+            let l = v.length();
+            (l > 0.0 && l.is_finite()).then(|| v / l)
+        };
+        match self {
+            Self::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
+            Self::Nurbs(n) => {
+                if n.weights()
+                    .is_some_and(|w| w.iter().any(|w| w.is_nan() || *w <= 0.0))
+                {
+                    return None;
+                }
+                let (a, b) = (self.point(interval.min()), self.point(interval.max()));
+                let dir = unit(b - a)?;
+                let mut last = f64::NEG_INFINITY;
+                for p in n.points() {
+                    let w = Point3::new(p[0], p[1], p[2]) - a;
+                    let along = w.dot(dir);
+                    let off = (w - dir * along).length();
+                    if off.is_nan() || off > tol || along < last - tol {
+                        return None;
+                    }
+                    last = last.max(along);
+                }
+                Some((a, dir))
+            }
+            _ => None,
+        }
     }
 
     /// The point at `t` (on the piece above `t` for a NURBS curve, which is continuous).

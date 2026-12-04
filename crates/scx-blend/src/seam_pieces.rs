@@ -286,7 +286,7 @@ pub(crate) fn off_open_round(
 pub(crate) fn seams_back(body: &Brep, turned: &[Turned], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
     let back = turn_back(&mut draft, turned, cx.doc).ok()?;
-    if back.is_empty() {
+    if back.back.is_empty() {
         return None;
     }
     draft.finish(cx.doc).ok()
