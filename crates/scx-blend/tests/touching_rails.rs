@@ -19,7 +19,7 @@ use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
-use scx_check::{Contacts, Finding, Scope, Undecided};
+use scx_check::{Contacts, Scope, Undecided};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -420,15 +420,7 @@ fn a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds() {
                 .body
             });
             let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-            // PF833, open: the full round's two rails lie on each other along the wall's 50 mm,
-            // and the longer is not split at the plate. Its fix takes this back to an empty list.
-            let [Finding::EdgesOverlap { length, gap, .. }] = report.list.as_slice() else {
-                panic!("{case}: {report:?}");
-            };
-            assert!(
-                (length.lower() - 50.0).abs() < 1e-6 && gap.upper() < 1e-9,
-                "{case}: {report:?}"
-            );
+            assert!(report.list.is_empty(), "{case}: {report:?}");
             with_cx(|cx| scx_check::contract(&b, cx, Contacts::Refused)).unwrap();
             let want = 1200.0 + PI * rho * rho - a * 0.25 * 101.0
                 + 2.0 * PI * (rho * a * rb * rb + rb * rb * rb * (5.0 / 6.0 - PI / 4.0));
