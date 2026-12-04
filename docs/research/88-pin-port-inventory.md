@@ -18536,3 +18536,37 @@ Builder PF994, branch `pf994`. Fillets `16654-fillet-tube-joint-across-a-chamfer
 **Cost.** #16 op, instructions:u, one core: pin 24.32 Ginstr, scx 11.05 Ginstr on main (both calls of the case plus judging), ratio 0.45. Over every count case (`case-cost`, 980 cases), net cost 6802.4 against 6802.6 Ginstr, ratio 1.000, no case over threshold. The added work is the turn back of a lift (one per lifted seam, one in the corpora) and one join attempt per kept corner (eight in the corpora).
 
 **Sampled.** No new site; the joined edge keeps the continuation's `RibTrace`. **Solidcore bugs.** None new.
+
+## curve port slice 1 as built (12-04): NURBS forms of curves, and the parameter at an arc length
+
+Area port, curve. 52 ledger rows moved (2030 pin lines): 520 lines `ported`, 1510 `replaced`.
+
+- **`scx_curve::nurbs_form`** (new): `Curve::nurbs_form(over)` gives the exact NURBS image of every
+  curve kind over an extent with the map between the curve's parameter and the form's
+  (`FormMap::{Same, Arcs, Boost}`). Line: degree 1. Circle and ellipse: rational quadratic quarter
+  arcs on the `Arcs` grid, cut by blossom at partial ends (the pin's `eval::form::curve`, `conic`,
+  `cut_to`); at most one turn (`Arcs::fits`, now shared with `scx_surface` `to_nurbs`). Parabola:
+  a quadratic Bezier with its middle point where the end tangents meet (`Parabola::make_nurb`).
+  Hyperbola: a rational quadratic with weights `1, cosh(h/2), 1`, its parameter mapped through
+  `tanh` (`Hyperbola::make_nurb`). NURBS: restricted. The pin's ellipse form approximated within an
+  edge tolerance; scx's is exact on the quarter grid. The pin's `PolarConversion` tables are the
+  form's own map.
+- **`scx_nurbs::arc_length`** (new): `NurbsCurve::parameter_at_length(start, length, accuracy)`,
+  the pin's `enclose_parameter_at_length` (two bisections on the length enclosure's upper and lower
+  brackets) with `point_rounding`. Where the bisection runs out of parameter resolution it refuses
+  (`ArcLengthError::NotResolved`); the pin returned an unconverged flag that its one caller refused.
+- **`Curve::parameter_at_length`** (the pin's `find_parameter_at_arc_length_within`, #23716): line
+  and circle in closed form, other kinds through `nurbs_form`.
+- **`NurbsCurve::length_enclosure_over(range, width)`**: the enclosure over part of the domain (range
+  ends inserted with the interior knots, only the pieces inside summed). `length_enclosure` is now
+  the whole-domain case; its cost changed by +0.004% instructions on `proportion_truth`.
+- eval/form.rs's surface half: the form builders map to `scx_surface` `*::to_nurbs`. The STEP-import
+  helpers (`extent*`, `turned`, `tube_*`, `wound_*`, `edge*`, `surface_within`, ...) map to scx's
+  design: scx-step reads analytic faces as surface kinds with their own uv. The assembly frames
+  residue stays PT1000.
+- **Open: rational enclosures are slow to narrow.** `length_enclosure` narrows rational pieces only to
+  about 1e-5..1e-7 width. The pin's `length_bound` adds a closed-form circle arc bound, a tangent-cone
+  `c / cos φ` bound, a 65536-piece cap and best-bracket answers. scx has none of these, though the
+  ledger marks `length_bound` as ported. An ellipse or hyperbola parameter at an arc length is
+  therefore refused (`NotEnclosed`) below about 1e-5 accuracy. A trial tangent-cone bound gained little
+  and was not kept.
