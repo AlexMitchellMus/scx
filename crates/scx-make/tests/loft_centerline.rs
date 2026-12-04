@@ -2,7 +2,7 @@
 //! The loft that follows a centerline (`scx_make::loft::loft_centerline`) against closed
 //! forms: where a path of lines and arcs meets a plane, the Pappus volume of squares carried
 //! square to a quarter circle, the frustum along a straight centerline, the straightened
-//! planes, and the refusals.
+//! planes, the open sheet without caps, and the refusals.
 //!
 //! Ported from the pin's solidcore `tests/loft_centerline.rs` and solidcore-ops
 //! `tests/centerline.rs` (#24503); each number is the closed form's, not the pin's.
@@ -15,7 +15,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
     CenterlinePlane, LoftError, LoftRefusal, Section, centerline_crossings, loft_centerline,
-    straightened,
+    loft_centerline_sheet, straightened,
 };
 use scx_make::{FrameError, MakeError, Path, Piece, Refusal};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -95,6 +95,14 @@ fn last(h: f64) -> Section {
 }
 
 fn volume(b: &Brep) -> f64 {
+    measure(b).volume
+}
+
+fn area(b: &Brep) -> f64 {
+    measure(b).area
+}
+
+fn measure(b: &Brep) -> scx_mass::Mass {
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
     mass(
         b,
@@ -104,7 +112,6 @@ fn volume(b: &Brep) -> f64 {
         &Stop::new(),
     )
     .unwrap()
-    .volume
 }
 
 fn lofted(
@@ -398,4 +405,50 @@ fn a_u_bend_carries_its_sections_round() {
         (v - want).abs() <= h * h / 6.0 * want,
         "volume {v} against {want}"
     );
+}
+
+/// Without caps the loft is the open sheet of its walls (the pin's `cap` false): along a
+/// straight centerline the frustum's four trapezoids, squares of side 2 and 4 ten apart, of area
+/// `4 (2 + 4) / 2 sqrt(10^2 + 1)`. Along the quarter circle the sheet is the solid's walls: the
+/// solid's area less its two square caps, 4 and 16.
+#[test]
+fn without_caps_the_loft_is_the_sheet_of_its_walls() {
+    let level = |z: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let sections = [square(level(0.0), 1.0), square(level(10.0), 2.0)];
+    let centerline = path(&[line(
+        Point3::new(0.0, 0.0, -5.0),
+        Point3::new(0.0, 0.0, 20.0),
+    )]);
+    let cx = || PlainCx::new();
+    let sheet =
+        loft_centerline_sheet(&sections, &centerline, &mut cx().cx(&Document::default())).unwrap();
+    assert_eq!((sheet.faces.start, sheet.faces.end), (None, None));
+    assert_eq!(sheet.faces.walls.len(), 4);
+    let bad = violations(&sheet.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    let want = 12.0 * 101.0f64.sqrt();
+    let a = area(&sheet.body);
+    assert!((a - want).abs() <= 1e-9 * want, "area {a} against {want}");
+
+    let sections = [first(1.0), last(2.0)];
+    let solid = lofted(&sections, &arc(FRAC_PI_2)).unwrap();
+    let sheet = loft_centerline_sheet(
+        &sections,
+        &arc(FRAC_PI_2),
+        &mut cx().cx(&Document::default()),
+    )
+    .unwrap();
+    assert_eq!(sheet.faces.walls.len(), solid.faces.walls.len());
+    assert_eq!(sheet.faces.certificate, solid.faces.certificate);
+    let bad = violations(&sheet.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    let (a, want) = (area(&sheet.body), area(&solid.body) - 20.0);
+    assert!((a - want).abs() <= 1e-9 * want, "area {a} against {want}");
 }
