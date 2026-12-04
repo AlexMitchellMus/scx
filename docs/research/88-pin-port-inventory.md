@@ -21177,3 +21177,31 @@ Area builder `brep`, branch `area-brep-8`. This ports the pin's `MateLaminaEdgeT
 **Ledger.** `mate_lamina_edge_to_surface`: partial (NURBS and procedural faces).
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 9 as built (2026-12-04): an edge split, and an edge made in a face
+
+Area builder `brep`, branch `area-brep-9`. This ports the pin's `MakeVertexSplitEdge` family (`brep::p9::make_vertex_split_edge*`) and `MakeEdgeInFace` family (`brep::p5`/`brep::p9::make_edge_in_face*`).
+
+**Built.** In `scx-local` `edge_edit`:
+- `split_edge(body, edge, t, cx)` returns an `EdgeSplit`: the body, and `SplitAt::Made { vertex, edge }` or `SplitAt::End(vertex)`. It cuts the edge at its curve's parameter `t` with `Draft::split_edge`, so each face's use becomes two uses over the same pcurve; no uv curve is split by hand (the pin's `split_uv_trim`). A point within an end vertex's reach (its recorded accuracy, at least the zone) is that vertex: nothing is cut, and the vertex is returned, as the pin returns its nearby end.
+- `make_edge_in_face(body, face, ends, curve, span, cx)` returns an `EdgeInFace`: the body, and the faces the face became. It proves the curve's ends over `span` lie at the two vertices, then imprints the curve on the face with one `Cut::over` (`scx_boolean::imprint_curves`). Where the edge closes a loop the face is split; where it joins two loops, or runs into the face's own loop without closing one, the face is slit.
+- Refusals: `EdgeEditRefusal` (`NoEdge`, `NoFace`, `NoVertex`, `NoCurve`, `NotFinite`, `NotOnEdge`, `EndsApart`), carried by `LocalRefusal::EdgeEdit` for the split and by `EdgeInFaceError::Refused` for the made edge; the imprint's own errors are `EdgeInFaceError::Imprint`.
+
+**Differences from the pin.**
+- **Near-end test.** The pin samples the two pieces' lengths (at 2, then 10 points) against the edge's tolerance. Here the split point's distance to the end vertex decides, against the vertex's reach, which is the rule a draft's finish uses to tell two points apart. There is no sampled step.
+- **Crossings.** The pin's `MakeEdgeInFace` adds the one edge and trusts it not to cross the face's boundary. The imprint cuts it where it does, so a curve that crosses an edge gives one edge per stretch, each its own region's boundary.
+- **Sector search and loop bookkeeping.** The pin finds the vertex sector the edge leaves through (`find_vertex_sector`, `is_no_vertex_sector`), then moves inner loops to the new face, reorders loop uses and recomputes loop orientation (`redistribute_inner_loops`, `faceuse_pre_insert_loopuse`, `compute_loop_orientation`). The imprint traces the regions from the cut arrangement, so these steps are replaced, not ported.
+
+**Tests.** `scx-local` `edge_edit` has 6 tests:
+- a block edge cut at its middle (9 vertices, 13 edges, two 5-use loops, area 6, still a solid);
+- a parameter at the start returns the start vertex;
+- refusals (a parameter not finite, a parameter outside the edge);
+- a diagonal from corner to corner splits the 10 by 10 square into two faces of area 50;
+- a bridge from the outer loop to a hole slits the face (one face, area 96, 9 edges);
+- a curve whose end is not at its vertex is refused (`EndsApart`).
+
+No test was removed.
+
+**Ledger.** `make_vertex_split_edge*` (5 rows) and the `make_edge_in_face` family (5 rows) ported; `make_edge_in_face_with_uv_curve` partial (a caller's uv curve is not taken: the imprint writes the exact pcurve on a plane, the fitted one elsewhere); `split_uv_trim` and the sector, loop-redistribution and orientation helpers (10 rows) replaced by `Draft::split_edge` and `scx_boolean::imprint_curves`.
+
+**Sampled.** None. **Solidcore bugs.** None.
