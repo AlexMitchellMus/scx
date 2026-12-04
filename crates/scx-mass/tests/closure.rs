@@ -16,7 +16,8 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceId};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::units::{Length, Resolution};
+use scx_num::cert::{Basis, Recorded};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_testkit::bodies::{Invariant, Kind, broken, loose};
 use scx_testkit::solid;
@@ -116,6 +117,80 @@ fn a_loose_block_closes_to_its_closed_form() {
         let far = measure(&closed, 1e-9, Point3::new(5.0, -7.0, 3.0));
         assert!((far.volume - 1.0).abs() <= 1e-12);
     }
+}
+
+/// An edge recorded on one of its uses is closed on both: the loose block with every second
+/// record forgotten is still the unit block, from any origin. Closed on the recorded uses
+/// alone it would leak to first order in the gap.
+#[test]
+fn an_edge_recorded_on_one_side_is_closed_on_both() {
+    let offset = 1e-2;
+    let mut d = loose(Kind::Block, 0, 1, offset).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            if !seen.insert(u.edge) {
+                u.bound = None;
+            }
+        }
+    }
+    let res = Resolution::new(Length::from_mm(0.1)).unwrap();
+    let (b, _) = d
+        .finish(&Document::with_resolution(res))
+        .map_err(|u| u.cause)
+        .unwrap();
+    for about in [ORIGIN, Point3::new(5.0, -7.0, 3.0)] {
+        let v = measure(&b, 1e-9, about).volume;
+        assert!((v - 1.0).abs() <= 1e-12, "{v}");
+    }
+}
+
+/// A gap wider than its edge's records shows in the error: each edge of the loose block
+/// recorded at 1e-6 on one use and, at `offset`, at nothing on the other. The closure still
+/// meets at the edges, but the error holds the tube of the width it found, not of the record.
+#[test]
+fn a_gap_wider_than_its_record_widens_the_error() {
+    let offset = 1e-2;
+    let one_sided = |record: f64| {
+        let mut d = loose(Kind::Block, 0, 1, offset).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+        for f in faces {
+            for u in d
+                .face_mut(f)
+                .unwrap()
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+            {
+                u.bound = seen.insert(u.edge).then(|| {
+                    std::sync::Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(record)).unwrap(),
+                        basis: Basis::Measured,
+                    })
+                });
+            }
+        }
+        let res = Resolution::new(Length::from_mm(0.1)).unwrap();
+        d.finish(&Document::with_resolution(res))
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    };
+    let told = measure(&one_sided(2.0 * offset), 1e-9, ORIGIN);
+    let untold = measure(&one_sided(1e-6), 1e-9, ORIGIN);
+    // The 24 uses' tubes: a unit length each, at most a unit from the reference.
+    let tube = std::f64::consts::PI * offset * offset;
+    assert!(untold.error.volume >= tube, "{:e}", untold.error.volume);
+    assert!(told.error.volume >= untold.error.volume);
+    assert!((untold.volume - 1.0).abs() <= untold.error.volume);
 }
 
 /// The pin's `a_cubes_strips_close_in_one_piece_per_edge_use`: on a cube each strip is

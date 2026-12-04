@@ -13746,5 +13746,208 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 **Open.**
 
-- Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
+- Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. Done as PF920, below.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF800 as built (2026-12-03)
+
+**What was wrong.** A pcurve up to the resolution (1e-5) off its edge was kept as an exact form, and its use was written with `bound: None`. `scx-mass` closes a face onto an edge only where there is a record, so the volume of such a body was the flux through a surface that isn't closed. It depended on the point it was taken about. A block 0.003 to 0.0109 into a screw thread was up to 2.5e-5 mm³ off, and corpus Booleans up to 2.2e-3.
+
+**What changed.**
+
+- (a) `None` on a use has one meaning: the pcurve is on its edge up to rounding (01 §2.1). `scx-surface`'s `pcurve_standing` says whether a form is exact or only near. An exact form costs what it did.
+- (b) Where a near form is kept (`Draft::item`, and the two places that take a pcurve made elsewhere), `standing_off` proves its distance over the whole use and records it as `Certified`. `Fitter::projected` and `fit` always record what they prove.
+- (c) **A gap that isn't proved within the edge's reach is refused**, as `PcurveWriteError::PastReach { edge, gap }`. The reach is the edge's recorded accuracy, or the resolution when that is larger. No corpus case gets this refusal.
+- (d) **Every use or none.** Once any use of an edge has a bound, `scx-mass` closes every use onto the edge, at the largest bound. Before, 24 corpus edges were closed on one side only, which leaks more than closing neither. A width found beyond the record goes into the volume's error, so a gap wider than its record shows there.
+- (e) A merged vertex with no anchor records how far it moved, as `Measured`.
+- (f) A record inside the resolution never tightens a check. The readers that took the record alone as a reach now take the larger of the two: reverse, transform, the seam and its centre, deform, morph, thicken and spline rim.
+- (g) A map keeps a use's record at any size. A `None` scaled up by k becomes `Measured` at k times the resolution, since nothing proves the image exact. It stays when the body is scaled back, where dropping it would claim exactness again. Twenty round trips at k = 4, 2.5, 0.25 and 0.4 settle after the first.
+
+**The search.** `standing_off` takes 4096 points at most, and eight more for each knot of the edge and its pcurve. Every span is read before anything is bounded, and a traced or fitted edge can have tens of thousands: the flat limit alone refused 18 tests of scx-local and scx-offset as `PastReach`, at gaps of 1e-12 to 1e-7. No search of the corpora ran out under the flat limit, so their figures are the same under either. Over the three corpora it runs 6274 times for 195,285 points: the median takes 29, the longest 1028 (a rational spline on a plane, in `3011-revolved-dome-1e-8-off-joined-to-its-mirror`), and none runs out. The first version took 1,992,195 points, 224 searches went past 4096 and eight bodies needed a larger limit, so the bounds in `scx-surface/src/gap` were made closed instead:
+
+- An edge's own curve through the surface's own chart has a Bernstein bound per span on a cone, sphere and torus too (`gap/chart.rs`; it had one on a plane and cylinder). Cones were 2384 to 6145 points an edge and tori up to 6593.
+- A pcurve along a knot line lies a rounding past it on both sides, so no piece was inside one cell: the `1140` loft tube took 36,641 tries. `composed_bound` takes a piece that runs over by up to 1e-11 of a cell, and adds three times the net's steepest slope times the overhang.
+- An edge is cut where its pcurve crosses a knot line (`compose::crossings`), and each part starts whole. Where that is more parts than the jets would start from (a fitted ramp with many cells, `1080` and `5835`), it is cut at the creases alone.
+
+A rational pcurve on a NURBS surface still goes to the jets: `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` takes 418 to 541 points an edge on a net of 70 by 71 knots.
+
+**Records in the corpora**, main 8ec5c962a against the branch:
+
+| corpus | bodies | uses | uses with a record | vertices with a record | edges closed on one side | edges with an unrecorded gap over 1e-9 | bodies whose volume depends on the point by more than its error |
+|---|---|---|---|---|---|---|---|
+| fillets | 282 | 14,704 | 1894 to 1927 | 648 to 649 | 7 to 0 | 113 to 101 | 48 to 41 |
+| booleans | 366 | 136,304 | 8922 to 12,371 | 478 to 513 | 17 to 0 | 1549 to 0 | 26 to 0 |
+| blend_replay | 309 | 19,410 | 140 to 184 | 0 | 0 | 77 to 77 | 19 to 19 |
+
+All the 3,526 new use records are `Certified`. The unrecorded gaps were read at 33 points a use, so those counts may be low (see PF888): at 8193 points a use the branch has 115 such edges in fillets, not 101. Main was not read at 8193. The volume about the origin was compared with the volume about (1000, 700, 1300). Seven bodies have no volume at one of the two points, on main and here.
+
+**The volumes that moved.** 63 did, 43 of them by more than 1e-9. For the Booleans, the move is the flux through the strips that main left open: the two agree to 2.3e-6 or better, but for `793`, where main closed one side of an edge. There the two-point check fell from 4.2e-3 to 1.3e-9, and the cut half is 1.1e-6 from the pin where main was 2.0e-5.
+
+The two-point check fell in every moved Boolean whose leak was more than its rounding. Against the recorded truth:
+
+| case | main | now |
+|---|---|---|
+| `pocket-grazing-a-slanted-face` | -2.81e-3 | +1.90e-4 |
+| `5146-join-m23x1-threaded-shaft-onto-wider-base` | -6.82e-4 | -1.26e-6 |
+| `4191-box-joined-over-modelled-thread` | -4.22e-4 | -3.81e-5 |
+| `2526-three-modelled-threads-in-one-body` | +3.71e-4 | +3.70e-5 |
+| `027-external-m10-chamfered-start` | -3.28e-4 | +4.33e-5 |
+| `2038-internal-then-external-thread-on-one-body` | +3.02e-4 | +2.87e-5 |
+| `3914-sketch-on-top-face-of-threaded-rounded-block` | +2.82e-4 | -1.95e-6 |
+| `443-loft-intersect-cone-meets-wall-below-top` | +2.59e-4 | -8.0e-11 |
+| `report-round-branch-tube-under-flange-ledge` | +2.55e-4 | +3.89e-5 |
+| `003-threaded-flange` | -1.23e-4 | -5.48e-5 |
+| `2038-join-two-threaded-bodies` | -1.10e-4 | +1.32e-5 |
+| `14755-round-between-cone-and-plane-chamfers` | -8.41e-5 | +1.18e-5 |
+| `3311-two-tapped-holes-both-modelled-threaded` | +4.30e-5 | -1.22e-5 |
+| `5158-fillet-round-just-past-a-10mm-face` | +2.00e-6 | +9.1e-13 |
+
+Seven moved away from the truth recorded in their file. In none of them is the new volume the wrong one:
+
+- **`3850-hole-through-wall-after-cross-cut`**: the file's 32502.3067 is wrong. The volume is 32502.304465985796, by tanh-sinh at 50 digits with no volume code of either kernel. Main was 2.14e-3 off and the branch is 2.2e-10 off.
+- **`018-external-m10-both-hands`**: the file's truth is for grooves on true helices. The tool in the file is a spline body, up to 1.163e-4 off the helix along the axis. The body it cuts has volume 1804.924762540911 (good to about 1e-11). Main was 7.45e-4 off and the branch is 1.0e-11 off.
+- **`4280-circular-pattern-of-sweep-cut-groove-on-hub`** (-3.41e-4 to -4.79e-4): too coarse to decide. Its truth is a numeric integral steady to 3e-6 relative, so about 5e-4 a groove and 3e-3 for the six.
+- **`4877-pocket-on-tab-joined-to-chamfered-disc`** (+3.34e-5 to +3.46e-5): too coarse. The truth has 4 decimals, so ±5e-5.
+- **`2243-step-export-flanged-enclosure`** (-4.42e-3 to -4.43e-3): too coarse. The truth has 2 decimals, so ±5e-3.
+- **`017-external-m10-chamfered-tip`** (-5.85e-6 to -8.06e-6) and **`024-internal-rc-1-2-taper`** (-2.43e-7 to -2.58e-7): truths for true helices again. The moves, 2.2e-6 and 1.6e-8, agree with the flux of the strips to 6e-11. Neither truth was derived again for the spline body the file holds, as 018's was, so what is left (8.06e-6 and 2.58e-7) isn't split between the truth and scx. The pin's recorded volumes are 1.8e-5 and 7.4e-4 from the same truths.
+
+3850 and 018 are corrected in `t_booleans.rs` (`CORRECTED`), each in its own commit with its derivation. The case files are copies of the pin's and stay as they are. The three coarse truths are not changed.
+
+**Other truths from a Python quadrature**, found while tracing 3850's, not checked again and not changed: `1107-join-hollow-hub-with-nine-blades`, `4294-oblique-through-all-cut-of-slotted-ring` (both kernels are 0.636 from it and 6e-6 from each other, so it looks coarse), `451-cut-block-crossing-hollow-sphere-tool`, `4877` (above), `4927-slot-cut-through-chamfered-tube-wall` and `fillets/5158-fillet-adjacent-plate-edges-as-thick-as-plate`.
+
+**The bodies that still leak, for PF818.** Most have an edge with a gap over 1e-9 that no use records. `scx-blend` drops a rail's bound inside the resolution (`use_bound`), and makes the uses of its ribs, and of both rails on the blend face, with no bound at all (`EdgeUse::new` in `insert.rs`). The number is how far the two volumes are apart, in mm³. None is worse than on main.
+
+- fillets, 41 bodies: `2708-fillet-curvature-continuous-angled-ends` 0.033; `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4` 0.01; `16654-fillet-tube-joint-across-a-chamfer-crease-r1` 0.009; `cov-fillet-g2-oblique-three-edge-corner` 0.0054; `4369-fillet-boss-base-arc-running-out-at-outer-wall` 0.0052; `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` 0.0048; `12060-round-circular-shoulder-between-tangent-walls` 0.0024; `16654-fillet-drum-rim-under-a-box-standing-across-it-r4` 0.0024; `every-block-cylinder-crease-block-top-edge-r2-curvature` 0.0022; `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane` 0.0016; `report-peg-front-and-concave-rounds-together-r5` 0.0015; `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` 0.0015; `report-fillet-concave-arc-bar-top-into-cylinder` (2 bodies) 0.0014; `report-fillet-concave-arc-bar-top-into-cylinder-solver-residues` 0.0014; `12060-round-closed-shoulder-at-tangent-seam` 0.0012; `851-fillet-top-front-and-arc` 0.00087; `1207-fillet-straight-edge-ending-on-boss` 0.00083; `report-peg-front-and-concave-rounds-together-r2` 0.0007; `report-peg-step-front-and-concave-rounds-together-r2` 0.0007; `851-fillet-arc-and-upright` 0.00055; `22821-round-concave-edge-ends-on-split-cove` 0.00051; `1207-fillet-bar-top-edge-and-boss-arc-together` 0.00042; `every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain` 0.0004; `report-fillet-bar-top-edge-running-tangent-into-cylinder` 0.00037; `report-peg-step-front-round-r2` 0.00037; `report-round-inside-corner-ending-on-coves` 0.00029; `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits` 0.00018; `report-peg-front-curvature-round-r2` 0.00017; `4141-fillet-corner-after-wedge-cut-beside-bspline` 0.00013; `every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain` 0.0001; `report-drafted-peg-front-round-r2` 5.1e-05; `report-peg-front-and-concave-chamfers-together-d2` 4.8e-05; `851-fillet-top-front-and-upright` 2.9e-05; `3779-fillet-all-spline-spans` 1.5e-05; `cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar` 1.3e-05; `926-fillet-top-edge-ending-on-boss-wall-above-it` 1e-05; `556-fillet-edge-ending-on-curved-boss` 5.6e-06; `cov-fillet-tee-pipe-r8-into-pipe-r20-r3` 2e-06; `cov-junction-tee-offset-round` 2e-06; `cov-junction-tee-unequal-round` 1e-06.
+- blend_replay, 19 bodies: `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48` (5 bodies) 0.015; `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.05` 0.015; `blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge49` 0.0028; `boolean_regression_tests.rs::fuzz_seed_73_boolean_join_builds#fillet` 0.0027; `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge49.5` 0.0021; `blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex#bulge47` 0.00073; `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.2` 0.00044; `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.3` 0.0004; `blend.rs::the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail#bulge48.5` 0.00031; `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.7` 7.5e-05; `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.6` (2 bodies) 7.4e-05; `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.65` 7.4e-05; `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` 7e-05; `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.55` 7e-05.
+
+**Which of the leaking fillets bodies the pin gets right**, from the volumes its recording keeps in the case files (the pin wasn't run again, and whether its own bodies leak wasn't measured). A leak shows in the volume only as far as the body's place makes it, so a small error here doesn't clear a body.
+
+- The pin is clearly nearer the truth in four, in mm³ from it, scx and then the pin: `2708-fillet-curvature-continuous-angled-ends` 2.6e-4 and 6.6e-7; `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane` 1.5e-6 and 3.6e-9; `report-round-inside-corner-ending-on-coves` 1.2e-6 and 2.9e-11; `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits` 3.5e-7 and 1.4e-9.
+- scx is clearly nearer in three: `cov-fillet-tee-pipe-r8-into-pipe-r20-r3` 1.9e-8 and 1.4e-4; `556-fillet-edge-ending-on-curved-boss` 1.1e-7 and 2.5e-6; `926-fillet-top-edge-ending-on-boss-wall-above-it` 2.3e-8 and 2.2e-7.
+- In the other bodies with a truth and a pin volume to compare, the two are within about 5 times of each other, or the truth is too coarse to say (`1207-fillet-bar-top-edge-and-boss-arc-together`, 0.18 and 0.23 from it).
+- The rest have no truth for that step, or the pin has no volume recorded. The largest differences between scx and the pin there are `report-peg-front-and-concave-rounds-together-r5` 4.9e-4, `3779-fillet-all-spline-spans` 4.0e-4 and `16654-fillet-tube-joint-across-a-chamfer-crease-r1` 3.9e-4. Nothing says which side is right.
+
+**Four records that were `Unproven` in an early version** are proved now, inside the edge's reach: `851-fillet-arc-then-top-front` (3.38e-5, reach 6.74e-5), `report-peg-concave-round-r3-then-front-round-r1-5` (2.68e-5, reach 5.79e-5), `report-peg-concave-round-then-front-round-r2` (1.78e-5, reach 4.00e-5) and `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` (1.05e-5, reach 4.00e-5). Three of the ops are refused later for their old reason.
+
+**`851-fillet-arc-then-top-front#3` goes from `input` to `unsupported`**, and the count file says so. The input is valid: the pin opens it and builds the round. The record import hands a file's pcurves over with no bound (`Given { bound: None }`), and main stored that `None` for a spline edge on a spline face 3.38e-5 off its pcurve, inside the edge's own reach of 6.74e-5. `finish` then held the use to the resolution and refused the body (`PcurveOffEdge`, 1.37e-5 against 1e-5), so the op never ran. `given_bound` now proves and records the distance, the body opens, and the round refuses for itself: `plan_trace trace_station`, "the station at t = 0.5 is not proved (no Newton root)", which scx can't do yet.
+
+**The block and the thread.** Volume less truth, mm³. Moving the result by 10 mm along each axis, or along all three, changes the volume by at most 1.1e-14.
+
+| case | main | now | pin |
+|---|---|---|---|
+| x 4, z -0.003, both orders | +1.851e-6 | -2.19e-8 | -2.5e-8 |
+| x 4, z -0.009, both orders | +1.677e-5 | -4.01e-8 | -7.02e-8 |
+| x 4, z -0.01, both orders | +2.070e-5 | -4.29e-8 | -7.99e-8 |
+| x 4, z -0.0109, both orders | +2.460e-5 | -3.11e-8 | -7.51e-8 |
+| x 5, z -0.009, block first | -3.424e-6 | -6.44e-8 | -7.01e-8 |
+| x 5, z -0.009, thread first | +1.677e-5 | -4.01e-8 | -7.01e-8 |
+
+x 4, z 0 is still refused as `UndecidedSpan` (PF745).
+
+**The pin's #16735 tests.** Nothing was left to port. The open loops and origin checks are `a_loose_block_closes_to_its_closed_form`, and the cube's strips have the same test here. A trim past its domain is refused by `finish`. The grid tests count a grid scx doesn't have.
+
+**PF888, not fixed here.** Two fillets bodies leaked with no unrecorded gap at 33 points a use. Read at 8193 points, both have one, the same on main:
+
+- `report-peg-front-curvature-round-r2`: 1.7e-4 mm³ between the two points, against an error of 1.1e-6. Edge 18 is a rib, `Sampled` (`RibTangentEnd`) at 9.96e-7, 4.79e-7 off its pcurve on the cylinder and 6.20e-7 off the one on the blend face. Neither use has a record. The 33 points fell on its spline's knots, where it is exact. PF841 mends the torus ribs up to 2e-5 off, which is another fault, and doesn't change this one.
+- `cov-junction-tee-unequal-round`: 1.03e-6 against 9.5e-7. Edges 6 and 8 are 2.4e-10 off their cylinders, with no record. Whether that is the whole of the 8e-8 over the stated error was not tested.
+
+Keeping `use_bound`'s small bounds changes neither body, so the records are missing at the uses `scx-blend` makes with no bound. That is the second group of PF818, and PF888 can be judged again when it lands.
+
+**Tests.** New:
+
+| test | proves |
+|---|---|
+| scx-make `a_step_inside_the_resolution_is_recorded_and_closed` | the block and thread volumes in both orders and moved by 10 mm, and that each record covers its gap |
+| scx-brep `a_given_pcurve_with_no_bound_records_its_distance` | exact keeps `None`, 1e-9 and 3e-6 are `Certified`, three resolutions off is `PastReach` with its gap, and the same gap inside a wider edge's reach is `Certified` |
+| scx-mass `an_edge_recorded_on_one_side_is_closed_on_both`, `a_gap_wider_than_its_record_widens_the_error`, `a_neighbours_record_is_another_key` | (d), and its memo key |
+| scx-brep `repeated_round_trips_do_not_grow_the_records`, scx-deform `a_use_keeps_a_record_inside_the_zone_through_a_map` | (g) |
+| scx-repair `a_seam_clears_a_piece_on_the_axis_only_within_the_vertex_tolerance` | (f) |
+| scx-surface gap `a_cubic_on_a_cone_is_bounded_from_above_and_closely`, `a_curve_on_a_sphere_is_bounded_from_above_and_closely`, `a_cubic_on_a_torus_is_bounded_from_above_and_closely`, `a_spline_through_the_apex_is_left_to_the_search` | each closed bound holds the sampled gap and is close to it |
+| scx-surface gap `a_pcurve_along_a_creased_knot_line_is_bounded_in_closed_form`, `a_pcurve_across_a_crease_is_cut_there`, `the_steepest_slope_holds_the_sampled_one`, `a_smooth_sheet_of_many_knots_is_not_searched_cell_by_cell` | the overhang, the cuts and their number |
+
+Changed, with what each proved before and proves now in the commit message: `exact_maps_return_the_body_to_the_bit`, `a_small_record_at_a_pole_does_not_tighten_its_tolerance` (renamed), revolve's `assert_closed_with` `judge` in scx-brep's pcurve tests and `a_curve_made_on_a_nurbs_sheet_is_bounded_in_closed_form_at_once`.
+
+**Costs**, user instructions on one performance core.
+
+The search itself, over the three corpora: 6274 searches, 195,285 points (1,992,195 in the first version), median 29, longest 1028, none over the limit of 4096 (224 were).
+
+One operation, in millions (main 06738acc6, this branch, the pin):
+
+| case | block first | thread first |
+|---|---|---|
+| x 4, z -0.003 | 199.75 / 201.16 / 647.43 | 209.43 / 210.85 / 453.6 |
+| x 4, z -0.009 | 191.57 / 192.13 / 1441.0 | 200.29 / 200.84 / 701.24 |
+| x 4, z -0.01 | 189.41 / 189.96 / 1465.41 | 198.18 / 198.76 / 725.7 |
+| x 4, z -0.0109 | 189.1 / 189.69 / 931.31 | 197.87 / 198.44 / 700.0 |
+| x 5, z -0.009 | 249.81 / 250.36 / 2386.11 | 266.19 / 266.78 / 881.94 |
+| x 4, z 0 (refused here, built by the pin) | 270.71 / 270.86 / 250.39 | 270.62 / 270.79 / 102.68 |
+
+The corpora, whole cases (opening, operation, volume), main 1a6b1c8b4 against cc52f47dc, in G. `2992-join-disk-and-36-twisted-loft-blades` times out on both sides and is left out:
+
+| corpus | cases | main | now | ratio |
+|---|---|---|---|---|
+| fillets | 332 | 2314.0 | 2300.9 | 0.994 |
+| booleans | 352 | 4319.3 | 4229.5 | 0.979 |
+| blend_replay | 295 | 745.2 | 736.3 | 0.988 |
+
+The refused cases that cost over 0.5% more than main:
+
+| case | main | now | ratio |
+|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | 3.661 | 12.182 | 3.33 |
+| `851-fillet-arc-then-top-front` (main refuses the body, so the op never ran) | 0.020 | 0.062 | 3.08 |
+| `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | 0.158 | 0.428 | 2.72 |
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.219 | 0.526 | 2.40 |
+| `every-fillet-after-fillet-curvature-front-then-side-r3` | 0.449 | 0.991 | 2.20 |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 2.798 | 5.658 | 2.02 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain` | 0.132 | 0.150 | 1.13 |
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 18.442 | 19.733 | 1.07 |
+| `report-peg-concave-round-r3-then-front-round-r1-5` | 0.535 | 0.564 | 1.05 |
+| `report-peg-concave-round-then-front-round-r2` | 0.617 | 0.646 | 1.05 |
+| four more: `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, `cov-fillet-exact-cylinders-touching-at-a-point-r1`, `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges`, `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges` | | | 1.005 to 1.009 |
+
+In the nine named rows other than `851`, a profile puts all of the search before the operation starts: it is in opening the body. The case files give pcurves with no bound, and `given_bound` has to measure each spline one. It is paid once a body, and a file that kept its bounds wouldn't pay it (PF804). The four small rows and `851` were not profiled.
+
+Of the built cases, 98 cost over 0.5% more than main, and 13 over 10% more: `2038-join-two-threaded-bodies` 1.33 (5.84 to 7.74), `5146-join-m23x1-threaded-shaft-onto-wider-base` 1.29, `13462-rod-cut-by-two-counter-wound-channel-coils` 1.29, `3011-revolved-dome-1e-8-off-joined-to-its-mirror` 1.28, `4191-box-joined-over-modelled-thread` 1.22, `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim` 1.19, `017-external-m10-chamfered-tip` and `027-external-m10-chamfered-start` 1.18, `3914-sketch-on-top-face-of-threaded-rounded-block` 1.18, `003-threaded-flange` 1.17, `2055-countersink-holes-from-several-sketch-points` 1.14, `2003-mirror-feature-join-flush-with-mirror-plane` 1.13 and `1080-fillet-sloped-basin-1-mm-rim-r4` 1.11. In the threads it is the opening again: the search takes 1.6G to 3.8G before the operation and 0.04G to 0.33G in it. In `13462` and `3011` the operation has about half or more of it (0.13G of 0.20G, and 0.24G of 0.49G). The other built rows over 10% were not profiled.
+
+Edges of thousands of spans, which the corpora's searches never met: whole tests of `move_faces`, `seam_step`, `pin_fix_pf756`, `shell_seam`, `shell_cut_ball` and `pin_move_pm1_5c`, test profile, against main `d78d83b80` with that main merged. The 63 tests take 3445G on main and 2266G here (0.66). Rims on cones and tori fall most (`a_hole_across_a_cone_seam_widened_builds` 0.28, `holes_at_a_torus_seam_widened_are_told_apart_across_it` 0.31, the notched frustums 0.36 to 0.80). Holes in a drum rise: `a_kept_drum_turns_back_to_its_seam` 1.44 (7.3 to 10.5), `a_hole_offset_across_a_drum_s_seam` 1.34, `a_hole_turned_across_a_drum_s_seam` 1.33, `drilled_holes_widened_until_they_overlap_on_a_drum_are_refused` 1.32, `a_drum_drilled_short_of_its_seam_shells_closed` 1.19, `radial_holes_into_a_rim_round_follow_the_top` 1.10. One was profiled, the 1.32: its new work is the closed bound of each span and the volume strip of each newly recorded use.
+
+The pin's cost was measured for the block and thread only, not for the corpus rows. The test programs' own cost was not measured apart from the corpora above.
+
+**Checks.** The six cases were run on cc52f47dc in both orders, by the probe's own sums. The move by 10 mm is in `a_step_inside_the_resolution_is_recorded_and_closed`. The three corpora changed no row's answer against main but `851-fillet-arc-then-top-front#3`.
+
+**Open.** PF818 (the writers above). PF801: each block and thread body still has one `UvGap`, so this doesn't settle it. PF804: a body written to a file before this has `None` on its near uses, and the reader can't tell those from exact ones.
+## PF920 as built, with PF928 measured (2026-12-04)
+
+A round that closes to a point at a vertex on a pipe's seam was refused, or not, by which way its edge met the seam.
+
+**Cause.** The closing piece runs from the march's last station to the vertex's feet on the two supports. A foot comes from an inversion, which answers in the surface domain's own window. The station's knot is on whatever turn the march reached. With the vertex on the seam, the foot can be a whole period from the knot beside it. The piece then ran once round the pipe, its proof failed, and the march went on to the vertex, where no box certifies (`NoBox`).
+
+**The change.** `trace.rs` `same_turn` moves the foot by whole periods to the turn nearest its knot, along each direction the surface is periodic in. Nothing else of the close changes: the piece is certified and proved on its faces as before. No helper for one foot existed: `geom::same_turn` moves a whole rail pcurve.
+
+**The body.** A pipe of radius 8 along z, 40 long, joined with one of the same radius from its middle, 20 along x. Their two edges are half ellipses, tangent to each other at (0, +-8, 0). One of them is rounded, with the seams put in six ways. Truth is the pipes' closed form and the ball's canal, integrated on its own by two Gauss rules: 10700.529988909 at radius 1 and 10706.909673490 at radius 2.
+
+| Seams | Before | Now, r=1 and r=2 | The pin |
+|---|---|---|---|
+| neither at a vertex | built | built | not run |
+| main at +y | `NoBox` | built | not run |
+| main at -y | built | built | not run |
+| branch at +y | built | built | built |
+| branch at -y | `NoBox` | built | built |
+| both at +y | `NoBox` | built | built |
+
+scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 10700.529988913 and 10706.909673498 in the three run.
+
+**Tests.** `tests/closing_on_a_seam.rs`: the six placements at both radii, under the full contract and against the truth; and each closing piece starts at its rail's last station and takes a short step from there to the vertex, with no jump along either rail. `trace.rs` `a_foot_goes_to_its_knots_turn`: feet either side of half a period, several periods off, and along a direction without one.
+
+**Count rows.** None moves.
+
+**PF928, left open: both edges in one blend.** The two rounds then meet at each vertex where they close. After this change scx refuses all the placements run with `ViaSetback { End(Vanishes), SizeNotRadius }`. The truth is 10702.677521366 at radius 1 and 10715.436890528 at radius 2, the same integral taken twice.
+
+| Seams | The pin, r=1 | The pin, r=2 |
+|---|---|---|
+| branch at +y | refused | refused |
+| branch at -y | refused | 10715.436890544 |
+| both at +y | refused | refused |
+
+**Sampled.** No new site and no new tag; these rounds record none. Solidcore bugs: none. Its refusals of both edges are gaps, not wrong answers.
