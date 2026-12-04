@@ -27,8 +27,8 @@
 //!
 //! - `n = 1`, the edge closed: the chain closes on itself, a [`CornerKind::Join`].
 //! - `n = 1`, open: an [`CornerKind::End`]: [`EndKind::AtSmooth`] where the edge runs on
-//!   without turning into an edge not asked of its convexity, along a face of both where only
-//!   a fitted edge's faces say it runs on (a fact of the body, so first),
+//!   without turning into an edge not asked of its convexity, along a face of both (a fact of
+//!   the body, so first),
 //!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`].
 //! - `n = 2`: linked, a [`CornerKind::Join`]; of opposite convexity, [`CornerKind::Mixed`]; of
 //!   one convexity running on into each other but asked with different sizes or sections,
@@ -100,8 +100,7 @@ pub enum EndKind {
     /// A rail runs out of its reach there (WR-609; the pin's degenerate corner).
     RunsOut,
     /// The edge runs on without turning into `edge`, not asked, of its convexity, along a face
-    /// of both where only a fitted edge's faces say it runs on (the pin's
-    /// `end_at_smooth_vertex`).
+    /// of both (the pin's `end_at_smooth_vertex`).
     AtSmooth {
         /// The edge run on into.
         edge: EdgeId,
@@ -187,6 +186,10 @@ pub struct Corner {
     kind: CornerKind,
     blended: Vec<EdgeId>,
     others: Vec<EdgeId>,
+    /// At an [`EndKind::OnEndFace`] end of one round between two end faces (row `BL14h`'s
+    /// corner): each support, with whether its side edge at the vertex is the same
+    /// ([`same_sides`]).
+    sides: Option<[(FaceId, bool); 2]>,
 }
 
 impl Corner {
@@ -212,6 +215,21 @@ impl Corner {
     #[must_use]
     pub fn others(&self) -> &[EdgeId] {
         &self.others
+    }
+
+    /// Whether the side edge of `support` at an end between two end faces bends as the
+    /// round's edge does, a smooth one counting as if it did ([`same_sides`]); `None` at any
+    /// other corner, or where that was not read.
+    pub(crate) fn same_side(&self, support: FaceId) -> Option<bool> {
+        self.sides?
+            .iter()
+            .find_map(|&(f, same)| (f == support).then_some(same))
+    }
+
+    /// Whether both supports' side edges are the same ([`Corner::same_side`]): the round ends
+    /// on the cut of both end faces, as the pin's (row `PF982`).
+    pub(crate) fn both_sides_same(&self) -> bool {
+        self.sides.is_some_and(|s| s.iter().all(|&(_, same)| same))
     }
 }
 
@@ -1272,6 +1290,7 @@ fn plan_body(
                         kind: CornerKind::Bridge,
                         blended,
                         others,
+                        sides: None,
                     });
                     continue;
                 }
@@ -1404,12 +1423,71 @@ fn corner_at(
             }
         }
     };
+    let sides = match (kind, blended.as_slice()) {
+        (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
+            Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?,
+            None => None,
+        },
+        _ => None,
+    };
     Ok(Corner {
         vertex: v,
         kind,
         blended,
         others,
+        sides,
     })
+}
+
+/// At the end `v` of the round of `e` (of bend `mine`) between two end faces (row `BL14h`'s
+/// corner, [`crate::corner::two_end_faces`]): each support, with whether its side edge at `v`
+/// bends as `e` does, a side edge whose faces meet tangentially there counting as if it did
+/// (the pin's same sides in `make_nx1_corner_topology`, WR-600). With both the same the pin
+/// cuts the round by both end faces (row `PF982`); with one cliff it closes the round on the
+/// cliff's end face (row `PF923`). `None` at any other end, or where a side edge is not read.
+#[allow(clippy::too_many_arguments)]
+fn same_sides(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    mine: Bend,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[(FaceId, bool); 2]>, PlanError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let Ok(supports) = <[FaceId; 2]>::try_from(faces) else {
+        return Ok(None);
+    };
+    if crate::corner::two_end_faces(body, others, supports).is_none() {
+        return Ok(None);
+    }
+    let mut sides = supports.map(|f| (f, false));
+    for (face, same) in &mut sides {
+        // the support's one side edge at `v` (`two_end_faces` holds it to one)
+        let Some(&side) = others.iter().find(|&&o| {
+            body.edge(o)
+                .is_some_and(|x| x.fins().any(|fin| fin.face == *face))
+        }) else {
+            return Ok(None);
+        };
+        *same = match crate::corner::tangent_at(body, side, v, budget, stop) {
+            Ok(true) => true,
+            Ok(false) => match character(body, side, size, budget, stop) {
+                Ok(c) => c == Character::Sharp(mine),
+                Err(x @ (PlanError::Exhausted(_) | PlanError::Stopped)) => return Err(x),
+                Err(_) => return Ok(None),
+            },
+            Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(None),
+        };
+    }
+    Ok(Some(sides))
 }
 
 /// The edges at `v` besides the `blended` ones, each once.
@@ -1488,14 +1566,14 @@ fn end_at(
     }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
-    // past the open end), and the round meeting a tangent edge is what the end is. An edge
-    // that runs on between two other faces only as a fitted edge's faces say is not one (row
-    // PF840): both supports end at `v`, so the round ends on the faces there as it does where
-    // the curves part.
+    // past the open end), and the round meeting a tangent edge is what the end is. Only an
+    // edge along a face of `e` is one (the pin's `continuing_edges`, `along_its_face`): where
+    // it runs on between two other faces both supports end at `v`, and the round ends on the
+    // faces there as at any other vertex (row `PF982`).
     if let Some(&mine) = ctx.bend_of.get(&e) {
         for &o in others {
-            if bend_runs_on(body, v, e, o, mine, size, budget, stop)?
-                && (shares_face(body, e, o) || !by_fit(body, e, o, v)?)
+            if shares_face(body, e, o)
+                && bend_runs_on(body, v, e, o, mine, size, budget, stop)?
                 && !run_on_leaves(body, v, e, o, budget, stop)?
             {
                 return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
@@ -1696,12 +1774,6 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
         cause: TraceError::NoEdge { edge: e },
     })?;
     Ok([edge.start().id(), edge.end().id()])
-}
-
-/// Whether `o` runs on from `e` at `v` only as a fitted edge's faces say
-/// ([`crate::chain::runs_on_by_fit`]).
-fn by_fit(body: &Brep, e: EdgeId, o: EdgeId, v: VertexId) -> Result<bool, PlanError> {
-    crate::chain::runs_on_by_fit(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })
 }
 
 /// Whether a face lies on both `e` and `o`.
