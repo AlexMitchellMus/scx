@@ -201,6 +201,63 @@ pub enum LoftRefusal {
         /// The later section.
         section: usize,
     },
+    /// A lofted sheet's degree across its sections is not 1, 2 or 3
+    /// ([`loft_sheet`](super::loft_sheet)).
+    Degree {
+        /// The degree given.
+        degree: usize,
+    },
+    /// A lofted sheet's section does not have as many curves as the first, or has none.
+    Count {
+        /// Which section.
+        section: usize,
+        /// How many curves it has.
+        count: usize,
+    },
+    /// A lofted sheet's sections have more curves in all than
+    /// [`MAX_SECTION_CURVES`](super::MAX_SECTION_CURVES).
+    TooManyCurves {
+        /// How many they have.
+        count: usize,
+    },
+    /// A curve of a lofted sheet's section does not end where the next one starts, within the
+    /// resolution.
+    Gap {
+        /// Which section.
+        section: usize,
+        /// Which curve.
+        curve: usize,
+    },
+    /// A curve of a lofted sheet's section has no exact NURBS form.
+    Form {
+        /// Which section.
+        section: usize,
+        /// Which curve.
+        curve: usize,
+    },
+    /// Some of a lofted sheet's sections are closed and others are not.
+    Mixed {
+        /// The first section unlike the ones before it.
+        section: usize,
+    },
+    /// A closed rational section whose weight changes round it by another factor than the
+    /// first one's: the skin's two ends would be one curve at different parameters.
+    Seam {
+        /// Which section.
+        section: usize,
+    },
+    /// A lofted sheet's sections meet at a point inside it, or at an end of some of them
+    /// only: its faces would touch themselves there.
+    SectionsMeet {
+        /// The parameters of the skin there, along the sections and across them.
+        at: [f64; 2],
+    },
+    /// A flat wall of a lofted sheet has no area or folds over itself: the sections run
+    /// against each other along it.
+    Folded {
+        /// The parameters of the skin at the wall's low corner.
+        at: [f64; 2],
+    },
     /// A rail's parameters at the sections of a loft with a section in space do not run one
     /// way: it turns back between sections.
     RailTurnsBack {
@@ -319,6 +376,15 @@ impl LoftError {
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
             Self::Refused(LoftRefusal::SectionClosed { .. }) => "loft_section_closed",
             Self::Refused(LoftRefusal::SectionsTogether { .. }) => "loft_sections_together",
+            Self::Refused(LoftRefusal::Degree { .. }) => "loft_sheet_degree",
+            Self::Refused(LoftRefusal::Count { .. }) => "loft_sheet_curve_count",
+            Self::Refused(LoftRefusal::TooManyCurves { .. }) => "loft_sheet_too_many_curves",
+            Self::Refused(LoftRefusal::Gap { .. }) => "loft_section_gap",
+            Self::Refused(LoftRefusal::Form { .. }) => "loft_section_form",
+            Self::Refused(LoftRefusal::Mixed { .. }) => "loft_sections_mixed",
+            Self::Refused(LoftRefusal::Seam { .. }) => "loft_section_seam",
+            Self::Refused(LoftRefusal::SectionsMeet { .. }) => "loft_sections_meet",
+            Self::Refused(LoftRefusal::Folded { .. }) => "loft_wall_folded",
             Self::Refused(LoftRefusal::RailTurnsBack { .. }) => "loft_rail_turns_back",
             Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
@@ -455,6 +521,40 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} lies on section {}",
                 section.saturating_sub(1)
+            ),
+            Self::Refused(LoftRefusal::Degree { degree }) => {
+                write!(f, "a lofted sheet's degree is 1, 2 or 3, not {degree}")
+            }
+            Self::Refused(LoftRefusal::Count { section, count }) => write!(
+                f,
+                "section {section} has {count} curves: every section has as many as the first, one at least"
+            ),
+            Self::Refused(LoftRefusal::TooManyCurves { count }) => {
+                write!(f, "the sections have {count} curves in all, too many")
+            }
+            Self::Refused(LoftRefusal::Gap { section, curve }) => write!(
+                f,
+                "curve {curve} of section {section} does not end where the next one starts"
+            ),
+            Self::Refused(LoftRefusal::Form { section, curve }) => write!(
+                f,
+                "curve {curve} of section {section} has no exact NURBS form"
+            ),
+            Self::Refused(LoftRefusal::Mixed { section }) => write!(
+                f,
+                "section {section} is closed and the ones before it are not, or the other way round"
+            ),
+            Self::Refused(LoftRefusal::Seam { section }) => write!(
+                f,
+                "the weights of closed section {section} change round it unlike the first section's"
+            ),
+            Self::Refused(LoftRefusal::SectionsMeet { at: [u, v] }) => write!(
+                f,
+                "the sections meet at one point inside the sheet, or some of them at an end, at ({u}, {v})"
+            ),
+            Self::Refused(LoftRefusal::Folded { at: [u, v] }) => write!(
+                f,
+                "the flat wall from ({u}, {v}) has no area or folds over itself"
             ),
             Self::Refused(LoftRefusal::RailTurnsBack { rail }) => write!(
                 f,

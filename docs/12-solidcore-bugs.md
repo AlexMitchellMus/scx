@@ -33,6 +33,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pocket-corner-on-chamfer-line-non-manifold`](#pocket-corner-on-chamfer-line-non-manifold): a chamfer whose face reaches a pocket's corner gives a body that touches itself along an edge.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
+- [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
+- [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 
 **Wrong intersections, projections and sections**
 
@@ -184,11 +186,12 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **A slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.**
 
-- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The post's wall is two faces, whose seams come down to the two points where the rims meet the foot. All four top edges are chamfered in one call.
-- Truth: the volume with the seams elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
-- solidcore: 16234.139541423, 2.1e-4 too big, in a body its own check passes. The same by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its own body with the seam on the far side gives 16256.919616 and 16257.218277. With the seam on the far side, equal chamfers are right too. Where a turn is refused, its source builds the convex and the concave chamfer together instead; that this is what happens here is inferred from the result, not traced.
-- scx: refuses (`blend_via_setback`, `Crowded`).
-- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_refused_turn_is_refused`; research 88, "PF917 as built".
+- Input: the slot and post of #24691 (a bar 20 wide and 10 high with a half round end, its other end running tangentially into a post of radius 10). The rims meet the foot at two cusps, (25, ±10, 10). All four top edges are chamfered in one call. Two bodies are wrong: the post's wall in two faces, with an edge between them down each cusp, and the wall in one face with its seam down the cusp at y = -10.
+- Truth: the volume with the seam elsewhere, a closed form but for one numerical integral: 16230.653924441 for equal chamfers of 1. A seam does not change the solid.
+- solidcore, equal chamfers of 1 on all four: 16234.139541423 on both of those bodies, 2.1e-4 too big, and its own check passes them. On the wall in two faces by two distances: 16258.663748 for 1/0.5 and 16258.430745 for 0.5/1, where its body with the seam on the far side gives 16256.919616 and 16257.218277. With the wall in one face and the seam on the far side, or down the cusp at y = +10, it gives the truth.
+- solidcore, the two rims and the end's arc alone: the truth, 16220.360346449, on the wall in two faces, but refused (`NoRoom`) on the wall in one face with its seam down y = -10. With the seam down y = +10 it builds the same blend. Where a turn is refused, its source builds the convex and the concave chamfer together instead. On the one-face wall the refusal of the first turn is measured. On the two-face wall that the second turn is refused is inferred from the result, not traced.
+- scx: the truth on every one of these bodies. Where the seam is the wall's own it is turned away from the cusp. Where a notch leaves it nowhere to go, the blend is refused, and the edges are never built together.
+- Evidence: `crates/scx-blend/tests/turned_over_sides.rs`, `a_wall_in_two_faces_is_chamfered_as_one`, `a_seam_down_a_cusp_is_turned_out_of_the_way` and `a_refused_turn_is_refused`; research 88, "PF915 as built".
 - Seen: current pin.
 
 ### `near-tangent-boolean-wrong-solid`
@@ -299,6 +302,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 4 to 52 points per recipe on the wrong side, all within 1.5·√3·`c` of the boundary. Most lie 2`c` outside a face and are called in.
 - scx: right on all of them.
 - Evidence: `pin_defects::slice` (its `Classification` findings); research 72 §14.13.
+- Seen: current pin.
+
+### `loft-sheet-crosses-itself`
+
+**A lofted sheet whose sections run against each other is built as a face that crosses itself.**
+
+- Input: `loft_sheet` at degree 1 through the line from (0, 0, 0) to (10, 0, 0) and the line from (10, 0, 5) to (0, 0, 5).
+- Truth: the sheet is flat and shaped like a bow tie. Its rulings all pass through (5, 0, 2.5), so it is no face, and its signed area is 0.
+- solidcore: returns a body of one face with an area of 7e-15. Its own check finds two faults in it.
+- scx: refuses it (`LoftRefusal::Folded`).
+- Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`; research 88, "PF123 slice 1 as built".
+- Seen: current pin.
+
+### `crease-read-at-three-parameters`
+
+**A lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.**
+
+- Input: `loft_sheet` at degree 1 through four cubics with control points (0, 0), (3, a), (7, -a), (10, 0), a = 1, 4, 2 and 0, at heights 0, 3, 10 and 12.
+- Truth: the sections lie at y = 3at(1 - t)(1 - 2t). At t = 1/4 the sheet rises by 0.28125 for each mm of height below the second section and falls by 0.0804 above it, so it turns by 20.3 degrees there. It turns by 11.1 degrees at the third.
+- solidcore: one face over all four sections. `find_knots_by_max_continuity` compares the two sides at t = 0, 1/2 and 1, where every section has y = 0. The area is right (128.7141716583673).
+- scx: three faces that meet at the creases, with the same area. `NurbsSurface::cuts` proves that the directions agree for every t, or cuts.
+- Evidence: `scx-make/tests/loft_sheet.rs::free_form_sections_hold_the_pin_s_areas`.
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -853,7 +878,7 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 ### `mitred-round-turn`
 
-**A round turning a sharp corner is mitred by default.** solidcore's default mitres the turn, which cuts `(1 − π/4)(5/3 − π/2)r³` deeper per corner than a rolling ball. scx's default follows the ball where it can. On the L prism the ball gives V 177.42388661871328 and A 198.60735976900786, and the mitre gives V 177.3827387166889 and A 198.66813185602746. solidcore can be asked for the ball as well. Evidence: `crates/scx-blend/tests/l_prism_turn.rs`; research 88, "PF505 as built". Current pin.
+**A round turning a sharp corner is mitred by default.** solidcore's default mitres the turn, which cuts `(1 − π/4)(5/3 − π/2)r³` deeper per corner than a rolling ball. scx's default follows the ball where it can. On the L prism the ball gives V 177.42388661871328 and A 198.60735976900786, and the mitre gives V 177.3827387166889 and A 198.66813185602746. solidcore can be asked for the ball as well. The cases `every-pocket-rim-edges-r2` and `every-pocket-floor-and-rim-edges-r2` give the mitred volume as their truth; `t_fillets` holds scx to the ball's (20911.749780915474 and 20994.522664680597). Evidence: `crates/scx-blend/tests/l_prism_turn.rs`; research 88, "PF505 as built". Current pin.
 
 ### `crossing-rounds-mitred`
 

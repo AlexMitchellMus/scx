@@ -23,10 +23,12 @@
 //! surface only makes triangles smaller, and a cut edge's halves keep their bound (each
 //! curve's bound grows with the step).
 
+use scx_num::budget::Budget;
 use scx_num::fmath::atan2;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
 
+use crate::cdt::CdtError;
 use crate::curved::{Points, corners};
 
 /// The most shaping rounds one face runs (each a triangulation) before what is left is named.
@@ -36,9 +38,27 @@ pub(crate) const ROUNDS: usize = 24;
 /// halves would be too short to tell apart.
 const SHORTEST: f64 = 4.0;
 
+/// How many segments or points a circumcentre is held against for one unit of budget.
+///
+/// One of them takes about 3 ns, and the mesher's other units about 300 ns each, so a unit for
+/// every one would spend a budget in a hundredth of the time the caller meant by it. A hundred of
+/// them is about a unit; this is the power of two below. Uncharged, a face whose shaping goes on
+/// adding points runs for seconds within any budget.
+const SCANS: u64 = 64;
+
+/// The units for holding a circumcentre against `n` segments or points.
+fn scans(n: usize) -> u64 {
+    (n as u64).div_ceil(SCANS)
+}
+
 /// Adds to `added` (in `uv`) the circumcentres a round takes for the triangles `tris` of `s`
-/// sharper than `min`, and to `s.splits` the boundary segments it would cut; `None` for a
-/// triangle index out of range.
+/// sharper than `min`, and to `s.splits` the boundary segments it would cut. `budget` is charged
+/// for every segment and every point taken that a circumcentre is held against ([`scans`]).
+///
+/// # Errors
+///
+/// [`CdtError::Lost`] for a triangle index out of range, [`CdtError::Exhausted`] when the budget
+/// runs out.
 pub(crate) fn points(
     s: &mut Points,
     tris: &[[u32; 3]],
@@ -46,11 +66,12 @@ pub(crate) fn points(
     scale: (f64, f64),
     zone: f64,
     added: &mut Vec<Point2>,
-) -> Option<()> {
+    budget: &mut Budget,
+) -> Result<(), CdtError> {
     let segs = sorted_segments(s);
     let mut taken: Vec<(Point2, f64)> = Vec::new();
     for t in tris {
-        let angle = answerable(s, *t, zone, &segs)?;
+        let angle = answerable(s, *t, zone, &segs).ok_or(CdtError::Lost)?;
         if angle.is_nan() || angle >= min {
             continue;
         }
@@ -58,7 +79,7 @@ pub(crate) fn points(
         let [pa, pb, pc] = t.map(|i| s.at.get(i as usize).copied());
         let (Some(a), Some(b), Some(c), Some(pa), Some(pb), Some(pc)) = (a, b, c, pa, pb, pc)
         else {
-            return None;
+            return Err(CdtError::Lost);
         };
         let Some((plain, r)) = circle(a, b, c) else {
             continue;
@@ -76,10 +97,11 @@ pub(crate) fn points(
             .filter(|p| dist2(*p, plain) < 0.81 * r * r)
             .unwrap_or(plain);
         let g = Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
+        budget.charge(scans(s.segments.len()))?;
         let mut hit = false;
         for &[i, j] in &s.segments {
             let (Some(p), Some(q)) = (s.xy.get(i as usize), s.xy.get(j as usize)) else {
-                return None;
+                return Err(CdtError::Lost);
             };
             let mid = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
             let half2 = 0.25 * dist2(*p, *q);
@@ -93,6 +115,7 @@ pub(crate) fn points(
         if hit {
             continue;
         }
+        budget.charge(scans(taken.len()))?;
         if taken
             .iter()
             .any(|&(p, rp)| dist2(p, cc) < 0.25 * r.max(rp) * r.max(rp))
@@ -102,7 +125,7 @@ pub(crate) fn points(
         taken.push((cc, r));
         added.push(Point2::new(cc.x / scale.0, cc.y / scale.1));
     }
-    Some(())
+    Ok(())
 }
 
 /// The smallest angle in space over the triangles `tris` of `s` that shaping answers for
@@ -220,4 +243,64 @@ fn crosses(g: Point2, h: Point2, p: Point2, q: Point2) -> bool {
     let (d3, d4) = (orient(g, h, p), orient(g, h, q));
     let opposite = |x: f64, y: f64| (x <= 0.0 && y >= 0.0) || (x >= 0.0 && y <= 0.0);
     opposite(d1, d2) && opposite(d3, d4) && !(d1 == 0.0 && d2 == 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::budget::Budget;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+
+    use super::{SCANS, points, scans};
+    use crate::cdt::CdtError;
+    use crate::curved::Points;
+
+    /// Two flat triangles far from each other, each with a corner sharper than 0.2 rad, and `n`
+    /// boundary segments far from both.
+    fn two_slivers(n: usize) -> (Points, [[u32; 3]; 2]) {
+        let mut s = Points::default();
+        for x in [0.0, 100.0] {
+            for (dx, y) in [(0.0, 0.0), (1.0, 0.0), (0.5, 0.05)] {
+                s.xy.push(Point2::new(x + dx, y));
+            }
+        }
+        for x in [0.0, 1.0] {
+            s.xy.push(Point2::new(x, 1.0e4));
+        }
+        s.at.extend(s.xy.iter().map(|p| Point3::new(p.x, p.y, 0.0)));
+        s.uv.extend_from_slice(&s.xy);
+        s.mesh.resize(s.xy.len(), None);
+        s.pole.resize(s.xy.len(), false);
+        s.segments.resize(n, [6, 7]);
+        (s, [[0, 1, 2], [3, 4, 5]])
+    }
+
+    #[test]
+    fn a_unit_is_charged_for_every_sixty_four_begun() {
+        let n = SCANS as usize;
+        let got = [0, 1, n, n + 1, 2 * n, 2 * n + 1].map(scans);
+        assert_eq!(got, [0, 1, 1, 2, 2, 3]);
+    }
+
+    /// Each of the two circumcentres is held against all 130 segments (3 units), the second
+    /// against the first too (1 unit): 7 units are enough and 6 are not.
+    #[test]
+    fn a_round_charges_what_its_circumcentres_are_held_against() {
+        let run = |units: u64| {
+            let (mut s, tris) = two_slivers(130);
+            let mut added = Vec::new();
+            let done = points(
+                &mut s,
+                &tris,
+                0.2,
+                (1.0, 1.0),
+                1e-6,
+                &mut added,
+                &mut Budget::new(units),
+            );
+            (done, added.len())
+        };
+        assert_eq!(run(7), (Ok(()), 2));
+        assert!(matches!(run(6), (Err(CdtError::Exhausted(_)), 1)));
+    }
 }

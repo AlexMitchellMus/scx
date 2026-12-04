@@ -14,7 +14,8 @@ use scx_brep::{Brep, Document, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Curve2};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
-use scx_make::{BodyKind, Bound, SplineBody, SplineEdge, SplineFace};
+use scx_make::loft::loft_sheet;
+use scx_make::{BodyKind, Bound, PatchSide, SplineBody, SplineEdge, SplineFace};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -24,7 +25,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{
     Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, offset_faces, shell, thicken,
@@ -869,7 +870,14 @@ fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
         point: Point3::new(0.0, 120.0, 0.0),
         thickness: mm(3.2),
     };
-    let uncut = scx_make::nurbs_sheet(surface.clone(), None, &mut PlainCx::new().cx(&doc))
+    let sections = DOME_SECTIONS.map(|(y, cvs)| {
+        let points = bezier_ring(&cvs, y).into_iter().map(|p| [p.x, p.y, p.z]);
+        let knots = surface.knot_vector(ParamAxis::U).clone();
+        let curve = NurbsCurve::new(knots, points.collect(), None).unwrap();
+        let on = Extent1d::new(0.0, 16.0).unwrap();
+        vec![PatchSide::new(Curve::Nurbs(curve.into()), on)]
+    });
+    let uncut = loft_sheet(&sections, 3, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let face = uncut.faces().next().unwrap().id();

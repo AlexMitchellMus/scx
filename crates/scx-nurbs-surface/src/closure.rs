@@ -614,51 +614,135 @@ impl NurbsSurface<3> {
         }
     }
 
-    /// Whether the partial along `axis` at the domain's end is that at its start, up to one
-    /// positive factor and an angle of [`SMOOTH_CUT`], at every parameter of the cut: shown from
-    /// the control points, for a net whose end rows are one curve.
+    /// The parameters of `axis` at which the surface, taken as one sheet, is cut into faces:
+    /// the interior knots of full multiplicity where the two sides make a crease or are two
+    /// shapes (a line and the arc tangent to it).
     ///
-    /// With `P`, `w` the first row and `Q`, `x` the second, the partial at the start is `(p /
-    /// span) sum B_j x_j (Q_j - C) / w(v)`, `C` the point. Its sum is `sum B_j (E_j + m_j w_j
-    /// (P_j - C))` with the legs `E_j = x_j (Q_j - P_j)` and `m_j = x_j / w_j`, and the `m`
-    /// part is zero where `m` is one number for all `j`. So the two partials are in proportion
-    /// where every end leg is `k` times its start leg to [`SMOOTH_CUT`] of its length, and the
-    /// end's `m` less `k` times the start's is one number to rounding. A column with no leg at
-    /// either end (a pole of the net) asks nothing.
-    fn smooth_at_cut(&self, axis: ParamAxis) -> bool {
-        let Some([start, end]) = self.cut_legs(axis) else {
-            return false;
-        };
-        let scale = rounding_scale(self);
-        let longest = start
-            .iter()
-            .zip(&end)
-            .max_by(|a, b| a.0.0.length_squared().total_cmp(&b.0.0.length_squared()));
-        let Some((&(a, _), &(b, _))) = longest else {
-            return false;
-        };
-        let k = a.dot(b) / a.length_squared();
-        if !(k.is_finite() && k > 0.0) {
-            return false;
+    /// - A crease: the partials along `axis` from the two sides are not shown to run one way
+    ///   (to 1e-4 radians) at every parameter across. Their lengths may differ: a joint of two
+    ///   collinear lines is no cut, whatever their lengths.
+    /// - Two shapes: neither the partial nor the curvature runs on, as [`knot_joins`] reads
+    ///   them. That is read at samples and only ever adds a cut to a smooth joint.
+    ///
+    /// The pin's `find_knots_by_max_continuity` at `G1`, which reads both at samples and so
+    /// misses a crease that is none at any of them.
+    #[must_use]
+    pub fn cuts(&self, axis: ParamAxis) -> Vec<f64> {
+        let kv = self.knot_vector(axis);
+        let (a, b) = kv.ends();
+        let full: Vec<f64> = kv
+            .breakpoints()
+            .filter(|&(t, m)| a < t && t < b && m >= kv.degree())
+            .map(|(t, _)| t)
+            .collect();
+        if full.is_empty() {
+            return full;
         }
-        let m0 = start.first().zip(end.first()).map(|(a, b)| b.1 - k * a.1);
-        start.iter().zip(&end).all(|(&(a, m), &(b, n))| {
-            let apart = (b - a * k).length();
-            let turned = apart <= SMOOTH_CUT * (k * a.length()).min(b.length());
-            let turn = m0.map_or(f64::NAN, |m0| ((n - k * m) - m0).abs());
-            (turned || apart <= scale * (1.0 + k))
-                && turn <= 1000.0 * EFF_ZERO * (n.abs() + k * m.abs())
+        let joins = knot_joins(self, axis).at;
+        let one_shape = |t: f64| {
+            let join = joins.iter().find(|&&(k, _)| k == t).and_then(|&(_, j)| j);
+            join.is_none_or(|j| j.geometric == Order::Two || j.parametric >= Order::One)
+        };
+        full.into_iter()
+            .filter(|&t| !(self.runs_on(axis, t) && one_shape(t)))
+            .collect()
+    }
+
+    /// Whether the partials along `axis` on the two sides of the interior knot `t` of
+    /// multiplicity `degree` are shown to run one way: they are in proportion
+    /// ([`NurbsSurface::leg_factor`]), or every leg of both sides runs along one line.
+    fn runs_on(&self, axis: ParamAxis, t: f64) -> bool {
+        let legs = || {
+            let row = self.knot_vector(axis).span(t, Approach::Below).ok()?;
+            let after = self.legs(axis, row, row + 1)?;
+            Some((after, self.legs(axis, row, row.checked_sub(1)?)?))
+        };
+        legs().is_some_and(|(after, before)| {
+            self.leg_factor(&after, &before).is_some() || self.legs_in_line(&after, &before)
         })
     }
 
-    /// Per column of the cut across `axis`, the leg and the weight ratio
-    /// [`NurbsSurface::smooth_at_cut`] reads, at the start and at the end (its leg forwards).
-    #[allow(clippy::type_complexity)]
-    fn cut_legs(&self, axis: ParamAxis) -> Option<[Vec<(Vec3, f64)>; 2]> {
-        let (rows, cols) = (self.points().nrows(), self.points().ncols());
-        let (along, across) = match axis {
-            ParamAxis::U => (rows, cols),
-            ParamAxis::V => (cols, rows),
+    /// Whether every leg of both sides points one way to [`SMOOTH_CUT`], each side's weight
+    /// ratios one number to rounding: a partial is then a sum of its legs with factors of one
+    /// sign (the `m` part of [`NurbsSurface::leg_factor`] is zero), so it points that way too.
+    fn legs_in_line(&self, after: &[(Vec3, f64)], before: &[(Vec3, f64)]) -> bool {
+        let scale = rounding_scale(self);
+        let longest = after
+            .iter()
+            .map(|&(leg, _)| leg)
+            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        let Some(way) = longest.and_then(Vec3::normalized) else {
+            return false;
+        };
+        [after, before].iter().all(|side| {
+            let m0 = side.first().map_or(f64::NAN, |&(_, m)| m);
+            side.iter().all(|&(leg, m)| {
+                let length = leg.length();
+                let on = (leg - *way * length).length() <= SMOOTH_CUT * length;
+                (on || length <= scale) && (m - m0).abs() <= 1000.0 * EFF_ZERO * m0.abs()
+            })
+        })
+    }
+
+    /// Whether the partial along `axis` at the domain's end is that at its start, up to one
+    /// positive factor and an angle of [`SMOOTH_CUT`], at every parameter of the cut: shown from
+    /// the control points ([`NurbsSurface::leg_factor`]), for a net whose end rows are one
+    /// curve.
+    fn smooth_at_cut(&self, axis: ParamAxis) -> bool {
+        let last = match axis {
+            ParamAxis::U => self.points().nrows() - 1,
+            ParamAxis::V => self.points().ncols() - 1,
+        };
+        let legs = self.legs(axis, 0, 1).zip(self.legs(axis, last, last - 1));
+        legs.is_some_and(|(start, end)| self.leg_factor(&start, &end).is_some())
+    }
+
+    /// The one positive factor by which the partial before a row of the net is the partial
+    /// after it times the ratio of the knot spans, up to an angle of [`SMOOTH_CUT`] at every
+    /// parameter across; `None` where the control points do not show one. `after` and `before`
+    /// are the row's [`NurbsSurface::legs`] on its two sides.
+    ///
+    /// With `P`, `w` the row and `Q`, `x` the next one, the partial after it is `(p / span) sum
+    /// B_j x_j (Q_j - C) / w(v)`, `C` the point. Its sum is `sum B_j (E_j + m_j w_j (P_j - C))`
+    /// with the legs `E_j = x_j (Q_j - P_j)` and `m_j = x_j / w_j`, and the `m` part is zero
+    /// where `m` is one number for all `j`. So the two partials are in proportion where every
+    /// leg before is `k` times its leg after to [`SMOOTH_CUT`] of its length, and the `m`
+    /// before less `k` times the one after is one number to rounding. A column with no leg on
+    /// either side (a pole of the net) asks nothing.
+    fn leg_factor(&self, after: &[(Vec3, f64)], before: &[(Vec3, f64)]) -> Option<f64> {
+        let scale = rounding_scale(self);
+        let longest = after
+            .iter()
+            .zip(before)
+            .max_by(|a, b| a.0.0.length_squared().total_cmp(&b.0.0.length_squared()));
+        let (&(a, _), &(b, _)) = longest?;
+        let k = a.dot(b) / a.length_squared();
+        if !(k.is_finite() && k > 0.0) {
+            return None;
+        }
+        let m0 = after
+            .first()
+            .zip(before.first())
+            .map(|(a, b)| b.1 - k * a.1);
+        after
+            .iter()
+            .zip(before)
+            .all(|(&(a, m), &(b, n))| {
+                let apart = (b - a * k).length();
+                let turned = apart <= SMOOTH_CUT * (k * a.length()).min(b.length());
+                let turn = m0.map_or(f64::NAN, |m0| ((n - k * m) - m0).abs());
+                (turned || apart <= scale * (1.0 + k))
+                    && turn <= 1000.0 * EFF_ZERO * (n.abs() + k * m.abs())
+            })
+            .then_some(k)
+    }
+
+    /// Per column of the net's row `row` across `axis`, the leg and the weight ratio
+    /// [`NurbsSurface::leg_factor`] reads towards the neighbouring row `next`, both forwards.
+    fn legs(&self, axis: ParamAxis, row: usize, next: usize) -> Option<Vec<(Vec3, f64)>> {
+        let across = match axis {
+            ParamAxis::U => self.points().ncols(),
+            ParamAxis::V => self.points().nrows(),
         };
         let at = |i: usize, j: usize| {
             let (i, j) = match axis {
@@ -671,18 +755,13 @@ impl NurbsSurface<3> {
             };
             Some((Vec3::from_array(*self.points().get(i, j)?), w))
         };
-        let legs = |row: usize, next: usize, sign: f64| {
-            (0..across)
-                .map(|j| {
-                    let ((p, w), (q, x)) = (at(row, j)?, at(next, j)?);
-                    Some(((q - p) * (sign * x), sign * x / w))
-                })
-                .collect::<Option<Vec<_>>>()
-        };
-        Some([
-            legs(0, 1, 1.0)?,
-            legs(along.checked_sub(1)?, along.checked_sub(2)?, -1.0)?,
-        ])
+        let sign = if next > row { 1.0 } else { -1.0 };
+        (0..across)
+            .map(|j| {
+                let ((p, w), (q, x)) = (at(row, j)?, at(next, j)?);
+                Some(((q - p) * (sign * x), sign * x / w))
+            })
+            .collect()
     }
 
     /// The domain's length along `axis` where [`NurbsSurface::with_period`]'s proof holds.
