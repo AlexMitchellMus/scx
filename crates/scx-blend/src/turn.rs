@@ -11,6 +11,7 @@
 //! | pin (`fillet_geom/p4.rs`, `blend_corner`) | here |
 //! |---|---|
 //! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled |
+//! | `blend_corner::exact_mitre_curve`, then the same march, for two chamfers whose faces are analytic | [`exact_mitre`] with [`section`] (row `PF901`): the closed form the two surfaces meet in, else the march |
 //! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | refused at the route ([`closes`]): row `BL22b`'s |
 //!
 //! **Why the nets.** A procedural blend face evaluates as its net (the face *is* the net, the
@@ -47,11 +48,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_ssi::SsiError;
+use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{ExactRound, Section, Size};
 use scx_surface::{
-    CurveKind, Cylinder, Definition, PcurveAim, PcurveError, PcurveFitError, Plane, Surface,
-    SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
+    Closed, CurveKind, Cylinder, Definition, PcurveAim, PcurveError, PcurveFitError, Plane,
+    Surface, SurfaceError, SurfaceKind, Torus, fit_pcurve, pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -75,6 +77,30 @@ fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
 /// bound. Read at the route, off the plan's traces; the solve checks the same ends again.
 pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| s.exact.iter().all(Option::is_none) && s.close)
+}
+
+/// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
+/// here: the two rails beside the sharp edge leave their supports at one point, and the two
+/// faces are either both nets ([`net_mitre`], as [`closes`] reads it) or both analytic, one
+/// of them a cone or a plane ([`exact_mitre`], row `PF901`). A net with an analytic face has
+/// no solve yet.
+pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    sides(body, plan, corner).is_some_and(|s| {
+        s.close
+            && match s.exact {
+                [None, None] => true,
+                [Some(a), Some(b)] => chamfered([&a, &b]),
+                _ => false,
+            }
+    })
+}
+
+/// Whether one of two analytic faces is a cone or a plane: no circular round is either, so
+/// the face is a chord's or a chamfer's.
+pub(crate) fn chamfered(faces: [&ExactRound; 2]) -> bool {
+    faces
+        .iter()
+        .any(|f| matches!(f, ExactRound::Cone(_) | ExactRound::Plane(_)))
 }
 
 /// Whether the turn at `corner` is a crossed one (row `PF35`, the pin's regular 4x2 bevel
@@ -637,7 +663,7 @@ fn traced_mitre(
 }
 
 /// The crossing of shared rails `a` and `b`, by alternating feet from `a`'s end nearer
-/// `near`; with the gap left between the last two feet.
+/// `near`, then along their tangents where that runs out; with the gap left between the last two feet.
 fn crossing(
     a: &FaceRail,
     b: &FaceRail,
@@ -660,9 +686,36 @@ fn crossing(
         let g = (pa - pb).length();
         p = pa + (pb - pa) * 0.5;
         if !(g < gap) {
-            break;
+            return Ok((p, gap));
         }
         gap = g;
+    }
+    // rails that cross at a shallow angle close slowly that way: on to where their tangents
+    // pass, while that brings the feet nearer
+    for _ in 0..16 {
+        let (ta, _) = rail_foot(a, p, budget, stop)?;
+        let (tb, _) = rail_foot(b, p, budget, stop)?;
+        let [ja, jb] = [(a, ta), (b, tb)].map(|(r, t)| r.curve.jet::<1>(t, Approach::Above));
+        let (u, w, d) = (ja.d[0], jb.d[0], jb.point - ja.point);
+        let (uu, uw, ww) = (u.dot(u), u.dot(w), w.dot(w));
+        let det = uu * ww - uw * uw;
+        if !(det > 0.0) {
+            break;
+        }
+        let (k, l) = (
+            (d.dot(u) * ww - d.dot(w) * uw) / det,
+            (d.dot(u) * uw - d.dot(w) * uu) / det,
+        );
+        let (qa, qb) = (ja.point + u * k, jb.point + w * l);
+        let q = qa + (qb - qa) * 0.5;
+        let (ta, _) = rail_foot(a, q, budget, stop)?;
+        let (tb, _) = rail_foot(b, q, budget, stop)?;
+        let (pa, pb) = (a.curve.point(ta), b.curve.point(tb));
+        let g = (pa - pb).length();
+        if !(g < gap) {
+            break;
+        }
+        (p, gap) = (pa + (pb - pa) * 0.5, g);
     }
     Ok((p, gap))
 }
@@ -1459,8 +1512,64 @@ fn end_exact(
     Ok(())
 }
 
-/// Solves the turn mitre at `v` of two analytic rounds on one curved support, `[a, b]`
-/// (row `NP1`; [`exact_turn`] routes it), the pin's `calc_nx2_vert_fillet_x_fillet`: the
+/// The closed-form section of chamfer faces `f` between `ends` (the side point and the shared
+/// rails' crossing), and its run between them. `None` where the two surfaces have none.
+///
+/// Two surfaces can meet in several pieces (a cone's two nappes, two conics). The one taken
+/// has both ends on it within `reach`, and is on the two faces between them. A cone or
+/// cylinder chamfer's rails are circles about its axis, so its face is the surface between
+/// two heights along the axis. A height is a linear function along a conic: it turns once on
+/// a parabola or on a branch of a hyperbola, and twice, half a turn apart, on an ellipse. So
+/// where the curve climbs the same way at both ends of a run under half a turn, it climbs all
+/// along it, and is between the two rails.
+fn section(
+    f: [&BlendFace; 2],
+    ends: [Point3; 2],
+    reach: f64,
+    res: Resolution,
+) -> Option<(Curve, Extent1d)> {
+    let [fa, fb] = f;
+    let (da, db) = (face_box(fa)?, face_box(fb)?);
+    let (sa, sb) = (&fa.surface, &fb.surface);
+    let Closed::Solved(Intersection::Pieces { curves, .. }) =
+        analytic::intersect(sa, &da, sb, &db, [Accuracy::ZERO; 2], res)
+    else {
+        return None;
+    };
+    let axes = f.map(|f| match &f.surface {
+        Surface::Cone(c) => Some(c.frame().z().as_vec()),
+        Surface::Cylinder(c) => Some(c.frame().z().as_vec()),
+        _ => None,
+    });
+    curves.into_iter().find_map(|piece| {
+        let curve = piece.curve;
+        let mut at = [0.0; 2];
+        for (t, p) in at.iter_mut().zip(ends) {
+            let foot = *curve.invert(p, None).ok()?.foot();
+            if !(foot.distance <= reach) {
+                return None;
+            }
+            *t = foot.at;
+        }
+        let [t0, t1] = at;
+        let over = if curve.domain().period().is_some() {
+            crate::corner::short_arc(t0, t1)?
+        } else {
+            Extent1d::new(t0.min(t1), t0.max(t1)).filter(|o| o.length() > 0.0)?
+        };
+        let [d0, d1] = [over.min(), over.max()].map(|t| curve.tangent_dir(t, Approach::Above));
+        let (d0, d1) = (d0?.as_vec(), d1?.as_vec());
+        axes.iter()
+            .flatten()
+            .all(|z| d0.dot(*z) * d1.dot(*z) > 0.0)
+            .then_some((curve, over))
+    })
+}
+
+/// Solves the turn mitre at `v` of two analytic faces, `[a, b]`: two chamfers
+/// ([`chord_turn`], row `PF901`) on the closed form their surfaces meet in ([`section`]),
+/// and where they have none, or the faces are two rounds on one curved support (row `NP1`;
+/// [`exact_turn`] routes it), on the pin's `calc_nx2_vert_fillet_x_fillet`: the
 /// two round surfaces marched (`srf_srf_intersection`, [`crate::rib_march`]) from the side
 /// point, where both side rails leave across the sharp edge, to the shared rails' crossing,
 /// where the rounds touch on the shared support (a tangent end, closed by a chord). The
@@ -1501,6 +1610,24 @@ pub(crate) fn exact_mitre(
     let (c, gap) = crossing(a0, b0, x, budget, stop)?;
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
+    }
+    if let (Some(ea), Some(eb)) = (&fa.exact, &fb.exact)
+        && chamfered([ea, eb])
+        && let Some((curve, over)) = section([fa, fb], [x, c], reach, res)
+    {
+        return end_exact(
+            body,
+            all,
+            v,
+            [a, b],
+            &curve,
+            over,
+            None,
+            reach,
+            res,
+            budget,
+            stop,
+        );
     }
     let (m, sampled) = march_rounds([fa, fb], [x, c], reach, res, budget, stop)?;
     end_exact(
