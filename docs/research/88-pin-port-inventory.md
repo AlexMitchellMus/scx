@@ -22326,6 +22326,34 @@ The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
 
+## Fix GuideLost as built (12-04): guided chains follow mending
+
+Forms slice 6 put display guides into a face's triangulation as slit constraints
+(`scx_tess::guided::FaceGuides::place`), kept their chains of point indices outside the
+face's `Points`, and read them back after `curved::refine` with `TessDefect::GuideLost` when
+a piece was not a run of triangle sides. That defect could be reached on valid input:
+- `refine`'s fold mending takes inner points out the first time (`curved::drop_inner`, then
+  `Points::drop`). That renumbers every later point and the segments, but not the chains, so
+  a guide past a dropped point named the wrong points.
+- Mending again (`curved::unfold`'s cut) and `split_apart` can cut a slit at its `uv` middle.
+  The chain lost that side, and the middle, rounded into `xy`, need not lie exactly on the
+  piece for `on_piece` to find it.
+
+The chains now live in `Points::guides`. `Points::drop` renumbers them with the segments, and
+`curved::split` puts the middle into them (`curved::split_chains`, shared with the walk's own
+crossing split). Each piece then stays triangle sides by construction:
+- the CDT cuts a segment only at a point exactly on it, which `on_piece` finds by the same
+  predicate in the same `xy`;
+- centroids land inside triangles;
+- no segment end is taken out.
+
+The remaining `GuideLost` sites are this crate's own faults; `FaceGuides::collect` says why. A
+face whose points pass `u32`'s indices is now refused as `TessRefusal::FaceTooFine`, as
+`refine` already refuses it, instead of `GuideLost`.
+
+Not a pin port: the pin constrains a finished mesh (`constrain_existing`) and has no such
+step. Test: `curved::tests::guides_follow_points_taken_out_and_sides_cut`. **Sampled.** None.
+**Solidcore bugs.** None.
 
 ## curve port slice 6 as built (12-04): blend curves and end deformation
 
