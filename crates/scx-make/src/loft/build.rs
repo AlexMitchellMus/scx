@@ -522,6 +522,35 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// The open sheet of `skin`'s walls alone, with no caps: each wall's first and last rows
+    /// are the sheet's boundary (the pin's skin primitive without `cap`).
+    pub(super) fn sheet(
+        &self,
+        doc: Document,
+        skin: &NurbsSurface<3>,
+    ) -> Result<(Brep, Vec<FaceId>), MakeError> {
+        let dom = skin.domain();
+        // Wall `j`'s part of every section is over `[j, j + 1]`.
+        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
+        let mut asm = Assembly::one_sheet(&doc)?;
+        let Cells { faces: walls, .. } = Grid {
+            skin,
+            us: &us,
+            vs: &[dom.y_min(), dom.y_max()],
+            round: true,
+            across: false,
+            points: Points {
+                rows: [None, self.apex],
+                columns: [None, None],
+            },
+            flat: None,
+        }
+        .write(&mut asm)?;
+        Ok((asm.finish()?, walls))
+    }
+}
+
 /// The skin through `wires` at the parameters `v` that leaves and reaches the `placed` sections
 /// by `ends`.
 fn skin_between(

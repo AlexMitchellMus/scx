@@ -594,3 +594,59 @@ fn prism_faces_record_is_by_region() {
         .collect();
     assert_eq!(shells.len(), shapes.len());
 }
+
+/// The closed polygon through `pts`.
+fn polygon(pts: &[[f64; 2]]) -> Vec<Seg> {
+    pts.iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&s, &e)| Seg::Line { start: s, end: e })
+        .collect()
+}
+
+/// From the pin's `a_step_shorter_than_the_loop_tolerance_keeps_its_loop_whole` and
+/// `a_curve_is_a_short_segment_only_where_all_of_it_lies_near_its_start` (#24346): a step of
+/// 2e-4 in an edge, and a corner rounded by an arc of radius 2e-5, keep their loop whole, one
+/// solid whose volume and area are the closed form's. Here a loop is never split at a point it
+/// passes twice, so there is no short run to keep together; segments past the resolution are
+/// the region's own.
+#[test]
+fn a_short_step_or_a_tiny_round_keeps_its_loop_whole() {
+    let h = 2e-4;
+    let stepped = Shape {
+        loops: vec![polygon(&[
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, h],
+            [60.0, h],
+            [60.0, 20.0],
+            [0.0, 20.0],
+        ])],
+    };
+    let r = 2e-5;
+    let mut round = polygon(&[[r, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, r]]);
+    round.pop();
+    round.push(Seg::Arc {
+        centre: [r, r],
+        start: [0.0, r],
+        end: [r, 0.0],
+        ccw: true,
+    });
+    let rounded = Shape { loops: vec![round] };
+    for (shape, n) in [(stepped, 6), (rounded, 5)] {
+        let m = prism(
+            &regions(core::slice::from_ref(&shape)),
+            &plain(),
+            Span::new(mm(0.0), mm(2.0)),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_solids(&m.body, 1);
+        assert_eq!(counts(&m.body), (2 + n, 3 * n, 2 * n));
+        let (v, a) = closed_form(core::slice::from_ref(&shape), 2.0);
+        let (gv, ga) = volume_area(&m.body, Point3::ORIGIN);
+        assert!(
+            rel(gv, v) < 1e-12 && rel(ga, a) < 1e-12,
+            "{gv} {v} {ga} {a}"
+        );
+    }
+}
