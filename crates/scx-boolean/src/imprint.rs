@@ -99,6 +99,10 @@ pub(crate) struct Imprint {
     /// was placed on through its foot ([`FaceFace::feet`]), ascending: the result records
     /// them [`Basis::Sampled`] ([`Imprint::record_sampled`]).
     pub(crate) sampled: Vec<(EdgeId, bool)>,
+    /// For each face pair of [`FaceFace::sampled`], the proof it owes and the draft edges to
+    /// record it on, the nearest to the answer first: the pair's sections, then the pieces of
+    /// the two faces' boundary edges.
+    pub(crate) pairs: Vec<(Owed, Vec<EdgeId>)>,
 }
 
 impl Imprint {
@@ -106,7 +110,7 @@ impl Imprint {
     /// [`Basis::Sampled`] owing [`Owed::NurbsEdgeFoot`], its accuracy kept (none is zero,
     /// the same reach): the result was built from a point placed on it unproven, as the pin
     /// builds it (80 `BO23k` as built). Run last, just before the draft is finished, so no
-    /// test of the operation reads the records.
+    /// test of the operation reads the records. Then each of [`Imprint::pairs`], on one edge.
     pub(crate) fn record_sampled(&mut self) {
         for &(id, ranged) in &self.sampled {
             let Some(e) = self.draft.edge_mut(id) else {
@@ -121,18 +125,56 @@ impl Imprint {
                     owed: Owed::NurbsEdgeFoot,
                 }
             };
-            e.accuracy = Some(Arc::new(match e.accuracy.as_deref() {
-                Some(r) => Recorded {
-                    acc: r.acc,
-                    basis: sampled.join(r.basis),
-                },
-                None => Recorded {
-                    acc: Accuracy::ZERO,
-                    basis: sampled,
-                },
-            }));
+            e.accuracy = Some(owing(sampled, e.accuracy.as_deref()));
+        }
+        for (owed, edges) in &self.pairs {
+            record_pair(&mut self.draft, *owed, edges);
         }
     }
+}
+
+/// Records a sampled face pair's `owed` on the first of `edges` the draft still holds, or
+/// of the whole draft where it holds none. An edge keeps one owed proof, so one that owes
+/// another is passed over while there is an edge that owes none; a pair one of `edges`
+/// already records is left as it is.
+fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
+    let of = |id: EdgeId| {
+        let e = draft.edge(id)?;
+        Some((id, e.accuracy().and_then(|r| r.basis.owed())))
+    };
+    let near: Vec<_> = edges.iter().copied().filter_map(of).collect();
+    if near.iter().any(|&(_, o)| o == Some(owed)) {
+        return;
+    }
+    let all = || draft.edges().filter_map(|e| of(e.id()));
+    let free = |o: &(EdgeId, Option<Owed>)| o.1.is_none();
+    let Some((id, _)) = near
+        .iter()
+        .copied()
+        .find(free)
+        .or_else(|| all().find(free))
+        .or_else(|| near.first().copied())
+        .or_else(|| all().next())
+    else {
+        return;
+    };
+    if let Some(e) = draft.edge_mut(id) {
+        e.accuracy = Some(owing(Basis::Sampled { owed }, e.accuracy.as_deref()));
+    }
+}
+
+/// The record `r` with `sampled` joined to its basis and its accuracy kept (none is zero).
+fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
+    Arc::new(match r {
+        Some(r) => Recorded {
+            acc: r.acc,
+            basis: sampled.join(r.basis),
+        },
+        None => Recorded {
+            acc: Accuracy::ZERO,
+            basis: sampled,
+        },
+    })
 }
 
 /// `b`'s pieces that run along `a`'s, by `b`'s edge and piece index: `a`'s draft edge,
@@ -195,6 +237,11 @@ pub(crate) fn imprint(
             b.face(side, face.id(), &shells, budget, stop)?;
         }
     }
+    let pairs = ff
+        .sampled
+        .iter()
+        .map(|&(faces, owed)| (owed, b.near_pair(ff, faces)))
+        .collect();
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
@@ -213,6 +260,7 @@ pub(crate) fn imprint(
     sampled.dedup();
     Ok(Imprint {
         sampled,
+        pairs,
         draft: b.draft,
         pieces: b.pieces,
         cuts,
@@ -300,6 +348,24 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
+    /// The draft edges of the sections of `faces`, then of the two faces' boundary edges.
+    fn near_pair(&self, ff: &FaceFace, faces: [FaceId; 2]) -> Vec<EdgeId> {
+        let sections = ff.sections.iter().zip(&self.sections);
+        let mut out: Vec<EdgeId> = sections
+            .filter(|(s, _)| s.faces == faces)
+            .map(|(_, &e)| e)
+            .collect();
+        for (side, face) in Side::BOTH.into_iter().zip(faces) {
+            let Some(face) = self.ops.of(side).face(face) else {
+                continue;
+            };
+            let uses = face.loops().flat_map(scx_brep::Loop::uses);
+            let pieces = uses.filter_map(|u| self.edges.get(&(side, u.record().edge)));
+            out.extend(pieces.flatten().map(|p| p.edge));
+        }
+        out
+    }
+
     /// The draft vertex of each merged point, and a copy of each other vertex of `b`.
     fn vertices(&mut self, found: &Interference) -> Result<(), BooleanError> {
         let one = Side::B.operand();
