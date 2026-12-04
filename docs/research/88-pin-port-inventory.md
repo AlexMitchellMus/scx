@@ -8284,7 +8284,7 @@ The seven fillet fixes of the pin move PM1-8c (research 80), each with a truth t
 
 **#25646, Open.** A round on a leaning slot's end arc should name the wall's tip radius as `TooLarge{fits}`. scx does not round a lofted slot's top edges at any size or lean: an end arc alone stops undecided at its tangent ends, and the whole top loop fails its rail series near the arc's end (`Rail NoSeries`). Test ignored as Open.
 
-**#25385, Open.** The ledge twin's roll-over in one call (and where a corner of three picks loses its split) is not ported; scx refuses at V with `ViaSetback{Ball, Crowded}` (research 81 inventory class N). Both tests ignored as Open; `edge::may_cover` stays unmapped with it.
+**#25385, Open.** (12-04: the roll-over in one call is built, "PF901 group 9 as built"; only the corner of three picks is still open.) The ledge twin's roll-over in one call (and where a corner of three picks loses its split) is not ported; scx refuses at V with `ViaSetback{Ball, Crowded}` (research 81 inventory class N). Both tests ignored as Open; `edge::may_cover` stays unmapped with it.
 
 **Cost.** `instructions:u`, release, one pinned core.
 
@@ -9646,7 +9646,7 @@ The three ratios to the pin count all of the case's calls, the check and the jud
 
 **Deferred.**
 - PF527: a round 1e-5 to about 4e-3 over the chamfer (the pin's own 1.3e-5 to 2.5e-5) refuses `Crease { cause: Boolean(Defect(Build)) }`: the box's corner at the chamfer's foot lies on the round's cylinder within tolerance (`g^2 / 2r`). It was a wrong body on main; the test accepts a refusal there but never a wrong body.
-- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, refused `BL9: blend_corner Turn`): `split_end_rail` and `curved_split_end_support` (a bevel end split on a curved support, else `SplitEndSupportNotPlanar`) come with that Turn corner.
+- PF528: #23831's chamfer corner on the cove (`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9`, with `split_end_rail` and `curved_split_end_support`): built since 12-04 ("PF528 as built").
 
 **Tests.** New `scx-blend/tests/pin_fixes_ng11.rs`: `a_round_a_hair_larger_than_the_chamfer_beside_it_builds` (r 0.7, 0.8, 0.81, 0.9, 1.3, 1.8 to the closed form at rel 1e-9; the pin's hair radii built to it or refused), `rounds_either_side_of_a_notch_in_one_chamfered_edge_build` and `rounds_on_the_upright_edges_of_a_sealed_cavity_fill_its_corners` (WR-24294, the pin's own test: volume and counts, one round and four). The pin's #23831 tests are case files, replayed by the fillets difftest group.
 
@@ -12778,33 +12778,33 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows; 28 since group 12.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
 | Group | Cases | scx refusal | Solidcore function | Nearest scx code | Size | Row |
 |---|---|---|---|---|---|---|
 | 1. Cone ring ends | 20531 10 degrees #3, 30 degrees #3 | `RibTrace`, e10 on f4: a region of size 0 at (-3.999, 103.982, 1.921), on the cylinder of radius 104 | `fillet_geom/p3.rs:610`, its FilletXSideFace arm (inf) | geom.rs `cut_pieces` | S to M | PF894, built 12-04 ("PF894 as built"): the cause was in `end_box`, not in the intersection |
-| 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `session/trim_at_creases.rs:2212 trim_sheet_into`; `fillet_overflow.rs:147, 207` | scx-ssi `analytic/section.rs` and `general` | M | PF895 |
+| 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `fillet_geom/p1.rs:2854 two_pnts_intersection` (9-5 profiled, the other not) | scx-ssi `analytic/nodal.rs` | M | PF895, built 12-04 ("PF895 as built") |
 | 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
-| 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stops first at `End(AtSmooth e11)`, v8 | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
+| 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stopped first at `End(AtSmooth e11)`, v8, and is built since 12-04 ("PF895 as built") | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
 | 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` took planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | built | PF901 group 8 as built |
-| 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
+| 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | `rollover/ledge.rs` | built | PF901 group 9 as built |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
 | 12. A tangent bore's chamfer | 14283 #3 | built since 12-04 ("PF901 group 12 as built"). It was `RunOut`, e17 on f1 | `fillet_corner/topology/end_corners.rs:430 make_degenerate_corner_topology`, from `fillet_executive/session.rs:10244` (traced; `tangent_end_rib` is not reached) | trace.rs `march`, `closing` | M | PF901 |
-| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
-| 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
+| 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | built, "PF901 group 13, 851 as built" and "PF528 as built" |
+| 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2290 c3_exact_by_class`, then `fillet_exact.rs:1852 calc_exact_fillet_geom` (traced; `c3_trace_start` is not reached) | trace.rs `starts`, closed.rs | built | PF901 group 14 as built |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs`, `blend_setback.rs` (run) | planar_fill.rs, corner.rs | built | PF901 group 16 as built |
 | Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
 PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
 
-**Solidcore's answers.** Five had no independent volume: 12034, 16654, 22151 (it has one since 12-04, "PF901 group 8 as built"), 4143 (likewise, "PF892 as built") and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
+**Solidcore's answers.** Five had no independent volume: 12034, 16654, 22151 (it has one since 12-04, "PF901 group 8 as built"), 4143 (likewise, "PF892 as built") and the g2 mixed corner. 4365 agreed only with an earlier trial build of ours, and has one since 12-04 ("PF901 group 14 as built"). The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
 
 ### The 23831 chamfer over the cove
 
@@ -13857,7 +13857,7 @@ Sampled: none added. Solidcore bugs: `bug:capsule-shell-bridges-split-dome`, alr
 
 ## PF901 group 13, 851 as built (12-04)
 
-`851-chamfer-arc-and-top-front-2#3` was refused `BL9: blend_corner Turn`. Its arc's chamfer is a cone and its front's a plane, and `turn::closes` took two nets only. The mitre is a parabola. 23831's chamfer #9, the group's other case, is PF528's and has its own branch.
+`851-chamfer-arc-and-top-front-2#3` was refused `BL9: blend_corner Turn`. Its arc's chamfer is a cone and its front's a plane, and `turn::closes` took two nets only. The mitre is a parabola. 23831's chamfer #9, the group's other case, is in "PF528 as built".
 
 **What changed (`turn.rs`, `corner.rs`).**
 - `chord_turn` also routes two analytic chamfers, one of them a cone or a plane, whose side rails leave at one point. A net with an analytic face, and side rails that end apart, are refused as before.
@@ -13887,9 +13887,66 @@ The body is 4.2e-7 over the integral because the arc's top rail has radius 22.99
 
 A march of a net with an analytic face was tried for 1080 and taken out. The case does not reach it, and `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges#3`, exact on its flattened body, came out sampled, because a corner that routes is not flattened.
 
-**Cost.** Instructions on one machine, main against the branch: all fillets cases 2,618G and 2,616G; the case 0.56G (refused) and 0.79G (built, checked and measured); 1080 1.448G both; the 5835 chamfers 3.980G and 3.981G. The case was not measured against solidcore.
+**Cost.** Instructions on one machine, main against the branch: all fillets cases 2,618G and 2,616G; the case 0.56G (refused) and 0.79G (built, checked and measured); 1080 1.448G both; the 5835 chamfers 3.980G and 3.981G. Against solidcore, on one machine and for the operation alone: solidcore 9.863G, scx 0.526G (0.05 times).
 
 **Sampled.** No new site and no new tag. Two cones not as steep as each other reach the march's `Owed::RibTrace`; no corpus row does. Solidcore bugs: none.
+
+## PF528 as built (12-04)
+
+`23831-chamfer-chain-folds-onto-a-step-over-a-cove#9` was refused `BL9: blend_corner Turn`. It chamfers the side edge of the step and the chain that runs over the step, the cove and the wall. At the corner where the two meet, the step's side ends on the cove. The two chamfers share no support there. It is built now. Two refusals stood in the way, one behind the other.
+
+**The turn (`turn.rs`).** The side edge's chamfer (edge 2) is analytic and lies between the side face and the cylinder under the step. The chain's (edge 22) is a net between the slope and the cove. The cove and that cylinder are one surface in two records, 9.3e-13 apart.
+- `stepped` takes a corner of one analytic chamfer and one net, whose supports beside one of the two other edges are one surface and beside the other are the net's plane. "One surface" is proved: one record, or two cylinders no further apart over both faces than the approximation tolerance. The unit test is just inside and just outside, in the axes and in the radii.
+- `stepped_mitre` ends each chamfer on two ribs, as solidcore's `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs:945`) does. On the one surface, the net's rail runs on to the analytic chamfer, and the piece run on cuts that chamfer's support (`split_end_rail`). On the plane, the analytic chamfer runs on and the plane cuts it (`curved_split_end_support`). Between the two cuts is the seam of the two chamfers, marched by `march_rounds`, as solidcore takes it from `srf_srf_intersection`.
+- A chamfer cut by the other's support ends on `FaceEnd::SideCut`, which now also carries how far at most the cut stands from its two pcurves. The net's is 5e-6, and each use records it.
+- `insert::refuse_ends` refuses a run that leaves its faces unsettled. It lets a run pass at a corner that `stepped` takes, and at no other. `a_turn_on_a_shared_face_with_unsettled_runs_is_refused` is a turn with unsettled runs of another kind, and it stays refused.
+
+**The join (`plan.rs` `onto_links`).** At the join of edges 22 and 31, edge 31's rail crosses the smooth edge between the wall and the cove at (11.6229, -4.9, 29.9629), before the two links meet. It rolls on to the next link's face there. The plain plan doesn't read crossings onto analytic faces, so the run was unsettled. An unsettled run is now read once more with those crossings, and is settled only where each of them leads to a face that the chain's next link borders. Where the chain ends at the open end there is no next link, and nothing is read again. Otherwise the refusal stands as before.
+
+**Setbacks on a roll-on piece (`trace/roll_on.rs`), a fix found on the way.** Where the chain holds equal setbacks at every station, its planar runs keep them by their offsets. The piece that rolls on to the next link's round was traced at those offsets, and they aren't its own. The piece now holds the next link's setbacks. `a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join` leans a block's wall by ±4, ±0.1, ±0.01 and ±0.001 and not at all. The removed volume lies on one curve through all nine. Before, leans one way were a `Loop` defect.
+
+Twelve calls of the fillets cases that main builds have a roll-on piece from row BL47b. None of their chains holds setbacks, so the fix doesn't reach them, and their volumes are the same to the six decimals the run prints:
+
+| Call | Before and after | Solidcore |
+|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` | 49780.532201 | 49780.532201 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 49712.428155 | 49712.428155 |
+| `22151-fillet-wing-cusps-tangent-chain-r2#5` | 121980.822988 | 121980.822773 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25` | 7931.916689 | 7931.916688 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 13992.239485 | 13992.239485 |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5` | 9584.053995 | 9584.053910 |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5` | 9484.870775 | 9484.870282 |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5` | 9368.953581 | 9368.952303 |
+| `report-peg-front-and-concave-rounds-together-r2#5` | 9399.383266 | 9399.383181 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 9305.429629 | 9305.429136 |
+| `report-peg-step-front-and-concave-rounds-together-r2#5` | 9399.383266 | 9399.383181 |
+| `report-round-branch-tube-under-flange-ledge#20` | 264541.685039 | 264541.685039 |
+
+**The volume.** 33218.773339597. Solidcore's is 33218.773339597 too, and the independent integral ("The 23831 chamfer over the cove") is 33218.7733397. The body passes the full check and the contract.
+
+**Faces.** scx has 19 faces, 46 edges and 29 vertices, and solidcore 18, 43 and 27. The boundary is the same. Solidcore has one chamfer face from the seam to the section where the rail crosses the smooth edge, from (11.6229, -4.9, 29.9629) to (12.33, -3.9, 30.67). scx has two there, edge 22's chamfer and edge 31's roll-on piece, with a section between them at the join. Both have the same two supports, the cove and the slope, so they lie on one surface, held as two nets. They aren't merged because scx makes one face of each run, each net with its own certificate, and a roll-on piece is a run. That is one more face, three more edges and two more vertices.
+
+**Edges 22 and 31 alone** were refused, `EndFaces` at the step, on this part as rebuilt in the test. Solidcore builds them at 33229.355110949524 at size 1, with 16 faces, 38 edges and 24 vertices. PF937 builds them up to 0.8 ("PF937 as built" below); from about 0.85 they're still refused, row PF953.
+
+**Also seen, not followed up.** On the same part with the cove merged into one cylinder face, the four-edge chamfer is still refused `Turn` at vertex 1. On the part as scx's own union leaves it, the step's 4 mm chamfer is refused `Unrolled Partway`. Solidcore hasn't been run on either body.
+
+**Count rows.** One moves for this branch: #9, to built, sampled.
+
+**Cost** (`instructions:u`, release, one core). The operation alone is 0.509G and solidcore's 0.481G on the same machine, 1.06 times. Both calls of the case, checked and measured, went from 0.371G (#9 refused) to 0.884G.
+
+The second read of an unsettled run, over all the cases of a family, main 145098129 against the branch on it. The first version read every unsettled run again, and the two chamfers that run into a post's foot cost 14% more. They end there with no next link, and since the check for one they cost the same as main.
+
+| Cases | Main | Branch | Change |
+|---|---|---|---|
+| `24060`, `24691` (no next link) | 0.515G | 0.515G | 0.0% |
+| `851` | 6.235G | 6.235G | 0.0% |
+| `1207` | 32.118G | 32.121G | +0.01% |
+| `18823` | 273.069G | 273.097G | +0.01% |
+| `report-peg` | 65.683G | 65.670G | -0.02% |
+| `report-fillet-concave` | 49.152G | 45.949G | -6.5% |
+| `1080`, `5835` | 10.261G | 10.261G | 0.0% |
+
+**Sampled.** One new way to a site that was there: the seam is `march_rounds`' curve under `Owed::RibTrace`, whose doc now names it. Solidcore bugs: none.
 
 ## PF892 as built (12-04), with PF766 and PF891
 
@@ -14756,7 +14813,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 **Sampled.** No site. Solidcore bugs: none.
 
-**Cost** (user instructions, the same binary but for the call; main 02a8c547a, whose kernel the loops pass does not touch).
+**Cost** (user instructions, the same binary but for the call; main 02a8c547a, whose kernel the loops pass does not touch). The overlap rule was changed after these figures were taken (from within the sum of the two allowances to within the wider one), and they were not taken again.
 
 | | Main | Branch, no call | One ask per body | The suites' call, reordered asks in |
 |---|---|---|---|---|
@@ -14896,6 +14953,161 @@ The round is as on main: this branch changes nothing in the blend. It was 159.4G
 
 **Open.** The proof above. PF918 (a G2 round). PF908 (`Offset::new` refuses the half round as `Collapses`, wrongly). The blend's own cost, PF743.
 
+## PF901 group 9 as built (2026-12-04)
+
+The ledge Roll-over (solidcore #10876 and #16286): `10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3`. A convex round `B1` ends square on its end face `E` at a cliff, and the concave round `B2`, between `E` and the plane `T` both are cut from, rolls over it.
+
+**What was wrong.** Two things. `B1` alone was refused: its end on the bore was given a straight side, which is off the cylinder. And nothing took the corner of both in two passes.
+
+**What was built.**
+
+1. *The end on a bore.* The end cap's side on a cylinder that the cap's plane cuts square to its axis is the arc it cuts (`insert.rs` `spoke`). An oblique plane cuts an ellipse, which isn't built: the end stays a typed refusal (`InsertError::Loop`), tested.
+2. *The classification* (`rollover/ledge.rs` `ledge`), in the table below. The corner then takes the cusp's two passes (`cusp::roll`).
+3. *The cap is merged into `E`* (`level`). The first pass ends `B1` in `E`'s plane, beyond `E`'s boundary, as a cap beside it. Where two links of a concave chain meet and the faces beside them are planes split by an unasked edge, the later face is proved within the approximation tolerance of the other's plane over its box, rewritten on it and merged. A merge that isn't exact isn't made.
+
+**No second chain code was needed.** The plan was to widen `rollover::concave` from one cylinder to a chain of a line and an arc. With the cap merged, the ordinary pass builds the chain exactly: a cylinder and a torus about `B1`'s axis, ended by the cliff's faces. `concave.rs` is untouched, and so are its bodies.
+
+**The pin's conditions.** `classify_roll_over` (`rollover.rs:133`) against ours. The tests move one thing at a time off a stair that rolls over.
+
+| The pin | Ours | The test that just fails it |
+|---|---|---|
+| a Mixed ring of four edges, not both chamfers | `mixed_ring`, with `beyond` | covered by the cusp's ring of three |
+| the seam is tangent at V, within 10° | `tangent_at(seam)` | the riser's wall leans 9.9° (passes), 10.1° (fails) |
+| the edge beyond isn't tangent at V | `tangent_at(rim)` | none: follows from the others, since `E` is square to `B1`'s edge and the face beyond is smooth with `F1`, which holds that edge |
+| the edge beyond isn't concave | `character(rim)` | none, for the same reason |
+| `T` is a plane | `mixed_ring` | the slab's top is a cylinder |
+| `E` is a plane | `square` | the riser's front is a cylinder |
+| `B1`'s edge is a line | `straight`, which also takes a net proved a line within the tolerance | the slab's wall is a cylinder about an upright axis |
+| `E`'s normal is along `B1`'s edge, within 10° | `square` | the front leans 9.9° (passes), 10.1° (fails) |
+| `F1` is a plane, or a cylinder along `B1`'s edge | `ruled_along` | the slab's wall is a cone |
+
+In its `blend.rs` `roll_over` the pin also refuses a concave chain that doesn't meet the cliff and concave rounds of different sizes. Ours refuses the second the same way. For the first there is no separate test: the second pass builds or refuses, and the refusal carries its cause (`Unrolled { why: Concave }`).
+
+**Volumes.** scx 43913.831957 on the corpus case, the closed form 43913.83195727927 and the pin 43913.831957. The closed form (the bore's section by Green's theorem, the arc's sweep by Pappus) also holds at r 0.1, 0.5 and 2 in `tests/ledge.rs`. All pass the full check.
+
+**Topology.** The pin's body keeps an edge from the first pass's end W to the cliff point S, between two pieces of the bore's wall. Ours has no vertex at W: the bore's seam with the flat wall is one edge from its far end to S, and S has three edges. The solid is the same.
+
+**Order.** Both edges in one ask, in either order, as one ask each, and the chain as its own later feature on `B1`'s body give the same solid (`a_ledge_rolls_over_alike_in_any_order`). The concave edge first and the convex one later is refused, as the pin refuses it.
+
+**Where the roll-over doesn't build.** On the stair of four edges with equal rounds of 1 the torus's rail leaves `E` above the corner. Both kernels' second pass refuses. The pin then refuses the corner. scx keeps the answer its ordinary pass gave: `B1` ends on `B2`, at 3000 + (1 - π/4)(10 r2² - (10 - r2) r1²), which is right and is tested.
+
+**Every row.** In the fillets group the corpus row above is the only one that changes, from `unsupported End(AtSmooth)` to built. `blend_replay`'s outcomes are the same. Step 1 changes or builds no other corpus case.
+
+**Tests.** Added: `a_ledge_fails_each_of_the_pin_s_conditions_alone` and the five of `tests/ledge.rs`. The pin's, in `tests/pin_move_pm1_8c.rs`: `a_ledge_twin_of_four_edges_rolls_over_in_one_call` (it was ignored as Open), `a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round`, `a_ledge_twin_whose_roll_over_does_not_build_keeps_its_answer`, `a_stair_whose_riser_overhangs_the_wall_is_not_rolled_over`, `an_oversized_ledge_chain_keeps_its_refusal`, `a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal`, `a_pocket_floor_with_rounded_corners_is_rounded_as_before`. `a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split` stays ignored, for the split at C. Not ported: three that read the kernel session's own state (`only_an_overflow_across_the_cliffs_rim_at_v_is_the_roll_overs`, `only_the_corner_at_v_looks_across_the_cliffs_seam`, `only_the_ledges_chain_is_the_roll_overs_second_pass`), a mass test (`the_ledge_operand_asked_below_its_strips_ends_at_its_floor`) and one of `without_splits_at_picks`, which scx doesn't have (`a_seam_from_a_corner_that_keeps_its_splits_stays_where_the_other_end_s_come_out`). None removed.
+
+**Cost** (instructions, the op alone, group 8 against this).
+
+| | before | after | solidcore's op | ratio |
+|---|---|---|---|---|
+| `10876 r0-5 #3` | 0.061G refused | 0.852G built | 6.058G | 0.14 |
+| the fillets group but for that row, 331 cases | 943.376G | 943.223G | | x1.000 |
+| `blend_replay`, 79 groups | 265.542G | 265.480G | | x1.000 |
+| scx-blend's unit tests, 80 to 81 | 9.100G | 9.370G | | x1.030 |
+| scx-blend's `tests/all.rs`, 481 to 493 run | 5465.7G | 5518.8G | | x1.010 |
+
+The classification costs the calls that don't use it nothing that shows: the largest rises are `20531 round cone end, 10 degree ring` (0.441G to 0.451G, x1.022) and `2708 angled ends` (1.862G to 1.892G, x1.016). The test programs' rise comes with the twelve tests now run and the new unit test.
+
+**Open.** An end cut obliquely on a bore (an ellipse). The corner of three picks that loses its split (#25385).
+
+**Sampled.** No new site and no new tag. Solidcore bugs: none.
+## PF895 as built (12-04)
+
+Group 2 of "The fillet cases solidcore builds and scx refuses": `851-fillet-arc-top-edge-9-5#3` and `851-fillet-arc-top-edge-full-wall-height#3`, which solidcore builds and scx refused with `Crease`, the Boolean's torus and plane `Unresolved`.
+
+**Cause.** The rounded edge lies on a wall that is an arc of radius 21. The wall runs tangent into the back plane y = 0, so the round, a torus of the ball's radius about the wall's axis, touches that plane at its inner equator. A plane tangent there cuts the torus in two arcs that cross at the touch point, a nodal curve. `scx_ssi::general` refuses a crossing node by design, and the closed forms had no answer for the pair.
+
+**Solidcore's function.** The 9.5 case was profiled, the other was not: `calc_corner_edge_geom_with_context_and_error_info` → `srf_srf_intersection_with_context` → `two_pnts_intersection` (`fillet_geom/p1.rs:2854`). `trim_sheet_into`, which the inventory named, is not on that path. So solidcore marches the arc between two known points. scx writes the nodal curve itself, which also serves the Booleans.
+
+The same touch stopped `every-block-cylinder-tangent-concave-arc-r2-partial-chain#3` (group 5), which is built too.
+
+**Built.** `torus_plane` in `scx-ssi`'s `analytic/nodal.rs`. The nodal curve is the rational curve that the module already had for other touching quadrics.
+
+- A plane that touches the torus exactly (decided in exact arithmetic) gets its section: `near` is 0.
+- A plane that only nearly touches it gets the same curve, put under the torus's point whose normal is the plane's, where the true section proves to stand within the tolerance of it. The bound is `sqrt(2 max(d, r) gap) + 2 tilt r` in interval arithmetic, with `d` the hole's radius and `r` the tube's. It is asked also to be a sixteenth or less of both `d` and `r`.
+- Anything further off goes to `general`, as before.
+- The bound is the curve's `near`. A Boolean's edge records it (`CurveToIntersection`, `Interval`), and so does the check's crossing test. The blends' ribs and cuts and the local replacement have nowhere to record it, so they take the exact curves only.
+
+**Volumes.** The truth is V0 = 9591.394099417253 less the sliver that the ball cuts off,
+
+I = ∫ from 21 to 21 + s of ρ asin(21/ρ) (s - sqrt(s² - (ρ - 21 - s)²)) dρ, s = 9.5 and 10.
+
+| Method | 9.5 | Full wall height |
+|---|---|---|
+| ρ = 21 + s(1 - cos t), Simpson, 200 steps | 9065.809594114537 | 9011.120405314528 |
+| the same, 2,000 steps | 9065.809593920063 | 9011.120405089652 |
+| the same, 20,000 steps | 9065.809593920043 | 9011.120405089630 |
+| slices in z, tanh-sinh | the same to 1e-9 | the same to 1e-9 |
+| **truth** | **9065.809593920** | **9011.120405090** |
+| solidcore | 9065.809593920023 | 9011.120405089603 |
+| scx | 9065.809593920038 | 9011.120405089623 |
+| the case file's old truth | 9065.809611486 | 9011.120424705 |
+
+The old truths are the same integral in ρ by 256 equal panels of 20-point Gauss (reproduced to 4e-12 and 2e-12 mm³). The integrand has a square-root end at ρ = 21, which equal panels don't resolve: they are 1.757e-5 and 1.961e-5 mm³ high. `TRUTHS` in `t_fillets.rs` now has the right ones. The case files are as they were.
+
+**The bodies**, faces/edges/vertices:
+
+| Case | scx | Solidcore |
+|---|---|---|
+| `851-fillet-arc-top-edge-9-5#3` | 7/15/10 | 7/15/10 |
+| `851-fillet-arc-top-edge-full-wall-height#3` | 6/12/8 | 6/12/8 |
+| `every-block-cylinder-tangent-concave-arc-r2-partial-chain#3` | 8/18/12 | 9/20/13 |
+
+The last is one blend face in scx and two in solidcore, where the round runs on over the cylinder's seam.
+
+**Rows that moved**, all in `fillets_count.txt`. `booleans_count.txt` and `blend_replay_count.txt` are unchanged.
+
+| Case | Was | Is | scx's volume less solidcore's |
+|---|---|---|---|
+| `851-fillet-arc-top-edge-9-5#3` | unsupported, `Crease` | built, sampled (`NurbsEdgeFoot`) | 1.5e-11 |
+| `851-fillet-arc-top-edge-full-wall-height#3` | unsupported, `Crease` | built, sampled (`NurbsEdgeFoot`) | 2e-11 |
+| `every-block-cylinder-tangent-concave-arc-r2-partial-chain#3` | unsupported, `BL10` `End(AtSmooth)` | built, sampled (`NurbsEdgeFoot`) | -4e-12 |
+| `12060-round-circular-shoulder-between-tangent-walls#0` | built, sampled (`RibTangentEnd`) | built to the truth | 2e-13 |
+| `12060-round-closed-shoulder-at-tangent-seam#0` | built, sampled (`RibTangentEnd`) | built to the truth | 5e-13 |
+| `report-peg-front-and-concave-rounds-together-r2#5` | built, sampled (`RibTangentEnd`) | built, no tag | 8.5e-5 |
+| `report-peg-step-front-and-concave-rounds-together-r2#5` | built, sampled (`RibTangentEnd`) | built, no tag | 8.5e-5 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | built, sampled (`RibTangentEnd`) | built, no tag | 4.93e-4 |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` | recorded as built | built to the truth | 6.1e-7 |
+| `round-slot-back-wall-across-a-rounded-groove-r0-9#25` | recorded as built | built to the truth | 9e-13 |
+
+- The five that lose the tag have a rib along a plane that a torus touches, the same section. Their volumes were right before: they move by 4e-11 mm³ or less. The peg cases have no closed form, and the differences from solidcore are 5e-8 relative or less, as they were.
+- The two slot rows do not move with this change. Main gives the same bodies to the last bit. Their lines were left behind when the case's volume became the last step's truth ("PF900 as built") and these two began to build.
+
+**The full check** (`Scope::Full`) of the ten bodies finds nothing and reads each as a solid. It cannot decide:
+
+- one point each on the two 851 bodies, the order of the faces round the edge that ends at the touch point, 1e-6 of the edge from its end (`RadialOrder`, `Precision`): the round and the wall are tangent there;
+- the pairs with a procedural surface on the peg and slot bodies, as on main.
+
+On main it could not decide the plane and the torus on the two 12060 bodies and the peg bodies either (`Unresolved`). Now it does.
+
+**The Boolean.** A ring and a block that touches its inner equator, `scx-boolean/tests/torus_touch.rs`, faces/edges/vertices. Every volume is the closed form's and solidcore's to 1e-9 relative.
+
+| Operation | scx | Solidcore |
+|---|---|---|
+| intersection | 3/2/1 | 4/5/3 |
+| ring less block | 3/5/3 | 4/7/4 |
+| block less ring | 7/14/9 | 8/17/11 |
+| union | 7/17/11 | 8/19/12 |
+
+**Costs.** Instructions per op (release, one pinned core, setup taken off):
+
+| Case | Main | Branch | Solidcore |
+|---|---|---|---|
+| `851-fillet-arc-top-edge-9-5` | 21.23M, refused | 48.19M | 10.29G |
+| `851-fillet-arc-top-edge-full-wall-height` | 21.22M, refused | 71.57M | 1.03G |
+| `every-block-cylinder-tangent-concave-arc-r2-partial-chain` | 743.5M, refused | 808.1M | 12.86G |
+| `12060-round-circular-shoulder-between-tangent-walls` | 727.6M | 35.94M | 3.761G |
+| `12060-round-closed-shoulder-at-tangent-seam` | 101.3M | 19.41M | 0.879G |
+| `report-peg-front-and-concave-rounds-together-r2` | 9.883G | 9.744G | not measured |
+| `report-peg-step-front-and-concave-rounds-together-r2` | 9.872G | 9.733G | not measured |
+| `report-peg-front-and-concave-rounds-together-r5` | 10.146G | 9.956G | not measured |
+| `1207-fillet-straight-edge-ending-on-boss` (control) | 190.89M | 190.92M | not measured |
+| `every-pocket-rim-edges-r2` (control) | 9.04M | 9.04M | not measured |
+
+The new cases cost at most 7% of solidcore's op. Whole corpora, checks included: `booleans` 5.8766T on main and 5.8766T here (+0.00%), `blend_replay` 660.41G on main and 660.40G here.
+
+**Tests.** `scx-ssi` `analytic/nodal/tests.rs`: the exact touch, a partial tube, and planes just inside and just outside the limit on both sides, square and leaning, in both operand orders, in place and turned and moved. The measured distance of the section from the curve is held against the stated one. `scx-boolean` `tests/torus_touch.rs`: six operations at offsets 0, ±1e-13 and ±2e-12 and turned, with volume, contract and each edge's recorded bound. `fillets_corpus_progress` holds the two rows to the new truths. One changed, scx-blend `rails_cross` `the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow` (PF841), now `a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow`: the arc's two ribs are now exact sections of the round's torus by the bar's sides, so it holds that none is sampled, and PF841's check of marched ribs' pcurves is held on the cone's peg, whose two ribs still are. None removed.
+
+**Sampled.** Three rows have an edge tagged `NurbsEdgeFoot`: 1.811825814e-6 mm (9.5), 1.811825846e-6 mm (full wall height), 7.3e-7 mm (every-block). It is the Boolean's existing tag and rule for a crossing dropped onto a NURBS edge, and solidcore drops the point the same way. There is no new tag, and all three were refused before. Five rows lose `RibTangentEnd`. Solidcore bugs: none.
 ## PF901 group 12 as built (2026-12-04)
 
 `14283-chamfer-tangent-bore-edges#3` goes from refused (`RunOut`, e17 on f1) to built. No other row of the fillets and blend_replay corpora changes. Of the 324 fillet cases solidcore builds, scx now refuses 28.
@@ -15116,6 +15328,159 @@ Two other crates loft through three or more sections. A path sweep's volumes (`s
 The second skin and the crossing are paid for only where the first skin leaves the slab. The two rectangles cost 8% more because the chord lengths are now measured for every loft.
 
 **Sampled.** No site.
+
+## PF901 group 14 as built (2026-12-04)
+
+`4365-fillet-top-outline-chain-ending-at-boss#3` goes from refused (`Unrolled Chain`) to built.
+
+**Cause.** The plate's top outline is rounded 2, and a boss stands over one corner of it. On that corner's arc (edge 24) the ball's foot on the top is clear of the boss only over the first 12.8% of the arc from the join. A link's trace started at its middle, or a quarter in from a joined end, and all of those are under the boss.
+
+**The pin.** All 8 links go through `c3_exact_by_class` (`fillet_solver/p4.rs:2290`) to `calc_exact_fillet_geom` (`fillet_exact.rs:1852`), which reads the exact round at the chain's end sections. The inventory named `c3_trace_start`; a trace of the case shows it never runs.
+
+**Built, closed form only.**
+
+- `trace.rs` `starts`: after the middle and both quarter starts have failed, each joined end is a start. Every link that started before starts where it did.
+- `closed.rs` `on_join_edge`: at such a start a ball's foot is on its face's boundary, on the edge the chain runs on over. The foot is accepted there only if that edge leaves the join's vertex, is not the run's own, and passes within the zone, or its own recorded bound where that is larger. A foot on the boundary anywhere else, a free end included, is refused as before.
+- Where the closed form does not answer from a joined end, the run is refused as it was: there is no march from a join.
+
+**Why no march from the join.** A trial that marched from there built 4365 too. But it also gave a start to the links of 15 chamfer calls of `18823` (the window cases), which then ended in `trace_station` (t = 2.1419814, not proved). The pin builds 11 of the 15 and refuses 4 (`s1p75-top5p1`, `s1p8-top5p05`, `s1p9-top4p98`, `s1p95-top4p95`). scx builds those 11 by the crease trim, which needs the `StartsOutside` the trial took away.
+
+**Result.**
+
+| | scx | Pin | Independent |
+|---|---|---|---|
+| Volume | 26142.508375946 | 26142.508376 | 26142.508375946 |
+| Faces, edges, vertices | 21, 50, 31 | 21, 50, 31 | |
+
+The independent volume uses no kernel output. The round ends on the boss's cylinder carried on below the top, so what it takes is its depth over the strip outside the boss's circle, integrated by Gauss and Legendre: 140.676931234 with 10, 20 and 40 nodes. `check` under `Scope::Full` finds nothing.
+
+**Reach.** In the fillets and blend_replay corpora 69 starts at a join are tried, all in fillets. One builds, edge 24 of this case, for 82 units of work. The other 68 end at once at 4 units each: 64 on edge 35 of the `18823` window cases, and 4 on edges 1, 23 (both ends) and 29 of other cases.
+
+**Cost** (`instructions:u`, one pinned core). The call takes 1.17G with its contract check and volume, against the pin's 5.74G (0.20 times); refused, it took 0.02G. The four refused `18823` calls, which try joins, cost 0.6082G to 0.6086G against 0.6081G to 0.6085G on main. Of the 980 cases of fillets, blend_replay and booleans no other rises by over 20%, and none refused on both sides by over 2%; the total goes from 9350.5G to 9351.7G.
+
+**Tests.** `scx-blend/tests/chain_end_at_boss.rs`: both pick orders to the volume at 1e-8, with a clean full check and 8 new faces; the part turned and mirrored; and every sampled part on the boss's cylinder. `closed.rs` `a_first_foot_on_the_boundary_is_taken_at_a_join_only`: a foot 0.9 of the zone either side of the edge is accepted, 1.1 refused, and a free end or the other vertex in the same place refused. `t_fillets` `TRUTHS` has the volume. None removed.
+
+**Sampled.** 4365 is `sampled`, `owed=RibTrace`, and the new link is not why: its torus and both rails are closed forms. The records are where the rounds end on the boss's cylinder carried on below the top, which the code for such ends writes for 4369 too (PT15g, TB16):
+
+- The rib of edge 24's torus on that cylinder, and the rib of the last line's round on it. `geom.rs` marches a rib whose rail crossed past its end face, on the extended face.
+- The two continuation edges, where a side wall meets that cylinder. `insert.rs` `continuation` marches every pair but two planes. Both are straight lines here, and a closed form would do. Open, a row for it.
+- The vertices of the two ends owe `RailEnd`.
+
+Solidcore bugs: none.
+## PF937 as built (12-04)
+
+**The case.** 23831's part: the step's smooth edge splits the cove, one radius-5 cylinder, into two faces, and ends at the step's vertex (14, -4.9936, 29). Edges 22 and 31 blended without the rest of their chain end there. The rail on the cove crosses the split before it reaches x = 14, so the trace on the one face finds no crossing with the end face: `EndFaces { Geom Crossing { edge 24, other 1 } }`, at every size from 0.1 to 1.2. Solidcore builds all of them.
+
+**What solidcore does.** It makes no cap there. A debugger break at `fillet_corner/topology.rs:957`, the `!mixed && corner_total > 3` return of `FilletCorner::make_nx1_corner_topology`, is hit once for the pair at 0.5 and at 1.0, as a chamfer and as a round. The callers are `SessionObjects::make_nx1_corner_topology` (`session.rs:9376`) and `vertices_make_topology` (`session.rs:10441`). That return sets `do_global_merge`, and the blend is then cut with the whole body, so the split is one more edge the cut meets.
+
+**What scx does** (`scx_blend::split_support`). After that refusal, and only then:
+1. At the refused vertex, find an edge that isn't asked for, between two faces on one equal surface turned alike, one of them a support of the refused edge. If there is none, the refusal stands.
+2. Merge the two faces on a copy (`Draft::merge_faces_across`). It must remove that edge and no other.
+3. Blend the copy.
+4. Put the edge back with `imprint_curves`: the old edge's own curve record over its old interval, cut where the rail crosses it. Exactly one new face and one new edge must come of it.
+
+If any step fails, the caller gets the first refusal. Only one split is merged; a support split twice at its end is refused as before. PF898's step (`own_splits`) is another case: splits where two or more asked edges meet, for rounds alone, taken out before the blend and not put back. A free end has one asked edge, so that step leaves it.
+
+**The history.** The put-back edge has a new id, since ids aren't used twice. Its origin is the old edge, which is listed as removed. The two faces are told as themselves and not as merged. `the_split_is_put_back_on_its_own_line_and_told_as_itself` reads this.
+
+**The line.** The split is a ruling of the cylinder and the edge keeps its curve record, so there is no new fit and no distance to record.
+
+**In `imprint_curves`.** The split's line, z from 14 to -10, is carried on by a boundary edge of the lower block on the same line, z from -10 to -14. The imprint answered `Undecided` for any two lines that are parallel and on one another. Now two collinear lines that share only an end meet at that end (`uv.rs`, `end_to_end`). A shared stretch is still `Undecided`. `a_line_that_a_boundary_edge_carries_on_cuts_a_wall` asserts both.
+
+**Why the trace can't just go on over the split.** The roll-on pieces of `trace/roll_on.rs` do this in mid-run, but they can't close this end. `march_piece` needs the kept rail to end at `TraceEnd::Join` and marches to the next link's section. Here the kept rail, on the slope, ends at a `Boundary` on x = 14, and there is no next link. A piece is also a face of its own, with a section across the blend, so the result would have one face more than solidcore's and need a merge anyway. One run whose rail lies in two faces (`handoff.rs`) would fit, but needs changes in the trace, the leaving of a face, the geometry's `ready` and the insert: more than this.
+
+**Volumes.** Both edges, upright. The integral is independent of both kernels: the region between the old boundary and the blend, by 24-point Gauss. The round's is the region under the ball's envelope, and two refinements of it agree to about 2e-8.
+
+| Size | Chamfer, solidcore | Chamfer, integral | Round, solidcore | Round, integral |
+|---|---|---|---|---|
+| 0.1 | 33231.87626778168 | 33231.876267801636 | 33231.891880234594 | 33231.891880254414 |
+| 0.25 | 33231.73462641317 | 33231.734626433645 | 33231.83118604191 | 33231.831186061325 |
+| 0.5 | 33231.23952326851 | 33231.23952329675 | 33231.61812871439 | 33231.618128734925 |
+| 0.7 | 33230.62214023561 | 33230.62214028635 | 33231.350944687096 | 33231.35094469983 |
+| 0.8 | 33230.2436804161 | 33230.243680487714 | 33231.186430903654 | 33231.186430921836 |
+
+scx's chamfers are within 1.9e-5 of both columns at every size, upright, turned and mirrored (the worst is 0.7 turned), and its rounds within 2.4e-7. The full check passes at every size upright, and at 0.1 and 0.8 turned and mirrored.
+
+**Counts.** scx has 17 faces, 41 edges and 26 vertices; solidcore has 16, 38 and 24. The difference isn't at the split. It's the roll-on piece at the other join, from the cove to the wall: one face, three edges and two vertices more, as in "PF528 as built".
+
+**From about 0.85** the rail leaves the far end of the cove onto the slanted plane, so the copy is refused too (`Crossing { edge 24, other 4 }`) and the caller gets the first refusal. Row PF953. `a_blend_that_runs_past_its_whole_cylinder_is_refused_as_before` asserts the refusals, with solidcore's volumes beside them.
+
+**Cost.** User-mode instructions of the one blend call, on one core of one machine. For scx, the test's process with two calls less the one with none, halved. For solidcore, the recorder stopped just after the call less just before it.
+
+| Size | Chamfer, solidcore | Chamfer, before (refused) | Chamfer, after | Round, solidcore | Round, before (refused) | Round, after |
+|---|---|---|---|---|---|---|
+| 0.1 | 441M | 309M | 648M | 6280M | 599M | 1396M |
+| 0.5 | 394M | 273M | 666M | 6213M | 404M | 1225M |
+| 0.8 | 427M | 275M | 783M | 6377M | 384M | 1233M |
+| 1.0 (still refused) | 684M | 427M | 768M | 9649M | 512M | 1092M |
+
+The chamfers are 1.47 to 1.83 times solidcore's (docs/13), the rounds about a fifth. A refusal that finds a split and fails again costs 1.8 (chamfer) and 2.1 (round) times what it did. One that finds no split costs the look at the vertex's edges.
+
+**Corpora.** No row of the fillets or blend-replay corpora moves: none stops at this refusal. `t_slice7`, whose cases use `imprint_curves`, is unchanged.
+
+**Sampled.** None new. Solidcore bugs: none.
+
+**Open.** PF953. The history where the cut gives the merged face's id to the taken-in face's side has no test: no body was found that orders them so.
+## PF907 as built (12-04), group 1: a NURBS face read as the plane or cylinder it is
+
+Five corpus calls the pin builds were refused with `ssi_pair`. This is the first group's first two: `tessellation/1615-crossed-lofted-tubes#6` and `sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6`. Both are built.
+
+**What was wrong.** A loft or a sweep writes a round or flat wall as a net. In 1615 two equal tubes cross, which is tangent at two points; in 5037 a wall's foot lies in the plane of the plate's face. The general intersector has no answer to either. The pin reads a net as the analytic surface it is when the net is made (`recognised_analytic`), and its closed forms answer: four half ellipses for 1615 (`Cone::intersect_with_cone`), coincident planes for 5037 (`Plane::coincidence_check`).
+
+**What it does now** (`scx-boolean` `reading.rs`, asked in `faceface.rs` `pairs`).
+
+- *Order.* The closed forms on the faces' own surfaces, then `apart` (the cheap rejection), then the reading, then the general intersector as before.
+- *The reading* is `scx_surface::recognize`, unchanged, once for each face in an operation. It is taken only where the distance from the whole net to the plane or cylinder is proved within half the zone. The face keeps its net and its trims keep the net's uv.
+- *What is recorded.* Each side's accuracy is widened by its proved distance, and each curve states the larger of the two (`CurveBound::ToSurfaces`).
+- *Coincident planes* give an overlap in both faces' own uv, each vertex within reach of both faces. Two cylinders that are one surface still go to the general intersector: `sweeps/4305` needs that and is the next branch, PF907b.
+- *The rim.* A cylinder or plane runs on past the net. A point whose foot on a net is farther than the coincidence distance is now outside the face (`place`). Without it, seven corpus rows of lofts that are built on main were lost.
+- *A fault on main, mended here.* `same_sense` answered "the same way" for any coincident pair with a NURBS face. It reads the net's normal now. The general intersector's coincident pairs go through the same function.
+
+**Results.** Both cases against the pin; `Scope::Full` run on operands and results.
+
+| case | | scx | pin |
+|---|---|---|---|
+| 1615 | volume | 57498.519738463 | 57498.519738463 |
+| 1615 | area | 12223.007674897 | 12223.007675795 |
+| 5037 | volume | 17776.194618069 | 17776.194618069 |
+| 5037 | area | 18384.159213591 | 18384.159030495 |
+
+- *1615 in closed form* (radius 10, length 100): `2 pi r^2 h - 16 r^3 / 3` = 57498.519738463 and `4 pi r h + 4 pi r^2 - 16 r^2` = 12223.007675795. The pin's area is exact to the digits printed; scx's is 9.0e-7 low.
+- *5037's area* differs by 1.8e-4, 1.0e-8 of it. scx's figure is the same asked at 1e-8, 1e-10 and 1e-12, so it is not the integration. Which of the two is nearer the truth was not settled.
+- *The full check* finds nothing in either. In 1615 nothing is undecided. In 5037 two pairs of faces are undecided (`SsiRefused`), both undecided in its operand already, which has three.
+
+**The rest of the booleans group.** No other row changes its outcome and no volume changes. Two areas move in the last digits: `4431-tapered-text-cut-over-block-edge` from 16390.471233788 to 16390.471234593, and `011-crossing-pleated-loft-skins-joined` from 121420.352599255 to 121420.352601114.
+
+**Cost.** User instructions, release, one core, against main 9eefedd00.
+
+| | before | after |
+|---|---|---|
+| booleans group, one run each | 5876.85G | 5888.71G (+0.20%) |
+| `t_slice`, one run each | 169.535G | 169.505G |
+| 1615 (refused before) | 0.289G | 1.347G |
+| 5037 (refused before) | 1.210G | 11.434G |
+| `sweeps/1093`, all its calls | 419M | 511M (1.22) |
+| `sweeps/1490` | 70M | 93M (1.33) |
+| `sweeps/1669` | 131M | 156M (1.19) |
+| `sweeps/271` | 58M | 78M (1.34) |
+| `sweeps/561-extrude-the-end-face-of-a-loft` | 159M | 91M (0.58) |
+| `sweeps/96` | 74M | 30M (0.41) |
+
+- The cases are the best of three, with the program's start taken off. 1615 and 5037 are 11.3G of the group's 11.9G.
+- In the whole group 4921 pairs ask for a reading, 3277 faces are read, 297 are proved and 350 pairs are answered.
+- Against the pin, each with its volume and area: 1615 1.342G to 21.539G (0.06), 5037 11.358G to 4.026G (2.82). 84% of 5037 is the volume and area integration over the result, not the Boolean (docs/13).
+
+**Tests.** The pin's tests of this are the two corpus cases, held by `booleans_count.txt`. In `scx-boolean` `tests/nurbs.rs`:
+
+- `equal_tubes_written_as_nurbs_cross_in_ellipses`: three operations, either or both tubes a net, both orders, radius 1 and 10, closed forms.
+- `a_tube_is_read_as_a_cylinder_up_to_half_the_zone`: a dent just inside the limit is built and recorded, one just outside is refused as before, both orders.
+- `blocks_flush_with_a_flat_nurbs_top_are_built`: the same for a plane, facing the same way and against.
+- `a_quarter_rounds_wall_ends_at_its_rim`: a circle that runs past a quarter's wall. It also passes without the rule for the rim, so only the corpus rows hold that rule.
+- `reading.rs` `a_cylinders_box_holds_its_net`.
+
+**Sampled.** No new site. 5037 is built under `Owed::NurbsEdgeFoot`, as its NURBS edges' feet already are. Solidcore bugs: none.
+
+**Open.** 4305 (PF907b). The curvature fillet (group 2), on the side function of PF693. Cones, spheres and tori written as nets are not read.
 
 ## PF123 slice 2 as built: runs of one drawn curve (2026-12-04)
 

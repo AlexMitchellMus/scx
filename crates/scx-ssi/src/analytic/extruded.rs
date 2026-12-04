@@ -55,6 +55,7 @@ use std::sync::Arc;
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -380,6 +381,7 @@ fn carried(
             curve: Curve::Nurbs(Arc::new(curve)),
             span,
             contact: Contact::Transversal,
+            near: Length::ZERO,
         }],
         Vec::new(),
     ))
