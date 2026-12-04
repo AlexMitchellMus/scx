@@ -155,7 +155,7 @@
 4174-fillet-cylinder-base-arc-ending-at-block-edge#3 built truth pin=built -
 4265-chamfers-meeting-on-a-face-as-tall-as-both#3 built truth pin=built -
 4332-two-distance-chamfer-of-spline-rim#3 built - pin=built -
-4365-fillet-top-outline-chain-ending-at-boss#3 unsupported - pin=built BL16: blend_unrolled Chain
+4365-fillet-top-outline-chain-ending-at-boss#3 built sampled pin=built owed=RibTrace
 4369-fillet-boss-base-arc-running-out-at-outer-wall#3 built sampled pin=built owed=RibTrace
 4702-chamfer-slot-wall-edge-on-outer-cylinder#3 built truth pin=built -
 477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3 built truth pin=built -

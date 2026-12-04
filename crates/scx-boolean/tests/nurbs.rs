@@ -16,6 +16,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
+use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -24,6 +25,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 use scx_testkit::ssi_truth::{bicylinder_volume, sphere_lens_volume, t_union_volume};
@@ -113,6 +115,14 @@ fn run(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<Brep, Bool
     let settings = Settings::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(a, b, which, &mut cx).map(|d| d.body)
+}
+
+/// Holds `body` to the full contract.
+fn checked(body: &Brep) {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
 }
 
 fn volume(body: &Brep) -> Result<f64, String> {
@@ -444,7 +454,7 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
                 assert!(found.list.is_empty(), "{label}: {:?}", found.list);
-                scx_check::contract(&got, &mut cx, scx_check::Contacts::Radial)
+                scx_check::contract(&got, &mut cx, Contacts::Radial)
                     .unwrap_or_else(|e| panic!("{label}: {e:?}"));
             }
         }
@@ -489,5 +499,240 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve() {
             let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
             assert!(found.list.is_empty(), "{turn}: {:?}", found.list);
         }
+    }
+}
+
+/// The wall of `body` (its one cylinder, as a NURBS) pushed out by `d` at one point halfway
+/// up, opposite its seam: its rims and its seam are where they were.
+fn dented(body: &Brep, d: f64) -> Brep {
+    let body = curved(body);
+    let (id, wall) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), Arc::clone(n))),
+            _ => None,
+        })
+        .unwrap();
+    let dom = wall.domain();
+    let wall = wall
+        .insert_knot(ParamAxis::V, 0.5 * (dom.y_min() + dom.y_max()), 1)
+        .unwrap();
+    let net = wall.points();
+    let rows = net.rows().len();
+    let cols = net.points().len() / rows;
+    let mut points = net.points().to_vec();
+    let axis = {
+        let (p, q) = (points[0], points[(rows / 2) * cols]);
+        [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]
+    };
+    let p = &mut points[(rows / 2) * cols + 1];
+    let (x, y) = (p[0] - axis[0], p[1] - axis[1]);
+    let r = (x * x + y * y).sqrt();
+    p[0] += d * x / r;
+    p[1] += d * y / r;
+    let wall = wall
+        .with_points(Net::new(rows, cols, points).unwrap())
+        .unwrap();
+    let mut draft = body.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Two equal tubes crossing at right angles, their walls written as NURBS (PF907; the pin's
+/// `crossed_lofted_tubes`, #1615): each is read as the cylinder it is, and the closed form
+/// gives the ellipses, whichever of the two is a net. Against the closed forms of the
+/// analytic pair: `16 r^3 / 3` in common.
+#[test]
+fn equal_tubes_written_as_nurbs_cross_in_ellipses() {
+    let doc = Document::default();
+    // A cylinder's u is an arc's length, so a radius other than 1 is not its angle.
+    for r in [1.0, 10.0] {
+        let h = 6.0 * r;
+        let a = cyl([0.0, 0.0, -2.0 * r], Z, X, r, h, doc);
+        let b = cyl([-4.0 * r, 0.0, 0.0], X, Z, r, h, doc);
+        let (can, both) = (PI * r * r * h, 16.0 * r * r * r / 3.0);
+        for (what, a, b) in [
+            ("both", curved(&a), curved(&b)),
+            ("the first", curved(&a), b.clone()),
+            ("the second", a.clone(), curved(&b)),
+            ("turned about", curved(&b), curved(&a)),
+        ] {
+            for (op, want) in [
+                (BooleanOp::Union, 2.0 * can - both),
+                (BooleanOp::Subtract, can - both),
+                (BooleanOp::Intersect, both),
+            ] {
+                let body = run(&a, &b, op, doc).unwrap_or_else(|e| panic!("{what} {op:?}: {e:?}"));
+                checked(&body);
+                let v = volume(&body).unwrap();
+                assert!(
+                    (v - want).abs() <= 1e-6 * want,
+                    "{what} {op:?}: {v} want {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A wall is read as a cylinder only where the whole of it is proved within half the
+/// resolution's zone of one: an equal tube whose wall is pushed out by a little more than
+/// that at one point, so that a cylinder between still is, crosses in ellipses as before, and
+/// each edge made on it records the wall's distance from the cylinder; pushed out further,
+/// the pair is the general intersector's, as before, and it stops at the tangency.
+#[test]
+fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
+    let doc = Document::default();
+    let (r, h) = (1.0, 8.0);
+    let a = cyl([0.0, 0.0, -2.0], Z, X, r, h, doc);
+    let b = curved(&cyl([-4.0, 0.0, 0.0], X, Z, r, h, doc));
+    let (can, both) = (PI * r * r * h, 16.0 * r * r * r / 3.0);
+    let half = 0.5 * doc.resolution().zone().mm();
+    for inside in [true, false] {
+        let d = half * if inside { 1.2 } else { 1.5 };
+        let a = dented(&a, d);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            match run(a, b, BooleanOp::Union, doc) {
+                Ok(body) if inside => {
+                    checked(&body);
+                    let (v, want) = (volume(&body).unwrap(), 2.0 * can - both);
+                    assert!((v - want).abs() <= 1e-6 * want, "{v} want {want}");
+                    let worst = body
+                        .edges()
+                        .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+                        .fold(0.0, f64::max);
+                    assert!(
+                        worst > 0.25 * d && worst <= 2.0 * half,
+                        "an edge records {worst} for a wall {d} out"
+                    );
+                }
+                Err(e) if !inside => assert_eq!(e.name(), "ssi_pair", "{e:?}"),
+                other => panic!("{d}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// `body` with its wall whose outward normal is `z` written as a NURBS, pushed out by `d`
+/// at its middle: its rim is where it was.
+fn bulged(body: &Brep, d: f64) -> Brep {
+    let top = |s: &Surface| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().z > 0.5);
+    let body = twin(body, top);
+    let (id, wall) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), Arc::clone(n))),
+            _ => None,
+        })
+        .unwrap();
+    if d == 0.0 {
+        return body;
+    }
+    let dom = wall.domain();
+    let wall = wall
+        .insert_knot(ParamAxis::U, 0.5 * (dom.x_min() + dom.x_max()), 1)
+        .unwrap()
+        .insert_knot(ParamAxis::V, 0.5 * (dom.y_min() + dom.y_max()), 1)
+        .unwrap();
+    let mut points = wall.points().points().to_vec();
+    assert_eq!(points.len(), 9, "a bilinear wall cut once each way");
+    points[4][2] += d;
+    let wall = wall.with_points(Net::new(3, 3, points).unwrap()).unwrap();
+    let mut draft = body.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A block's top written as a NURBS is read as the plane it is (PF907; the pin's
+/// `sweep_wall_round_rounded_rectangle_rim`, #5037): a block sunk flush with it, whose top is
+/// in the same plane and faces the same way, and one standing on it, whose foot is in the
+/// plane and faces it. Either order, with the volumes in closed form.
+#[test]
+fn blocks_flush_with_a_flat_nurbs_top_are_built() {
+    let doc = Document::default();
+    let half = 0.5 * doc.resolution().zone().mm();
+    let block = cuboid([0.0; 3], [4.0; 3], doc);
+    let flush = cuboid([2.0, 1.0, 1.0], [6.0, 3.0, 4.0], doc);
+    let on = cuboid([1.0, 1.0, 4.0], [3.0, 3.0, 6.0], doc);
+    // A bulge is read while the plane nearest the wall stays within half the zone of it, so
+    // up to the whole zone; a block standing on the bulge's top stops a little sooner.
+    for (what, b, volumes, inside, outside) in [
+        ("flush", &flush, [76.0, 52.0, 12.0], 1.98, 2.02),
+        ("on", &on, [72.0, 64.0, 0.0], 1.3, 1.4),
+    ] {
+        for d in [0.0, inside * half] {
+            let a = bulged(&block, d);
+            for (op, want) in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect]
+                .into_iter()
+                .zip(volumes)
+            {
+                for (x, y) in [(&a, b), (b, &a)] {
+                    let want = match op {
+                        BooleanOp::Subtract if core::ptr::eq(x, b) => {
+                            volume(b).unwrap() - volumes[2]
+                        }
+                        _ => want,
+                    };
+                    let body = match run(x, y, op, doc) {
+                        Ok(body) => body,
+                        // In common the two have the bulge alone, which is thinner than the
+                        // resolution and says so.
+                        Err(e) if want == 0.0 && d > 0.0 => {
+                            assert_eq!(e.name(), "thinner_than_resolution", "{what} {d}: {e:?}");
+                            continue;
+                        }
+                        Err(e) => panic!("{what} {d} {op:?}: {e:?}"),
+                    };
+                    if want == 0.0 {
+                        assert_eq!(body.faces().count(), 0, "{what} {d} {op:?}");
+                        continue;
+                    }
+                    checked(&body);
+                    let v = volume(&body).unwrap();
+                    assert!(
+                        (v - want).abs() <= 1e-9 + 16.0 * d,
+                        "{what} {d} {op:?}: {v} want {want}"
+                    );
+                }
+            }
+        }
+        let a = bulged(&block, outside * half);
+        for (x, y) in [(&a, b), (b, &a)] {
+            let e = run(x, y, BooleanOp::Union, doc).map(|_| ()).unwrap_err();
+            assert_eq!(e.name(), "ssi_pair", "{what}: {e:?}");
+        }
+    }
+}
+
+/// A quarter round, its wall written as NURBS, cut across by a block (PF907): the cylinder
+/// its wall is read as runs on round, so the circle the block's foot cuts on it leaves the
+/// wall at its rim, and what is past that is no part of the face.
+#[test]
+fn a_quarter_rounds_wall_ends_at_its_rim() {
+    let doc = Document::default();
+    let r = 5.0;
+    let can = cyl([0.0, 0.0, 0.0], Z, X, r, 4.0, doc);
+    let corner = cuboid([0.0, 0.0, -1.0], [9.0, 9.0, 5.0], doc);
+    let a = curved(&run(&can, &corner, BooleanOp::Intersect, doc).unwrap());
+    let b = cuboid([-7.0, -7.0, 1.0], [7.0, 7.0, 9.0], doc);
+    let (whole, both) = (PI * r * r, 0.75 * PI * r * r);
+    for (what, a, b, op, want) in [
+        ("cut", &a, &b, BooleanOp::Subtract, whole - both),
+        ("common", &a, &b, BooleanOp::Intersect, both),
+        ("turned", &b, &a, BooleanOp::Intersect, both),
+        ("joined", &b, &a, BooleanOp::Union, 1568.0 + whole - both),
+        ("sunk", &b, &a, BooleanOp::Subtract, 1568.0 - both),
+    ] {
+        let body = run(a, b, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        checked(&body);
+        let v = volume(&body).unwrap();
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} want {want}");
     }
 }
