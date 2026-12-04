@@ -27,8 +27,12 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_make::PatchSide;
+use scx_make::loft::loft_sheet;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -259,27 +263,21 @@ fn bezier_ring(cvs: &[[f64; 2]; 16]) -> Vec<[f64; 2]> {
 /// #23056: the ruled loft of [`WIDE`] at y = 0 and [`NARROW`] at y = 60, one closed face
 /// with a seam, thickened 3 to its outside.
 fn thickened_closed_loft() -> Brep {
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
-    let (a, b) = (bezier_ring(&WIDE), bezier_ring(&NARROW));
-    let mut points = Vec::new();
-    for (p, q) in a.iter().zip(&b) {
-        points.push([p[0], 0.0, p[1]]);
-        points.push([q[0], 60.0, q[1]]);
-    }
+    use scx_nurbs::{KnotVector, NurbsCurve};
     let mut knots = vec![0.0; 4];
     for i in 1..16 {
         knots.extend([f64::from(i); 3]);
     }
     knots.extend([16.0; 4]);
-    let surface = NurbsSurface::new(
-        KnotVector::new(3, knots).unwrap(),
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(a.len(), 2, points).unwrap(),
-        None,
-    )
-    .unwrap();
-    let sheet = scx_make::nurbs_sheet(surface, None, &mut PlainCx::new().cx(&Document::default()))
+    let knots = KnotVector::new(3, knots).unwrap();
+    let section = |cvs, y| {
+        let points = bezier_ring(cvs).iter().map(|p| [p[0], y, p[1]]).collect();
+        let curve = NurbsCurve::new(knots.clone(), points, None).unwrap();
+        let on = Extent1d::new(0.0, 16.0).unwrap();
+        vec![PatchSide::new(Curve::Nurbs(curve.into()), on)]
+    };
+    let sections = [section(&WIDE, 0.0), section(&NARROW, 60.0)];
+    let sheet = loft_sheet(&sections, 1, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
         .body;
     // outside: a point above the loft's top, beyond its wall
