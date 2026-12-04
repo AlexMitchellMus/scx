@@ -33,7 +33,8 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
 use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Body, Child, ContextUncertainty, Part, WriteError, WriteOptions, Written, write, write_bodies,
+    Body, Child, ContextUncertainty, FaceName, Part, WriteError, WriteOptions, Written, write,
+    write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
@@ -691,6 +692,75 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             .any(|(_, e)| e.name() == "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
                 && e.params()[0].as_str() == Some("second"))
     );
+}
+
+/// #23253: each `ADVANCED_FACE` is written with the name given for its part, body and face,
+/// and nothing else in the file changes; a quote in a name is doubled.
+#[test]
+fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
+    let unit = block([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]);
+    let parts = [
+        Part {
+            name: "Root",
+            bodies: vec![
+                Body {
+                    name: "Air",
+                    body: &unit,
+                },
+                Body {
+                    name: "Steel",
+                    body: &unit,
+                },
+            ],
+            children: vec![Child {
+                part: 1,
+                placement: at([5.0, 0.0, 0.0]),
+                name: "",
+            }],
+        },
+        Part {
+            name: "Insert",
+            bodies: vec![Body {
+                name: "Magnet",
+                body: &unit,
+            }],
+            children: vec![],
+        },
+    ];
+    let plain = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
+    let faces = |p: usize, b: usize| plain.faces[p][b].clone();
+    let (root, insert) = (faces(0, 0), faces(1, 0));
+    let names = [
+        (0, 0, root[2], "outer"),
+        (0, 0, root[4], "outer"),
+        (1, 0, insert[1], "probe's face"),
+        // An empty name leaves the face unnamed.
+        (0, 1, faces(0, 1)[0], ""),
+    ];
+    let opts =
+        WriteOptions::default().naming_faces(names.iter().map(|&(part, body, f, name)| FaceName {
+            part,
+            body,
+            face: f.0,
+            name: name.to_owned(),
+        }));
+    let named = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(named.faces, plain.faces);
+    let mut expected = plain.text.clone();
+    for (id, encoded) in [
+        (root[2].1, "outer"),
+        (root[4].1, "outer"),
+        (insert[1].1, "probe''s face"),
+    ] {
+        let prefix = format!("#{id}=ADVANCED_FACE(''");
+        assert!(expected.contains(&prefix), "{prefix}");
+        expected = expected.replace(&prefix, &format!("#{id}=ADVANCED_FACE('{encoded}'"));
+    }
+    assert_eq!(named.text, expected);
+    // The reader gets the faces back by name.
+    let ex = parse(&named.text).unwrap().exchange;
+    let face_name = |id: u64| ex.get(id).unwrap().params()[0].as_str().unwrap().to_owned();
+    assert_eq!(face_name(insert[1].1), "probe's face");
 }
 
 #[test]

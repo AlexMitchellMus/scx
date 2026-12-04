@@ -63,6 +63,7 @@ mod spline_body;
 mod split_by_sheets;
 mod sweep;
 mod sweep_along;
+mod sweep_collinear_upright;
 mod sweep_general;
 mod sweep_laws;
 mod sweep_meeting;
