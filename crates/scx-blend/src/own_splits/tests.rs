@@ -4,17 +4,21 @@
 
 use scx_boolean::{BooleanOp, Imprint, Tool, boolean, imprint, split_faces};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::Net;
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
-use super::{Clean, out};
+use super::{Clean, farther, out};
 use crate::corner::{BlendOptions, SetBack};
 use crate::plan::BlendAsk;
 use crate::{Chamfer, Size};
+use std::sync::Arc;
 
 fn with_cx<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
     f(&mut PlainCx::new().cx(&Document::default()))
@@ -249,4 +253,173 @@ fn a_split_the_merge_leaves_holds_its_vertex_only() {
     let c = plain(&b, &[top[0], top[1], bottom[0], bottom[1]]).unwrap();
     assert_eq!(counts(&c.body), (5, 10, 7));
     assert_eq!(c.asks.len(), 3);
+}
+
+/// A disc of radius 10 less x > 4, its wall in two faces by y = 0, the two pieces of the top's
+/// arc, and the wall's face at y > 0.
+fn split_wall() -> (Brep, [EdgeId; 2], FaceId) {
+    let disc = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::cylinder(&f, Length::from_mm(10.0), Length::from_mm(10.0), cx)
+    })
+    .unwrap()
+    .body;
+    let off = block([4.0, -20.0, -1.0], [20.0, 40.0, 12.0]);
+    let d = with_cx(|cx| boolean(&disc, &off, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    let tool = Surface::Plane(Plane::new(frame(
+        [0.0; 3],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let b = with_cx(|cx| split_faces(&d, &wall(&d), &[Tool::Surface(&tool)], cx))
+        .unwrap()
+        .body;
+    let (x, y) = (-3.0, 91.0_f64.sqrt());
+    let picks = [near(&b, [x, y, 10.0]), near(&b, [x, -y, 10.0])];
+    let at = b.edge(picks[0]).unwrap();
+    let faces = wall(&b);
+    let upper = at.fins().find(|f| faces.contains(&f.face)).unwrap().face;
+    (b, picks, upper)
+}
+
+/// `b` with cylinder face `face` on the spline of that cylinder `off` wider, and every edge of
+/// it recording `rec`.
+fn refitted(b: &Brep, face: FaceId, off: f64, rec: Option<&Recorded>) -> Brep {
+    let f = b.face(face).unwrap();
+    let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+    let k = 1.0 + off / 10.0;
+    let pts = net.points();
+    let wider = pts.points().iter().map(|p| [k * p[0], k * p[1], p[2]]);
+    let wider = Net::new(pts.nrows(), pts.ncols(), wider.collect()).unwrap();
+    let net = net.with_points(wider).unwrap();
+    let edges: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
+    let doc = Document::default();
+    let mut d = b.edit();
+    for e in edges {
+        d.edge_mut(e).unwrap().accuracy = rec.map(|r| Arc::new(*r));
+    }
+    d.face_mut(face).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.write_pcurves_fitting(face, &doc, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn stated(acc: f64) -> Recorded {
+    Recorded {
+        acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+        basis: Basis::Stated,
+    }
+}
+
+/// A piece of the wall refitted as a spline is put back on the cylinder beside it, and the
+/// split between them goes: exactly, and either side of it within the approximation tolerance.
+/// Beyond that tolerance both stay.
+#[test]
+fn a_spline_proved_on_the_cylinder_beside_it_goes_onto_it() {
+    let (b, picks, upper) = split_wall();
+    let tol = Document::default().resolution().approx().mm();
+    let same = plain(&b, &picks).unwrap();
+    for (off, on) in [
+        (0.0, true),
+        (0.9 * tol, true),
+        (-0.9 * tol, true),
+        (1.1 * tol, false),
+        (-1.1 * tol, false),
+    ] {
+        let rec = stated(2.0 * tol);
+        let b = refitted(&b, upper, off, (off != 0.0).then_some(&rec));
+        let got = plain(&b, &picks);
+        assert_eq!(got.is_some(), on, "{off}");
+        let Some(c) = got else { continue };
+        let walls = |b: &Brep| {
+            b.faces()
+                .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+                .map(|f| f.surface().clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(walls(&c.body), walls(&same.body), "{off}");
+        assert_eq!(c.body.edges().len(), same.body.edges().len());
+        // what the edges say of their distance takes in the spline's from the cylinder
+        for e in c.body.edges() {
+            if let Some(r) = e.accuracy() {
+                let acc = r.acc.length().mm();
+                assert!(acc >= 2.0 * tol + off.abs(), "{off}: {acc}");
+                assert!(acc <= 4.0 * tol, "{off}: {acc}");
+            }
+        }
+    }
+}
+
+/// Either of the two may be the spline, in either order of asking.
+#[test]
+fn either_piece_may_be_the_spline() {
+    let (b, picks, upper) = split_wall();
+    let lower = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)) && f.id() != upper)
+        .unwrap()
+        .id();
+    for face in [upper, lower] {
+        for picks in [picks, [picks[1], picks[0]]] {
+            assert!(plain(&refitted(&b, face, 0.0, None), &picks).is_some());
+        }
+    }
+}
+
+/// A proof of the distance from where two faces meet is, once one of them has moved, one of
+/// the distance from each; the others keep their claim, and what is sampled or stated stays
+/// that. Every bound grows by the move.
+#[test]
+fn a_record_takes_in_how_far_its_face_moved() {
+    let by = Length::from_mm(1e-6);
+    let cert = |claim| Cert {
+        claim,
+        bound: Length::from_mm(2e-6),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    let moved = |basis| {
+        let rec = Recorded {
+            basis,
+            ..stated(3e-6)
+        };
+        let got = farther(&rec, by).unwrap();
+        let acc = got.acc.length().mm();
+        assert!((4e-6..4.000_001e-6).contains(&acc), "{acc}");
+        got.basis
+    };
+    for (from, to) in [
+        (Claim::CurveToIntersection, Claim::CurveOnSurfaces),
+        (Claim::CurveOnSurfaces, Claim::CurveOnSurfaces),
+        (Claim::PcurveOnSurface, Claim::PcurveOnSurface),
+    ] {
+        for proved in [true, false] {
+            let wrap = if proved {
+                Basis::Certified
+            } else {
+                Basis::Unproven
+            };
+            let got = moved(wrap(cert(from)));
+            let (Basis::Certified(c) | Basis::Unproven(c)) = got else {
+                panic!("{got:?}");
+            };
+            assert_eq!(matches!(got, Basis::Certified(_)), proved);
+            assert_eq!(c.claim, to);
+            assert!((3e-6..3.000_001e-6).contains(&c.bound.mm()));
+        }
+    }
+    let sampled = Basis::Sampled {
+        owed: Owed::RibTrace,
+    };
+    for basis in [Basis::Stated, Basis::Measured, sampled] {
+        assert_eq!(moved(basis), basis);
+    }
 }

@@ -61,7 +61,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::chain::{curve_of, read, runs_on};
+use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::trace::{
     Crossing, Kept, roll_on_chained, roll_on_next, trace_kept, trace_tried, traced_past,
 };
@@ -834,6 +834,12 @@ fn plan_body(
             _ => false,
         }
     };
+    let size_of = |e: EdgeId| {
+        ask_of
+            .get(&e)
+            .and_then(|&i| asks.get(i))
+            .map(|a| a.size.scale())
+    };
     let mut links: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
     for (&v, list) in &at {
         let &[a, b] = list.as_slice() else {
@@ -844,7 +850,8 @@ fn plan_body(
         }
         if bend_of.get(&a) == bend_of.get(&b)
             && same_ask(a, b)
-            && runs_on(body, a, b, v).map_err(|cause| PlanError::Read { edge: a, cause })?
+            && rolls_on(body, a, b, v, size_of(a))
+                .map_err(|cause| PlanError::Read { edge: a, cause })?
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
@@ -923,7 +930,8 @@ fn plan_body(
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
-        let chain = Chain::new(body, &edges).map_err(|cause| PlanError::trace(ask, cause))?;
+        let mut chain = Chain::rolled(body, &edges, size_of(first))
+            .map_err(|cause| PlanError::trace(ask, cause))?;
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -949,6 +957,44 @@ fn plan_body(
             trace_kept(
                 body, &chain, &a.size, a.section, tolerance, kept, &rims, budget, stop,
             )
+        };
+        // row PF830: a trace stops at the first link whose foot starts off its face, so an open
+        // chain walked from one end can be off a face of its end link only, where walked from
+        // the other it is off a face of every link, which the plan past the face continues.
+        // The walk is the first given edge's; the answer must not be: the other walk is taken
+        // where it is off a face of every link and this one is not
+        let traced = match traced {
+            Err(TraceError::StartsOutside { face, .. })
+                if traced_before.is_none()
+                    && !chain.is_closed()
+                    && chain.links().len() > 1
+                    && !crate::insert::along_every_link(body, &chain, face) =>
+            {
+                let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
+                let other =
+                    Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
+                let again = if neighbours {
+                    let (t, off) = trace_tried(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    );
+                    *tried |= off;
+                    t
+                } else {
+                    trace_kept(
+                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
+                    )
+                };
+                match again {
+                    Err(TraceError::StartsOutside { face: f, .. })
+                        if crate::insert::along_every_link(body, &other, f) =>
+                    {
+                        chain = other;
+                        again
+                    }
+                    _ => traced,
+                }
+            }
+            t => t,
         };
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. }) if past => traced_past(
@@ -1240,7 +1286,7 @@ fn corner_at(
                 join(budget)?
             } else if bend(a) != bend(b) {
                 CornerKind::Mixed
-            } else if runs_on(body, *a, *b, v)
+            } else if rolls_on(body, *a, *b, v, Some(Length::from_mm(size)))
                 .map_err(|cause| PlanError::Read { edge: *a, cause })?
                 && !turns_at_side_edge(body, &others, size, budget, stop)?
             {

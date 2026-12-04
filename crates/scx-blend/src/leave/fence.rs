@@ -55,7 +55,9 @@ pub(super) fn fence(support: &Surface, c: &Candidate<'_>, seams: bool) -> Option
     let o = frame.origin();
     let off = |q: scx_num::vector3d::Point3| (q - o).dot(n).abs() <= c.accuracy;
     let surface = match c.curve {
-        Curve::Line(l) => {
+        // a straight spline, as an import writes a line, is one (row PF898)
+        Curve::Line(_) | Curve::Nurbs(_) => {
+            let l = c.curve.as_line()?;
             let d = l.direction().normalized()?.as_vec();
             if d.dot(n).abs() > ALONG || !off(l.origin()) {
                 return None;
@@ -80,9 +82,7 @@ pub(super) fn fence(support: &Surface, c: &Candidate<'_>, seams: bool) -> Option
 /// and the line. It meets the cylinder in the line and the ruling opposite, a diameter
 /// away, which the analytic path's step 4 passes over as off the edge's span.
 fn ruling_fence(k: &Cylinder, c: &Candidate<'_>) -> Option<Implicit> {
-    let Curve::Line(l) = c.curve else {
-        return None;
-    };
+    let l = c.curve.as_line()?;
     let f = k.frame();
     let (a, o) = (f.z().as_vec(), f.origin());
     let d = l.direction().normalized()?.as_vec();

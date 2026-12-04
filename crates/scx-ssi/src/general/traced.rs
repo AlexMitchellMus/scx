@@ -56,7 +56,9 @@ impl Traced {
 /// The parameter is the 3D curve's over its knots' domain. A pcurve that is a B-spline
 /// shares the 3D curve's knot vector (the pin's invariant 4); one on an analytic surface may
 /// instead be that surface's closed-form chart inverse of the 3D curve (73 §4.7b), exact at
-/// the same parameter. The curve runs along `n_a x n_b`, as the closed forms' do.
+/// the same parameter, and one fitted to a patch's side (row PF693) has its own knots over the
+/// 3D curve's domain. The curve runs along `n_a x n_b`, as the closed forms' do; one along
+/// which the surfaces touch runs either way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
     /// The curve in space.

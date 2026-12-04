@@ -326,6 +326,11 @@ impl<'s> Survey<'s> {
         &self.found
     }
 
+    /// The same, to drop pairs from ([`Candidates::leave_found`]).
+    pub(super) const fn candidates_mut(&mut self) -> &mut Candidates<'s> {
+        &mut self.found
+    }
+
     /// Every candidate pair examined, in order, with seeds and critical points that an
     /// earlier plan already holds removed (module docs).
     ///
