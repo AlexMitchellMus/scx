@@ -61,7 +61,7 @@ use crate::error::{
 use crate::join::{Join, gate};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Iso, WallEdges, is_spline};
-use crate::surface::offset_over;
+use crate::surface::{clamped, offset_over};
 use crate::sweep;
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest
@@ -562,6 +562,7 @@ impl Read {
             .map(scx_brep::Face::uv_extent)
             .reduce(|a, b| Some(a?.union(b?)))
             .flatten()
+            .and_then(|b| clamped(b, &surface.domain()))
             .ok_or_else(no_net)?;
         let net = surface.to_nurbs(&over).map_err(|_| no_net())?;
         let mut closed = [false; 2];

@@ -7,7 +7,8 @@
 //! - A NURBS surface is continued past each end the ask reaches beyond by its end spans'
 //!   own polynomial pieces ([`NurbsSurface::extended`]): the same surface, not a fit. Its
 //!   net on the old domain is kept bit for bit where the end knots are clamped, and each
-//!   continued end is a [`Joint`].
+//!   continued end is a [`Joint`]. A direction it repeats along has no end to continue: any
+//!   ask there is met by whole periods.
 //! - A procedural surface carries its definition: an extrusion's or revolution's generator
 //!   (a line widened, a conic out to the whole quarter arcs that cover the ask, a NURBS
 //!   generator continued as above) and an extrusion's `v`. A sweep's turn and a surface
@@ -88,7 +89,8 @@ pub(crate) fn within(d: ParamDomain, e: Extent1d) -> bool {
 /// direction; [`SurfaceError::OutsideDomain`] past a sphere's pole or a cone's apex, or for
 /// more than a period of a periodic direction (more than a turn of a conic generator);
 /// [`SurfaceError::Nurbs`] where a continuation is refused (a rational one whose new weight
-/// is not positive: its denominator may vanish past the domain) or overflows.
+/// is not positive: its denominator may vanish past the domain) or overflows, or where a
+/// surface that repeats the other way no longer closes past its end.
 /// `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or a surface carried
 /// through a volume map. [`SurfaceError::Procedural`] where an extended definition's net
 /// cannot be built.
@@ -119,18 +121,32 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
         Surface::Nurbs(n) => {
             let d = n.domain();
             let mut at = Vec::new();
-            for ((axis, e), have) in sides.into_iter().zip([d.x_interval(), d.y_interval()]) {
+            let mut asked = [d.x_interval(), d.y_interval()];
+            let mut round = Vec::new();
+            for ((axis, e), have) in sides.into_iter().zip(&mut asked) {
+                if n.period(axis).is_some() {
+                    round.push(axis);
+                    continue;
+                }
                 if e.min() < have.min() {
                     at.push((axis, have.min()));
                 }
                 if e.max() > have.max() {
                     at.push((axis, have.max()));
                 }
+                *have = e;
             }
             if at.is_empty() {
                 return Ok(same(surface.clone()));
             }
-            let s = n.extended(to).map_err(SurfaceError::Nurbs)?;
+            let [u, v] = asked;
+            let mut s = n
+                .extended(Extent2d::from_intervals(u, v))
+                .map_err(SurfaceError::Nurbs)?;
+            // The two edges are continued alike; whether they still meet is proved again.
+            for axis in round {
+                s = s.with_period(axis).map_err(SurfaceError::Nurbs)?;
+            }
             Ok(Extended {
                 surface: Surface::Nurbs(Arc::new(s)),
                 joints: joints(at),
@@ -206,7 +222,8 @@ fn shortest_across(s: &Surface, fb: Extent2d, to: Extent2d) -> Option<f64> {
 }
 
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
-/// least chord speed across the box in each direction, the same `scale` in both.
+/// least chord speed across the box in each direction, the same `scale` in both. A direction
+/// that repeats is grown to one period at most.
 fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     let (u, v) = (fb.x_interval(), fb.y_interval());
     let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
@@ -233,7 +250,13 @@ fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
             0.0
         }
     };
-    let (mu, mv) = (by(speed(u, v, false)), by(speed(v, u, true)));
+    let room = |d: ParamDomain, e: Extent1d| {
+        d.period()
+            .map_or(f64::INFINITY, |p| (0.5 * (p - e.length())).max(0.0))
+    };
+    let d = s.domain();
+    let mu = by(speed(u, v, false)).min(room(d.u, u));
+    let mv = by(speed(v, u, true)).min(room(d.v, v));
     Extent2d::from_bounds(u.min() - mu, v.min() - mv, u.max() + mu, v.max() + mv).unwrap_or(fb)
 }
 

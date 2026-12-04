@@ -761,8 +761,10 @@ fn nurbs_iso(
     for &axis in &axes {
         let sides = surface.knot_vector(axis).domain();
         match (on(axis, sides.min()), on(axis, sides.max())) {
-            // On both sides: a seam of a closed surface, whose use's side the face's loop
-            // decides, not the curve; left to the fit, as before.
+            // On both sides: the cut of a closed surface. With its period the two are copies of
+            // one line, as a cylinder's, and the loop's writer moves a use by whole periods.
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            // Without one, the face's loop decides the side, not the curve: left to the fit.
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
             (None, None) => {}
@@ -851,7 +853,8 @@ fn conic_iso(
     };
     for &axis in &axes {
         match (on(axis, false), on(axis, true)) {
-            // A seam: the use's side decides, not the curve (as `nurbs_iso`).
+            // A seam, as in `nurbs_iso`.
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
             (None, None) => {}

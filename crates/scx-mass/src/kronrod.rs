@@ -2,10 +2,11 @@
 //! Adaptive Gauss-Kronrod quadrature, the pin's rules and step control (`mass/integrator/
 //! properties.rs`, `kronrod_integrate_with`), with an error estimate kept beside each value.
 //!
-//! - Two rules: the 7-point Kronrod rule with its embedded 3-point Gauss rule (exact to
-//!   degree 10 and 5), and the 15-point rule with its embedded 7-point Gauss rule (22 and
-//!   13). Nodes and weights are the hard-coded literals of the pin (72 §9's Gauss-Kronrod
-//!   row), not re-derived.
+//! - Three rules: the 7-point Kronrod rule with its embedded 3-point Gauss rule (exact to
+//!   degree 10 and 5), the 15-point rule with its embedded 7-point Gauss rule (22 and 13),
+//!   and, for short pieces, the 3-point Gauss rule with its midpoint ([`K3`], 5 and 1, not
+//!   among the pin's). The first two's nodes and weights are the hard-coded literals of the
+//!   pin (72 §9's Gauss-Kronrod row), not re-derived.
 //! - A piece's error estimate is `|K - G|`, the error of the Gauss value; the Kronrod value
 //!   kept is far more accurate on a smooth integrand, so the estimate bounds it with room.
 //! - Each rule is summed about its centre value `c` as `half (2 c + sum w (f - c))`, so a
@@ -55,6 +56,16 @@ impl Rule {
         self.nodes.get(1).copied().unwrap_or(1.0)
     }
 }
+
+/// The 3-point rule with its embedded midpoint (the 3-point Gauss rule is the midpoint's
+/// Kronrod extension): exact to degree 5 and 1. For a piece so short that the integrand is
+/// all but constant on it, where the larger rules resolve nothing more.
+pub(crate) const K3: Rule = Rule {
+    nodes: &[0.0, 0.774_596_669_241_483_377_035_853_079_956_480],
+    kronrod: &[8.0 / 9.0, 5.0 / 9.0],
+    gauss: &[2.0, 0.0],
+    sparse: false,
+};
 
 /// The 7-point Gauss-Kronrod rule on `[-1, 1]`: the nodes `0, ±x1, ±x2, ±x3`
 /// (`x2 = sqrt(3/5)`, a Gauss node), the Kronrod weights and the 3-point Gauss weights.
@@ -478,7 +489,7 @@ mod tests {
     /// `kronrod_rules_are_exact_to_their_degrees`).
     #[test]
     fn rules_are_exact_to_their_degrees() {
-        for (rule, degree) in [(&K7, 10_i32), (&K15, 22)] {
+        for (rule, degree) in [(&K3, 5_i32), (&K7, 10), (&K15, 22)] {
             for p in 0..=degree {
                 let exact = 2.0 / f64::from(p + 1) * f64::from(i32::from(p % 2 == 0));
                 let (v, _, work) = run(rule, (-1.0, 1.0), 1.0, |x| fmath::powi(x, p));
@@ -496,7 +507,7 @@ mod tests {
     /// difference cannot see (research 72 §14.31): no longer zero, on purpose.
     #[test]
     fn a_constant_is_exact() {
-        for rule in [&K7, &K15] {
+        for rule in [&K3, &K7, &K15] {
             let (v, e, _) = run(rule, (0.0, 100.0), 1e-12, |_| 200.0);
             assert_eq!(v, 20000.0);
             assert!(e > 0.0 && e <= 8.0 * f64::EPSILON * v, "{e}");

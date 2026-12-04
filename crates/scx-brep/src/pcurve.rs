@@ -29,7 +29,8 @@
 //!   and [`PcurveWriteError::LoopOpen`] elsewhere. A loop that comes back a whole period
 //!   away winds round the surface and needs a seam edge, [`PcurveWriteError::Winds`],
 //!   unless it passed a pole twice and one pass took a whole turn: that pass is then no
-//!   turn (`unturned`, BO24).
+//!   turn (`unturned`, BO24). A loop on a NURBS net that lies on one copy of it is written on
+//!   the net's own (`onto_own_copy`).
 //! - **Poles.** A collapsed edge whose vertex is a pole of the surface (a sphere's two, a
 //!   cone's apex, a horn torus's touch on its axis) gets the segment along `u` at the pole's `v` from where the loop
 //!   arrives to where it leaves, over `[0, 1]`, in the direction that keeps the face on
@@ -37,7 +38,9 @@
 //!   is moved by whole periods into `(0, period]`, a zero gap being a whole turn. A pcurve
 //!   never runs along a pole's line itself (no dog-leg) and never passes a pole inside a
 //!   use (`pcurve_of` refuses a meridian across one, [`PcurveWriteError::CrossesPole`]).
-//!   A collapsed edge elsewhere is the point where the loop stands.
+//!   A NURBS net that has its period has such poles too, where a side across it is one
+//!   point; the segment runs along that side, `v` as well as `u`. A collapsed edge elsewhere
+//!   is the point where the loop stands.
 //! - **Inner loops.** Each loop after the first is moved by whole periods so its centre is
 //!   nearest the first loop's.
 
@@ -49,7 +52,7 @@ use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
-use scx_num::domain::UvDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -58,6 +61,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
     fitted_pcurve_gap, pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_pcurve,
@@ -762,7 +766,8 @@ impl Draft {
                     poles(surface)
                         .into_iter()
                         .flatten()
-                        .find(|pole| (pole.point - p).length() <= zone + re + rv)
+                        .any(|pole| (pole.point - p).length() <= zone + re + rv)
+                        .then_some(ParamAxis::U)
                 });
                 match given {
                     Some(g) if pole.is_none() => Kind::Curve {
@@ -772,7 +777,12 @@ impl Draft {
                         bound: g.bound,
                         proof: None,
                     },
-                    _ => Kind::Collapsed { pole },
+                    _ => Kind::Collapsed {
+                        pole: pole.or_else(|| match (surface, ends[0]) {
+                            (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
+                            _ => None,
+                        }),
+                    },
                 }
             }
         };
@@ -810,10 +820,10 @@ fn place_items(
         .position(|i| matches!(i.kind, Kind::Curve { .. }))
         .ok_or(PcurveWriteError::NoCurveUse { lp })?;
     let mut placed: Vec<Option<(UseGeom, [Point2; 2])>> = vec![None; n];
-    // Where the loop stands, the budget of the end that stands there, and the `v` of
-    // the last pcurve's middle (which side of a pole the face lies on).
+    // Where the loop stands, the budget of the end that stands there, and the last
+    // pcurve's middle (which side of a pole the face lies on).
     let mut at: Option<(Point2, f64)> = None;
-    let mut side_v = 0.0;
+    let mut side = Point2::ORIGIN;
     for j in 0..n {
         let k = (first + j) % n;
         let Some(item) = items.get(k) else { continue };
@@ -831,7 +841,7 @@ fn place_items(
                     joint(surface, end, start, budget + item.start_budget, lp, k)?;
                 }
                 let ends = use_ends(&pc, *interval, item.sense);
-                side_v = pc.point(0.5 * (interval.min() + interval.max())).y;
+                side = pc.point(0.5 * (interval.min() + interval.max()));
                 at = Some((ends[1], item.end_budget));
                 (
                     UseGeom::Pcurve {
@@ -866,13 +876,25 @@ fn place_items(
                 };
                 // The loop then stands at this use's end, with its budget, as `finish`
                 // measures the next joint.
-                if let (Some(_), Some(period)) = (pole, periods[0]) {
-                    // Which side of the pole's line the face is on, against the `v` the
-                    // loop arrives at: the pole's own, or a period from it where `v` is
-                    // periodic (a horn torus's).
-                    let sign = if side_v < start.y { -1.0 } else { 1.0 };
-                    let du = toward(target.x - start.x, period, sign) / f64::from(run);
-                    let end = start + Vec2::new(du, 0.0);
+                // Which side of the pole's line the face is on, against the `v` the loop
+                // arrives at: the pole's own, or a period from it where `v` is periodic (a
+                // horn torus's). Along `v` (a net's pole at a side of `u`) the left is the
+                // other side.
+                let turn = match (pole, periods) {
+                    (Some(ParamAxis::U), [Some(period), _]) => {
+                        let sign = if side.y < start.y { -1.0 } else { 1.0 };
+                        let du = toward(target.x - start.x, period, sign) / f64::from(run);
+                        Some(Vec2::new(du, 0.0))
+                    }
+                    (Some(ParamAxis::V), [_, Some(period)]) => {
+                        let sign = if side.x < start.x { 1.0 } else { -1.0 };
+                        let dv = toward(target.y - start.y, period, sign) / f64::from(run);
+                        Some(Vec2::new(0.0, dv))
+                    }
+                    _ => None,
+                };
+                if let Some(turn) = turn {
+                    let end = start + turn;
                     at = Some((end, item.end_budget));
                     (
                         pole_segment(start, end, item.sense, item.edge)?,
@@ -901,6 +923,21 @@ fn place_items(
         }
         let b = items.get(first).map_or(zone, |i| i.start_budget);
         joint(surface, end, start, budget + b, lp, first)?;
+    }
+    if matches!(surface, Surface::Nurbs(_)) && periods != [None, None] {
+        let ends: Vec<Point2> = placed.iter().flatten().flat_map(|(_, e)| *e).collect();
+        let m = onto_own_copy(&domain, &ends);
+        if m != [0.0, 0.0] {
+            for (item, (geom, ends)) in items.iter().zip(placed.iter_mut().flatten()) {
+                *geom = moved(geom, m, periods)
+                    .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
+                let d = Vec2::new(
+                    m[0] * periods[0].unwrap_or(0.0),
+                    m[1] * periods[1].unwrap_or(0.0),
+                );
+                *ends = ends.map(|e| e + d);
+            }
+        }
     }
     let mut sum = Vec2::ZERO;
     let mut out = Vec::with_capacity(n);
@@ -979,8 +1016,9 @@ enum Kind {
         bound: Option<Arc<Recorded>>,
         proof: Option<Length>,
     },
-    /// A collapsed edge, at `pole` when its vertex is one of the surface's.
-    Collapsed { pole: Option<Pole> },
+    /// A collapsed edge; `pole` is the axis the pole's line runs along in uv, when its
+    /// vertex is a pole of the surface.
+    Collapsed { pole: Option<ParamAxis> },
 }
 
 /// The writer's refusal for a pcurve cause on `edge`, whose reach is `re`: a curve near
@@ -1174,6 +1212,31 @@ fn poles(surface: &Surface) -> [Option<Pole>; 2] {
         Surface::Torus(t) => [t.pole(), None],
         _ => [None, None],
     }
+}
+
+/// The axis along which a side of the net `n` is the one point `p` within `reach` (mm), where
+/// the net has its period along that axis: the pole of a turned net. A side is the control
+/// line at a clamped end of the knots, and lies in the hull of its control points. A net with
+/// no period has none here: its loop does not say how far round the pole it goes.
+fn net_pole(n: &NurbsSurface<3>, p: Point3, reach: f64) -> Option<ParamAxis> {
+    let net = n.points();
+    let at = |i: usize, j: usize| {
+        net.get(i, j)
+            .is_some_and(|&[x, y, z]| (Point3::new(x, y, z) - p).length() <= reach)
+    };
+    let (rows, cols) = (net.nrows(), net.ncols());
+    [ParamAxis::U, ParamAxis::V].into_iter().find(|&along| {
+        let across = match along {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        n.period(along).is_some()
+            && n.knot_vector(across).is_clamped()
+            && match along {
+                ParamAxis::U => [0, cols - 1].iter().any(|&j| (0..rows).all(|i| at(i, j))),
+                ParamAxis::V => [0, rows - 1].iter().any(|&i| (0..cols).all(|j| at(i, j))),
+            }
+    })
 }
 
 /// Where a use in `sense` over `interval` of `pc` starts and ends.
@@ -1582,21 +1645,43 @@ fn unturned(
             *geom = UseGeom::Point(ends[0]);
             ends[1] = ends[0];
         } else {
-            *geom = match &*geom {
-                UseGeom::Point(p) => UseGeom::Point(*p + d),
-                UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {
-                    curve: match shifted(curve, [-w[0], -w[1]], periods) {
-                        Some(c) => c,
-                        None => return Some(Err(PcurveWriteError::NeedsFit { edge: item.edge })),
-                    },
-                    interval: *interval,
-                },
+            *geom = match moved(geom, [-w[0], -w[1]], periods) {
+                Some(g) => g,
+                None => return Some(Err(PcurveWriteError::NeedsFit { edge: item.edge })),
             };
             *ends = [ends[0] + d, ends[1] + d];
         }
         end = Some(ends[1]);
     }
     end.map(Ok)
+}
+
+/// The whole periods that take a loop whose uses run between `ends` onto the net's own knots:
+/// 0 in a direction where the loop runs over the cut, or is there already. A net is read past
+/// its cut only by going round, and its spans end at its knots, so a loop that a pole's turn
+/// or its first use left on the next copy is written on the net's own.
+fn onto_own_copy(domain: &UvDomain, ends: &[Point2]) -> [f64; 2] {
+    let turns = |d: ParamDomain, at: fn(&Point2) -> f64| {
+        let ParamDomain::Periodic { period, base, .. } = d else {
+            return 0.0;
+        };
+        let (lo, hi) = ends
+            .iter()
+            .map(at)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+                (l.min(x), h.max(x))
+            });
+        let k = ((0.5 * (lo + hi) - base) / period).floor();
+        // What an end may stand past the copy's by: the roundings of the shifts.
+        let slack = 1e-12 * period;
+        let start = base + k * period;
+        if k.is_finite() && start - slack <= lo && hi <= start + period + slack {
+            -k
+        } else {
+            0.0
+        }
+    };
+    [turns(domain.u, |p| p.x), turns(domain.v, |p| p.y)]
 }
 
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
