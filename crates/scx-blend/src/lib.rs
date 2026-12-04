@@ -83,6 +83,7 @@ mod corner;
 mod crease;
 mod crease_trim;
 mod crossing_ends;
+mod end_fits;
 mod error;
 mod fill;
 mod flat;
@@ -127,8 +128,8 @@ pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Rib, Spoke, faces
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
 pub use mixed::{
-    ConcaveNxNStep, MixedEdges, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
-    ThreeTwoStep, mixed_edges, mixed_vertices,
+    ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
+    mixed_vertices,
 };
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{

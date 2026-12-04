@@ -35,7 +35,7 @@ pub(crate) struct Point {
     /// The operand vertex that is the point, if any: `a`'s before `b`'s.
     pub(crate) anchor: Option<(Side, VertexId)>,
     /// The largest distance from a member's own point to `at`, in mm: the accuracy a vertex
-    /// made here records (as `Measured`, when above the resolution).
+    /// made here records (as `Measured`, when above the points' rounding).
     pub(crate) gap: f64,
     /// The entities of `a`, then of `b`, that pass through the point, each in key order:
     /// at most one vertex per side, then edges, then faces.

@@ -345,7 +345,7 @@ so a misspelt setting cannot quietly run the full sweep or nothing.
 A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
 (`autotests = false` and one `[[test]]` in its `Cargo.toml`). Each file of `tests/` is a module of
 it, so an edit to the crate's library relinks one test executable and not one per file (research 82
-section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`.
+section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`, `scx-surface`, `scx-bodyq`, `scx-offset`, `scx-planar`.
 
 - **Run one file's tests:** `cargo nextest run -p scx-blend law::` (the module name is the file's
   stem, a prefix of the test name), or one test, `cargo nextest run -p scx-blend law::some_test`.
@@ -371,7 +371,9 @@ section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx
   `scx-make` 0.65 to about 30 CPU s (about 21 s wall), for `scx-blend` 0.6 to 2.4, for
   `scx-boolean` 0.7 to 1.8. The cause of `scx-make`'s rise is not yet known.
 - A file's inner attributes (`#![allow(...)]`) apply to its module; a directory `tests/x/main.rs`
-  is listed with `#[path = "x/main.rs"]`.
+  is listed with `#[path = "x/main.rs"]`. A helper shared by several files is a directory
+  `tests/x/mod.rs`: `all.rs` declares it once (`mod x;`, written by `test-list`) and the files that
+  use it say `use crate::x;`, as a `mod x;` in each file would load it again under that file.
 
 ### 8.1 Benchmarks (`scx-bench`)
 

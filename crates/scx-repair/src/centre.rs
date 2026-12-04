@@ -56,7 +56,7 @@ struct Move {
 }
 
 fn reach(r: Option<&Recorded>, zone: f64) -> f64 {
-    r.map_or(zone, |r| r.acc.length().mm())
+    r.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
 
 fn mid(i: Ivl) -> f64 {
