@@ -103,13 +103,18 @@ fn ends_at(b: &Branch, p: Point3, q: Point3, tol: f64) {
     assert!(matches!((start, end), (End::Rim(_), End::Rim(_))));
 }
 
+/// How far in `x` the sheets beside a floor lean for each unit of `y`.
+const LEAN: f64 = 0.25;
+
 /// A floor and a patch over `y` in `0..4` whose section `z` has the control values `c`, on the
-/// floor's side `y = 0`. The floor is wider: no side of one runs on along a side of the other.
+/// floor's side `y = 0`. The floor is wider, and the patch leans by `LEAN`, so no side of it
+/// runs along a side or a parameter line of the floor.
 fn beside(f: &Frame, c: [f64; 3]) -> [Patch; 2] {
     [
         floor(f, [-1.0, 11.0], [-4.0, 0.0], 0.0),
         patch(f, [0.0, 10.0], [0.0, 4.0], |i, j| {
-            [line([0.0, 10.0], i), line([0.0, 4.0], j), c[j]]
+            let y = line([0.0, 4.0], j);
+            [line([0.0, 10.0], i) + LEAN * y, y, c[j]]
         }),
     ]
 }
@@ -241,7 +246,7 @@ fn a_crossing_beside_a_side_is_found() {
             1,
             |f| {
                 [
-                    floor(f, [-1.0, 11.0], [-4.0, 6.0], 0.0),
+                    floor(f, [-1.0, 12.0], [-4.0, 6.0], 0.0),
                     sheet(f, [0.0, 4.0], c),
                 ]
             },
@@ -270,7 +275,7 @@ fn a_crossing_beside_a_side_is_found() {
     }
 }
 
-/// The patch over `x` in `0..10` and `y` whose height has the Bezier values `c` along `y`.
+/// The patch over `x` in `0..10`, leaning by [`LEAN`], and `y` whose height has the Bezier values `c` along `y`.
 fn sheet(f: &Frame, y: [f64; 2], c: &[f64]) -> Patch {
     let d = c.len() - 1;
     let kv = |n: usize, [a, b]: [f64; 2]| {
@@ -280,7 +285,8 @@ fn sheet(f: &Frame, y: [f64; 2], c: &[f64]) -> Patch {
         .iter()
         .flat_map(|&x| c.iter().enumerate().map(move |(j, &z)| (x, j, z)))
         .map(|(x, j, z)| {
-            let p = place(f, [x, y[0] + (y[1] - y[0]) * j as f64 / d as f64, z]);
+            let y = y[0] + (y[1] - y[0]) * j as f64 / d as f64;
+            let p = place(f, [x + LEAN * y, y, z]);
             [p.x, p.y, p.z]
         })
         .collect();

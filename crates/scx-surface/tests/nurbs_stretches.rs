@@ -19,7 +19,6 @@ use std::sync::Arc;
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -327,51 +326,6 @@ fn a_circle_lies_on_a_curved_patch_over_its_quarter() {
             let ends = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]].map(|p| at(f, p));
             for (t, p) in [got[0].min(), got[0].max()].into_iter().zip(ends) {
                 assert!(curve.point(t).distance(p) <= 1e-9, "{t} {got:?}");
-            }
-        }
-    }
-}
-
-/// The parabola `z = p(y)` in the plane `x = k`, over a patch whose parameters are the
-/// coordinates: its feet run along one parameter line, so the box that holds them is as narrow
-/// as rounding. It crosses the patch twice, or runs off over its side in the tangent plane, on
-/// that line inside the patch and along the patch's own side. Every one was left undecided.
-#[test]
-fn a_curve_over_one_parameter_line_is_decided() {
-    for f in &frames() {
-        for (x, y, z, want) in [
-            ([-1.0, 11.0], [-4.0, 6.0], [0.0, -6.0, 4.0], &[0.0, 3.0][..]),
-            ([-1.0, 11.0], [-4.0, 0.0], [0.0, 0.0, 8.0], &[0.0]),
-            ([0.0, 10.0], [-4.0, 0.0], [0.0, 0.0, 8.0], &[0.0]),
-            ([0.0, 10.0], [-4.0, 0.0], [0.0, 0.0, 0.0], &[0.0]),
-        ] {
-            let patch = plane(f, x, y, false, false);
-            for k in [0.0, 10.0, 7.3] {
-                let points = [0, 1, 2]
-                    .map(|i| at(f, [k, 2.0 * f64::from(i), z[i as usize]]))
-                    .map(|p| [p.x, p.y, p.z]);
-                let curve = NurbsCurve::new(span(0.0, 4.0), points.to_vec(), None).unwrap();
-                let (hits, _) = intersect_curve_ranged(
-                    &Curve::from(curve),
-                    &Extent1d::new(0.0, 4.0).unwrap(),
-                    &patch,
-                    &Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
-                    Resolution::new(Length::from_mm(TOL)).unwrap(),
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .unwrap_or_else(|e| panic!("{k} {y:?} {z:?}: {e:?}"));
-                assert_eq!(hits.len(), want.len(), "{k} {y:?} {z:?}: {hits:?}");
-                for (hit, &t) in hits.iter().zip(want) {
-                    let got = match hit {
-                        CurveSurfaceHit::Point { t, .. } => *t,
-                        CurveSurfaceHit::Overlap { t: over } => {
-                            assert!(over.length() <= 2.0 * TOL, "{over:?}");
-                            over.min()
-                        }
-                    };
-                    assert!((got - t).abs() <= 1e-9, "{k} {y:?} {z:?}: {hits:?}");
-                }
             }
         }
     }

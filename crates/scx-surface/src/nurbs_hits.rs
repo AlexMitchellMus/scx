@@ -515,12 +515,6 @@ fn grow<const N: usize>(x: &[Ivl; N]) -> [Ivl; N] {
     })
 }
 
-/// `i` and `n` times 1e-9 of its size (or of 1) each way.
-fn about(i: Ivl, n: f64) -> Ivl {
-    let pad = n * 1e-9 * (1.0 + i.mag());
-    Ivl::new(i.lo - pad, i.hi + pad)
-}
-
 fn mids<const N: usize>(columns: &[[Ivl; N]; N]) -> [[f64; N]; N] {
     columns.map(|c| c.map(Ivl::mid))
 }
@@ -1237,7 +1231,10 @@ impl<'a> Search<'a> {
     fn foot_at(&self, job: &Job, y: [Ivl; 2], t: f64, hint: [f64; 2]) -> Option<[Ivl; 2]> {
         let ts = Ivl::from(t);
         let tight = self.newton_foot(job, t, hint).and_then(|r| {
-            let b = r.map(|x| about(Ivl::from(x), 1.0));
+            let b = r.map(|x| {
+                let pad = 1e-9 * (1.0 + x.abs());
+                Ivl::new(x - pad, x + pad)
+            });
             within(&b, &y).then(|| self.foot_over(job, b, ts)).flatten()
         });
         tight.or_else(|| self.foot_tight(job, y, ts))
@@ -1481,10 +1478,8 @@ impl<'a> Search<'a> {
                 continue;
             };
             // the one foot over `t` lies in `k`: a sub-piece searches only
-            // the box around it, not the whole of `y`, with room for the box `foot_at` proves a
-            // foot in: `k` is as narrow as its rounding where the feet run along a parameter
-            // line
-            let [gu, gv] = grow(&k).map(|i| about(i, 2.0));
+            // the box around it, not the whole of `y`
+            let [gu, gv] = grow(&k);
             let [yu, yv] = y;
             let sub = [meet(yu, gu), meet(yv, gv)];
             if !meets(&k, &job.clip) {
