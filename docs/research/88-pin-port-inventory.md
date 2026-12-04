@@ -17615,3 +17615,50 @@ The rest now reads the front face at 7 (it went down a longer route before), whi
 **Corpora.** No row moves.
 
 **Sampled.** None. **Solidcore bugs.** None new.
+
+## PF984 as built (2026-12-04): a round that runs out is capped on its end face's plane, as the pin caps it
+
+**The case.** 12342 with a wall 4.5 wide on a base 7.5 wide, the wall's round 5 and the ledge's 7.2139. The ledge's round runs out at the ledge's top, under the wall (`EndKind::RunsOut`), beside the wall's round, which is wider than the wall and is trimmed at its creases. Solidcore builds 10223.163781246292, 10/24/16, its check clean. That is the closed form of the body less the two regions, each capped on z = -40. scx refused it (`Corner`): PF899b capped the ledge's round only where an interval proof (`covers`) showed the wall's round takes all of the ledge's section that stands over the cap, and from a ledge round of about 7.21385 it does not.
+
+**The pin's route.** `solidcore_ops::blend::overflow_first`. The round that overflows (the wall's) goes first, alone, and is trimmed at its creases. The other round (the ledge's) goes in a second pass on that body. Its rail runs out at the ledge's top and is capped on the end face's plane, like any rail that runs out alone. Whatever of the wall's underside the first round left stays there. No proof is made. The two regions lie on either side of the plane, so the volume is the capped subtraction's closed form however much of the underside is left.
+
+**What scx does now** (`crease.rs`). On the crease path, a round whose rail runs out at `v` and does not run on into its face (`runs_into`, PF837) is capped on its end face's plane (`ran_out`, the existing `plane_cap`). This holds on both entries: an overflow of the plan, and PF978's `meet`. `covers` (the interval proof), `covered`'s search for a covering round, and its `meets` re-check are removed. `met_ends` already decides PF978's entry, and PF989's `apart` takes any two cuts back to back on one planar end face. `end_cut` no longer takes the entry. One cap is left for a run-out on the crease path.
+
+**Moved** (a sweep of 62 sizes on the 12342 part: scx in 3 placements and both orders, the pin on each). All moved from refused (`Corner`) to built, in every placement and order, at the pin's volume and counts, with the check clean:
+
+| Wall width, base, lean | Wall, ledge | Solidcore | scx | Counts |
+|---|---|---|---|---|
+| 4.5, 7.5, 0 | 5, 7.2139 (the row) | 10223.163781246292 | 10223.163781246 | 10/24/16 |
+| 4.5, 7.5, 0 | 5, 7.3 | 10220.482016283906 | 10220.482016284 | 10/24/16 |
+| 4, 7, 0 | 5, 3 | 9276.762428661274 | 9276.762428661 | 10/24/16 |
+| 4, 7, 0 | 6, 3 | 9185.703275736716 | 9185.703275737 | 10/24/16 |
+| 4, 7, +1 (PF899b's leaning wall) | 5, 5 | 9442.008843703665 | 9442.008843704 | 10/24/16 |
+| 4, 7, +1 | 5, 6 | 9418.402641677385 | 9418.402641677 | 10/24/16 |
+| 4, 7, -1 | 5, 5 | 9042.831939689228 | 9042.831939689 | 10/24/16 |
+| 4, 7, -1 | 5, 6 | 9019.225737662950 | 9019.225737663 | 10/24/16 |
+
+The upright cases are the closed form (`over_ledge.rs`, `rounded`). The leaning part's inner face runs from the base's corner to the wall's top, so its closed form is not written. There scx and the pin agree to 1e-12.
+
+**No new builds beyond the pin.** Every size the pin refuses in the sweep is answered as before. These are `NoRoom` for wall 1 with ledge 3.5, 4.5, 7.5 and 9; wall 3 with ledge 3.5 to 9; walls 5 and 6 with ledge 7.5 and 9; 4.5/7.5 with ledge 8; and `Unsupported` for a base wider on both sides. The builds scx makes there come from PF899b, PF978, PF983 and PF989. Unchanged and not this row's: lean -1, wall 1, ledge 3 is refused `TooLarge` in one placement before and after, where the pin builds it (PF1007).
+
+**Corpora.** No row moves (fillets and blend replay blessed, files unchanged).
+
+**Tests changed on purpose** (`over_ledge.rs`).
+
+- `a_near_miss_either_side_of_the_proof` asserted 7.2139 refused `Corner`. It is now `a_ledge_round_capped_past_what_the_walls_round_takes`: 7.2138, 7.2139 and 7.3 built at the closed form and the pin's figures, every placement, both orders.
+- `a_leaning_wall_is_refused` asserted the leaning wall refused `Corner`. It is now `a_leaning_wall`: leans of +1 and -1 with ledges 5 and 6, built at the pin's figures.
+- `a_round_under_the_wall_is_built_where_the_walls_round_takes_the_rest` gains wall 5 and 6 with ledge 3.
+
+**Cost.** Op-only user instructions, release, one pinned core, best of 3: 20 blend calls less 20 without the call, both sides on the same host. Solidcore's figure is its call on a body read from a record.
+
+| Wall width, base, lean; wall, ledge | Before | scx | Solidcore | scx / solidcore |
+|---|---|---|---|---|
+| 4.5, 7.5, 0; 5, 7.2139 | refused | 32.2M | 184.0M | 0.18 |
+| 4, 7, +1; 5, 5 | refused | 31.2M | 202.8M | 0.15 |
+| 4, 7, 0; 5, 3 | refused | 82.9M | 201.7M | 0.41 |
+
+Corpora (`case-cost.sh`, fillets, booleans and blend replay, 980 cases, base pf989 c3bab398): total net 6803.5 Ginstr before and 6803.6 after, ratio 1.000, no case over threshold.
+
+**Pin tests.** The pin has no test of its own for this route on 12342 beyond the corpus cases (`fillets/12342-*`, built before and after) and `issue_2845_stepped_wall.rs` (the wall alone and both rounds that fit, covered by `over_ledge.rs` and the corpus rows).
+
+**Sampled.** None. **Solidcore bugs.** None new.
