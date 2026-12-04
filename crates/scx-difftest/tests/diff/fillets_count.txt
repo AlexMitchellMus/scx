@@ -119,7 +119,7 @@
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 input - pin=built record: body record refused at faces[4].surface.definition.offset
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 unsupported - pin=built plan_trace trace_wedge_unbounded (the widest wedge along the edge cannot be bounded, so unequal chamfer sizes cannot be proved not to fold)
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built sampled pin=built owed=RibTrace
 2719-chamfer-as-wide-as-corner-round#3 built truth pin=built -
