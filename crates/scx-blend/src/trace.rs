@@ -754,11 +754,12 @@ fn trace_links(
         // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
         let mut on = [None; 2];
         for _ in 0..crate::runout::RUN_ON {
-            let want =
-                crate::runout::run_on(body, &r, joins, tv, budget, stop).map_err(|m| match m {
+            let want = crate::runout::run_on(body, &r, joins, tv, on, budget, stop).map_err(
+                |m| match m {
                     crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
                     _ => TraceError::Stopped,
-                })?;
+                },
+            )?;
             if want == [None; 2] {
                 break;
             }
