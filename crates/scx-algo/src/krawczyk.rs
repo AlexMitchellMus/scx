@@ -186,17 +186,7 @@ where
     let Some(f) = value(mid.map(Ivl::from))? else {
         return Ok(None);
     };
-    let times = |row: &[f64; N], x: &[Ivl; N]| {
-        row.iter()
-            .zip(x)
-            .fold(Ivl::from(0.0), |s, (&r, &v)| s + Ivl::from(r) * v)
-    };
-    let cf: [Ivl; N] = c.map(|row| times(&row, &f));
-    // the first box: twice Newton's step from the middle, and a little more
-    let mut first = cf.map(|x| 2.0 * x.mag());
-    for (r, m) in first.iter_mut().zip(&mid) {
-        *r = round_up(*r + 1e-12 * (1.0 + m.abs()));
-    }
+    let first = first_radius(&mid, &c, &f);
     // #15009's widening first, so every box it proves is proved as before, to the bit; only
     // where its steps run out, the widening of the components that poke out, from the same
     // first step
@@ -215,6 +205,57 @@ where
         }
     }
     Ok(None)
+}
+
+/// The first box's radii about `mid` for the preconditioner `c` and `F(mid)` = `f`: twice
+/// Newton's step from the middle, and a little more ([`krawczyk_region`],
+/// [`krawczyk_by_component`]).
+fn first_radius<const N: usize>(mid: &[f64; N], c: &[[f64; N]; N], f: &[Ivl; N]) -> [f64; N] {
+    let times = |row: &[f64; N], x: &[Ivl; N]| {
+        row.iter()
+            .zip(x)
+            .fold(Ivl::from(0.0), |s, (&r, &v)| s + Ivl::from(r) * v)
+    };
+    let cf: [Ivl; N] = c.map(|row| times(&row, f));
+    let mut first = cf.map(|x| 2.0 * x.mag());
+    for (r, m) in first.iter_mut().zip(mid) {
+        *r = round_up(*r + 1e-12 * (1.0 + m.abs()));
+    }
+    first
+}
+
+/// Krawczyk's test about `mid` widening by component only: from [`krawczyk_region`]'s
+/// first box, after each step whose `K` is not strictly inside `Y`, only the radii of the
+/// components that poke out grow (to 1.5 times the larger of their own and `K`'s reach
+/// from `mid`, and a little more), for at most `steps` steps. The pin's `krawczyk_about`,
+/// which the weld foot's chain of boxes up the leg runs (one unknown often settles first,
+/// and widening it too spoils the other's contraction). The box proved and the box it ran
+/// on, or `None`.
+///
+/// # Errors
+///
+/// Those of `value` and `jacobian`.
+pub fn krawczyk_by_component<E, V, J, const N: usize>(
+    mid: [f64; N],
+    c: [[f64; N]; N],
+    mut value: V,
+    mut jacobian: J,
+    steps: usize,
+) -> Result<Option<ProvedRoot<N>>, E>
+where
+    V: FnMut([Ivl; N]) -> Result<Option<[Ivl; N]>, E>,
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
+{
+    let Some(f) = value(mid.map(Ivl::from))? else {
+        return Ok(None);
+    };
+    let first = first_radius(&mid, &c, &f);
+    Ok(
+        match inflate(&mid, &c, &f, first, Growth::Out, steps, &mut jacobian)? {
+            Some(Attempt::Proved(p)) => Some(p),
+            Some(Attempt::Ended | Attempt::Out { .. }) | None => None,
+        },
+    )
 }
 
 /// One step of Krawczyk's test ([`krawczyk_region`]).
@@ -758,6 +799,24 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// Widening by component alone ([`krawczyk_by_component`]) proves [`coupled`]'s root
+    /// too, inside its region; with one step, the first box, it is not proved.
+    #[test]
+    fn widening_by_component_alone_proves_a_coupled_root() {
+        let (mid, c, value, jacobian) = coupled();
+        let p = krawczyk_by_component(mid, c, value, jacobian, 16)
+            .unwrap()
+            .unwrap();
+        for (b, r) in p.root.iter().zip(&p.region) {
+            assert!(
+                b.lo <= 0.0 && 0.0 <= b.hi && r.lo < b.lo && b.hi < r.hi,
+                "{p:?}"
+            );
+        }
+        let once = krawczyk_by_component(mid, c, value, jacobian, 1).unwrap();
+        assert!(once.is_none(), "{once:?}");
     }
 
     /// Where the first widening proves a box, the second is never tried: `x² − 2` about 1.4

@@ -77,6 +77,7 @@
 
 mod angle;
 mod apart;
+mod carry_on;
 mod chain;
 mod cliff;
 mod closed;
@@ -98,6 +99,7 @@ mod law_split;
 mod leave;
 mod mixed;
 mod on_edge;
+mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
@@ -116,6 +118,7 @@ mod touch;
 mod trace;
 mod turn;
 mod unroll;
+mod vertex_chamfer;
 mod wedge;
 
 pub use chain::{Chain, Link, sides};
@@ -133,6 +136,7 @@ pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
     mixed_vertices,
 };
+pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
@@ -148,3 +152,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
+pub use vertex_chamfer::{
+    VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
+    vertex_chamfers, vertex_corner,
+};

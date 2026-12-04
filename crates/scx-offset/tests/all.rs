@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod crossing_loops;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;

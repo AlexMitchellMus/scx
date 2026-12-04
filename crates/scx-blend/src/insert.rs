@@ -944,6 +944,11 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
         return blend_off(off, opts, 0, cx);
     }
+    // a closed face's own seam that ends within an ask's reach of a chain's end, where the
+    // band would cross it: turned clear first (row `PF39`, pin #23810)
+    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx) {
+        return blend_off(off, opts, 0, cx);
+    }
     // a single open round beside a cylinder whose seam its End may reach: the seam turned
     // into the widest gap the round's edge leaves first, and put back after (pin #24782)
     if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
@@ -1073,9 +1078,30 @@ fn blend_uncut(
     }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-        Err(refused) => Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?),
+        Err(refused) => {
+            // an equal chamfer or a constant round whose rail runs off its edge's end onto
+            // another face: carried on past its edges' ends until it leaves the part, where every edge is straight between
+            // planes and the part falls away past its ends (the pin's `blend_running_out`,
+            // tried where the pin tries it: before the full round in turns)
+            if carries_on(&refused)
+                && let Some(made) = crate::carry_on::carry_on(body, asks, opts, cx)?
+            {
+                return Ok(made);
+            }
+            Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?)
+        }
         done => done,
     }
+}
+
+/// Whether a blend's refusal `e` says the blend runs off its edge's end onto another face:
+/// a rail leaves its face onto a face that does not hold the vertex at that end of the run's
+/// edge ([`Overflow::Leaves`]), an overflow the roll does not build
+/// ([`InsertError::Unrolled`], whatever its [`RollWhy`]). That is the case the carry-on
+/// is for (the pin tries it on its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`);
+/// every other refusal passes through unchanged.
+fn carries_on(e: &InsertError) -> bool {
+    matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -3293,7 +3319,7 @@ fn once_routed(
         match (route, c.blended()) {
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), [e]) => {
                 budget.charge(1)?;
-                caps.push(corner::cap(body, plan, *v, *e).ok_or(refused)?);
+                caps.push(corner::smooth_cap(body, plan, *v, *e).ok_or(refused)?);
             }
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
                 return Err(refused);
@@ -5725,6 +5751,40 @@ impl Insert<'_> {
 
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
+    /// The piece of edge `next`'s line from `from` to `to`, both on it within the
+    /// approximation tolerance, at the line's own parameter; `None` where `next` is no line,
+    /// either point is off it, or the line runs from `to` to `from`.
+    fn piece_of_line(&self, next: EdgeId, from: Point3, to: Point3) -> Option<(Curve, Extent1d)> {
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            ..
+        } = &self.draft.edge(next)?.geometry().shape
+        else {
+            return None;
+        };
+        let d = l.direction();
+        let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
+        let (a, b) = (at(from), at(to));
+        let tol = self.res.approx().mm();
+        if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
+            return None;
+        }
+        Some((Curve::Line(*l), Extent1d::new(a, b)?))
+    }
+
+    /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
+    /// same pcurve over its own interval.
+    fn pcurve_on(&self, e: EdgeId, face: FaceId) -> Option<Curve2> {
+        self.draft
+            .edge(e)?
+            .uses()
+            .flatten()
+            .find_map(|u| match u.geom() {
+                UseGeom::Pcurve { curve, .. } if u.face().id() == face => Some(curve.clone()),
+                _ => None,
+            })
+    }
+
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
@@ -5937,7 +5997,18 @@ impl Insert<'_> {
                 .find(|n| n.id == p)
                 .map(|n| n.point)
                 .ok_or_else(|| bad.clone())?;
-            let (line, unit) = self.spoke(cap, s, at)?;
+            // a split spoke is a piece of the next edge's line, at its parameter, so that the
+            // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
+            // wall's ruling has a closed form only at the wall's own parameter)
+            let piece = match s.kind {
+                SpokeKind::Split => self.piece_of_line(s.next, at, cap.point),
+                _ => None,
+            };
+            let of_next = piece.is_some();
+            let (line, unit) = match piece {
+                Some(piece) => piece,
+                None => self.spoke(cap, s, at)?,
+            };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
                 let id = me.draft.add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
@@ -6001,8 +6072,11 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            let on_host = pcurve_of(&line, &surface, unit, self.res)
-                .map_err(|_| InsertError::Loop { face: host })?;
+            let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
+                Some(pc) => pc,
+                None => pcurve_of(&line, &surface, unit, self.res)
+                    .map_err(|_| InsertError::Loop { face: host })?,
+            };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;
             let on_cap = pcurve_of(&line, plane, unit, self.res)

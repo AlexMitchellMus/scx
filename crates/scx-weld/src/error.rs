@@ -39,8 +39,8 @@ pub enum BeadRefusal {
         /// The edge asked.
         edge: EdgeId,
     },
-    /// The edge does not bound exactly two distinct faces of a solid, each with material on
-    /// one side only.
+    /// The edge does not bound exactly two distinct faces, each with material on one side
+    /// only (a solid's) or on neither (a sheet's).
     NotTwoFaces {
         /// The edge.
         edge: EdgeId,
@@ -265,6 +265,17 @@ pub enum BeadUnsupported {
         /// The stations the proof started from, with the halved pieces' middles.
         stations: usize,
     },
+    /// Along a joint between faces, whether the strip from the root to the toe on `face`
+    /// lies on the face over the whole joint is not proved within the proof's pairs (or a
+    /// piece halved down to rounding), and no smaller leg on that side is proved to hold
+    /// (the pin's `WeldGap::StripNotProved`, #15130): at the point of the face's boundary
+    /// where the proof stopped.
+    StripNotProved {
+        /// The face.
+        face: FaceId,
+        /// The point of its boundary where the proof stopped.
+        at: Point3,
+    },
 }
 
 /// The constructor's own fault.
@@ -378,6 +389,7 @@ impl BeadError {
                 BeadUnsupported::FootNotConverged { .. } => "foot_not_converged",
                 BeadUnsupported::NetPastCap { .. } => "net_past_cap",
                 BeadUnsupported::NotCertified { .. } => "not_certified",
+                BeadUnsupported::StripNotProved { .. } => "strip_not_proved",
             },
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
@@ -552,6 +564,11 @@ impl fmt::Display for BeadError {
                 BeadUnsupported::NotCertified { halvings, stations } => write!(
                     f,
                     "a toe or the corner's rise is not proved after {halvings} halvings from {stations} stations"
+                ),
+                BeadUnsupported::StripNotProved { at, .. } => write!(
+                    f,
+                    "the strip from the root to a toe is not proved on its face, stopped at ({}, {}, {})",
+                    at.x, at.y, at.z
                 ),
             },
             Self::Exhausted(e) => write!(f, "{e}"),

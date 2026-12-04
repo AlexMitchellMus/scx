@@ -56,6 +56,7 @@ mod collapse;
 mod compatible;
 #[cfg(test)]
 mod construct_tests;
+pub mod coons;
 mod edit;
 mod enclose;
 mod error;
@@ -75,8 +76,10 @@ mod jets;
 pub mod matching;
 mod net;
 pub mod net_edit;
+pub mod parameter_line;
 pub mod patch_tree;
 mod removal;
+pub mod rim_coincidence;
 mod seconds;
 pub mod skin;
 #[cfg(test)]

@@ -30,6 +30,7 @@
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
 pub mod blend;
+mod crossing;
 mod cvs;
 mod delete;
 pub mod dome;
@@ -40,14 +41,17 @@ mod feet;
 mod loops;
 mod motion;
 mod part;
+mod project_trim;
 mod reach;
 mod remove;
 mod replace;
 mod roof;
 mod seams;
+mod subdivide;
 mod untrim;
 mod wedge;
 
+pub use crossing::{Resolved, resolve_crossing_loops};
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
@@ -63,10 +67,17 @@ pub use draft::{
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
+pub use project_trim::{
+    ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
+    project_and_trim,
+};
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces};
 pub use replace::{
     ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
     touching_loops_hold,
+};
+pub use subdivide::{
+    KnotLines, SubdivideError, SubdivideRefusal, SubdivideUnsupported, Subdivided, subdivide_face,
 };
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

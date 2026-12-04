@@ -39,6 +39,7 @@
 pub mod arc_length;
 mod basis;
 pub mod bezier;
+pub mod circle_deviation;
 mod coarse;
 mod compatible;
 mod curve;
@@ -49,6 +50,7 @@ mod eval_over;
 mod extend;
 pub mod fit;
 mod knots;
+pub mod length;
 mod point;
 pub mod proportion;
 mod removal;
