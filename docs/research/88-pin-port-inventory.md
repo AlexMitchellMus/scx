@@ -21365,6 +21365,47 @@ Mapping:
 **Sampled.** None new. **Solidcore bugs.** None.
 
 **Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 905 tests, removed before the commit). `torus_outside` ran 7 times, only on torus faces whose loops wind round nothing. 4 had every loop clockwise, which took one `exact_loops` per loop. 3 of those had a settling neighbour and were completed, all from the new tests; each read the extents of its 4 uses. No other test's result changed.
+
+## io port slice 12 as built
+
+This slice covers the pin's `assembly/extend.rs`, `assembly/reseam.rs` and `assembly/frames.rs`.
+
+**extend: the refusal it fixes.** A face whose edges run a little past its spline patch's knot range was refused as `step_waits_pcurve_fit`, even 1e-3 rad (7.5 µm) past the end of an elliptic half tube. A producer that holds a face on a bigger patch than the one it writes leaves its edges so. The edges were off the face past the zone, and no fit of an off-surface edge is run.
+
+**As built** (`scx_step::assemble::extend`, new):
+- `gaps` now keeps each edge's gap against each face before recording any. A NURBS face with edges off it past the zone goes to `Assembler::continued_patch`. When that gives a surface, the face takes it, those edges' gaps on it are none, and `Note::PatchContinued` (new) names the face. Only then are accuracies and raises recorded.
+- `continued_patch` keeps the pin's limits:
+  - Each open end is continued by at most `MAX_EXTENSION` (the pin's 0.05) of its end span as given.
+  - A direction the patch closes in (its period) is not continued.
+  - A continuation whose weight would not be positive is refused (`scx_surface::extend` returns an error).
+  - The surface is the same on the old range: each end's own polynomial, through `NurbsSurface::extended`, which was already ported.
+- It is kept when the gap pass then proves every off edge on it within the zone. Each end is then dropped in turn where the edges stay on without it.
+- The pin continues each end exactly to the box of the face's pcurves. scx continues an end it needs by the whole allowance. The face is bounded by its loops, so no face changes. A trim past the allowance (0.1 rad on a quarter-turn end span) still waits, as the pin refuses it.
+
+**reseam.** Replaced, with no code. A face lying across a closed spline's seam with no seam edge is lifted across the period as it is, so the patch is never restarted. The probe built it with the area of its mirror image away from the seam, and it is now a test.
+
+**frames.** Not needed. The pin turns frames so that a round face's quarter-grid NURBS form covers the face once. scx keeps cylinders, cones, spheres and tori analytic with periodic domains.
+
+Tests added (`scx-step` `analytic`):
+- `a_spline_patch_short_of_its_edges_is_continued_to_them`:
+  - faces from 1e-3 and 0.05 rad before the open half tube's start, and 0.01 rad past its end, each with the area of the same patch on the closed tube and the note;
+  - a face on the patch, with no note;
+  - a face 0.1 rad past, which still waits.
+- `a_patch_across_a_closed_splines_seam_is_built_as_one_away_from_it`.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::extend::extended` -> `scx_step::assemble::extend::Assembler::continued_patch` (replaced: the whole allowance on the ends needed, not to the pcurve box).
+- `extend::extend_direction` -> `continued_patch` (replaced; the limit is kept).
+- `extend::closes` -> `NurbsSurface::period` (replaced).
+- `extend::{grid, transpose, extend_high, inserted, lerp}` -> `scx_nurbs_surface::NurbsSurface::extended` (duplicate).
+- `reseam::{reseamed, gap_middle_of, reseam_direction}` -> `scx_step::assemble::seam::Assembler::lift` (replaced).
+- `frames::{about_axis, Assembly::turn_frames, turn_tubes, turn_about_axes}`: not needed (analytic periodic surfaces, no quarter-grid forms).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** Only a NURBS face with an edge past its gap zone reaches the new step, after the normal proofs, so nothing else does more work. Over the scx-step, scx-cadir, scx-iges and scx-make tests (907), it was called 5 times: 3 continued a patch (the new cases) and 2 refused as before.
 ### blend-feet port slice 14 as built
 
 Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
@@ -21673,6 +21714,36 @@ No test was removed.
 **Ledger.** `make_vertex_split_edge*` (5 rows) and the `make_edge_in_face` family (5 rows) ported; `make_edge_in_face_with_uv_curve` partial (a caller's uv curve is not taken: the imprint writes the exact pcurve on a plane, the fitted one elsewhere); `split_uv_trim` and the sector, loop-redistribution and orientation helpers (10 rows) replaced by `Draft::split_edge` and `scx_boolean::imprint_curves`.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 10 as built (2026-12-04): faces removed with the regions they parted merged
+
+Area builder `brep`, branch `area-brep-10`. This ports the region nesting of the pin's `DeleteFace` (`brep::p3::delete_face` and its helpers) and the batch `delete_faces_batch` into `scx_local::remove_faces`. It stays a topology op on its own path: `delete_faces` (the defeature heal) is not touched.
+
+**Built.** `remove_faces(body, faces, cx)`, and the new `remove_faces_keeping(body, faces, wires, cx)`:
+- The regions on the two sides of each removed face become one, as `DeleteFace` merges them: the outside where it is one of them, else the lowest; solid when both were. A solid opened to the outside joins it, and its faces left become sheet faces. A wall between two solid cells goes, and the two cells become one solid.
+- Each shell splits into its connected pieces (`split_disconnected_shells`): faces that share an edge or a vertex, the two sides of a face in one region, and wires and lone vertices at their vertices. The shells of regions merged are joined where a face between them went. Each piece keeps the lowest shell it was in that no other piece took, so a shell that is still what it was is not rewritten.
+- An edge only removed faces used goes, unless `remove_faces_keeping` names it; then it stays as a wire edge (the batch's `keep_wires`). A vertex goes when every edge at it goes.
+- A solid that no removed face bounds stays a solid. The body's wires and lone vertices stay. `LocalCause::WireOrVertex` is no longer returned here (`delete_faces` still returns it).
+- New refusal: `LocalRefusal::NoEdge` for a wire the body does not hold.
+
+Before this slice, `remove_faces` made every face left a sheet face and dropped every solid region, and it refused bodies with wires. The pin's `remove_faces` is `DeleteFace` with nesting, followed by deleting wires and shell vertices, so it keeps untouched solids, cellular walls and cavities.
+
+**Differences from the pin.**
+- **One void.** Two void regions that a face left parts are made one, so that face becomes a sheet face. A cavity whose solid was opened is a closed sheet in the outside; the pin keeps it as a void region inside the outside. The space is the same, and a single void region is the form this crate's sheets take.
+- **Regrouping by nesting.** A bounded region whose shell splits stays one region. The pin regroups the parts by ray nesting into regions of their own (`regroup_split_region`, partial). A build gives each lump its own region, so this case does not arise from a build.
+- **Region to keep.** The pin's `region_to_keep` only chooses which id survives; it is not taken.
+
+**Tests.** `scx-local` `remove` has 4 new tests:
+- four uprights removed leave two sheets (2 faces, 8 edges, 8 vertices, 1 region, 2 shells), and with one upright kept as a wire, one shell (the pin's `delete_faces_batch_splits_shell_into_disconnected_components` and `..._keep_wires_preserves_requested_wire_edge`);
+- a hollow box opened at one outer face: 11 faces, 1 region, 2 shells, area `5·400 + 6·100`. With an outer and a cavity face removed: 10 faces, 1 region, 2 shells (the pin's `delete_faces_batch_merges_multiple_regions_in_one_batch`);
+- the cellular merge of two overlapping cubes: removing one wall leaves 2 solid cells, and removing both walls leaves one solid of volume 1500 and area 800;
+- two cubes apart, one opened: the other stays a solid of volume 1000.
+
+The existing remove tests pass unchanged; no test was removed.
+
+**Ledger.** Ported: `delete_face`, `_with_body_identity`, `_in`, `delete_face_nesting`, `delete_faceuses`, `other_face_edge_uses`, `is_upward_use` and `split_disconnected_shells`, to `remove_faces`. Also ported: `delete_faces_batch`, `_in`, `resolve_merged_shell`, `faceuse_all_vertices`, `VertexDsu::{find, union}`, `compute_wire_split_seeds`, `faceuse_seed_vertex` and `reconcile_shells_after_batch`, to `remove_faces_keeping`. Partial: `regroup_split_region`. Still partial, for later slices: `collapse_zero_area_two_edge_faces*` and `remove_slit_loops_where_solids_touch` (repair).
+
+**Sampled.** None. **Solidcore bugs.** None.
 ### blend-feet port slice 15 as built (12-04): a still ball's zone open at an end (PF952)
 
 The pin decides, before any trace, whether a constant ball as wide as one of its faces (a
@@ -21813,6 +21884,67 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
 
+## local-make port slice 6 as built (12-04): an arch on plane legs grown at its NURBS top (side_extend)
+
+The pin's `side_extend::extended_side` (reached from ops `extend::side_extended`) is now in
+scx-local `extend_sheet`. A sheet of one NURBS face and plane faces beside it goes through
+`Grow::nurbs`, then `Grow::legs`:
+
+- The NURBS face grows by the distance as in slice 5. Its seams run on along their straight
+  isos to the new corners.
+- Each plane leg's edge at an old corner moves parallel in its plane until it passes through
+  that corner's new place: the pin's `trim_extend` `Move::Through`, here a per-edge distance
+  (`Grow::through`) into the existing plane wall.
+- The leg edge's far neighbour is carried as a picked edge's neighbour is.
+
+The pick may be the curved face's side edge or a leg's edge at the seam (`curved_of`, the
+pin's). A sheet with faces beyond the curved face and its legs is refused
+`ExtendUnsupported::Surface`, as the pin refuses it.
+
+Where the pin builds new faces and stitches them, scx edits the sheet in place. Every seam
+stays one edge with its id, so the pin's edge map by middles (`middle`) is not needed.
+
+The coordinator's parity follow-up from slice 5 is in this slice. A side edge within the
+pin's ten tolerances (`near`) of its box side is on it, as in the pin. The band is decided by
+an enclosed bound, not by samples (`box_side`): the straight pcurve's offset `δ` from the side
+(its ends bound it), times `|S_u|` (or `|S_v|`) enclosed over the strip
+(`NurbsSurface::partials_over`). The picked edge's ends lie within the band of the side's
+corners. The grown box is measured from the box side, as the pin's is. `NEAR` is the pin's
+constant, named.
+
+Mapping:
+
+- `side_extend::extended_side` -> `scx_local::extend::Grow::legs` with `Grow::nurbs` (whole)
+- `side_extend::curved_of` -> `scx_local::extend::curved_of` (whole)
+- `side_extend::side_edge`, `on_edge` -> replaced by `box_side` (an enclosed band on the
+  pcurves)
+- `side_extend::corner` -> replaced by `box_corner`
+- `side_extend::across` -> replaced: inline in `Grow::nurbs`
+- `side_extend::ends` -> replaced by `Edge::ends`
+- `side_extend::faces_of` -> replaced by `Edge::fins`
+- `side_extend::is_plane` -> replaced by `nurbs_and_planes`
+- `side_extend::near` -> `scx_local::extend::NEAR`
+- `side_extend::middle` -> not needed (no rebuild, so no edge map by middles)
+- `side_extend::unsupported` -> not needed (typed causes)
+- ops `extend::side_extended` -> `extend_sheet` (whole)
+- ops `extend::near` -> `NEAR`
+- ops `extend::grown_side`, `on_edges` -> `box_side` (now the band, as the pin's)
+
+Tests added, in scx-local `tests/extend.rs`:
+
+- `a_nurbs_sheet_edge_near_its_box_side_grows_as_the_side`: an edge about 5 tol inside the
+  side grows as the side does (closed-form arc). One 20 tol inside is NotSide.
+- `the_whole_top_of_a_legs_arch_rises_from_the_top_or_a_leg`, from the pin: lofted with a
+  cubic top. Counts (3, 10, 8), both legs planes, every vertex at z = 0 or 15, edges through
+  the pin's points.
+- `a_legs_outer_edge_is_unsupported`, from the pin.
+
+None removed. The pin's own arch has a rational (circle) top. The analytic version of it
+already grows by the plane route (`the_whole_top_of_an_arch_rises_from_any_pick`). A rational
+NURBS top waits on PF1036.
+
+Cost: none on routes already built. Sampled: none (the band is enclosed). Solidcore bugs:
+none.
 ## nurbs port slice 6 as built
 
 Tangent strength (#24168) and the fold check (#24168 review) of a held loft or network (pin
@@ -21956,6 +22088,19 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+
+
+## curve port slice 6 as built (12-04): blend curves and end deformation
+
+This is the curve area port of the pin's `curve::blend` and its `DeformToEndPointTargets` family (`BSplineCurve::deform_to_end_point_targets`, `Line::deform_to_end_point_targets` and the `Curve` dispatch), built as `scx_curve::blend` (`Curve::blend_to`) and `scx_curve::deform` (`Curve::deformed_to_ends`). It covers 10 ledger rows, 799 pin lines: 6 `ported` (549), 1 `replaced` (23, the forwarder), 1 `partial` (194) and 2 `not-needed` (33).
+
+- **Blend.** One Bezier curve on `[0, 1]` of the least degree carrying both contacts, as the pin's. A `BlendEnd` names the extent whose end it meets, since a line or a conic has no interval of its own; a NURBS curve is restricted to it first. The pin's after-measure of each end's continuity (`measure`, `reached`, a `PortInvariant` refusal) is not kept: the Bezier end derivatives are the curve's under a change of parameter by construction, so it re-reads what the formula set. The tests measure each contact independently (positions, unit tangents and Frenet curvature vectors to 1e-9). Refusals are typed (`BlendError`: shape, not finite, coincident ends, no tangent), each naming the end.
+- **Deformation.** The pin's construction: an odd degree of at least 3, two knots in each end region (15% of the domain, the pin's constants), a displacement curve of the end regions' rigid motions refined to the curve's knots and added to its points, weights kept. `EndTangent` (`Keep`, `Free`, `Along`) replaces `SmInValueType` with its optional vector, so a specified tangent without a vector cannot be asked. Nothing is edited in place: the deformed curve and its extent come back. A line freed at both ends stays a line over `[0, 1]`; one whose ends meet is refused, where the pin built the X axis over `[0, 0]`. Conics and other kinds go through `Curve::nurbs_form` over the extent asked. Knot insertion and elevation statuses are passed on, not ignored; an unclamped form is refused.
+- **Differences from the pin, both catalogued.** The end rotation is the least one: none for the tangent the curve already has (`bug:deform-kept-tangent-turns-end-over`; the pin half-turns the region), a half-turn about the pin's own axis for the opposite one. The current tangent of a rational curve is read from its points, not its weighted points (`bug:deform-rational-end-tangent-weighted`).
+- **Not ported.** The curve-on-surface branch of `deform_to_end_point_targets_on_surface` (its parameter curve deformed to the targets dropped on the surface): the row is `partial`.
+- **Tests.** `crates/scx-curve/tests/blend_deform.rs`, 12: the pin's four blend tests (on an exact circle where the pin made a rational arc), a G2 blend from a spline's start, the pin's `deform_and_backedges` (its `StartTangentNotGiven` arm is unrepresentable), both ends moved and turned with degree 4 raised to 5, the kept tangent, the rational tangent, the line, a circle's arc through its form, and the refusals.
+
+**Sampled.** None. **Solidcore bugs.** `deform-kept-tangent-turns-end-over`, `deform-rational-end-tangent-weighted` (new).
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
@@ -21971,7 +22116,7 @@ A section of more than one piece is refused `LoftRefusal::ApexUndecided`, as `lo
 refuses it. The pin builds these (a half disk, a square to an apex over, off or beside it).
 Built, scx's face-crossing check leaves the wall pairs at the apex undecided (`SsiRefused`,
 `Unresolved`): every wall is tangent there to one plane. On the square that also took 222 s.
-That is the gap left (the ops row stays `partial`).
+That is the gap left (the ops row stays `partial`); it is the same gap as PF1047 (SC item 23).
 
 Mapping:
 
@@ -22030,6 +22175,38 @@ resolution. Each gives its face, edge and vertex counts and its closed-form volu
 None removed. Cost: none (the solid's route is the same code, split in two). Sampled: none.
 Solidcore bugs: none.
 
+## local-make port slice 9 as built (12-04): a revolved cubic with an end on the axis
+
+The pin revolves a B-spline profile edge whose end lies on the axis (`create_rot_srf`, reached
+from `edge_sweep_higher`): the surface closes at a pole there, and the end vertex sweeps to
+nothing. scx refused every cubic Bezier with a control point on the axis. Now only an inner
+control point on the axis is refused, because the curve then leaves its end tangent to the
+axis, a touch. An end on the axis is a pole, as an ellipse arc's end already is. The curve
+crosses the axis there because its tangent runs to the next control point, off the axis. The
+inner points off the axis keep the curve off it between its ends. Nothing else changes: the
+procedural revolution, the collapsed pole edges and the pole vertex were already built for
+the ellipse.
+
+Mapping (rows stay partial; what is left is an edge tangent to the axis):
+
+- `sweep::rotational_sweep_geometry::create_rot_srf` -> `scx_make::revolve::revolve`
+  (partial: a cubic with an end on the axis now builds; a touch is refused)
+- `RotationalSweepGeometry::edge_sweep_higher` and `vertex_sweep_higher` -> the same (partial)
+
+Tests (scx-make `tests/revolve_cubic.rs`):
+
+- Added `a_bezier_profile_ending_on_the_axis_revolves_to_a_pole`. It covers one pole (a curve
+  from the axis to a flat top's rim) and two poles (a curve from the axis back to it). Each is
+  revolved in two frames, over a full turn and two partial turns. It checks the volume
+  `pi int rho^2 h'`, the wall area `2 pi int rho |C'|`, the caps by `int rho h'`, BR8
+  validity and the pole vertex.
+- Changed `a_bezier_profile_on_the_axis_or_across_it_is_refused`, now
+  `a_bezier_profile_touching_the_axis_or_across_it_is_refused`. Its first case had only an end
+  on the axis, which now builds, so it is replaced by an inner control point on the axis (a
+  tangent touch), which is still refused. The removal is on purpose: the old case proved a
+  refusal the pin does not make.
+
+Cost: none (one test on the control points). Sampled: none. Solidcore bugs: none.
 ## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
 
 Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spline face as a fillet by its iso curves: the rails are the boundary isos across one direction, each carrying a tangent outer-loop edge; the ribs are the isos at the domain ends and interior knots, each a degenerate point, a line, an arc (circular or near-circular) or a G1-G3 Hermite interpolant; the radius is constant when every rib agrees. When both directions read as a round, the smaller radius wins, else the direction the face is larger along. scx `identify` read only analytic rounds (cylinder, cone, torus, sphere) and refused NURBS faces as `NotAFillet::Kind`.
