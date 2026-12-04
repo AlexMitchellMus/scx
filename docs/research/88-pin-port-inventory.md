@@ -21767,3 +21767,39 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
+
+The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
+`scx_make::loft::loft_to_point_tangent` and `scx_make::loft::dome_wall_net` (`loft/dome.rs`).
+The section is matched and written as curves by the plain loft's plan (`Plan::to_apex`, now
+shared with `loft_to_point`). The wall is the pin's rational quadratic across: the section's
+control points, the same moved along the normal into the apex's plane, and the apex, with
+weights times `1, 1/sqrt 2, 1`. The body is written by the loft's grid with the apex row
+collapsed, so the wall's pcurves are known and nothing is stitched. The wall's first row is
+the section's curve, so the certificate's `through` is 0.
+
+A section of more than one piece is refused `LoftRefusal::ApexUndecided`, as `loft_to_point`
+refuses it. The pin builds these (a half disk, a square to an apex over, off or beside it).
+Built, scx's face-crossing check leaves the wall pairs at the apex undecided (`SsiRefused`,
+`Unresolved`): every wall is tangent there to one plane. On the square that also took 222 s.
+That is the gap left (the ops row stays `partial`).
+
+Mapping:
+
+- `point_dome::dome_wall_net` -> `scx_make::loft::dome_wall_net` (whole)
+- ops `sweep::loft_to_point_tangent` -> `scx_make::loft::loft_to_point_tangent` (partial:
+  sections of one piece; the curve-list front is the ops area's)
+- ops `isolated::...::loft_to_point_tangent` -> replaced by the same
+
+Tests added (scx-make `tests/loft_dome.rs`, from the pin's
+`a_loft_to_a_point_with_a_tangent_tip_is_a_dome` and `dome_wall_net`'s test):
+
+- `a_walls_net_lifts_each_point_into_the_apexs_plane`
+- `a_disk_to_a_point_its_radius_above_is_the_hemisphere`: volume 2/3 pi r^3 and area
+  3 pi r^2, closed form
+- `a_section_of_more_than_one_piece_is_refused_as_undecided_at_the_apex`: the pin's half disk
+  and square cases, refused by name
+- `an_apex_in_the_bases_plane_is_refused`
+
+None removed. Cost: none on routes already built (`loft_to_point` reaches the same plan
+through `Plan::to_apex`). Sampled: none. Solidcore bugs: none.
