@@ -2872,23 +2872,28 @@ fn once_routed(
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::ViaSetback { event, why, .. } = route {
-            let fill = corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(
-                |cause| match cause {
-                    FillError::Hole(h)
-                        if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
-                    {
-                        InsertError::ViaSetback {
-                            vertex: *vertex,
-                            event: *event,
-                            why: *why,
-                        }
-                    }
-                    cause => InsertError::Fill {
+            let fill =
+                corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
+                    // a corner no fill takes: the pin builds no Setback there (`classify_setback`;
+                    // rows BL14g, PF1005)
+                    let via = InsertError::ViaSetback {
                         vertex: *vertex,
-                        cause,
-                    },
-                },
-            )?;
+                        event: *event,
+                        why: *why,
+                    };
+                    match cause {
+                        FillError::Hole(h)
+                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
+                        {
+                            via
+                        }
+                        FillError::BelowG2 { .. } | FillError::UnlikeSections { .. } => via,
+                        cause => InsertError::Fill {
+                            vertex: *vertex,
+                            cause,
+                        },
+                    }
+                })?;
             fills.push((*vertex, fill));
         }
     }
@@ -3112,6 +3117,7 @@ fn once_routed(
         past: Vec::new(),
         crowded,
         open,
+        continued: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -3131,6 +3137,13 @@ fn once_routed(
         &mut made,
         &mut filled,
     )?;
+    // a side edge and its continuation become one edge where nothing else ends at the corner
+    // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
+    // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
+    // its vertex, as the pin's does
+    for v in core::mem::take(&mut ins.continued) {
+        let _kept = draft.join_curves_at(v, cx.doc);
+    }
     cx.stop.check()?;
     let (out, changes) = draft
         .finish(cx.doc)
@@ -3762,6 +3775,9 @@ struct Insert<'a> {
     crowded: Vec<Crowded>,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
+    /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
+    /// once the insert is done (row `PF994`).
+    continued: Vec<VertexId>,
     stop: &'a Stop,
 }
 
@@ -4406,11 +4422,13 @@ impl Insert<'_> {
             self.draft.remove_edge(b.edge);
         }
         for v in corners {
-            // a continued side edge keeps its corner, between it and its continuation
+            // a continued side edge keeps its corner, between it and its continuation, till
+            // the two are joined (row PF994)
             if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
                 self.draft.remove_vertex(v);
             }
         }
+        self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft);
         Ok(())
     }
