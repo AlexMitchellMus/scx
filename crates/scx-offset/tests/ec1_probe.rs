@@ -909,11 +909,22 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
 /// circle, and three where the end meets the face: the end cap's lower half circle, the cap's
 /// trace on the face (a radial segment), and the tube's trace on it.
 #[test]
-fn coiled_wire_cut_from_a_shaft_end() {
+fn coiled_wire_cut_from_a_shaft_end_starting_at_minus_9_5() {
+    coiled_wire_cut_from_a_shaft_end(-9.5);
+}
+
+#[test]
+fn coiled_wire_cut_from_a_shaft_end_starting_at_minus_9() {
+    coiled_wire_cut_from_a_shaft_end(-9.0);
+}
+
+/// The test above for the wire circle's start `yc0` (a test each since TB7, one test for both
+/// before).
+fn coiled_wire_cut_from_a_shaft_end(yc0: f64) {
     let shaft = cyl([0.0, 0.0, -10.0], 4.0, 10.0);
     let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
     let want = 6.0 * 2.0 * PI * 3.0 * PI * 0.25;
-    for yc0 in [-9.5, -9.0] {
+    {
         let reg = Region::new(
             vec![Segment::circle(p(3.0, yc0), 0.5, Sense::Forward)],
             vec![],
