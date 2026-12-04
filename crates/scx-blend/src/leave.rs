@@ -13,8 +13,10 @@
 //!    and the surface's own parameters, steps 2 to 4 of [`patch`] (row `BL7n`). Where that
 //!    system cannot prove the crossing of a smooth seam (a double root), the edge's
 //!    [`fence`] is read in its place as an analytic face across, and the leave is
-//!    [`Leave::smooth`] (row `BL47`). A support or a face across that is procedural is
-//!    [`TraceError::Procedural`].
+//!    [`Leave::smooth`] (row `BL47`). A procedural face across (an earlier round's net) has no
+//!    crossing here either: its edge is passed over where the rail is proved clear of it over
+//!    the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is not. A
+//!    procedural support is [`TraceError::Procedural`].
 //! 2. **Window.** The bracket, widened back towards the face by its own width and then
 //!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
 //!    both ends that differs: the inside end of the trace's bracket may be only near the
@@ -233,6 +235,17 @@ pub(crate) enum Across<'a> {
     Analytic(&'a Surface),
     /// A NURBS surface: crossed where the rail's point is the surface's ([`patch`]).
     Nurbs(&'a Surface),
+    /// A procedural surface: no crossing with it is certified, only that there is none
+    /// ([`Leaver::clear`]).
+    Procedural,
+}
+
+impl Across<'_> {
+    /// Whether it is an analytic kind, which the closed form's rails are cut with
+    /// ([`crate::closed`]).
+    pub(crate) const fn is_analytic(&self) -> bool {
+        matches!(self, Self::Analytic(_))
+    }
 }
 
 /// A boundary edge of the rail's face and the surface across it.
@@ -413,11 +426,24 @@ fn leave(
         gap,
     }) = best
     else {
-        return Err(TraceError::NoCrossing {
-            edge: e,
-            face: face_id,
-        });
+        // the rail may have left through a procedural face's edge
+        return Err(candidates
+            .iter()
+            .find(|c| matches!(c.across, Across::Procedural))
+            .map_or(
+                TraceError::NoCrossing {
+                    edge: e,
+                    face: face_id,
+                },
+                |c| TraceError::Procedural { face: c.onto },
+            ));
     };
+    // the crossing found is the first one only where no procedural face's edge is met before it
+    for c in &candidates {
+        if matches!(c.across, Across::Procedural) && !lv.clear(c, bracket, root.t, budget)? {
+            return Err(TraceError::Procedural { face: c.onto });
+        }
+    }
     let c = candidates.get(k).ok_or(TraceError::NoCrossing {
         edge: e,
         face: face_id,
@@ -485,7 +511,7 @@ pub(crate) fn candidates_of(
                 .ok_or(TraceError::RegionUnproved { face: onto })?;
             let across = match across.surface() {
                 s @ Surface::Nurbs(_) => Across::Nurbs(s),
-                Surface::Procedural(_) => return Err(TraceError::Procedural { face: onto }),
+                Surface::Procedural(_) => Across::Procedural,
                 s => Across::Analytic(s),
             };
             let accuracy = edge
@@ -749,6 +775,31 @@ impl Leaver<'_> {
         let g = form.grad(jet.p);
         let d = g.x * dp.x + g.y * dp.y + g.z * dp.z;
         Ok(d.is_finite().then_some((d, r)))
+    }
+
+    /// Whether the rail is proved clear of `c`'s edge (by more than its accuracy) from the
+    /// trace's `bracket`, widened by its own width on either side, to the crossing `found`:
+    /// the box of the rail's foot over that window, by its sweep, does not meet the edge's.
+    /// `false` too where the sweep is not proved.
+    fn clear(
+        &self,
+        c: &Candidate<'_>,
+        bracket: [f64; 2],
+        found: Ivl,
+        budget: &mut Budget,
+    ) -> Result<bool, TraceError> {
+        let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
+        let over = Ivl::new((a - (b - a)).min(found.lo), (b + (b - a)).max(found.hi));
+        let Some(sweep) = patch::sweep(self, over, budget)? else {
+            return Ok(false);
+        };
+        let [u, v] = sweep.uv();
+        let Some(rail) = self.foot_over(u, v) else {
+            return Ok(false);
+        };
+        let edge = c.curve.enclose_over(c.interval[0], c.interval[1]);
+        let apart = |p: Ivl, q: Ivl| p.lo - q.hi > c.accuracy || q.lo - p.hi > c.accuracy;
+        Ok(apart(rail.x, edge.x) || apart(rail.y, edge.y) || apart(rail.z, edge.z))
     }
 
     /// The candidate's crossing in `[a, b]`, where its `g` has proved opposite signs at the
