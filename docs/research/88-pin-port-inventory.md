@@ -13070,6 +13070,8 @@ Both bodies pass the Boolean's output contract. Neither difference is explained 
 
 **Sampled.** No new site. Solidcore bugs: none.
 
+**Cost.** Instructions over the 980 cases of the booleans, fillets and blend_replay corpora, 8aa7f3961 (PF872) against 7c06814fd (this rule on it): 8772.9 and 8772.8 thousand million in all. No case is over 1.2 times, and none refused on both sides is over 2%.
+
 ## PF889 as built (12-03)
 
 Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-running-into-post-foot#5` fillets rows, built 2.1e-4 too big.
