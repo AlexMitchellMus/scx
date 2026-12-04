@@ -453,6 +453,27 @@ profile was taken of the arc rim.
 
 **Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
 
+### A root round ending flush with an overhanging cap (PF897, 2026-12-04)
+
+scx `pf897` (53c4286f0) against solidcore 08ddd4cd09: fillets `cov-junction-boss-tilt-40-root-round#3`, a tilted boss's
+root rounded 1.5. User-mode instructions of the one blend call, on one core of one machine, best of 3: on both sides,
+eleven calls less one, less eleven loads less one, over ten (the difftest's and the recorder's `OPS` hooks, research
+88 "PF897 as built").
+
+| Call | solidcore | scx | Ratio |
+|---|---|---|---|
+| round 1.5 | 2.903e9 | 8.283e9 | 2.85 |
+
+- Main refused this call (`PastFace`) after 7.154e9, already 2.5 times solidcore's whole call. The seam turn PF897
+  added is a small part of the rest.
+- Where the time goes, from a profile of the call: about 70% in the round's net, enclosing its spans
+  (`scx_surface::blend::net::ser` products 23%, `scx_num::interval` products and `point_times` 24%, `patch::Jet2` 13%,
+  `scx_curve::hull::blossoms` 10%). The round between a tilted cylinder and a plane is a net, not an exact torus.
+- Tried: nothing.
+- Ideas left (estimates): a cheaper enclosure of the net's series. The same hot spots lead the pocket rounds'
+  profile in research 88 (PF511's measurement), so it would serve both.
+- Follow-up: none yet.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

@@ -17065,6 +17065,61 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
 
+## PF897 as built (2026-12-04): a single open round turns a cylinder's seam out of the way first
+
+Builder PF897, branch `pf897`. Fillets `cov-junction-boss-tilt-40-root-round#3`: the pin builds it (38598.7184688199, its closed form, 10 faces, 21 edges, 14 vertices) and main refused it with `PastFace`.
+
+**What was wrong.** The boss's wall has its own seam. The seam comes down to the cap's rim at a vertex between the root edge's end and the wall rail's end, so the rim near the root's end is two edges. The round's End takes the rim up to the rail's end, 0.067 rad past the seam's vertex. `geom.rs` `reaches_past` saw that the first rim edge would have no length left and refused before the cut.
+
+**The pin's path** (traced in gdb on the recorder): `blend_on_body` -> `pass` -> `seam_turns_for_open_round` (#24782) returns one turn -> `pass_turning_seams` -> `turn_seams` -> `pass_on` -> `seams_back`. The across-seam-vertex chaining of the side edge (`side_edge_chain_to`, `calc_edge_on_edge_at_corner`'s branch) is not reached. The pin moves the seam before the round; it does not run the End across the seam's vertex.
+
+**What changed** (`scx-blend` `seam_pieces.rs` `off_open_round` and `seams_back`, `insert.rs` `blend_clean` and `blend_turned_back`). This is decided up front, with no retry.
+- *When.* One ask of one open edge, a circle section of constant radius, no setback (the pin's single open round: `Round`, no overflow, no roll-over, no setbacks, not closed).
+- *Which faces.* Each cylinder of the edge that has a seam edge, where no seam edge is the round's edge or meets its ends (`chain_seam_turns` with `include_end_boundaries`).
+- *Where.* Into the widest gap the round's edge leaves on the face: `seam_room` with `Region::Band` of the edge. A seam already in that gap's middle third (`SeamRoom::Clear`) is not turned. The pin's test is an angular tolerance of the gap's middle.
+- *After.* The blend runs on the turned body. A refusal there stands, as the pin's turned pass gives its own refusal. The seam is then put back by `scx_brep::seam::turn_back`'s rule (below).
+- Before the turn, the split-seam pieces (#24554, `off_split_seams`) are still taken first, as in the pin's `blend_on_body`.
+- Not ported: the pin's `cylinder_placed` check that no other face lies on the turned surface. The pin needs it because its `seams_back` finds the turned faces by their surface. scx turns back by face id.
+
+**Differences by choice.** The pin's `seams_back` always puts the seam back: every face on the turned cylinder gets its old surface, and if that fails the whole turned pass is rolled back and refused. scx uses `turn_back`'s rule, decided from what the blend changed, not by trying. The seam goes back where the turn's moved edges and vertices are as the turn left them and the input seam crosses no other edge of the face; otherwise the turned seam stays. The precedent is PF915 and #24554 (`off_crowded_ends`, `off_split_seams`), which leave the seam turned. Putting it back across the round's rail, as the pin does, would need `turn_seam` to carry a seam whose end moves onto a non-circle edge. Ruled (a) by the coordinator, 12-04. Not a solidcore bug: the pin's answer is not wrong.
+
+On this case the End takes part of the rim the seam slid along, so the seam stays turned. Volume and counts are the pin's. The seam's foot is on the rim at 170 degrees about the axis, where the pin's is on the wall rail.
+
+**Corpus calls that now take the turn** (their count-file rows unchanged):
+
+| Call | Turn put back | Result against main |
+|---|---|---|
+| fillets `cov-junction-boss-tilt-40-root-round#3` | no | built truth (was `PastFace`) |
+| fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | no | same volume (to 4e-16 rel), 7 faces; 17 edges / 12 vertices, was 16 / 11: the kept seam's foot is a vertex on a rim edge |
+| fillets `every-block-cylinder-crease-concave-arc-r2#3` | yes | the same body |
+| blend_replay `tangent_rollover.rs::a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds` | yes | the same body |
+
+**Row PF975 built too.** `past_split.rs`: the plate 8 high and the cylinder 11, with the wall's seam where the split was, was refused as too large. It is now built, sound, at the pin's 1817.4003720048652 to 1e-11. Its test `a_contact_past_the_cylinders_own_seam_is_refused` is renamed `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` and asserts the build at both seams.
+
+`16654...#4` does not take the turn. The pin was not run again on these: none changed volume or row.
+
+**Tests.** New `scx-blend/tests/open_round_seam.rs`:
+- `a_root_round_ends_flush_with_a_cap_whose_rim_the_seam_splits`: the part built in scx with the seam at 125, -125 and 115 degrees (between the root's end and the rail's end on either side, and beside the root's end; all three refused `PastFace` before) and at 180 (the gap's middle, no turn). Each is valid, has the closed form's volume to 1e-9 rel, has 10/21/14, and has the seam's foot where the turn put it: 170, -170, 160, and 180 untouched.
+- `the_round_is_the_same_on_the_part_placed_every_way`: turned, mirrored, scaled x3 and x0.3, each equivariant with the seam at 125.
+- The pin's #24782 test `a_swept_cut_rounds_at_the_cylinder_seam` (`seam_band.rs`, ported by LP1-NG1b) still fails the same way, `RunOut` at the cut's corner at every seam placement, so it stays ignored: the gap is the run-out, not the seam. "Both pick orders" is one edge here; the seam on either side of the edge's ends stands in for it.
+
+**Cost** (instructions:u, one pinned core, best of 3; op-only = (11 ops - 1 op) - (11 loads - 1 load), over 10; main b9735dea5, branch 53c4286f0, pin 08ddd4cd09):
+
+| Call | pin | main | branch |
+|---|---|---|---|
+| `cov-junction-boss-tilt-40-root-round#3` | 2.903e9 | 7.154e9, refused | 8.283e9, built (2.85x the pin) |
+| `16654-...-crease-r1` (both calls) | | 6.083e9 | 6.105e9 (+0.37%) |
+| `every-block-cylinder-crease-concave-arc-r2` | | 95.20e6 | 97.01e6 (+1.9%) |
+| blend_replay `a_fin_top_round_on_a_tube_...` (whole case) | | 14.226e9 | 14.260e9 (+0.24%) |
+
+The built case is 2.85x the pin: docs/13 entry. Main's refusal already cost 2.5x the pin's whole op, and the profile puts about 70% in the round's net span enclosures (`scx_surface::blend::net::ser` products, interval products, `Jet2`, `scx_curve::hull::blossoms`), not in the turn. The three calls whose result is unchanged pay for the turn, the blend on the turned body and the turn back.
+
+**Corpora** (`case-cost.sh b9735dea5 53c4286f0`, 980 cases each side, whole case with checks and volume): 6396.9G to 6409.3G (+0.2%). One case flagged, the moved one: 7.164G refused to 19.410G built. Every refused case is within the 2% gate, and no other case is above 1.2x.
+
+**Sampled.** None. Solidcore bugs: none.
+
+**Open.** The built case at 2.85x the pin (docs/13, the net's enclosures). The pin's `cylinder_placed` check is not ported (not needed by scx's turn back).
+
 ## PF976 as built (2026-12-04)
 
 **Cause.** `corner::two_end_faces` takes exactly three other edges, so an end whose two plane walls have faces between them (the corner cut by planes through the vertex) fell through to `classify`'s `Crowded`. The pin closes such an end on one wall (shape "five" in the probe: total 5, two cliffs, rule 2 picks face 13, x = 10, rule 4 runs the other rail on to its plane).
