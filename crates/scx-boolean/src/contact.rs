@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
