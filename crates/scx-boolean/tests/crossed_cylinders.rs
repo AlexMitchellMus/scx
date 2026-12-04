@@ -220,3 +220,60 @@ fn the_traced_neighbours_meet_quadrature() {
         );
     }
 }
+
+/// A rod whose end is inside another, their axes 33 degrees apart and 0.19 mm past each other
+/// (PF940). What is left of a wall is a strip winding past a turn, one section's loop joined
+/// to its rim, that covers each place once. The check read its span and refused the union
+/// and both differences.
+#[test]
+fn a_rod_ending_inside_another_at_a_slant() {
+    const LONG: f64 = 30.0;
+    let (ra, rb) = (3.7085, 2.5822);
+    let fa = frame(
+        [1.5163, 7.4510, -2.6121],
+        [-0.188_596, -0.926_756, 0.324_892],
+        [-0.490_601, 0.375_499, 0.786_328],
+    );
+    let fb = frame(
+        [4.0985, 20.6075, 5.3469],
+        [-0.197_679, -0.948_752, -0.246_560],
+        [0.894_137, -0.071_417, -0.442_061],
+    );
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let a = cylinder(&fa, mm(ra), mm(LONG), &doc).unwrap().body;
+    let b = cylinder(&fb, mm(rb), mm(LONG), &doc).unwrap().body;
+    // The lines along `b` inside both, over its disc, by the midpoint rule.
+    let (n, m) = (600, 600);
+    let (za, zb) = (fa.z().as_vec(), fb.z().as_vec());
+    let mut want = 0.0;
+    for i in 0..n {
+        let r = rb * (f64::from(i) + 0.5) / f64::from(n);
+        for j in 0..m {
+            let t = 2.0 * PI * (f64::from(j) + 0.5) / f64::from(m);
+            let p = fb.origin()
+                + fb.x().as_vec() * (r * scx_num::fmath::cos(t))
+                + fb.y().as_vec() * (r * scx_num::fmath::sin(t));
+            let p = p - fa.origin();
+            // `|q + s w| <= ra` across `a`'s axis and `0 <= h + s g <= LONG` along it.
+            let (h, g) = (p.dot(za), zb.dot(za));
+            let (q, w) = (p - za * h, zb - za * g);
+            let (aa, bb, cc) = (w.dot(w), q.dot(w), q.dot(q) - ra * ra);
+            let root = (bb * bb - aa * cc).max(0.0).sqrt();
+            let (e0, e1) = (-h / g, (LONG - h) / g);
+            let lo = ((-bb - root) / aa).max(e0.min(e1)).max(0.0);
+            let hi = ((-bb + root) / aa).min(e0.max(e1)).min(LONG);
+            want += (hi - lo).max(0.0) * r;
+        }
+    }
+    want *= rb / f64::from(n) * 2.0 * PI / f64::from(m);
+    let both = volume(&run(&a, &b, BooleanOp::Intersect));
+    assert!((both - want).abs() <= 1e-4 * want, "{both} against {want}");
+    let (va, vb) = (PI * ra * ra * LONG, PI * rb * rb * LONG);
+    for (what, x, y, op, want) in [
+        ("union", &a, &b, BooleanOp::Union, va + vb - both),
+        ("a - b", &a, &b, BooleanOp::Subtract, va - both),
+        ("b - a", &b, &a, BooleanOp::Subtract, vb - both),
+    ] {
+        near(volume(&run(x, y, op)), want, what);
+    }
+}

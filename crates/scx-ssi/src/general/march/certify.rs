@@ -533,7 +533,13 @@ impl March<'_, '_> {
         let late = s.depth >= NODE_DEPTH;
         let retry =
             late && stuck && k.is_none() && !s.stuck && a.node.is_none() && b.node.is_none();
-        let conceded = (k.is_some() || direct <= cap).then_some(Proved { on, dist });
+        // A gap within the coincidence holds the curve up to the node's error from it, on a
+        // hyperbola: a span from the node no longer than twice that has no point of the curve
+        // on the plane across its middle, so no split can shorten it.
+        let gap = [a, b]
+            .iter()
+            .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
+        let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist });
         if late
             && (k.is_some() || direct <= near || (stuck && !retry))
             && let Some(p) = conceded

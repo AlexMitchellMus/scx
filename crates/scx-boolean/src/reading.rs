@@ -27,6 +27,7 @@ use scx_brep::{Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -46,6 +47,9 @@ pub(crate) struct Reading {
     surface: Surface,
     /// A box in its uv holding the face's image on it.
     over: Extent2d,
+    /// Whether the image is less than half a turn (always of a plane): one polygon on the
+    /// surface read is then one in the net's uv.
+    open: bool,
     /// The proved bound of the net's distance from it over the face's uv box, in mm.
     pub(crate) gap: f64,
 }
@@ -54,6 +58,10 @@ pub(crate) struct Reading {
 struct Sided<'r> {
     surface: &'r Surface,
     over: &'r Extent2d,
+    /// Whether a polygon on it is one in the face's own uv ([`Reading::open`]).
+    open: bool,
+    /// Whether it is a reading: its uv is then not the face's.
+    read: bool,
 }
 
 /// The readings of an operation's faces: each NURBS face is read once.
@@ -119,6 +127,8 @@ impl Readings {
                     Sided {
                         surface: &r.surface,
                         over: &r.over,
+                        open: r.open,
+                        read: true,
                     },
                     r.gap,
                 )
@@ -128,6 +138,8 @@ impl Readings {
                 Sided {
                     surface: s,
                     over: uv,
+                    open: true,
+                    read: false,
                 },
                 0.0,
             )),
@@ -136,8 +148,8 @@ impl Readings {
 
     /// Where the faces meet, in closed form, a NURBS face read as the plane or cylinder it
     /// is. `None` where neither is a NURBS face, one is neither, the pair has no closed form,
-    /// or the surfaces read are one surface other than a plane: the general intersector is
-    /// then asked.
+    /// or the overlap of the surfaces read has no polygon in a net's uv (see [`own_uv`]): the
+    /// general intersector is then asked.
     ///
     /// # Errors
     ///
@@ -198,11 +210,11 @@ impl Readings {
     }
 }
 
-/// The overlap of two planes in the faces' own uv, vertex for vertex. A box corner the net
-/// does not reach (its image need not fill the box it was given) moves to the net's nearest
-/// point, so every vertex lies on both faces' surfaces, over their uv boxes. `None` for a
-/// surface other than a plane (a net that closes on itself has no one polygon in its uv), or
-/// where a vertex comes to no point of both.
+/// The overlap of two surfaces that are one in the faces' own uv, vertex for vertex. A
+/// corner of a flat net's box that the net does not reach (its image need not fill the box)
+/// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
+/// uv boxes. `None` where a net goes half way round a cylinder or more (a polygon across its
+/// seam is not one in its uv), or where a vertex is not on both.
 fn own_uv(
     faces: [Face<'_>; 2],
     [a, b]: [&Sided<'_>; 2],
@@ -211,24 +223,29 @@ fn own_uv(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Overlap>>, BooleanError> {
-    if !matches!(
-        (a.surface, b.surface),
-        (Surface::Plane(_), Surface::Plane(_))
-    ) {
+    if !(a.open && b.open) {
         return Ok(None);
     }
+    let flat = matches!(
+        (a.surface, b.surface),
+        (Surface::Plane(_), Surface::Plane(_))
+    );
+    let moves = if flat { 2 } else { 0 };
     let mut out = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let mut own = Overlap {
             on_a: Vec::with_capacity(piece.on_a.len()),
             on_b: Vec::with_capacity(piece.on_b.len()),
         };
-        for &q in &piece.on_a {
-            let Some([ua, ub]) = on_both(faces, a.surface.point(q), reach, budget, stop)? else {
+        for (&qa, &qb) in piece.on_a.iter().zip(&piece.on_b) {
+            let p = a.surface.point(qa);
+            let Some([ua, ub]) = on_both(faces, p, moves, reach, budget, stop)? else {
                 return Ok(None);
             };
-            own.on_a.push(ua);
-            own.on_b.push(ub);
+            // A face that is its own surface keeps the uv it was given: across a seam the
+            // foot's may be a period away.
+            own.on_a.push(if a.read || flat { ua } else { qa });
+            own.on_b.push(if b.read || flat { ub } else { qb });
         }
         out.push(own);
     }
@@ -236,16 +253,17 @@ fn own_uv(
 }
 
 /// The uv on each face's surface, over its uv box, of a point within `reach` of both: `p`, or
-/// where it comes to, moved to the nearest point of the one it is farther from, at most once
-/// for each face.
+/// where it comes to, moved up to `moves` times to the nearest point of the face it is
+/// farther from.
 fn on_both(
     [fa, fb]: [Face<'_>; 2],
     mut p: Point3,
+    moves: usize,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Point2; 2]>, BooleanError> {
-    for _ in 0..3 {
+    for _ in 0..=moves {
         let (ua, pa, da) = surface_foot(fa, Side::A, p, budget, stop)?;
         let (ub, pb, db) = surface_foot(fb, Side::B, p, budget, stop)?;
         if da.max(db) <= reach {
@@ -278,19 +296,24 @@ fn read(
     };
     let gap = found.deviation.mm();
     Ok(
-        placed(face.surface(), view.domain(), &found.surface).map(|(surface, over)| Reading {
-            surface,
-            over,
-            gap,
+        placed(face.surface(), view.domain(), &found.surface).map(|(surface, over, open)| {
+            Reading {
+                surface,
+                over,
+                open,
+                gap,
+            }
         }),
     )
 }
 
-/// The plane or cylinder `on`, and a box in its uv holding the image of the net `s` over
-/// `uv`: the net's points' own box, which holds it as their weights are positive. A plane is
-/// turned in itself so that its x runs along the net's first side, and the box of a flat
-/// rectangular wall is then the wall; a cylinder's box goes all the way round.
-fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d)> {
+/// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,
+/// and whether that is less than half a turn of it: the box of the net's points, which holds
+/// the image as their weights are positive. A plane is turned in itself so that its x runs
+/// along the net's first side, and the box of a flat rectangular wall is then the wall. A
+/// cylinder's box goes from the first of the points' angles to the last where they stand on
+/// one side of a plane through the axis, and all the way round where they don't.
+fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d, bool)> {
     let Surface::Nurbs(net) = s.restrict(scx_surface::one_period(s, uv)).ok()? else {
         return None;
     };
@@ -310,21 +333,33 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d)
                 let d = q - p.frame().origin();
                 Point2::new(d.dot(p.frame().x().as_vec()), d.dot(p.frame().y().as_vec()))
             }))?;
-            Some((Surface::Plane(p), over))
+            Some((Surface::Plane(p), over, true))
         }
         Surface::Cylinder(c) => {
             let f = c.frame();
-            let axis = f.z().as_vec() * c.sense().sign();
-            let (lo, hi) = points()
-                .map(|q| (q - f.origin()).dot(axis))
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                    (lo.min(v), hi.max(v))
-                });
-            let over = Extent2d::hull([
-                c.from_step(Point2::new(0.0, lo)),
-                c.from_step(Point2::new(TAU, hi)),
-            ])?;
-            Some((on.clone(), over))
+            let (x, y) = (f.x().as_vec(), f.y().as_vec());
+            let z = f.z().as_vec() * c.sense().sign();
+            let local = || {
+                points().map(|q| {
+                    let d = q - f.origin();
+                    (d.dot(x), d.dot(y), d.dot(z))
+                })
+            };
+            // The angles are taken from the points' mean direction, so a net across the
+            // frame's x has one range of them.
+            let (mx, my) = local().fold((0.0, 0.0), |(a, b), (x, y, _)| (a + x, b + y));
+            let open = local().all(|(x, y, _)| x * mx + y * my > 0.0);
+            let mid = fmath::atan2(my, mx);
+            let over = Extent2d::hull(local().flat_map(|(x, y, v)| {
+                let u = if open {
+                    let a = mid + fmath::atan2(mx * y - my * x, mx * x + my * y);
+                    [a, a]
+                } else {
+                    [0.0, TAU]
+                };
+                u.map(|u| c.from_step(Point2::new(u, v)))
+            }))?;
+            Some((on.clone(), over, open))
         }
         _ => None,
     }
@@ -354,13 +389,45 @@ mod tests {
             let end = on.from_step(Point2::new(TAU, 0.0)).x;
             let uv = Extent2d::from_bounds(0.0, -20.0, end, 50.0).unwrap();
             let net = Surface::Nurbs(std::sync::Arc::new(on.to_nurbs(&uv).unwrap()));
-            let (surface, over) = placed(&net, uv, &Surface::Cylinder(on)).unwrap();
+            let (surface, over, open) = placed(&net, uv, &Surface::Cylinder(on)).unwrap();
+            assert!(!open);
             for i in 0..=8 {
                 for j in 0..=4 {
                     let q = Point2::new(end * f64::from(i) / 8.0, -20.0 + 17.5 * f64::from(j));
                     assert!(surface.point(q).distance(net.point(q)) < 1e-12);
                     assert!(over.contains_point(q, 1e-12), "{sense:?} {q:?} {over:?}");
                 }
+            }
+        }
+    }
+
+    /// A net over a quarter of a cylinder is given that quarter, wherever it starts.
+    #[test]
+    fn a_quarter_of_a_cylinder_is_given_its_quarter() {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let on = Cylinder::new(frame, Length::from_mm(5.0), sense).unwrap();
+            let turn = on.from_step(Point2::new(TAU, 0.0)).x;
+            for from in [0.0, 0.1, 0.45, 0.7] {
+                let uv =
+                    Extent2d::from_bounds(from * turn, 1.0, (from + 0.25) * turn, 4.0).unwrap();
+                let net = Surface::Nurbs(std::sync::Arc::new(on.to_nurbs(&uv).unwrap()));
+                let (_, over, open) = placed(&net, uv, &Surface::Cylinder(on)).unwrap();
+                assert!(open);
+                // Whole turns apart at most.
+                let off = (over.x_interval().min() - uv.x_interval().min()) / turn;
+                assert!(
+                    (off - off.round()).abs() < 1e-12,
+                    "{sense:?} {from}: {over:?}"
+                );
+                assert!((over.x_interval().length() - 0.25 * turn).abs() < 1e-12);
+                assert!((over.y_interval().min() - 1.0).abs() < 1e-12);
+                assert!((over.y_interval().max() - 4.0).abs() < 1e-12);
             }
         }
     }
