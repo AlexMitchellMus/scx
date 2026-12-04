@@ -290,3 +290,127 @@ fn a_seam_is_not_slid_past_the_arcs_it_ends_between() {
     assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
     assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
 }
+
+/// #24728's frustum, r 25 at z = 0 to r 10 at z = 50, its seam at +X, less a notch r 1.2
+/// from z = 40 up in its top rim at each of `at` degrees, each notch's seam at +X too; the
+/// frustum's side and the notches' walls.
+fn notched_frustum(at: &[f64]) -> (Brep, Vec<scx_brep::FaceId>) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let mm = Length::from_mm;
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut b = scx_make::cone(&Frame::WORLD, [mm(25.0), mm(10.0)], mm(50.0), &mut cx)
+        .unwrap()
+        .body;
+    for a in at {
+        let (s, c) = scx_num::fmath::sin_cos(a.to_radians());
+        let frame = Frame::new(
+            Point3::new(10.0 * c, 10.0 * s, 40.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let notch = scx_make::cylinder(&frame, mm(1.2), mm(10.0), &mut cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &notch, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let faces = b
+        .faces()
+        .filter(|f| seam_frame(f.surface(), f.id()).is_ok())
+        .map(scx_brep::Face::id)
+        .collect();
+    (b, faces)
+}
+
+/// #24728: a seam that ends on the dip where a notch's wall and a frustum's side meet moves
+/// off it, onto the arc of the rim at its new place: the notch wall's seam (the notch at 0
+/// and at 30 degrees) and the frustum's own (the notch at 0). The seam's faces stay valid
+/// with the same measures and their seams clear; the turn back keeps the turned seam.
+/// [`Region::Loops`] still refuses such a face.
+#[test]
+fn a_seam_on_a_dip_moves_off_it_onto_the_rim() {
+    for (at, lifts) in [(0.0, 2), (30.0, 1)] {
+        let (b, faces) = notched_frustum(&[at]);
+        let before = measure(&b).unwrap();
+        let mut lifted = 0;
+        for face in faces {
+            let what = format!("notch at {at}, {face:?}");
+            let Ok(room @ SeamRoom::Turn { .. }) = seam_room(&b, face, &Region::Features) else {
+                continue;
+            };
+            let mut d = b.edit();
+            let t =
+                turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            if !(t.slid() && t.carried_whole()) {
+                continue;
+            }
+            lifted += 1;
+            assert!(
+                matches!(
+                    seam_room(&b, face, &Region::Loops),
+                    Err(SeamError::SeamShape { .. })
+                ),
+                "{what}"
+            );
+            let turned = d
+                .finish_checking_all(&doc())
+                .unwrap_or_else(|u| panic!("{what}: {}", u.cause))
+                .0;
+            valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+            agree(&before, &measure(&turned).unwrap(), 0.0, false)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(
+                matches!(
+                    seam_room(&turned, face, &Region::Features),
+                    Ok(SeamRoom::Clear { .. })
+                ),
+                "{what}"
+            );
+            let mut d = turned.edit();
+            assert!(
+                turn_back(&mut d, &[t], &doc()).unwrap().is_empty(),
+                "{what}"
+            );
+            assert!(
+                d.finish_checking_all(&doc()).unwrap().1.is_empty(),
+                "{what}"
+            );
+        }
+        assert_eq!(lifted, lifts, "notch at {at}");
+    }
+}
+
+/// #24728: a seam that ends on a dip is not moved to an angle another notch covers: the turn
+/// is refused and the draft is left as it was.
+#[test]
+fn a_seam_on_a_dip_is_not_moved_onto_another_notch() {
+    let (b, faces) = notched_frustum(&[0.0, 180.0]);
+    let side = faces
+        .into_iter()
+        .find(|f| matches!(b.face(*f).unwrap().surface(), scx_surface::Surface::Cone(_)))
+        .unwrap();
+    // A box on the near side: its room is the far side's middle, the other notch's angle.
+    let near = [(5.0, -8.0), (30.0, -8.0), (5.0, 8.0), (30.0, 8.0)]
+        .map(|(x, y)| Point3::new(x, y, 0.0))
+        .to_vec();
+    let room = seam_room(&b, side, &Region::Footprint(near)).unwrap();
+    assert!(matches!(room, SeamRoom::Turn { .. }), "{room:?}");
+    let mut d = b.edit();
+    let refused = turn_seam(&mut d, side, &room, &doc()).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            SeamError::Crossing { .. } | SeamError::SeamShape { .. }
+        ),
+        "{refused}"
+    );
+    assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
+}
