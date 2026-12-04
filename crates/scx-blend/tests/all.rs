@@ -50,6 +50,7 @@ mod mixed_wrap;
 mod moved;
 mod near_straight;
 mod neighbour;
+mod notch_ball_zone;
 mod nurbs_support;
 mod open_corners;
 mod open_round_seam;
