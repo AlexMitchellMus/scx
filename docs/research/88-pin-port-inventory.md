@@ -13293,6 +13293,8 @@ So the pin builds each tie, and the ties are parity gaps: the shelf, the six pin
 
 **The case.** Volume 9453.635956795. An independent integral, the plate's area at each level of the chamfers, gives 9453.635956378. The case's own figure is 9453.635955326 and the one recorded with solidcore's run 9453.635941480. Faces, edges and vertices are 8, 17 and 11, as solidcore's.
 
+The body is 4.2e-7 over the integral because the arc's top rail has radius 22.9999999957, not 23: `geom::analytic_rail` moves the spine through the traced foot at the run's middle, and the foot is 4.3e-9 off. It is not the turn's: the arc chamfered alone has the same rail, to the last digit, before and after this change. So the plate's test allows 1e-8 on points and 1e-6 on the volume, where the other exact mitres are held to 1e-9 on points.
+
 **Tests.** `tests/chamfer_turn.rs`, against closed forms: the three conics on a hollow and a crowned wall, with the asks in both orders; a hyperbola with its other branch, on the other nappe, in reach; the two arms of one branch at the two ends of a half disc; the arc with the upright at its end; two arcs; moved copies; the case's plate.
 
 **Count rows.** One moves: the case, to built truth.

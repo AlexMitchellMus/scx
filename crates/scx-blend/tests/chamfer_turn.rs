@@ -334,7 +334,9 @@ fn the_851_plate_has_its_volume_and_counts() {
     ];
     let body = chamfered(&part, &at, None).unwrap();
     assert!(sampled_warnings(&body).is_empty());
-    // the arc's rail comes from its trace 4e-9 mm inside the 23 mm circle
+    // `analytic_rail` puts the arc's top rail through the traced foot at its middle, 4.3e-9 mm
+    // inside the 23 mm circle; the arc chamfered alone has the same rail. A strip that wide
+    // along it is 4e-7 mm^3.
     let c = judge(&body, &want, None, 1e-8);
     assert!((mass(&body) - want.volume).abs() < 1e-6, "{}", mass(&body));
     assert!(matches!(c, Curve::Parabola(_)), "{c:?}");
