@@ -310,7 +310,7 @@ report-chamfer-slanted-side-front-upright-corner#17 built truth pin=built -
 report-chamfer-slanted-side-into-upright-corner#5 built - pin=built -
 report-chamfer-slanted-side-into-upright-corner#17 built truth pin=built -
 report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
-report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=built blend_mixed_rounds
+report-drafted-peg-front-and-concave-rounds-together-r2#5 built sampled pin=built owed=RibTangentEnd
 report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built sampled pin=built owed=RibTangentEnd
