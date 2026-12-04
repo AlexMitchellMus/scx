@@ -108,6 +108,7 @@ mod edit;
 mod enclose;
 mod error;
 mod extend;
+pub mod extended_levels;
 mod fit_pcurve;
 pub mod frames;
 mod gap;
