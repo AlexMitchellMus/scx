@@ -57,11 +57,12 @@ use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
-/// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 mod proof;
+mod size;
 
 use proof::SegmentProof;
 
+/// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
 const NEWTON_STEPS: usize = 40;
 /// The fit the crown net and the rungs are built to, mm (the pin's `WELD_FIT_TOLERANCE`):
 /// checked at samples, not proved.
@@ -80,6 +81,7 @@ const CHECK_STATIONS: usize = 32;
 const CORNER_STATIONS: usize = 10;
 
 /// One of the joint's faces as the toes read it.
+#[derive(Clone)]
 struct Support<'a> {
     /// The part the face is of.
     body: &'a Brep,
@@ -96,6 +98,7 @@ struct Support<'a> {
 }
 
 /// The joint read from the edge.
+#[derive(Clone)]
 struct Joint<'a> {
     /// The joint's edge; `None` for a joint between two faces ([`bead_between`]).
     edge: Option<EdgeId>,
@@ -107,6 +110,9 @@ struct Joint<'a> {
     supports: [Support<'a>; 2],
     /// The interval's ends and the curve's knots between them.
     breaks: Vec<f64>,
+    /// The spans the bead runs over, as the joint's parameters ([`Plan::within`]): a
+    /// refusal's size is searched over them ([`Joint::segments`]).
+    within: Vec<[f64; 2]>,
     /// The proof the fitted edges owe.
     owed: Owed,
 }
@@ -346,7 +352,7 @@ pub(crate) fn bead_along(
     first.leg = l1.mm();
     second.leg = l2.mm();
     let (lo, hi) = (interval.min(), interval.max());
-    let joint = Joint {
+    let mut joint = Joint {
         edge: Some(id),
         curve,
         lo,
@@ -354,9 +360,11 @@ pub(crate) fn bead_along(
         closed: edge.start().id() == edge.end().id(),
         supports: [first, second],
         breaks: breaks(curve, lo, hi),
+        within: vec![[lo, hi]],
         owed: Owed::FootNet,
     };
     let plan = joint.plan(run);
+    joint.within.clone_from(&plan.within);
     let read = !matches!(planar, Planar::Fits);
     match planar {
         Planar::Refused(e) => return Err(joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx)),
@@ -470,6 +478,7 @@ pub(crate) fn bead_between(
         closed: curve.point(lo).distance(curve.point(hi)) <= zone.mm(),
         supports: [first, second],
         breaks: breaks(curve, lo, hi),
+        within: vec![[lo, hi]],
         owed: Owed::FacesJoint,
     };
     joint.read_sides(zone.mm(), &mut budget, cx)?;
@@ -692,17 +701,37 @@ impl Joint<'_> {
     ) -> Result<Station, BeadError> {
         match self.try_station(t, legs, near, proof, budget, cx)? {
             Ok(s) => Ok(s),
-            Err((i, miss)) => Err(self.refusal(t, i, legs, miss)),
+            Err((i, miss)) => Err(self.refusal(t, i, legs, miss, budget, cx)?),
         }
     }
 
-    /// The refusal of side `i`'s miss at `t`.
-    fn refusal(&self, t: f64, i: usize, legs: [f64; 2], miss: Miss) -> BeadError {
+    /// The refusal of side `i`'s miss at `t` with the legs `legs` (the pin's `refusal`): a
+    /// foot whose solve did not settle is "no toe" where the face's section is proved not to
+    /// reach the leg ([`Joint::decided`]), and a toe missing at the joint's own legs names
+    /// the leg on that side whose feet are proved ([`Joint::leg_fit`]).
+    ///
+    /// # Errors
+    ///
+    /// Budget and stop, met while the size is searched.
+    fn refusal(
+        &self,
+        t: f64,
+        i: usize,
+        legs: [f64; 2],
+        miss: Miss,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
+        let z = legs.get(i).copied().unwrap_or(0.0);
+        let (t, miss) = self.decided(t, i, z, miss, budget, cx)?;
         let face = self.supports.get(i).map(|s| s.face);
-        let leg = Length::from_mm(legs.get(i).copied().unwrap_or(0.0));
+        let leg = Length::from_mm(z);
         let at = self.curve.point(t);
-        match (miss, face) {
-            (Miss::NoToe, Some(face)) => BeadError::Refused(BeadRefusal::NoToe { face, leg, at }),
+        Ok(match (miss, face) {
+            (Miss::NoToe, Some(face)) => {
+                let fit = self.leg_size(t, i, legs, budget, cx)?;
+                BeadError::Refused(BeadRefusal::NoToe { face, leg, at, fit })
+            }
             (
                 Miss::NotConverged {
                     residual,
@@ -718,7 +747,7 @@ impl Joint<'_> {
             }),
             (Miss::NotProved, _) => BeadError::Defect(BeadDefect::FootOffProof),
             _ => BeadError::Defect(BeadDefect::Station),
-        }
+        })
     }
 
     fn legs(&self) -> [f64; 2] {
@@ -1241,7 +1270,7 @@ impl Joint<'_> {
                 if scaled.iter().all(|&z| z > zone)
                     && let Ok(s) = self.try_station(t, scaled, near.as_ref(), None, budget, cx)?
                 {
-                    self.toes_on_faces(&s, scaled)?;
+                    self.toes_on_faces(&s, scaled, plan, budget, cx)?;
                     near = Some(s);
                 }
                 if bound
@@ -1253,7 +1282,7 @@ impl Joint<'_> {
                 continue;
             }
             let s = self.station(t, legs, near.as_ref(), None, budget, cx)?;
-            self.toes_on_faces(&s, legs)?;
+            self.toes_on_faces(&s, legs, plan, budget, cx)?;
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);
             }
@@ -1269,18 +1298,28 @@ impl Joint<'_> {
         Ok(())
     }
 
-    /// Refuses a toe of `s` (at the legs `legs`) outside its face.
-    fn toes_on_faces(&self, s: &Station, legs: [f64; 2]) -> Result<(), BeadError> {
+    /// Refuses a toe of `s` (at the legs `legs`) outside its face, naming the largest leg on
+    /// that side whose toes hold over `plan` ([`Joint::room`]).
+    fn toes_on_faces(
+        &self,
+        s: &Station,
+        legs: [f64; 2],
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
         for (i, sup) in self.supports.iter().enumerate() {
             let (Some(&uv), Some(&at), Some(&leg)) = (s.uv.get(i), s.feet.get(i), legs.get(i))
             else {
                 continue;
             };
             if Self::toe_off_face(sup, uv) {
+                let room = Length::from_mm(self.room(i, plan, budget, cx)?);
                 return Err(BeadError::Refused(BeadRefusal::ToeOffFace {
                     face: sup.face,
                     leg: Length::from_mm(leg),
                     at,
+                    room,
                 }));
             }
         }
