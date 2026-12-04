@@ -205,7 +205,6 @@ fn holed_cone(x: f64, turn: f64) -> Brep {
 /// 52946.19784613412 within the 1e-5 notch's 5.33e-6; down 8, a blind hole 2 deep in the
 /// frustum to z 42. Both with the hole on the seam's side and turned 30 degrees.
 #[test]
-#[ignore = "Open: scx-boolean cannot build the input, the hole's rim 1e-5 from the top's (Defect NearWithoutBoundary)"]
 fn a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind() {
     let x = 8.79999;
     let side = |z: f64| 25.0 - 0.3 * z;

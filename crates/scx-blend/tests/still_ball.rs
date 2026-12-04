@@ -479,14 +479,30 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
 }
 
 /// A chain that ends at the still ball, at one end or both, stays refused: the pin refuses
-/// each of these too.
+/// each of these too. Where the end the first link would join at is open, the ball's zone is
+/// open there (the plane square to the edge misses the centre): refused before the march as
+/// a collapsed offset, naming the first round's radius less the fit margin (row `PF952`,
+/// `ball_zone_open_at_an_end`). Joined there, and open only at the other end, whose plane
+/// holds the centre, the zone is closed and the march refuses.
 #[test]
 fn an_open_end_at_the_still_ball_is_refused() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
         let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
         let [a, m, b] = chain(wall, first, 2.0);
         for (n, picks) in [vec![m], vec![a, m], vec![m, b]].iter().enumerate() {
-            marched(&format!("{wall:?} {first:?} {n}"), &round(&one, picks, 2.0));
+            let what = format!("{wall:?} {first:?} {n}");
+            let got = round(&one, picks, 2.0);
+            if n == 1 {
+                marched(&what, &got);
+                continue;
+            }
+            match got {
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::OffsetCollapses { fits, .. },
+                    ..
+                })) => assert!(fits < 2.0 && fits > 1.95, "{what}: {fits}"),
+                got => panic!("{what}: {got:?}"),
+            }
         }
     }
 }

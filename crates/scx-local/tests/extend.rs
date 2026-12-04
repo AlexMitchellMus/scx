@@ -16,7 +16,7 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{class, doc, mm, plain, rel, total_area, with_cx};
+use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
 use scx_brep::op::Done;
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Class;
@@ -74,37 +74,6 @@ fn natural(b: &Brep, e: EdgeId, d: f64) -> Brep {
     run(b, &[e], d, Continuation::Natural)
         .unwrap_or_else(|err| panic!("{err}"))
         .body
-}
-
-/// The edge whose curve passes through `p` within its interval.
-fn edge_through(b: &Brep, p: [f64; 3]) -> EdgeId {
-    let p = Point3::new(p[0], p[1], p[2]);
-    b.edges()
-        .find(|e| {
-            let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
-                return false;
-            };
-            let Ok(inv) = curve.invert_within(p, None, &mut Budget::unlimited(), &Stop::new())
-            else {
-                return false;
-            };
-            let f = inv.foot();
-            if f.distance > 1e-7 {
-                return false;
-            }
-            let mut t = f.at;
-            if let Some(per) = curve.domain().period() {
-                while t < interval.min() - 1e-9 {
-                    t += per;
-                }
-                while t > interval.max() + 1e-9 {
-                    t -= per;
-                }
-            }
-            t >= interval.min() - 1e-9 && t <= interval.max() + 1e-9
-        })
-        .unwrap_or_else(|| panic!("no edge through {p:?}"))
-        .id()
 }
 
 /// The box of the vertices, `[x0, y0, z0, x1, y1, z1]`.

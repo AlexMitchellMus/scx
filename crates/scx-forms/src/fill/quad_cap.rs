@@ -2,10 +2,9 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/form_fill/quad_cap.rs` (pin
 // 08ddd4cd09), which has no upstream.
 // Changes: a piece is a `NurbsCurve<3>` on its share of the side (the pin's degree, knots and
-// homogeneous controls); spaces are `KnotVector`s; the pin's `spline_space::embed` (Bezier
-// degree elevation, then Boehm insertion of the target's extra knots) is the private `embed`
-// below on `NurbsCurve<4>` (homogeneous coordinates as a polynomial curve) and scx-nurbs'
-// `elevate` and `insert_knot`, the same exact operators rounded their way; the result is a
+// homogeneous controls); spaces are `KnotVector`s; the pin's `spline_space::embed` is
+// scx-nurbs' `NurbsCurve::embed` on `NurbsCurve<4>` (homogeneous coordinates as a polynomial
+// curve), the same exact operators rounded their way; the result is a
 // `NurbsSurface<3>` straight from the Coons net (the pin rounded Cartesian points back through
 // their weights); the plane of a planar rim is the private `planar_frame`, the pin's
 // `eval::planar_tensor::PlanarTensor::of` on this net.
@@ -18,7 +17,7 @@
 //! | `Piece`, `CapSupport`, `MAX_PIECES`, `MAX_AXIS_CONTROLS` | [`Piece`], [`CapSupport`], [`MAX_PIECES`], [`MAX_AXIS_CONTROLS`] |
 //! | `construct`, `support` | [`construct`], [`support`] (ops' wrappers fold in) |
 //! | private `project`, `valid`, `join`, `interior`, `compatible`, `simple_planar_rim` | private, same names (`project` is the fill's `usable`) |
-//! | `spline_space::{Space, embed}` | `KnotVector`, private `embed` |
+//! | `spline_space::{Space, embed}` | `KnotVector`, `NurbsCurve::embed` (through a private adapter) |
 //! | `eval::planar_tensor::PlanarTensor::of` | private `planar_frame` |
 
 use scx_num::vector3d::{Point3, Vec3};
@@ -114,53 +113,10 @@ fn space(
 }
 
 /// The controls in `to` of the spline with homogeneous controls `row` in `from`, which `to`
-/// contains: the same domain, a degree at least as high (a single Bezier span `from` when it
-/// rises), every knot of `from` among `to`'s. Exact: Bezier degree elevation to `to`'s
-/// degree, then Boehm insertion of each knot `to` adds (the pin's `spline_space::embed`).
+/// contains (the pin's `spline_space::embed`, through [`NurbsCurve::embed`]).
 fn embed(from: &KnotVector, row: &[Homogeneous], to: &KnotVector) -> Result<Vec<Homogeneous>> {
-    let (fd, td) = (from.domain(), to.domain());
-    if row.len() != from.point_count()
-        || fd.min() != td.min()
-        || fd.max() != td.max()
-        || from.degree() > to.degree()
-    {
-        return Err(invalid(
-            OP,
-            "embedding target does not contain the source space",
-        ));
-    }
-    let mut curve = NurbsCurve::<4>::new(from.clone(), row.to_vec(), None)?;
-    let rise = to.degree() - from.degree();
-    if rise > 0 {
-        if from.point_count() != from.degree() + 1 {
-            return Err(invalid(OP, "multi-span degree elevation is not supported"));
-        }
-        curve = curve.elevate(rise)?;
-    }
-    // The knots `to` adds: a merge of the two sorted vectors.
-    let mut missing = Vec::new();
-    let mut have = curve.knots().iter().peekable();
-    for &x in to.knots() {
-        match have.peek() {
-            Some(&&k) if k == x => {
-                have.next();
-            }
-            Some(&&k) if k < x => {
-                return Err(invalid(OP, "embedding target lacks a source knot"));
-            }
-            _ => missing.push(x),
-        }
-    }
-    if have.next().is_some() {
-        return Err(invalid(OP, "embedding target lacks a source knot"));
-    }
-    for x in missing {
-        curve = curve.insert_knot(x, 1)?;
-    }
-    if curve.knots() != to.knots() {
-        return Err(invalid(OP, "embedding knots differ from the target"));
-    }
-    Ok(curve.points().to_vec())
+    let curve = NurbsCurve::<4>::new(from.clone(), row.to_vec(), None)?;
+    Ok(curve.embed(to)?.points().to_vec())
 }
 
 /// Two opposite sides in one space: the higher degree (a lower-degree side must be one
@@ -298,6 +254,10 @@ pub fn support(sides: [&[Piece<'_>]; 4]) -> Result<CapSupport<NurbsSurface<3>>> 
             let space = if source.degree() == degree {
                 source.clone()
             } else {
+                // The pin's refusal: a piece of lower degree rises as one Bezier span only.
+                if source.point_count() != source.degree() + 1 {
+                    return Err(invalid(OP, "multi-span degree elevation is not supported"));
+                }
                 let raised = space(degree, 0.0, 1.0, [])?;
                 row = embed(source, &row, &raised)?;
                 raised

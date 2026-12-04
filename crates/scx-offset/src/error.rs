@@ -585,6 +585,21 @@ pub enum OffsetError {
         /// How far the face could move and still meet the side.
         largest: Length,
     },
+    /// A moved face's new surface passes a kept cylinder or cone it crossed at `vertex`, a
+    /// corner of three faces whose third is a plane: no common point of the two near the
+    /// corner, so the wall would have to be cut back or closed (the pin's `SideMissesFace`,
+    /// #18252; [`scx_local::missed_wall`]).
+    MissesWall {
+        /// The moved face, of the input.
+        face: FaceId,
+        /// The kept wall.
+        wall: FaceId,
+        /// Their corner.
+        vertex: VertexId,
+        /// A certified distance from `vertex`, mm, within which the new surface and `wall`
+        /// have no common point.
+        clear: f64,
+    },
 }
 
 impl OffsetError {
@@ -603,6 +618,7 @@ impl OffsetError {
             | Self::AllOpen
             | Self::FaceCloses { .. }
             | Self::PastSide { .. }
+            | Self::MissesWall { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
@@ -650,6 +666,7 @@ impl OffsetError {
             Self::Stopped => "offset_stopped",
             Self::FaceCloses { .. } => "offset_face_closes",
             Self::PastSide { .. } => "offset_past_side",
+            Self::MissesWall { .. } => "offset_misses_wall",
         }
     }
 }
@@ -700,6 +717,10 @@ impl fmt::Display for OffsetError {
                 f,
                 "a face moves past where its neighbouring face ends: it can move at most {}",
                 largest.mm()
+            ),
+            Self::MissesWall { clear, .. } => write!(
+                f,
+                "a kept wall never meets a moved face's new surface: they are apart within {clear} of their corner"
             ),
         }
     }
