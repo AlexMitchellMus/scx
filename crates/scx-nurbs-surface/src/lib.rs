@@ -56,6 +56,7 @@ mod collapse;
 mod compatible;
 #[cfg(test)]
 mod construct_tests;
+pub mod coons;
 mod edit;
 mod enclose;
 mod error;

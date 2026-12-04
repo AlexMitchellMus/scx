@@ -51,6 +51,7 @@ mod moved;
 mod near_straight;
 mod neighbour;
 mod nurbs_support;
+mod open_corners;
 mod open_round_seam;
 mod order2_corner;
 mod over_ledge;
