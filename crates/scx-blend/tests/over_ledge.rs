@@ -216,11 +216,9 @@ fn a_near_miss_either_side_of_the_proof() {
 }
 
 /// A leaning wall: its faces are not square to the ledge's top, and the pair is refused as
-/// before, though the pin builds it (9442.00884370366, 10/24/16). A ledge round past the base's
-/// back face beside the wall's round is refused as before too (`Interacts`); the pin refuses it
-/// (`NoRoom`).
+/// before, though the pin builds it (9442.00884370366, 10/24/16).
 #[test]
-fn a_leaning_wall_or_a_ledge_round_past_its_face_is_refused() {
+fn a_leaning_wall_is_refused() {
     let refused = both([WALL, BASE, 1.0], [5.0, 5.0], &Map::IDENTITY).unwrap_err();
     let corner = matches!(
         &refused,
@@ -230,17 +228,6 @@ fn a_leaning_wall_or_a_ledge_round_past_its_face_is_refused() {
         }
     );
     assert!(corner, "{refused:?}");
-    for ledge in [7.5, 9.0] {
-        let refused = both([WALL, BASE, 0.0], [5.0, ledge], &Map::IDENTITY).unwrap_err();
-        let near = matches!(
-            &refused,
-            InsertError::Unrolled {
-                why: RollWhy::Interacts { .. },
-                ..
-            }
-        );
-        assert!(near, "{refused:?}");
-    }
 }
 
 /// Where the base also stands out on the wall's inner side, the pin refuses the pair (a blend
@@ -376,8 +363,7 @@ fn just_past_where_the_case_degenerates_the_pair_is_built() {
 }
 
 /// Either side of the case: a ledge round of 2 ends on the ledge's top and is built by the insert
-/// as before; one of 7.5 is wider than the base and refused as before, as the pin refuses it. The
-/// wall's round alone is unchanged.
+/// as before. The wall's round alone is unchanged.
 #[test]
 fn either_side_of_two_rounds_that_run_out() {
     let want = rounded([WALL, BASE], [1.0, 2.0]);
@@ -386,8 +372,6 @@ fn either_side_of_two_rounds_that_run_out() {
     assert!((vol(&out) - want).abs() <= 1e-11 * want);
     assert!((vol(&out) - 9_502.402_649_398_591).abs() <= 1e-9);
     assert_eq!(counts(&out), [10, 24, 16]);
-    let refused = both([WALL, BASE, 0.0], [1.0, 7.5], &Map::IDENTITY).unwrap_err();
-    assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
     let given = part(WALL, BASE, 0.0);
     let w = edge_at(&given, middles(0.0)[0]);
     let out = with_cx(|cx| blend(&given, &rounds(&[(w, 1.0)]), cx))
@@ -397,4 +381,66 @@ fn either_side_of_two_rounds_that_run_out() {
     sound(&out);
     assert!((vol(&out) - 9_510.986_722_862_694).abs() <= 1e-9);
     assert_eq!(counts(&out), [9, 21, 14]);
+}
+/// Row `PF989`: a ledge round as wide as the base or wider. At 7 its rail on the front face lies
+/// along the base's far edge, the face running on up the wall, so the round is off that face; the
+/// wall's round runs on the face too, and the two regions meet back to back on the ledge's top.
+/// The pin's bodies and volumes at 7 and 7.01, alone and in pairs.
+#[test]
+fn a_ledge_round_as_wide_as_the_base() {
+    let cases = [
+        (1.0, 7.0, [11, 25, 16], 9_405.831_822_927_443),
+        (1.0, 7.01, [11, 25, 16], 9_405.531_165_992_117),
+        (5.0, 7.0, [9, 21, 14], 9_190.921_694_020_253),
+    ];
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        for (wall, ledge, counted, pin) in cases {
+            let want = rounded([WALL, BASE], [wall, ledge]);
+            let out = both([WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
+            sound(&out);
+            let v = vol(&out);
+            assert!((v - want).abs() <= 1e-11 * want, "{} {ledge} {v}", map.name);
+            assert!((v - pin).abs() <= 1e-9 * pin, "{} {ledge} {v}", map.name);
+            assert_eq!(counts(&out), counted, "{} {ledge}", map.name);
+        }
+        // the ledge's round alone, the pin's 10/22/14
+        let given = part(WALL, BASE, 0.0);
+        let l = edge_at(&given, middles(0.0)[1]);
+        let body = moved(&given, &map).unwrap();
+        let out = with_cx(|cx| blend(&body, &rounds(&[(l, 7.0)]), cx))
+            .unwrap()
+            .done
+            .body;
+        sound(&out);
+        let want = 40.0 * (10.0 * BASE + 42.0 * WALL) - 10.0 * taken(7.0, BASE);
+        assert!((vol(&out) - want).abs() <= 1e-11 * want, "{}", map.name);
+        assert!((vol(&out) - 9_414.845_100_064_75).abs() <= 1e-9 * want);
+        assert_eq!(counts(&out), [10, 22, 14], "{}", map.name);
+    }
+}
+
+/// A ledge round wider than the base, beside the wall's round: each region is cut at the base's
+/// back face and the two meet back to back on the ledge's top, at the closed form. The pin
+/// refuses these (`NoRoom`).
+#[test]
+fn a_ledge_round_wider_than_the_base_where_the_pin_finds_no_room() {
+    let cases = [
+        (5.0, 7.5, [9, 21, 14]),
+        (5.0, 9.0, [10, 23, 15]),
+        (1.0, 7.5, [11, 26, 17]),
+        (1.0, 9.0, [11, 26, 17]),
+    ];
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        for (wall, ledge, counted) in cases {
+            let want = rounded([WALL, BASE], [wall, ledge]);
+            let out = both([WALL, BASE, 0.0], [wall, ledge], &map).unwrap();
+            sound(&out);
+            assert!(
+                (vol(&out) - want).abs() <= 1e-11 * want,
+                "{} {wall} {ledge}",
+                map.name
+            );
+            assert_eq!(counts(&out), counted, "{} {wall} {ledge}", map.name);
+        }
+    }
 }
