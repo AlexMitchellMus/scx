@@ -88,6 +88,7 @@ mod crossing_ends;
 mod end_fits;
 mod error;
 mod fill;
+mod fit;
 mod flat;
 mod free_cap;
 mod geom;
@@ -117,6 +118,7 @@ mod touch;
 mod trace;
 mod turn;
 mod unroll;
+mod vertex_chamfer;
 mod wedge;
 
 pub use chain::{Chain, Link, sides};
@@ -150,3 +152,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
+pub use vertex_chamfer::{
+    VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
+    vertex_chamfers, vertex_corner,
+};

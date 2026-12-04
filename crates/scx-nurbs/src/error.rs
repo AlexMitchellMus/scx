@@ -17,6 +17,7 @@
 //! | none: `elevate_degree` returns zero or negative weights, or an answer of any error | [`NurbsError::Unstable`] |
 //! | `BSplineFailure::EndsApart { distance, tolerance }` (`join_with`) | [`NurbsError::EndsApart`] |
 //! | none: a tolerance argument not checked | [`NurbsError::Tolerance`] |
+//! | `NurbsFailure::Knots` (`spline_space::embed`: a target space not containing the source) | [`NurbsError::NotContained`] |
 //! | none: a G1 extension of an end whose derivative vanishes | [`NurbsError::ZeroTangent`] |
 //! | `SolidError::Unsupported` at a domain end (`basis_eval`, `crv_eval`) | none: the ends evaluate |
 //! | none: an index past a slice the built values' counts rule out | [`NurbsError::Defect`] |
@@ -141,6 +142,10 @@ pub enum NurbsError {
     },
     /// Degree elevation needs end knots of multiplicity `degree + 1`.
     Unclamped,
+    /// A curve's space is not within the space it is to be written in
+    /// ([`NurbsCurve::embed`](crate::NurbsCurve::embed)): another domain, a lower degree,
+    /// or a knot of the curve (at its multiplicity once the degree is raised) missing.
+    NotContained,
     /// A knot difference the basis divides by rounded to zero or overflowed (a span far
     /// shorter than the parameter's magnitude, or a parameter far outside the domain).
     Degenerate {
@@ -208,6 +213,7 @@ impl NurbsError {
             | Self::InsertionMultiplicity { .. }
             | Self::RemovalMultiplicity { .. }
             | Self::Unclamped
+            | Self::NotContained
             | Self::NoCurves
             | Self::EndsApart { .. }
             | Self::Tolerance { .. }
@@ -236,6 +242,7 @@ impl NurbsError {
             Self::RemovalMultiplicity { .. } => "removal_multiplicity",
             Self::DerivativeOrder { .. } => "derivative_order",
             Self::Unclamped => "unclamped",
+            Self::NotContained => "not_contained",
             Self::NoCurves => "no_curves",
             Self::EndsApart { .. } => "ends_apart",
             Self::Tolerance { .. } => "tolerance",
@@ -310,6 +317,7 @@ impl fmt::Display for NurbsError {
                 write!(f, "derivative order {order} is above {max}")
             }
             Self::Unclamped => f.write_str("the end knots are not of multiplicity degree + 1"),
+            Self::NotContained => f.write_str("the target space does not contain the curve's"),
             Self::NoCurves => f.write_str("no curves to make compatible"),
             Self::EndsApart { distance, gap } => {
                 write!(f, "the ends are {distance} apart, more than the gap {gap}")
@@ -406,6 +414,7 @@ mod tests {
             },
             NurbsError::DerivativeOrder { order: 0, max: 0 },
             NurbsError::Unclamped,
+            NurbsError::NotContained,
             NurbsError::NoCurves,
             NurbsError::EndsApart {
                 distance: 0.0,

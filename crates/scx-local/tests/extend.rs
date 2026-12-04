@@ -881,3 +881,79 @@ fn an_ellipse_arc_moves_to_its_offset() {
     );
     assert_eq!(class(&out), Class::Sheet);
 }
+
+/// The sheet of the parabola `y = x^2`, `x` in `[0, 1]` along u, extruded along z over
+/// `[0, 1]` in v (the pin's `parabola` surface), as one NURBS face.
+fn parabola_sheet() -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    with_cx(|cx| scx_make::nurbs_sheet(n, None, cx))
+        .unwrap()
+        .body
+}
+
+/// The parabola's arc length from `x = 0` to `x`.
+fn parabola_arc(x: f64) -> f64 {
+    let t = 2.0 * x;
+    0.5 * x * (1.0 + t * t).sqrt() + 0.25 * fmath::ln(t + (t * t + 1.0).sqrt())
+}
+
+/// After the pin's `extend_sheet` on one B-spline face (`one_face`, Natural): the parabola
+/// sheet grown 0.75 past its `x = 1` side stays one face of four edges on the parabola, and its
+/// new side lies where the arc from `x = 1` is 0.75 (closed form); past its `z = 1` side, along
+/// its straight rulings, it grows by exactly 0.75.
+#[test]
+fn a_nurbs_sheet_grows_on_its_own_surface_by_the_length_across() {
+    let b = parabola_sheet();
+    let side = edge_through(&b, [1.0, 1.0, 0.5]);
+    let out = natural(&b, side, 0.75);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let end = vbox(&out)[3];
+    assert!(
+        (parabola_arc(end) - parabola_arc(1.0) - 0.75).abs() < 1e-7,
+        "{end}"
+    );
+    for v in out.vertices() {
+        let p = v.point();
+        assert!((p.y - p.x * p.x).abs() < 1e-12, "{p:?}");
+    }
+    let top = edge_through(&b, [0.5, 0.25, 1.0]);
+    let out = natural(&b, top, 0.75);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    assert!(
+        near_box(vbox(&out), [0.0, 0.0, 0.0, 1.0, 1.0, 1.75]),
+        "{:?}",
+        vbox(&out)
+    );
+}
+
+/// A Tangent or Curvature continuation of a B-spline face is the pin's mirror construction,
+/// not built yet: named as such, not grown as Natural.
+#[test]
+fn a_nurbs_sheet_not_grown_natural_is_unsupported() {
+    let b = parabola_sheet();
+    let side = edge_through(&b, [1.0, 1.0, 0.5]);
+    for how in [Continuation::Tangent, Continuation::Curvature] {
+        let err = run(&b, &[side], 0.75, how).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Continuation(_)))
+            ),
+            "{err:?}"
+        );
+    }
+}
