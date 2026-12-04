@@ -19,7 +19,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{Region, RegionOp, Segment, boolean};
 
 const RES: f64 = 1e-7;
@@ -1104,4 +1104,53 @@ fn a_closed_loops_area_does_not_depend_on_where_it_lies() {
             r.area()
         );
     }
+}
+
+// ---- moved copies (#23826) ----------------------------------------------------------------
+
+#[test]
+fn a_moved_segment_keeps_its_shape_and_a_moved_region_its_joints_and_area() {
+    let by = Vec2::new(0.25, -3.0);
+    let c = p(1.0, 2.0);
+    let segs = [
+        Segment::line(p(0.0, 0.0), p(1.0, 0.0)),
+        Segment::arc(c, p(2.0, 2.0), p(1.0, 3.0), Sense::Forward),
+        Segment::circle(c, 0.5, Sense::Reversed),
+        Segment::ellipse(
+            c,
+            Vec2::new(2.0, 0.0),
+            0.5,
+            [p(3.0, 2.0), p(1.0, 2.5)],
+            Sense::Forward,
+        ),
+        Segment::cubic(p(0.0, 0.0), p(1.0, 1.0), p(2.0, 1.0), p(3.0, 0.0)),
+    ];
+    for s in segs {
+        let m = s.translated(by);
+        for t in [0.0, 0.3, 1.0] {
+            assert!(
+                dist(m.point_at(t), s.point_at(t) + by) < 1e-15,
+                "{s:?} at {t}"
+            );
+        }
+        let (dm, ds) = (m.derivative_at(0.5), s.derivative_at(0.5));
+        assert!((dm - ds).length() < 1e-14, "{s:?}: {dm:?} vs {ds:?}");
+    }
+    // A square with a round hole: every joint meets exactly after the move, the area holds.
+    let hole = circle_as_two_arcs(p(0.5, 0.5), 0.2, 0.0, 180.0);
+    let r = region(
+        poly(&[p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)]),
+        vec![hole],
+    );
+    let m = r.translated(by).unwrap();
+    assert!((m.area() - r.area()).abs() < 1e-14);
+    for l in core::iter::once(m.outer()).chain(m.holes()) {
+        let s = l.segments();
+        for i in 0..s.len() {
+            assert_eq!(s[i].end(), s[(i + 1) % s.len()].start());
+        }
+    }
+    assert_eq!(m.outer().segments()[0].start(), p(0.0, 0.0) + by);
+    // A move past the range is refused as Region::new refuses it.
+    assert!(r.translated(Vec2::new(f64::MAX, 0.0)).is_err());
 }

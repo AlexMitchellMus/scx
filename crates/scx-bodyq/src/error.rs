@@ -8,6 +8,7 @@ use core::fmt;
 use scx_brep::{EdgeId, Entity, EntityKind, FaceId, ShellId, VertexId};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_planar::RegionBooleanError;
 use scx_surface::{CurveKind, SurfaceError, SurfaceKind};
 
 /// Why a query did not answer.
@@ -199,6 +200,11 @@ pub enum BodyqUnsupported {
         /// The surface's kind.
         surface: SurfaceKind,
     },
+    /// The region Boolean under a query on plane regions ([`eroded`](crate::eroded)) could
+    /// not settle a meet within the resolution, met a curve it does not take, or left a
+    /// pinched loop; also a moved copy whose contacts rounding brought within the
+    /// resolution.
+    Regions(RegionBooleanError),
     /// The fitter's intersection of the curve's sweep with a face's surface
     /// ([`project_curve_onto_body`](crate::project_curve_onto_body)) did not answer.
     Fitter {
@@ -269,6 +275,8 @@ pub enum BodyqDefect {
         /// The shell.
         shell: ShellId,
     },
+    /// The region Boolean's kept pieces did not close into loops ([`eroded`](crate::eroded)).
+    Regions,
     /// A coincidence or accuracy that is not a finite length: a body whose recorded
     /// accuracy is not valid.
     Tolerance,
@@ -326,6 +334,8 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
             Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
             Self::Unsupported(BodyqUnsupported::Fitter { .. }) => "fitter",
+            Self::Unsupported(BodyqUnsupported::Regions(_)) => "regions",
+            Self::Defect(BodyqDefect::Regions) => "regions_defect",
             Self::Defect(BodyqDefect::Moved) => "moved",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -484,6 +494,12 @@ impl fmt::Display for BodyqError {
                 f,
                 "{face}: projecting a {curve} onto its {surface} needs the fitter"
             ),
+            Self::Unsupported(BodyqUnsupported::Regions(why)) => {
+                write!(f, "the regions' Boolean did not answer: {why}")
+            }
+            Self::Defect(BodyqDefect::Regions) => {
+                f.write_str("the regions' Boolean kept pieces that do not close into loops")
+            }
             Self::Unsupported(BodyqUnsupported::Fitter { face, cause }) => {
                 write!(
                     f,
