@@ -250,6 +250,116 @@ pub(crate) fn held(
     Ok(None)
 }
 
+/// The pin's open zone of a still ball (`ball_zone_open_at_an_end`, row `PF952`): where the
+/// ball stands still along an open edge ([`read`]) and its round is not built as its piece
+/// ([`turned`]), the face as wide as the ball and the largest radius that fits, where an end
+/// of the edge that no other asked edge leaves ([`Rims`](super::Rims)'s `runs_on`) is open.
+/// An end is open where the edge ends on side faces it crosses (not tangent to them, the
+/// pin's `side_faces_crossed`) that all hold the ball's one touch on the other face: the
+/// round's end would run down to that point and take the whole face there (pin #18190, a
+/// notch's floor rounded at the notch's radius). Otherwise it is open where the plane square
+/// to the edge there misses the centre: the ball has no section at that end. The radius
+/// named is the face's less the fit margin ([`crate::plan::FIT_MARGIN`] of the edge's
+/// tolerances), open as below it the ball rolls.
+///
+/// The pin also reads a sphere's point offset and a B-spline face's focal curve, and lowers
+/// the size named to where the ball first has a section between the ends (#14846); neither
+/// is read here.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(super) fn open_zone(
+    ask: &Ask<'_, '_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, f64)>, TraceError> {
+    let (Section::Circle, Size::Constant(r)) = (ask.blend.section(), ask.blend.size()) else {
+        return Ok(None);
+    };
+    let Some(edge) = ask.body.edge(ask.edge) else {
+        return Ok(None);
+    };
+    let ends = [edge.start(), edge.end()];
+    if ends[0].id() == ends[1].id() {
+        return Ok(None);
+    }
+    let Some((still, _)) = read(ask, budget, stop)? else {
+        return Ok(None);
+    };
+    let (c, k) = (still.centre(), still.collapsed());
+    let pk = 1 - k;
+    let (Some(&face), Some(other)) = (ask.faces.get(k), ask.blend.supports().get(pk)) else {
+        return Ok(None);
+    };
+    // the ball's one touch on the other face
+    let Some((_, touch)) = foot_on(other.surface(), c, ask.seeds.get(pk).copied(), budget, stop)?
+    else {
+        return Ok(None);
+    };
+    let spine = ask.blend.spine();
+    let (_, over) = curve_of(ask.body, ask.edge)?;
+    let mut open = false;
+    for (vertex, join) in ends.iter().zip(ask.joins) {
+        let v = vertex.point();
+        if join.is_some() || ask.rims.runs_on(vertex.id(), ask.edge) {
+            continue;
+        }
+        // the edge's unit tangent at this end
+        let Some(&t) = over.iter().min_by(|a, b| {
+            (spine.point(**a) - v)
+                .length()
+                .total_cmp(&(spine.point(**b) - v).length())
+        }) else {
+            return Ok(None);
+        };
+        let Some(along) = spine.jet::<1>(t, Approach::Above).d[0].normalized() else {
+            return Ok(None);
+        };
+        // the side faces the edge crosses at this end, each holding the touch or not
+        let mut crossed = 0;
+        let mut hold = true;
+        let mut seen: Vec<FaceId> = Vec::new();
+        for f in vertex.edges().flat_map(|e| e.fins().map(|fin| fin.face)) {
+            if ask.faces.contains(&f) || seen.contains(&f) {
+                continue;
+            }
+            seen.push(f);
+            let Some(side) = ask.body.face(f) else {
+                continue;
+            };
+            let s = side.surface();
+            let Some((uv, _)) = foot_on(s, v, None, budget, stop)? else {
+                continue;
+            };
+            let Some(n) = s.normal(uv, [Approach::Above; 2]) else {
+                continue;
+            };
+            // the pin's `EFF_ZERO_SQRT`: a face square to the edge's tangent within it is
+            // tangent to the edge, not crossed
+            if n.dot(*along).abs() > EFF_ZERO_SQRT {
+                crossed += 1;
+                let held = foot_on(s, touch, None, budget, stop)?
+                    .is_some_and(|(_, p)| (p - touch).length() <= ask.tol);
+                hold &= held;
+            }
+        }
+        let side_holds = crossed > 0 && hold;
+        if side_holds || !((c - v).dot(*along).abs() <= ask.tol) {
+            open = true;
+            break;
+        }
+    }
+    if !open {
+        return Ok(None);
+    }
+    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
+    Ok(Some((face, (r.mm() - still.gap() - margin).max(0.0))))
+}
+
+/// The pin's `EFF_ZERO_SQRT` (`solidcore-kernel` `math.rs`).
+const EFF_ZERO_SQRT: f64 = 1.0e-6;
+
 /// Newton steps at most to a section through a centre.
 const SECTION_STEPS: usize = 50;
 

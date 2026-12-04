@@ -2306,3 +2306,232 @@ fn a_sphere_face_that_holds_its_frames_pole_reads_as_with_the_pole_outside() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A ball of radius 10 about the origin cut flat at x = 6 (the pin's #25090), the sphere face
+/// bounded by the cut's circle alone, run clockwise about the sphere's outward normal, with no
+/// seam edge, and the flat running it counter-clockwise about its own: its sphere's frame
+/// `frame_z` along `z`, along `x` (where the circle is a latitude and winds) or oblique. With
+/// `closed` the two make the ball less its cap past the cut; the sphere face alone is a sheet.
+fn ball_cut_flat(frame_z: V, closed: bool) -> Exchange {
+    let mut w = W::default();
+    let x = [1.0, 0.0, 0.0];
+    let rr = 8.0;
+    let v = w.vertex([6.0, 0.0, rr]);
+    let k = w.circle([6.0, 0.0, 0.0], x, [0.0, 0.0, 1.0], rr);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+    let hint = if frame_z == x { [0.0, 0.0, 1.0] } else { x };
+    let a = w.axis([0.0; 3], frame_z, hint);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"));
+    let o = w.oe(rim, false);
+    let bx = w.bound(&[o], true, true);
+    let ball = w.face(&[bx], sphere, true);
+    let item = if closed {
+        let plane = w.plane([6.0, 0.0, 0.0], x, [0.0, 0.0, 1.0]);
+        let o = w.oe(rim, true);
+        let bx = w.bound(&[o], true, true);
+        let flat = w.face(&[bx], plane, true);
+        let shell = closed_shell(&mut w, &[ball, flat]);
+        w.add(format!("MANIFOLD_SOLID_BREP('cut',#{shell})"))
+    } else {
+        let shell = w.add(format!("OPEN_SHELL('',(#{ball}))"));
+        w.add(format!("SHELL_BASED_SURFACE_MODEL('cut',(#{shell}))"))
+    };
+    w.file(&[item])
+}
+
+/// The pin's #25090 (`complete_sphere_outside`, `patch_beside`, `plane_settled`): the ball
+/// cut flat is the ball less its cap, in every frame. The flat's loop is proved the right way
+/// round, so the sphere face's clockwise loop bounds the rest of the sphere: its sphere is
+/// seated with the axis into the cap and the face gets its seam to the lower pole. Before, a
+/// frame whose axis the circle does not wind round read the face as the cap turned over, a
+/// solid of the cap alone with no finding. Volume `4/3 pi 1000 - pi 16 (30 - 4) / 3`, area
+/// `4 pi 100 - 2 pi 10 4 + pi 64`.
+#[test]
+fn a_ball_cut_flat_is_the_ball_less_its_cap() {
+    let cap = PI * 16.0 * 26.0 / 3.0;
+    let want_v = 4.0 / 3.0 * PI * 1000.0 - cap;
+    let want_a = 400.0 * PI - 80.0 * PI + 64.0 * PI;
+    for frame_z in [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.48, 0.6, 0.64],
+        [0.0, -0.6, 0.8],
+    ] {
+        let s = built(&ball_cut_flat(frame_z, true));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{frame_z:?}");
+        assert!(
+            s.findings.list.is_empty(),
+            "{frame_z:?}: {:?}",
+            s.findings.list
+        );
+        assert!(s.raised.is_empty(), "{frame_z:?}: {:?}", s.raised);
+        assert!(
+            (vol(&s) - want_v).abs() < 1e-6 * want_v,
+            "{frame_z:?}: {}",
+            vol(&s)
+        );
+        assert!(
+            (sheet_area(&s) - want_a).abs() < 1e-6 * want_a,
+            "{frame_z:?}: {}",
+            sheet_area(&s)
+        );
+    }
+}
+
+/// With no face beside it to settle the loop's way round, the sphere face is left as read,
+/// as the pin leaves it: alone as a sheet, its loop not winding round its sphere's axis, it is
+/// the cap (`2 pi 10 4`).
+#[test]
+fn a_ball_cut_flat_with_no_flat_is_left_as_read() {
+    let s = built(&ball_cut_flat([0.0, 0.0, 1.0], false));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    near(sheet_area(&s), 80.0 * PI);
+}
+
+/// The pin's #15046: a ball written as two faces on one sphere sharing one loop, the cap past
+/// x = 6 and the rest round it, each loop as it bounds its own face (the rest's clockwise about
+/// the outward normal). The rest faces the same way on the same sphere, so it is completed
+/// into the sphere less the cap: the whole ball, `4/3 pi 1000` and `4 pi 100`. Before, it read
+/// as the cap turned over.
+#[test]
+fn a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball() {
+    for frame_z in [[0.0, 0.0, 1.0], [0.48, 0.6, 0.64]] {
+        let mut w = W::default();
+        let x = [1.0, 0.0, 0.0];
+        let v = w.vertex([6.0, 0.0, 8.0]);
+        let k = w.circle([6.0, 0.0, 0.0], x, [0.0, 0.0, 1.0], 8.0);
+        let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+        let a = w.axis([0.0; 3], frame_z, x);
+        let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"));
+        let o = w.oe(rim, false);
+        let bx = w.bound(&[o], true, true);
+        let rest = w.face(&[bx], sphere, true);
+        let o = w.oe(rim, true);
+        let bx = w.bound(&[o], true, true);
+        let cap = w.face(&[bx], sphere, true);
+        let shell = closed_shell(&mut w, &[rest, cap]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{frame_z:?}");
+        assert!(
+            s.findings.list.is_empty(),
+            "{frame_z:?}: {:?}",
+            s.findings.list
+        );
+        let (want_v, want_a) = (4.0 / 3.0 * PI * 1000.0, 400.0 * PI);
+        assert!(
+            (vol(&s) - want_v).abs() < 1e-6 * want_v,
+            "{frame_z:?}: {}",
+            vol(&s)
+        );
+        assert!(
+            (sheet_area(&s) - want_a).abs() < 1e-6 * want_a,
+            "{frame_z:?}: {}",
+            sheet_area(&s)
+        );
+    }
+}
+
+/// A ring (major radius 10, tube 2, about `z`) written as two faces on its torus sharing one
+/// loop: the patch `u0 <= u <= u0 + pi/2`, `v0 <= v <= v0 + pi/2` (angles), bounded by two
+/// arcs round the axis and two round the tube, its loop counter-clockwise about the outward
+/// normal, and the rest round it, the same loop run back. With `closed` the two make a solid;
+/// else the rest alone is a sheet.
+fn ring_patch(u0: f64, v0: f64, closed: bool) -> Exchange {
+    use core::f64::consts::FRAC_PI_2;
+    let (big, r) = (10.0, 2.0);
+    let at = |a: f64, b: f64| -> V {
+        let rho = big + r * fmath::cos(b);
+        [rho * fmath::cos(a), rho * fmath::sin(a), r * fmath::sin(b)]
+    };
+    let (u1, v1) = (u0 + FRAC_PI_2, v0 + FRAC_PI_2);
+    let mut w = W::default();
+    let [a, b, c, d] = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].map(|p| w.vertex(p));
+    let ring = |w: &mut W, v: f64| {
+        w.circle(
+            [0.0, 0.0, r * fmath::sin(v)],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            big + r * fmath::cos(v),
+        )
+    };
+    let tube = |w: &mut W, u: f64| {
+        let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+        w.circle(
+            [big * fmath::cos(u), big * fmath::sin(u), 0.0],
+            [fmath::sin(u), -fmath::cos(u), 0.0],
+            radial,
+            r,
+        )
+    };
+    let k = ring(&mut w, v0);
+    let e1 = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+    let k = tube(&mut w, u1);
+    let e2 = w.add(format!("EDGE_CURVE('',#{b},#{c},#{k},.T.)"));
+    let k = ring(&mut w, v1);
+    let e3 = w.add(format!("EDGE_CURVE('',#{d},#{c},#{k},.T.)"));
+    let k = tube(&mut w, u0);
+    let e4 = w.add(format!("EDGE_CURVE('',#{a},#{d},#{k},.T.)"));
+    let ax = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!("TOROIDAL_SURFACE('',#{ax},10.,2.)"));
+    let oes = [
+        w.oe(e4, true),
+        w.oe(e3, true),
+        w.oe(e2, false),
+        w.oe(e1, false),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let rest = w.face(&[bx], torus, true);
+    let item = if closed {
+        let oes = [
+            w.oe(e1, true),
+            w.oe(e2, true),
+            w.oe(e3, false),
+            w.oe(e4, false),
+        ];
+        let bx = w.bound(&oes, true, true);
+        let patch = w.face(&[bx], torus, true);
+        let shell = closed_shell(&mut w, &[patch, rest]);
+        w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"))
+    } else {
+        let shell = w.add(format!("OPEN_SHELL('',(#{rest}))"));
+        w.add(format!("SHELL_BASED_SURFACE_MODEL('ring',(#{shell}))"))
+    };
+    w.file(&[item])
+}
+
+/// The pin's #17930 (`complete_outsides`, `widest_free`, `torus_seams`): a ring written as a
+/// patch and the rest round it is the whole ring, wherever the patch lies. The rest's loop
+/// runs clockwise and the patch beside it, on the same torus facing the same way, settles
+/// that: it gets the torus's two seams through the middle of the widest stretches of `u` and
+/// `v` its loop leaves free, and its loop becomes a hole. Before, the rest read as the patch
+/// turned over and the solid was refused, its volume enclosure holding zero. Volume and area
+/// `2 pi^2 10 4` and `4 pi^2 20`.
+#[test]
+fn a_ring_as_a_patch_and_the_rest_round_it_is_the_whole_ring() {
+    let want_v = 2.0 * PI * PI * 10.0 * 4.0;
+    let want_a = 4.0 * PI * PI * 20.0;
+    for (u0, v0) in [(0.0, 0.0), (3.0, 1.5), (5.5, 4.0)] {
+        let s = built(&ring_patch(u0, v0, true));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{u0} {v0}");
+        assert!(
+            (vol(&s) - want_v).abs() < 1e-6 * want_v,
+            "{u0} {v0}: {}",
+            vol(&s)
+        );
+        assert!(
+            (sheet_area(&s) - want_a).abs() < 1e-6 * want_a,
+            "{u0} {v0}: {}",
+            sheet_area(&s)
+        );
+    }
+}
+
+/// With no face beside it to settle the loop's way round, the rest is left as read, as the
+/// pin leaves it: alone as a sheet it is the patch, `2 (pi/2) (10 pi/2 + 2)`.
+#[test]
+fn a_ring_rest_with_no_patch_is_left_as_read() {
+    let s = built(&ring_patch(0.0, 0.0, false));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    near(sheet_area(&s), PI * (5.0 * PI + 2.0));
+}

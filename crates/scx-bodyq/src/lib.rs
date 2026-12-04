@@ -109,6 +109,7 @@ mod curvature;
 mod cylinder_wall;
 mod edge_chain;
 mod edge_contacts;
+mod edge_end;
 mod error;
 mod face_chain;
 mod face_pair;
@@ -122,6 +123,7 @@ mod mid_sheet;
 mod near;
 mod on;
 mod one_surface;
+mod outline_cuts;
 mod pick;
 mod pick_at;
 mod project;
@@ -160,6 +162,7 @@ pub use edge_contacts::{
     EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
     open_stretches, side_edges,
 };
+pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
 pub use face_pair::{
@@ -174,15 +177,16 @@ pub use joint::{
     leaving, pose_moved, turn_at,
 };
 pub use measure::{
-    ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, classify_with_normals,
-    distance_across_surface, edge_points, face_normal_at, face_plane_normal, levels_along,
-    material_sides_at,
+    ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT, SquareFaceLevel,
+    classify_with_normals, distance_across_surface, edge_points, face_normal_at, face_plane_normal,
+    face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use one_surface::{
     NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
 };
+pub use outline_cuts::outline_cuts;
 pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
