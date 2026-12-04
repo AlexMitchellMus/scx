@@ -1957,9 +1957,8 @@ fn others_then_trimmed(
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
-/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. The
-/// trace reads it too (row `PF1006`): a roll-on piece narrower than it cannot be built.
-pub(crate) fn vertex_reach(tol: f64, bound: f64) -> f64 {
+/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`.
+fn vertex_reach(tol: f64, bound: f64) -> f64 {
     4.0 * tol + bound
 }
 

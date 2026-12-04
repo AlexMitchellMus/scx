@@ -18448,3 +18448,42 @@ Every corpus was blessed (blend, booleans, cadir, defeature, fillets, offset, sk
 **Open.** A circle across two spans of the iso (a round's image whose span break falls inside the ball's arc) is still refused; the pin's traced sections would build it. Proposed row: the crowned wall's NURBS image fails `scx_check::contract` (`Mass SignUndecided`) on its 3e-14 sliver span, a mass enclosure that does not narrow on a near-empty span.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## PF1017 as built (12-04): a smooth crossing onto the next link's face meets at its section at any distance
+
+**The case.** `roll_on.rs`, the leaning front edge: chamfer (and round 1) of the front edge and the upright edge in one chain, meeting at a smooth joint where the front edge's rail crosses the seam onto the round the next link runs on. scx built the BL47b roll-on piece (`trace::roll_on::Toward::Join`) from the crossing to the join, 11/25/16 at every lean of 1e-3 or more in size, chamfers and rounds; the pin builds 10/22/14 at every lean from 1e-5 to 4, both ways.
+
+**What the pin does.** No distance rule. In the pin's Join, `fillet_corner/topology/join.rs::rolled_sides` (solidcore #16149, issue #15767) takes the seam at the joint out of the edges between the two blends where one blend's rail rolls over the seam onto the face the other blend runs on, and `fillet_geom/p2.rs` (`rolls_only_at_mate`, `rolls_anywhere`) puts the section at the rolled rail's ball. The piece's face is the next link's face extended back, so the pin has one face where scx had two. The pin's `squeeze_rail` (`fillet_solver/p5.rs`, an end interval at most 50x the 3d accuracy joined to the one before) was checked and is not the deciding rule: it does not change the topology at leans of 1e-3 to 4.
+
+**Change.** One route, decided before the trace: PF1006's pass at a smooth joint with no turn (`trace.rs`) now runs at any distance from the vertex.
+- `centre::crossing_ball` loses its `reach` argument and its distance test. Its prefilter is topological and runs before the certified leave read: the join vertex must have an edge whose two fins lie on the run's off face and the next link's onto face (the seam the rail crosses), else `None`. The leave must be smooth and onto that face.
+- `closed::still::held` (the former body of `section`) tells a section held away from the end (`Held::At`) from one at the vertex (`Held::Vertex`); `section` wraps it, unchanged for PF896/PF979. Where the next spine holds the ball at a section both ends move there (the join); where it holds it at the vertex only the run's end moves; where no section holds it neither moves and the plan reads the crossing as the BL47b roll-on piece, as before.
+- `insert::vertex_reach` is private again. No constants, no retry, no fallback.
+
+**Volumes** (taken off; chamfer; all 10/22/14 on both sides):
+
+| Lean | scx | Pin |
+|---|---|---|
+| 4 | 13.655006116056 | 13.655006115697 |
+| -4 | 13.794649665189 | 13.794649665180 |
+| 0.1 | 14.092471853417 | 14.092471853257 |
+| -0.1 | 14.095805297843 | 14.095805297692 |
+| 0.01 | 14.094225870378 | 14.094225870223 |
+| -0.01 | 14.094559203821 | 14.094559203667 |
+| 1e-3 | 14.094378410226 | 14.094378410072 |
+| -1e-3 | 14.094411743560 | 14.094411743405 |
+| 3e-4 | 14.094390100239 | 14.094390100085 |
+| -3e-4 | 14.094400100236 | 14.094400100084 |
+| 1e-4 | 14.094393435623 | 14.094393435470 |
+| -1e-4 | 14.094396768957 | 14.094396768803 |
+
+Rounds of 1 (pin, scx): 4: 8.784388745056, ...100; -4: 4.780936023537, ...547; 0.1: 6.134742963661, ...681; 1e-3: 6.086913604643, ...665. At ±3e-5 and ±1e-5 both sit within the approx band of `square - l/60`; at ±1e-5 scx keeps its existing 1.7e-5 offset (no crossing is read; open).
+
+**Census.** Every corpus blessed (fillets, blend, defeature, cadir, step replays): no outcome, count or volume moves. The fillets count file is unchanged: the drafted peg r2#5's reason reads `blend_rails_cross` where the file says `blend_mixed_rounds` on main too (checked with the pass off), a stale reason that reasons are not compared on.
+
+**Tests.** `roll_on.rs`: `a_front_edge_meets_the_round_at_the_seam_crossing` (no face of the front edge rides the round, the two ribs share ends, the closed form, 10/22/14) and `a_smooth_crossing_onto_the_next_links_face_meets_at_its_section` (leans ±4 to ±1e-4: no overflow, no leave read, 10/22/14, volume to the formula; ±3e-5 to the approx bound; rounds of 1). `two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling` now expects 10/22/14; `a_join_is_read_where_the_run_ends_on_a_cap_past_a_smooth_crossing` is renamed `a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap` (no leave read, 10/22/14). Removed on purpose, each replaced by the pin's join: `a_front_edge_rolls_on_from_the_seam_crossing_to_the_join_on_the_round` (BL47b: the piece runs from the crossing to the join), `a_smooth_crossing_onto_the_next_links_face_is_read_on_either_side_of_the_join` (PF528: the crossing read on either side, leaves [1,0,0]/[0,1,0], and the volume) and `a_crossing_too_near_the_join_for_a_piece_meets_at_its_section` (PF1006: the near join at 10/22/14), merged into the new lean test.
+
+**Cost.** Op only, instructions:u, one pinned core, best of three; main, branch, pin. Chamfer: lean 4 2.240G, 2.598G, 3.251G; -4 3.472G, 3.996G, 9.130G; 0.1 2.271G, 2.589G, 2.684G; 1e-3 2.278G, 2.592G, 2.822G; 0 59.1M, 59.1M, 396M. About 14% over main (the retrace of both links at the section), under the pin everywhere. Rounds of 1: lean 4 2.710G, 2.883G, pin 0.552G; 1e-3 2.451G, 2.669G, pin 0.499G (the round's cost against the pin is PF1016's). case-cost against main: total 1.002; flagged `23831-chamfer-chain-folds-onto-a-step-over-a-cove` 1.32, `report-peg-front-and-concave-rounds-together-r2` and `report-peg-step-...-r2` 1.22 (now joining at crossings 0.9 and 1.6 from the vertex; the retrace). Against the pin (`pin-cost.sh`): peg r2 18.49G against 12.55G (1.47x; main 1.21x), peg r5 18.60G against 14.97G (1.24x), 23831 1.147G against 0.630G (1.82x, both calls and judging, an upper bound; main 1.39x).
+
+**Open.** ±1e-5 offset (no crossing read); the retrace's cost (both links traced again from the section), which puts 23831 over 1.5x the pin; a follow-up row would trace each link once to the section it now ends at instead of again from it.
+
+**Sampled.** None. **Solidcore bugs.** None.
