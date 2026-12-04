@@ -4074,7 +4074,7 @@ mod tests {
             let mut t = bare(&body, face, blend.clone());
             t.edge = along(if other { [-0.5, 0.5] } else { [0.5, 1.5] });
             let own = Own::new(&body, t.edge, &stop).unwrap();
-            assert!(own.accuracy == zone);
+            assert_eq!(own.accuracy, zone);
             let [a, b] = [(1.0, Approach::Above), (5.0, Approach::Below)]
                 .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
             let span = t.span(&a, &b).unwrap();
