@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use scx_curve::Curve2;
 use scx_num::cert::Recorded;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -391,6 +392,21 @@ fn too_wide(period: f64, (lo, hi): (f64, f64), rings: &[Vec<Point2>], k: usize) 
     hi - lo > period * (1.0 + WRAP_SLACK) && widest_row(rings, k) > period * (1.0 + WRAP_SLACK)
 }
 
+/// The first of a pcurve's samples `uvs` that is [`JUMP`] of a period or more from the one
+/// before it, in a closed direction of `domain`.
+fn jump(domain: UvDomain, uvs: &[Point2; SEGMENTS + 1]) -> Option<usize> {
+    let far = |d: &ParamDomain, delta: f64| d.period().is_some_and(|p| delta.abs() >= JUMP * p);
+    uvs.windows(2)
+        .position(|w| matches!(w, [a, b] if far(&domain.u, b.x - a.x) || far(&domain.v, b.y - a.y)))
+        .map(|k| k + 1)
+}
+
+/// Whether the check would find a jump ([`GeometryCause::PeriodJump`]) in the pcurve `curve`
+/// over `interval`, from the same samples: one of more turns than they can follow.
+pub(crate) fn jumps(domain: UvDomain, curve: &Curve2, interval: Extent1d) -> bool {
+    jump(domain, &params(interval).map(|t| curve.point(t))).is_some()
+}
+
 /// Per direction of `domain`, whether `loops` (their uses' pcurves; a point use adds its
 /// point, as `use_check` does) wrap there as the check finds it ([`GeometryCause::FaceWraps`]), from the same
 /// samples: for a writer to change only a face the check would refuse.
@@ -667,21 +683,14 @@ fn use_check(
             }
         }
     }
-    for (k, w) in uvs.windows(2).enumerate() {
-        let [a, b] = w else { continue };
-        for (d, delta) in [dom.u, dom.v].iter().zip([b.x - a.x, b.y - a.y]) {
-            if let Some(period) = d.period()
-                && delta.abs() >= JUMP * period
-            {
-                let (face, edge, sense, at) = cause(ts.get(k + 1).copied().unwrap_or(0.0));
-                return Err(GeometryCause::PeriodJump {
-                    face,
-                    edge,
-                    sense,
-                    at,
-                });
-            }
-        }
+    if let Some(k) = jump(dom, &uvs) {
+        let (face, edge, sense, at) = cause(ts.get(k).copied().unwrap_or(0.0));
+        return Err(GeometryCause::PeriodJump {
+            face,
+            edge,
+            sense,
+            at,
+        });
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
         for &i in poles(surface) {
@@ -712,7 +721,7 @@ fn pole_check(
     surface: &Surface,
     p: Pole,
     tol: f64,
-    curve: &scx_curve::Curve2,
+    curve: &Curve2,
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
     cause: impl Fn(f64) -> (FaceId, EdgeId, Sense, f64),

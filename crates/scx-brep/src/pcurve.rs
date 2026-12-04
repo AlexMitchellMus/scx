@@ -68,6 +68,7 @@ use scx_surface::{
     standing_of,
 };
 
+use crate::check::jumps;
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
@@ -92,6 +93,14 @@ pub enum PcurveWriteError {
     /// the edge's reach of the surface but not within the approximation tolerance): it
     /// needs a fitted one (BR9).
     NeedsFit {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// [`Draft::exact_loops_kept`]: the edge's exact pcurve turns further round the surface
+    /// than the body's check follows
+    /// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump)): leave the edge in
+    /// shorter pieces.
+    ManyTurns {
         /// The edge.
         edge: EdgeId,
     },
@@ -194,13 +203,14 @@ pub enum PcurveWriteError {
 
 impl PcurveWriteError {
     /// [`ErrorKind::Unsupported`] for what a fitted or a further writer would give
-    /// ([`Self::NeedsFit`], [`Self::NoCurveUse`], [`Self::CollapsedRun`],
-    /// [`Self::PastReach`]), and for a pcurve cause of that kind; [`ErrorKind::Refused`] for the rest, which the caller
-    /// fixes in the topology (split, add a seam or a pole edge) or the geometry.
+    /// ([`Self::NeedsFit`], [`Self::ManyTurns`], [`Self::NoCurveUse`],
+    /// [`Self::CollapsedRun`], [`Self::PastReach`]), and for a pcurve cause of that kind;
+    /// [`ErrorKind::Refused`] for the rest, which the caller fixes in the topology (split, add a seam or a pole edge) or the geometry.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NeedsFit { .. }
+            | Self::ManyTurns { .. }
             | Self::NoCurveUse { .. }
             | Self::CollapsedRun { .. }
             | Self::PastReach { .. } => ErrorKind::Unsupported,
@@ -225,6 +235,7 @@ impl PcurveWriteError {
             Self::Absent(a) => a.name(),
             Self::Pending { .. } => "pcurve_edge_pending",
             Self::NeedsFit { .. } => "pcurve_needs_fit",
+            Self::ManyTurns { .. } => "pcurve_many_turns",
             Self::OffSurface { .. } => "pcurve_off_surface",
             Self::CrossesPole { .. } => "pcurve_crosses_pole",
             Self::Pcurve { cause, .. } => cause.name(),
@@ -249,6 +260,10 @@ impl fmt::Display for PcurveWriteError {
             Self::NeedsFit { edge } => {
                 write!(f, "edge {edge} has no exact pcurve: it needs a fitted one")
             }
+            Self::ManyTurns { edge } => write!(
+                f,
+                "edge {edge} turns too far round the surface for one edge: keep it in pieces"
+            ),
             Self::OffSurface { edge, at, miss } => write!(
                 f,
                 "edge {edge} leaves the surface: {miss} mm from it at {at}"
@@ -328,7 +343,7 @@ impl Draft {
 
     /// [`Draft::exact_loops`], resolving only the uses `kept` does not hold already and
     /// keeping those it resolves: the same records. A caller rewriting one face after each
-    /// change to a few of its edges calls [`KeptUses::forget`] on each edge it changed (its
+    /// change to a few of its edges calls [`KeptUses::take`] on each edge it changed (its
     /// curve, its interval or its ends) and resolves those again, where `exact_loops`
     /// resolves every use of the face each time (PF34: a helix wall's joins, each written
     /// over the whole face, made the union quadratic in the turns). `kept` serves one face
@@ -336,7 +351,8 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// As [`Draft::exact_loops`].
+    /// As [`Draft::exact_loops`], and [`PcurveWriteError::ManyTurns`] for a use it resolves
+    /// that the body's check cannot follow: a caller joining edges can leave them apart.
     pub fn exact_loops_kept(
         &self,
         surface: &Surface,
@@ -354,6 +370,11 @@ impl Draft {
                     items.push(i.clone());
                 } else {
                     let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
+                    if let Kind::Curve { pc, interval, .. } = &i.kind
+                        && jumps(surface.domain(), pc, *interval)
+                    {
+                        return Err(PcurveWriteError::ManyTurns { edge });
+                    }
                     kept.items.insert(key, i.clone());
                     items.push(i);
                 }
@@ -1007,9 +1028,20 @@ impl KeptUses {
         Self::default()
     }
 
-    /// Drops what was kept of `edge`'s uses: its curve, interval or ends changed.
-    pub fn forget(&mut self, edge: EdgeId) {
-        self.items.retain(|&(e, _), _| e != edge);
+    /// Takes out what is kept of `edge`'s uses: its curve, interval or ends changed.
+    pub fn take(&mut self, edge: EdgeId) -> Self {
+        Self {
+            items: [true, false]
+                .into_iter()
+                .filter_map(|forward| self.items.remove_entry(&(edge, forward)))
+                .collect(),
+        }
+    }
+
+    /// Keeps `uses` again, in place of what is kept of those uses now: the change they were
+    /// taken out for was undone.
+    pub fn put_back(&mut self, uses: Self) {
+        self.items.extend(uses.items);
     }
 }
 

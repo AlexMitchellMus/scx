@@ -1479,7 +1479,9 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 /// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
 /// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
 /// join into a curve whose angle on a periodic face spans half a period or more, which
-/// neither the closed forms nor the fitter take). The pieces keep their pcurves then.
+/// neither the closed forms nor the fitter take) or one of more turns than a body's edge may
+/// take (a thread's crest, in a piece a turn from the rod's seam). The pieces keep their
+/// pcurves then.
 fn apply_join(
     m: &mut Imprint,
     v: VertexId,
@@ -1500,6 +1502,7 @@ fn apply_join(
     let mut faces = j.faces.clone();
     faces.dedup();
     let mut written = Vec::with_capacity(faces.len());
+    let mut taken = Vec::with_capacity(faces.len());
     for &f in &faces {
         let view = m.draft.face(f).ok_or_else(defect)?;
         let loops: Vec<Vec<(EdgeId, Sense)>> = view
@@ -1518,17 +1521,18 @@ fn apply_join(
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?),
         };
-        kept.forget(j.keep);
+        taken.push((f, kept.take(j.keep)));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
             Ok(w) => written.push(w),
             Err(e) if e.kind() == ErrorKind::Unsupported => {
                 let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
                 g.shape = shape;
                 g.ends = ends;
-                // What was kept of the joined edge's uses was the joined curve's.
-                for f in &faces {
-                    if let Some(k) = uses.get_mut(f) {
-                        k.forget(j.keep);
+                // The edge's uses are the piece's again: a joined top's may have no exact
+                // pcurve to resolve them from.
+                for (f, was) in taken {
+                    if let Some(k) = uses.get_mut(&f) {
+                        k.put_back(was);
                     }
                 }
                 return Ok(false);
