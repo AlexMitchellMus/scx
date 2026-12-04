@@ -22851,7 +22851,7 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
-## bodyq port slice 5 as built (2026-12-05): drafted walls and worn regions (#23826)
+## bodyq port slice 5 as built (2026-12-05): drafted walls (#23826)
 
 **Mapping.**
 - `surface::face_pair::drafted_planes` -> `scx_bodyq::face_pair::drafted_planes`. It returns `Facing<DraftedPlanes>`: the bisector as an `OutwardPlane`, the draft in radians, and the unit axes `x` (along the line the planes meet in) and `y`. The pin's half-degree parallel test becomes coincidence over the reach, as `facing_planes` reads it: such planes are `Apart::Parallel` (new variant), and normals that do not point apart are `Apart::SameWay`. The bisector point is read from the first plane's point, as the pin reads it.
@@ -22859,12 +22859,12 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 - `surface::face_pair::inset` -> `OutwardPlane::inset`.
 - `surface::face_pair::{check_planes, unit_normal}` -> replaced by `reach::{finite_point, unit3}`.
 - `surface::mid_sheet::Wall::Drafted` -> `scx_bodyq::Wall::Drafted`. `wall_holds` reads it as the pin does: a point is inside when it is no farther than the slack in front of either face.
-- `surface::mid_sheet::eroding_copies` and ops `mid_sheet::eroded` -> `scx_bodyq::mid_sheet::eroded`. One function makes the nine copies and intersects them, stopping at the first empty common part. The copies move by the new `scx_planar::Region::translated`, which re-checks the moved region the way `Region::new` does, and `Segment::translated`. Boolean failures are typed: `BodyqUnsupported::Regions(RegionBooleanError)` and `BodyqDefect::Regions`.
-- `flush`'s private `shifted` -> `Segment::translated`. One implementation now. The old one left ellipse arcs and cubics unmoved. flush draws only lines, arcs and circles, so no answer changes.
-- The ops rows `solidcore_ops::face_pair::drafted_*`, `inset` and `mid_sheet::eroded` (area ops, PF855) are the same capability. They are left for the ops owner to map.
+- `surface::mid_sheet::eroding_copies` -> `scx_planar::erode::eroding_copies`, which ops port slice 8 built while this slice was open. This branch had its own `eroded` in scx-bodyq and dropped it, keeping one implementation.
+- `flush`'s private `shifted` -> `scx_planar::Segment::translated` (also from main). One implementation now. The old one left ellipse arcs and cubics unmoved. flush draws only lines, arcs and circles, so no answer changes.
+- The ops rows `solidcore_ops::face_pair::drafted_*` and `inset` (area ops, PF855, "waits on the kernel") can now forward to these.
 
 **Tests.**
-- scx-bodyq `tests/wall.rs`, ported from the pin's face_pair, mid_sheet and ops mid_sheet tests:
+- scx-bodyq `tests/wall.rs`, ported from the pin's face_pair and mid_sheet tests:
   - `a_wedges_bisector_halves_the_draft_and_reads_the_thickness_between_the_planes`: checked against the bisector's normal line cut by both planes;
   - `past_the_line_the_planes_meet_in_the_thickness_is_negative`;
   - `parallel_or_same_way_planes_are_not_drafted`: coincidence over the reach in place of the half degree;
@@ -22874,11 +22874,7 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
   - `a_drafted_walls_thickness_grows_along_its_gradient`;
   - `the_contact_offset_is_the_thickest_times_half_the_draft`;
   - `drafted_hostile_input_is_refused`;
-  - `a_drafted_wall_holds_the_wedge_behind_both_faces`;
-  - `a_strip_wears_away_and_a_square_beside_or_joined_to_it_does_not`;
-  - `a_thin_ring_whose_copies_all_cover_its_hole_leaves_nothing`;
-  - `a_raised_stop_cancels_the_wear`.
-- scx-planar `region_boolean::a_moved_segment_keeps_its_shape_and_a_moved_region_its_joints_and_area`: covers all five segment kinds, exact joints after the move, and the range refusal.
+  - `a_drafted_wall_holds_the_wedge_behind_both_faces`.
 - None removed.
 
 **Cost.** instructions:u on one pinned core, slice 4's tip -> this slice:
