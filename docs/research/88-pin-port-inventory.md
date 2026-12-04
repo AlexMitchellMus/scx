@@ -16315,6 +16315,58 @@ The one-plate walls cost 7 times main's wrong answer. The time is in the certifi
 
 **Sampled.** No site. Solidcore bugs: none.
 
+## PF939 as built (2026-12-04)
+
+Branch `pf939`. A blend asked on one edge that ends where the edge runs on smoothly into an edge not asked (`End(AtSmooth)`) was refused unless it was a constant round along a line between two planes. The pin caps it at the vertex.
+
+**Cause.** `corner::classify` allowed the cap only to `BL10`'s sub-step, a plane round along a line. The cap code behind it (`corner::cap`, the plane square to the edge through the vertex, the section there as the rib, two spokes from the rail feet to the vertex) needs nothing of the section or the spine. The refusal was scope, not geometry: research 80, "BL10 as built", lists the other sections, laws, curved supports and arc spines as Open.
+
+**What was built.**
+
+- An `AtSmooth` end takes the cap where the edge run on shares a face with the asked one (the pin's `continuing_edges`, `along_its_face`), or where it is main's case, a ball round along a line between planes. An end between two other faces stays as on main.
+- Each new spoke must be proved on its support (`spokes_hold`): its gap certified within the approximation tolerance all along, rounding counted, and a closed-form pcurve that lifts onto it within the same. That is a line on a plane, a ruling, or the arc where the cap's plane cuts a cylinder square (`spoke_curve`, used by insert too). A spoke that is a piece of the support's own edge is on it already.
+- At the run's other end, a join's rails that leave their face must have their crossing read (`join_read`). Beside the tangent edge a cap is cut on, the plan reads none, and the join's section was missing.
+- `geom.rs`: a capped rail's end may sit a rounding (4 ulp of the largest parameter) before the vertex's spine parameter, where the face's edge lies in the cap's plane. Two arc rims needed it (2.9e-7 against a bracket end of 7e-17).
+
+**Beside the pin and the closed forms** (volume taken off; the pin's `blend`, its check passing).
+
+| Body | Case | Closed form | scx | Pin |
+|---|---|---|---|---|
+| bar 50 x 20 x 10, its arc rim alone | chamfer 1 / round 1 | `π(10A − m)`: 15.184364492 / 6.591322755 | the same, 9/19/12 | the same, 9/19/12 |
+| | chamfer 3 / 9 | 127.234502470 / 890.641517293 | the same | the same |
+| slot and post, the end arc, seam anywhere | chamfer 1 / round 3 | 15.184364492 / 56.611234800 | the same | the same |
+| a stadium's two end arcs, either order | chamfer 2 / round 2 | 117.286125734 / 51.525839822 | the same | the same |
+| line rim whose part widens past the vertex | chamfer 1 / round 1 | `25A`: 12.5 / 5.365045915 | the same, 9/20/13 | the same, 9/20/13 |
+| arc rim of 100 widening, centre in / out | chamfer 1, by Pappus | 9.966666667 / 10.033333333 | the same | the same |
+| a split edge's part (10-cube) | chamfer 0.5 / 1 / 2 | `6 · d²/2`: 0.75 / 3 / 12 | the same, 9/20/13 | the same, 9/20/13 |
+| the same | law 1 to 2, round / chamfer | 3.004425712 / 7 | the same | not run |
+| the same | distances 1 and 2, either face; chord width 1 | 6; 0.643805510 (round), 1.5 (chamfer) | the same | not run |
+
+A is the section's area and m its first moment about the edge: `A = d²/2, m = d³/6` for a chamfer, `A = (1 − π/4)d², m = (5/6 − π/4)d³` for a round.
+
+**The leaning block** (two of three edges, chamfer 1). Two asks now build, the round's end cut along a ruling: lean 4, edges [0, 1], 11.729084214 (pin 11.729084213), and lean 0.1, 10.617862869 (pin the same). scx has 11/25/16 and the pin 10/22/14 for the same solid. The other six stay refused `AtSmooth` (row PF973): with the round's edge and the wall's, the cap cuts the cylinder at a slant (no closed-form spoke); leaning out, the join's crossing is unread. Without `join_read` and the pcurve test three of them built wrong (`Rib`, `Loop`).
+
+**The arc rims of PF840.** The pin builds the arc rim between two other faces (side 100 turning into R 10, top bent 30) by running on and cutting at the two faces, as main does: chamfer 1 takes 21.646212264 on the pin and 21.646216145 on main, and a separate quadrature agrees to 3e-6. With PF840's patch and its `turns` check relaxed, that end reads `AtSmooth`. This change then refuses it, it takes no cap. No end goes from this change to the two-face cut, so the crossing behind the vertex there is not met here.
+
+A line rim between two other faces is capped on main (a plane round, BL10) where the pin runs on and cuts: bend 30, chamfer 1, the pin takes 21.026261426 and main 20.000; round 1, 8.911262499 and 8.584. This is left as it was. It is PF840's to settle.
+
+**What moves.** No row of `fillets` or `blend_replay`. In scx-blend, four tests change from refused to built: `end.rs` `a_smooth_end_routes_to_the_cap_for_a_round_and_a_chamfer` (the split part's chamfer), `roll_on.rs` `two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling`, `turned_over_sides.rs` `an_end_with_no_seam_is_capped_and_no_seam_turned`, and `bend_ends.rs` `an_end_arc_alone_is_capped_where_it_runs_on_into_the_rims`. The ignored test of a rim through a sphere's poles points at PF974.
+
+**Sampled.** No new site or tag; the built bodies have no warnings.
+
+**Cost** (release, `instructions:u`, one core, operation alone; scx the mean of ten blends on one body, the pin of twenty less its set-up). Before is main 4828884d6.
+
+| Case | Pin | Before | Now | Now / pin |
+|---|---|---|---|---|
+| bar arc rim, chamfer 1 | 199.5M | 742.5M, refused | 746.1M | 3.7 |
+| the same, round 1 | 232.6M | 741.2M, refused | 745.1M | 3.2 |
+| widened line rim, chamfer 1 | 28.9M | 47.0M, refused | 48.6M | 1.7 |
+| the same, round 1 | 71.2M | 49.5M | 49.5M | 0.69 |
+| split part, chamfer 1 | 27.1M | 57.5M, refused | 58.5M | 2.2 |
+| the same, round 1 | 51.7M | 1.94M | 1.98M | 0.04 |
+
+The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge costs 41.9M on scx, the round 1.5M: the chamfer's rail certificate is the cost (docs/13, PF936).
+
 ## PF899b as built (2026-12-04): a round under a wall whose own round takes the rest
 
 **The case.** 12342 #0, group 6 of the fillet cases. A wall 4 wide (x from 16 to 20) stands on a base 7 wide, and the base stands 3 proud of the wall as a ledge at z = -40. The wall's upright edge at (20, 20) and the ledge's at (23, 20) are both rounded 5. The wall's round is wider than the wall and is cut on the ledge's top by the crease trim. The ledge's round runs out at the ledge's top, under the wall (`EndKind::RunsOut`). scx refused it, first at `Corner` (the crease trim took no `RunsOut` end), then at `Interacts` (the two regions touch on the ledge's top).

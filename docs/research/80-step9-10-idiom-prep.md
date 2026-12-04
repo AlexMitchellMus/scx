@@ -3760,7 +3760,7 @@ The scx-record dev-dependency was added for the bytes check. No test was removed
 **Open.**
 
 - `RunsOut`: a round that tapers out along the next edge. It needs a net blend with a degenerate point end and the wedge closing.
-- AtSmooth for chamfers and chords, laws, rounds on non-plane supports, and arc spines. These stay `Unsupported { row: "BL10" }`.
+- AtSmooth for chamfers and chords, laws, rounds on non-plane supports, and arc spines. These stay `Unsupported { row: "BL10" }`. Built since PF939 where the edge run on shares a face with the asked one and each new spoke is proved on its support (research 88, "PF939 as built").
 - The held cap, where a support's next edge leans over the round (#15437). The cap plane must then be trimmed by that edge's face.
 - A concave AtSmooth cap is built by the same code but untested.
 - A smooth end whose rail leaves before the cap (`CapShort`) is the overflow's (BL16).
