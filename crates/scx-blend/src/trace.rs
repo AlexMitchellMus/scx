@@ -36,6 +36,7 @@ use crate::closed::{self, Closed};
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
+mod centre;
 mod neighbour;
 mod past_end;
 mod rest;
@@ -611,11 +612,34 @@ fn traced_off(
     budget: &mut Budget,
     stop: &Stop,
 ) -> (Result<Trace, TraceError>, bool) {
-    let mut off = false;
-    let trace = trace_links(
-        body, chain, size, section, tolerance, past, neighbours, kept, rims, &mut off, budget, stop,
-    );
-    (trace, off)
+    let go = |centred: bool, budget: &mut Budget| {
+        let mut off = false;
+        let trace = trace_links(
+            body, chain, size, section, tolerance, past, neighbours, centred, kept, rims, &mut off,
+            budget, stop,
+        );
+        (trace, off)
+    };
+    let (trace, off) = go(false, budget);
+    let first = match trace {
+        Err(
+            first @ (TraceError::Station { edge, .. }
+            | TraceError::Folds { edge, .. }
+            | TraceError::Stalled { edge, .. }),
+        ) if past.is_empty() && centre::may_hold(body, edge) => first,
+        trace => return (trace, off),
+    };
+    // where a plane square to an edge misses the ball's centre, the whole chain once more on its
+    // centre conics ([`centre`]), kept where its balls meet at the joins; else the first error
+    let (again, again_off) = go(true, budget);
+    let joined = again.and_then(|t| {
+        centre::joined(body, chain, t.runs(), tolerance.mm(), budget).map(|ok| ok.then_some(t))
+    });
+    match joined {
+        Ok(Some(t)) => (Ok(t), again_off),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => (Err(e), off),
+        _ => (Err(first), off),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,6 +651,7 @@ fn trace_links(
     tolerance: Length,
     past: &[FaceId],
     neighbours: bool,
+    centred: bool,
     kept: Kept<'_>,
     rims: &closed::Rims<'_>,
     off: &mut bool,
@@ -681,6 +706,7 @@ fn trace_links(
                 tolerance.mm(),
                 past,
                 neighbours,
+                centred,
                 kept,
                 on,
                 budget,
@@ -939,6 +965,7 @@ fn run(
     tol: f64,
     past: &[FaceId],
     neighbours: bool,
+    centred: bool,
     kept: Kept<'_>,
     on: [Option<f64>; 2],
     budget: &mut Budget,
@@ -1212,6 +1239,26 @@ fn run(
         vanish: vanishing(body, e, [ta, tb], joins, budget, stop)?,
         zeros,
         ..tracer
+    };
+    // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's
+    let (tracer, seeds) = match centred
+        .then(|| centre::conic(curve, tracer.blend.supports(), size, at.offsets))
+        .flatten()
+    {
+        Some(spine) => {
+            let c = spine.point(tm);
+            let mut feet = seeds;
+            for (s, slot) in tracer.blend.supports().iter().zip(&mut feet) {
+                budget.charge(1)?;
+                if let Ok(f) = s.surface().invert(c, Some(*slot), None, budget, stop) {
+                    *slot = f.foot().at;
+                }
+            }
+            let blend = Blend::new([s0.clone(), s1.clone()], spine, size, section)
+                .map_err(|cause| TraceError::Blend { cause })?;
+            (Tracer { blend, ..tracer }, feet)
+        }
+        None => (tracer, seeds),
     };
     // the march along the edge's own spine; where its stations' planes fold (row BL44) round
     // a ring, once more along a spine through the ball's centres. A march that stalls is

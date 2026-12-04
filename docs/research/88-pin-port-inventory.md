@@ -12637,8 +12637,8 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` takes planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | M to L | |
 | 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
-| 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | trace.rs | M | |
-| 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `session/two_offsets.rs`; `fillet_geom/tangent_end_rib.rs:606` (inf) | `runout.rs crossing` | M | |
+| 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
+| 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `fillet_corner/topology/end_corners.rs:430 make_degenerate_corner_topology`, from `fillet_executive/session.rs:10244` (traced; `tangent_end_rib` is not reached) | trace.rs `march`, `closing` | M | |
 | 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
@@ -13654,6 +13654,34 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. Done as PF920, below.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+
+## PF901 group 11 as built (2026-12-04)
+
+Branch `pf901g11`, measured against main 29c74e6cc. `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` goes from refused to built. No other row of the fillets corpus changes.
+
+**Cause.** The chamfer's chain is a line and two ellipses, each ellipse the edge between a plane and a cylinder. On e23 the cylinder is hardly wider than the ball, so the ball's centre runs along an ellipse far smaller than the edge's. The trace puts its stations in planes square to the edge. The plane of e23's first station misses the centre's ellipse by 0.060, so no ball has its centre there, and the march ends in `Station` (t = -0.2527, residual 0.0694). The pin always traces such a round along the centre's conic (`fillet_exact/rational.rs:53`, `plane_section`).
+
+**What was built.** `trace/centre.rs` gives the centre's ellipse of a plane and a cylinder, parametrised as the edge's. `traced_off` traces the whole chain a second time with those ellipses as the spines of the links that have one. The other links keep their own.
+
+- It runs only after `Station`, `Folds` or `Stalled`, with no run past an end, and only where the edge that failed is an ellipse between a plane and a cylinder. A chain that traces on its edges takes no other path.
+- The second trace is kept only where the two balls at each join agree, within the trace's own tolerance and the stations' bounds. No tolerance was added. Otherwise the first error stands. A spent budget or a stop in the second trace is reported as itself.
+- Each station is the exact ball in its plane and the march certifies its spans as before, so there is no `Owed` tag. The retry of a closed ring (BL44) has none either.
+- Limit: a join where one link keeps its edge as its spine and the edge runs on at a slope has two different balls, so that chain keeps its first error.
+
+**Results.** Volumes after the call. The independent figure is the analytic one recorded with the case.
+
+| Call | scx | independent | solidcore |
+|---|---|---|---|
+| 0-4 #25 | 7931.826820020 ± 2.1e-6 | 7931.826819405 | 7931.826819406 |
+| 0-2 #25 (unchanged) | 7931.916688663 ± 2.1e-6 | 7931.916688312 | 7931.916688310 |
+| r0-9 #25 (group 7, `Unrolled NotLine`) | refused, as before | 7931.909490380 | 7931.909490377 |
+
+`tests/centre_conic.rs` holds a round and a chamfer to an integral along the edge, in both edge orders, turned and mirrored, and holds a chain whose planes do reach the centre to its edges.
+
+**Cost.** Of the 333 fillets and 83 blend_replay runs, only 0-4 #25 reaches the retry, so no chain that is still refused pays for it. One that did would pay at most one more trace of the chain. The other runs' instructions are within 0.23% of main's. The built case costs 21.05G against solidcore's 1.126G (docs/13). The net on e23 alone has 1843 spans.
+
+**Not done.** The pin writes these rounds as exact rational surfaces, and scx certifies a net. That would be a post-parity row.
 
 ## PF800 as built (2026-12-03)
 
