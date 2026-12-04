@@ -2015,19 +2015,23 @@ fn extrusion_cases(cs: &mut Vec<Case>) {
         x("an_extension_by_whole_mirrors_has_no_sliver_span"),
         "surface_extension_by_mirrors_no_scx_entry",
     );
-    // The three features off (faces 10, 9 and 4, the pin's loops): one closed solid of 13 faces
-    // whose volume the pin certifies to `[757.499497550496, 757.499497564175]`, at any reach.
+    // The three features off (the pin's sets: the hole, face 10; the square pocket, faces 6 to 9;
+    // the corner notch, face 4): the pin's `do_defeature` builds one closed solid whose volume
+    // it encloses in `[788.915423604000, 788.915424579396]`, each feature filled to its
+    // neighbours (hole 40 pi, pocket 40, notch 10 pi, on the base's 591.8358). The pin leaves
+    // each patch as faces of its own (13); scx gives the extended neighbours the filled ground,
+    // so the same solid has 5 faces (the ends and the three walls).
     case(
         cs,
         x("the_extrusion_defeatures_to_the_same_solid_at_any_reach"),
         || {
             let (b, f) = converted("defeature_extrusion")?;
-            let gone: Vec<FaceId> = [10, 9, 4]
+            let gone: Vec<FaceId> = [10, 6, 7, 8, 9, 4]
                 .iter()
                 .map(|&i| picked_face(&f, i))
                 .collect::<R<_>>()?;
-            let mid = 0.5 * (757.499_497_550_496_5 + 757.499_497_564_175);
-            Ok(judge(delete(&b, &gone), &Want::vol(mid).faces(13)))
+            let mid = 0.5 * (788.915_423_604_000_2 + 788.915_424_579_396);
+            Ok(judge(delete(&b, &gone), &Want::vol(mid).faces(5)))
         },
     );
     for (name, why, pin) in [
@@ -2047,7 +2051,7 @@ fn extrusion_cases(cs: &mut Vec<Case>) {
             "cancelled_base_unchanged",
         ),
     ] {
-        executive(cs, x(name), "defeature_extrusion", &[10, 9, 4], why, pin);
+        executive(cs, x(name), "defeature_extrusion", &[10, 6, 7, 8, 9, 4], why, pin);
     }
 }
 
