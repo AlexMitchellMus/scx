@@ -145,8 +145,8 @@ impl<S: Stage> Face<'_, S> {
 
 impl Face<'_, Finished> {
     /// The face's accuracy: the largest recorded bound of its uses, its edges and their
-    /// end vertices; `None` when all are within the body's resolution. Derived on each
-    /// read, in time linear in its uses.
+    /// end vertices, which may be inside the body's resolution; `None` when none is
+    /// recorded. Derived on each read, in time linear in its uses.
     #[must_use]
     pub fn accuracy(self) -> Option<Accuracy> {
         face_accuracy(self.at.t, self.rec)

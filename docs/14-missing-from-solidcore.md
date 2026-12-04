@@ -19,7 +19,7 @@ Ledger on 12-03: 9,100 functions ported, 19,161 covered by scx's own code, 1,424
 |---|---|---|
 | **Forms**: sculpted bodies from a control cage with creases, pipes, junctions, guides and fills. scx has no subdivision body | 276 / 6,909, and 142 / 2,305 in the operations layer | PF858 |
 | **Lofts**: connectors, open sections, sections joined from several drawn curves, end conditions set by handles | 82 / 3,722 | PF123 |
-| **Blends**: 45 of the 324 fillet cases solidcore builds in the test corpus are refused, and the general foot blend is not ported | | PF835 to PF837, PF840, PF894 to PF899 and others (research 88, "The fillet cases solidcore builds and scx refuses") |
+| **Blends**: 34 of the 324 fillet cases solidcore builds in the test corpus are refused, and the general foot blend is not ported | | PF835 to PF837, PF840, PF895 to PF899 and others (research 88, "The fillet cases solidcore builds and scx refuses") |
 | **Surface from a curve network**: smooth joins on all four sides, tangent strength, a side that closes to a point, curves with corners | 65 / 2,442 | PF859 |
 | **2D Booleans**: which source segment each result segment came from, and regions with ellipse arcs or splines | 64 / 2,261 | PF860 |
 | **Moving a face** until walls pass through each other, such as a hole that opens through a cone's side | 10 / 660, plus helpers | PF89 |

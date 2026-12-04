@@ -14,7 +14,8 @@
 //!   right-hand rule).
 //!
 //! Accuracy (01 §4.1): an edge's, a vertex's and a use's recorded bound are each an
-//! `Option<Arc<Recorded>>`, `None` meaning "within the resolution stamped on the body". The
+//! `Option<Arc<Recorded>>`. `None` on a use means its pcurve is exact on the surface, up to
+//! rounding; on an edge or a vertex, "within the resolution stamped on the body" (01 §2.1). The
 //! `Arc` keeps the common `None` at 8 bytes: a `Recorded` is 72, which inline would nearly
 //! double a use record. A face has no stored accuracy: it is derived from its uses' bounds
 //! and their edges' and vertices', on each read ([`Face::accuracy`](crate::Face::accuracy)).
