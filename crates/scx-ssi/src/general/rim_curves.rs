@@ -34,9 +34,10 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_SQRT;
-use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::{Seed, Site, Survey};
@@ -67,9 +68,9 @@ pub(super) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    // A plane is worked as its exact image over its extent, whose sides are the lines the
-    // pin's plane gives as its boundary curves; the image's rounding is added to what is
-    // found on it ([`widened`]).
+    // A closed-form surface is worked as its exact image over its extent, whose sides are
+    // the iso curves the pin's surface gives as its boundary curves; the image's rounding is
+    // added to what is found on it ([`widened`]).
     let images = [(a, ae), (b, be)].map(|(s, e)| image(s, e));
     let [a, b] = [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
     let swap = key(b, be) < key(a, ae);
@@ -79,6 +80,7 @@ pub(super) fn trace(
         e: ordered(order, [ae, be]),
         acc: ordered(order, acc),
         res,
+        tol: coincident(res, acc[0], acc[1]).mm(),
         swap,
     };
     match pair.answer(budget, stop) {
@@ -88,20 +90,36 @@ pub(super) fn trace(
     }
 }
 
-/// A plane over `e` as its exact NURBS image in the same uv (`Plane::to_nurbs`), with a bound
-/// of the distance between the image's point and the plane's at every uv of `e` (the `delta`
-/// of [`Net::of`]); `None` for any other kind, and where either cannot be had.
+/// A closed-form surface over `e` as its exact NURBS image in the same uv
+/// ([`Surface::to_nurbs`]), with a bound of the distance between the image's point and the
+/// surface's at every uv of `e` (the largest `delta` of [`Net::of`] over the image's spans);
+/// `None` for a NURBS or procedural surface, and where either cannot be had.
 fn image(s: &Surface, e: &Extent2d) -> Option<(Surface, f64)> {
-    let Surface::Plane(p) = s else {
+    if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return None;
+    }
+    let n = s.to_nurbs(e).ok()?;
+    let cuts = |axis: ParamAxis| {
+        let mut k: Vec<f64> = n.knots(axis).to_vec();
+        k.dedup();
+        k
     };
-    let n = p.to_nurbs(e).ok()?;
-    let delta = Net::of(s, e)?.delta;
+    let (us, vs) = (cuts(ParamAxis::U), cuts(ParamAxis::V));
+    let mut delta = 0.0_f64;
+    for u in us.windows(2) {
+        for v in vs.windows(2) {
+            let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                return None;
+            };
+            let span = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            delta = delta.max(Net::of(s, &span)?.delta);
+        }
+    }
     Some((Surface::Nurbs(Arc::new(n)), delta))
 }
 
-/// `t`, found on the planes' images, as it holds of the planes: each branch's curve bound,
-/// and its pcurve's on a plane, grown by that image's `delta` (in the caller's order).
+/// `t`, found on the closed forms' images, as it holds of the surfaces: each branch's curve bound,
+/// and its pcurve's on a closed form, grown by that image's `delta` (in the caller's order).
 fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
     let far = delta.iter().flatten().fold(0.0_f64, |m, d| m.max(*d));
     if far == 0.0 {
@@ -132,6 +150,8 @@ struct Pair<'s> {
     e: [&'s Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    /// The pair's coincidence: a side within it of the other patch lies on it.
+    tol: f64,
     swap: bool,
 }
 
@@ -142,8 +162,8 @@ impl Pair<'_> {
     }
 
     fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
-        let tol = self.res.zone().mm();
-        let mut found = rims(self.s, self.e, self.res, budget, stop)
+        let tol = self.tol;
+        let mut found = rims(self.s, self.e, self.res, Length::from_mm(tol), budget, stop)
             .map_err(Cut::End)?
             .filter(|r| r.undecided.is_empty())
             .ok_or(Cut::Undecided)?;
@@ -228,7 +248,7 @@ impl Pair<'_> {
         stop: &Stop,
     ) -> Result<Traced, Cut> {
         let ([a, b], [ae, be]) = (self.s, self.e);
-        let tol = self.res.zone().mm();
+        let tol = self.tol;
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
         let traced = self.marched(&survey, starts, budget, stop)?;
