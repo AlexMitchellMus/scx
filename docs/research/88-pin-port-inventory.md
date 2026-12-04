@@ -17242,7 +17242,7 @@ This is the pin's boundary-curve step for a face pair the certified intersection
 
 **Builds where the pin refuses** (ruled 2026-12-04, kept). From a ledge round just above 3 to about 4.97447, solidcore refuses the pair: `BlendFailed` just above 3 to about 3.01, `NoRoom` from 3.05 to 4.95, and `TooLarge` at exactly 4, where the two end arcs touch at (19, 20). scx builds these sizes at the closed form with the full check clean, for example 3.5 at 9484.69799787888 (10/24/16) and 4.5 at 9467.529850950677 (11/26/17) (`two_rounds_that_run_out_where_the_pin_finds_no_room`). My reading of the pin's upper boundary: at 4.97447 the ledge's rib crosses the wall's end arc at 45.007 degrees, the arc's middle, and the pin's capping finds room from there on. Nothing in the body changes there.
 
-**Refusals near the two degenerate sizes** (row `PF983`). Just past 3, where the ledge round's foot reaches the wall's face (3.00004 to 3.001), and just past 4, where the arcs touch (4.001 to 4.005), the Boolean taking a region away does not finish. scx refuses those sizes Unsupported with the Boolean's cause (`RollWhy::Boolean`), in both orders and every placement (`where_the_boolean_does_not_finish_the_pair_is_refused`, at 3.0001 and 4.003). Solidcore refuses them too (`BlendFailed` near 3, `NoRoom` near 4), and scx refused them before this row (`PastFace`).
+**Refusals near the two degenerate sizes** (row `PF983`). Just past 3, where the ledge round's foot reaches the wall's face (3.00004 to 3.001), and just past 4, where the arcs touch (4.001 to 4.005), the Boolean taking a region away does not finish. scx refuses those sizes Unsupported with the Boolean's cause (`RollWhy::Boolean`), in both orders and every placement (`where_the_boolean_does_not_finish_the_pair_is_refused`, at 3.0001 and 4.003). Solidcore refuses them too (`BlendFailed` near 3, `NoRoom` near 4), and scx refused them before this row (`PastFace`). Since PF983 these sizes build, except mirrored 3.00004 to 3.001 (see "PF983 as built").
 
 **Cost.** User instructions of one blend call, release, one core. Solidcore's is its first call.
 
@@ -17264,6 +17264,57 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF983 as built (2026-12-04): near-coincidences a crease subtract hands the Boolean
+
+**The cases.** PF978's crease path and PF838b's as-wide basin chamfer subtract a round's region from a body whose edges come within the zone (1e-5) of the region's. scx-boolean failed with a Defect where it should build or refuse by type:
+
+- 12342 wall 1, ledge round 3.00004 to 3.001: the ledge's foot lies within 1e-3 of the wall's face x = 20, and the region's cap passes the wall's corner (20, 20, -40) twice, 1.7e-9 apart. `Defect(Build)` upright. Turned or mirrored, `UndecidedSpan` on face 7.
+- Ledge round 4.001 to 4.005: the ledge's arc crosses the wall round's arc by 1.7e-7 to 4.2e-6 near (19, 20). `Defect(Piece)`.
+- The as-wide chamfer 1 to 2 zones past the rim: the slab's front edge rests on the crease. `Defect(Trace)` or `Defect(Build)`.
+
+**What solidcore does.** The pin refuses the 12342 sizes inside the blend (`BlendFailed` near 3, `NoRoom` near 4), so its Boolean never sees these operands. On the basin it keeps the old front edge within its 2e-5 tolerance and builds 12/28/18 at 1.5 and 2 zones (PF838b).
+
+**What scx does.**
+
+- `imprint.rs` `Build::face`. A face with no cut whose loop passes a cut point twice, by pieces of two different operand edges, is a pinch. It is no longer kept whole: its loop is split at that point by its own order (`pinched_cycles`), each part a cycle, then written, sensed by certified area and nested as `trace` does with walked cycles (`walked_cycles`, the old walk). No angle orders the parts at the pinch: they may cross there by up to the zone. A seam's two uses pass their cut points twice by one edge and are no pinch.
+- `faceface.rs` `sections`: a section piece between two merged points that never leaves one end's reach is that point and is skipped, as a piece from a point back to itself already was. Turned, the piece from P2 to P6 (1e-4 apart) came out zero-length in parameter and every sample was Near.
+- `faceface.rs` `judge`: among the edges a piece is held along, one the merge holds both its ends on comes first (the pin's `curve_piece_runs_along_edge` rule). A cap arc 1e-3 long was judged along the nearer wall line across the corner, which has no piece between its ends.
+
+**Builds where the pin refuses.** Through the blend (`over_ledge.rs`, `just_past_where_the_case_degenerates_the_pair_is_built`), both orders, at the closed form `9520 - 42 taken(1, 4) - 10 taken(l, 7)`, within 4e-12, with the full check and the contract:
+
+| Ledge | Placements built | Counts | Closed form |
+|---|---|---|---|
+| 3.00004 | upright, turned | 11/26/17 | 9491.672042520622 |
+| 3.0001 | upright, turned | 11/26/17 | 9491.671269935983 |
+| 3.001 | upright, turned | 11/26/17 | 9491.65967931225 |
+| 4.001 | upright, turned, mirrored | 11/26/17 | 9476.633258713338 |
+| 4.003 | upright, turned, mirrored | 11/26/17 | 9476.598905251336 |
+| 4.005 | upright, turned, mirrored | 11/26/17 | 9476.564534621186 |
+
+Mirrored, 3.00004 is refused by type: the first subtract's 2-gon by the corner is about 1.7e-9 wide and its turn is not certified (`Crease`, `Boolean(Unsupported(LoopSense))`). Mirrored, 3.0001 and 3.001 build the first subtract, but it keeps that 2-gon (b's line and arc, 1e-4 long, within coincidence of each other) as a face. The second subtract cannot class it (`Defect(Classify)`, `Defect(Seeds)`), and the pair stays refused `RollWhy::Boolean` (row `PF991`). So pf978's mapping of a Boolean Defect on the `Meet` entry still has callers and stays; PF991 is where it would go.
+
+The basin chamfer 1.5 and 2 zones past the rim builds 12/28/18, as the pin does, at the exact chamfer's volume within 1e-9 (144511.670306 and 144511.670090), every placement and scaled by 0.31 (`basin_walls.rs`, `a_rail_resting_on_another_edge_ends_there`).
+
+**Tests.** No pin PR (the pin refuses these). In `scx-boolean/tests/pf983.rs` each case's Boolean is tested alone from the operands the blend makes (text records in `tests/data/pf983`): 3.0001 upright and turned and 4.003 at the closed form, and basin 1.5 zones at 12/28/18. pf978's `where_the_boolean_does_not_finish_the_pair_is_refused` (3.0001 and 4.003 refused) is replaced on purpose by `just_past_where_the_case_degenerates_the_pair_is_built`: the sizes now build, and the refusals left (mirrored) are asserted by name there. In `a_rail_resting_on_another_edge_ends_there`, the 2-zone row no longer allows a `Crease` refusal, and rows at 1 and 1.5 zones are added.
+
+**Cost.** User instructions of the Boolean alone, release, one core, best of 3:
+
+| Case | Main | pf983 |
+|---|---|---|
+| ledge 3.0001 upright | 11.28M (Defect) | 12.66M (built) |
+| ledge 3.0001 turned | 10.94M (Defect) | 11.39M (built) |
+| ledge 4.003 upright | 13.70M (Defect) | 19.46M (built) |
+| basin 1.5 zones | 6.41M (Defect) | 7.54M (built) |
+| basin 1 zone (refused both) | 5.587M | 5.594M (+0.12%) |
+
+The pin has no op to compare: it refuses all the 12342 sizes inside the blend. The corpora: no row moves.
+
+**Open.**
+
+- `PF990`: the as-wide basin chamfer exactly 1e-5 past the rim. The front edge lies 1.0000000000065e-5 off the crease, a hair past coincidence, so it is not judged along it, yet the merge puts both edges' ends on the same two points. Face 5 then has two coincident straight edges between one pair of vertices, a 2-gon `next` cannot trace (`Defect(Trace)`, as on main). The pin builds 12/28/18 there. Pinned by both tests above.
+- `PF991`: the mirrored 3.0001 and 3.001 pairs (above).
+
+Sampled: none. Solidcore bugs: none new.
 ## PF943 as built (2026-12-04): an oblique cut stops at the span's end
 
 **Cause.** `near-steinmetz-e1b24bcd75f17656` (brep-conformance) takes two equal cylinders of radius 3.663962852026617, one along x and one along y, with the second's axis raised 1.243810145078653e-5. Their section is one closed curve, which is traced as two. Each cylinder's seam crosses it: a's at (r, r, 0) and b's at (r, r, eps), a little over one zone apart. In `faceface::sections`, the merged point at a's crossing found no foot on the curve that ends at b's crossing, so it went to `oblique_cut`. There, the curve's nearest point over the span is the span's end, at b's crossing. The oblique bound (distance within `d / s`, where `s` is the sine of half the angle between the walls) is about a foot, and it accepted that end. That curve was cut at its end for both crossings. The section on b's wall then missed b's seam vertex, the wall stayed one face round the cut, and `classify` seeded its two sides in and out (`BooleanDefect::Seeds`). All seven results were refused.
