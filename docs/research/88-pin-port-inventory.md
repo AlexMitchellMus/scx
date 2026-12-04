@@ -18727,3 +18727,23 @@ Area port, curve. 52 ledger rows moved (2030 pin lines): 520 lines `ported`, 151
   ledger marks `length_bound` as ported. An ellipse or hyperbola parameter at an arc length is
   therefore refused (`NotEnclosed`) below about 1e-5 accuracy. A trial tangent-cone bound gained little
   and was not kept.
+
+## curve port slice 2 as built (12-04): a curve offset in a plane
+
+Area port, curve. 29 ledger rows (890 pin lines): 175 `ported`, 715 `replaced`. Also 10 `length_bound` rows set back to `partial` (coordinator 12-04): the circle-arc closed form, the tangent-cone bound, `MAX_PIECES = 1 << 16` and the best bracket reached are still to port.
+
+- **`Curve::planar_offset(over, normal, distance, within, budget, stop)`** (`scx_curve::offset`, new): the pin's `CreateSimpleOffset` family. It moves each point by `d (C' x n) / |C' x n|`, as the pin's `OffsetCurve::evaluate_point` does.
+  - A line is moved exactly.
+  - A circle on its axis gets radius `r ± d` (turned half a turn where the result is negative). A circle with a tilted axis keeps that answer while `|d| 2 sin(phi/2)` fits the accuracy.
+  - Any other curve is fitted as a cubic by FT3's certified `fit_within` on its exact NURBS form (`Curve::nurbs_form`). The ends are held to the offset's own directions, taken from its `Jet2`. The aim is the accuracy less the form's rounding, and the result carries the form's parameter map (`PlanarOffset::map`).
+- **Against the pin:**
+  - The pin approximated with sampled Hermite spans and returned the sampled gap. Here every span is certified, and an offset not proved within the accuracy is refused (`OffsetError::NotWithin`).
+  - The pin refused any tangent break at `SM_ANG_TOL_DEG`. Here a break is refused only where the offset itself jumps by more than the accuracy (`OffsetError::Kink`).
+  - The pin's sampled `IsArc` is dropped: arcs are `Circle` kinds.
+  - A radius below the accuracy gives a small circle, not the pin's point curve.
+- The offset curve kind (`curve/offset_curve.rs`) maps to this design: no lazily evaluated kind, a fitted NURBS with a certified bound instead. `crv_offset`'s point sampling has one non-test caller, `srf_offset`, which is already ported as `scx_offset::net::certified_offset_net`.
+- **Left (PT411):**
+  - `OffsetCurve::read_from_db` and `write_to_db`: scx-import-sc reads no offset curve records.
+  - The composite chain offsets (`create_offsets_of_many_curves`, corners, bow ties, trimming): scx_planar::offset drafts lines and arcs only.
+  - `scx_local::extend` still refuses a spline edge on a plane, where the pin offset it with `create_simple_offset`. That caller can now use `Curve::planar_offset` (local area).
+- **Tests:** `scx-curve/tests/planar_offset.rs`, 6 tests. Every offset is checked against the exact offset at 201 parameters. They port the pin's `simple_offset_and_join` (its offset half), `wr32_circle_offset_antiparallel_shrinks_positive_radius` and `wr37_bspline_simple_offset_matches_parameterization`.
