@@ -63,7 +63,6 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_boolean::BooleanDefect;
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
@@ -184,16 +183,6 @@ pub enum RollWhy {
         /// The edge.
         edge: EdgeId,
     },
-    /// Two rounds that run out on one face from either side (row `PF978`, [`crate::crease`]):
-    /// the Boolean taking the region of `edge`'s round away did not finish, for `cause` (row
-    /// `PF983`). The pair is refused, as the insert refused it before, with the Boolean's
-    /// reason.
-    Boolean {
-        /// The edge.
-        edge: EdgeId,
-        /// Why the Boolean did not finish.
-        cause: BooleanDefect,
-    },
 }
 
 impl RollWhy {
@@ -252,12 +241,6 @@ impl fmt::Display for RollWhy {
             }
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
-            }
-            Self::Boolean { .. } => {
-                write!(
-                    f,
-                    "the Boolean taking the round's region away does not finish"
-                )
             }
         }
     }
