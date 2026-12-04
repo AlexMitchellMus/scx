@@ -657,6 +657,22 @@ fn a_ledge_twin_of_four_edges_rolls_over_in_one_call() {
     assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
 }
 
+/// The twin rounded 1 and 1. Its split ends at V, where the cliff's rim does too, so it stays
+/// there. The pin refuses this one (`a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal`).
+/// Here the convex round stops at a flat face at y = -1, where the concave round's foot is: the
+/// concave round adds its strip over 10, the convex one takes its strip off over 9.
+#[test]
+fn a_ledge_twin_of_two_equal_rounds_ends_one_flat_at_the_other_s_foot() {
+    let b = stair_twin_of_four_edges();
+    let e1 = edge_at(&b, [0.0, -5.0, 0.0]);
+    let e2 = edge_at(&b, [5.0, 0.0, 0.0]);
+    let made = round(&b, vec![e1, e2], 1.0).unwrap();
+    sound("flat", &made);
+    let want = 3000.0 + (10.0 - 9.0) * (1.0 - PI / 4.0);
+    assert!(rel(vol(&made), want) < 1e-12, "{} {want}", vol(&made));
+    assert_eq!(made.faces().len(), 12);
+}
+
 /// #25385: the twin with its slab's bottom z = -10 split on its own plane along the diagonal
 /// from (10, -10, -10) to (0, 10, -10), and in the same call the three edges at the far bottom
 /// corner C = (10, -10, -10) rounded 1/2, where only that split meets them. C's rounds are

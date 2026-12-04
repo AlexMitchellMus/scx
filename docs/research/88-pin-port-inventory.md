@@ -14171,6 +14171,101 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **Sampled.** None new, two fewer. Solidcore bugs: none.
 
+
+## PF933 as measured (12-04): a turn of two unequal rounds across a sharp edge
+
+Measuring only; nothing is built. BL14f sets such a turn back and fills it. Its ruling did not compare the result with the pin's, so both were run.
+
+**The bodies.** BL14f's block is [0,10]³ with rounds along x and y at (10,10,10) and the z edge sharp. The two step bodies are PF901 group 16's, with radii 2 and 1 either way round. The last column is the plain mitre: the material the two rounds each take on their own, joined, by one-dimensional integrals.
+
+| Body | Radii | Asked setback | scx faces | scx volume | Pin faces | Pin volume | Plain mitre |
+|---|---|---|---|---|---|---|---|
+| block | 1, 2 | none | 12 | 986.114490723 | 8 | 989.523406342 | 989.523406342 |
+| block | 2, 0.5 | none | 12 | 988.016409527 | 8 | 990.955006944 | 990.955006944 |
+| block | 1, 1 | none | a mitre, not read | not read | 8 | 995.803833608 | 995.803833608 |
+| block | 1, 1 | x, 2 | 12 | 995.002965739 | refused | | |
+| block | 1, 2 | z, 4 | 12 | 984.909503787 | refused | | |
+| step | 2, 1 | none | 14 | 8986.389854463 | 10 | 8984.724373265 | not computed |
+| step | 1, 2 | none | 14 | 8989.661789208 | 10 | 8987.943400814 | not computed |
+
+On the block scx takes away 3.4 and 2.9 mm³ more than the pin, a third as much again as the two rounds take. On the step bodies it takes away 1.7 mm³ less. The pin is on the closed form to 1e-12 relative in all three block cases, and its counts and volumes are the same with its own fixes on and off.
+
+**What chooses the mitre in the pin.** Never the radii.
+
+- `blend_corner/setback.rs` `classify_setback` gives no setback where `n < 3 || solver_eus.len() != n`: every edge at the vertex must be blended, so a turn with a sharp edge has none.
+- `blend_corner.rs` `classify` makes two blended edges of one convexity a join only where they continue each other and every side edge is smooth. Otherwise they are a `Turn`, mitred by default.
+- A setback asked at such a corner is refused ("a setback is asked for at a corner that builds none").
+
+**What chooses the setback here.** `corner.rs` `classify`, in `closed`: `sizes(event)` gives `SetbackWhy::UnequalSizes` for a turn, so it goes to `turn_hole` before any mitre is tried.
+
+**Corpus rows.** None has this turn. The route was made to refuse by its own name, and the `fillets` corpus (342 calls) and `blend_replay` (295 cases) were run: no row gives that name and no count row moves. With the same change three of the four `turn_setback` tests fail, so the marker does fire. The other corpora were not run.
+
+**Recommendation.** Take the pin's mitre for an unequal turn with no asked setback. Keep the setback and its fill where one is asked, which the pin refuses. The pin's result is exactly the two rounds and scx's is a different shape from what was asked, with four more faces.
+
+- The route: a turn's unequal sizes stop being a reason for a setback.
+- The solve: two cylinders of unequal radii meet in a quartic, not `mitre`'s ellipse, and their side rails reach the sharp edge apart. The deeper round is cut by the shallower one's side face. `turn.rs` `exact_side_turn` and `corner.rs` `side_turn` have these two parts, the second for equal radii. Whether the first takes two cylinders as it stands has not been tried.
+- The mitre would be the pin's march, sampled, under the tag marched mitres have now.
+- `unequal_rounds_turning_at_a_sharp_edge_are_filled` would change to the mitre's closed form, on purpose. `turn_hole` stays for asked setbacks.
+
+**Sampled.** Nothing recorded. Solidcore bugs: none.
+
+## PF898 step 1 as built (12-04): a solid's own splits taken out before a blend
+
+**What was missing.** `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` was refused, `End(AtSmooth)` at V12. The Boolean that joined the tubes left the cylinders' own cuts as edges between two faces on one surface. Where one ends at a vertex of the chain, the blend met a corner that the solid does not have. The pin takes them out first (`without_splits_at_picks`, `splits_out_at`).
+
+**Built** (`scx-blend` `own_splits.rs`, called by `blend_with` before every blend). At a vertex where two or more asked edges end and every other edge is a split, the splits go and the faces beside them become one. A vertex left with two edges of one curve goes too, and its edges are one. The blend runs on that body, with the asks mapped. Edges and faces taken out map to what they became in the result's changes. Where nothing comes out, the body given is used, not a copy.
+
+- *Surfaces.* Equal ones only. The NURBS cover that 23831 needs is step 2.
+- *A refusal on the cleaned body stands.* There is no second try on the body as given.
+- *Not used* with a setback asked, with a chamfer by distances or a size that varies, or where two asked edges that would be joined are not of one size and section.
+
+**Against the pin**
+
+- A closed face's own seam makes no corner here. In the pin any edge that is not asked and is not taken out does.
+- The pin calls it nothing done when the edge count is unchanged. Here at least one split must come out, so two asked edges that only share a needless vertex are left to the chain.
+- After a join the pin does not let overflowing rounds go first (`split_joined`). scx has no such rule here.
+
+**The three seam steps.** `own_splits` takes out edges between two faces. `off_split_seams` and `off_crowded_ends` turn the own seam of one closed face, which no merge can take out: the first off a chain it splits, before the blend, the second off an end that was refused, after it. They don't overlap, so nothing was folded. Both work on the body `own_splits` leaves.
+
+**What moved.** The `fillets` corpus (342 calls), `blend_replay`, the cadir, offset, defeature and step replays and `t_slice7` were run. Splits come out in three calls, all in `fillets`. Faces, edges and vertices in brackets.
+
+| Call | Before | Now | Pin, its raw result |
+|---|---|---|---|
+| `16654-...-own-splits-r4#20` | refused | 49728.91127624865 (15, 37, 23) | 49728.9112762539 (16, 35, 22) |
+| `report-round-branch-tube-under-flange-ledge#20` | 264541.685039 (13, 32, 21) | 264541.685039 (11, 28, 19) | 264541.685039 (12, 27, 17) |
+| a call of four asked edges on a body of 12 faces (9 after the step) | refused, `Unrolled Concave` | the same refusal | not looked at |
+
+- One row of the count files moves by this step, the first, to `built`.
+- *15 faces against 16.* The pin's record was printed before and after the blend. Both kernels take out the three splits at V15. At V16 the pin keeps split 32, because the closed face's own seam ends there too. scx takes it out: its two faces are on equal surfaces and it is not a face's own seam.
+- The case's own 13 faces are after its later clean-up. Whether a flush cap kept as its own face (PF934) plays a part was not looked at.
+- *Checks of #20.* `contract` is Ok and nothing is owed. `check` with `Scope::Full` gives a solid and no findings, but ten pairs with the round's two faces are undecided (`SsiRefused`, `Procedural`), so it does not prove that those faces don't cross. The independent volume is the pin's, 1e-13 relative away.
+
+**Tests.** Five in the module and four in `tests/own_splits.rs`: a round through a split, against its closed form and with its lineage; a closed face's own seam, which makes no corner; a ball's corner that loses its split; two sizes on the pieces; a split that stays because its other end is a corner; one that the merge refuses; and the cases that are not this step's.
+
+The pin's four tests on the stair twin:
+
+| Pin test | Here |
+|---|---|
+| `a_seam_from_a_corner_that_keeps_its_splits_stays_...` | ported, `a_split_from_a_corner_that_keeps_its_splits_stays` |
+| `a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split` | ignored as before: the roll-over itself is missing (PF117) |
+| `a_ledge_twin_of_four_edges_rolls_over_in_one_call` | the same |
+| `a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal` | differs: scx builds it, with or without this step |
+
+On the last, rounds of 1 and 1, the convex round stops at a flat face where the concave one's foot is, and the volume is 3000 + (1 - pi/4), 3000.214601837. The pin refuses. The roll-over's formula gives 3000.047071661. `a_ledge_twin_of_two_equal_rounds_ends_one_flat_at_the_other_s_foot` holds what is built now; whether that flat end is wanted is open.
+
+**Cost.** Calls that find nothing: 1.4 ms in all over the 350 calls of a `fillets` run, which took 91.8 s of thread time, and 2 microseconds in the middle one. User instructions for one blend, one host, release, as the difference of 21 and 1 in one process:
+
+| Call | Without the step | With it | Pin | Over the pin |
+|---|---|---|---|---|
+| 16654 #20 | 1.43G, refused | 12.40G, built | 0.64G | 19.3 |
+| branch tube under a ledge #20 | 25.08G | 23.75G | not measured | |
+
+The first is an entry in docs/13.
+
+**Sampled.** No new site. Solidcore bugs: none.
+
+**Open.** Step 2: 23831 round #8, with the NURBS cover.
+
 ## PF924 as built (2026-12-04)
 
 **What was missing.** `t_fillets` judged a call with a truth by the case's own tolerance, often 1e-3 relative, and never against the pin. 3369 turned 5.4e-5 wrong and stayed `truth` (PF923).
