@@ -670,3 +670,67 @@ fn a_short_rail_at_one_end_and_a_boss_at_the_other() {
     }
     assert_eq!(over, [12, 12]);
 }
+
+/// The cap on the wall's plane is part of the wall (row PF934): after the chamfer no edge lies
+/// between two faces on one plane, and a round of the wall's foot, the edge along `x = 10` on
+/// the slab's top that ends at the cap's corner, sees one wall there. Before the merge the
+/// cap's edge with the wall ran on from that corner, smooth, and the round left a face and
+/// an edge more (16, 37, 23 leaning in; 15, 35, 22 leaning out).
+#[test]
+fn a_round_along_the_wall_ends_on_the_wall_alone() {
+    let at = At::world();
+    for s in [-0.25, -0.02, 0.25] {
+        let b = at.body([s, 0.25], 4.0);
+        let e = at.edge(&b, [s, 0.25], 4.0, 1, 1.0);
+        let out = blended(&b, &[e], 1.0, false).unwrap();
+        for g in out.edges() {
+            let planes: Vec<(Vec3, f64)> = g
+                .fins()
+                .filter_map(|f| match out.face(f.face)?.surface() {
+                    Surface::Plane(p) => {
+                        let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+                        let o = p.frame().origin();
+                        Some((n, n.dot(o - Point3::new(0.0, 0.0, 0.0))))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let [(n, d), (m, c)] = planes.as_slice() {
+                let same = n.cross(*m).length() < 1e-9 && (d - c * n.dot(*m)).abs() < 1e-9;
+                assert!(
+                    !same,
+                    "lean {s}: {:?} lies between two faces on one plane",
+                    g.id()
+                );
+            }
+        }
+        // the wall's foot: the line edge on x = 10, z = 29 through y = 0
+        let on = |p: Point3| (p.x - X).abs() < 1e-9 && (p.z - TOP).abs() < 1e-9;
+        let foot = out
+            .edges()
+            .find(|g| {
+                on(g.start().point()) && on(g.end().point()) && {
+                    let [a, b] = [g.start().point().y, g.end().point().y];
+                    a.min(b) < 0.0 && a.max(b) > 0.0
+                }
+            })
+            .unwrap()
+            .id();
+        let r = 0.3;
+        let rounded = blended(&out, &[foot], r, true).unwrap();
+        let what = format!("lean {s}");
+        assert_eq!(counts(&rounded), [14, 34, 22], "{what}");
+        let class = with_cx(|cx| scx_check::check(&rounded, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "{what}");
+        // a concave round fills at most its section along the edge
+        let length = out
+            .edge(foot)
+            .map(|g| (g.end().point() - g.start().point()).length());
+        let most = r * r * (1.0 - PI / 4.0) * length.unwrap();
+        let added = vol(&rounded) - vol(&out);
+        assert!(
+            added > 0.0 && added < most,
+            "{what}: {added} of at most {most}"
+        );
+    }
+}
