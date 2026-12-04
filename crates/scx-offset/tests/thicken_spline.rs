@@ -865,23 +865,38 @@ fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2
 #[test]
 fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
     let doc = Document::default();
-    let surface = dome();
+    let knots = dome().knot_vector(ParamAxis::U).clone();
     let inwards = Thicken::Toward {
         point: Point3::new(0.0, 120.0, 0.0),
         thickness: mm(3.2),
     };
     let sections = DOME_SECTIONS.map(|(y, cvs)| {
         let points = bezier_ring(&cvs, y).into_iter().map(|p| [p.x, p.y, p.z]);
-        let knots = surface.knot_vector(ParamAxis::U).clone();
-        let curve = NurbsCurve::new(knots, points.collect(), None).unwrap();
+        let curve = NurbsCurve::new(knots.clone(), points.collect(), None).unwrap();
         let on = Extent1d::new(0.0, 16.0).unwrap();
         vec![PatchSide::new(Curve::Nurbs(curve.into()), on)]
     });
     let uncut = loft_sheet(&sections, 3, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    let face = uncut.faces().next().unwrap().id();
-    let joints = [6.0, 14.0].map(|u| {
+    // The pin's area of the same sheet.
+    let pin = 230082.969612909;
+    let (rel, stop) = (RelAccuracy::new(1e-11).unwrap(), Stop::new());
+    let got = area(
+        &uncut,
+        rel,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    close("the sheet", got.value, pin, 1e-10 * pin);
+    let face = uncut.faces().next().unwrap();
+    let Surface::Nurbs(surface) = face.surface() else {
+        panic!("a NURBS dome");
+    };
+    let face = face.id();
+    let joints = [6.0 / 16.0, 14.0 / 16.0].map(|u| {
         let c = surface.iso(ParamAxis::U, u).unwrap();
         Cut::whole(Curve::Nurbs(Arc::new(c)))
     });
@@ -894,8 +909,8 @@ fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
     let pieces = thick(&cut, inwards).unwrap();
     assert_eq!([whole.faces().len(), pieces.faces().len()], [4, 12]);
     sound(&pieces);
-    let truth = layer_truth(&surface, 3.2, Point3::new(0.0, 120.0, 0.0), [64, 16]);
-    let coarse = layer_truth(&surface, 3.2, Point3::new(0.0, 120.0, 0.0), [32, 8]);
+    let truth = layer_truth(surface, 3.2, Point3::new(0.0, 120.0, 0.0), [64, 16]);
+    let coarse = layer_truth(surface, 3.2, Point3::new(0.0, 120.0, 0.0), [32, 8]);
     close("the truth", coarse, truth, 1e-8 * truth);
     close("the dome", vol(&whole), truth, 1e-6 * truth);
     close("the cut dome", vol(&pieces), vol(&whole), 2e-8 * truth);
