@@ -41,11 +41,13 @@
 mod angle_line;
 pub mod arc_def;
 pub mod arcs;
+mod blend;
 mod chart;
 pub mod chart_invert;
 mod conic;
 mod curve;
 pub mod datum;
+mod deform;
 mod edit;
 mod error;
 mod extent;
@@ -65,9 +67,11 @@ pub mod proximity;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
+pub use blend::{BlendEnd, BlendError, Contact, End, Side};
 pub use chart::{Chart, ChartKind, OnChart};
 pub use conic::{Circle, Circle2, Ellipse, Ellipse2};
 pub use curve::{Curve, Curve2};
+pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::ParamShift;
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
