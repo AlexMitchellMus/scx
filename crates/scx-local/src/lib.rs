@@ -37,6 +37,7 @@ pub mod dome;
 mod draft;
 mod error;
 mod extend;
+mod fans;
 mod feet;
 mod loops;
 mod motion;
@@ -66,6 +67,7 @@ pub use draft::{
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use extend::{Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet};
+pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,

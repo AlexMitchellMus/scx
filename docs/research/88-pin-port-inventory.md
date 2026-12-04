@@ -21081,6 +21081,78 @@ Removed: none.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
 
+## io port slice 10 as built
+
+The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
+
+**The wrong solid it fixes.** A ball cut flat, written as a sphere face bounded by the cut's circle alone (clockwise about the outward normal, no seam edge) and the flat, read as the cap turned over when the sphere's frame axis does not pass through the cut. `write_faces` turns a bounded face whose loop does not bound a region, so the solid came out as the cap: volume 435.6 where the ball less its cap is 3753.2. There was no finding. A ball written as a cap and the rest round it read the same way.
+
+**As built** (`scx_step::assemble::seam`):
+- `seam_face`: a face with no seam points and no winding loop now tries `sphere_outside` first. If that seats the sphere anew, the face is seamed again on the new surface.
+- `Assembler::sphere_outside`: one loop on a sphere, with a settling neighbour (`patch_beside`), is reseated. The new frame keeps the centre and radius. Its axis runs towards the loop's mean point and its x axis through the loop's first vertex, as in the pin. The face is kept only if the loop, lifted again, winds once the way `u` falls (`turns == [-1, 0]`). That winding is the pin's clockwise test, read from the lift (exact on closed-form pcurves) instead of 16-sample longitude/latitude areas.
+- `Assembler::patch_beside`: a neighbour sharing an edge on the same sphere (centre and radius within the allowance) facing the same way, or a plane neighbour that runs every shared edge against the face and is `plane_settled`. The way a face is used is its natural flag; the pin also reads the shell's sides.
+- `Assembler::plane_settled`: the plane's exact loops about its natural normal (`Draft::exact_loops`) and `FaceRecord::is_bounded_region`, the same judgement the reader makes of every face. The pin integrates the areas of NURBS-form loops. No exact loops settles nothing, as in the pin.
+
+A loop that passes through a pole of its sphere's frame still waits on `step_waits_seamless` (a refusal, not a wrong solid). The torus outsides (`complete_outsides`) come next.
+
+Tests added (`scx-step` `tp_step`):
+- `a_ball_cut_flat_is_the_ball_less_its_cap`: four frames (axis along `z`, along `x`, and two oblique), each the ball less its cap in volume and area, with no findings. Under the old code the `z` frame gave 435.6.
+- `a_ball_cut_flat_with_no_flat_is_left_as_read`: the sphere face alone is a sheet, the cap, as the pin leaves it.
+- `a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball`: two faces on one sphere sharing one loop are the whole ball.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::complete_sphere_outside` -> `scx_step::assemble::seam::Assembler::sphere_outside` (whole).
+- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: natural flag for the side; spheres only until the torus slice).
+- `Assembly::plane_settled` -> `Assembler::plane_settled` (whole; replaced by exact loops and `is_bounded_region`).
+
+**Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
+
+**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
+### blend-feet port slice 14 as built
+
+Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
+R0.22 round on the rim of a sphere R2 cut flat at z = 1.2, after a notch R0.19 cut down from
+the cap at the sphere's seam. scx refused it (`InsertError::Trim`): the seam's meridian
+cuts the notch wall's edge with the sphere 0.0024 of its parameter from the rim's end, so
+the rail's end on that edge lay past a short piece whose far vertex is the seam's end, and
+the band crossed the seam. The pin's band runs across the seam, its round class reading the
+base at the uv the offset wraps across it (`fillet_exact.rs`, `OffsetSurface::evaluated_uv`).
+
+scx turns the seam off instead, decided before the blend (no retry): `seam_pieces::off_near_ends`
+takes each closed face round an end of the chain (the edge's own faces and its end faces)
+whose own seam ends within the ask's reach of that end, not at an asked edge's end, and
+turns its seam into the widest gap of the face's features (`Region::Features`). The lift
+off a feature (#24728, `scx_brep::seam::lift`) now takes a sphere's meridian as well as a
+cylinder's or cone's ruling: the meridian's parameter at the rim's height is the root of
+`centre + A cos(t - phi) = h` on the half turn between the poles that holds the seam. A
+seam that lands on an asked arc splits it, and the arc's ask takes both pieces
+(`Turned::split_arc`). The seam stays turned, as `off_crowded_ends` leaves it.
+
+The same rule takes the notch wall's own seam: with the notch turned 2 radians about the
+axis, the cylinder's seam stood 0.09 from the rim's end, and the round was refused as an
+unrolled end overflow (`RollWhy::NotPlane`); it now builds.
+
+| pin | scx | as |
+|---|---|---|
+| `blend::fillet_exact::classify_exact_blend` (#23810 station uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::fillet_exact::class::BlendQuadric::offset` (#23810 foot uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `surface::offset_surface::OffsetSurface::evaluated_uv` (its #23810 use) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::foot_blend::krawczyk_about` | `scx_weld::foot::proof::krawczyk_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_chain` | `scx_weld::foot::proof::Joint::prove_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_box` | `scx_weld::foot::proof::Joint::prove_box` | whole (ledger caught up) |
+
+Tests (`scx-blend/tests/sphere_rim_seam.rs`): the pin's case to its analytic 29.8314709
+(scx 6.7e-9 under it, the case's tolerance 1e-4), and the notch turned 0.5, 1, 2, 3 and -1
+radians about the axis, each to the same volume, a solid, the same bytes twice. The
+#23818 chamfer half of `PF39` (`19691`, chain_seams spline seam rows) is not in this slice.
+
+Costs (instructions:u, slice 13's tip against this): seam band 36.559G / 36.570G, open
+round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a seam 182.127G /
+182.124G, pole rim dome 155.17M / 155.18M, notched loop chamfer 1.6209G / 1.6212G: the
+rule's look at the faces round each end costs nothing measurable.
+
 ## nurbs port slice 3 as built (12-04): the general embed
 
 - `geom::spline_space::embed` -> `scx_nurbs::NurbsCurve::embed` (whole, and more general):
@@ -21158,6 +21230,41 @@ KeepPoint deletes the faces on the other side from the reference. DeletePoint de
 - Ported: `p10` `create_parallel_projection_curves`, `project_and_trim`, `project_and_trim_body`, `faces_to_delete`, `side_vote`, `ends_inside`, `find_side_of_curve`; `p1` `find_side_of_curve` and `side_of_curve`; and `api_trim_ops::project_and_trim`, which is retargeted.
 - Partial: `p10::point_from_solution`, because of the curved-face silhouette case.
 - Replaced: `p1::nearer_inside_than_at_ends`.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
+
+Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
+
+**Built.** `scx_local::subdivide_face(body, face, lines, cx)` returns `Subdivided { done, faces, cut, basis }`. `KnotLines` picks the knots:
+- `Every`: every interior knot of a NURBS surface, both directions. This is the pin at `SM_CT_CINFINITY`.
+- `UpTo(join)`: the knots whose join (`knot_joins`, the pin's `CalculateContinuities`) is at most the given one on the pin's ladder, which orders by parametric order and then geometric (`C0 < G1 < G1G2 < C1 < C1G2 < C2`). A knot that no iso line was read across counts as below all of them. The joins are read at samples, so the result is Sampled, owing `Owed::SurfaceClosure`, as theirs are.
+- `At { u, v }`: the given parameters strictly inside the domain, sorted, each cut once. On a surface that is not NURBS, the iso lines are those of its exact NURBS image over the face's uv box (`Surface::to_nurbs`, same uv).
+
+All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::imprint_curves`. When no knot is picked, the body is returned as it was, and the face is its one region.
+
+**Differences from the pin.**
+- **The V pass.** The pin's V pass counts the U knots (WR-589). Here every V knot is cut.
+- **Null spans.** The pin's null-span clean-up of the edge curves is not needed. The imprint meets the lines with the edges' pcurves in uv.
+- **Joins above C2.** These are not told apart.
+- **Surfaces that are not NURBS.** They have no knots for `Every`/`UpTo`.
+- **Closed iso lines.** An iso line that closes on itself across a seam (a cylinder's circle at one height) is `SubdivideUnsupported::ClosedIso`. This is decided before the imprint, because the imprint's uv route does not yet give it a pcurve in one piece; it read such a line as a curve that misses the face.
+
+**Tests.** `scx-local` `subdivide` has 9 tests:
+- the pin's `subdivide_face_v_knots.rs` degree-1 grids, with their closed-form face counts and vertex grids (6, 2, 2);
+- by joins, a flat sheet is not cut at C0, and a bent sheet is cut at its crease only (and at every knot at the top of the ladder);
+- given knots;
+- a plane face is unchanged;
+- a cylinder wall is cut at one angle, and its circle is `ClosedIso`;
+- the refusals.
+
+**Ledger.**
+- `subdivide_face_at_discontinuities`: ported.
+- `subdivide_face_at_knots` and `subdivide_face_body`: partial, because of `ClosedIso`.
+- `trim_null_segment`: not needed.
+
+**Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
 ## io port slice 10 as built
 
 The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
@@ -21170,65 +21277,30 @@ The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`,
 - `Assembler::patch_beside`: a neighbour sharing an edge on the same sphere (centre and radius within the allowance) facing the same way, or a plane neighbour that runs every shared edge against the face and is `plane_settled`. The way a face is used is its natural flag; the pin also reads the shell's sides.
 - `Assembler::plane_settled`: the plane's exact loops about its natural normal (`Draft::exact_loops`) and `FaceRecord::is_bounded_region`, the same judgement the reader makes of every face. The pin integrates the areas of NURBS-form loops. No exact loops settles nothing, as in the pin.
 
-A loop that passes through a pole of its sphere's frame still waits on `step_waits_seamless` (a refusal, not a wrong solid). The torus outsides (`complete_outsides`) come next.
+## brep port slice 7 as built (2026-12-04): a vertex split by its fans, and joined again
 
-Tests added (`scx-step` `tp_step`):
-- `a_ball_cut_flat_is_the_ball_less_its_cap`: four frames (axis along `z`, along `x`, and two oblique), each the ball less its cap in volume and area, with no findings. Under the old code the `z` frame gave 435.6.
-- `a_ball_cut_flat_with_no_flat_is_left_as_read`: the sphere face alone is a sheet, the cap, as the pin leaves it.
-- `a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball`: two faces on one sphere sharing one loop are the whole ball.
+Area builder `brep`, branch `area-brep-7`. This ports the pin's `vertex_fans::split_vertex_by_fans` and `join_vertex_fans` (the fork's `SmBrep::SplitVertexByFans` / `JoinVertexFans`).
 
-Removed: none.
+**Built.**
+- `scx_local::split_vertex_fans(body, vertex, cx)` returns `FansSplit { done, made }`. The fans are those of the parting of a touch (`part::fans`, PF741): the edge ends at the vertex, joined through the corners of the faces they bound. Each fan past the first gets a vertex of its own at the vertex's point, with its accuracy, derived from it in the lineage, and the fan's edge ends move onto it. A vertex with one fan, with a wire edge ending there, or whose fans share an edge is left as it is, as the pin leaves it.
+- `scx_local::join_vertex_fans(body, survivor, other, cx)` is the inverse: the other vertex's edge ends move onto the survivor, which absorbs it (`Draft::merge_vertex`). It is refused (`FanRefusal`) for the same vertex twice, a vertex not in the body, vertices farther apart than the larger of their reaches (the zone, or a recorded accuracy past it), or two vertices that bound one edge.
+- The vertex-making step and the ends write-back are now one helper each in `part.rs` (`split_ends`, `write_ends`), used by both the parting and the split.
 
-Mapping:
-- `solidcore_step::assembly::seams::Assembly::complete_sphere_outside` -> `scx_step::assemble::seam::Assembler::sphere_outside` (whole).
-- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: natural flag for the side; spheres only until the torus slice).
-- `Assembly::plane_settled` -> `Assembler::plane_settled` (whole; replaced by exact loops and `is_bounded_region`).
+**Differences from the pin.**
+- **Faces through the vertex twice.** Such a face's loop is cut into one loop per fan, as the pin's `split_pinched_loops` does afterwards; the pin's split alone leaves the loop running through both new vertices. A face not on a plane whose outer loop would be cut up this way is `FanUnsupported::CurvedOuter`, and passes that do not pair within the fans are `FanUnsupported::Unpaired`. Both are decided before anything is written.
+- **Vertex uses.** `remove_vertexuse` and `post_insert_vertexuse` are not needed: scx keeps no vertex-use lists, and an edge's ends are the one store.
+- **Which fan keeps the vertex.** Here it is the fan holding the lowest edge's first end; in the pin it is the first vertex use's. Only the ids differ.
 
-**Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
+**Tests.** `scx-local` `fans` has 4 tests, after the pin's `wr665` fixture of two blocks meeting at one corner:
+- the union's shared corner splits into two, each with 3 edges; the volume stays 2, and the body passes the manifold contract it failed before;
+- neither corner splits again, and the join puts back the one vertex with 6 edges;
+- two blocks laid side by side as one body join at their copies of the corner;
+- a block's corners are one fan each;
+- the join's refusals.
 
-**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
-### blend-feet port slice 14 as built
-
-Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
-R0.22 round on the rim of a sphere R2 cut flat at z = 1.2, after a notch R0.19 cut down from
-the cap at the sphere's seam. scx refused it (`InsertError::Trim`): the seam's meridian
-cuts the notch wall's edge with the sphere 0.0024 of its parameter from the rim's end, so
-the rail's end on that edge lay past a short piece whose far vertex is the seam's end, and
-the band crossed the seam. The pin's band runs across the seam, its round class reading the
-base at the uv the offset wraps across it (`fillet_exact.rs`, `OffsetSurface::evaluated_uv`).
-
-scx turns the seam off instead, decided before the blend (no retry): `seam_pieces::off_near_ends`
-takes each closed face round an end of the chain (the edge's own faces and its end faces)
-whose own seam ends within the ask's reach of that end, not at an asked edge's end, and
-turns its seam into the widest gap of the face's features (`Region::Features`). The lift
-off a feature (#24728, `scx_brep::seam::lift`) now takes a sphere's meridian as well as a
-cylinder's or cone's ruling: the meridian's parameter at the rim's height is the root of
-`centre + A cos(t - phi) = h` on the half turn between the poles that holds the seam. A
-seam that lands on an asked arc splits it, and the arc's ask takes both pieces
-(`Turned::split_arc`). The seam stays turned, as `off_crowded_ends` leaves it.
-
-The same rule takes the notch wall's own seam: with the notch turned 2 radians about the
-axis, the cylinder's seam stood 0.09 from the rim's end, and the round was refused as an
-unrolled end overflow (`RollWhy::NotPlane`); it now builds.
-
-| pin | scx | as |
-|---|---|---|
-| `blend::fillet_exact::classify_exact_blend` (#23810 station uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `blend::fillet_exact::class::BlendQuadric::offset` (#23810 foot uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `surface::offset_surface::OffsetSurface::evaluated_uv` (its #23810 use) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `blend::foot_blend::krawczyk_about` | `scx_weld::foot::proof::krawczyk_chain` | whole (ledger caught up) |
-| `blend::foot_blend::FootBlend::prove_chain` | `scx_weld::foot::proof::Joint::prove_chain` | whole (ledger caught up) |
-| `blend::foot_blend::FootBlend::prove_box` | `scx_weld::foot::proof::Joint::prove_box` | whole (ledger caught up) |
-
-Tests (`scx-blend/tests/sphere_rim_seam.rs`): the pin's case to its analytic 29.8314709
-(scx 6.7e-9 under it, the case's tolerance 1e-4), and the notch turned 0.5, 1, 2, 3 and -1
-radians about the axis, each to the same volume, a solid, the same bytes twice. The
-#23818 chamfer half of `PF39` (`19691`, chain_seams spline seam rows) is not in this slice.
-
-Costs (instructions:u, slice 13's tip against this): seam band 36.559G / 36.570G, open
-round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a seam 182.127G /
-182.124G, pole rim dome 155.17M / 155.18M, notched loop chamfer 1.6209G / 1.6212G: the
-rule's look at the faces round each end costs nothing measurable.
+**Ledger.**
+- `split_vertex_by_fans` and `join_vertex_fans`: ported.
+- `remove_vertexuse` and `post_insert_vertexuse`: not needed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
