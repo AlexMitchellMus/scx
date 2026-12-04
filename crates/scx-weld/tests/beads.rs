@@ -1010,3 +1010,325 @@ fn faces_joints_refuse_typed() {
     };
     assert_eq!(name(outside), "faces_not_inside_corner");
 }
+
+// The strip from the root to each toe of a bead between two parts, proved on its face over
+// the whole joint (the pin's `FootBlend::toes_on_bodies`, #15130, its tests in
+// `foot_blend_two_bodies`): a hole or a pocket under the strip between the check stations is
+// refused with the leg that fits, small legs are proved, and a curved face's edge beyond
+// the root is told off the strip by the strip's enclosure.
+
+/// The pin's halving bracket on a leg's fit near `leg`.
+fn bracket(leg: f64) -> f64 {
+    1e-7 * (1.0 + leg)
+}
+
+/// The resolution's zone, mm.
+fn zone() -> f64 {
+    doc().resolution().zone().mm()
+}
+
+/// The fit the bead is built to (the pin's `WELD_FIT_TOLERANCE`), the strip's margin.
+const SLACK: f64 = 0.01;
+
+/// `joints` on `parts`, flat, whole: the beads, or the refusal.
+fn run_on(parts: &[&Brep], joints: &[BeadJoint]) -> Result<Vec<Bead>, BeadsError> {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    alone(beads(
+        parts,
+        joints,
+        Crown::Flat,
+        &BeadRun::whole(),
+        &mut cx,
+    ))
+}
+
+fn difference(a: &Brep, b: &Brep) -> Brep {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap().body
+}
+
+/// The tee as two parts: a web 10 thick and 50 high standing at x = 45 on a base 100 by
+/// 100, 10 thick, with `cut` taken from the base. The joint between the web's face at x =
+/// 45 (parts[0]) and the base's top (parts[1]) along y, legs `legs`.
+fn tee_parts(cut: Option<Brep>, legs_: [f64; 2]) -> (Brep, Brep, BeadJoint) {
+    let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 50.0]);
+    let mut base = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    if let Some(c) = cut {
+        base = difference(&base, &c);
+    }
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let joint = BeadJoint::Faces {
+        parts: [0, 1],
+        faces: [side, top],
+        legs: legs(legs_[0], legs_[1]),
+        curve: Curve::Line(
+            scx_curve::Line::through(Point3::new(45.0, 0.0, 10.0), Point3::new(45.0, 100.0, 10.0))
+                .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    (web, base, joint)
+}
+
+/// A hole through the base (x from 40 to 44, y from 41 to 49) under the bead's strip on it,
+/// between the check stations: the toes at x = 39 are on the base's top and the root beside
+/// it, but the strip runs over the hole. Refused by the strip's proof with the largest leg
+/// whose strip stays on the top, 1 (to the hole's side at x = 44); that leg builds. The pin's
+/// `a_hole_under_the_strip_between_the_stations_is_refused_with_the_leg_that_fits`.
+#[test]
+fn a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits() {
+    let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole), [LEG, LEG]);
+    let r = leg_room(run_on(&[&web, &base], &[joint]));
+    let BeadRefusal::ToeOffFace { room, at, .. } = r else {
+        panic!("{r:?}")
+    };
+    // the hole's edge in the strip
+    assert!(
+        (40.0..=44.0).contains(&at.x) && (41.0..=49.0).contains(&at.y),
+        "{at:?}"
+    );
+    let fit = room.mm();
+    assert!(
+        fit >= 1.0 - bracket(1.0) - zone() && fit <= 1.0 + zone() + SLACK,
+        "{fit}"
+    );
+    let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole), [LEG, fit]);
+    run_on(&[&web, &base], &[joint]).unwrap();
+}
+
+/// A notch through the base behind the web (x from 20 to 30, y from 40 to 60): a leg of 20
+/// along the base puts the toes in it. Refused with the largest leg whose toes stay on the
+/// top, 15 (to the notch's side at x = 30), which builds. The pin's
+/// `a_toe_in_a_notch_of_the_other_body_s_face_is_refused_with_the_leg_that_fits`.
+#[test]
+fn a_toe_in_a_notch_of_the_other_part_s_face_names_the_leg_that_fits() {
+    let notch = || slab([20.0, 40.0, -1.0], [10.0, 20.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(notch()), [LEG, 20.0]);
+    let r = leg_room(run_on(&[&web, &base], &[joint]));
+    let BeadRefusal::ToeOffFace { room, .. } = r else {
+        panic!("{r:?}")
+    };
+    let fit = room.mm();
+    assert!(
+        fit >= 15.0 - bracket(15.0) - zone() && fit <= 15.0 + zone() + SLACK,
+        "{fit}"
+    );
+    let (web, base, joint) = tee_parts(Some(notch()), [LEG, fit]);
+    run_on(&[&web, &base], &[joint]).unwrap();
+}
+
+/// Small legs on the tee, down to a tenth of a millimetre: the strip's proof starts from the
+/// edges' and the joint's spans and halves only where it needs to, so it finishes as the
+/// leg shrinks. The pin's `small_legs_on_the_tee_are_proved_on_the_faces`.
+#[test]
+fn small_legs_on_the_tee_are_proved_on_the_faces() {
+    for leg in [0.5, 0.2, 0.1] {
+        let (web, base, joint) = tee_parts(None, [leg, leg]);
+        let got = run_on(&[&web, &base], &[joint]).unwrap_or_else(|e| panic!("leg {leg}: {e}"));
+        close_to(solid(&got)[0], 0.5 * leg * leg * 100.0, 1e-6);
+    }
+}
+
+/// A rod of radius 15 about (50, 50) from `from` to z = 60, with `cut` taken from it, on a
+/// plate 100 by 100, 10 thick, as two parts: the joint round the rod's foot at z = 10
+/// between the rod's face (parts[0]) and the plate's top (parts[1]), legs `legs_`.
+fn rod_parts(from: f64, cut: Option<Brep>, legs_: [f64; 2]) -> (Brep, Brep, BeadJoint) {
+    let d = doc();
+    let axis = Frame::new(Point3::new(50.0, 50.0, from), Vec3::Z, Vec3::X).unwrap();
+    let made =
+        scx_make::cylinder(&axis, mm(15.0), mm(60.0 - from), &mut PlainCx::new().cx(&d)).unwrap();
+    let mut rod = made.body;
+    let mut side = made.faces.wall;
+    if let Some(cut) = cut {
+        rod = difference(&rod, &cut);
+        side = rod
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .unwrap();
+    }
+    let plate = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let top = face_at(&plate, [0.0, 0.0, 10.0], Vec3::Z);
+    let frame = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = scx_curve::Circle::new(frame, mm(15.0), scx_num::frame::Sense::Forward).unwrap();
+    let joint = BeadJoint::Faces {
+        parts: [0, 1],
+        faces: [side, top],
+        legs: legs(legs_[0], legs_[1]),
+        curve: Curve::Circle(circle),
+        interval: Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+    };
+    (rod, plate, joint)
+}
+
+/// A rod sunk 2 into the plate (its foot at z = 8): the rod's face goes on past the joint on
+/// the side away from the bead, and its bottom edge lies 2 below the root, inside the leg's
+/// reach but not on the strip. On a curved support that edge is told off the strip by the
+/// strip's enclosure, not refused. The pin's
+/// `an_edge_of_a_curved_face_beyond_the_root_is_not_on_the_strip`.
+#[test]
+fn an_edge_of_a_curved_face_beyond_the_root_is_not_on_the_strip() {
+    let (rod, plate, joint) = rod_parts(8.0, None, [LEG, LEG]);
+    run_on(&[&rod, &plate], &[joint]).unwrap();
+}
+
+/// A pocket cut into the rod's face on the strip (x from 48 to 52, y from 62 to 68, z from
+/// `bottom` to 14): its edges on the rod's face lie on the strip between `bottom - 10` and 4
+/// from the root. The strip's enclosure clears only an edge outside it, so these stay on it
+/// and the strip is refused with a leg within the margins of `bottom - 10`, which builds.
+fn pocket_names_the_leg_that_fits(bottom: f64) {
+    let pocket = || slab([48.0, 62.0, bottom], [4.0, 6.0, 14.0 - bottom]);
+    let (rod, plate, joint) = rod_parts(10.0, Some(pocket()), [LEG, LEG]);
+    let r = leg_room(run_on(&[&rod, &plate], &[joint]));
+    let BeadRefusal::ToeOffFace { room, .. } = r else {
+        panic!("{r:?}")
+    };
+    let fit = room.mm();
+    let edge = bottom - 10.0;
+    assert!(
+        fit >= edge - 2.0 * SLACK - zone() && fit <= edge + zone() + SLACK,
+        "{fit}"
+    );
+    let (rod, plate, joint) = rod_parts(10.0, Some(pocket()), [fit, LEG]);
+    run_on(&[&rod, &plate], &[joint]).unwrap();
+}
+
+/// The pocket's lower edge 1 from the root. The pin's
+/// `a_pocket_in_a_curved_face_on_the_strip_is_refused_with_the_leg_that_fits`.
+#[test]
+fn a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits() {
+    pocket_names_the_leg_that_fits(11.0);
+}
+
+/// The pocket's lower edge 2.99 from the root: the first leg the search tries, half the leg
+/// asked (3), reaches it within the strip's margin, where the proof does not finish. That
+/// leg is taken as not holding and the search goes on below it, so the strip is refused
+/// with the leg that fits (about 2.99), not as not proved. The pin's
+/// `a_pocket_at_the_first_leg_tried_is_refused_with_the_leg_that_fits`.
+#[test]
+fn a_pocket_at_the_first_leg_tried_names_the_leg_that_fits() {
+    pocket_names_the_leg_that_fits(12.99);
+}
+
+// ---- one entry picks the build per bead (PF86, #25102) ----------------------------------
+
+/// The plate with a rod (radius 15 about (50, 50)) and a 20 block (from (10, 10)) standing
+/// on it, one part: the rod's foot a circle, the block's feet straight between planes.
+fn rod_and_block_on_plate() -> Brep {
+    let d = doc();
+    let axis = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = scx_make::cylinder(&axis, mm(15.0), mm(40.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let part = union(&slab([0.0; 3], [100.0, 100.0, 10.0]), &rod);
+    union(&part, &slab([10.0, 10.0, 10.0], [20.0, 20.0, 20.0]))
+}
+
+/// The rod's foot on the plate: the circle edge at z = 10.
+fn rod_foot(body: &Brep) -> EdgeId {
+    body.edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && (e.start().point().z - 10.0).abs() < 1e-9
+        })
+        .unwrap()
+        .id()
+}
+
+/// The build is chosen per bead: in one call a straight joint between two planes (the
+/// block's foot) is the closed form's bead while the rod's foot is built by the toes, each
+/// the same body as when built alone, flat, legs 6: the block's foot a plane crown and the
+/// triangle along its 20, the rod's the section turned about its axis. The pin's
+/// `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`.
+#[test]
+fn a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone() {
+    let part = rod_and_block_on_plate();
+    let round = rod_foot(&part);
+    let straight = edge_at(&part, [20.0, 10.0, 10.0]);
+    let l = 6.0;
+    let both = run(
+        &part,
+        &[joint(straight, l, l), joint(round, l, l)],
+        Crown::Flat,
+    )
+    .unwrap();
+    for (bead, edge) in both.iter().zip([straight, round]) {
+        let alone = run(&part, &[joint(edge, l, l)], Crown::Flat).unwrap();
+        assert_eq!(bytes(bead), bytes(&alone[0]), "{edge:?} not as alone");
+    }
+    assert_eq!(both[0].faces.crowns.len(), 1);
+    assert!(matches!(
+        both[0]
+            .done
+            .body
+            .face(both[0].faces.crowns[0])
+            .unwrap()
+            .surface(),
+        Surface::Plane(_)
+    ));
+    close(volume(&both[0].done.body), l * l / 2.0 * 20.0);
+    let ring = l * l / 2.0 * 2.0 * core::f64::consts::PI * (15.0 + l / 3.0);
+    let got = volume(&both[1].done.body);
+    assert!((got - ring).abs() < 1e-3 * ring, "{got} {ring}");
+}
+
+/// A span over the whole edge, square at both ends, is the whole run: the same bead as no
+/// span, the closed form's where the joint is straight between planes. On a face narrower
+/// than the leg both name the room exactly. The pin (#25102) builds a named whole-edge span
+/// by its foot blend instead, refused there with no toe at the leg; the closed form is the
+/// exact bead, so scx keeps it (the pin's
+/// `a_face_narrower_than_the_body_s_resolution_leaves_no_room`, its #25102 part).
+#[test]
+fn a_span_over_the_whole_edge_is_the_whole_bead() {
+    let (part, e, top) = narrow_top(0.05);
+    let whole = BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    assert!(whole.is_whole());
+    let named = alone(run_welds_on(
+        &part,
+        &[along_top(e, top, 1.0)],
+        Crown::Flat,
+        &whole,
+    ));
+    for r in [run(&part, &[along_top(e, top, 1.0)], Crown::Flat), named] {
+        let BeadRefusal::LegPastFace { room, .. } = leg_room(r) else {
+            panic!("not the closed form's room")
+        };
+        close(room.mm(), 0.05);
+    }
+}
+
+/// A crown too large for both a planar and a curved bead in one call names the smallest
+/// fit over both: legs 4, a sagitta of 3, the straight bead's bound the planar section's
+/// and the rod's its overhang bound, `(c / 2) tan(22.5°)` (1.1716), which is the smaller.
+/// Built at that fit, both beads are made. The pin's #25102 follow-up (the planar group's
+/// fit named over the foot blend's joints too).
+#[test]
+fn a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit() {
+    let part = rod_and_block_on_plate();
+    let js = [
+        joint(edge_at(&part, [20.0, 10.0, 10.0]), 4.0, 4.0),
+        joint(rod_foot(&part), 4.0, 4.0),
+    ];
+    let err = run(&part, &js, Crown::Convex(mm(3.0))).unwrap_err();
+    let fit = err.largest_sagitta(mm(1e-5)).unwrap().mm();
+    let bound = 0.5 * f64::sqrt(32.0) * fmath::tan(core::f64::consts::FRAC_PI_8);
+    assert!(fit <= bound && fit >= bound - 2e-4, "{fit} {bound}");
+    let ok = run(&part, &js, Crown::Convex(mm(fit))).unwrap();
+    assert_eq!(ok.len(), 2);
+}

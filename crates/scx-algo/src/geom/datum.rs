@@ -101,8 +101,8 @@ pub enum DatumError {
         /// The narrowest the curve's certified length reaches.
         floor: f64,
     },
-    /// The curve's length cannot be bracketed as narrowly as the tolerance needs (scx's
-    /// length enclosure gives no floor to report, where the pin's `length_reached` did).
+    /// The parameter at a length cannot be enclosed at all (an end's rounding not finite);
+    /// a length too fine for the curve's rounding is [`DatumError::LengthBelowFloor`].
     LengthNotEnclosed {
         /// The bracket width the tolerance needs.
         asked: f64,
