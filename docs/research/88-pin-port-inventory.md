@@ -22958,3 +22958,18 @@ This is not a pin port. The pin passes the same pieces by holding each to the wh
 No tests were removed.
 
 Sampled: none. Solidcore bugs: none.
+
+## brep port slice 12 as built (2026-12-05): continuity across a NURBS or blend face (PT400b, part 2)
+
+`scx_bodyq::continuity` proves G0, G1 and G2 across an edge with a face that has no closed-form field (a NURBS face, a blend on its placed net), reading that face through the edge's use on it as slice 11's tangency does (`net_use::NetUse`). This is the pin's G2 route (`query::tangent_edge::g2_within`, `Use::bend_on`, `across`): the normal section's curvature across the edge, from the net's partials to second order and the pcurve's direction. Along a piece, the partials are Taylor sums in one knot cell (order `N + 2`) or the cells' hull; at a point they are enclosures over the pcurve's box. G0 compares the two faces' feet: a field's foot of the curve's point, or a net's point at its pcurve's.
+
+- **Past G2.** The pin reads no curvature rates on a net, so G3 and G4 are not read there. The limit is `Undecided { order: G3, at: start, drop: whole }` and those drops are whole. Before this slice the whole call was `Unsupported`.
+- **Rational nets.** `NurbsSurface::partials_over_piece` encloses the partials of `S` itself, so the pin's starred (homogeneous) partials and `basis2` are replaced, not ported.
+- **Blend margin.** `Use::bend_margin` is not needed: an scx blend face's surface is its net exactly.
+- **Tests.**
+  - NURBS twin stadium: G1, G2 refuted by 1/2, as the analytic stadium.
+  - NURBS twin cylinder: seam G2 with G3 undecided; caps G0.
+  - NURBS patch on a plane: G1 refuted by pi/4.
+  - Conic round (scx-blend): rails G1, G2 refuted.
+- **Removed test.** `tangent_edge::continuity_still_waits_for_a_nurbs_face` proved continuity refused a NURBS face; it no longer does.
+- **Ledger.** 10 worklist keys moved. Slice 11's targets were renamed: `normal_at`/`normal_over` became `read_at`/`read_over` + `normal`.

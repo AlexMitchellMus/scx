@@ -4,7 +4,8 @@
 //! edge rounded by a conic section (a procedural blend face; a circular round of two planes is
 //! a cylinder), the round's two rails proved tangent within a micro-radian by
 //! `scx_bodyq::tangent_all_along`, which reads the blend face's normal at its pcurves on its
-//! placed net, its two ends and the block's other edges square.
+//! placed net, its two ends and the block's other edges square; `scx_bodyq::continuity` proves
+//! the rails G1 and refutes G2 there (the conic's ends bend, the planes do not).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,7 +16,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
-use scx_bodyq::{Tangency, tangent_all_along};
+use scx_bodyq::{ContinuityTolerances, Limit, Order, Tangency, continuity, tangent_all_along};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::{Budget, Stop};
@@ -90,4 +91,36 @@ fn a_round_meets_its_faces_smoothly_and_its_ends_square() {
         ));
     }
     assert_eq!(rails, 2);
+    // a conic's ends bend, the planes do not: G1 along the rails, G2 refuted there
+    let tol = ContinuityTolerances {
+        gap: mm(1e-6),
+        angle: 1e-6,
+        curvature: 1e-6,
+        curvature_rate: 1e-6,
+        curvature_accel: 1e-6,
+    };
+    let mut g1 = 0;
+    for e in body.edges() {
+        if !e.fins().any(|f| f.face == round.id()) {
+            continue;
+        }
+        let mut budget = Budget::new(100_000);
+        let c = continuity(&body, e.id(), &tol, &mut budget, &Stop::new()).unwrap();
+        if c.proved == Some(Order::G1) {
+            assert!(
+                matches!(
+                    c.limit,
+                    Some(Limit::Refuted {
+                        order: Order::G2,
+                        ..
+                    })
+                ),
+                "{c:?}"
+            );
+            g1 += 1;
+        } else {
+            assert_eq!(c.proved, Some(Order::G0), "{c:?}");
+        }
+    }
+    assert_eq!(g1, 2);
 }

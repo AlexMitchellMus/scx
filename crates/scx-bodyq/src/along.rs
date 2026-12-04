@@ -945,28 +945,117 @@ impl Claim {
     }
 }
 
+/// What one side reads at a parameter or over a piece: its foot of the curve's point (a
+/// field's foot, or a net's point at its pcurve's), its oriented unit normal there and, for a
+/// bend claim, its normal section's curvature across the edge.
+struct Read<T> {
+    foot: Vec3<T>,
+    n: Vec3<T>,
+    bend: Option<T>,
+}
+
+impl Field {
+    /// What the field reads at the curve's point `p` with derivative `dp`: the bend across
+    /// `w = n x T` where `bend`.
+    fn read<T: Num>(&self, p: Vec3<T>, dp: Vec3<T>, bend: bool) -> Option<Read<T>> {
+        let ft = self.foot(p)?;
+        let n = ft.n0 * T::num(self.sign);
+        let foot = p - ft.n0 * ft.delta;
+        let bend = if bend {
+            let w = unit(n.cross(unit(dp)?))?;
+            let [k, ..] = self.bends(foot, n, w)?;
+            Some(k)
+        } else {
+            None
+        };
+        Some(Read { foot, n, bend })
+    }
+}
+
 impl Side<'_> {
-    /// The oriented unit normal at `t`, the curve's point `p` there.
-    fn normal_at(&self, p: Vec3<Ivl>, t: f64) -> Option<Vec3<Ivl>> {
+    /// What the side reads at `t`, the curve's point `p` and derivative `dp` there.
+    fn read_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64, bend: bool) -> Option<Read<Ivl>> {
         match self {
-            Self::Field(f) => Some(f.foot(p)?.n0 * Ivl::from(f.sign)),
-            Self::Net(n) => n.normal_at(t),
+            Self::Field(f) => f.read(p, dp, bend),
+            Self::Net(n) => {
+                let r = n.read_at(t)?;
+                Some(Read {
+                    foot: r.point(),
+                    n: n.normal(&r)?,
+                    bend: if bend { Some(n.bend(&r)?) } else { None },
+                })
+            }
         }
     }
 
-    /// The oriented unit normal over `[lo, hi]`, the curve's point model `p` there.
-    fn normal_over(&self, p: Option<&Vec3<Tm>>, lo: f64, hi: f64) -> Option<Vec3<Tm>> {
+    /// What the side reads over `[lo, hi]`, the curve's point and derivative models `pd`
+    /// there.
+    fn read_over(
+        &self,
+        pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
+        lo: f64,
+        hi: f64,
+        bend: bool,
+    ) -> Option<Read<Tm>> {
         match self {
-            Self::Field(f) => Some(f.foot(*p?)?.n0 * Tm::num(f.sign)),
-            Self::Net(n) => n.normal_over(lo, hi),
+            Self::Field(f) => {
+                let (p, dp) = pd?;
+                f.read(*p, *dp, bend)
+            }
+            Self::Net(n) => {
+                let r = n.read_over(lo, hi, bend)?;
+                Some(Read {
+                    foot: r.point(),
+                    n: n.normal(&r)?,
+                    bend: if bend { Some(n.bend(&r)?) } else { None },
+                })
+            }
         }
     }
 }
 
 impl Claim {
-    /// [`Claim::along`] for faces read through their uses ([`Faces::Uses`]): an angle claim
-    /// only, `Unsupported` at the first such face for any other. The pieces are cut at the
-    /// pcurves' knots as well as the curve's.
+    /// Whether faces read through their uses can be judged on it: every claim but the bends'
+    /// rates (the pin reads a net's curvature across, not its rates).
+    pub(crate) const fn reads_uses(self) -> bool {
+        !matches!(self, Self::Bend(k, _) if k > 0)
+    }
+
+    /// The quantities the claim reads from the two sides' reads.
+    fn measure_reads<T: Num>(self, [a, b]: [Read<T>; 2]) -> Option<[T; 2]> {
+        let zero = T::num(0.0);
+        match self {
+            Self::Gap(_) => {
+                let g = b.foot - a.foot;
+                Some([g.dot(g), zero])
+            }
+            Self::Angle(..) => {
+                let (d, s) = chord([a.n, b.n]);
+                Some([d, s])
+            }
+            Self::Bend(0, _) => Some([a.bend? - b.bend?, zero]),
+            Self::Bend(..) => None,
+        }
+    }
+
+    /// The quantities at `t` for faces read through their uses.
+    fn measure_uses_at(self, edge: &Edge<'_>, [a, b]: &[Side<'_>; 2], t: f64) -> Option<[Ivl; 2]> {
+        let bend = matches!(self, Self::Bend(..));
+        let (p, dp) = edge.point(t);
+        let ra = a.read_at(p, dp, t, bend)?;
+        let rb = b.read_at(p, dp, t, bend)?;
+        self.measure_reads([ra, rb])
+    }
+
+    /// The drop's bracket at `t` for faces read through their uses (whole where it has none).
+    pub(crate) fn drop_at_uses(self, edge: &Edge<'_>, sides: &[Side<'_>; 2], t: f64) -> Ivl {
+        self.measure_uses_at(edge, sides, t)
+            .map_or(Ivl::whole(), |q| self.bracket(q))
+    }
+
+    /// [`Claim::along`] for faces read through their uses ([`Faces::Uses`]): `Unsupported` at
+    /// the first such face for a claim they cannot be judged on ([`Claim::reads_uses`]). The
+    /// pieces are cut at the pcurves' knots as well as the curve's.
     pub(crate) fn along_uses(
         self,
         edge: &Edge<'_>,
@@ -975,11 +1064,12 @@ impl Claim {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Proof, BodyqError> {
-        let Self::Angle(..) = self else {
+        if !self.reads_uses() {
             return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
                 at: Entity::Face(net),
             }));
-        };
+        }
+        let bend = matches!(self, Self::Bend(..));
         let mut cuts: Vec<f64> = edge.pieces().iter().map(|&(lo, _)| lo).collect();
         for s in sides {
             if let Side::Net(n) = s {
@@ -1002,29 +1092,25 @@ impl Claim {
             budget,
             stop,
             |lo, hi| {
-                let p = edge.piece(lo, hi).map(|(p, _)| p);
-                let n = a
-                    .normal_over(p.as_ref(), lo, hi)
-                    .zip(b.normal_over(p.as_ref(), lo, hi));
-                let Some((na, nb)) = n else {
+                let pd = edge.piece(lo, hi);
+                let reads = a.read_over(pd.as_ref(), lo, hi, bend).zip(b.read_over(
+                    pd.as_ref(),
+                    lo,
+                    hi,
+                    bend,
+                ));
+                let Some([qa, qb]) = reads.and_then(|(ra, rb)| self.measure_reads([ra, rb])) else {
                     return OnPiece::Open;
                 };
-                let (d, s) = chord([na, nb]);
-                let q = [d.range(), s.range()];
+                let q = [qa.range(), qb.range()];
                 match self.judge(q) {
                     AtPoint::Holds => OnPiece::Holds(self.bracket(q)),
                     _ => OnPiece::Open,
                 }
             },
-            |t| {
-                let (p, _) = edge.point(t);
-                match a.normal_at(p, t).zip(b.normal_at(p, t)) {
-                    Some(n) => {
-                        let (d, s) = chord([n.0, n.1]);
-                        self.judge([d, s])
-                    }
-                    None => AtPoint::Open(Ivl::whole()),
-                }
+            |t| match self.measure_uses_at(edge, sides, t) {
+                Some(q) => self.judge(q),
+                None => AtPoint::Open(Ivl::whole()),
             },
         )
     }

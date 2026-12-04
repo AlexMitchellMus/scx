@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A face's normal along an edge read from the edge's use on that face: the use's pcurve
+//! A face's normal and bend along an edge read from the edge's use on that face: the use's pcurve
 //! `(u(t), v(t))` on the edge's own parameter, and the face's NURBS form at it (the pin's
 //! `query::tangent_edge::Use`). It is what [`tangent_all_along`](crate::tangent_all_along)
 //! reads where a face has no closed-form normal field ([`crate::along`]): a NURBS face, or a
@@ -21,6 +21,10 @@
 //! bounded directly: the partials over the box, cut at its knot lines, and their hull, as the
 //! pin bounds a piece over its cells. Halving a crossing's piece shrinks that box.
 //!
+//! **The bend.** For G2 the use also reads the net's second partials, the same way (the
+//! Taylor sum to `N + 2`), and the pcurve's derivative `(u', v')` as a model: the normal
+//! section's curvature across the edge is then the pin's `across` ([`NetUse::bend`]).
+//!
 //! **Along a knot line.** A pcurve that holds a coordinate exactly (a line along an axis, a
 //! NURBS curve whose control points share it: a fillet's end, a face cut at a knot of its
 //! net) keeps it exactly, not a rounding either side, so its box lies on the line and in
@@ -36,6 +40,7 @@ use scx_curve::Curve2;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
@@ -43,9 +48,33 @@ use scx_surface::Surface;
 
 use crate::along::{N, Num, Span, Tm};
 
-/// The total order of the partials a piece's model reads: `S_u` and `S_v` to order `N - 1`
-/// at the middle, and their order-`N` remainder over the box.
+/// The total order of the partials a piece's model reads for the point and the normal:
+/// `S_u` and `S_v` to order `N - 1` at the middle, and their order-`N` remainder over the box.
 const ORDER: usize = N + 1;
+
+/// [`ORDER`] for the second partials a bend reads.
+const ORDER2: usize = N + 2;
+
+/// The pcurve's jet order a piece reads: its point and derivative as models.
+const NP1: usize = N + 1;
+
+/// What a use reads of its net at a parameter (`Ivl`) or along a piece (`Tm`).
+pub(crate) struct Reading<T> {
+    /// `S`, `S_u`, `S_v` at the pcurve's point.
+    first: [Vec3<T>; 3],
+    /// `S_uu`, `S_uv`, `S_vv`, where read.
+    second: Option<[Vec3<T>; 3]>,
+    /// The pcurve's derivative `(u', v')`.
+    d: [T; 2],
+}
+
+impl<T: Copy> Reading<T> {
+    /// The net's point at the pcurve's point.
+    pub(crate) const fn point(&self) -> Vec3<T> {
+        let [p, _, _] = self.first;
+        p
+    }
+}
 
 /// One use of the edge on a face read through its NURBS form.
 pub(crate) struct NetUse<'a> {
@@ -120,38 +149,49 @@ impl<'a> NetUse<'a> {
         }
     }
 
-    /// The oriented unit normal at the pcurve's point at `t`, enclosed; `None` where the
-    /// enclosure does not keep `S_u x S_v` from 0 (a pole) or cannot be had.
-    pub(crate) fn normal_at(&self, t: f64) -> Option<Vec3<Ivl>> {
-        let uv = self.pcurve.point_over(Ivl::from(t));
+    /// The net's point and partials at the pcurve's point at `t`, and the pcurve's
+    /// derivative there, enclosed (second partials too); `None` where they cannot be had.
+    pub(crate) fn read_at(&self, t: f64) -> Option<Reading<Ivl>> {
+        let j = self
+            .pcurve
+            .jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+        let [d] = j.d;
         let [iu, iv] = self.iso;
-        let u = iu.map_or(uv.x, Ivl::from);
-        let v = iv.map_or(uv.y, Ivl::from);
-        self.oriented(self.cross_over_box([u, v])?)
+        let u = iu.map_or(j.point.x, Ivl::from);
+        let v = iv.map_or(j.point.y, Ivl::from);
+        // a coordinate held exactly does not move
+        let du = if iu.is_some() { Ivl::from(0.0) } else { d.x };
+        let dv = if iv.is_some() { Ivl::from(0.0) } else { d.y };
+        let jet = self.over_box::<2>([u, v])?;
+        let at = |a: usize, b: usize| jet.get(a, b).map(v3);
+        Some(Reading {
+            first: [at(0, 0)?, at(1, 0)?, at(0, 1)?],
+            second: Some([at(2, 0)?, at(1, 1)?, at(0, 2)?]),
+            d: [du, dv],
+        })
     }
 
-    /// `S_u x S_v` over the box `uv`, enclosed: on its one cell's polynomial where it lies in
-    /// one ([`NetUse::cell`]), else over its cells and their hull.
-    fn cross_over_box(&self, uv: [Ivl; 2]) -> Option<Vec3<Ivl>> {
-        let j = match self.cell(uv) {
-            Some(cell) => self.net.partials_over_piece::<1>(cell, uv, About::Middle),
-            None => self.net.partials_over_continued::<1>(uv, 0, About::Middle),
+    /// The net's partials to order `K` over the box `uv`, enclosed: on its one cell's
+    /// polynomial where it lies in one ([`NetUse::cell`]), else over its cells and their hull.
+    fn over_box<const K: usize>(&self, uv: [Ivl; 2]) -> Option<SurfaceJet<[Ivl; 3], K>> {
+        match self.cell(uv) {
+            Some(cell) => self.net.partials_over_piece::<K>(cell, uv, About::Middle),
+            None => self.net.partials_over_continued::<K>(uv, 0, About::Middle),
         }
-        .ok()?;
-        let (su, sv) = (v3(j.get(1, 0)?), v3(j.get(0, 1)?));
-        Some(su.cross(sv))
+        .ok()
     }
 
-    /// The oriented unit normal over the piece `[lo, hi]` as Taylor models in its variable
-    /// ([`Span`]); `None` where they cannot be had or do not keep `S_u x S_v` from 0.
-    pub(crate) fn normal_over(&self, lo: f64, hi: f64) -> Option<Vec3<Tm>> {
+    /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
+    /// as Taylor models in its variable ([`Span`]); the second partials where `second`.
+    /// `None` where they cannot be had.
+    pub(crate) fn read_over(&self, lo: f64, hi: f64, second: bool) -> Option<Reading<Tm>> {
         let span = Span::of(lo, hi);
         let at = self
             .pcurve
-            .jet_over::<Ivl, N>(Ivl::from(span.m), Approach::Above);
+            .jet_over::<Ivl, NP1>(Ivl::from(span.m), Approach::Above);
         let over = self
             .pcurve
-            .jet_over::<Ivl, N>(Ivl::new(lo, hi), Approach::Above);
+            .jet_over::<Ivl, NP1>(Ivl::new(lo, hi), Approach::Above);
         // derivative k of the pcurve at the middle (k = 0 its point), as [u, v]
         let der = |k: usize| -> Option<[Ivl; 2]> {
             if k == 0 {
@@ -160,24 +200,89 @@ impl<'a> NetUse<'a> {
                 at.d.get(k - 1).map(|d| [d.x, d.y])
             }
         };
-        let r = over.d.get(N - 1)?;
-        let u = span.model(|k| der(k).map(|[x, _]| x), r.x)?;
-        let v = span.model(|k| der(k).map(|[_, y]| y), r.y)?;
+        let model = |shift: usize| -> Option<[Tm; 2]> {
+            let r = over.d.get(N - 1 + shift)?;
+            Some([
+                span.model(|k| der(k + shift).map(|[x, _]| x), r.x)?,
+                span.model(|k| der(k + shift).map(|[_, y]| y), r.y)?,
+            ])
+        };
+        let [u, v] = model(0)?;
+        let [du, dv] = model(1)?;
         // a coordinate the pcurve holds exactly stays on its line, not a rounding either side
         let [iu, iv] = self.iso;
         let (u, v) = (iu.map_or(u, Tm::num), iv.map_or(v, Tm::num));
+        let du = if iu.is_some() { Tm::num(0.0) } else { du };
+        let dv = if iv.is_some() { Tm::num(0.0) } else { dv };
         let ur = iu.map_or_else(|| u.range(), Ivl::from);
         let vr = iv.map_or_else(|| v.range(), Ivl::from);
         if !(ur.lo.is_finite() && ur.hi.is_finite() && vr.lo.is_finite() && vr.hi.is_finite()) {
             return None;
         }
-        let n = if let Some(cell) = self.cell([ur, vr]) {
-            self.cross_over_cell(cell, u, v, [ur, vr])?
-        } else {
-            let n = self.cross_over_box([ur, vr])?;
-            Vec3::new(Tm::of(n.x), Tm::of(n.y), Tm::of(n.z))
+        let uv = [ur, vr];
+        let (first, second) = match (self.cell(uv), second) {
+            (Some(cell), false) => {
+                let s = self.along_cell::<ORDER>(cell, u, v, uv)?;
+                ([s(0, 0)?, s(1, 0)?, s(0, 1)?], None)
+            }
+            (Some(cell), true) => {
+                let s = self.along_cell::<ORDER2>(cell, u, v, uv)?;
+                (
+                    [s(0, 0)?, s(1, 0)?, s(0, 1)?],
+                    Some([s(2, 0)?, s(1, 1)?, s(0, 2)?]),
+                )
+            }
+            (None, _) => {
+                let jet = self.over_box::<2>(uv)?;
+                let at = |a: usize, b: usize| {
+                    let [x, y, z] = jet.get(a, b)?;
+                    Some(Vec3::new(Tm::of(x), Tm::of(y), Tm::of(z)))
+                };
+                (
+                    [at(0, 0)?, at(1, 0)?, at(0, 1)?],
+                    if second {
+                        Some([at(2, 0)?, at(1, 1)?, at(0, 2)?])
+                    } else {
+                        None
+                    },
+                )
+            }
         };
-        self.oriented(n)
+        Some(Reading {
+            first,
+            second,
+            d: [du, dv],
+        })
+    }
+
+    /// The oriented unit normal of a reading; `None` where its length is not proved positive
+    /// (a pole).
+    pub(crate) fn normal<T: Num>(&self, r: &Reading<T>) -> Option<Vec3<T>> {
+        let [_, su, sv] = r.first;
+        self.oriented(su.cross(sv))
+    }
+
+    /// The curvature of the face's normal section across the edge (the plane of its normal
+    /// and the direction square to the edge in it), against its oriented normal: the pin's
+    /// G2 `across`. With `N = S_u x S_v`, the use's tangent `T = S_u u' + S_v v'`, and the
+    /// first form `E, F, G`, twice the mean curvature is `N . (E S_vv - 2 F S_uv + G S_uu) /
+    /// |N|^3` and the curvature along the edge `N . (S_uu u'^2 + 2 S_uv u' v' + S_vv v'^2) /
+    /// (|N| |T|^2)`; the one across is their difference. `None` without second partials, or
+    /// where `|N|` or `|T|` is not proved positive.
+    pub(crate) fn bend<T: Num>(&self, r: &Reading<T>) -> Option<T> {
+        let [_, su, sv] = r.first;
+        let [suu, suv, svv] = r.second?;
+        let [du, dv] = r.d;
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let n = su.cross(sv);
+        let t = su * du + sv * dv;
+        let (n2, t2) = (n.dot(n), t.dot(t));
+        let two = T::num(2.0);
+        let shape = svv * e - suv * (two * f) + suu * g;
+        let along = suu * (du * du) + suv * (two * du * dv) + svv * (dv * dv);
+        let v = shape * t2 - along * n2;
+        let den = n2.root()? * n2 * t2;
+        Some(n.dot(v) * den.inv()? * T::num(self.sign))
     }
 
     /// `n` made a unit vector and turned to the face's orientation; `None` where its length
@@ -210,19 +315,26 @@ impl<'a> NetUse<'a> {
         ])
     }
 
-    /// `S_u x S_v` along the piece where its pcurve models `u`, `v` stay in the cell `cell`
-    /// over the box `uv`: each partial's Taylor polynomial about the box's middle point in
-    /// `(du, dv)`, its order-`N` terms over the whole box.
-    fn cross_over_cell(&self, cell: [usize; 2], u: Tm, v: Tm, uv: [Ivl; 2]) -> Option<Vec3<Tm>> {
+    /// The net's partials along the piece where its pcurve models `u`, `v` stay in the cell
+    /// `cell` over the box `uv`, as a function of `(a, b)`: each partial's Taylor polynomial
+    /// about the box's middle point in `(du, dv)`, its order-`N` terms over the whole box.
+    /// `K` is `N` plus the highest order asked.
+    fn along_cell<const K: usize>(
+        &self,
+        cell: [usize; 2],
+        u: Tm,
+        v: Tm,
+        uv: [Ivl; 2],
+    ) -> Option<impl Fn(usize, usize) -> Option<Vec3<Tm>>> {
         let [ur, vr] = uv;
         let c = [0.5 * (ur.lo + ur.hi), 0.5 * (vr.lo + vr.hi)];
         let mid = self
             .net
-            .partials_over_piece::<ORDER>(cell, [Ivl::from(c[0]), Ivl::from(c[1])], About::Middle)
+            .partials_over_piece::<K>(cell, [Ivl::from(c[0]), Ivl::from(c[1])], About::Middle)
             .ok()?;
         let wide = self
             .net
-            .partials_over_piece::<ORDER>(cell, uv, About::Middle)
+            .partials_over_piece::<K>(cell, uv, About::Middle)
             .ok()?;
         let du = u - Tm::num(c[0]);
         let dv = v - Tm::num(c[1]);
@@ -233,7 +345,7 @@ impl<'a> NetUse<'a> {
         };
         let (pu, pv) = (powers(du), powers(dv));
         // S^(a + da, b + db) summed over a + b <= N, each over a! b!
-        let partial = |da: usize, db: usize| -> Option<Vec3<Tm>> {
+        Some(move |da: usize, db: usize| -> Option<Vec3<Tm>> {
             let zero = Tm::num(0.0);
             let mut sum = Vec3::new(zero, zero, zero);
             for a in 0..=N {
@@ -246,10 +358,7 @@ impl<'a> NetUse<'a> {
                 }
             }
             Some(sum)
-        };
-        let su = partial(1, 0)?;
-        let sv = partial(0, 1)?;
-        Some(su.cross(sv))
+        })
     }
 }
 

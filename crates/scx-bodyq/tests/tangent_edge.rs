@@ -17,7 +17,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use along_common::{
     between, deg, doc, extrude_polygon, seams, span_of, stadium, tangency, tilted_sheet,
 };
-use scx_bodyq::{BodyqError, BodyqRefusal, BodyqUnsupported, Tangency, tangent_all_along};
+use scx_bodyq::{BodyqError, BodyqRefusal, Tangency, tangent_all_along};
 use scx_brep::{EdgeId, Entity};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -398,29 +398,6 @@ fn a_nurbs_twin_stadium_is_tangent_where_its_lines_meet_its_arcs() {
             }
         }
     }
-}
-
-#[test]
-fn continuity_still_waits_for_a_nurbs_face() {
-    let (body, e, face) = along_common::nurbs_meets_plane();
-    assert_eq!(
-        scx_bodyq::continuity(
-            &body,
-            e,
-            &scx_bodyq::ContinuityTolerances {
-                gap: Length::from_mm(1e-6),
-                angle: SMOOTH,
-                curvature: 1e-6,
-                curvature_rate: 1e-6,
-                curvature_accel: 1e-6,
-            },
-            &mut Budget::unlimited(),
-            &Stop::new()
-        ),
-        Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-            at: Entity::Face(face)
-        }))
-    );
 }
 
 #[test]
