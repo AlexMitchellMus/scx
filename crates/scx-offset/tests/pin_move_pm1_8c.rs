@@ -458,6 +458,139 @@ fn chord_rounded(body: &Brep, chord: f64) -> Brep {
     with_cx(|cx| blend(body, &[ask], cx)).unwrap().done.body
 }
 
+/// The volume of a pipe of radius `big` 240 long with a branch of radius `r` up to 75 from its
+/// axis.
+fn tee_volume(big: f64, r: f64) -> f64 {
+    let under = integral(-0.5 * PI, 0.5 * PI, |a| {
+        // y = r sin a, so the ends are smooth
+        let (s, c) = sin_cos(a);
+        2.0 * r * r * c * c * (big * big - r * r * s * s).sqrt()
+    });
+    PI * big * big * 240.0 + 75.0 * PI * r * r - under
+}
+
+/// Half the pipe, cut along the plane of its two axes, takes the same round along the half
+/// junction left. The round's run starts a rounding before its edge's curve does (row `PF912`).
+/// The plane is the tee's and the round's plane of symmetry and both meet it square, so the
+/// volume is half the whole's, which is integrated from no body.
+#[test]
+fn half_a_pipe_with_a_branch_takes_a_chord_round() {
+    let (pipe, branch, chord) = (20.0_f64, 8.0_f64, 3.0_f64);
+    let half = op(
+        &pipe_with_branch(pipe, branch),
+        &block([-130.0, -40.0, -40.0], [260.0, 40.0, 160.0]),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let rounded = chord_rounded(&half, chord);
+    assert_eq!(class(&rounded), Class::Solid);
+    let want = 0.5 * (tee_volume(pipe, branch) + chord_round_volume(pipe, branch, chord));
+    let got = vol(&rounded);
+    assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+}
+
+/// The volume a round `chord` wide adds where a branch of radius `branch` up from a pipe's axis
+/// meets the pipe of radius `pipe`, by the divergence theorem over the round and the two strips
+/// of cylinder under it, from no body. A ball of radius `r` outside both touches the branch in
+/// the direction `(cos t, sin t, 0)` from the branch's axis, its centre `branch + r` from that
+/// axis and `pipe + r` from the pipe's; `r` is where its two contacts are `chord` apart. All is
+/// smooth and periodic in `t`, so even steps, and the derivative of the trigonometric
+/// polynomial through them, converge at once (64 steps give what 256 do, to 1e-11).
+#[allow(clippy::cast_precision_loss)]
+fn chord_round_volume(pipe: f64, branch: f64, chord: f64) -> f64 {
+    const N: usize = 64;
+    let step = 2.0 * PI / N as f64;
+    let slope = |f: &[f64]| -> Vec<f64> {
+        let w = |k: usize| {
+            let sign = if k % 2 == 0 { 0.5 } else { -0.5 };
+            sign / tan(0.5 * step * k as f64)
+        };
+        (0..N)
+            .map(|i| (1..N).map(|k| w(k) * f[(i + N - k) % N]).sum())
+            .collect()
+    };
+    let curve_slope = |x: &[Vec3]| -> Vec<Vec3> {
+        let [a, b, c] = [|p: &Vec3| p.x, |p: &Vec3| p.y, |p: &Vec3| p.z]
+            .map(|of| slope(&x.iter().map(of).collect::<Vec<_>>()));
+        (0..N).map(|i| Vec3::new(a[i], b[i], c[i])).collect()
+    };
+    let ball = |t: f64, r: f64| {
+        let (sn, cs) = sin_cos(t);
+        let y = (branch + r) * sn;
+        let z = ((pipe + r) * (pipe + r) - y * y).sqrt();
+        let to = [
+            Vec3::new(cs, sn, 0.0),
+            Vec3::new(0.0, y, z) * (1.0 / (pipe + r)),
+        ];
+        (Vec3::new((branch + r) * cs, y, z), to, r)
+    };
+    let balls: Vec<_> = (0..N)
+        .map(|i| {
+            let t = step * i as f64;
+            let (mut lo, mut hi) = (0.0, pipe);
+            for _ in 0..80 {
+                let r = 0.5 * (lo + hi);
+                let (_, [a, b], _) = ball(t, r);
+                if r * (a - b).length() > chord {
+                    hi = r;
+                } else {
+                    lo = r;
+                }
+            }
+            ball(t, 0.5 * (lo + hi))
+        })
+        .collect();
+    // the round: the arc from contact to contact about each centre, the fill on the ball's far
+    // side, so outward is toward the centre
+    let round = integral(0.0, 1.0, |s| {
+        let (x, ds): (Vec<Vec3>, Vec<Vec3>) = balls
+            .iter()
+            .map(|&(c, [a, b], r)| {
+                let w = acos(a.dot(b));
+                let k = r / sin(w);
+                (
+                    c - (a * sin((1.0 - s) * w) + b * sin(s * w)) * k,
+                    (a * cos((1.0 - s) * w) - b * cos(s * w)) * (k * w),
+                )
+            })
+            .unzip();
+        let dt = curve_slope(&x);
+        (0..N)
+            .map(|i| {
+                let n = dt[i].cross(ds[i]);
+                let toward = n.dot(balls[i].0 - x[i]).signum();
+                step * toward * x[i].dot(n)
+            })
+            .sum()
+    });
+    // the strips under it, outward from the fill toward the cylinders' axes
+    let on_branch: f64 = balls
+        .iter()
+        .enumerate()
+        .map(|(i, &(c, [a, _], r))| {
+            let y = branch * sin(step * i as f64);
+            step * branch * ((c - a * r).z - (pipe * pipe - y * y).sqrt())
+        })
+        .sum();
+    let inside = |at: &[Vec3]| -> f64 {
+        let turn: Vec<f64> = at.iter().map(|p| scx_num::fmath::atan2(p.y, p.z)).collect();
+        let d = slope(&turn);
+        (0..N)
+            .map(|i| step * pipe * at[i].x * d[i])
+            .sum::<f64>()
+            .abs()
+    };
+    let foot: Vec<Vec3> = balls.iter().map(|&(c, [_, b], r)| c - b * r).collect();
+    let corner: Vec<Vec3> = (0..N)
+        .map(|i| {
+            let (sn, cs) = sin_cos(step * i as f64);
+            let y = branch * sn;
+            Vec3::new(branch * cs, y, (pipe * pipe - y * y).sqrt())
+        })
+        .collect();
+    (round - branch * on_branch - pipe * (inside(&foot) - inside(&corner))) / 3.0
+}
+
 /// The round of the same pipe closes on itself without a gap or a kink: at its seam the limits
 /// from both sides agree to 1e-9 in place and in normal (the cause of #25171 at the pin, whose
 /// fitted round had a kink of 1.7e-5 there).

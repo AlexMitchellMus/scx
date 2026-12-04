@@ -461,6 +461,8 @@ struct Enclosed {
     origin: Vec3,
     /// The box the feet's parameters were proved in, with the arcs about them.
     root: [Ivl; 4],
+    /// The box `root` is the only root in ([`station::Over::region`]), with the same arcs.
+    region: [Ivl; 4],
     q: Vec<Hom<Ivl>>,
     dq: Vec<Hom<Ivl>>,
     /// The points' Taylor coefficients from the fourth up (`FOURTH..KNOT_ORDER`), which bound a
@@ -989,6 +991,7 @@ fn knot(
         let e = Enclosed {
             origin,
             root: ov.root,
+            region: ov.region,
             q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
             dq: c.iter().map(|h| h.map(|s| s.at(1))).collect(),
             high: c
@@ -1213,13 +1216,19 @@ fn certify(
             Cert::Over(f64::INFINITY)
         };
     };
-    // the ends' sections are the span's: each end's feet in the box where the span's have one
-    // root
+    // the ends' sections are the span's, shown either way about. The end's root is in its root
+    // box: where that box is inside the span's region, it is the span's one root there. And the
+    // span's root at the end is in the span's root box: where that box is inside the end's
+    // region, it is the end's one root. A span shorter than its ends' boxes are wide (a run
+    // that starts a rounding before its spine does, row `PF912`) is only shown the second way
     let homes = breaks::homes(blend, x);
     let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
-        let one = [Ivl::from(1.0); 4];
-        breaks::carried(homes, breaks::homes(blend, at), e.root, one)
-            .is_some_and(|(root, _)| breaks::within(root, ov.region))
+        let end = breaks::homes(blend, at);
+        let lies = |to, from, root, region| {
+            breaks::carried(to, from, root, [Ivl::from(1.0); 4])
+                .is_some_and(|(root, _)| breaks::within(root, region))
+        };
+        lies(homes, end, e.root, ov.region) || lies(end, homes, ov.root, e.region)
     });
     if !on_branch {
         return Cert::Over(f64::INFINITY);

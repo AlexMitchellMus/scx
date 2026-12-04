@@ -1183,6 +1183,23 @@ fn a_span_over_a_spines_knot_is_not_proved() {
     ));
 }
 
+/// A span shorter than its ends' boxes are wide is proved: its own root is in the ends' regions,
+/// though the ends' boxes are not in its own (row `PF912`).
+#[test]
+fn a_span_of_a_rounding_is_proved() {
+    let b = square(1.0, Section::Circle, knotted(3));
+    let layout = b.layout();
+    let mut memo = super::SectionMemo::new();
+    for t0 in [0.1, 0.4, 0.7, 1.3] {
+        let t1 = t0 + 4.0 * f64::EPSILON;
+        let [p, q] =
+            [t0, t1].map(|t| super::knot(&b, layout, t, &mut memo, super::How::Certified).unwrap());
+        let rows = super::coefs(&p, &q);
+        let got = super::certify(&b, layout, &p, &q, &rows, 1.0, &mut memo);
+        assert!(matches!(got, super::Cert::Within(_)), "at {t0}");
+    }
+}
+
 /// The round at the foot of a post, whose normal planes each hold two balls, one either side
 /// of the post: rails that lead a station to the far one past `t = 0.5` give a run with two
 /// branches, and no span is proved from a section of one to a section of the other (row

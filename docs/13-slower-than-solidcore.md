@@ -204,6 +204,24 @@ first case makes 349 steps where it made 326; the others make 1 to 6 more.
 **Follow-up:** PF792 for that, PF755 for a cheaper certificate. The measurements are in research 88, "PF791 as
 built".
 
+### A refused closed saddle, marched knot by knot (PF791, 2026-12-04)
+
+Instructions of the whole case, main 1a6b1c8b4 against ae2b07e8a (PF791 merged).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join` | 2.02G | 57.4G | 28 times |
+
+**Where the time goes.** The march of the rails. The edge is a fitted intersection curve with 6990 knots inside
+the run, and each one now ends a step: 9409 steps where there were 252. The refusal
+(`blend_corner_End(AtSmooth)`) is the same, and comes after the march.
+
+**Ideas left.** Prove one span across several knots of a spine that is smooth enough there. Asking for the corner
+first doesn't work as it is: whether a run vanishes at an end is read from its rails, and some ends of this kind
+are turned into more edges to round, so the refusal isn't settled before the march.
+
+**Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
+
 ### Faces whose edges cross (PF560, 2026-12-04)
 
 Instructions of one flat mesh of the recorded body at a chord of 0.5% of its box diagonal, main f91acf12a
