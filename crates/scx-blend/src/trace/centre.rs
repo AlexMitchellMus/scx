@@ -19,7 +19,7 @@
 //! (`fillet_exact::rational::plane_section`). Here it is the second trace of a chain whose
 //! first one failed, so a chain that traces on its edges keeps its net.
 
-use scx_brep::{Brep, EdgeId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_curve::{Curve, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -113,22 +113,24 @@ pub(super) fn end_ball(
 }
 
 /// Where `run`'s rail leaves its face across the smooth seam onto the face of `next`, the
-/// link it joins at its edge's end `i` (`j` that end of `next`'s edge), within `reach` of
-/// `next`'s rail at that join (row `PF1006`): the crossing's certified spine parameter
-/// ([`crate::leave::leave`]) and the ball there. The roll-on piece past the seam (row
-/// `BL47b`) would run from the crossing to `next`'s rail at the join, no farther apart than
-/// the insert tells vertices apart by, so no piece can be built: the links meet at the
-/// crossing's section instead, as the pin's Join puts them. `None` where one rail does not
-/// end at the join and the other cross there, the rails' faces are not one shared and one
-/// across the seam, `next` does not reach its join in both rails, the rail's crossing is not
-/// read or is not that seam's, or it is farther than `reach`.
+/// link it joins at its edge's end `i` (`j` that end of `next`'s edge): the crossing's
+/// certified spine parameter ([`crate::leave::leave`]) and the ball there (rows `PF1006`,
+/// `PF1017`). The pin's Join (`join::rolled_sides`, solidcore-blend
+/// `fillet_corner/topology/join.rs`; `fillet_geom/p2.rs` at a Join whose mate lies on the face
+/// a rail rolled onto) takes the seam at the joint out of the edges between the two blends
+/// where one blend's rail rolls over it onto the face the other blend runs on: nothing stands
+/// between them there, so they meet in one section, the rolled rail's ball, however far from
+/// the vertex the crossing is. The links meet at the crossing's section, and no roll-on piece
+/// (row `BL47b`) is built between them. `None` where one rail does not end at the join and the
+/// other cross there, the rails' faces are not one shared and one across the seam, no edge at
+/// the joint's vertex lies between the crossed face and `next`'s, `next` does not reach its
+/// join in both rails, or the rail's crossing is not read or is not that seam's.
 pub(super) fn crossing_ball(
     body: &Brep,
     run: &Run,
     i: usize,
     next: &Run,
     j: usize,
-    reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, Point3)>, TraceError> {
@@ -152,21 +154,22 @@ pub(super) fn crossing_ball(
     let Some(across) = (0..2).find(|&m| theirs.get(m).is_some_and(|f| !faces.contains(f))) else {
         return Ok(None);
     };
-    let (Some(n), Some(&onto)) = (next.blend().supports().get(across), theirs.get(across)) else {
+    let Some(&onto) = theirs.get(across) else {
         return Ok(None);
     };
-    let (_, ts) = curve_of(body, next.edge())?;
-    let Some(&at) = ts.get(j) else {
-        return Ok(None);
-    };
-    let theirs_at = n.surface().point(n.rail().point(at));
-    // the crossing is between the bracket's ends: one farther than `reach` by more than the
-    // chord between them is too far, read before the certified crossing is (its cost)
-    let Some(s) = run.blend().supports().get(k) else {
-        return Ok(None);
-    };
-    let [p, q] = bracket.map(|t| s.surface().point(s.rail().point(t)));
-    if p.distance(theirs_at).min(q.distance(theirs_at)) - p.distance(q) > reach {
+    // the seam the rail rolls over is an edge at the joint between the crossed face and
+    // `next`'s face across (the pin's `rolled_sides`), read before the certified crossing is
+    // (its cost)
+    let edge = body
+        .edge(run.edge())
+        .ok_or_else(|| TraceError::NoEdge { edge: run.edge() })?;
+    let vertex = if i == 0 { edge.start() } else { edge.end() };
+    let seam =
+        |faces: Vec<FaceId>| faces.len() == 2 && faces.contains(&off) && faces.contains(&onto);
+    if !vertex
+        .edges()
+        .any(|e| seam(e.fins().map(|f| f.face).collect()))
+    {
         return Ok(None);
     }
     let l = match crate::leave::leave(body, run, k, i, bracket, true, budget, stop) {
@@ -175,7 +178,7 @@ pub(super) fn crossing_ball(
         Err(TraceError::NoCrossing { .. } | TraceError::Grazing { .. }) => return Ok(None),
         Err(cause) => return Err(cause),
     };
-    if !l.smooth() || l.onto() != onto || !(l.point().distance(theirs_at) <= reach) {
+    if !l.smooth() || l.onto() != onto {
         return Ok(None);
     }
     let [a, b] = l.t();
