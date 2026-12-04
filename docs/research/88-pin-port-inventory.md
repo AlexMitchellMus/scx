@@ -22439,6 +22439,46 @@ Tests added, in scx-sheetmetal `tests/meet.rs`, from the pin's `flat/tests.rs` c
 `the_edges_two_pieces_share_are_read_along_and_across_the_bend`.
 
 None removed. Cost: none on built routes (new functions). Sampled: none. Solidcore bugs: none.
+
+## local-make port slice 12 as built
+
+The corner-tail edits' history (#23414, the pin's `feature-sheet-metal` `flat/corner_tail.rs`,
+ledger rows `develop::corner_tail::*`) is in `scx_sheetmetal::corner_tail`:
+`set_back_past_with_history` and `retarget_corner_tail_with_history` return a `CornerTailEdit`,
+the edited outline with, for each segment of its outer loop, the input segments it came from.
+
+- A segment the edit does not touch has itself, whole. The side set back and the line past it
+  have themselves as `ParentPart::Part`; the bridge the step makes has none (`None`).
+- Taking back a step merges the three segments it consumes into the restored side: the run
+  already on the side's line whole, the step and its bridge part. The parents of the second
+  edit are read back through the first's.
+- A set past `MAX_PARENTS` (the pin's three slots) is unknown.
+
+Deviations from the pin:
+
+- One implementation. The pin has `set_back_past_impl` and `retarget_corner_tail_impl` with a
+  `trace` flag; here the parents are always kept and `set_back_past` and
+  `retarget_corner_tail` return the edit's outline. The extra work is one small vector per
+  segment of the loop.
+- `CornerTailParent { segment, part: ParentPart }` replaces `{ segment, whole: bool }`, and a
+  parent set is a `Vec` of at most `MAX_PARENTS` in place of three `Option` slots.
+- An `Outline` runs counter-clockwise, so the pin's tests' "reversed loop" cases are here the
+  mirrored panel: its side runs up where the pin's runs down.
+
+Mapping (`develop::corner_tail::` prefix): `identity`, `compose` -> the same names in
+`corner_tail.rs` (whole); `set_back_past_with_history`, `set_back_past_impl` ->
+`set_back_past_with_history` (whole); `retarget_corner_tail_with_history`,
+`retarget_corner_tail_impl` -> `retarget_corner_tail_with_history` (whole).
+
+Tests added, in scx-sheetmetal `tests/corner_tail.rs`, from the pin's unit tests:
+`a_corner_setback_reports_retained_trimmed_and_new_boundary_runs`,
+`restoring_a_corner_step_records_every_consumed_original_boundary`,
+`a_three_point_setback_reverses_the_new_bridge_parent_slot_with_its_contour`,
+`restored_parent_extent_flags_follow_both_contour_directions`.
+
+None removed. Cost: the plain edits now build the parent list too, one small vector per
+segment of the panel's outer loop (a handful of segments); nothing else on built routes.
+Sampled: none. Solidcore bugs: none.
 ## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
 
 Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spline face as a fillet by its iso curves: the rails are the boundary isos across one direction, each carrying a tangent outer-loop edge; the ribs are the isos at the domain ends and interior knots, each a degenerate point, a line, an arc (circular or near-circular) or a G1-G3 Hermite interpolant; the radius is constant when every rib agrees. When both directions read as a round, the smaller radius wins, else the direction the face is larger along. scx `identify` read only analytic rounds (cylinder, cone, torus, sphere) and refused NURBS faces as `NotAFillet::Kind`.
