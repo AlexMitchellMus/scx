@@ -949,22 +949,14 @@ fn blend_clean(
     if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
         return blend_turned_back(off, &turned, opts, cx);
     }
+    // a contact past its support's split, read before the blend: blended with the split out
+    // (rows `PF899`, `PF996`)
+    let mut budget = cx.budget();
+    if let Some(on) = crate::split_support::ahead(body, asks, opts, &mut budget, cx)? {
+        return crate::split_support::blend_merged(on, opts, &mut budget, cx);
+    }
     let before = cx.scratch.charged();
     let first = blend_placed(body, asks, opts, cx);
-    // a contact past its support's split: blended once more with the split out, on what the
-    // first blend left of the budget; if that is refused too the first refusal stands (row
-    // `PF899`, to be decided up front by row `PF996`)
-    if let Err(refused) = &first
-        && let Some(on) = crate::split_support::merged(body, asks, opts, refused, cx)
-    {
-        let mut budget = cx.budget();
-        budget.charge(cx.scratch.charged().saturating_sub(before))?;
-        return match crate::split_support::blend_merged(&on, opts, &mut budget, cx) {
-            Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
-            Ok(Some(made)) => Ok(made),
-            _ => first,
-        };
-    }
     // an end refused as crowded or as running out, where a closed face's own seam ends:
     // blended once more with such seams turned away, on what the first blend left of the
     // budget, and if that is refused too the first refusal stands (row `PF915`)
@@ -2872,23 +2864,28 @@ fn once_routed(
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
         if let CornerRoute::ViaSetback { event, why, .. } = route {
-            let fill = corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(
-                |cause| match cause {
-                    FillError::Hole(h)
-                        if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
-                    {
-                        InsertError::ViaSetback {
-                            vertex: *vertex,
-                            event: *event,
-                            why: *why,
-                        }
-                    }
-                    cause => InsertError::Fill {
+            let fill =
+                corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
+                    // a corner no fill takes: the pin builds no Setback there (`classify_setback`;
+                    // rows BL14g, PF1005)
+                    let via = InsertError::ViaSetback {
                         vertex: *vertex,
-                        cause,
-                    },
-                },
-            )?;
+                        event: *event,
+                        why: *why,
+                    };
+                    match cause {
+                        FillError::Hole(h)
+                            if h.row() == Some("BL14g") && h.kind() == ErrorKind::Unsupported =>
+                        {
+                            via
+                        }
+                        FillError::BelowG2 { .. } | FillError::UnlikeSections { .. } => via,
+                        cause => InsertError::Fill {
+                            vertex: *vertex,
+                            cause,
+                        },
+                    }
+                })?;
             fills.push((*vertex, fill));
         }
     }

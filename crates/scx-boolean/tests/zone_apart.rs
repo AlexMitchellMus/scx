@@ -167,8 +167,14 @@ fn two_pins_a_zone_apart_join_a_plate() {
                     // Open (PF605): the overlap a few units in its last places off a zone, in
                     // the turned pins one way round. One gap is measured several ways, each
                     // rounded its own way, and they disagree on which side of the zone it is.
+                    // The loops' writer reads an edge off a face past the zone, and its
+                    // certified distance straddles the zone: unproven, not a defect (PF1022).
                     let at_zone = k == 1 && !swap && d > 0.0 && (z - 1.0).abs() < 2e-11;
-                    if at_zone && made.as_ref().is_err_and(|e| e.starts_with("Defect(Loops")) {
+                    if at_zone
+                        && made
+                            .as_ref()
+                            .is_err_and(|e| e.starts_with("Unsupported(Pcurve"))
+                    {
                         open += 1;
                         continue;
                     }
@@ -192,7 +198,7 @@ fn two_pins_a_zone_apart_join_a_plate() {
 /// the turn (PF783).
 #[test]
 fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
-    let (mut fails, mut open, mut stray) = (Vec::new(), 0, 0);
+    let (mut fails, mut open, mut unproven, mut stray) = (Vec::new(), 0, 0, 0);
     for (k, turn) in Turn::all().iter().enumerate() {
         let slab = turn.block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
         let low = turn.block([-1.0, 0.0, 10.0], [2.0, 2.0, 2.0]);
@@ -204,13 +210,22 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
                     let made = union(&slab, first, swap).and_then(|b| union(&b, then, swap));
                     let case = format!("turn {k}, step {z} zones, {order}, swap {swap}");
                     // Open (PF605): the step within 1e-9 of one zone, in the turned frame. The pin
-                    // builds the one it was asked, exactly one, with both tops. Since main's
-                    // PF990 (12-04) a step 1e-10 under one zone may refuse in the loops too.
+                    // builds the one it was asked, exactly one, with both tops.
                     let at_zone = k == 1 && (z - 1.0).abs() < 1e-9;
-                    let tie =
-                        |e: &String| e.starts_with("Defect(Trace") || e.starts_with("Defect(Loops");
-                    if at_zone && made.as_ref().is_err_and(tie) {
+                    if at_zone && made.as_ref().is_err_and(|e| e.starts_with("Defect(Trace")) {
                         open += 1;
+                        continue;
+                    }
+                    // A step 1e-10 under one zone: since PF990 the two tops' front edges run
+                    // along each other, and in two of the four orders one top's plane takes
+                    // the other's edge, its certified distance straddling the zone: unproven,
+                    // not a defect (PF1022).
+                    if at_zone
+                        && made
+                            .as_ref()
+                            .is_err_and(|e| e.starts_with("Unsupported(Pcurve"))
+                    {
+                        unproven += 1;
                         continue;
                     }
                     let slack = match (k, z < 1.0 + 1e-9) {
@@ -242,6 +257,7 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
         }
     }
     assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
-    assert_eq!(open, 26, "the open rows");
+    assert_eq!(open, 24, "the open rows");
+    assert_eq!(unproven, 2, "the rows at the tie whose pcurve is unproven");
     assert_eq!(stray, 2, "the rows at the tie with a vertex left");
 }
