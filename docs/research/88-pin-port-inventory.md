@@ -8284,7 +8284,7 @@ The seven fillet fixes of the pin move PM1-8c (research 80), each with a truth t
 
 **#25646, Open.** A round on a leaning slot's end arc should name the wall's tip radius as `TooLarge{fits}`. scx does not round a lofted slot's top edges at any size or lean: an end arc alone stops undecided at its tangent ends, and the whole top loop fails its rail series near the arc's end (`Rail NoSeries`). Test ignored as Open.
 
-**#25385, Open.** The ledge twin's roll-over in one call (and where a corner of three picks loses its split) is not ported; scx refuses at V with `ViaSetback{Ball, Crowded}` (research 81 inventory class N). Both tests ignored as Open; `edge::may_cover` stays unmapped with it.
+**#25385, Open.** (12-04: the roll-over in one call is built, "PF901 group 9 as built"; only the corner of three picks is still open.) The ledge twin's roll-over in one call (and where a corner of three picks loses its split) is not ported; scx refuses at V with `ViaSetback{Ball, Crowded}` (research 81 inventory class N). Both tests ignored as Open; `edge::may_cover` stays unmapped with it.
 
 **Cost.** `instructions:u`, release, one pinned core.
 
@@ -12715,7 +12715,7 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 30 since group 8, which builds 22151 and three of PF840's rows.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 30 since group 8, which builds 22151 and three of PF840's rows, and 29 since group 9.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12729,7 +12729,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
 | 7. Tangent rollover | round slot r0-9 #25 | `Unrolled NotLine`, e23 | `session/tangent_rollover.rs:200, 808` | `overflow::plan_overflow` | M | |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` took planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | built | PF901 group 8 as built |
-| 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
+| 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | `rollover/ledge.rs` | built | PF901 group 9 as built |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
 | 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `fillet_corner/topology/end_corners.rs:430 make_degenerate_corner_topology`, from `fillet_executive/session.rs:10244` (traced; `tangent_end_rib` is not reached) | trace.rs `march`, `closing` | M | |
