@@ -19103,6 +19103,35 @@ Tests:
 - Removed: none.
 
 **Cost.** One map lookup per written face. The map is empty unless names are given. **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 5 as built (2026-12-04): a body's lumps on scx_brep::Brep
+
+This ports the pin's `solidcore-record` `brep/part.rs`. The pin's kernel `Body::lumps`, `Body::parts`, `Body::region_contacts` and `ops::join_pieces` stand on it. scx had none of them.
+
+- `Brep::material_regions` -> `scx_brep::Brep::lumps` (whole): the bounded solid regions, in id order.
+- `Brep::region_contacts` -> `scx_brep::Brep::region_contacts` (whole). It gives pairs of lumps by `RegionId`, each with the most they share (`Contact::{Vertex, Edge, Face}`), sorted. As in the pin, it includes the copies a producer writes when it keeps each solid closed on its own: edges of the same shape between vertices at the same points, and vertices at the same point.
+- `Brep::part` -> `scx_brep::Brep::part` (whole). The part is an edit of the body, so ids are kept and its `Changes` name what was removed. The kept lumps keep their voids. Faces with kept material on neither side are removed. The space sides that are left are joined across their edges into the shells of the outside and of the kept voids. A shell keeps its id where it bounds the same faces as before. Edges and vertices that nothing uses are removed.
+  - Nesting comes from the topology alone: each region's depth in faces from the outside. A solid's container is its nearest space neighbour, and a void's is its nearest solid neighbour. The pin reads nesting from its record's order instead.
+  - A lump nested under a removed lump lands in the nearest kept space around it. The pin puts it in the outside: `bug:part-island-under-removed-lump-placed-outside` (suspected).
+  - A removed lump with no space around it is refused with `PartError::Uncontained`. That is material that fills another lump's cavity face to face, and the pin refuses it too.
+- `compound` -> `scx_brep::compound` (whole). Bodies apart from each other become one body. The first body keeps its ids; each later body is appended and returns its `IdMap`. Fins keep their radial order.
+- `Renumber::{visit, get}` -> replaced: ids are kept, and `Changes` and `IdMap` say where things went. `part_uses` -> replaced by `Draft::remove_face`, which keeps the other fins in radial order.
+- `Brep::canonical`: not needed. scx ids are table slots kept across edits (01 §2.2), so there is no canonical record order to restore. A dense renumbering is `Brep::compact`.
+
+The corpus tests of `scx-pin-record` (`tree`, `open_corpus`) and its `open_count` and `heal_count` examples, plus `scx-bench`'s `step7_work`, read the corpus from the current pin (`08ddd4cd09`) instead of the 11-26 one.
+
+Tests added (`scx-boolean` `lumps`, on bodies the Boolean builds; closed-form volumes, point tests and the contract check):
+- `a_nested_island_and_its_shell_are_parts_each_with_its_own_cavity`
+- `blocks_sharing_an_edge_meet_at_it_and_part_into_blocks`
+- `blocks_sharing_a_corner_meet_at_a_vertex_and_part_into_blocks`
+- `bodies_apart_join_into_one_and_part_back`
+- `blocks_built_apart_that_touch_at_a_corner_meet_at_their_copies_of_it`
+- `a_part_is_of_lumps_only`
+- `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`
+
+Removed: none.
+
+**Cost.** New calls only; no existing path does added work. `part` is linear in the body's entities, plus one union-find over the space sides. **Sampled.** None: the operations are topological. **Solidcore bugs.** `part-island-under-removed-lump-placed-outside` (suspected, by reading).
 ## local-make port slice 1 as built (12-04): collinear path lines joined, upright on a square path
 
 Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin sweep routes scx-make's own `sweep` reaches today with a different answer.
