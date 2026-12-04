@@ -61,6 +61,16 @@ pub(crate) struct RolledOver {
     pub(crate) far: EdgeId,
 }
 
+/// [`decide`]'s answer: the sides that roll over, and those whose ball is off its face past
+/// a smooth far edge but whose face beyond is not proved to carry it (its offset by the ball
+/// folds, or is not proved unfolded): no ball of the asked size rolls on there (the pin
+/// refuses the size as without the roll-over).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Decided {
+    pub(crate) rolled: Vec<RolledOver>,
+    pub(crate) folded: Vec<RolledOver>,
+}
+
 /// The sides of edge `e`, rounded at `size`, that roll over (module docs); none where neither
 /// face has a smooth edge away from `e`, without reading the contact.
 ///
@@ -75,8 +85,8 @@ pub(crate) fn decide(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<RolledOver>, PlanError> {
-    let mut out = Vec::new();
+) -> Result<Decided, PlanError> {
+    let mut out = Decided::default();
     // a law's round, and a chamfer's, keep their faces (the pin rolls a constant round and a
     // chamfer of two offsets; the chamfer is not read here)
     if !(matches!(size, Size::Radius(_)) && section == Section::Circle) {
@@ -181,13 +191,16 @@ pub(crate) fn decide(
         };
         let surface = crate::geom::exact_net(beyond.surface())
             .map_or_else(|| beyond.surface().clone(), |(net, _)| net);
+        let side = RolledOver {
+            edge: e,
+            off: *f,
+            onto,
+            far,
+        };
         if offset_unfolded(&surface, d, uv_box, budget, stop)? {
-            out.push(RolledOver {
-                edge: e,
-                off: *f,
-                onto,
-                far,
-            });
+            out.rolled.push(side);
+        } else {
+            out.folded.push(side);
         }
     }
     Ok(out)

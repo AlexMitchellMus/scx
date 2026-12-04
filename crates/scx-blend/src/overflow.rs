@@ -40,7 +40,7 @@
 //! a join onto the next strip rolled off). Its round is the chain's traced face; a face beyond
 //! whose offset by the ball is not proved unfolded over the whole face (a convex ball larger
 //! than the cylinder it would roll inside) is not rolled onto, and the ball off its strip is
-//! refused as [`RollWhy::Rollover`].
+//! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over).
 //!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
@@ -166,6 +166,14 @@ pub enum RollWhy {
         /// The smooth edge.
         edge: EdgeId,
     },
+    /// The ball, off its face past a smooth edge, would roll over onto `face` beyond, whose
+    /// offset by the ball is not proved unfolded (a convex ball larger than the round beyond,
+    /// inside which it would roll): no ball of the asked size rolls on there (row `PF80`,
+    /// the pin's `carried`). A refusal of the asked size, not a step to come.
+    Folds {
+        /// The face beyond.
+        face: FaceId,
+    },
     /// Taking the blend's region away leaves more separate solids than the body had: what
     /// stood only on the part cut off (a boss on the corner of an end face) would be left
     /// loose (row `PF819`). A refusal of the asked size, not a step to come.
@@ -188,7 +196,10 @@ impl RollWhy {
     /// left to a later step.
     #[must_use]
     pub const fn refuses(self) -> bool {
-        matches!(self, Self::Loose { .. } | Self::OffFace { .. })
+        matches!(
+            self,
+            Self::Folds { .. } | Self::Loose { .. } | Self::OffFace { .. }
+        )
     }
 }
 
@@ -225,6 +236,10 @@ impl fmt::Display for RollWhy {
                 write!(f, "a rail does not end on the end face at the vertex")
             }
             Self::Short { .. } => write!(f, "the edge is too short for its end planes"),
+            Self::Folds { .. } => write!(
+                f,
+                "the face beyond the smooth edge does not carry the ball: its offset folds"
+            ),
             Self::Rollover { .. } => {
                 write!(
                     f,
