@@ -380,16 +380,7 @@ fn a_cube_on_a_cylinder_thinner_than_twice_the_wall_stays_solid() {
 fn a_pipe_with_a_chord_rounded_branch_shells_inward() {
     let (pipe, branch, chord, wall) = (20.0_f64, 8.0_f64, 3.0_f64, 2.0_f64);
     let body = pipe_with_branch(pipe, branch);
-    let above = |big: f64, r: f64| {
-        75.0 * PI * r * r
-            - integral(-0.5 * PI, 0.5 * PI, |a| {
-                // y = r sin a, so the ends are smooth
-                let (s, c) = sin_cos(a);
-                2.0 * r * r * c * c * (big * big - r * r * s * s).sqrt()
-            })
-    };
-    let tee = |big: f64, r: f64| PI * big * big * 240.0 + above(big, r);
-    assert!(rel(vol(&body), tee(pipe, branch)) < 1e-9);
+    assert!(rel(vol(&body), tee_volume(pipe, branch)) < 1e-9);
     let rounded = chord_rounded(&body, chord);
     let open = [
         plane_face(&rounded, [-120.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap(),
@@ -401,7 +392,7 @@ fn a_pipe_with_a_chord_rounded_branch_shells_inward() {
         .body;
     assert_eq!(class(&made), Class::Solid);
 
-    let sharp = tee(pipe, branch) - tee(pipe - wall, branch - wall);
+    let sharp = tee_volume(pipe, branch) - tee_volume(pipe - wall, branch - wall);
     let junction_length = |big: f64, r: f64| {
         integral(0.0, 2.0 * PI, |t| {
             let (s, c) = sin_cos(t);
