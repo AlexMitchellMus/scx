@@ -783,11 +783,11 @@ fn rod_leg_past_its_face_names_the_leg_that_fits() {
 }
 
 /// Pin #23874: a leg up a ball past its reach finds no toe, and the refusal names the
-/// largest leg with a toe found and its foot proved, just short of the antipode `2 ROD`
-/// away. A toe that far has run over the pole, where the face's parameters leave its
-/// domain, so that leg is refused as a toe off the face with the room up to the pole,
-/// `√2 ROD`, as the pin's toe check wraps only a periodic parameter. (A toe at the pole
-/// itself is not certified.)
+/// largest leg with a toe found and its feet proved. On a ball the proof's chain from the
+/// root to the toe (the pin's `prove_chain`) holds to a leg of about 0.42 of the radius:
+/// the pin's own proof of this case names 4.23 (probed on the pin), and before the chain
+/// was ported scx named 19.9, its feet proved but the toe not proved the leg gauge's.
+/// A bead at the leg named builds.
 #[test]
 fn ball_leg_past_its_reach_names_the_leg_that_fits() {
     let (body, edge, plate) = ball_on_plate();
@@ -803,21 +803,14 @@ fn ball_leg_past_its_reach_names_the_leg_that_fits() {
     let fit = refusal
         .largest_leg(mm(0.0))
         .unwrap_or_else(|| panic!("{err:?}"));
-    assert!(fit.mm() < 2.0 * ROD && fit.mm() > 1.99 * ROD, "{err:?}");
-    let err = run(
+    assert!(fit.mm() > 0.42 * ROD && fit.mm() < 0.43 * ROD, "{err:?}");
+    let bead = run(
         &body,
         rod_joint(edge, plate, legs(ON_PLATE, fit.mm())),
         Crown::Flat,
     )
-    .unwrap_err();
-    let BeadError::Refused(refusal @ BeadRefusal::ToeOffFace { .. }) = &err else {
-        panic!("{err:?}")
-    };
-    let room = refusal
-        .largest_leg(mm(0.0))
-        .unwrap_or_else(|| panic!("{err:?}"));
-    let pole = core::f64::consts::SQRT_2 * ROD;
-    assert!(room.mm() <= pole && room.mm() > pole - 1e-5, "{err:?}");
+    .unwrap_or_else(|e| panic!("{} fits: {e:?}", fit.mm()));
+    assert_solid(&bead.done.body);
 }
 
 #[test]

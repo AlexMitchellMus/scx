@@ -397,6 +397,24 @@ pub enum LoftRefusal {
         /// The common parameter.
         f: f64,
     },
+    /// A loft along a centerline whose pieces meet at a corner: they have to meet tangent.
+    CenterlineCorner {
+        /// The fraction of the centerline's length at the corner.
+        fraction: f64,
+    },
+    /// A loft along a centerline that does not reach section `section`'s plane.
+    CenterlineMissesPlane {
+        /// The section.
+        section: usize,
+    },
+    /// A centerline that meets section `section`'s plane at two places as near the section's
+    /// middle as each other (within the resolution).
+    CenterlineTie {
+        /// The section.
+        section: usize,
+    },
+    /// A centerline that does not meet the sections' planes in their order, one way along it.
+    CenterlineOrder,
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -527,6 +545,12 @@ impl LoftError {
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
             Self::Refused(LoftRefusal::NoTravel { .. }) => "birail_no_travel",
+            Self::Refused(LoftRefusal::CenterlineCorner { .. }) => "loft_centerline_corner",
+            Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
+                "loft_centerline_misses_plane"
+            }
+            Self::Refused(LoftRefusal::CenterlineTie { .. }) => "loft_centerline_tie",
+            Self::Refused(LoftRefusal::CenterlineOrder) => "loft_centerline_order",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Exhausted(_) => "exhausted",
@@ -808,6 +832,21 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::NoTravel { f: share }) => write!(
                 f,
                 "a two-rail sweep has no direction of travel at {share} of the rails' length"
+            ),
+            Self::Refused(LoftRefusal::CenterlineCorner { fraction }) => write!(
+                f,
+                "a centerline with a corner at {fraction} of its length: its lines and arcs have to meet tangent"
+            ),
+            Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(
+                f,
+                "the centerline does not reach the plane of section {section}: it has to cross or touch the plane of every section"
+            ),
+            Self::Refused(LoftRefusal::CenterlineTie { section }) => write!(
+                f,
+                "the centerline crosses the plane of section {section} at two places as near the section as each other"
+            ),
+            Self::Refused(LoftRefusal::CenterlineOrder) => f.write_str(
+                "the centerline does not run on from one section to the next: it has to meet the sections' planes in their order"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
