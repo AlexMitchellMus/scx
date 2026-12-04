@@ -21032,6 +21032,35 @@ The `RecoveryOps`/`OwnSolver`/`RailAdapter` trait seams, accessor seams and SMLi
 **Tests.** New file `crates/scx-blend/tests/rails_off_faces.rs`, eight tests ported from the pin's integration tests: `issue_2175` (closed chamfer rails refused at its smooth End, as the pin), `wr302` (rail back on its face beyond the boss, built), `issue_1024` (rail through a boundary vertex past the edge end, built), `issue_1467` (round just past the face, closed form), `wr631_cliff_overflow_choice` (stepped bar, closed forms; the crash and both-rims cases ignored as Open; the wholly-off case built to truth; the concave crash plus an unrelated convex overflow refused in either order). Removed: none. The pin's `p5/tests.rs` unit tests drive the `RecoveryOps` seams and are not portable.
 
 **Cost.** No library change. **Sampled.** None. **Solidcore bugs.** None (the wholly-off refusal is a refusal of a buildable case, not a wrong body).
+
+## blend-solver port slice 2 as built
+
+**Scope.** The widened blend files: `band_room.rs`, `round_room.rs`, `chamfer_side.rs` and `fillet_standard_solver/` (35 rows decided here); `law_corners.rs`, `touch_circle.rs`, `carried_face.rs`, `chain_seams.rs` and the `fillet_geom/` rows stay as they were (next slices).
+
+**Ported.** `chamfer_side::sides_kept_along_chains` and `runs_on` (#24995) as `scx_blend::sides_kept_along_chains` (re-exported with the pin's two constants, `SIDES_CHAIN_TURN` two degrees and `SIDES_LEAN_APART` 1e-9): each edge takes the face that leans more, and along a tangent chain (a shared vertex, a turn under two degrees by `scx_bodyq::turn_at`, a shared face) the side is set once by the first edge whose leans differ and carried on. The input is pairs of edge and leans, so the pin's length-mismatch refusal cannot arise.
+
+**Decided.**
+- `band_room` (14 rows): not needed. They are reached only from `band_room::band_room` and `law_fits_band`, which no non-test pin or app code calls.
+- `fillet_standard_solver` surface/surface solver (15 rows): not needed. It is reached only from `surface_surface_fillet`, whose rows are dead code.
+- `round_room::refused`: replaced by typed causes. `natural_interval`: not needed. `rounds_cross`: replaced by `touch` (`Cross`, PF711) and the checker's `loops_cross` (PF776).
+- `chamfer_side::widest_wedge_bound`: duplicate of `wedge::widest_wedge`.
+
+**Tests.** New `crates/scx-blend/tests/chamfer_sides_chain.rs`, on the pin's #24995 body (a cylinder of 40 by 60, its rim rounded 2, a notch of 4.8 cut 20 deep through the rim):
+- the five-edge chain on the notch's wall has two edges whose faces lean alike; facing up, no edge takes the wall, and facing down, every edge takes it;
+- reversing the order changes nothing, and a lone alike edge keeps its first face;
+- the pin's end-to-end chamfer test is ported but ignored as Open: even the equal chamfer of 1 along the chain stalls in the trace (`coord/test-gaps.md`).
+
+**Ruled 12-04 (WR-631).**
+- The concave round of 8 at the stepped bar's foot (7, 5) was built by the edge roll (row `LP1-NG2`, `on_edge`) as a ball rolled on the step's rim against the wall, its foot on the wall's plane at y = 5 + sqrt 39, above the wall's top: a lip of volume 1813.72. The edge roll now checks the ball's foot rail on the kept face, as the pin's `rolled_rails_on_their_faces` does (`scx_bodyq::curve_lies_on_face`). A foot proved outside the face's trim is refused by name, `RollWhy::OffFace { face }`, a refusal of the asked size. An undecided trim keeps the roll. `rails_off_faces::a_concave_round_past_both_rims_is_refused` is un-ignored and asserts the cause. The pin refuses it too (`ConcaveOverflow`).
+- The convex round of 4 at (10, 5): scx's build is kept (the pin's own cliff-overflow rule, exact). Recorded as `bug:cliff-overflow-round-into-wall-refused` in docs/12.
+
+Removed: none.
+
+**Cost.** `sides_kept_along_chains` is new code that no existing caller reaches. The edge roll adds one `curve_lies_on_face` test of one rail per roll it takes, which is a gap bound and a few trim cells. It runs before the Boolean union and costs much less than it.
+
+**Sampled.** None.
+
+**Solidcore bugs.** `cliff-overflow-round-into-wall-refused` (new, under "Differences by choice").
 ## nurbs port slice 1 as built (12-04): the held fit refined where it misses, points followed as the pin
 
 Area `nurbs` (brief area-port-1204), first slice. The pin's curve network (`nurbs::network`) fits every curve and every cross-boundary field in one common cubic space per direction, refined where a fit misses (#24605), checked at the quarter points and the midpoint of each span (#24831). scx keeps every curve exact (`scx_make::patch::gordon`, `across`), so the only fits are the derivatives across a held curve (`across::fit_across`). Before this slice that fit doubled every span until every quarter point was within `1e-4` of the derivative's largest size. It now follows the pin's refinement:
