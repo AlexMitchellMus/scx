@@ -1,0 +1,394 @@
+// Written for solidcorex. Apache-2.0.
+//! The answer from two NURBS patches' sides (row PF693): the curves along which a side lies on
+//! the other patch, the touches, and what crosses away from both. Every patch is biquadratic
+//! with closed-form answers, asked in both orders, in place and turned.
+
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::units::Accuracy;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Surface;
+
+use super::super::rim_curves::trace;
+use super::super::rims::normal;
+use super::super::{Branch, End, Ends, OnSurface, Rim, Traced, intersect, intersect_sampled};
+use super::rims::{Patch, TOL, floor, frames, line, near, patch, place, res, wall};
+use super::tpipe;
+use crate::SsiError;
+use crate::analytic::Contact;
+
+const ACC: [Accuracy; 2] = [Accuracy::ZERO; 2];
+
+fn ask(a: &Patch, b: &Patch) -> Option<Traced> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    trace([&a.0, &b.0], [&a.1, &b.1], ACC, res(), &mut budget, &stop).unwrap()
+}
+
+/// `check` of the step's answer, in place and turned and in both orders. The two orders have
+/// the same touches and the same `sides` curves along a side to the bit, up to the way a curve
+/// runs, and the marched curves before those from end to end.
+fn each(sides: usize, make: impl Fn(&Frame) -> [Patch; 2], check: impl Fn(&Frame, &Traced)) {
+    for f in frames() {
+        let [a, b] = make(&f);
+        let there = ask(&a, &b).unwrap();
+        let back = ask(&b, &a).unwrap();
+        for (pair, t) in [([&a, &b], &there), ([&b, &a], &back)] {
+            for b in &t.branches {
+                holds(pair, b);
+            }
+            check(&f, t);
+        }
+        let touches = |t: &Traced| t.touches.iter().map(|p| p.point).collect::<Vec<_>>();
+        assert_eq!(touches(&there), touches(&back));
+        assert_eq!(there.branches.len(), back.branches.len());
+        let marched = there.branches.len() - sides;
+        for (i, (p, q)) in there.branches.iter().zip(&back.branches).enumerate() {
+            if i < marched {
+                let [s, e] = [0.0, 1.0].map(|s| at(q, s));
+                ends_at(p, s, e, TOL);
+            } else {
+                assert!(p.curve == q.curve || *p.curve == q.curve.reversed());
+                assert_eq!(p.certificate.curve, q.certificate.curve);
+            }
+        }
+    }
+}
+
+fn at(b: &Branch, s: f64) -> Point3 {
+    let (lo, hi) = b.curve.knot_vector().ends();
+    let over = Extent1d::new(lo, hi).unwrap();
+    let [x, y, z] = b.curve.point(over.evaluate(s), Approach::Above).unwrap();
+    Point3::new(x, y, z)
+}
+
+/// A pcurve's image is the curve within its bound, and a crossing runs along `n_a x n_b`.
+fn holds(pair: [&Patch; 2], b: &Branch) {
+    let (lo, hi) = b.curve.knot_vector().ends();
+    let over = Extent1d::new(lo, hi).unwrap();
+    for k in 0..2 {
+        let OnSurface::Within(reach) = b.certificate.on_surface[k] else {
+            panic!("{b:?}");
+        };
+        assert!(reach <= b.certificate.curve.to_surfaces());
+        for i in 0..=32 {
+            let s = f64::from(i) / 32.0;
+            let p = pair[k].0.point(b.pcurves[k].point(over.evaluate(s)));
+            assert!((p - at(b, s)).length() <= reach.mm() + 1e-13);
+        }
+    }
+    if b.contact() == Contact::Transversal {
+        let n = |k: usize| -> Vec3 { normal(&pair[k].0, b.pcurves[k].point(over.mid())).unwrap() };
+        let along = at(b, 0.501) - at(b, 0.499);
+        assert!(n(0).cross(n(1)).dot(along) > 0.0);
+    }
+}
+
+/// The ends of `b` are `p` and `q`, either way round, each on the boundary `rim` allows.
+fn ends_at(b: &Branch, p: Point3, q: Point3, tol: f64) {
+    let (s, e) = (at(b, 0.0), at(b, 1.0));
+    assert!(
+        near(s, p, tol) && near(e, q, tol) || near(s, q, tol) && near(e, p, tol),
+        "{s:?} {e:?}"
+    );
+    let Ends::Open { start, end } = b.ends else {
+        panic!("{:?}", b.ends);
+    };
+    assert!(matches!((start, end), (End::Rim(_), End::Rim(_))));
+}
+
+/// A floor and a patch over `y` in `0..4` whose section `z` has the control values `c`, on the
+/// floor's side `y = 0`. The floor is wider: no side of one runs on along a side of the other.
+fn beside(f: &Frame, c: [f64; 3]) -> [Patch; 2] {
+    [
+        floor(f, [-1.0, 11.0], [-4.0, 0.0], 0.0),
+        patch(f, [0.0, 10.0], [0.0, 4.0], |i, j| {
+            [line([0.0, 10.0], i), line([0.0, 4.0], j), c[j]]
+        }),
+    ]
+}
+
+/// One side in common, along which the two cross, touch or run on: one curve from corner to
+/// corner, and nothing else.
+#[test]
+fn a_shared_side_is_one_curve() {
+    for (c, contact) in [
+        ([0.0, 2.0, 4.0], Contact::Transversal),
+        ([0.0, 0.0, 8.0], Contact::Tangent),
+        ([0.0, 0.0, 0.0], Contact::Tangent),
+    ] {
+        each(
+            1,
+            |f| beside(f, c),
+            |f, t| {
+                let [b] = &t.branches[..] else {
+                    panic!("{c:?} {t:?}");
+                };
+                assert_eq!(b.contact(), contact);
+                ends_at(b, place(f, [0.0; 3]), place(f, [10.0, 0.0, 0.0]), 1e-12);
+                let Ends::Open { start, end } = b.ends else {
+                    unreachable!()
+                };
+                assert_eq!([start, end], [End::Rim(Rim::Both); 2]);
+                assert!(b.certificate.curve.to_surfaces().mm() < 1e-2 * TOL);
+                assert!(t.touches.is_empty() && t.coincident.is_empty() && t.nodes.is_empty());
+            },
+        );
+    }
+}
+
+/// A wall standing in a floor: its foot, whose ends leave the wall's boundary alone.
+#[test]
+fn a_foot_inside_the_other_patch_ends_on_one_boundary() {
+    for f in frames() {
+        let (w, fl) = (
+            wall(&f, [2.0, 8.0], [0.0, 3.0]),
+            floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+        );
+        for (a, b, rim) in [(&w, &fl, Rim::A), (&fl, &w, Rim::B)] {
+            let t = ask(a, b).unwrap();
+            let [b] = &t.branches[..] else {
+                panic!("{t:?}");
+            };
+            ends_at(
+                b,
+                place(&f, [2.0, 0.0, 0.0]),
+                place(&f, [8.0, 0.0, 0.0]),
+                1e-12,
+            );
+            let Ends::Open { start, end } = b.ends else {
+                unreachable!()
+            };
+            assert_eq!([start, end], [End::Rim(rim); 2]);
+        }
+    }
+}
+
+/// `z = y^2 + x (k - x)` over `x` in `0..to`: its side `x = 0` touches the floor at the origin,
+/// and for `to` past `k` it crosses the floor along `y^2 = x (x - k)`, through `(k, 0, 0)`.
+fn saddle(f: &Frame, k: f64, to: f64) -> [Patch; 2] {
+    [
+        patch(f, [0.0, to], [-1.0, 1.0], |i, j| {
+            let x = [0.0, 0.5 * k * to, (k - to) * to][i];
+            let y = [1.0, -1.0, 1.0][j];
+            [line([0.0, to], i), line([-1.0, 1.0], j), x + y]
+        }),
+        floor(f, [-3.0, 5.0], [-4.0, 4.0], 0.0),
+    ]
+}
+
+/// A side that touches the floor and leaves it: one touch, and no curve.
+#[test]
+fn a_touch_alone() {
+    each(
+        0,
+        |f| saddle(f, 2.0, 1.0),
+        |f, t| {
+            assert!(t.branches.is_empty(), "{t:?}");
+            let [p] = &t.touches[..] else {
+                panic!("{t:?}");
+            };
+            assert!(near(p.point, place(f, [0.0; 3]), 2.0 * TOL.sqrt()));
+        },
+    );
+}
+
+/// The same with a crossing farther in: the search after the touch still finds it.
+#[test]
+fn a_crossing_beside_a_touch_is_found() {
+    each(
+        0,
+        |f| saddle(f, 2.0, 2.4),
+        |f, t| {
+            assert_eq!(t.touches.len(), 1, "{t:?}");
+            assert!(near(
+                t.touches[0].point,
+                place(f, [0.0; 3]),
+                2.0 * TOL.sqrt()
+            ));
+            let [b] = &t.branches[..] else {
+                panic!("{t:?}");
+            };
+            assert_eq!(b.contact(), Contact::Transversal);
+            // `y^2 = x (x - 2)` at `x = 2.4`.
+            let y = 0.96_f64.sqrt();
+            ends_at(
+                b,
+                place(f, [2.4, -y, 0.0]),
+                place(f, [2.4, y, 0.0]),
+                10.0 * TOL,
+            );
+        },
+    );
+}
+
+/// A sheet that meets the floor along its side and again at `y = 3`: the rest is searched after
+/// a stretch, one along which the two cross (`z = y (y - 3)`) and a tangent one
+/// (`z = y^2 (3 - y)`) alike.
+#[test]
+fn a_crossing_beside_a_side_is_found() {
+    for (c, contact) in [
+        (&[0.0, -6.0, 4.0][..], Contact::Transversal),
+        (&[0.0, 0.0, 16.0, -16.0], Contact::Tangent),
+    ] {
+        each(
+            1,
+            |f| {
+                [
+                    floor(f, [-1.0, 11.0], [-4.0, 6.0], 0.0),
+                    sheet(f, [0.0, 4.0], c),
+                ]
+            },
+            |f, t| {
+                assert_eq!(t.branches.len(), 2, "{t:?}");
+                assert!(t.touches.is_empty(), "{t:?}");
+                let mut found: Vec<(f64, Contact)> = t
+                    .branches
+                    .iter()
+                    .map(|b| {
+                        let y = (at(b, 0.5) - f.origin()).dot(f.y().as_vec());
+                        (y, b.contact())
+                    })
+                    .collect();
+                found.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let [side, far] = found[..] else {
+                    unreachable!()
+                };
+                assert!(
+                    side.0.abs() < 1e-9 && (far.0 - 3.0).abs() < TOL,
+                    "{found:?}"
+                );
+                assert_eq!([side.1, far.1], [contact, Contact::Transversal]);
+            },
+        );
+    }
+}
+
+/// The patch over `x` in `0..10` and `y` whose height has the Bezier values `c` along `y`.
+fn sheet(f: &Frame, y: [f64; 2], c: &[f64]) -> Patch {
+    let d = c.len() - 1;
+    let kv = |n: usize, [a, b]: [f64; 2]| {
+        KnotVector::new(n, [vec![a; n + 1], vec![b; n + 1]].concat()).unwrap()
+    };
+    let points = [0.0, 10.0]
+        .iter()
+        .flat_map(|&x| c.iter().enumerate().map(move |(j, &z)| (x, j, z)))
+        .map(|(x, j, z)| {
+            let p = place(f, [x, y[0] + (y[1] - y[0]) * j as f64 / d as f64, z]);
+            [p.x, p.y, p.z]
+        })
+        .collect();
+    let net = Net::new(2, d + 1, points).unwrap();
+    let n = NurbsSurface::new(kv(1, [0.0, 10.0]), kv(d, y), net, None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, y[0], 10.0, y[1]).unwrap(),
+    )
+}
+
+/// A wall through a floor has starts and neither a stretch nor a touch: no answer here.
+#[test]
+fn a_plain_crossing_has_no_answer_here() {
+    for f in frames() {
+        let (a, b) = (
+            wall(&f, [2.0, 8.0], [-1.0, 3.0]),
+            floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+        );
+        assert!(ask(&a, &b).is_none() && ask(&b, &a).is_none());
+    }
+}
+
+fn both(
+    a: &Patch,
+    b: &Patch,
+    budget: &Budget,
+) -> (
+    Result<Traced, SsiError>,
+    Result<(Traced, Option<Owed>), SsiError>,
+) {
+    let (mut p, mut q, stop) = (budget.clone(), budget.clone(), Stop::new());
+    let within = res().approx();
+    (
+        intersect(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut p, &stop),
+        intersect_sampled(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut q, &stop),
+    )
+}
+
+/// A pair `intersect` answers has that answer to the bit and owes nothing, at the same cost.
+#[test]
+fn a_proved_answer_is_kept() {
+    let f = &frames()[1];
+    let pairs = [
+        [
+            wall(f, [2.0, 8.0], [-1.0, 3.0]),
+            floor(f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+        ],
+        tpipe(),
+    ];
+    for [a, b] in pairs {
+        let (mut p, mut q, stop) = (Budget::unlimited(), Budget::unlimited(), Stop::new());
+        let within = res().approx();
+        let t = intersect(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut p, &stop).unwrap();
+        let (s, owed) =
+            intersect_sampled(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, &mut q, &stop).unwrap();
+        assert_eq!((t, None), (s, owed));
+        assert_eq!(p.used(), q.used());
+    }
+}
+
+/// Where `intersect` refuses and the sides answer, the answer is the sides' and owes
+/// `BoundaryCurve`.
+#[test]
+fn a_refused_pair_owes_the_boundary_curve() {
+    for f in frames() {
+        for [a, b] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
+            let (proved, sampled) = both(&a, &b, &Budget::unlimited());
+            assert!(proved.is_err(), "{proved:?}");
+            let (t, owed) = sampled.unwrap();
+            assert_eq!(owed, Some(Owed::BoundaryCurve));
+            assert_eq!(t.branches.len() + t.touches.len(), 1);
+        }
+    }
+}
+
+/// A sheet that touches the floor at a point inside both is refused alike by both calls.
+#[test]
+fn a_refusal_stands_where_the_sides_have_no_answer() {
+    let f = &frames()[0];
+    let bowl = patch(f, [-1.0, 1.0], [-1.0, 1.0], |i, j| {
+        let [x, y] = [i, j].map(|k| [1.0, -1.0, 1.0][k]);
+        [line([-1.0, 1.0], i), line([-1.0, 1.0], j), x - y]
+    });
+    let fl = floor(f, [-3.0, 3.0], [-3.0, 3.0], 0.0);
+    let (proved, sampled) = both(&bowl, &fl, &Budget::unlimited());
+    match proved {
+        Ok(t) => assert_eq!(sampled.unwrap(), (t, None)),
+        Err(e) => assert_eq!(format!("{:?}", sampled.unwrap_err()), format!("{e:?}")),
+    }
+}
+
+/// The budget and the stop end the step as they end `intersect`: no answer is tried past them.
+#[test]
+fn the_budget_and_the_stop_end_the_step() {
+    let f = &frames()[0];
+    let [a, b] = beside(f, [0.0, 0.0, 8.0]);
+    let (mut spent, stop) = (Budget::unlimited(), Stop::new());
+    let within = res().approx();
+    let call = |budget: &mut Budget, stop: &Stop| {
+        intersect_sampled(&a.0, &a.1, &b.0, &b.1, ACC, res(), within, budget, stop)
+    };
+    call(&mut spent, &stop).unwrap();
+    // The step is charged to the call's own budget: one unit short ends it.
+    call(&mut Budget::new(spent.used()), &stop).unwrap();
+    let out = call(&mut Budget::new(spent.used() - 1), &stop);
+    assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
+    stop.set();
+    let out = call(&mut Budget::unlimited(), &stop);
+    assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
+}
