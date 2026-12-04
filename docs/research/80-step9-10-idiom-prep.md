@@ -16785,7 +16785,7 @@ The first cut retried 4143 on its `RibTrace` refusal and built a second, 1.6 tim
 **Open.**
 
 - g2-oblique's truth, or a ruling that the pin's volume is wrong here, then off `KNOWN`.
-- 4143 (the pin builds it): its face 10 cut needs the wider net and its face 12 cut then refuses. Building it needs the face 12 cut found on the wider net, and the wider net made cheaper (reuse the rails' net's certified pieces, or run on only as far as the rib needs) before the `RibTrace` retry comes back.
+- 4143 (the pin builds it): its face 10 cut needs the wider net and its face 12 cut then refuses. Building it needs the face 12 cut found on the wider net, and the wider net made cheaper (reuse the rails' net's certified pieces, or run on only as far as the rib needs) before the `RibTrace` retry comes back. (12-04: built, research 88 "PF892 as built": the net is run on past both ends.)
 
 **What (first sitting, findings).** BL7n was split four ways (coordinator, 12-02). Slice a is the net end cut that PT12 left Open on g2-oblique. The first sitting found the cause and the pin's method and ran the method in scx as an experiment. No code lands: the experiment lifts nothing and moves five closed-form cases to Sampled, so the branch carries this section only. The temporary instrumentation is not committed.
 

@@ -6,10 +6,11 @@
 //! (`extend_before`/`extend_after` at a corner that is neither blending nor degenerate),
 //! by half the trace's own span (`surface_extension_factor`), and cuts the rib on that wider
 //! surface. Here the run is marched on from its last span's end with both rails on their
-//! supports continued ([`trace_past`]), by half its spans' run of the spine parameter and no
-//! further than the run's own limit there (the WR-609 reach, an arc's closing extension, a
-//! law's held span). The rails, their ends and every other part of the run stay as traced:
-//! only the spans and the blend's rails, over which the net is built, run on.
+//! supports continued ([`trace_past`]), by half the spine parameter its spans ran over as
+//! traced (however far it was run on past the other end since) and no further than the run's
+//! own limit there (the WR-609 reach, an arc's closing extension, a law's held span). The
+//! rails, their ends and every other part of the run stay as traced: only the spans and the
+//! blend's rails, over which the net is built, run on.
 //!
 //! [`trace_past`]: super::trace_past
 
@@ -27,11 +28,11 @@ use crate::chain::curve_of;
 /// the trace's span.
 const EXTENSION: f64 = 0.5;
 
-/// `run` with its spans marched on past its `end` (0 or 1, the module docs). `None` where
-/// there is nothing to run on: a closed-form run (its ends are its faces' edges), a run
-/// that closes on a vertex at that end, spans already at the run's limit, or a march that
-/// does not go on (its first station not solved, a fold, a stall); the net's cut then stands
-/// refused as it was.
+/// `run` with its spans marched on past its `end` (0 or 1, the module docs), `traced` being
+/// the run as it was before any end was run on. `None` where there is nothing to run on: a
+/// closed-form run (its ends are its faces' edges), a run that closes on a vertex at that
+/// end, spans already at the run's limit, or a march that does not go on (its first station
+/// not solved, a fold, a stall); the net's cut then stands refused as it was.
 ///
 /// # Errors
 ///
@@ -39,6 +40,7 @@ const EXTENSION: f64 = 0.5;
 pub(crate) fn past_end(
     body: &Brep,
     run: &Run,
+    traced: &Run,
     end: usize,
     tol: f64,
     budget: &mut Budget,
@@ -49,12 +51,13 @@ pub(crate) fn past_end(
         Err(_) => Ok(None),
         ok => ok,
     };
-    typed(march_past(body, run, end, tol, budget, stop))
+    typed(march_past(body, run, traced, end, tol, budget, stop))
 }
 
 fn march_past(
     body: &Brep,
     run: &Run,
+    traced: &Run,
     end: usize,
     tol: f64,
     budget: &mut Budget,
@@ -75,7 +78,10 @@ fn march_past(
         (1.0, *last, lim_hi)
     };
     let t0 = if end == 0 { lo } else { hi };
-    let want = t0 + dir * EXTENSION * (hi - lo);
+    let (Some(a), Some(b)) = (traced.spans.first(), traced.spans.last()) else {
+        return Ok(None);
+    };
+    let want = t0 + dir * EXTENSION * (b.t()[1] - a.t()[0]);
     let limit = if (want - lim) * dir > 0.0 { lim } else { want };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);

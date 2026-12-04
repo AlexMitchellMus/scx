@@ -160,6 +160,50 @@ certificate for the surface (PF755 step 2).
 
 **Follow-up:** PF792, PF755. The measurements are in research 88, "PF791 as built".
 
+### A round whose net is run on past both ends (PF891, 2026-12-04)
+
+Instructions of the operation alone, branch `pf892`. Before, scx refused the case.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `4143-fillet-notch-rim-on-bspline-ramp#3` | 14.3G | 27.2G, refused | 142.5G, built | 10.0 |
+
+**Where the time goes.** Three nets are certified in turn: over the rails, with the trace run on past one end, and
+with it run on past both. The first two are refused when an end face's cut does not fit, and the next starts
+from nothing. In a profile of the case, taken when the third net was longer than it is now, 46% is the series
+arithmetic of the nets' certificates (`scx_surface::blend::net::ser`) alone. How the rest divides was not measured.
+
+**Ideas left.** Keep the spans proved for one net in the next, which is the same net and more. Run on past both ends
+at once, as solidcore does, which saves the second net. Find that the cut does not fit before the net is
+certified. None has been tried.
+
+**Follow-up:** PF755 for a cheaper certificate. The measurements are in research 88, "PF892 as built".
+
+### A round on the larger end of a circle loft (PF717, 2026-12-04)
+
+Instructions of the operation alone, user mode, release, one pinned core, main 365ed9321 against branch `pf717`.
+solidcore is 08ddd4cd09. To measure again: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=15858`, counting round the call of `scx_blend::blend_with`; for solidcore, the same round the
+call in the recorder's `pin_run` (`record --all fillets`).
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `15858-round-circle-loft-larger-end-rim#3` | 659M | 980M | 997M | 1.49 / 1.51 |
+
+It was just under the limit, and is now just over it.
+
+**Where the time goes.** The rim laps the cut of the loft's closed net, so the round is solidcore's sampled trace
+(`Owed::TraceAtSeam`). The time was not split by stage. The change is that the net now has its period, and the
+round runs on the net itself, where it ran on an unrolled copy.
+
+**What was tried.** The certified trace and net, which the period makes possible. They hold, but cost 41.2G, 63
+times solidcore.
+
+**Ideas left.** None for the sampled trace: a profile of it comes first.
+
+**Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
+"PF717 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -247,6 +291,23 @@ seam (`AtSeam`).
 **Ideas left.** None known that tells these from the radial holes that now build, before the round is made again.
 
 **Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
+
+### Shells that try a bridge (PF87, 2026-12-04)
+
+Instructions of the whole case, part 1 of PF87 against part 2. Two readings of one case differ by up to 1.5M
+at start-up, so the change is given as the shell's own.
+
+| Case | Before | Now | The shell's own rise |
+|---|---|---|---|
+| a box with a rounded top edge r 3, open at its top, 5.5 mm thick | 3.6M | 4.9M | 1.3M |
+| the same with a hole down through the round, 5.5 mm thick | 9.7M | 10.5M | about 1M |
+| the same with the hole, 3.5 mm thick | 9.7M | 10.6M | about 1M |
+
+**Where the time goes.** The open face is bridged by shelling the body with that face closed, then cutting the
+opening through (research 88, "PF87 as built, part 2"). Here the closed shell is refused as well. It runs only
+after the shell as asked was refused, and only beside a round whose crest is on the open face.
+
+**Ideas left.** An exact early test that the closed shell can't build. None is known that is cheaper than trying.
 
 ## Known, not accepted
 
