@@ -12790,7 +12790,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
 | 5. Concave crease trim | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. The last stops first at `End(AtSmooth e11)`, v8 | `trim_sheet_into`, its concave `adds` (inf); `blend_corner/end.rs:281` | crease.rs, crease_trim.rs, both convex only | L | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
-| 7. Tangent rollover | round slot r0-9 #25 | `Unrolled NotLine`, e23 | `session/tangent_rollover.rs:200, 808` | `overflow::plan_overflow` | M | |
+| 7. A ball that touches beyond a narrow arc (listed as a tangent rollover; the pin rolls nothing here) | round slot r0-9 #25 | built since 12-04 ("PF900 as built"). It was `Unrolled NotLine`, e23 | `fillet_exact/rational.rs:448` (`plane_section`) | `trace/centre.rs` | S | PF900 |
 | 8. Cusp roll-over on a cone | 22151 #5 | `RailsCross`, v12. The second pass lies on a cone, and `cusps()` takes planes and cylinders | `blend_corner/rollover.rs:101`; ops `blend.rs:1790`; `topology/brep/p5.rs:2750` | `rollover/cusp.rs` | M to L | |
 | 9. Ledge roll-over | 10876 r0-5 #3 | `End(AtSmooth e72)`, v46 | `blend_corner/rollover.rs:133`; `fillet_corner/p1.rs:1292, 2394` | rollover.rs `concave` | L | |
 | 10. A rib past its end face | boss tilt 40 root round #3 | `PastFace`, e5 on f8: 0.698 mm past | `fillet_geom/p5.rs:2101` (inf) | handoff.rs `extend`, geom.rs `EndBox` | M | PF897 |
@@ -13050,24 +13050,74 @@ A refusal does a part of what main did for the same ask (main went on to build t
 - PF915: where a post's seam comes down to the cusp (a post whose wall was joined with the slot's end by the Boolean), the first turn is refused, `blend_via_setback` (`Crowded`). Measured by PF917 below: the pin is wrong there.
 - PF916: chamfers asked with a round or a setback at such a cusp are refused; they could be built in turns.
 
+## PF915 as built (2026-12-04)
+
+Builder PF915, branch `pf915`.
+
+**What was wrong.** On PF889's slot and post, a seam of the post's wall that comes down to a cusp is a fourth edge at the vertex where the blend ends. scx refused: `ViaSetback` with `Crowded` for the rims and the arc, and for all four, and `Corner` with `End(RunsOut)` for the foot alone. Both name the seam's own vertex.
+
+**What changed** (`scx-blend` `insert.rs` `blend_with`, `seam_pieces.rs` `off_crowded_ends`). After such a refusal, and only where a closed face's own seam ends at the vertex it names, that seam is turned away and the asks are blended once more. The seams at the other crowded ends of the asks are turned in the same pass.
+
+- *Trigger.* `Crowded { vertex }`, `ViaSetback { vertex, why: Crowded }` and `Corner { vertex, kind: End(RunsOut) }`. The third is wider than a crowded vertex, and the foot alone needs it.
+- *Where it goes.* Into the widest gap that is clear of both the face's features (`Region::Features`) and the blend's own band (`scx-brep` `seam_room_beside`). The band is what is within the ask's size of an asked edge that bounds the face, or of the end of one that only ends there. Taking the gap first and testing the band afterwards refused the seam at y = +10, though the post's outer side was free.
+- *Once.* If the second blend is refused, the first refusal stands. Both blends are on one budget, and running out or being stopped in the second is what is returned. To charge the first, a refused blend now notes its work on the scratch. The short scans for full rounds before a blend are still not charged.
+- **The result's seam has moved.** It stays where it was turned to, as for #24554: a caller that asks where the wall's seam is gets another place than it gave. The seam's edge and the face keep their ids.
+- The turned wall's pcurves are exact to 1.1e-14, so they record no distance (PF800).
+
+**The pin has no such turn.** It builds a corner with the seam in it, and that corner is wrong or refused on two of the four bodies (`bug:turned-over-chamfers-at-a-seam-built-together`). So the corner was not ported.
+
+Equal chamfers of 1. Faces, edges and vertices in brackets.
+
+| Post's wall | Asked | Pin | scx |
+|---|---|---|---|
+| one face, seam far from the cusps | rims and arc | 16220.360346449 (10, 22, 14) | the same (10, 22, 14) |
+| | all four | 16230.653924441 (11, 25, 16) | the same (11, 25, 16) |
+| one face, seam down y = -10 | rims and arc | refused, `NoRoom` | 16220.360346449 (10, 22, 14) |
+| | all four | 16234.139541423, wrong (15, 34, 21) | 16230.653924441 (11, 25, 16) |
+| one face, seam down y = +10 | rims and arc | 16220.360346449 (10, 21, 13) | the same volume (10, 22, 14) |
+| | all four | 16230.653924441 (11, 24, 15) | the same volume (11, 25, 16) |
+| two faces, an edge down each cusp | rims and arc | 16220.360346449 (13, 27, 16) | the same volume (13, 25, 14) |
+| | all four | 16234.139541423, wrong (16, 36, 22) | 16230.653924441 (14, 28, 16) |
+
+- The foot alone is 16296.972916842 in both, on all four bodies.
+- By two distances the pin was run on the two-face wall and on the far seam only. All four, 1 and 0.5: 16258.663748 and 16256.919616, the second the truth. 0.5 and 1: 16258.430745 and 16257.218277, the same.
+- The two-face bodies are made differently. scx's is cut through, so the post's top and the ground are halved too. There is no own seam there, and scx blends it without a turn.
+- With the post notched beside the cusps, at x = 30 the seam still finds a gap, and all four are the truth less the notch. At x = 26 there is no room, and the first refusal stands.
+
+**Cost**, in work units by two distances of 1. A second blend is run, so these are about twice the far seam's.
+
+| Asked | Seam far | Seam down y = -10 | Seam down y = +10 |
+|---|---|---|---|
+| rims and arc | 394 | 774 | 751 |
+| foot | 780 | 1554 | 1554 |
+| all four | 496 | 859 | 859 |
+
+**The corpora** (342 `fillets` calls, 295 `blend_replay` cases). Twelve calls have a refusal of the trigger's kind.
+
+- Four have a seam at the vertex and blend a second time. All four build, at 82 units for the first blend and 192 in total, about 1 ms. They are one blend, the root rounds of the fin on a tube whose seam lies in the fin's side.
+- Eight have no own seam there. They cost one look of about 1 microsecond and no second blend.
+- No call blends twice and is still refused.
+- Three rows of `blend_replay` rise from `End(RunsOut)` to built truth, since their own input is built now (table below). The fourth case, `..._stays_refused_at_0_93`, which the pin refuses, is refused still, now at the fin's top. No row of `fillets` moves.
+
+| Row (`tangent_rollover.rs`) | Closed form | scx | Off by |
+|---|---|---|---|
+| `a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form#-0.62_0.5` | 23751.826556326 | 23751.826556405 | 7.9e-8 |
+| the same, `#-0.62_0.85` | 23751.961620247 | 23751.961620356 | 1.1e-7 |
+| `a_fin_top_round_whose_seam_lies_in_the_fin_s_side_rolls_over_the_root_rounds` (radius 1) | 23752.033410958 | 23752.033410958 | 0 |
+
+- The pin has no recorded volume for them. Its tests hold the volume the round adds to 2e-9 of the closed form.
+- The input with its root rounds, the blend that is tried again, is 23751.739187507 in scx and by an independent closed form (the fin and its two fillets as plane areas, times the height).
+- The 7.9e-8 and 1.1e-7 are inside the row's 1e-6 but outside the pin's 2e-9, and are not from the turn. With the fin at y = 1 and y = 2, where no seam is near, the round of 0.5 is off by 7.8e-8 and 7.6e-8. The two edges where the torus meets the root rounds are 1e-8 to 2e-8 off their pcurves there and record no distance, so the volume isn't closed onto them (PF818).
+
+**Left.** One rim asked alone is refused (`End(RunsOut)`) where it meets the end's arc, even with the seam far from the cusps. The pin builds it on all four bodies, at 16258.185307180. A parity gap of its own.
+
+**Tests** (`turned_over_sides.rs`, seven new): the seam at either cusp by three maps, three pairs of distances and three sets of edges; the ids, the place and the pcurves' distances; a post at both ends; the narrow gap; the one budget; the wall in two faces; the same refusal where no seam ends, unchanged. `a_refused_turn_is_refused` had the seam at a cusp, which builds now, and has the notched post instead. No test was removed. Sampled: no new site.
+
 ## PF917 as built, with PF915 measured (2026-12-04)
 
 Builder PF917, branch `pf917`.
 
-**PF915, the pin on that body.** The slot and post of PF889 with the post's wall in two faces, their seams at the two cusps (four edges at each). Run on the current pin. Its own check passes every body in the table.
-
-| Chamfers | Pin, seams at the cusps | Pin, seam on the far side |
-|---|---|---|
-| all four edges, equal 1 | 16234.139541 (22 faces) | 16230.653924, the truth (16 faces) |
-| all four, 1 and 1 | 16234.139541 | 16230.653924 |
-| all four, 1 and 0.5 | 16258.663748 | 16256.919616 |
-| all four, 0.5 and 1 | 16258.430745 | 16257.218277 |
-| the rims and the end's arc only, equal 1 (the first turn) | 16220.360346 | 16220.360346 |
-| the foot only, equal 1 | 16296.972917 | 16296.972917 |
-
-- The pin is wrong there: `bug:turned-over-chamfers-at-a-seam-built-together`. Its first turn alone is right, so it must be the second it refuses (inferred, not traced). It then builds the edges together, as its source says it does where a turn is refused.
-- scx refuses at the first turn (`Crowded`). The vertex is an End with three other edges: the foot, the seam and the wall's edge below. Nothing more was done on the four edges together.
-- Left, as PF915's remainder: the rims and the arc alone are a parity gap. The pin builds them right, and scx refuses them as above.
+**PF915, the pin on that body.** Corrected with PF915: this record first set the pin's figures for the post's wall in two faces beside scx's refusal on the wall in one face. They are two bodies. The table under "PF915 as built" says which is which.
 
 **PF917, the chamfers' Mixed corner removed.** Nothing had reached it since PF889.
 - `insert.rs`: `once_mixed`. Its caller calls `once_routed`.
@@ -14120,6 +14170,22 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **Sampled.** None new, two fewer. Solidcore bugs: none.
 
+## PF900 as built (2026-12-04)
+
+Branch `pf900`, on top of "PF901 group 11 as built" and measured against it. `round-slot-back-wall-across-a-rounded-groove-r0-9#25` goes from refused to built. No other row of the fillets and blend_replay corpora changes.
+
+**Cause.** The inventory had this as a tangent rollover. It is the slot of group 11 with a ball of 0.9 on the groove's round of radius 1, so the ball's centre runs along an ellipse a tenth as wide as the edge's. The plane square to e23 at its middle does hold a ball, but the ball touches the cylinder beyond the narrow round (`StartsOutside`). The link became an `Overflow::Off`, and that has no plan for a curved edge (`Unrolled NotLine`). In the pin, printing from `roll_over_tangent_edges` shows three rounds (e27, e23, e14) and no rail rolled over an edge, and a debugger stops in `fillet_exact::rational::plane_section`, called from the exact fillet of a spine. So the pin takes the centre's conic here, as for group 11.
+
+**What was built.** `traced_off` takes `StartsOutside` as one more first error that the retry on the centre conics follows. Group 11's conditions hold unchanged: no run past an end, an ellipse between a plane and a cylinder, balls that agree at the joins within the trace's tolerance, and the first error otherwise. No tolerance and no `Owed` tag was added.
+
+**Results.** The volume is 7931.9094903770. The pin's is 7931.909490377, and a separate quadrature of the ball's envelope, converged over three grids, gives 7931.909490377. `scx_check::check` at `Scope::Full` calls the body a solid with no finding, and leaves 11 face pairs undecided (`SsiRefused`), of two kinds:
+
+- `Procedural`, 10 pairs: one face is a procedural blend surface, for which the intersection has no patch enclosure yet. 0-4 #25 has the same 10 pairs. 0-2 #25 has 14 of this kind, as it has one more blend face.
+- `Unresolved`, 1 pair, only on r0-9: the groove's round (cylinder, radius 1) and the round along e27 (cylinder, radius 0.9). The box left over is 1.4e-4 wide and its point is 8.4e-5 from the vertex the two faces share. They have no edge in common near it. The test neither proved nor excluded a crossing there.
+
+`tests/centre_conic.rs` gets a second jog, an arc of 0.4 rad with a ball of 0.6. Without the change its trace is `StartsOutside`, and two of the three tests fail.
+
+**Cost.** Of the 980 cases of fillets, blend_replay and booleans, only r0-9 costs over 1% more. The call takes 7.31G against the pin's 1.835G (docs/13). Five fillets cases that stay refused rise by about 1.6M to 1.7M instructions each, from one more trace: four `18823-chain-and-wall-window` cases by 0.3%, and `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` by 0.8%. The cases that were already built keep their cost, within 0.4%.
 ## PF924 as built (2026-12-04)
 
 **What was missing.** `t_fillets` judged a call with a truth by the case's own tolerance, often 1e-3 relative, and never against the pin. 3369 turned 5.4e-5 wrong and stayed `truth` (PF923).
