@@ -20078,3 +20078,26 @@ The sheet route costs one foot drop per sheet face, at the joint's middle.
 **docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## curve port slice 4 as built (12-04): the circle certificate
+
+Area port, curve; PT902's certificate part. 17 ledger rows (674 pin lines): 15 `ported` (562), 2 `replaced` (112). The four proof-work credit rows stay `not needed`. `Near::of` was mapped to `scx_bodyq::reach::Near::of` by its name alone; it is this module's.
+
+- **`scx_nurbs::circle_deviation::hausdorff_about_circle(a, ia, b, ib, circle)`** (new) is the pin's: a certified bound of the Hausdorff distance between two curves that both run along one circle, whatever their parameterisations. Each curve is compared with the circle (`F = x² + y² - r²` as a ratio of Bernstein polynomials, halved by de Casteljau), the two through it by their ends' chord. Its constants are the pin's: `MAX_LEVEL` 20, `MAX_ITEMS` 2^13, `R_MIN` 1e-90, `FLOOR` 1e-150, the halving test's 1.0625 and 4.
+- **Against the pin:**
+  - The Bezier points come from `scx_nurbs::length`'s span blossoms with their rounding (`gamma(9p + 3)` of the span's size), where the pin inserted knots and decomposed (`gamma(12 (I + 1))` of twice the size). One extraction serves the length bracket and this one.
+  - Unclamped knots are taken. A knot repeated past the degree cannot occur (`NurbsCurve::new` refuses a curve that breaks).
+  - A degree past the pin's `MAX_DEGREE` (17) gives no bound: the binomials `C(2p, k)` are then not all exact.
+  - Refusals are typed (`CircleDeviationError`: `Radius`, `Axes`, `Range`, `Overflow`). No bound is `Ok(None)`, as the pin.
+  - No proof-work hook (`_with_work`, `observe`, the credits): the caller's budget counts work.
+- **`Curve::proved_near`** (`scx_curve::proximity`) takes it where the tubes do not reach: two pieces of which one is a circle and both are circles or NURBS curves (a circle through its NURBS form). The pin took it for its spline forms when one curve was a circle, under proof work.
+- **Cost** (instructions:u on one core, `pt43_truth`):
+  - `a_nurbs_quarter_circle_is_near_the_circle`: 576M to 1.9M.
+  - `concentric_circles_are_near_past_the_gap_only`: 50.7M to 7.6M.
+  - `an_arc_is_within_its_sagitta_of_its_chord`: 1.62M to 1.76M (+9%, a certificate tried where the tubes then halve).
+  - The new arc-and-cubic test: 12.9G to 16.8M. Without the certificate its 8-span cubic is not proved at all.
+  - The other eight tests: within 0.3%.
+- **Tests:**
+  - `scx-nurbs/tests/circle_deviation.rs`, 10 tests. Nine port the pin's module tests (an arc against itself, concentric arcs, arcs turned, an arc and a cubic along it, no bound past a half turn, the interior knot, a radius below `R_MIN`, an underflowing offset, the weights' scale, sub-ranges). The pin's interior-knot test now checks that `NurbsCurve::new` refuses such a curve. One is new: an unclamped quadratic is bounded as its clamped twin.
+  - `scx-curve/tests/pt43_truth.rs`: `an_arc_and_a_cubic_along_it_are_near_by_the_circle_certificate`, both ways, at twice the sampled distance; not below it.
+  - Removed: none.
