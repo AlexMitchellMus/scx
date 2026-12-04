@@ -18932,6 +18932,36 @@ Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` ar
 
 **Sampled.** None. The crossings are bisected on the exact pcurves, as `band` already did. **Solidcore bugs.** None.
 
+
+## bodyq port slice 1 as built (2026-12-04): open stretches, the flush angle and the separating cylinder
+
+**What the pin does.** Three pieces scx's body queries lacked. `edge_contacts::open_stretches` (#24184, #24198): the stretches of a contact's run that a third body leaves open, read by cutting the run at the third body's faces and asking each piece's middle (stepped into the contact's air where it lies on the boundary). `side_by_side` (#23935): flush faces must be parallel within the kernel's angle, not only the other edge on the plane. `contact::analytic_separating_cylinder_certifies_disjoint` and its helpers (#23563): a cylinder of one body's cylindrical faces that keeps one body inside and the other outside proves a flush peg in its bore apart.
+
+**What scx does now.**
+- `scx_bodyq::edge_contacts::open_stretches(body, run, gap, air, tol, cx)`: the run cut at `pick`'s face depths, each piece's middle classified (`classify_point`, `Region::is_solid`), a boundary middle stepped twice the coincidence along the unit air. Neighbouring open pieces join; a stretch no longer than `tol` is dropped; the gap is interpolated. Refuses an unusable tolerance, a non-finite run and a zero air. `EdgeOnFace` and `FlushEdges` carry `air`.
+- `side_by_side` checks the flush faces' normals within `cos(PARALLEL_ANGLE_RAD)` (the pin's `ANG_TOL_RAD`), and returns `FlushEdges` itself.
+- `scx_bodyq::contact::cylinder` (new module): `candidates`, `inside`, `outside` (planar faces through `plane_outside`), `box_radii`, `cylinder_radii`, `edge_radii` (line, circle and ellipse in closed form, other curves by their certified box), `ellipse_2d_radius_bounds`, `origin_to_segment_2d`. `interiors` tries each candidate in both orders after the separating plane. Where the pin bounds a NURBS face by its pieces' boxes, scx bounds it by the face's certified box (`Face::bounding_box`); a face that box cannot clear goes on to its surface's own bound as in the pin. The tolerance is the coincidence, the same one scx's separating plane uses.
+
+Mapping:
+- pin `query::edge_contacts::open_stretches` -> `scx_bodyq::edge_contacts::open_stretches` (whole)
+- pin `query::edge_contacts::side_by_side` (#23935 angle) -> `scx_bodyq::edge_contacts::side_by_side` (whole)
+- pin `query::contact::CylSpec::{radial_uv, radial_vec, radial_dist}` -> `contact::cylinder::Cyl::*` (whole)
+- pin `query::contact::{ellipse_2d_radius_bounds, origin_to_segment_2d}` -> same names in `contact::cylinder` (whole)
+- pin `query::contact::aabb_radial_bounds` -> `contact::cylinder::box_radii` (whole)
+- pin `query::contact::face_nurbs_radial_bounds` -> `contact::cylinder::box_radii` on `Face::bounding_box` (duplicate of the face's certified box)
+- pin `query::contact::{candidate_separating_cylinders, body_inside_cylinder, body_outside_cylinder}` -> `contact::cylinder::{candidates, inside, outside}` (whole)
+- pin `query::contact::analytic_separating_cylinder_certifies_disjoint` -> `contact::interiors` candidate loop (whole)
+- pin `solidcore_ops::edge_contacts::Body::open_stretches` (area ops) is left to the ops owner; the kernel function it wraps is ported.
+
+**Results.** A peg flush in its bore, and in a ring's bore, are now `Interiors::Disjoint` (were `Undecided`, after which `scx-boolean` interference asked the Boolean for the shared volume). An oversized or off-axis dowel stays not-disjoint, as in the pin.
+
+**Tests.** New in scx-bodyq: edge_contacts `a_corners_air_points_halfway_between_the_face_and_the_rising_face`, `a_third_part_standing_on_a_corner_cuts_its_run_and_one_clear_of_it_does_not`, `a_part_lying_over_a_butt_joint_cuts_it_from_above`, `a_run_passing_a_body_clear_of_it_is_open_however_close_the_tolerance_asked`, `an_air_direction_counts_for_its_way_only_whatever_its_size`, `a_blocker_thinner_than_the_tolerance_cuts_the_run_and_one_beside_it_does_not`, `a_thin_blocker_in_the_corner_of_large_parts_cuts_the_run`, `a_cut_end_takes_the_runs_gap_along_it`, `faces_meeting_at_an_angle_on_one_edge_are_not_flush` (the pin's ops tests); interiors `a_peg_flush_in_its_bore_is_proved_apart_by_the_bores_cylinder`, `a_peg_flush_in_a_rings_bore_is_proved_apart`, `a_peg_wider_than_its_bore_is_never_called_apart`, `a_dowel_in_its_bore_is_apart_and_one_oversized_or_off_axis_is_not` (the pin's coaxial dowel); two unit tests in `contact::cylinder`. None removed.
+
+**Cost.** instructions:u, one pinned core, whole test. A case the cylinder cannot prove (`a_peg_wider_than_its_bore_is_never_called_apart`): 362.98M without the stage, 363.18M with it (+0.06%). Where it proves the peg apart it replaces the caller's Boolean shared-volume ask. `open_stretches` has no scx caller yet.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Left for the next slice.** `query::planar_disjoint::planar_interiors_disjoint` is ledgered `replaced`, but scx does not do that job today: tests/interiors.rs ignores tenon-in-slot (pin Yes) and crossing bars, rings sharing a wall and a sunk tenon (pin No). It is ported as bodyq slice 2.
 ## curve port slice 2 as built (12-04): a curve offset in a plane
 
 Area port, curve. 29 ledger rows (890 pin lines): 175 `ported`, 715 `replaced`. Also 10 `length_bound` rows set back to `partial` (coordinator 12-04): the circle-arc closed form, the tangent-cone bound, `MAX_PIECES = 1 << 16` and the best bracket reached are still to port.
