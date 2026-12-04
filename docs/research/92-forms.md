@@ -1,8 +1,9 @@
-# 92. Forms (`scx-forms`): planned, deferred
+# 92. Forms (`scx-forms`): the parity port, and what is deferred
 
-Status: decided 12-04, left for later. The owner chose the scope and the crate name on 12-04 and asked
-for the work to be recorded so it can be picked up later. Nothing here is scheduled. The pin row is
-PF858.
+Status: decided 12-04. The pin's Forms geometry is ported now, as part of parity, so that scx can stand in
+for solidcore's Forms. What is deferred is application-level Forms code (a subdivision body, an editor)
+that scx's policy would place in a feature-family crate: that is recorded here to pick up later. The pin
+row is PF858.
 
 ## 1. What it is
 
@@ -28,8 +29,11 @@ Size, from the ledger (`88-data/pin_fn_ledger.tsv`, all not-ported on 12-04):
 
 ## 2. Decisions (12-04)
 
-- **Scope: the pin's geometry only.** A subdivision body or editor beyond the pin is out of scope. If it is
-  ever wanted, it would be a feature-family crate built on top of `scx-forms`.
+- **Scope: everything the pin has, now.** All of the pin's Forms code needed for parity is ported, so scx can
+  replace solidcore's Forms.
+- **Deferred:** application-level Forms code that is not in the pin (a subdivision body built from kernel
+  operations, an editor). Under scx's policy it would be a feature-family crate on top of `scx-forms`. It
+  is left for later and is the open part of this document.
 - **Name: `scx-forms`,** a new **core** crate in `layers.txt` after `scx-surface` and before `scx-ssi`. It
   is not listed under `[family]`. It is the lowest legal slot, because surface replacement matches on
   surface kinds. The precedent is `scx-teeth`, a core crate beside the `scx-gears` family.
@@ -49,7 +53,7 @@ Size, from the ledger (`88-data/pin_fn_ledger.tsv`, all not-ported on 12-04):
 Not to be confused: the pin's `eval/form.rs` is the exact NURBS form of an analytic surface. It is
 already ported in `scx-curve`/`scx-surface` and is not Forms.
 
-## 4. First steps when picked up
+## 4. Order of the port
 
 1. Move `scx-make`'s private `patch::coons::net` down into `scx-nurbs-surface`, so that Forms' fill and
    `patch` share one Coons net (one implementation per behaviour). `scx-blend`'s bicubic `coons` is a

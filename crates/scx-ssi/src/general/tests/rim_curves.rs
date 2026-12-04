@@ -418,10 +418,11 @@ fn a_refused_pair_owes_the_boundary_curve() {
     }
 }
 
-/// A trough that touches the floor along a line inside both is refused alike by both calls: its
-/// sides only say where that line starts.
+/// A trough that touches the floor along a line inside both has no answer from the sides: they
+/// only say where that line starts. The call's answer is the tangent curve pass's
+/// (tests/tangent.rs).
 #[test]
-fn a_refusal_stands_where_the_sides_have_no_answer() {
+fn the_sides_have_no_answer_for_a_line_inside_both() {
     let f = &frames()[0];
     let trough = patch(f, [-1.0, 1.0], [-1.0, 1.0], |i, j| {
         [
@@ -431,8 +432,10 @@ fn a_refusal_stands_where_the_sides_have_no_answer() {
         ]
     });
     let fl = floor(f, [-3.0, 3.0], [-3.0, 3.0], 0.0);
+    assert!(ask(&trough, &fl).is_none());
     let (proved, sampled) = both(&trough, &fl);
-    assert_eq!(sampled.unwrap_err(), proved.unwrap_err());
+    assert!(proved.is_err(), "{proved:?}");
+    assert_eq!(sampled.unwrap().1, Some(Owed::TangentTrace));
 }
 
 /// The budget and the stop end the step as they end `intersect`: no answer is tried past them.

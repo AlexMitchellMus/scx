@@ -120,7 +120,15 @@ pub fn offset_faces(
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. },
             )))),
-        ) => Err(crate::closes::named(body, asks, cx).unwrap_or(e)),
+        ) => {
+            let found = match &e {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+                    faces.as_slice()
+                }
+                _ => &[],
+            };
+            Err(crate::closes::named(body, asks, found, cx).unwrap_or(e))
+        }
         made => made,
     }
 }
@@ -310,6 +318,26 @@ fn extended(
     let aim = body.resolution().approx().mm();
     let done = replaced_on_nets(body, asks, aim, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
+    // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
+    // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
+    // rebuilds its offset faces before the merge (`scx_local::resolve_crossing_loops`).
+    let planes: BTreeSet<FaceId> = done
+        .body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.loops().len() > 1)
+        .map(Face::id)
+        .collect();
+    let done: Done<scx_local::Replaced> =
+        match scx_local::resolve_crossing_loops(&done.body, &planes, cx)
+            .map_err(|e| replaced(body, asks, e, budget))?
+        {
+            Some(r) => {
+                let changes = done.changes.then(r.changes, &r.body, |o| o);
+                let work = done.report.work.saturating_add(r.report.work);
+                Done::new(r.body, changes, Report::empty(work))
+            }
+            None => Done::new(done.body, done.changes, Report::empty(done.report.work)),
+        };
     Ok(Done::new(
         done.body,
         done.changes,

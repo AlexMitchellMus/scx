@@ -1457,7 +1457,7 @@ fn ready(
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
                 let at_v = tv.get(end).copied();
-                if let Some(cap) = crate::corner::cap(body, plan, v, e)
+                if let Some(cap) = crate::corner::smooth_cap(body, plan, v, e)
                     && let Surface::Plane(p) = &cap.plane
                     && cap.spokes.iter().any(|s| Some(s.t) != at_v)
                 {

@@ -101,7 +101,7 @@ pub(crate) fn free_cap(
     }
     match walls(body, plan, (v, e), c.others(), supports) {
         Some(Walls::Plane(on)) => {
-            return corner::cap_by(body, plan, v, e, corner::Next::One, Some(on))
+            return corner::cap_by(body, plan, v, e, corner::Next::One, corner::CapOn::End(on))
                 .filter(|cap| proved(body, e, cap))
                 .map(Some)
                 .ok_or(on.face);
@@ -796,7 +796,16 @@ fn turn_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<([EdgeId; 2], [Cap
     if !(corner::plane_round(body, a) && corner::plane_round(body, b)) {
         return None;
     }
-    let caps = [a, b].map(|e| corner::cap_by(body, plan, v, e, corner::Next::InLoop, None));
+    let caps = [a, b].map(|e| {
+        corner::cap_by(
+            body,
+            plan,
+            v,
+            e,
+            corner::Next::InLoop,
+            corner::CapOn::Square,
+        )
+    });
     let [Some(ca), Some(cb)] = caps else {
         return None;
     };

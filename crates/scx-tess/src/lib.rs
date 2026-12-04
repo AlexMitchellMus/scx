@@ -13,6 +13,10 @@
 //! names the rest in [`PlanStats`]; [`PreviewBudget`] bounds a preview's triangles; a mesh
 //! is moved rigidly by [`Mesh::transformed`].
 //!
+//! Display guides ([`mesh_with_guides`], the pin's guided charts): a display mesh of a body
+//! of spline rectangles whose triangle sides run along given paths, for a profile drawn on
+//! a Forms skin.
+//!
 //! The planar constrained Delaunay triangulation under them is public as
 //! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
@@ -24,6 +28,7 @@ mod edge;
 mod error;
 mod face;
 mod grid;
+mod guided;
 mod mesh;
 mod preview;
 mod shape;
@@ -33,8 +38,9 @@ mod tolerance;
 mod wire;
 
 pub use edge::{EdgeSamples, sample_edge};
-pub use error::{TessDefect, TessError, TessRefusal, TessUnsupported};
+pub use error::{ChartFault, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 pub use face::{plan, tessellate, tessellate_faces};
+pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, mesh_with_guides};
 pub use mesh::{EdgePolyline, Mesh};
 pub use preview::PreviewBudget;
 pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
