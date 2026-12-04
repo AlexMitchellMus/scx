@@ -17634,3 +17634,26 @@ Equal rounds are unchanged: their axes meet, and their ellipse is kept. An asked
 Block (10, 5) now refuses after the section is built, at the trim, rather than in the setback solve: +6%, a third of the pin's refusal.
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
+
+## PF941 slice 1 as built (2026-12-04): a hit past a face's uv box is no contact
+
+**Cause.** In the 11 near-coincident-boxes cases of PF941 (brep-conformance), b's faces lie up to 1e-5 from a's, exactly at the resolution, and b's edges run past a's faces by just over the reach. `intersect_curve` takes a hit that is past the face's uv box by up to the tolerance onto the box's side, with its uv clamped there. The face's region test then reads that uv `Near` its rim. But the hit is more than the reach from the clamped point and from every boundary entity, so `contact::ef` read it as a defect (`NearWithoutBoundary`). All 74 such refusals across the 40 near-coincident-boxes cases are this case, and all are in `ef` (`vf` never meets it). This is research 74 §78's finding.
+
+**Change.** In `ef`, a `Near` hit with no boundary entity near it, whose `surface(uv)` is farther from the hit than the reach, is past the face and makes no contact. Any other `Near` hit with nothing near is still the defect. No new constant. This is scx's own route.
+
+**Result.**
+- c9bc03df1c67d591 and dbdf7af7224bb68e build their unions and commons in both orders as one box each, with a clean check, within 7.6e-6 of the truth (the boxes' overlap). That is inside the resolution times the area, 1.1e-3.
+- Their differences are slabs as thick as the resolution (up to 3.3e-4 mm³). They are refused, `ThinnerThanResolution`, as `MR1q` rules (74 §106; 88 `BB1`).
+- The pin returns them empty, losing the slab (docs/12 `boxes-a-hair-apart-difference-empty`, ruled 12-04: the refusal stands). The pin's union and common each return the first operand.
+- The other nine cases now stop in the imprint walk (`Trace`):
+  - Most have a section piece that runs along a face's own boundary edge 1e-5 off it, with both ends merged on that edge's vertices. That is PF990's rule, to be merged when it lands.
+  - The rest come down to one decision per near-coincident plane pair (slice 2: the pin's rule, to be ported).
+- No case of the 40 builds less: runner operations built go from 144 to 152.
+
+**Corpus.** A side-channel log wherever the rule skips a hit. In the tests of scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (1934), it fires 25 times: 24 in the new test and once in `ops_cases::a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`. There the bore 1.25e-5 inside the rim, formerly a known `NearWithoutBoundary`, now builds at its closed form (volume, area and one shell), so it leaves the known list. Blessing every corpus (booleans, fillets, blend, step, offset, cadir, defeature, sketch, p21) changes no count file.
+
+**Tests.** `boxes_a_hair_apart::blocks_a_hair_apart_unite_and_meet_within_the_resolution`: c9bc and dbdf, union and common both ways within the resolution times the area with the contract check, and the differences refused `ThinnerThanResolution`. It fails on main (`NearWithoutBoundary`).
+
+**Order dependence.** The pin returns the first operand for both union and common. scx's union and common differ by order by up to 7.6e-6, each within the resolution of the truth (c9bc: a | b is 68.943753095, b | a is 68.943745520, against 68.943753096).
+
+**Sampled.** None. **Solidcore bugs.** `boxes-a-hair-apart-difference-empty` (new).

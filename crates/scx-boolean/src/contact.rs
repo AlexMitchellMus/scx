@@ -791,6 +791,13 @@ fn ef(
                         )
                         .owing(touch, side, e),
                     ),
+                    // A hit past the face's uv box by up to the reach has its uv clamped
+                    // onto the box's side (`intersect_curve`), which reads `Near` the rim
+                    // there. Where `surface(uv)` then lies farther from the hit than the
+                    // reach, the hit is past the face, not on its boundary, and no boundary
+                    // entity is near for that reason (research 74 §78, PF941: a box edge
+                    // 1.00025e-5 past a near-coincident face's corner, just beyond reach).
+                    Near::Clear if point.distance(fc.surface().point(uv)) > reach + gap => {}
                     Near::Clear => return Err(near_without(fside, f)),
                 }
             }

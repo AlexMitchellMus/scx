@@ -1640,14 +1640,11 @@ fn a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom() {
         }
     }
     // Rows proposed in research 81's "PR1j as built"; the sub-reach -5e-6 `LooseSpan` is
-    // cleared by PR1i's touch rule (04 12-01).
+    // cleared by PR1i's touch rule (04 12-01), and -1.25e-5's `NearWithoutBoundary` by a hit
+    // past a face's uv box being no contact (PF941).
     log.expect_known(
         &[],
         &[
-            (
-                "z -6, offset -0.0000125, seam [1.0, 0.0, 0.0] Subtract",
-                "NearWithoutBoundary",
-            ),
             (
                 "z -6, offset 0.0000101, seam [1.0, 0.0, 0.0] Subtract",
                 "Trace",
