@@ -260,15 +260,15 @@ fn on_wall_plane(b: &Brep, axis: usize) -> Vec<[f64; 2]> {
 
 /// The pin blends the two foot edges in two passes, the one earlier in the body's edge list
 /// first (`SeparateEndGroups::build`), and builds the second round's cap into the opening's
-/// wall flush with it, while the first cap stays a face of its own beside its wall (row
-/// `PF993`). scx builds the later round's (the larger edge id's) cap into its wall: the
-/// wall then runs from the plate's bottom up to the cap's top, the other cap stands on its
-/// wall, and the counts are the pin's, in both orders, and at 5, where each floor spoke is
-/// the whole rim.
+/// wall flush with it, while at 5, where each floor spoke is the whole rim, the first cap
+/// stays a face of its own beside its wall (row `PF993`). scx builds the later round's (the
+/// larger edge id's) cap into its wall: the wall then runs from the plate's bottom up to the
+/// cap's top, the other cap stands on its wall, and the counts are the pin's, in both orders.
+/// (Short of the rim both caps go into their walls, row `PF1018`:
+/// [`caps_on_split_spokes_are_both_built_into_their_walls`].)
 #[test]
 fn the_later_rounds_cap_is_built_into_its_wall() {
     for (kind, s, counts) in [
-        (Kind::Round, 2.0, [16, 41, 26]),
         (Kind::Round, 5.0, [16, 39, 24]),
         (Kind::Chamfer, 5.0, [16, 39, 24]),
     ] {
@@ -556,5 +556,81 @@ fn foot_blends_build_beside_a_curved_face_their_box_test_cannot_clear() {
             12_900.0 + extra + 20.0 * kind.area(2.0),
             &format!("{kind:?}"),
         );
+    }
+}
+
+/// The pin's `post_foot_blends_at_a_triangular_opening`: the opening a right triangle with
+/// its right angle at the post's corner, its legs along the opening's two walls there.
+fn post_foot_triangle() -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{Region, Segment, Span};
+    let doc = Document::default();
+    let p = [
+        Point2::new(10.0, 10.0),
+        Point2::new(15.0, 10.0),
+        Point2::new(10.0, 15.0),
+    ];
+    let sides = (0..3)
+        .map(|i| Segment::line(p[i], p[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let span = Span::new(Length::from_mm(-1.0), Length::from_mm(5.0));
+    let cut = made::extrude(&region, &frame, span, &doc).unwrap().body;
+    combine(&post_foot(false), &cut, BooleanOp::Subtract)
+}
+
+/// Where each floor spoke splits the rim (any size short of 5), the pin builds both caps into
+/// their walls (row `PF1018`): the triangular opening, the pin's own test at 4.2, and the
+/// square one read from its record, at 2, 3, 4.2 and 4.99, all have both caps in their walls
+/// and no vertex where the post's foot met the opening, the walls meeting along one edge
+/// from the plate's bottom to the caps' tops. Counts measured with the pin's own build:
+/// 15/39/25 for the square, 14/36/23 for the triangle (one wall fewer). The volume is the
+/// plate and post less the opening with the section along both 10-long foot edges.
+#[test]
+fn caps_on_split_spokes_are_both_built_into_their_walls() {
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+    for (triangle, kind, s, counts) in [
+        (false, Kind::Round, 2.0, [15, 39, 25]),
+        (false, Kind::Chamfer, 4.2, [15, 39, 25]),
+        (true, Kind::Chamfer, 4.2, [14, 36, 23]),
+        (true, Kind::Round, 4.2, [14, 36, 23]),
+        (true, Kind::Round, 2.0, [14, 36, 23]),
+    ] {
+        for reverse in [false, true] {
+            let b = if triangle {
+                post_foot_triangle()
+            } else {
+                post_foot(true)
+            };
+            let mut es = foot_edges(&b);
+            if reverse {
+                es.reverse();
+            }
+            let built = run(&b, &[kind.ask(&es, s)]).unwrap();
+            let what = format!("{kind:?} {s} triangle {triangle} reverse {reverse}");
+            // the triangle takes half the square's 5 x 5 x 4 from the plate
+            let base = if triangle { BASE + 50.0 } else { BASE };
+            assert_vol(&built, base + 20.0 * kind.area(s), &what);
+            let got = [
+                built.faces().len(),
+                built.edges().len(),
+                built.vertices().count(),
+            ];
+            assert_eq!(got, counts, "{what}");
+            for axis in [0, 1] {
+                let wall = on_wall_plane(&built, axis);
+                assert!(
+                    wall.len() == 1 && near(wall[0], [0.0, 4.0 + s]),
+                    "{what}: {wall:?}"
+                );
+            }
+            assert!(!has_vertex(&built, [10.0, 10.0, 4.0]), "{what}");
+        }
     }
 }

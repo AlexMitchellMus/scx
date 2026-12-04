@@ -24,6 +24,7 @@ mod imprint_curves;
 mod interference;
 mod intersect;
 mod join;
+mod lumps;
 mod mass_memo;
 mod merge;
 mod nodal_mass;

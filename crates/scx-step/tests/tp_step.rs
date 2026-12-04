@@ -872,6 +872,143 @@ fn a_band_round_its_axis_with_no_seam_edge_is_its_cylinder() {
     }
 }
 
+/// A wall of radius 5 from z 0 to 10 about z with no seam edge, its rims one closed edge
+/// each, and `windows` through it, each by its corners (angle in degrees, unwrapped, and
+/// height), its sides rulings and arcs about z: an open shell of one face (pin
+/// `topology_tests::wall_file`).
+fn wall_with_windows(windows: &[&[(f64, f64)]]) -> Exchange {
+    let (radius, deg) = (5.0, PI / 180.0);
+    let at = |angle: f64, z: f64| {
+        [
+            radius * fmath::cos(angle * deg),
+            radius * fmath::sin(angle * deg),
+            z,
+        ]
+    };
+    let mut w = W::default();
+    let foot = ring_edge(&mut w, [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], radius);
+    let top = ring_edge(
+        &mut w,
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        radius,
+    );
+    // Outward: the foot runs +u, the top -u.
+    let (f, t) = (w.oe(foot, true), w.oe(top, false));
+    let mut bounds = vec![w.bound(&[f], true, true), w.bound(&[t], false, true)];
+    for corners in windows {
+        let vs: Vec<u64> = corners.iter().map(|&(a, z)| w.vertex(at(a, z))).collect();
+        let mut oes = Vec::new();
+        for i in 0..corners.len() {
+            let j = (i + 1) % corners.len();
+            let ((a0, z0), (a1, z1)) = (corners[i], corners[j]);
+            let oe = if a0 == a1 {
+                let e = w.line_edge((vs[i], at(a0, z0)), (vs[j], at(a1, z1)), true);
+                w.oe(e, true)
+            } else {
+                // An arc about z, counter-clockwise from the lower angle.
+                let (lo, hi) = if a0 < a1 { (i, j) } else { (j, i) };
+                let k = w.circle([0.0, 0.0, z0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], radius);
+                let e = w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", vs[lo], vs[hi]));
+                w.oe(e, a0 < a1)
+            };
+            oes.push(oe);
+        }
+        bounds.push(w.bound(&oes, false, true));
+    }
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(radius)));
+    let face = w.face(&bounds, surface, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('windows',(#{open}))"));
+    w.file(&[model])
+}
+
+/// [`wall_with_windows`]'s wall, built as a sheet: its area is the wall's `2 pi r h` less
+/// each window's `r (a1 - a0) (z1 - z0)` (`cut`, each window's angles in degrees and heights).
+#[track_caller]
+fn wall_built(windows: &[&[(f64, f64)]], cut: &[([f64; 2], [f64; 2])]) -> Built {
+    let s = built(&wall_with_windows(windows));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let holes: f64 = cut
+        .iter()
+        .map(|([a0, a1], [z0, z1])| 5.0 * (a1 - a0) * PI / 180.0 * (z1 - z0))
+        .sum();
+    near(sheet_area(&s), 2.0 * PI * 5.0 * 10.0 - holes);
+    s
+}
+
+/// Pin #25089 (`a_band_whose_windows_together_cover_every_angle_gets_its_seam_through_one`):
+/// two windows overlapping in angle, one from -100 to 100 degrees at z 2 to 4, one from 80 to
+/// 280 at z 6 to 8, so no ruling from rim to rim misses both. The seam runs along a ruling
+/// through one window: from the foot up to it, and on from its top to the rim. The foot, the
+/// top and the window's two arcs are split, and two seam edges are added: 2 + 2 + 6 + 4 + 2
+/// edges and 2 + 2 + 8 + 2 vertices, the pin's counts. Truth: the area less the windows.
+#[test]
+fn a_band_whose_windows_together_cover_every_angle_gets_its_seam_through_one() {
+    let low: &[(f64, f64)] = &[(-100.0, 2.0), (-100.0, 4.0), (100.0, 4.0), (100.0, 2.0)];
+    let high: &[(f64, f64)] = &[(80.0, 6.0), (80.0, 8.0), (280.0, 8.0), (280.0, 6.0)];
+    let s = wall_built(
+        &[low, high],
+        &[([-100.0, 100.0], [2.0, 4.0]), ([80.0, 280.0], [6.0, 8.0])],
+    );
+    assert_eq!(counts(&s), [1, 1, 1, 2 + 2 + 6 + 4 + 2, 2 + 2 + 8 + 2]);
+}
+
+/// Pin #25089 (`a_band_seam_never_crosses_one_window_twice`): a window shaped like a C opening
+/// east, two bars from 210 round to 510 degrees at z 2 to 3 and 6 to 7 joined by its back
+/// from 210 to 240, and a small window from 140 to 220 at z 8 to 9 over the C's gap. A ruling
+/// through both bars would join the C to itself and cut the face in two, so the seam goes
+/// through the C's back or the small window. Truth: the area less the windows.
+#[test]
+fn a_band_seam_never_crosses_one_window_twice() {
+    let c: &[(f64, f64)] = &[
+        (210.0, 2.0),
+        (210.0, 7.0),
+        (510.0, 7.0),
+        (510.0, 6.0),
+        (240.0, 6.0),
+        (240.0, 3.0),
+        (510.0, 3.0),
+        (510.0, 2.0),
+    ];
+    let small: &[(f64, f64)] = &[(140.0, 8.0), (140.0, 9.0), (220.0, 9.0), (220.0, 8.0)];
+    // The C: its two bars and its back.
+    let cut = [
+        ([210.0, 510.0], [2.0, 3.0]),
+        ([210.0, 510.0], [6.0, 7.0]),
+        ([210.0, 240.0], [3.0, 6.0]),
+        ([140.0, 220.0], [8.0, 9.0]),
+    ];
+    let s = wall_built(&[c, small], &cut);
+    assert_eq!(counts(&s)[..3], [1, 1, 1]);
+}
+
+/// Pin #25089 (`a_band_seam_runs_through_two_windows_from_one_to_the_next`): three windows,
+/// each 240 degrees wide and overlapping the next by 120, at z 1 to 2, 4 to 5 and 7 to 8.
+/// Every ruling crosses two of them, so the seam has three edges: foot to the lower window,
+/// window to window, and on to the top. The pin's counts: 2 + 2 + 4 + 4 + 4 + 4 + 3 edges,
+/// 2 + 2 + 12 + 4 vertices. Truth: the area less the windows.
+#[test]
+fn a_band_seam_runs_through_two_windows_from_one_to_the_next() {
+    let w1: &[(f64, f64)] = &[(0.0, 1.0), (0.0, 2.0), (240.0, 2.0), (240.0, 1.0)];
+    let w2: &[(f64, f64)] = &[(120.0, 4.0), (120.0, 5.0), (360.0, 5.0), (360.0, 4.0)];
+    let w3: &[(f64, f64)] = &[(240.0, 7.0), (240.0, 8.0), (480.0, 8.0), (480.0, 7.0)];
+    let s = wall_built(
+        &[w1, w2, w3],
+        &[
+            ([0.0, 240.0], [1.0, 2.0]),
+            ([120.0, 360.0], [4.0, 5.0]),
+            ([240.0, 480.0], [7.0, 8.0]),
+        ],
+    );
+    assert_eq!(
+        counts(&s),
+        [1, 1, 1, 2 + 2 + 4 + 4 + 4 + 4 + 3, 2 + 2 + 12 + 4]
+    );
+}
+
 /// A full circle on one vertex, as an edge.
 fn ring_edge(w: &mut W, c: V, n: V, x: V, r: f64) -> u64 {
     let v = w.vertex([c[0] + r * x[0], c[1] + r * x[1], c[2] + r * x[2]]);
@@ -1721,7 +1858,6 @@ fn a_full_horn_torus_void_in_a_cube_takes_its_closed_form() {
 /// leaving out both its seams: all of the surface, a closed solid. Truth `2 pi^2 R r^2` and
 /// `4 pi^2 R r`, both face senses.
 #[test]
-#[ignore = "Open #22997: a torus face with no bounds gets no seams, so the body has a face without a loop (face_without_loop)"]
 fn a_ring_torus_with_no_bounds_is_its_closed_form() {
     for same_sense in [true, false] {
         let mut w = W::default();
@@ -1739,7 +1875,6 @@ fn a_ring_torus_with_no_bounds_is_its_closed_form() {
 /// Pin #22997: an unbounded ring torus (R 3, r 1) facing inward, the void of a 10 cube.
 /// Truth `1000 - 6 pi^2`.
 #[test]
-#[ignore = "Open #22997: a torus face with no bounds gets no seams, so the body has a face without a loop (face_without_loop)"]
 fn an_unbounded_inward_ring_torus_is_a_void() {
     let mut w = W::default();
     let none = &mut |_: &mut W, _: f64| Vec::new();

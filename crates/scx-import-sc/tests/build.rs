@@ -556,6 +556,18 @@ fn definitions_a_face_keeps_are_returned_as_data() {
     );
     assert_eq!(built.forms.len(), 1);
     assert_eq!(built.forms[0].why, Why::PlacedRevolution);
+    // A screw sweep likewise (the pin builds it on its net and keeps the definition as a label
+    // no evaluation reads).
+    let sweep = Surface::Sweep {
+        definition: Box::new(common::record_samples::sweep()),
+    };
+    rec.faces[0].surface = sweep.clone();
+    let built = build_it(&rec).unwrap();
+    assert_eq!(
+        (built.stored[0].face, &built.stored[0].surface),
+        (0, &sweep)
+    );
+    assert_eq!(built.forms[0].why, Why::Sweep);
 }
 
 #[test]
