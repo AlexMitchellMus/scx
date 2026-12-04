@@ -22,7 +22,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::{Blend, Section, Side, Size as DefSize, Support};
 
-use super::{Run, Tracer, march_run, placeholder};
+use super::{Run, Tracer, Whole, march_run, placeholder};
 use crate::TraceError;
 use crate::chain::{Reading, read};
 
@@ -204,7 +204,7 @@ pub(super) fn on_neighbour(
             faces,
             ..*start.reading
         };
-        match march_run(
+        match march_run::<Whole>(
             &t,
             &reading,
             start.tm,

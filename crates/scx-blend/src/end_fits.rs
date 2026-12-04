@@ -11,6 +11,7 @@
 //! |---|---|
 //! | the section's curve classified on the end face | the face's edges met with the blend's surface ([`At::leaves`]) |
 //! | `boundary_requires_cut`: a crossed edge concave, or sharp and convex under a removing blend | any contact: the crease trim's Boolean keeps or clips what stands there |
+//! | judged only at a vertex of three edges (`vertex_edges.len() != 3`) | the same, by the corner's edges (row `PF1003`) |
 //! | the section judged only where it runs off the face | a loop in the corner cut off and clear of the rib is found too ([`At::cut_off`]) |
 //!
 //! **Contact.** The rib is the end face's crossing with the blend's surface, so an edge of the
@@ -81,10 +82,12 @@ pub(crate) fn overflow(
                     } => (*vertex, cuts.iter().map(|(f, r)| (*f, r)).collect()),
                     _ => continue,
                 };
-                if !matches!(
-                    plan.corner(vertex).map(crate::Corner::kind),
-                    Some(CornerKind::End(_))
-                ) {
+                // an end at a vertex of three edges only, as the pin's (row `PF1003`): at
+                // more, the end is cut by the faces round it in turn
+                if !plan.corner(vertex).is_some_and(|c| {
+                    matches!(c.kind(), CornerKind::End(_))
+                        && c.blended().len() + c.others().len() == 3
+                }) {
                     continue;
                 }
                 for (id, rib) in cuts {

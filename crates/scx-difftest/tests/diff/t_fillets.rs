@@ -101,7 +101,7 @@ const HANGS: [(&str, &str); 0] = [];
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
 ///
-/// PF911 took off `cov-fillet-g2-oblique-three-edge-corner#3`: its G2 corner is the pin's
+/// PF911 took `cov-fillet-g2-oblique-three-edge-corner#3` off this list and [`DIFFERS`]: its G2 corner is the pin's
 /// order-2 fill now, at the pin's volume, its runs' sections exact for their own angles
 /// (`oblique-g2-corner-weight` in docs/12; the corner patch's truth is PF1011).
 const KNOWN: [(&str, &str); 0] = [];

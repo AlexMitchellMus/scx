@@ -233,10 +233,11 @@ fn chamfered_in(b: &Brep, s: f64, top: f64, d: f64, order: [usize; 4]) -> Result
 }
 
 /// The four edges in every order. The planner walks a chain the way its first given link is
-/// stored, so these walk it both ways: from the slope's end where the slope's or the round's
-/// link comes first, from the groove's where the groove's does. Walked from the groove's end
-/// the trace stops on the slope's link, its foot off the slope alone; the other walk is off
-/// the wall, a face of every link, and is taken (row `PF830`). The answer is the same.
+/// stored, so these walk it both ways. Either walk stops at the first link it traces: both end
+/// links start off a face. From the slope's end that is the slope's link, its foot off the
+/// slope alone; from the groove's end the groove's link, off the wall, a face of every link,
+/// which is taken whichever way the chain is walked (rows `PF830`, `PF987`: the other end's
+/// link is read at its first station only). The answer is the same.
 #[test]
 fn a_chain_and_a_window_whose_bands_are_apart_are_chamfered_together_in_any_order() {
     for (s, top) in [(1.65, 5.1), (1.85, 4.95)] {
