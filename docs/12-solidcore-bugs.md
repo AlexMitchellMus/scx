@@ -1160,7 +1160,7 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 ### `oblique-g2-corner-weight`
 
-**A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°, and solidcore gives every edge the first one's weight. Volumes: solidcore 4731.954, scx 4725.954. Needed: a volume from neither. Evidence: `fillets_count.txt`. Current pin.
+**A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°. The shared weight (every edge given the first one's) was seen only in the recorder's `blend_setback_open` op, whose engine error the case file records. The `blend_ordered` path the difftest runs builds the exact sections, as scx does: since PF911 scx's three runs take off r²(cot(φ/2) − (π−φ)/2) for their own angles (to 5e-9), and its volume, 4731.954354, agrees with solidcore's to 5e-7. That the `blend_ordered` path is sound is inference from that agreement, not a truth of the corner patch, which is open (PF1011). Evidence: `fillets_count.txt`; research 88, "PF911 as built". Current pin.
 
 ### `tray-fillet-volume-low`
 

@@ -326,7 +326,7 @@ struct Leaver<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn leave(
+pub(crate) fn leave(
     body: &Brep,
     run: &Run,
     j: usize,
