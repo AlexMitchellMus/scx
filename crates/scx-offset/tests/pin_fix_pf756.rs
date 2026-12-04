@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! Three of the shells of #24728 (#18285) that took minutes before pin-fix row PF756: a
-//! frustum with a notch in its top rim, hollowed open at its top, against its closed forms.
-//! Nothing here bounds the work: `scx-surface`'s gap tests count it.
+//! The shells of #24728 (#18285): a frustum with a notch in its top rim, hollowed open at its
+//! top, against its closed forms at every angle of the pin's test. Three took minutes before
+//! pin-fix row PF756 (35 and 180 degrees, and 0 with the seams at +X), and 15 were refused
+//! before PF87, for a seam that ends on the dip the notch cuts into the frustum's side
+//! (PF87 moves it onto the rim), or a section past the cone's apex.
+//! Nothing here bounds the work: `scx-surface`'s gap tests count PF756's.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -125,13 +128,14 @@ fn closed_forms() -> (f64, f64) {
     (body - cavity, out + cavity_faces + rim)
 }
 
-#[test]
-fn a_frustum_notched_on_its_rim_shells_to_its_closed_forms() {
+/// The frustum notched at each of `at` degrees, the seams `seam` radians off +X; the volume
+/// and area integrated to `acc`, and within ten times that of the closed forms.
+fn shells_to_its_closed_forms(seam: f64, at: &[f64], acc: f64) {
     let rel = |got: f64, want: f64| (got - want).abs() / want;
     let (v, s) = closed_forms();
     assert!(rel(v, 7_414.491_782_593_225) < 1e-11, "{v}");
     let mut fails = Vec::new();
-    for (seam, at) in [(0.6131, 35.0), (0.6131, 180.0), (0.0, 0.0)] {
+    for &at in at {
         let body = notched_frustum(at, seam);
         let is_top = |f: &Surface| matches!(f, Surface::Plane(p) if (p.frame().origin().z - 50.0).abs() < 1e-9);
         let top: FaceId = body.faces().find(|f| is_top(f.surface())).unwrap().id();
@@ -148,12 +152,12 @@ fn a_frustum_notched_on_its_rim_shells_to_its_closed_forms() {
         let class = with_cx(&Settings::new(), |cx| {
             scx_check::check(&done, cx, Scope::Import).unwrap().class
         });
-        let acc = RelAccuracy::new(1e-10).unwrap();
+        let within = RelAccuracy::new(acc).unwrap();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let got_v = volume(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        let got_v = volume(&done, within, &mut scratch, &mut Budget::unlimited(), &stop)
             .unwrap()
             .value;
-        let got_s = area(&done, acc, &mut scratch, &mut Budget::unlimited(), &stop)
+        let got_s = area(&done, within, &mut scratch, &mut Budget::unlimited(), &stop)
             .unwrap()
             .value;
         println!(
@@ -161,9 +165,52 @@ fn a_frustum_notched_on_its_rim_shells_to_its_closed_forms() {
             rel(got_v, v),
             rel(got_s, s)
         );
-        if class != Class::Solid || rel(got_v, v) > 1e-9 || rel(got_s, s) > 1e-9 {
+        if class != Class::Solid || rel(got_v, v) > 10.0 * acc || rel(got_s, s) > 10.0 * acc {
             fails.push(format!("{seam} {at}: {class:?} {got_v} {got_s}"));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The accuracy the angles are measured to, but for three: 1e-10 costs several times the
+/// shell.
+const COARSE: f64 = 1e-7;
+
+#[test]
+fn a_frustum_notched_on_its_rim_shells_with_its_seams_at_x() {
+    shells_to_its_closed_forms(0.0, &[0.0], 1e-10);
+    shells_to_its_closed_forms(0.0, &[10.0, 30.0, 110.0, 250.0, 335.0], COARSE);
+}
+
+#[test]
+fn a_frustum_notched_by_its_seam_shells() {
+    shells_to_its_closed_forms(0.6131, &[2.0, 5.0, 10.0, 355.0], COARSE);
+}
+
+#[test]
+fn a_frustum_notched_on_its_seam_shells() {
+    shells_to_its_closed_forms(0.6131, &[35.0], 1e-10);
+    shells_to_its_closed_forms(0.6131, &[20.0, 30.0, 45.0], COARSE);
+}
+
+#[test]
+fn a_frustum_notched_past_its_seam_shells() {
+    shells_to_its_closed_forms(0.6131, &[60.0, 80.0, 90.0], COARSE);
+}
+
+#[test]
+fn a_frustum_notched_far_from_its_seam_shells() {
+    shells_to_its_closed_forms(0.6131, &[180.0], 1e-10);
+    shells_to_its_closed_forms(0.6131, &[135.0, 270.0, 290.0], COARSE);
+}
+
+/// Every angle of the pin's test to the pin's bar, 1e-9.
+#[test]
+#[ignore = "about 3 min in release: the volume and area of each angle to 1e-10"]
+fn a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis() {
+    shells_to_its_closed_forms(0.0, &[10.0, 30.0, 110.0, 250.0, 335.0], 1e-10);
+    let seam = [
+        2.0, 5.0, 10.0, 20.0, 30.0, 35.0, 45.0, 60.0, 80.0, 90.0, 135.0, 180.0, 270.0, 290.0, 355.0,
+    ];
+    shells_to_its_closed_forms(0.6131, &seam, 1e-10);
 }

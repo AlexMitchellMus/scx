@@ -420,8 +420,9 @@ pub enum InsertError {
         face: FaceId,
     },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
-    /// strip between two coincident edges has more loops in it: the rounds would swallow
-    /// what the others bound.
+    /// strip between two coincident edges has more loops in it, or a face with a loop in the
+    /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
+    /// those loops bound.
     Consumed {
         /// The support.
         face: FaceId,
@@ -756,7 +757,10 @@ impl fmt::Display for InsertError {
                 write!(f, "the edge does not reach the rib cut past the end face")
             }
             Self::Consumed { loops, .. } => {
-                write!(f, "the face is consumed to a strip but has {loops} loops")
+                write!(
+                    f,
+                    "the blend takes a part of the face that holds one of its {loops} loops"
+                )
             }
             Self::Ring { .. } => write!(
                 f,
