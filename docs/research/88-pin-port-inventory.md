@@ -11856,7 +11856,7 @@ None removed.
 - Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`). PF836 builds the two whose walls lean alike; the other three are PF837's.
 - The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases were reported here to hold far; measured again on main with this merged (536c5fb64), all three are refused `blend_crease` far, and what changed was not looked for. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before. PF904 joins those pieces: the three mirrored copies hold.
 - A rail 1.5 zones past the slab's front edge is refused `blend_crease`; the pin builds it, 12/28/18 and 144511.670306 (PF838).
-- The crease trim's own face replacement does not use `kept_lines`.
+- The crease trim's own face replacement does not use `kept_lines`. PF838 does that.
 - PF909, strips on main that this does not reach. The scan built every fillets and blend_replay case and looked, in each face, for two edges within the zone of each other at 23 points inside each edge over more than ten zones, so it can miss a short one. It named, besides the notched block above:
   - `blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5` and `#p1_rev1_r0.5`, 46.75 and 45.83 mm: two rails on each other. Next: the pin on these two.
   - `blend.rs::blends_join_at_a_near_straight_corner_only_within_the_vertex_check`, `_concave_round` at k0.00115, 0.0015, 0.002, 0.003, 0.005 and 0.01: 0.92 down to 0.26 mm, shorter as the kink grows. Not looked into.
@@ -15789,6 +15789,49 @@ The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) abov
 
 - The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
 - scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
+
+## PF838 as built (2026-12-04): the far copies
+
+The 1 mm rim basins moved a million millimetres out.
+
+**Was.** The crease trim puts the near-flat NURBS walls on planes (`replace_faces`), and met every edge between such a wall and a wall left a net again. That edge is the net's own side. A million millimetres out the side's two ends are 1.06e-10 and 3.65e-11 mm from the plane, on opposite sides of it (exact arithmetic on the stored numbers), so the plane crosses the side 6.2725249 mm from one end and the section is off the net from there. The traced curve is 6.2725251 mm long: the tracer is right about the surfaces as stored. The edge's other end is then 18.2 mm from it, and the replacement refused `GapDoesNotClose`. PF693's step that ends a march on an edge it lands a rounding short of does not change it (run on its branch).
+
+**Now.** The crease trim keeps those lines as the corner flattening does (`flat::kept_lines`, PF835): the old line is taken where it is proved within half the tolerance of the new plane over its whole length and its old curve within half the tolerance of it. The net beside it does not change. Where the proof fails the edge is met again, as before. No tolerance changed.
+
+**The corpus's bodies**, turned and then moved by `(d, -d, d)`: scx here, the pin beside it. Valid, nothing owed, at every distance.
+
+| case | counts, both | scx in place | scx 1e4, 1e5, 1e6: from in place | pin 1e4, 1e5, 1e6: from in place |
+|---|---|---|---|---|
+| chamfer, as wide as the rim | 12/28/18 | 144511.670954355 | 2e-9, 1e-8, 5e-8 | -1e-8, -9e-8, -1e-6 |
+| chamfer 2, past the rim | 12/30/20 | 144459.882858163 | 5e-9, 2e-8, 9e-8 | -9e-9, -9e-8, 1e-6 |
+| fillet r4 | 12/30/20 | 144511.514675570 | 4e-9, 9e-9, -1e-8 | -1e-8, -1e-7, 1e-7 |
+| equal slope, chamfer loop 2 (PF836) | 15/35/22 | 139957.660264331 | 5e-10, -8e-9, 3e-8 | -1e-8, refused a volume, 7e-7 |
+| equal slope, fillet loop 4 (PF836) | 15/35/22 | 140114.735143431 | 7e-10, 3e-9, -2e-7 | -2e-8, -2e-7, -2e-7 |
+
+**Rows.** None moves: the corpora hold the bodies in place, which were built before.
+
+**Tests.**
+- `basin_walls::a_rim_between_nurbs_walls_is_blended_far_from_the_origin`: the three sizes at 1e4, 1e5 and 1e6 on both makes of the basin, the volume integrated from the section, the counts, valid, nothing owed.
+- What just fails the proof is met again: `flat::a_line_beside_a_net_is_kept_to_half_the_tolerance_of_its_old_curve`, `..._of_the_new_plane` (0.1% either side of the limit, each end alone) and `an_edge_that_records_an_accuracy_is_met_again`, which PF835 wrote.
+
+**Sampled.** No site. Solidcore bugs: none.
+
+**Open.** A rail 1.5 zones past the slab's front edge is still refused `blend_crease`; the pin builds it (PF838).
+
+**Cost.** User instructions in G, release, one core, best of three, the operation alone, in place; before is PF836's tip.
+
+| case | pin | before | here | here to the pin |
+|---|---|---|---|---|
+| chamfer, as wide as the rim | 0.4396 | 0.0591 | 0.0182 | 0.04 |
+| chamfer 2, past the rim | 0.6564 | 0.0597 | 0.0187 | 0.03 |
+| fillet r4 (its name holds the r4-2 and r4-4 cases too) | 0.9141 | 0.5451 | 0.5042 | 0.55 |
+| equal slope, chamfer loop 2 | 1.0389 | 0.4998 | 0.4998 | 0.48 |
+| equal slope, fillet loop 4 | 0.8910 | 0.4322 | 0.4323 | 0.49 |
+| 5835 chamfer 2, 4 mm rim, two edges | 0.8618 | 0.3669 | 0.3669 | 0.43 |
+
+- The corpora, one run each, before to here: fillets 2276.12 to 2270.83, blend_replay 659.23 to 659.25, offset 21.235 to 21.234, cadir 7.0329 to 7.0328.
+- scx-blend's tests, debug, one run: 6030.4 to 5713.2, with the new one in.
+- scx-local is not changed.
 ## PF771 as built (2026-12-04)
 
 #25032's capsule with its open dome split down to its base. Main refused three of the four shells tried at each seam; each now builds and is the whole dome's shell: 124π at 1 mm, 662π/3 at 2 mm, with the same numbers of faces, edges and vertices.
