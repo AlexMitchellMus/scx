@@ -79,6 +79,7 @@ mod net;
 pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
+pub mod planar_chart;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;
@@ -93,7 +94,7 @@ mod sweeps_tests;
 mod toward;
 
 pub use bernstein::BernsteinForm;
-pub use collapse::{Collapse, PoleNormal};
+pub use collapse::{Collapse, ON_RANGE_SLACK, OntoKnots, PoleNormal, RATIONAL_BOUND_LEVELS};
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
 pub use error::{
