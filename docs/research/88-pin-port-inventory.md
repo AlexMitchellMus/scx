@@ -20761,6 +20761,36 @@ Removed: none.
 - The pin's tests built on a boolean are not ported, because scx-bodyq's tests have no boolean: the hole seen off axis with traced rims, and the hemisphere meeting a cylinder smoothly. They are listed as test gaps.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 8 as built (2026-12-04): a region's narrow parts worn away, a surface's flat corners, the rest of the ops rows mapped
+
+**What.**
+
+- `mid_sheet::eroded` is now `scx_planar::eroded`, with the kernel's `eroding_copies` as `scx_planar::eroding_copies`. The regions and eight copies of them, moved half the width along directions 45 degrees apart, are intersected in turn by exact region Booleans. A part wider than the width keeps its middle. A straight strip no wider than about 0.92 of the width keeps nothing. `Segment::translated` moves one segment.
+- `check::face_flat_corners` is now `scx_surface::flat_corners`. It names the natural corners of a surface where the two first derivatives are non-zero and parallel within the pin's angle, read inward from the corner.
+- The remaining non-Forms ops rows are mapped with one line each:
+  - `joint_offset` (2 rows): not needed, as research 80 (PM1-5) records;
+  - `line_split::points_along_segment`: replaced by `scx_planar::profiles`;
+  - `cylinder_wall` (2), `hlr` (3) and `heal` (3) rows: not ported, with their PF rows named;
+  - `develop` (2): deferred, app feature crate, not in pin;
+  - the `face_pair` and `mid_joint` forwarders: noted as waiting on the kernel builders (bodyq area).
+
+**Differences from the pin.**
+
+- *eroded: errors.* The pin refused a bad width or a failed Boolean with its kernel's status. scx gives `ErodeError::Width`, `ErodeError::Moved` (a moved copy that is not a region) or `ErodeError::Boolean` with the Boolean's own cause.
+- *eroded: tolerance.* The pin passed a tolerance; scx uses the caller's `Resolution`.
+- *eroded: early stop.* scx stops as soon as the common part is empty. The answer is the same.
+
+**Tests.**
+
+- In `crates/scx-planar/tests/erode.rs`, the pin's three tests on the same regions and widths:
+  - `eroding_copies_are_the_region_moved_eight_ways_and_refuse_a_bad_width` (kernel);
+  - `a_strip_wears_away_and_a_square_beside_or_joined_to_it_does_not` (ops);
+  - `a_thin_ring_whose_copies_all_cover_its_hole_leaves_nothing` (ops).
+- In `crates/scx-surface/src/health/tests.rs`: `flat_corners_name_their_points`.
+- None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## Forms port slice 4 as built (12-04): fills, linkage, regularity, quad caps and recharts
 
 Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the fill family: the Coons fill of four directed rows, the guided fit's tensor basis, G^n linkage jets, the outward-rounded regularity proof of a rational cap, quad caps from four exact rim sides, and the recharts (Duffy triangles and the source charts of a guided fit, with its guide loop).
