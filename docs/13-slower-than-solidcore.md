@@ -634,6 +634,33 @@ overhang a knot line. The points searched over the corpora fell from 1,992,195 t
 
 **Follow-up:** PF804. The measurements, and the built cases that cost more, are in research 88, "PF800 as built".
 
+### A cap or dome on a net with a pole, shelled (PF773, 2026-12-04)
+
+A ball's octant with its round face as a NURBS patch, open at its three flats, and a cylinder with a half ball on it,
+the half ball in two NURBS halves that meet at its pole, open at the bottom (solidcore's #24407). Both were refused
+before. Instructions of the one shell call, user mode, one core. To measure again:
+`a_nurbs_cap_with_a_pole_offsets_and_shells` and `a_cylinder_with_a_nurbs_dome_shells_inward` and `_outward` in
+`scx-offset`'s tests, less the same tests without the shell. solidcore's dome is one face.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| the octant, 1 inward | 11.81G | 28.68G | 2.4 |
+| the octant, 1 outward | 29.43G | 27.20G | 0.9 |
+| the dome, 1 inward | 10.49G | 429.9G | 41 |
+| the dome, 1 outward | 11.67G | 447.1G | 38 |
+
+**Where the time goes.** In the octant 60% is the fit of the offset meridian and 25% the Boolean's survey of two
+nets. In the dome 87% is the last check for faces that cross: four pairs of the new halves, which touch along their
+shared edge and at the pole, are searched until the search gives up, and are left undecided.
+
+**What was tried.** Leaving such a pair out of the search by the edge and the pole it shares. It was not done: the
+pair could still cross somewhere else, and only the search would find it.
+
+**Ideas left.** Divide the pole out of the search for two nets, as is now done for a net and a closed form. Both
+halves are revolutions about one axis, so their meridians, which are curves in one half plane, decide the whole pair.
+
+**Follow-up:** PF773. The measurements are in research 88, "PF773 as built".
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
