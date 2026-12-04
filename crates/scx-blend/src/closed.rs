@@ -138,6 +138,8 @@ pub(crate) struct Rims<'a> {
     /// The plan's asked edges, where it has given them ([`Rims::asked`]): a still ball's
     /// zone runs on at an end another of them leaves ([`still::open_zone`]).
     asked: Vec<EdgeId>,
+    /// The sides of asked edges that roll over onto the face beyond (row `PF80`).
+    rolled: Vec<crate::tangent_roll::RolledOver>,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -183,7 +185,22 @@ impl<'a> Rims<'a> {
             body,
             faces: body.faces().map(|f| (f.id(), OnceLock::new())).collect(),
             asked: Vec::new(),
+            rolled: Vec::new(),
         }
+    }
+
+    /// These rims with the sides that roll over (row `PF80`).
+    pub(crate) fn rolled(mut self, rolled: Vec<crate::tangent_roll::RolledOver>) -> Self {
+        self.rolled = rolled;
+        self
+    }
+
+    /// The face edge `e`'s side on `face` rolls over onto, where it does (row `PF80`).
+    pub(crate) fn onto(&self, e: EdgeId, face: FaceId) -> Option<FaceId> {
+        self.rolled
+            .iter()
+            .find(|r| r.edge == e && r.off == face)
+            .map(|r| r.onto)
     }
 
     /// These rims with the plan's asked edges.

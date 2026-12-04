@@ -16,6 +16,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
+use scx_nurbs_surface::closure::{Join, Order};
+
 use super::super::{BSplineVolume, Bend, CurveImage, KnotJoin, VolumeMap};
 use super::{CurveInVolume, InVolumeError};
 
@@ -485,5 +487,40 @@ fn breaks_where_each_kind_crosses_a_knot_plane() {
             (0.5, KnotJoin::C(0)),
             (1.0, KnotJoin::Broken)
         ]
+    );
+}
+
+/// The pin's geometric grades at the breaks: the identity lattice is smooth across its C1
+/// knot, so a line crossing it joins at the top grade there though the knots say C1; a
+/// quadratic with a corner at its double knot joins at G0 only; the ends are not graded.
+#[test]
+fn the_joins_are_graded_from_the_image_on_both_sides() {
+    let l = lattice([knots(2, &[0.5]), knots(1, &[]), knots(1, &[])], |g| g);
+    let through = |curve: Curve| {
+        CurveInVolume::in_parameters(curve, span(0.0, 1.0), l.clone(), None).unwrap()
+    };
+    let crossing = through(line(p(0.0, 0.5, 0.5), Vec3::new(1.0, 0.0, 0.0)));
+    assert_eq!(
+        crossing.joins().unwrap(),
+        vec![(0.0, None), (0.5, Some(Join::TOP)), (1.0, None)]
+    );
+    let corner = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.1, 0.1, 0.5],
+            [0.3, 0.2, 0.5],
+            [0.5, 0.3, 0.5],
+            [0.6, 0.6, 0.5],
+            [0.7, 0.9, 0.5],
+        ],
+        None,
+    )
+    .unwrap();
+    let j = through(Curve::Nurbs(Arc::new(corner))).joins().unwrap();
+    assert_eq!(j.len(), 3);
+    let at = j[1].1.unwrap();
+    assert_eq!(
+        (j[1].0, at.geometric, at.parametric),
+        (0.5, Order::Zero, Order::Zero)
     );
 }

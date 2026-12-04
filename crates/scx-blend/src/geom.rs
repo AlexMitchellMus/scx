@@ -617,6 +617,17 @@ pub enum GeomError {
         /// The radius below which the rail reaches the edge, mm.
         fits: f64,
     },
+    /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
+    /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
+    /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
+    PastSideEdge {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// The radius below which the rail reaches the side edge, mm.
+        fits: f64,
+    },
     /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
     /// corner: that end has no closed form here.
     PoleEnd {
@@ -715,7 +726,8 @@ impl GeomError {
             | Self::NoTrace { .. }
             | Self::Tolerance
             | Self::Empty { .. }
-            | Self::Grazes { .. } => ErrorKind::Refused,
+            | Self::Grazes { .. }
+            | Self::PastSideEdge { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
@@ -758,6 +770,7 @@ impl GeomError {
             Self::PastEnd { .. } => "geom_past_end",
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
+            Self::PastSideEdge { .. } => "geom_past_side_edge",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
             Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
@@ -834,6 +847,11 @@ impl fmt::Display for GeomError {
                 "the end face's edge comes within {gap:e} mm of the rail along the edge \
                  without reaching it, too close for the round's end cap to have any \
                  thickness: a radius below {fits:e} mm reaches it"
+            ),
+            Self::PastSideEdge { fits, .. } => write!(
+                f,
+                "the rail along the edge runs past the end of its side edge on the end face, \
+                 onto the faces beyond: a radius below {fits:e} mm fits"
             ),
             Self::RollOn { cause } => write!(f, "{cause}"),
             Self::HandOff { .. } => write!(
@@ -1612,12 +1630,38 @@ fn ready(
                 }
                 found => found,
             }
-            .map_err(|m| match m {
-                crate::runout::Missed::NoCrossing
-                | crate::runout::Missed::PastFar(_)
-                | crate::runout::Missed::Crest(_) => GeomError::RunOut { edge: e, face: f },
-                crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
-                crate::runout::Missed::Stopped => GeomError::Stopped,
+            .or_else(|m| {
+                let missed = |m| match m {
+                    crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+                    crate::runout::Missed::Stopped => GeomError::Stopped,
+                    _ => GeomError::RunOut { edge: e, face: f },
+                };
+                if !matches!(
+                    m,
+                    crate::runout::Missed::NoCrossing
+                        | crate::runout::Missed::PastFar(_)
+                        | crate::runout::Missed::Crest(_)
+                ) {
+                    return Err(missed(m));
+                }
+                // a rail past its side edge's far end: the pin's refusal naming the radius
+                // whose rail still reaches it
+                let tol = body.edge(e).map_or_else(
+                    || body.resolution().zone().mm(),
+                    |x| crate::chain::accuracy(body, x),
+                );
+                Err(
+                    match crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)
+                        .map_err(missed)?
+                    {
+                        Some(fits) => GeomError::PastSideEdge {
+                            edge: e,
+                            face: f,
+                            fits,
+                        },
+                        None => GeomError::RunOut { edge: e, face: f },
+                    },
+                )
             })?;
             if let Some(slot) = r.get_mut(end) {
                 *slot = t;
@@ -1710,6 +1754,12 @@ fn ready(
                 Some(f) if runs_on && onto.iter().flatten().all(|&o| o == f) => EndAt::Cut(v, f),
                 _ => EndAt::Corner(v),
             });
+        }
+        // a rolling ball of varying radius at a break of its law (row PT200): the touch
+        // circles either side differ, so the corner ball's builder ends both pieces
+        // ([`crate::law_corner`])
+        if plain && law_varies(blend) {
+            return Ok(EndAt::Corner(v));
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -1805,13 +1855,15 @@ fn ready(
     }
     // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
     // envelope's is not built), and each end the cone's cut by an end face (or two, row
-    // `BL7n-b`), not a section of the cross-section round
+    // `BL7n-b`), not a section of the cross-section round, or a law corner's (row PT200)
     if law_varies(blend)
         && (exact.is_none()
             || run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {
                 matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
                     || kind == Some(CornerKind::End(EndKind::Vanishes))
+                    || (matches!(at, EndAt::Corner(..))
+                        && kind == Some(CornerKind::Join(JoinKind::Plain)))
             }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });
@@ -4926,7 +4978,7 @@ struct March {
 }
 
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
-fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
+pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
         return None;
     };

@@ -28,6 +28,7 @@ mod meets;
 mod moved_round;
 mod net;
 mod outline;
+mod passes;
 mod planar;
 mod reach;
 mod regions;
