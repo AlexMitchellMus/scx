@@ -66,6 +66,7 @@ use crate::pcurve::PcurveWriteError;
 use crate::record::{EdgeShape, FaceRecord};
 
 mod chain;
+mod lift;
 
 /// How many times a piece of a curve is halved before its hull is taken as the whole turn.
 pub const SPLIT_DEPTH: u32 = 12;
@@ -83,6 +84,8 @@ pub enum Region {
     Loops,
     /// [`Region::Loops`], and where the seam ends between two arcs of one rim broken by
     /// other edges (a notch), those other edges: the seam's end slides along its two arcs.
+    /// A cylinder's or cone's seam that ends on those other edges themselves (the dip a
+    /// notch's wall cuts) moves off them onto the rim's arc at its new place (#24728).
     Features,
     /// The convex hull of these points (another body's box corners, say).
     Footprint(Vec<Point3>),
@@ -1229,7 +1232,15 @@ pub fn seam_room(body: &Brep, face: FaceId, region: &Region) -> Result<SeamRoom,
                 if let Some(chain) = chain::split_seam(&read, &frame, &lay, edges()) {
                     lay = chain.lay;
                 } else if *region == Region::Features {
-                    carried(&read, &frame, &lay, face, Rims::Broken, edges())?;
+                    if let Err(e) = carried(&read, &frame, &lay, face, Rims::Broken, edges()) {
+                        let rec = body.face(face).map(crate::view::Face::record);
+                        lay = rec
+                            .and_then(|rec| {
+                                lift::off_feature(rec, &read, &frame, &lay, face, edges)
+                            })
+                            .ok_or(e)?
+                            .lay;
+                    }
                 } else {
                     return Err(e);
                 }
@@ -1368,15 +1379,15 @@ impl Turned {
         &self.joins
     }
 
-    /// Whether the face's split seam was carried as one edge: its loops were rebuilt, so
-    /// [`turn_back`] keeps the turned seam (the pin leaves such a seam where it put it).
+    /// Whether the face's loops were rebuilt, its split seam carried as one edge or its
+    /// seam's end moved off a feature: [`turn_back`] keeps the turned seam.
     #[must_use]
     pub const fn carried_whole(&self) -> bool {
         self.carried_whole
     }
 
-    /// Whether an end of the seam slid along two arcs of a broken rim
-    /// ([`Region::Features`]).
+    /// Whether an end of the seam slid along two arcs of a broken rim, or moved off a
+    /// feature onto an arc of the rim ([`Region::Features`]).
     #[must_use]
     pub const fn slid(&self) -> bool {
         self.slid
@@ -1507,7 +1518,22 @@ pub fn turn_seam(
                     return turn_split(draft, face, &chain, (read.surface, now), &rot, by, *doc, e);
                 }
                 slid = true;
-                wrapping_moves(draft, &read, &frame, &lay, &rot, by, face, Rims::Broken)?
+                match wrapping_moves(draft, &read, &frame, &lay, &rot, by, face, Rims::Broken) {
+                    Err(e @ SeamError::SeamShape { .. }) => {
+                        return turn_lifted(
+                            draft,
+                            face,
+                            &frame,
+                            &lay,
+                            (read, now),
+                            &rot,
+                            by,
+                            *doc,
+                            e,
+                        );
+                    }
+                    moves => moves?,
+                }
             }
             moves => moves?,
         }
@@ -1602,7 +1628,7 @@ fn turn_split(
         *draft = backup;
         return Err(e);
     }
-    let joins = chain::join_inner(draft, chain, doc);
+    let joins = chain::join_inner(draft, &chain.inner, doc);
     Ok(Turned {
         face,
         by,
@@ -1614,6 +1640,75 @@ fn turn_split(
         joins,
         carried_whole: true,
         slid: false,
+    })
+}
+
+/// [`turn_seam`] for a seam that ends on a feature ([`lift`]): the seam's end moved along
+/// its ruling onto the rim's arc at the new place, where the arc is split, and the feature's
+/// edges joined at the vertex the seam left. All or nothing, as [`turn_split`].
+#[allow(clippy::too_many_arguments)]
+fn turn_lifted(
+    draft: &mut Draft,
+    face: FaceId,
+    frame: &Frame,
+    lay: &Layout,
+    (read, now): (FaceRead, Surface),
+    rot: &Rotation,
+    by: f64,
+    doc: Document,
+    refusal: SeamError,
+) -> Result<Turned, SeamError> {
+    let rec = draft
+        .face(face)
+        .ok_or_else(|| SeamError::Absent {
+            entity: face.into(),
+        })?
+        .record()
+        .clone();
+    let edges = || {
+        draft
+            .edges()
+            .map(|e| (e.id(), e.ends(), e.fins().any(|f| f.face != face)))
+    };
+    let Some(lift) = lift::off_feature(&rec, &read, frame, lay, face, edges) else {
+        return Err(refusal);
+    };
+    let Some((onto, grown)) = lift.onto(&read, frame, rot) else {
+        return Err(refusal);
+    };
+    let (edges, vertices, neighbours) = moves(draft, &grown, frame, &lift.lay, rot, by, face)?;
+    let backup = draft.clone();
+    let write = |draft: &mut Draft| {
+        if !lift.carry(draft, face, onto) {
+            return Err(refusal);
+        }
+        let shapes: Vec<_> = edges.iter().map(|(id, _, to)| (*id, to.clone())).collect();
+        let points: Vec<_> = vertices.iter().map(|&(id, _, to)| (id, to)).collect();
+        write_all(
+            draft,
+            doc,
+            (face, now.clone()),
+            &neighbours,
+            &shapes,
+            &points,
+        )
+    };
+    if let Err(e) = write(draft) {
+        *draft = backup;
+        return Err(e);
+    }
+    let joins = chain::join_inner(draft, &[lift.left], doc);
+    Ok(Turned {
+        face,
+        by,
+        was: read.surface,
+        now,
+        edges,
+        vertices,
+        neighbours,
+        joins,
+        carried_whole: true,
+        slid: true,
     })
 }
 

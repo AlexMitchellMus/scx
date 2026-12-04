@@ -45,7 +45,8 @@
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
 //! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
-//! period of. A face wholly in its strips has nothing deeper to cross with.
+//! period of, where the box is cut to one period (it is an outward enclosure, longer by its
+//! rounding). A face wholly in its strips has nothing deeper to cross with.
 //!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
@@ -67,13 +68,18 @@
 //! cut is also bounded by its one-sided Hausdorff distance to the boundary edge found
 //! nearest its middle on either face (`scx_surface::curve_curve_gap`): no point lies
 //! further from a face's boundary than from one of its edges, so a crossing that runs
-//! beside an edge at the allowance is decided whole, not cut to the allowance's length.
-//! Each edge distance is
-//! `scx_surface::point_curve_gap`'s bracket, edges taken nearest box first and skipped once
-//! their box is past the nearest distance found. The spans of a curve that follow an edge
+//! beside an edge at the allowance is decided whole, not cut to the allowance's length. A
+//! middle farther from every edge of a face than the width left to [`Why::AtAllowance`]
+//! reaches past the allowance asks none of them, where its side of that face is decided and
+//! its foot lies within half the allowance: the distance would settle nothing, and cutting
+//! the piece does. Where cutting would not either, the distance still orders the search.
+//! Each edge distance is `scx_surface::point_curve_gap`'s bracket, edges taken nearest box
+//! first and skipped once their box is past the nearest distance found. The spans of a curve that follow an edge
 //! the pair shares are not scored: there the faces meet along their common boundary, and
 //! whether that edge lies on both faces is the gap check's question (`CF2a`). A traced branch
 //! that stops short of the edge's end is cut over the part both cover, and scored past it.
+//! A closed edge and a closed branch each start where they were cut, and are followed over
+//! each other's starts.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -401,18 +407,6 @@ fn pair(
             }
         }
     };
-    let pair = Pair {
-        body,
-        faces: [a, b],
-        bounds: [ba, bb],
-        caps: [a, b].map(span_of),
-        width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
-        allowed,
-    };
-    let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
-        .iter()
-        .filter(|x| shared.contains(&x.edge))
-        .collect();
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
     let fitted: Vec<(Curve, &Branch, Length)> =
@@ -425,6 +419,20 @@ fn pair(
                 })
                 .collect()
         });
+    let claims = fitted.iter().map(|(_, _, c)| claim_of(*c));
+    let pair = Pair {
+        body,
+        faces: [a, b],
+        bounds: [ba, bb],
+        caps: [a, b].map(span_of),
+        width: (NEAR * allowed * 0.25).max(f64::MIN_POSITIVE),
+        allowed,
+        settles: settles(allowed, claims.fold(0.0, f64::max)),
+    };
+    let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
+        .iter()
+        .filter(|x| shared.contains(&x.edge))
+        .collect();
     let mut items: Vec<Item<'_>> = Vec::new();
     let mut coincident = false;
     match &closed {
@@ -451,8 +459,7 @@ fn pair(
         _ => {}
     }
     for (curve, br, c) in &fitted {
-        // Three times the certificate (module doc), rounded up.
-        let claim = 3.0 * c.mm() * (1.0 + 4.0 * f64::EPSILON);
+        let claim = claim_of(*c);
         let tol = 2.0 * allowed + claim;
         let spans = unshared(
             curve,
@@ -536,6 +543,19 @@ fn pair(
         }),
     }
     Ok(())
+}
+
+/// What the points of a branch within `c` of the intersection may be off by in their scores:
+/// three times that (module doc), rounded up.
+fn claim_of(c: Length) -> f64 {
+    3.0 * c.mm() * (1.0 + 4.0 * f64::EPSILON)
+}
+
+/// The farthest an edge may lie from a piece and its distance still settle the piece, as
+/// clean or as [`Why::AtAllowance`]: the width [`Pair::search`] leaves to that verdict past
+/// the allowance, rounded up.
+fn settles(allowed: f64, claims: f64) -> f64 {
+    (allowed + NEAR * allowed + 2.0 * claims) * (1.0 + 8.0 * f64::EPSILON)
 }
 
 /// How a side of a face's box is cut (module doc, rim strips).
@@ -670,6 +690,14 @@ fn inner(face: Face<'_>, uv: Extent2d, narrow: f64, wide: f64) -> Option<Extent2
         }
         *o = (a, b);
     }
+    // The box encloses the loops outward, so a face of a whole turn has one longer than the
+    // period by its rounding, past what the surface's NURBS form takes: one period of it has
+    // every point of the surface.
+    for (o, dom) in out.iter_mut().zip([domain.u, domain.v]) {
+        if let Some(p) = dom.period() {
+            o.1 = o.1.min(o.0 + p);
+        }
+    }
     let [(u0, u1), (v0, v1)] = out;
     Extent2d::from_bounds(u0, v0, u1, v1).or(Some(uv))
 }
@@ -729,8 +757,7 @@ fn unshared(
     stop: &Stop,
 ) -> Result<Vec<(f64, f64)>, Halt> {
     let mut left = vec![(span.min(), span.max())];
-    let periodic = matches!(c, Curve::Circle(_) | Curve::Ellipse(_));
-    let turn = core::f64::consts::TAU;
+    let turn = turn(c, tol);
     for bd in shared {
         let whole = (bd.over.min(), bd.over.max());
         let mut on = followed(bd.curve, whole, c, None, tol, budget, stop)?;
@@ -745,7 +772,7 @@ fn unshared(
         let Some((lo, hi)) = on else {
             continue;
         };
-        if periodic {
+        if let Some(turn) = turn {
             let k0 = ((span.min() - hi) / turn).floor() as i64;
             let k1 = ((span.max() - lo) / turn).ceil() as i64;
             for k in k0..=k1 {
@@ -759,8 +786,31 @@ fn unshared(
     Ok(left)
 }
 
+/// The parameter a closed curve comes round in: a circle's or an ellipse's turn, and the domain
+/// of a NURBS curve whose ends lie within `tol` of each other. A closed edge and the branch
+/// along it start where each was cut, so one's feet on the other pass its ends.
+fn turn(c: &Curve, tol: f64) -> Option<f64> {
+    match c {
+        Curve::Circle(_) | Curve::Ellipse(_) => Some(core::f64::consts::TAU),
+        Curve::Nurbs(n) => {
+            let d = n.domain();
+            let gap = (c.point(d.max()) - c.point(d.min())).length();
+            (gap <= tol).then_some(d.max() - d.min())
+        }
+        _ => None,
+    }
+}
+
+/// The parameter the edge `bd` comes round in, where it is closed: the whole of a closed curve
+/// ([`turn`]), its ends within `tol` of each other.
+fn round(bd: &Bound<'_>, tol: f64) -> Option<f64> {
+    let (a, b) = (bd.over.min(), bd.over.max());
+    let met = (bd.curve.point(b) - bd.curve.point(a)).length() <= tol;
+    turn(bd.curve, tol).filter(|t| met && 2.0 * (b - a) >= *t)
+}
+
 /// The span of `on`'s parameter the feet of `c`'s samples over `[t0, t1]` run through
-/// (unwrapped by whole turns on a circle or an ellipse); `None` when one lies further than
+/// (unwrapped by whole turns on a closed curve, [`turn`]); `None` when one lies further than
 /// `tol` from `on` (over `within`).
 fn followed(
     c: &Curve,
@@ -771,17 +821,22 @@ fn followed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, Halt> {
-    let periodic = matches!(on, Curve::Circle(_) | Curve::Ellipse(_));
-    let turn = core::f64::consts::TAU;
+    let turn = turn(on, tol);
     let mut prev: Option<f64> = None;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for i in 0..FOLLOW_SAMPLES {
-        let t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+        let mut t = t0 + (t1 - t0) * i as f64 / (FOLLOW_SAMPLES - 1) as f64;
+        // Past the end of a closed curve's domain ([`covered`]) it runs on from its start.
+        if let Curve::Nurbs(n) = c
+            && t > n.domain().max()
+        {
+            t = (t - n.domain().max() + n.domain().min()).min(n.domain().max());
+        }
         let Some(foot) = foot_near(on, within, c.point(t), tol, budget, stop)? else {
             return Ok(None);
         };
-        let at = match prev {
-            Some(prev) if periodic => {
+        let at = match (prev, turn) {
+            (Some(prev), Some(turn)) => {
                 prev + (foot - prev + 0.5 * turn).rem_euclid(turn) - 0.5 * turn
             }
             _ => foot,
@@ -794,7 +849,9 @@ fn followed(
 
 /// The part of the edge `bd` that the traced branch `c` over `span` reaches along: between the
 /// edge's ends that lie within `tol` of the branch and the feet of the branch's ends that lie
-/// within `reach` of the edge. `None` where these are fewer than two points of the edge.
+/// within `reach` of the edge. A closed edge has no ends to stop at: the part is the way round
+/// it the branch runs, and may run past its parameter's end. `None` where these are fewer than
+/// two points of the edge.
 fn covered(
     c: &Curve,
     span: Extent1d,
@@ -805,10 +862,27 @@ fn covered(
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, Halt> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut on = 0;
     for s in [span.min(), span.max()] {
         if let Some(t) = foot_near(bd.curve, Some(&bd.over), c.point(s), reach, budget, stop)? {
             (lo, hi) = (lo.min(t), hi.max(t));
+            on += 1;
         }
+    }
+    // Both ends on a closed edge: the branch runs one way round it or the other, as its
+    // middle says, and past the edge's own end where that lies between.
+    if on == 2
+        && let Some(turn) = round(bd, tol)
+    {
+        let middle = c.point(span.min().midpoint(span.max()));
+        let m = foot_near(bd.curve, Some(&bd.over), middle, reach, budget, stop)?;
+        return Ok(m.map(|m| {
+            if lo <= m && m <= hi {
+                (lo, hi)
+            } else {
+                (hi, lo + turn)
+            }
+        }));
     }
     // No end of the branch on the edge: it does not stop short along it.
     if lo > hi {
@@ -1016,6 +1090,8 @@ struct Pair<'a> {
     caps: [f64; 2],
     width: f64,
     allowed: f64,
+    /// [`settles`] at the pair's largest claim.
+    settles: f64,
 }
 
 impl Pair<'_> {
@@ -1163,7 +1239,8 @@ impl Pair<'_> {
     }
 
     /// The signed distance from `p` to face `k`'s boundary, `p`'s distance from the face's
-    /// surface, and the boundary edge found nearest.
+    /// surface, and the boundary edge found nearest where it may lie near enough to settle
+    /// `p`'s piece ([`settles`]).
     fn sd(
         &self,
         k: usize,
@@ -1226,11 +1303,16 @@ impl Pair<'_> {
             Some(UvSide::Outside) => Ivl::new(-hi, -lo),
             Some(UvSide::Near) | None => Ivl::new(-hi, hi),
         };
-        Ok((signed, foot.gap.mm(), nearest))
+        // `p` lies `lo` or more from every edge, so no edge that far settles its piece; with
+        // its side decided and its foot this near, cutting does. Otherwise the edge is asked.
+        let cut = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside))
+            && 2.0 * foot.gap.mm() <= self.allowed;
+        let beside = nearest.filter(|_| !cut || lo <= self.settles);
+        Ok((signed, foot.gap.mm(), beside))
     }
 
     /// The score of `p` for `target`, the slack its Lipschitz bound needs, and each
-    /// scored face's boundary edge found nearest.
+    /// scored face's boundary edge found nearest, as [`Self::sd`] gives it.
     fn score(
         &self,
         p: Point3,
@@ -1484,4 +1566,196 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let [fx, fy, fz] = [far(p.x, *x), far(p.y, *y), far(p.z, *z)];
     let d = (fx * fx + fy * fy + fz * fz).sqrt();
     d * (1.0 + 4.0 * f64::EPSILON)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::math::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_testkit::bodies::{Kind, generate};
+
+    use super::*;
+
+    /// A full cylinder's box encloses its loops outward, past the period by the rounding: the
+    /// box the intersector is asked over is one its NURBS form takes (#24728's shells).
+    #[test]
+    fn a_whole_turn_is_asked_over_one_period() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let Some(face) = side else {
+            panic!("a cylinder has a side")
+        };
+        let (Some(p), Some(uv)) = (face.surface().domain().u.period(), face.uv_box()) else {
+            panic!("a side of a whole turn")
+        };
+        let long = Extent2d::from_bounds(-1e-14 * p, uv.y_min(), p * (1.0 + 1e-14), uv.y_max());
+        let Some(long) = long else {
+            panic!("an extent")
+        };
+        assert!(face.surface().to_nurbs(&long).is_err());
+        let cut = inner(face, long, 1e-9, 1e-9);
+        assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
+        assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
+    }
+
+    /// A point too far from a face's edges for them to settle its piece names none to
+    /// measure it against, and a point beside a rim names the rim (#24728's shells, halved
+    /// by it).
+    #[test]
+    fn only_a_point_near_an_edge_names_it() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let (Some(ba), Some(bb), Some(uv)) = (bounds(side), bounds(cap), side.uv_box()) else {
+            panic!("both faces have edges")
+        };
+        let allowed = 1e-5;
+        let pair = Pair {
+            body: &body,
+            faces: [side, cap],
+            bounds: [ba, bb],
+            caps: [side, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+        };
+        let near = |v: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let p = side.surface().point(Point2::new(1.0, v));
+            pair.sd(0, p, &mut budget, &stop).ok().map(|(_, _, n)| n)
+        };
+        let (lo, hi) = (uv.y_min(), uv.y_max());
+        assert_eq!(near(0.5 * (lo + hi)), Some(None));
+        assert_eq!(near(lo + 2.0 * allowed), Some(None));
+        assert!(near(lo + 0.5 * allowed).is_some_and(|n| n.is_some()));
+        // Just past the allowance an edge still settles its piece, as at the allowance.
+        let past = lo + (1.0 + 0.5 * NEAR) * allowed;
+        assert!(near(past).is_some_and(|n| n.is_some()));
+    }
+
+    /// The first rim of a cylinder and its circle's points by the share of a turn from the
+    /// rim's start.
+    fn with_rim(check: impl Fn(&mut Bound<'_>, &dyn Fn(f64) -> Point3)) {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let rims = body.faces().find_map(bounds);
+        let Some(mut rim) = rims.and_then(|r| r.into_iter().next()) else {
+            panic!("a cylinder has a rim")
+        };
+        let (curve, over) = (rim.curve, rim.over);
+        check(&mut rim, &|x| {
+            curve.point(over.min() + x * (over.max() - over.min()))
+        });
+    }
+
+    /// `n` quarter turns of the rim `at` gives the points of, from the share `from` of a turn on,
+    /// as a rational quadratic: exact, and cut where a traced branch would be.
+    fn quarters(at: &dyn Fn(f64) -> Point3, from: f64, n: usize) -> Curve {
+        let centre = at(0.0).midpoint(at(0.5));
+        let mut points = vec![at(from)];
+        let mut knots = vec![0.0; 3];
+        for i in 0..n {
+            let (p, q) = (at(from + 0.25 * i as f64), at(from + 0.25 * (i + 1) as f64));
+            points.extend([p + (q - centre), q]);
+            knots.extend([(i + 1) as f64; 2]);
+        }
+        knots.push(n as f64);
+        let weights = (0..points.len()).map(|i| if i % 2 == 0 { 1.0 } else { 0.5_f64.sqrt() });
+        let made = KnotVector::new(2, knots).and_then(|k| {
+            let points = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+            NurbsCurve::new(k, points, Some(weights.collect()))
+        });
+        let Ok(made) = made else { panic!("an arc") };
+        Curve::Nurbs(made.into())
+    }
+
+    /// What of `c` follows none of `rim`.
+    fn beside(c: &Curve, rim: &Bound<'_>) -> Vec<(f64, f64)> {
+        let Curve::Nurbs(n) = c else {
+            panic!("a traced curve")
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        unshared(c, n.domain(), &[rim], 1e-7, Some(1e-7), &mut budget, &stop).unwrap_or_default()
+    }
+
+    /// The length in the parameter of what is left.
+    fn length(left: &[(f64, f64)]) -> f64 {
+        left.iter().map(|(a, b)| b - a).sum()
+    }
+
+    /// A traced curve cut at a seam is shorter than the edge it follows: none of it is left
+    /// to score, and where the edge ends first, the part past the edge's end is (#24728).
+    #[test]
+    fn a_curve_inside_a_shared_edge_follows_it() {
+        with_rim(|rim, at| {
+            let c = quarters(at, 0.25, 1);
+            assert!(length(&beside(&c, rim)) < 1e-9);
+            let (t0, len) = (rim.over.min(), rim.over.max() - rim.over.min());
+            let Some(part) = Extent1d::new(t0 + 0.25 * len, t0 + 0.375 * len) else {
+                panic!("a part")
+            };
+            rim.over = part;
+            let past = beside(&c, rim);
+            assert_eq!(past.len(), 1);
+            assert!(past.iter().all(|&(a, b)| a > 0.0 && b == 1.0));
+        });
+    }
+
+    /// A closed edge and the curve along it start at different points: an arc over the edge's
+    /// start follows it whole, and so does a closed curve begun anywhere, both where the edge
+    /// is a closed NURBS curve too. An edge that runs over a closed curve's start leaves the
+    /// rest of that curve to score.
+    #[test]
+    fn a_curve_over_a_closed_edges_start_follows_it() {
+        with_rim(|rim, at| {
+            let ring = quarters(at, 0.0, 4);
+            let Curve::Nurbs(n) = &ring else {
+                panic!("a ring")
+            };
+            for nurbs in [false, true] {
+                let (curve, over) = if nurbs {
+                    (&ring, n.domain())
+                } else {
+                    (rim.curve, rim.over)
+                };
+                let edge = Bound {
+                    curve,
+                    over,
+                    ..*rim
+                };
+                for (from, n) in [(-0.1, 1), (0.8, 3), (0.3, 4), (0.0, 4)] {
+                    let left = beside(&quarters(at, from, n), &edge);
+                    assert!(length(&left) < 1e-6, "{nurbs} {from} {n}: {left:?}");
+                }
+            }
+            let (t0, len) = (rim.over.min(), rim.over.max() - rim.over.min());
+            let Some(part) = Extent1d::new(t0 + 0.25 * len, t0 + 0.5 * len) else {
+                panic!("a part")
+            };
+            rim.over = part;
+            let left = beside(&quarters(at, 0.375, 4), rim);
+            assert!((length(&left) - 3.0).abs() < 1e-6, "{left:?}");
+        });
+    }
 }

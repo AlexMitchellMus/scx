@@ -27,6 +27,7 @@ pub struct SurfaceJet<V, const D: usize> {
 impl<V: Copy, const D: usize> SurfaceJet<V, D> {
     /// The jet whose partial `(i, j)` is `f(i, j)`. `f` is called once for each `i + j <= D`,
     /// `i` ascending and, for each `i`, `j` ascending (so `(0, 0)` first).
+    #[inline]
     pub fn from_fn(mut f: impl FnMut(usize, usize) -> V) -> Self {
         let point = f(0, 0);
         let mut jet = Self {

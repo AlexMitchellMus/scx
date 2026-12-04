@@ -1,11 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! One face's boundary integral, the pin's method (`boundary_properties`): Green's theorem in
 //! the face's uv turns `∫∫ F du dv` into `∮ -G(u, v) du` with `G(u, v) = ∫_base^v F(u, s) ds`
-//! and `base` the loops' lowest `v`.
+//! and `base` the loops' lowest `v`, or the break line it is a rounding below
+//! ([`base_v`]).
 //!
 //! - The outer integral runs over each trim piece by the 7-point Kronrod rule, split at the
 //!   trim's own knots and where it crosses a break line of the surface; the inner one by the
-//!   15-point rule, split at the surface's `v` breaks inside `(base, v)`. Both are held to a
+//!   15-point rule (a span at most [`SHORT`] of the face's `v` range by the 3-point one, its
+//!   error the same two rules' difference and rounding), split at the surface's `v` breaks inside `(base, v)`. Both are held to a
 //!   tenth of the accuracy asked.
 //! - Where `du/dt` is exactly zero (a seam, a meridian) the integrand is zero and the inner
 //!   integral is not taken.
@@ -36,11 +38,11 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
-use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
+use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface_breaks};
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
-use crate::kronrod::{self, Fail, K7, K15, MAX_COMPONENTS, Meter, Tol};
+use crate::kronrod::{self, Fail, K3, K7, K15, MAX_COMPONENTS, Meter, Tol};
 use crate::rounding::{gamma, larger};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
@@ -506,6 +508,8 @@ struct Inner<'n> {
     /// What its points and derivatives are summed from.
     terms: Terms,
     base: f64,
+    /// The widest span taken by the 3-point rule.
+    short: f64,
     accuracy: f64,
     /// Per component, the floor per unit of `u` times `v`.
     density: [f64; MAX_COMPONENTS],
@@ -996,8 +1000,10 @@ impl Inner<'_> {
                 floor: floor.get(..n).unwrap_or_default(),
                 within_rounding: self.counted,
             };
+            // A trim that runs along the base or a break leaves a span of a few roundings.
+            let rule = if b - a <= self.short { &K3 } else { &K15 };
             kronrod::integrate(
-                &K15,
+                rule,
                 (a, b),
                 tol,
                 g.get_mut(..n).unwrap_or_default(),
@@ -1197,7 +1203,11 @@ fn attempt(
             error,
         });
     }
-    let base = v_lo;
+    let extents: Vec<Extent> = sampled
+        .iter()
+        .map(|(pts, _)| Extent::of(pts.iter().map(|(_, q)| *q)))
+        .collect();
+    let base = base_v(surface, &extents);
     let sides = bbox.max() - bbox.min();
     let area = area_estimate(sides);
     let powers = set.powers();
@@ -1240,6 +1250,7 @@ fn attempt(
         polygon: in_place.and_then(|n| Some((n, Polygon::of(n)?))),
         plane: PlaneAxes::of(evaluated),
         base,
+        short: SHORT * (v_hi - v_lo),
         accuracy: held,
         density,
         v_breaks: surface_breaks(surface, Dir::V, v_lo, v_hi),

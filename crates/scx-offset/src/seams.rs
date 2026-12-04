@@ -7,11 +7,13 @@
 //! then offsets inside one period of the face. After the operation the faces it kept turn
 //! back ([`turn_back`]); the faces it made keep the turned seam.
 //!
-//! A shell refused because a seam's end was passed on its rim
-//! ([`SeamPassed`](scx_local::ReplaceRefusal::SeamPassed)) is tried once more from the
-//! input body with the seams turned clear of the rims' features too ([`clear_features`], the
-//! pin's `Clearance::Features`): a notch beside the seam would otherwise put the seam's end
-//! on the notch's offset floor.
+//! A shell refused where a wrapping face's seam may be the cause (its end passed on its rim,
+//! or faces that no longer close or an edge with no section on such a face) is tried once more
+//! from the input body with the seams turned clear of the rims' features too
+//! ([`clear_features`], the pin's `Clearance::Features`): a notch beside the seam would
+//! otherwise put the seam's end on the notch's offset floor, and a seam that ends on the
+//! notch's dip leaves a vertex there whose offset may not exist (#24728). The retry runs only
+//! where it moved an end of such a face's seam.
 //!
 //! A face the step cannot place or turn (no gap, a pole or apex the bound does not clear, a
 //! rim of several edges the seam does not end between two arcs of) is left on its input
@@ -20,7 +22,7 @@
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
-use scx_brep::{Brep, Changes, Face};
+use scx_brep::{Brep, Changes, Face, FaceId};
 use scx_surface::Surface;
 
 /// A body with its wrapping faces' seams turned clear of their loops.
@@ -31,9 +33,16 @@ pub(crate) struct Cleared {
     turned: Vec<Turned>,
 }
 
+impl Cleared {
+    /// Whether an end of `face`'s seam was moved along its rim or off a feature of it.
+    pub(crate) fn moved_end(&self, face: FaceId) -> bool {
+        self.turned.iter().any(|t| t.slid() && t.face() == face)
+    }
+}
+
 /// Whether `face` lies on a surface a rotation turns and wraps about its axis: one of its
 /// edges bounds it twice (its seam).
-fn wraps(face: Face<'_>) -> bool {
+pub(crate) fn wraps(face: Face<'_>) -> bool {
     if !matches!(
         face.surface(),
         Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
