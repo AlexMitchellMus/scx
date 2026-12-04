@@ -17168,3 +17168,43 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 - `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF694 as built, second part (2026-12-04): patches that share a region, and a vertex on any NURBS edge
+
+`13462-rod-cut-by-two-counter-wound-channel-coils#16` now builds: volume 105810.288734717, the pin's to every digit printed, and area 14815.578876721 against 14815.578874873.
+
+**Causes, measured.** After the first part, three things were left. Patches that share part of a side are answered by PF693's `rim_curves`. The two coils' floors are one surface over a region, and that pair had no answer. A vertex on a curved NURBS edge was refused unless the edge is a conic arc or lies in the plane of a face at the vertex.
+
+**The pin.**
+
+- `Surface::base_coincidence_check` asks `check_shape_match` at the points where a side of one patch meets a side of the other: one place, one normal, one second fundamental form. It works out no outline for the region: the classifier gets the faces' own edges. It looks for no curve of such a pair.
+- `drop_point` places a vertex on any edge.
+
+**Built.**
+
+- `scx_ssi` `general/region.rs`. Each coincident stretch of a side that PF693's `rims` gives is asked at its middle, with `check_shape_match`'s limits: the tolerance for the points, and the tolerance over the diagonal of the two boxes for the normals (radians) and the curvatures. Both patches must lie on one side of the stretch, so patches that only continue each other share nothing.
+- From those middles a lattice of points of each patch is walked over the other. A step leaves over a side of the other patch or stays on it. Patches that part inside both are refused.
+- `Traced::coincident` is now a `SharedRegion`: `Polygon` as before, or `InBothFaces` with a point of each region. No polygon stands in for an outline that is not known, and every reader matches both.
+- The rest of such a pair is searched, which the pin does not do: `Candidates::leave_found` leaves out only the flat pieces that are one place or only neighbours.
+- `contact::ve` places a vertex on any curved NURBS edge through the edge's foot.
+
+**Shared here, crossing there.** Two walls cut from one self-crossing cubic share a stretch and cross again beside it. The pin refuses all six operations on the prisms: the unions with status 1001, the differences with "the intersection loop is left open across the cut", the intersections because one was missed. It gives no wrong body, so docs/12 has no entry. scx answers that pair of patches with the region and the crossing. The prisms themselves were not tried as bodies, because `scx-make` refuses the profile (`Degenerate`, `Turns`).
+
+**Tests.**
+
+- `scx-ssi` `general/tests/region.rs`, both orders, in place and turned: the region; the crossing away from it; and the near misses, which are patches of other curvature, patches that part away from the stretch by 1.1 times the tolerance and by 1e-4, and patches that continue each other.
+- `scx-boolean` `tests/nurbs.rs`, `curved_walls_that_coincide_over_part_of_each`: 60 Booleans. Pieces of one rod with the same normals and with opposite ones, overlapping in part, within the height, over two regions, turned, and mirrored in a coordinate plane; each operation in both orders against the closed forms, the contract and the full check. The two unions of "within the height" with opposite normals (A with B, and B with A) stop at the contract, because the full check takes about 10 s on each. It was run once by hand on both and finds nothing.
+- Made shorter, no operation lost. `a_rim_lying_on_part_of_a_nurbs_wall` runs each operation and order once with the seam on the wall, and one of them with the seam off it and turned, 8 runs for 24: where the rim lies is found before the operation is read. `a_circle_beside_the_patch_lies_on_it_up_to_the_tolerance` asks the gap of 1.05 times the tolerance of the turned rational patch alone. They took 20.8 s and 6.8 s, and take 1.7 s and 1.4 s.
+
+**Rows.** All 393 of the Boolean corpus by name, with volume, area and work: only 13462#16 moves.
+
+**Cost** (`instructions:u`, one core). 13462#16: scx 10.97 G for both calls of the case against the pin's 75.67 G for #16, 0.14 times. All 980 cases of the fillet, blend replay and Boolean corpora: 9576.9 G to 9587.0 G (1.001), and none but 13462 passes 1.2 times, or 2% where it is refused. Placing a vertex on any curved NURBS edge costs the refused rows nothing now (1140 both, 3604, 4305, 5037, 1615, the curvature fillet, 1391, 3936 and 4829 within 0.1%); before the region it made them up to 700 times the work. Its body keeps the contract. The full check with no work limit finds nothing, in 20 minutes; #9 of the same case, built before, takes 10.
+
+**Open: mirrored in an oblique plane (PF977).** Two segments of one rod with the same normals, mirrored in the plane through (1, -2, 3) square to (1, 2, 3).
+
+- scx here: all six operations are refused `unsupported nurbs`, from a span the span code leaves undecided. The bodies with opposite normals are right there, and so are both in place.
+- Main before PF693: refuses all 24, in place too (`ssi_pair`).
+- The pin: builds all 24 at the closed forms, for example 3.1235577441248 for the intersection.
+
+**Sampled.** `Owed::CoincidentPatches` (kind 105, `general/rim_curves.rs`), the pin's `base_coincidence_check`. 13462#16 also owes `BoundaryCurve`, `CoincidentRange`, `NurbsEdgeFoot` and `TracedSpan`; its count row names the first kind alone. Solidcore bugs: none.
+
