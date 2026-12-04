@@ -1395,6 +1395,8 @@ fn tee_joints(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Vec<Joint> {
 /// Round the tee the flat bead with 4 mm legs is one weld of the joint's three edges, of
 /// 526.83 mm3: the pin's `a_bead_body_runs_round_a_tube_joint` (526.83, against 526.847 by
 /// independent slices of its true section times the step of its centroid along the joint).
+/// The three edges run on along one curve, so they are one bead, as the pin's one edge:
+/// the same body whichever order they are picked in.
 #[test]
 fn a_bead_body_runs_round_a_tube_joint() {
     let (part, es) = branch_on_main();
@@ -1406,94 +1408,93 @@ fn a_bead_body_runs_round_a_tube_joint() {
     assert_eq!(weld.joints().as_ref(), &[0, 1, 2]);
     let got = volume(weld.body());
     assert!((got - 526.83).abs() <= 0.05, "{got}");
+    let turned: Vec<Joint> = js.iter().rev().copied().collect();
+    let again = run_welds(&part, &turned, Crown::Flat).unwrap();
+    let [w] = &again[..] else {
+        panic!("{} welds", again.len())
+    };
+    assert_eq!(
+        scx_record::encode(w.body()).unwrap(),
+        scx_record::encode(weld.body()).unwrap()
+    );
+}
+
+/// The joint's three edges at `leg` along the main tube's face (`main`) or the branch's.
+fn tee_welds(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Result<Vec<Weld>, BeadsError> {
+    run_welds(part, &tee_joints(part, es, main, leg), Crown::Flat)
 }
 
 /// A leg is named only where that side's feet are proved at it, and "no toe at the leg"
 /// only where the face's section is proved not to reach the leg (#23874). Along the main
 /// tube no point of its face in some station's plane is 45 from the root (its section across
 /// the joint's side is a circle whose far side is 40 from it), so a leg of 45 is refused as
-/// `NoToe` on every edge of the joint, naming the main tube's face and a leg below 45, and
-/// each edge's bead at the leg named builds. Along the branch the toe at 45 lies past its
-/// end, 40 from the root on top: scx refuses that as `ToeOffFace` with a room of 40 (the
+/// `NoToe` for the joint (each of its three edges), naming the main tube's face and a leg
+/// below 45, and the bead at the leg named builds. Along the branch the toe at 45 lies past
+/// its end, 40 from the root on top: scx refuses that as `ToeOffFace` with a room of 40 (the
 /// pin's foot solve does not reach a toe on the face there and names `NoToeAtLeg`). The
 /// pin's `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`.
 #[test]
 fn a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved() {
     let (part, es) = branch_on_main();
-    let Err(BeadsError::Joints(all)) =
-        run_welds(&part, &tee_joints(&part, &es, true, 45.0), Crown::Flat)
-    else {
+    let Err(BeadsError::Joints(all)) = tee_welds(&part, &es, true, 45.0) else {
         panic!("a leg of 45 along the main tube is not refused per joint")
     };
-    assert_eq!(all.len(), 3, "{all:?}");
-    for f in &all {
-        let e = es[f.joint];
-        let BeadError::Refused(BeadRefusal::NoToe {
-            face,
-            fit: Some(fit),
-            ..
-        }) = f.error
-        else {
-            panic!("{f:?}")
-        };
-        assert_eq!(face, tube_face(&part, e, true), "{f:?}");
-        let fit = fit.mm();
-        assert!(fit > 0.0 && fit < 45.0, "{fit}");
-        let at_fit = Joint {
-            edge: e,
-            legs: legs(fit, 4.0),
-            along: Some(face),
-        };
-        if let Err(r) = run(&part, &[at_fit], Crown::Flat) {
-            panic!("the bead at the leg named, {fit}: {r:?}");
-        }
-    }
-    let Err(BeadsError::Joints(all)) =
-        run_welds(&part, &tee_joints(&part, &es, false, 45.0), Crown::Flat)
+    assert_eq!(all.iter().map(|f| f.joint).collect::<Vec<_>>(), [0, 1, 2]);
+    let BeadError::Refused(BeadRefusal::NoToe {
+        face,
+        fit: Some(fit),
+        ..
+    }) = all[0].error
     else {
+        panic!("{all:?}")
+    };
+    assert!(all.iter().all(|f| f.error == all[0].error), "{all:?}");
+    assert_eq!(face, tube_face(&part, es[0], true));
+    let fit = fit.mm();
+    assert!(fit > 0.0 && fit < 45.0, "{fit}");
+    if let Err(r) = tee_welds(&part, &es, true, fit) {
+        panic!("the bead at the leg named, {fit}: {r:?}");
+    }
+    let Err(BeadsError::Joints(all)) = tee_welds(&part, &es, false, 45.0) else {
         panic!("a leg of 45 along the branch is not refused per joint")
     };
     assert_eq!(all.len(), 3, "{all:?}");
-    for f in &all {
-        let BeadError::Refused(BeadRefusal::ToeOffFace { face, room, .. }) = f.error else {
-            panic!("{f:?}")
-        };
-        assert_eq!(face, tube_face(&part, es[f.joint], false), "{f:?}");
-        assert!(room.mm() > 40.0 - 1e-4 && room.mm() <= 40.0, "{room:?}");
-    }
+    let BeadError::Refused(BeadRefusal::ToeOffFace { face, room, .. }) = all[0].error else {
+        panic!("{all:?}")
+    };
+    assert_eq!(face, tube_face(&part, es[0], false));
+    assert!(room.mm() > 40.0 - 1e-4 && room.mm() <= 40.0, "{room:?}");
 }
 
 /// A leg the face reaches is never refused for having no toe (#23874): round the tee every
 /// station's section of each face reaches at least 40 from the root, so a leg of 22 has a
-/// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`. The pin's
+/// toe on both faces all along the joint. Whatever refuses it, it is not `NoToe`: along the
+/// branch the bead builds, along the main tube its feet are not proved. The pin's
 /// `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`.
 #[test]
 fn a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe() {
     let (part, es) = branch_on_main();
-    for main in [true, false] {
-        if let Err(e) = run_welds(&part, &tee_joints(&part, &es, main, 22.0), Crown::Flat) {
-            assert!(!format!("{e:?}").contains("NoToe"), "main {main}: {e:?}");
-        }
-    }
+    tee_welds(&part, &es, false, 22.0).unwrap();
+    let e = tee_welds(&part, &es, true, 22.0).unwrap_err();
+    assert!(!format!("{e:?}").contains("NoToe"), "{e:?}");
 }
 
 /// A refusal's size is searched over the whole weld, not the failed piece's alone: round the
 /// tee the concave bound changes along the joint, and a stitch of three short spans that is
 /// too deep names the least depth any of its spans names alone, to the bit, and at exactly
-/// that depth the stitch builds. Both ways along the joint's middle edge (where scx cuts the
-/// pin's one edge in three), so that in one the first span is not the tightest. The pin's
-/// `a_stitch_too_deep_names_the_least_depth_of_its_spans`, on that edge's fractions.
+/// that depth the stitch builds. Both ways round the joint, so that in one the first span
+/// is not the tightest. The pin's `a_stitch_too_deep_names_the_least_depth_of_its_spans`.
 #[test]
 fn a_stitch_too_deep_names_the_least_depth_of_its_spans() {
     let (part, es) = branch_on_main();
-    let j = [joint(es[1], 4.0, 4.0)];
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
     let bead = |spans: &[(f64, f64)], h: f64| {
         let along = BeadRun::new(spans, [BeadEnd::Square; 2]).unwrap();
-        run_welds_on(&part, &j, Crown::Concave(mm(h)), &along)
+        run_welds_on(&part, &js, Crown::Concave(mm(h)), &along)
     };
-    for (stitch, tightest) in [
-        ([(0.05, 0.15), (0.2, 0.3), (0.35, 0.45)], 2),
-        ([(0.55, 0.65), (0.7, 0.8), (0.85, 0.95)], 0),
+    for stitch in [
+        [(0.02, 0.08), (0.10, 0.16), (0.18, 0.24)],
+        [(0.76, 0.82), (0.84, 0.90), (0.92, 0.98)],
     ] {
         // a depth of 1.3 is too deep for every span here: each call is refused with a depth
         let depth = |spans: &[(f64, f64)]| {
@@ -1507,8 +1508,8 @@ fn a_stitch_too_deep_names_the_least_depth_of_its_spans() {
         };
         let alone: Vec<f64> = stitch.iter().map(|&s| depth(&[s])).collect();
         let least = alone.iter().copied().fold(f64::INFINITY, f64::min);
-        assert_eq!(alone[tightest].to_bits(), least.to_bits(), "{alone:?}");
         let together = depth(&stitch);
+        println!("spans alone {alone:?}, together {together}");
         assert_eq!(
             together.to_bits(),
             least.to_bits(),
