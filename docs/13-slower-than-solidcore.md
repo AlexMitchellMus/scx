@@ -19,6 +19,20 @@ Each entry gives:
 
 ## Entries
 
+### The drafted peg's front and concave rounds together (PF1014, fillets, 2026-12-04)
+
+scx `pf1014` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh fillets <case> pf1014`: user-mode instructions on one core.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| fillets/report-drafted-peg-front-and-concave-rounds-together-r2#5 | 5.70G | 13.86G | 2.43 |
+
+**Where the time goes.** Not split by stage. On main the case was refused after 4.43G (case-cost, main 889451f82); the rest is the build it now finishes: two passes of the roll-over, the rib marched on the continued end face past the seam, and the contract check and volume, which the scx figure includes. The run-out end PF1014 adds is one inversion of the rail point on the seam and one on the end face's surface; it adds no search.
+
+**Ideas left** (estimates): a profile of the build, compared with the straight peg's (`report-peg-front-and-concave-rounds-together-r2#5`), to find which pass costs more on the cone (not measured).
+
+**Follow-up:** a post-parity speed row, to be filed by the coordinator.
+
 ### A hollow lofted tube cut in half and joined (PF693, booleans/1140, 2026-12-04)
 
 scx `pf1140` against solidcore 08ddd4cd09, measured with `coord/pin-cost.sh booleans <case> pf1140`: user-mode instructions on one core.
