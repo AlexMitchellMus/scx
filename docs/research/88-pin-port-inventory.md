@@ -23189,3 +23189,19 @@ Sampled: none. Solidcore bugs: none.
 **Cost.** New functions with no caller in scx yet: no change to any corpus case.
 
 **Sampled.** None. **Solidcore bugs:** none found.
+
+## record-small port slice 11 as built (12-05): the shadow of an unknown outline (hlr)
+
+**Mapping.**
+- `hlr::shadow_cuts` -> `scx_hlr::visibility::Work::shadow_cuts` (whole, in scx's design: every piece's image against the four sides of each unknown outline's image box by `scx_planar::crossings`, so a span lies wholly in or out of the box. The pin finds these by bisecting the curve against each chord's box side and adds the curve-enters-between-samples cuts: exact images need neither).
+- `hlr::shadow_boxes` -> `scx_hlr::visibility::Outline` (replaced: the box and nearest depth already kept per unknown outline: unsupported faces, torus contours and edges with no exact image, a wider set than the pin's left-out faces).
+- `hlr::in_shadow` -> `Work::open`/`round` (whole): a span is in the shadow when its box meets the outline's, the outline can lie in front (`near < far`) and its middle is in the box. As the pin, only a span the known faces leave visible becomes uncertain (here `Pending::Outline`); a span a known face hides stays `Hidden`. That is a change: before, any span whose box met an outline's box was `Pending::Outline` before its rays were cast.
+- `hlr::spline::NurbsSurface::above_plane` (#24577) -> not needed: it keeps a NURBS patch recognised as a cone on the opening side of its apex plane because the pin's distance reflects points past the apex. scx's `Cone` parametrisation continues through the apex as the second nappe (`rho = r + k z`, negative past the apex) and the certificate's distance is to both nappes, so a patch through the apex is on it (`a_cone_through_its_apex_is_proved`).
+
+**Result change.** Spans of a drawn edge outside an unknown outline's image box are now decided (`Visible` or `Hidden`) where they were `Pending::Outline` with the whole edge; spans inside it a known face hides are `Hidden`. Truth: the T-pipe scene below against its closed form (ranges of x).
+
+**Cost** (side-channel count, no repo counter): the new crossings are one `crossings` call per piece x outline box that meet x four sides; 264 over the whole named-part test (`the_named_parts_draw_with_no_uncertain_span`), none in a scene without an unknown outline.
+
+**Tests.** `an_edge_waits_on_an_unknown_outline_only_inside_its_box` (`tests/drawings.rs`): a box's near-face edges behind the T-pipe, whose NURBS edges have no exact image: outside the pipe's box every span is visible, inside every span is hidden or waits. The pin's `shadow_cuts` many-boxes cancellation test has no counterpart (scx polls its stop per crossing). None removed.
+
+**Sampled.** None. **Solidcore bugs:** none found.
