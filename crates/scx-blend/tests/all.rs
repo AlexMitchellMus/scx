@@ -9,6 +9,7 @@ mod bend_ends;
 mod cap_at_cliff;
 mod centre_conic;
 mod chain_beside_a_window;
+mod chain_end_at_boss;
 mod chamfer_angle;
 mod chamfer_apex;
 mod chamfer_corner;
