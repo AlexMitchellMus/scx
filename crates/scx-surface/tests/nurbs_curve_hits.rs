@@ -390,8 +390,8 @@ fn flat_rational() -> NurbsSurface<3> {
 /// coincidence check reads it as lying on the surface, [`intersect_curve`] leaves that
 /// undecided, and [`intersect_curve_ranged`] gives the stretch inside the patch, the pin's
 /// `coincident_drop`, flagged sampled. The circle of radius 1 about (3, 1.5, 0) is inside
-/// `x <= 3` for the angles `[pi/2, 3 pi/2]`. A NURBS curve, or a polynomial patch, keeps the
-/// undecided answer.
+/// `x <= 3` for the angles `[pi/2, 3 pi/2]`. The
+/// patch's weights change nothing. More of the stretches: `nurbs_stretches.rs`.
 #[test]
 fn a_circle_lying_in_a_rational_plane_patch_is_answered_by_the_stretch_inside_it() {
     let se = Extent2d::from_bounds(0.0, 0.0, 3.0, 3.0).unwrap();
@@ -439,11 +439,12 @@ fn a_circle_lying_in_a_rational_plane_patch_is_answered_by_the_stretch_inside_it
     let half = core::f64::consts::FRAC_PI_2;
     assert!((t.min() - half).abs() <= 2.0 * TOL, "{t:?}");
     assert!((t.max() - 3.0 * half).abs() <= 2.0 * TOL, "{t:?}");
-    // the polynomial plane is left undecided
-    assert!(matches!(
-        run(&Surface::from(flat())),
-        Err(SurfaceError::Undecided { .. })
-    ));
+    let (polynomial, sampled) = run(&Surface::from(flat())).unwrap();
+    assert!(sampled);
+    assert!(
+        matches!(polynomial.as_slice(), [CurveSurfaceHit::Overlap { .. }]),
+        "{polynomial:?}"
+    );
     // a curve crossing the plane, not lying in it, is the search's answer, not sampled
     let up = nurbs_segment([1.0, 1.0, -1.0], [1.0, 1.0, 1.0], 1);
     let (got, sampled) = intersect_curve_ranged(

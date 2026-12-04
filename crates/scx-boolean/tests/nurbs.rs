@@ -292,6 +292,78 @@ fn holes_in_a_seam_split_piece_go_with_their_end() {
     assert!((v - want).abs() <= 1e-6 * want, "volume {v} want {want}");
 }
 
+/// A rim that lies on a NURBS wall over part of its turn and ends there at the wall's corner
+/// edges (88 `PF694`): a frustum stands with its base rim in the wall of a rod cut flat along
+/// one side, and flares outwards from it. Every operation both ways round, in place and
+/// turned, against the closed forms, with the frustum's seam inside the stretch and outside
+/// it.
+#[test]
+fn a_rim_lying_on_part_of_a_nurbs_wall() {
+    let doc = Document::default();
+    let (r, flat) = (2.0_f64, 0.5_f64);
+    let segment = r * r * fmath::acos(flat / r) - flat * (r * r - flat * flat).sqrt();
+    let frustum = PI * 23.25;
+    let shared = 2.0 * segment;
+    let mut wrong = Vec::new();
+    for (place, o, z, x) in [
+        ("in place", [0.0; 3], Z, X),
+        (
+            "turned",
+            [3.0, -1.0, 2.0],
+            [2.0, -1.0, 2.0],
+            [1.0, 2.0, 0.0],
+        ),
+    ] {
+        let at = frame(o, z, x);
+        let on = |p: [f64; 3]| {
+            let q = at.origin()
+                + at.x().as_vec() * p[0]
+                + at.y().as_vec() * p[1]
+                + at.z().as_vec() * p[2];
+            [q.x, q.y, q.z]
+        };
+        let slab = made::block(
+            &frame(on([-5.0, flat - 10.0, -5.0]), z, x),
+            [10.0, 10.0, 20.0].map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let rod = run(&cyl(o, z, x, r, 4.0, doc), &slab, BooleanOp::Subtract, doc).unwrap();
+        let rod = curved(&rod);
+        for (seam, sx) in [("seam on the wall", 1.1_f64), ("seam off it", -1.3)] {
+            let x = at.x().as_vec() * fmath::cos(sx) + at.y().as_vec() * fmath::sin(sx);
+            let base = frame(on([0.0, 0.0, 2.0]), z, [x.x, x.y, x.z]);
+            let flared = made::cone(&base, [mm(r), mm(3.5)], mm(3.0), &doc)
+                .unwrap()
+                .body;
+            for (op, swap, want) in [
+                (BooleanOp::Intersect, false, shared),
+                (BooleanOp::Intersect, true, shared),
+                (BooleanOp::Union, false, 4.0 * segment + frustum - shared),
+                (BooleanOp::Union, true, 4.0 * segment + frustum - shared),
+                (BooleanOp::Subtract, false, 4.0 * segment - shared),
+                (BooleanOp::Subtract, true, frustum - shared),
+            ] {
+                let (a, b) = if swap {
+                    (&flared, &rod)
+                } else {
+                    (&rod, &flared)
+                };
+                let got = run(a, b, op, doc)
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|body| volume(&body));
+                if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
+                    wrong.push(format!(
+                        "{place}, {seam}, {op:?}, swapped {swap}: {got:?} want {want}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// How many edges `f` uses twice.
 fn slits(f: &scx_brep::Face<'_>) -> usize {
     let mut seen = std::collections::BTreeSet::new();
