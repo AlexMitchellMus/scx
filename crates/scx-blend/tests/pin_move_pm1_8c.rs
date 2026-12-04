@@ -659,8 +659,13 @@ fn a_ledge_twin_of_four_edges_rolls_over_in_one_call() {
 
 /// The twin rounded 1 and 1. Its split ends at V, where the cliff's rim does too, so it stays
 /// there. The pin refuses this one (`a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal`).
-/// Here the convex round stops at a flat face at y = -1, where the concave round's foot is: the
-/// concave round adds its strip over 10, the convex one takes its strip off over 9.
+/// Here the convex round stops at a flat face at y = -1, where the concave round's foot is:
+/// whether that or a roll-over is wanted is open (row `PF951`).
+///
+/// A round of 1 differs from its sharp edge by a strip of section 1 - pi/4. The concave one adds
+/// it over the whole of its edge, 10. The convex one takes it off from y = -10 to the flat face,
+/// 9. From there to V its edge is under the concave round, whose end is in the plane of the wall
+/// x = 0, so nothing is sharp there.
 #[test]
 fn a_ledge_twin_of_two_equal_rounds_ends_one_flat_at_the_other_s_foot() {
     let b = stair_twin_of_four_edges();
@@ -671,6 +676,30 @@ fn a_ledge_twin_of_two_equal_rounds_ends_one_flat_at_the_other_s_foot() {
     let want = 3000.0 + (10.0 - 9.0) * (1.0 - PI / 4.0);
     assert!(rel(vol(&made), want) < 1e-12, "{} {want}", vol(&made));
     assert_eq!(made.faces().len(), 12);
+    // what is left on the line of an asked edge is inside the wall x = 0
+    for e in made.edges() {
+        let mut at = e
+            .ends()
+            .into_iter()
+            .map(|v| made.vertex(v).unwrap().point());
+        let (p, q) = (at.next().unwrap(), at.next().unwrap());
+        let on = |p: Point3| p.z.abs() < 1e-9 && (p.x.abs() < 1e-9 || p.y.abs() < 1e-9);
+        let m = Point3::new((p.x + q.x) / 2.0, (p.y + q.y) / 2.0, (p.z + q.z) / 2.0);
+        if !(on(p) && on(q) && on(m) && m.y < 1e-9) {
+            continue;
+        }
+        assert!(
+            p.y.min(q.y) > -1.0 - 1e-9 && p.x.abs().max(q.x.abs()) < 1e-9,
+            "{p:?} {q:?}"
+        );
+        for f in e.fins() {
+            let f = made.face(f.face).unwrap();
+            let scx_surface::Surface::Plane(pl) = f.surface() else {
+                panic!("{:?}", f.surface());
+            };
+            assert!(pl.frame().z().as_vec().x.abs() > 1.0 - 1e-12);
+        }
+    }
 }
 
 /// #25385: the twin with its slab's bottom z = -10 split on its own plane along the diagonal
