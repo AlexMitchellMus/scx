@@ -36,7 +36,17 @@
 //! Each but the offset is exact: these are the curves at a constant geodesic distance from
 //! the edge (the surface's symmetry carries one to the other). A cone's ruling, a torus's meridian and a
 //! circle off a cone's or torus's axis have no closed-form curve at a distance and are
-//! unsupported, as are NURBS faces (no distance across them is defined in closed form).
+//! unsupported, as are NURBS faces of several faces, holes or picked edges.
+//!
+//! A sheet of **one NURBS face** that is its surface's whole box, one edge picked along a
+//! side of it, grows as the pin's `one_face` / `surface_grown` grows it, Natural only: the
+//! surface continued past that side by [`scx_surface::extend_by_distance`] (the length across
+//! the side's middle is `by`, to `1e-9 by`), the picked edge moved to the new side and the
+//! edges along the two sides beside it run on along their iso curves. The box sides are read
+//! exactly from the uses' straight pcurves (the pin samples them within ten tolerances).
+//! Tangent and Curvature are the pin's mirror constructions, not built yet
+//! ([`ExtendUnsupported::Continuation`]).
+//!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
 //! The surfaces themselves are extended through LO1 ([`scx_surface::extend`]), which is the
@@ -82,14 +92,17 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, CurveError, Line};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{PlanarError, Region};
 use scx_surface::{
     CurveSurfaceHit, Cylinder, Extrusion, Plane, Procedural, Surface, SurfaceError, intersect_curve,
@@ -109,6 +122,16 @@ pub enum Continuation {
     Tangent,
     /// Curvature-continuous across the old edge.
     Curvature,
+}
+
+impl From<Continuation> for scx_surface::ContinueAs {
+    fn from(how: Continuation) -> Self {
+        match how {
+            Continuation::Natural => Self::Natural,
+            Continuation::Tangent => Self::Tangent,
+            Continuation::Curvature => Self::Curvature,
+        }
+    }
 }
 
 /// Nothing is skipped by an extension: the type of the cause of its skipped items.
@@ -145,6 +168,10 @@ pub enum ExtendRefusal {
     WallsDisagree(VertexId),
     /// The edge's moved ends meet or cross: the neighbours cross before the distance.
     Flips(EdgeId),
+    /// A NURBS face's surface cannot be continued that far past the edge's side: a continued
+    /// weight would not be positive, or the length across never reaches the distance (the
+    /// pin's `TooFar`).
+    TooFar(EdgeId),
     /// The face's grown loops cross or touch.
     Crosses(FaceId),
 }
@@ -153,9 +180,21 @@ pub enum ExtendRefusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExtendUnsupported {
-    /// The face is a NURBS or procedural surface: no distance across it is defined in
-    /// closed form (research 78, `LO8n` as built).
+    /// The face is on a procedural surface, or on a NURBS surface in a sheet of more than
+    /// one face, with holes, or with more than one edge picked: no distance across it is
+    /// built (research 78, `LO8n` as built; a one-face NURBS sheet grows by its surface's
+    /// extension, the pin's `surface_grown`).
     Surface(FaceId),
+    /// A NURBS face asked to continue other than naturally: the pin's Tangent and Curvature
+    /// extensions are not ported.
+    Continuation(FaceId),
+    /// The picked edge of a one-face NURBS sheet is not all of one side of its surface's box,
+    /// or a side of the box is not on the face's edges (the face is not its surface's whole
+    /// box), or a side beside the grown one is collapsed to a point.
+    NotSide(EdgeId),
+    /// The length across a NURBS face's side could not be measured to the stop (the pin's
+    /// `NotExact`).
+    NotExact(EdgeId),
     /// The picked edge is not one whose curves at a distance `by` on this face's kind are
     /// known in closed form: on a curved face, a cone's ruling, a torus's meridian or other
     /// circle off its axis, a conic other than a circle, a NURBS curve, or a circle off a
@@ -247,7 +286,10 @@ pub fn extend_sheet(
         lines: BTreeMap::new(),
     };
     x.corners = x.corners()?;
-    let plan = x.plan(picked)?;
+    let plan = match one_nurbs_face(sheet) {
+        Some(f) => x.nurbs(f, &picked, how)?,
+        None => x.plan(picked)?,
+    };
     let calls = x.work.calls;
     let (made, changes) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
@@ -293,6 +335,8 @@ struct Plan {
     edges: BTreeMap<EdgeId, (Curve, Extent1d)>,
     /// The faces whose trim changes.
     faces: BTreeSet<FaceId>,
+    /// The faces whose surface changes, with the new surface.
+    surfaces: BTreeMap<FaceId, Surface>,
 }
 
 impl Grow<'_, '_> {
@@ -408,6 +452,7 @@ impl Grow<'_, '_> {
             added,
             edges,
             faces,
+            surfaces: BTreeMap::new(),
         })
     }
 
@@ -904,6 +949,216 @@ impl Grow<'_, '_> {
     }
 }
 
+/// The sheet's face, where it has one face only and that on a NURBS surface: the face
+/// grown by its surface's extension ([`Grow::nurbs`]).
+fn one_nurbs_face(sheet: &Brep) -> Option<FaceId> {
+    let mut faces = sheet.faces();
+    match (faces.next(), faces.next()) {
+        (Some(f), None) if matches!(f.surface(), Surface::Nurbs(_)) => Some(f.id()),
+        _ => None,
+    }
+}
+
+impl Grow<'_, '_> {
+    /// The one-face NURBS sheet grown past the side of its surface's box that the one picked
+    /// edge runs along all of (the pin's ops `surface_grown`, `grown_side` and `collapsed`
+    /// over `Surface::extended_by_distance`, Natural): the surface extended by
+    /// [`scx_surface::extend_by_distance`], the picked edge moved to the new side, the edges
+    /// along the two sides beside it run on to the new corners, the face its new surface's
+    /// whole box again. Every other edge is kept.
+    fn nurbs(
+        &mut self,
+        face: FaceId,
+        picked: &BTreeSet<EdgeId>,
+        how: Continuation,
+    ) -> Result<Plan, LocalError> {
+        let body = self.work.body;
+        let f = body.face(face).ok_or_else(|| absent(face.into()))?;
+        let Surface::Nurbs(n) = f.surface() else {
+            return Err(ExtendUnsupported::Surface(face).into());
+        };
+        let (&[e], 1) = (
+            picked.iter().copied().collect::<Vec<_>>().as_slice(),
+            f.loops().count(),
+        ) else {
+            return Err(ExtendUnsupported::Surface(face).into());
+        };
+        let s = f.surface().clone();
+        let dom = n.domain();
+        // The face is its surface's whole box: every use runs along a side of it (a pole's
+        // use is a point), read exactly from the pcurves' ends; the grown side is the one the
+        // picked edge runs all of.
+        let edges: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
+        let mut on_side: Vec<Boundary> = Vec::new();
+        // Each vertex's uv, from the pcurve's ends (a pcurve runs over the edge's interval,
+        // from its first end).
+        let mut uv: BTreeMap<VertexId, Point2> = BTreeMap::new();
+        let mut grow = None;
+        for u in f.uses() {
+            let (side, span) = match u.geom() {
+                UseGeom::Point(_) => continue,
+                UseGeom::Pcurve {
+                    curve: c @ Curve2::Line(_),
+                    interval,
+                } => {
+                    let ends = [c.point(interval.min()), c.point(interval.max())];
+                    for (v, at) in u.edge().ends().into_iter().zip(ends) {
+                        uv.insert(v, at);
+                    }
+                    box_side(dom, ends).ok_or(ExtendUnsupported::NotSide(e))?
+                }
+                UseGeom::Pcurve { .. } => return Err(ExtendUnsupported::NotSide(e).into()),
+            };
+            on_side.push(side);
+            if u.record().edge == e {
+                let whole = match side {
+                    Boundary::UMin | Boundary::UMax => dom.y_interval(),
+                    Boundary::VMin | Boundary::VMax => dom.x_interval(),
+                };
+                if grow.is_some() || span != [whole.min(), whole.max()] {
+                    return Err(ExtendUnsupported::NotSide(e).into());
+                }
+                grow = Some(side);
+            }
+        }
+        let side = grow.ok_or(ExtendUnsupported::NotSide(e))?;
+        let beside = match side {
+            Boundary::UMin | Boundary::UMax => [Boundary::VMin, Boundary::VMax],
+            Boundary::VMin | Boundary::VMax => [Boundary::UMin, Boundary::UMax],
+        };
+        if beside.iter().any(|b| !on_side.contains(b)) {
+            return Err(ExtendUnsupported::NotSide(e).into());
+        }
+        let by =
+            scx_surface::extend_by_distance(&s, dom, side, self.d, how.into()).map_err(|err| {
+                match err {
+                    SurfaceError::ContinuationNotBuilt { .. } => {
+                        ExtendUnsupported::Continuation(face).into()
+                    }
+                    SurfaceError::Across(_) => ExtendUnsupported::NotExact(e).into(),
+                    SurfaceError::NotReached { .. } => ExtendRefusal::TooFar(e).into(),
+                    SurfaceError::Nurbs(c) if c.kind() == ErrorKind::Refused => {
+                        ExtendRefusal::TooFar(e).into()
+                    }
+                    other => LocalError::from(other),
+                }
+            })?;
+        let grown = by.extended.surface;
+        let Surface::Nurbs(g) = &grown else {
+            return Err(ExtendUnsupported::Surface(face).into());
+        };
+        // The old corners of the side and where they go.
+        let moved_corner = |side_at: f64| side_point(by.to, side, side_at);
+        let mut vertices = BTreeMap::new();
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        for v in edge.ends() {
+            let q = *uv.get(&v).ok_or(ExtendUnsupported::NotSide(e))?;
+            let (along, whole) = match side {
+                Boundary::UMin | Boundary::UMax => (q.y, dom.y_interval()),
+                Boundary::VMin | Boundary::VMax => (q.x, dom.x_interval()),
+            };
+            let at = if along == whole.min() {
+                0.0
+            } else if along == whole.max() {
+                1.0
+            } else {
+                return Err(ExtendUnsupported::NotSide(e).into());
+            };
+            vertices.insert(v, grown.point(moved_corner(at)));
+        }
+        // The picked edge on the new side; each edge at a moved corner along its side's iso
+        // curve across. Their new ends: the moved corners, the other ends where they were.
+        let place = |v: VertexId| -> Result<Point3, LocalError> {
+            match vertices.get(&v) {
+                Some(p) => Ok(*p),
+                None => Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()),
+            }
+        };
+        let mut new_edges = BTreeMap::new();
+        for &h in &edges {
+            let ends = body.edge(h).ok_or_else(|| absent(h.into()))?.ends();
+            if h != e && !ends.iter().any(|v| vertices.contains_key(v)) {
+                continue;
+            }
+            let iso = if h == e {
+                let far = side_point(by.to, side, 0.0);
+                match side {
+                    Boundary::UMin | Boundary::UMax => g.iso(ParamAxis::U, far.x),
+                    Boundary::VMin | Boundary::VMax => g.iso(ParamAxis::V, far.y),
+                }
+            } else {
+                // The side beside the grown one this edge runs along: the one whose fixed
+                // parameter is its moved corner's.
+                let v = ends
+                    .iter()
+                    .copied()
+                    .find(|v| vertices.contains_key(v))
+                    .ok_or_else(|| absent(h.into()))?;
+                let fixed = *uv.get(&v).ok_or_else(|| absent(v.into()))?;
+                match side {
+                    Boundary::UMin | Boundary::UMax => g.iso(ParamAxis::V, fixed.y),
+                    Boundary::VMin | Boundary::VMax => g.iso(ParamAxis::U, fixed.x),
+                }
+            }
+            .map_err(SurfaceError::Nurbs)?;
+            let mut curve = Curve::Nurbs(Arc::new(iso));
+            let [a, b] = ends;
+            let (pa, pb) = (place(a)?, place(b)?);
+            let mut t0 = curve
+                .invert_within(pa, None, self.work.budget, self.work.stop)?
+                .foot()
+                .at;
+            let mut t1 = curve
+                .invert_within(pb, None, self.work.budget, self.work.stop)?
+                .foot()
+                .at;
+            if t1 < t0 {
+                curve = curve.reversed();
+                (t0, t1) = (-t0, -t1);
+            }
+            let interval = Extent1d::new(t0, t1)
+                .filter(|_| t1 > t0)
+                .ok_or(ExtendRefusal::Flips(h))?;
+            new_edges.insert(h, (curve, interval));
+        }
+        Ok(Plan {
+            vertices,
+            added: Vec::new(),
+            edges: new_edges,
+            faces: BTreeSet::from([face]),
+            surfaces: BTreeMap::from([(face, grown)]),
+        })
+    }
+}
+
+/// The point at the share `t` (0 to 1) along side `side` of the box `dom`, from its low
+/// end.
+fn side_point(dom: Extent2d, side: Boundary, t: f64) -> Point2 {
+    let (u, v) = (dom.x_interval(), dom.y_interval());
+    let lerp = |e: Extent1d| e.min() + (e.max() - e.min()) * t;
+    match side {
+        Boundary::UMin => Point2::new(u.min(), lerp(v)),
+        Boundary::UMax => Point2::new(u.max(), lerp(v)),
+        Boundary::VMin => Point2::new(lerp(u), v.min()),
+        Boundary::VMax => Point2::new(lerp(u), v.max()),
+    }
+}
+
+/// The side of box `dom` that a straight pcurve from `ends[0]` to `ends[1]` runs along, and
+/// the span of the other parameter it covers, low end first: exact, by its ends' coordinates.
+fn box_side(dom: Extent2d, ends: [Point2; 2]) -> Option<(Boundary, [f64; 2])> {
+    let (u, v) = (dom.x_interval(), dom.y_interval());
+    let [a, b] = ends;
+    let span = |x: f64, y: f64| [x.min(y), x.max(y)];
+    Boundary::ALL.into_iter().find_map(|side| match side {
+        Boundary::UMin if a.x == u.min() && b.x == u.min() => Some((side, span(a.y, b.y))),
+        Boundary::UMax if a.x == u.max() && b.x == u.max() => Some((side, span(a.y, b.y))),
+        Boundary::VMin if a.y == v.min() && b.y == v.min() => Some((side, span(a.x, b.x))),
+        Boundary::VMax if a.y == v.max() && b.y == v.max() => Some((side, span(a.x, b.x))),
+        _ => None,
+    })
+}
+
 /// Whether `p` lies on `c` within `tol`.
 fn on_curve(c: &Curve, p: Point3, tol: f64) -> Result<bool, LocalError> {
     let at = c.invert(p, None)?.foot().at;
@@ -1073,6 +1328,10 @@ fn build(
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, scx_brep::Changes), LocalError> {
     let mut draft = body.edit();
+    for (f, surface) in &plan.surfaces {
+        let rec = draft.face_mut(*f).ok_or_else(|| absent((*f).into()))?;
+        rec.surface = surface.clone();
+    }
     for (v, p) in &plan.vertices {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;

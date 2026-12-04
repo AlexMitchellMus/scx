@@ -135,6 +135,9 @@ pub(crate) struct Pole {
 pub(crate) struct Rims<'a> {
     body: &'a Brep,
     faces: BTreeMap<FaceId, OnceLock<Rim<'a>>>,
+    /// The plan's asked edges, where it has given them ([`Rims::asked`]): a still ball's
+    /// zone runs on at an end another of them leaves ([`still::open_zone`]).
+    asked: Vec<EdgeId>,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -179,7 +182,23 @@ impl<'a> Rims<'a> {
         Self {
             body,
             faces: body.faces().map(|f| (f.id(), OnceLock::new())).collect(),
+            asked: Vec::new(),
         }
+    }
+
+    /// These rims with the plan's asked edges.
+    pub(crate) fn asked(mut self, edges: &[EdgeId]) -> Self {
+        self.asked = edges.to_vec();
+        self
+    }
+
+    /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
+    /// another blended edge's round (the pin's `end_runs_on`).
+    fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
+        self.body.vertex(v).is_some_and(|vx| {
+            vx.edges()
+                .any(|e| e.id() != own && self.asked.contains(&e.id()))
+        })
     }
 
     fn rim(&self, face: FaceId) -> RimOf<'_, 'a> {
@@ -387,11 +406,22 @@ pub(crate) fn run(
         },
         _ => ball(ask, &side, budget, stop)?,
     };
-    // a ball that stands still is run along its own great circle
+    // a ball that stands still is run along its own great circle; where its zone is open at
+    // an end, refused before the march, naming the size below which it rolls (row `PF952`)
     let still = match shape {
         Some(_) => None,
         None => still::turned(ask, &side, budget, stop)?,
     };
+    if shape.is_none()
+        && still.is_none()
+        && let Some((face, fits)) = still::open_zone(ask, budget, stop)?
+    {
+        return Err(TraceError::OffsetCollapses {
+            edge: ask.edge,
+            face,
+            fits,
+        });
+    }
     let mut centre = None;
     let own;
     let ask = match still {

@@ -36,12 +36,22 @@
 //! crossing points), and interpolated at its own degree as a polynomial curve; the points
 //! double up to `64` a span until every given curve is proved within the zone.
 //!
-//! **Held** ([`gordon_across`], row `PT37d`). The first and last u-curve may be held G1 or
-//! G2 against the face beside them (the pin's `network_surface` with an `EndCondition`, through
-//! the cross curves: `across`). On the exact path `L1` skins the u-curves with the held
-//! derivatives and `T` interpolates the rows of crossings across `u` with those derivatives'
-//! values at the crossings held across `v`; `L2` is unchanged. The refit path holds them the
-//! same way. The face is [`Basis::Sampled`] owing [`Owed::BoundaryContinuity`].
+//! **Held** ([`gordon_across`], row `PT37d`). The first and last curve of each family may be
+//! held G1 or G2 against the face beside it (the pin's `network_surface` with an
+//! `EndCondition`, through the cross curves: `across`). On the exact path `L1` skins the
+//! u-curves with the held derivatives across `v`, `L2` the v-curves with theirs across `u`, and
+//! `T` interpolates the rows of crossings across `u` (with the v-fields' values there held at
+//! its ends) and skins them across `v` with the u-fields' values at the crossings held. The
+//! refit path holds them the same way. The face is [`Basis::Sampled`] owing
+//! [`Owed::BoundaryContinuity`].
+//!
+//! **Held both ways** (#23840, G1 only: [`PatchUnsupported::CurvatureBothWays`] otherwise).
+//! Where held curves of both families meet, the faces must share a tangent plane
+//! ([`PatchRefusal::CreasedCorner`]) and the surface has one twist, the mean of the two fields'
+//! derivatives there. The skins then hold each field's coarse part (its values at the
+//! crossings, the twists at its ends, interpolated by the operator across), and each field's
+//! residual is added back with Gregory's weight, fitted as one cubic tensor spline
+//! (`weighted`).
 //!
 //! **Certified.** Every given curve is bounded against the surface by
 //! [`span_bound`](scx_surface::certificate::span_bound) (one shared
@@ -60,12 +70,13 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{self, End};
-use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_rows};
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
-use super::across::{AcrossFace, held_edges, network_holds};
+use super::across::{AcrossFace, Fields, creased_corner, held_edges, network_holds};
+use super::weighted::{self, Weighted};
 use super::{
     H, PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect, form_of, from_net, held,
     homogeneous, lift, project, target, unit, worse,
@@ -197,20 +208,22 @@ pub struct HeldGordonFaces {
 }
 
 /// The Gordon surface through the network of `us` and `vs` ([`gordon`]), its first u-curve
-/// held G1 or G2 against the faces of `across[0]` and its last against `across[1]` (row
-/// `PT37d`, the pin's `network_surface` with an `EndCondition` on a u-curve and cross curves).
-/// See the module docs ("Held"). Hold the v-curves by swapping the families; the pin holds
-/// one family only.
+/// held G1 or G2 against the faces of `across[0][0]` and its last against `across[0][1]`, its
+/// first and last v-curve against `across[1][0]` and `across[1][1]` (row `PT37d`, the pin's
+/// `network_surface` with an `EndCondition` on curves and cross curves). See the module docs
+/// ("Held", "Held both ways").
 ///
 /// # Errors
 ///
-/// [`gordon`]'s; [`super::loft_curves_across`]'s for the held curves; where a v-curve meets a
+/// [`gordon`]'s; [`super::loft_curves_across`]'s for the held curves; where a curve meets a
 /// held curve, [`PatchRefusal::CrossNotTangent`], [`PatchRefusal::TurnsBack`] and
-/// [`PatchRefusal::CrossCurvature`] (the v-curve counted after the u-curves).
+/// [`PatchRefusal::CrossCurvature`] (the v-curves counted after the u-curves). Held both
+/// ways: [`PatchUnsupported::CurvatureBothWays`] for G2, [`PatchRefusal::CreasedCorner`],
+/// [`PatchUnsupported::CornerFit`].
 pub fn gordon_across(
     us: &[PatchSide],
     vs: &[PatchSide],
-    across: [Option<AcrossFace<'_>>; 2],
+    across: [[Option<AcrossFace<'_>>; 2]; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
     let mut budget = cx.budget();
@@ -224,21 +237,27 @@ pub fn gordon_across(
 fn gordon_across_within(
     us: &[PatchSide],
     vs: &[PatchSide],
-    across: [Option<AcrossFace<'_>>; 2],
+    across: [[Option<AcrossFace<'_>>; 2]; 2],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let across = across.map(|a| a.filter(|a| a.order != EndOrder::G0));
-    if across.iter().flatten().any(|a| a.order == EndOrder::G3) {
+    let across = across.map(|f| f.map(|a| a.filter(|a| a.order != EndOrder::G0)));
+    let all = || across.iter().flatten().flatten();
+    if all().any(|a| a.order == EndOrder::G3) {
         return Err(PatchError::Unsupported(PatchUnsupported::AcrossOrder));
     }
-    let held = across.iter().any(Option::is_some);
+    let both = across.iter().all(|f| f.iter().any(Option::is_some));
+    if both && all().any(|a| a.order == EndOrder::G2) {
+        return Err(PatchError::Unsupported(PatchUnsupported::CurvatureBothWays));
+    }
+    let held = all().next().is_some();
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
     let holds = Holds {
         across,
         size: net.size()?,
+        zone: accuracy.length().mm(),
     };
     let (made, fit) = surface_face(&net, accuracy, held.then_some(&holds), cx, budget, stop)?;
     Ok(Made {
@@ -255,10 +274,12 @@ fn gordon_across_within(
     })
 }
 
-/// What a held network holds: the faces beside its first and last u-curve and its size.
+/// What a held network holds: the faces beside the first and last curve of each family
+/// (`across[0]` the u-curves'), its size, and the zone the weighted fit is held to.
 struct Holds<'a> {
-    across: [Option<AcrossFace<'a>>; 2],
+    across: [[Option<AcrossFace<'a>>; 2]; 2],
     size: f64,
+    zone: f64,
 }
 
 /// The network of `us` and `vs` (sizes checked, forms taken, crossings found) and the accuracy
@@ -1092,15 +1113,14 @@ fn blend(
     stop: &Stop,
 ) -> Result<NurbsSurface<3>, PatchError> {
     let (m, n) = (us.len(), vs.len());
-    let p = CROSS_DEGREE.min(n - 1);
-    let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
-    let l2 = interpolate_rows(&cols, u_at, p, &Edge::Point, &Edge::Point)
-        .map_err(PatchError::Fit)?
-        .swapped();
-    let (l1, t) = if let Some(h) = holds {
-        let fits = network_holds(us, vs, u_at, v_at, &h.across, h.size, budget, stop)?;
-        held_skins(us, grid, &fits, u_at, v_at, p)?
+    let (l1, l2, t, e) = if let Some(h) = holds {
+        held_parts(us, vs, grid, u_at, v_at, h, budget, stop)?
     } else {
+        let p = CROSS_DEGREE.min(n - 1);
+        let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
+        let l2 = interpolate_rows(&cols, u_at, p, &Edge::Point, &Edge::Point)
+            .map_err(PatchError::Fit)?
+            .swapped();
         let q = CROSS_DEGREE.min(m - 1);
         let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
         let l1 = interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point)
@@ -1118,41 +1138,37 @@ fn blend(
         }
         let tensor = Net::new(n, m, tensor).map_err(PatchError::Surface)?;
         let t = interpolate(&tensor, u_at, v_at, (p, q)).map_err(PatchError::Fit)?;
-        (l1, t)
+        (l1, l2, t, None)
     };
-    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &[l1, l2, t])
+    // L1 + L2 - T (+ E, the weighted residuals held both ways), in one space.
+    let mut parts = vec![l1, l2, t];
+    parts.extend(e);
+    let all = CompatibleSurfaces::from_surfaces(ParamAxis::U, &parts)
         .map_err(PatchError::Surface)?
         .into_surfaces();
     let all = CompatibleSurfaces::from_surfaces(ParamAxis::V, &all)
         .map_err(PatchError::Surface)?
         .into_surfaces();
-    let [l1, l2, t] = all.as_slice() else {
-        return Err(defect("three compatible surfaces"));
+    let [l1, rest @ ..] = all.as_slice() else {
+        return Err(defect("compatible surfaces"));
     };
-    let (nets, size) = (
-        [l1.points(), l2.points(), t.points()],
-        (l1.points().nrows(), l1.points().ncols()),
-    );
-    if nets
+    let size = (l1.points().nrows(), l1.points().ncols());
+    if all
         .iter()
-        .any(|x| (x.nrows(), x.ncols()) != size || l1.is_rational())
+        .any(|x| (x.points().nrows(), x.points().ncols()) != size || x.is_rational())
     {
         return Err(defect("compatible nets of one size"));
     }
-    let sum: Vec<H> = l1
-        .points()
-        .points()
-        .iter()
-        .zip(l2.points().points())
-        .zip(t.points().points())
-        .map(|((a, b), c)| {
-            let mut h = *a;
-            for ((o, y), z) in h.iter_mut().zip(b).zip(c) {
-                *o += y - z;
+    let mut sum: Vec<H> = l1.points().points().to_vec();
+    for (k, x) in rest.iter().enumerate() {
+        // T, the third part, is subtracted.
+        let sign = if k == 1 { -1.0 } else { 1.0 };
+        for (o, y) in sum.iter_mut().zip(x.points().points()) {
+            for (a, b) in o.iter_mut().zip(y) {
+                *a += sign * b;
             }
-            h
-        })
-        .collect();
+        }
+    }
     from_net(
         l1.knot_vector(ParamAxis::U).clone(),
         l1.knot_vector(ParamAxis::V).clone(),
@@ -1162,86 +1178,389 @@ fn blend(
     )
 }
 
-/// The held `L1` and `T` ("Held" in the module docs): `L1` the u-curves skinned across `v`
-/// with the derivative fits `fits` held at its first and last edge, `T` the rows `Pi_u` of the
-/// grid skinned likewise with `Pi_u` of the fits' values at the crossings held, `Pi_u` the
-/// interpolant across `u` of degree `p` that `L2` is made with. `T` is then the tensor
-/// interpolant of `L1`'s data, so `L1 - T` vanishes on every v-curve.
-fn held_skins(
-    us: &[NurbsCurve<4>],
-    grid: &[H],
-    fits: &[Option<Vec<NurbsCurve<4>>>; 2],
-    u_at: &[f64],
-    v_at: &[f64],
-    p: usize,
-) -> Result<(NurbsSurface<4>, NurbsSurface<4>), PatchError> {
-    let (m, n) = (us.len(), u_at.len());
-    let extra: usize = fits.iter().flatten().map(Vec::len).sum();
-    let q = CROSS_DEGREE.min(m - 1 + extra);
-    // L1: the u-curves and the fits made compatible; held[end] = (orders, first fit's index).
-    let mut curves = us.to_vec();
-    let mut held = [None, None];
-    for (f, slot) in fits.iter().zip(&mut held) {
-        if let Some(f) = f {
-            *slot = Some((f.len(), curves.len()));
-            curves.extend(f.iter().cloned());
-        }
-    }
-    let all = CompatibleCurves::from_curves(&curves).map_err(PatchError::Compatible)?;
-    let (knots, points, _) = all.into_parts();
-    let count = knots.point_count();
-    let rows = CompatibleCurves::new(
-        knots,
-        m,
-        points.get(..m * count).ok_or(defect("the rows"))?.to_vec(),
-        None,
-    )
-    .map_err(PatchError::Compatible)?;
-    let (edges, _) = held_edges(&points, count, held)?;
-    let [start, end] = &edges;
-    let l1 = interpolate_rows(&rows, v_at, q, start, end).map_err(PatchError::Fit)?;
-    // T: Pi_u of each grid row and of each fit's values at the crossings.
-    let ku = fit::averaging(u_at, p, 0, 0).map_err(|cause| {
+/// The interpolant across `at` on `kv` (the operator `Pi` a skin is made with) of the
+/// `values` at `at`, with the derivatives `ends[e]` (first, then second) held at end `e`: its
+/// control points.
+fn pi(kv: &KnotVector, at: &[f64], values: &[H], ends: [&[H]; 2]) -> Result<Vec<H>, PatchError> {
+    let end = |d: &[H]| match *d {
+        [] => End::Point,
+        [d1] => End::Tangent { d1 },
+        [d1, d2, ..] => End::Curvature { d1, d2 },
+    };
+    let [a, b] = ends;
+    fit::interpolate_on(kv, values, at, &end(a), &end(b))
+        .map(|s| s.points().to_vec())
+        .map_err(|cause| {
+            PatchError::Fit(SurfaceFitError::Fit {
+                axis: ParamAxis::U,
+                cause,
+            })
+        })
+}
+
+/// The operator's knots across `at` at `degree`, with `ends[e]` derivatives held at end `e`.
+fn across_knots(at: &[f64], degree: usize, ends: [usize; 2]) -> Result<KnotVector, PatchError> {
+    fit::averaging(at, degree, ends[0], ends[1]).map_err(|cause| {
         PatchError::Fit(SurfaceFitError::Fit {
             axis: ParamAxis::U,
             cause,
         })
-    })?;
-    let pi_u = |data: &[H]| {
-        fit::interpolate_on(&ku, data, u_at, &End::Point, &End::Point)
-            .map(|s| s.points().to_vec())
-            .map_err(|cause| {
-                PatchError::Fit(SurfaceFitError::Fit {
-                    axis: ParamAxis::U,
-                    cause,
-                })
-            })
+    })
+}
+
+/// `curves` skinned across `at` at `degree`, the derivative curves `fields[e]` held at end `e`
+/// (all made compatible with the curves first).
+fn skin(
+    curves: &[NurbsCurve<4>],
+    fields: &[Option<Vec<NurbsCurve<4>>>; 2],
+    at: &[f64],
+    degree: usize,
+) -> Result<NurbsSurface<4>, PatchError> {
+    let count = curves.len();
+    let mut all = curves.to_vec();
+    let mut held = [None, None];
+    for (f, slot) in fields.iter().zip(&mut held) {
+        if let Some(f) = f {
+            *slot = Some((f.len(), all.len()));
+            all.extend(f.iter().cloned());
+        }
+    }
+    let all = CompatibleCurves::from_curves(&all).map_err(PatchError::Compatible)?;
+    let (knots, points, _) = all.into_parts();
+    let per = knots.point_count();
+    let rows = CompatibleCurves::new(
+        knots,
+        count,
+        points
+            .get(..count * per)
+            .ok_or(defect("the rows"))?
+            .to_vec(),
+        None,
+    )
+    .map_err(PatchError::Compatible)?;
+    let (edges, _) = held_edges(&points, per, held)?;
+    let [start, end] = &edges;
+    interpolate_rows(&rows, at, degree, start, end).map_err(PatchError::Fit)
+}
+
+/// The order held at each end of a family.
+fn orders(fields: &Fields) -> [usize; 2] {
+    fields
+        .each_ref()
+        .map(|f| f.as_ref().map_or(0, |(f, _)| f.len()))
+}
+
+/// A field's value at each of `at`.
+fn values_at(f: &NurbsCurve<4>, at: &[f64]) -> Result<Vec<H>, PatchError> {
+    at.iter().map(|&x| at4(f, x)).collect()
+}
+
+/// A curve's first derivative at the end `e` of `[0, 1]`.
+fn slope_at_end(f: &NurbsCurve<4>, e: usize) -> Result<H, PatchError> {
+    let (x, side) = if e == 0 {
+        (0.0, Approach::Above)
+    } else {
+        (1.0, Approach::Below)
     };
-    let mut points = Vec::with_capacity((m + extra) * n);
-    for k in 0..m {
-        points.extend(pi_u(
+    let [_, d] = f.derivs::<2>(x, side).map_err(PatchError::Compatible)?;
+    Ok(d)
+}
+
+/// A curve on `kv` with control points `ctrl`.
+fn curve_on(kv: &KnotVector, ctrl: Vec<H>) -> Result<NurbsCurve<4>, PatchError> {
+    NurbsCurve::new(kv.clone(), ctrl, None).map_err(PatchError::Compatible)
+}
+
+/// The held `L1`, `L2` and `T` ("Held" in the module docs), and with held curves of both
+/// families the fitted weighted residuals `E` ("Held both ways"; the pin's `construct` from
+/// its twists on, #23840): `L1` the u-curves skinned across `v` with the u-fields (their
+/// coarse parts both ways) held, `L2` the v-curves likewise across `u`, `T` the rows `Pi_u` of
+/// the grid (the v-fields' values there held at their ends) and of the u-fields' values at the
+/// crossings (the twists held), skinned across `v` with the latter held. `Pi_u` and `Pi_v` are
+/// the operators `L2` and `L1` are made with, so `L1 - T` vanishes on every v-curve and
+/// `L2 - T` on every u-curve.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn held_parts(
+    us: &[NurbsCurve<4>],
+    vs: &[NurbsCurve<4>],
+    grid: &[H],
+    u_at: &[f64],
+    v_at: &[f64],
+    h: &Holds<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<
+    (
+        NurbsSurface<4>,
+        NurbsSurface<4>,
+        NurbsSurface<4>,
+        Option<NurbsSurface<4>>,
+    ),
+    PatchError,
+> {
+    let (m, n) = (us.len(), vs.len());
+    let [hu, hv] = &h.across;
+    // A corner where held curves of both families meet needs one tangent plane for the two
+    // faces; checked before the cross curves are checked against each face, which would name
+    // one of the two curves as leaving the other's face (the pin's order).
+    for (eu, fu) in hu.iter().enumerate() {
+        for (ev, fv) in hv.iter().enumerate() {
+            let (Some(fu), Some(fv)) = (fu, fv) else {
+                continue;
+            };
+            let (k, l) = (
+                if eu == 0 { 0 } else { m - 1 },
+                if ev == 0 { 0 } else { n - 1 },
+            );
+            let (Some(cu), Some(cv), Some(&x), Some(&y)) =
+                (us.get(k), vs.get(l), u_at.get(l), v_at.get(k))
+            else {
+                return Err(defect("a held corner"));
+            };
+            creased_corner(cu, x, cv, y, [fu, fv], [k, m + l], budget, stop)?;
+        }
+    }
+    let fu = network_holds(us, vs, u_at, v_at, hu, [0, m], h.size, budget, stop)?;
+    let fv = network_holds(vs, us, v_at, u_at, hv, [m, 0], h.size, budget, stop)?;
+    let (ou, ov) = (orders(&fu), orders(&fv));
+    let both = ou.iter().any(|o| *o > 0) && ov.iter().any(|o| *o > 0);
+    let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>());
+    let q = CROSS_DEGREE.min(m - 1 + ou.iter().sum::<usize>());
+    let ku = across_knots(u_at, p, ov)?;
+    let kv = across_knots(v_at, q, ou)?;
+    // The twist at each corner both ways: the mean of the two fields' derivatives there.
+    let mut twist = [[None::<H>; 2]; 2];
+    if both {
+        for (eu, a) in fu.iter().enumerate() {
+            for (ev, b) in fv.iter().enumerate() {
+                let (Some((a, _)), Some((b, _))) = (a, b) else {
+                    continue;
+                };
+                let (Some(a), Some(b)) = (a.first(), b.first()) else {
+                    return Err(defect("a field"));
+                };
+                let (du, dv) = (slope_at_end(a, ev)?, slope_at_end(b, eu)?);
+                if let Some(slot) = twist.get_mut(eu).and_then(|r| r.get_mut(ev)) {
+                    *slot = Some(core::array::from_fn(|i| {
+                        f64::midpoint(
+                            du.get(i).copied().unwrap_or(0.0),
+                            dv.get(i).copied().unwrap_or(0.0),
+                        )
+                    }));
+                }
+            }
+        }
+    }
+    // The twists at a field's two ends, as end derivatives across (none where not held).
+    let twists = |own: usize, along_u: bool| -> [Vec<H>; 2] {
+        core::array::from_fn(|e| {
+            let t = if along_u {
+                twist.get(own).and_then(|r| r.get(e))
+            } else {
+                twist.get(e).and_then(|r| r.get(own))
+            };
+            t.copied().flatten().into_iter().collect()
+        })
+    };
+    // Each field's coarse part both ways: Pi of its values at the crossings and the twists.
+    let coarse = |fields: &Fields, k: &KnotVector, at: &[f64], along_u: bool| {
+        let mut out: [Option<Vec<NurbsCurve<4>>>; 2] = [None, None];
+        for (e, (f, slot)) in fields.iter().zip(&mut out).enumerate() {
+            let Some((f, _)) = f else { continue };
+            let c = if both {
+                let [a, b] = twists(e, along_u);
+                let mut c = Vec::with_capacity(f.len());
+                for g in f {
+                    c.push(curve_on(k, pi(k, at, &values_at(g, at)?, [&a, &b])?)?);
+                }
+                c
+            } else {
+                f.clone()
+            };
+            *slot = Some(c);
+        }
+        Ok::<_, PatchError>(out)
+    };
+    let cu = coarse(&fu, &ku, u_at, true)?;
+    let cv = coarse(&fv, &kv, v_at, false)?;
+    let l1 = skin(us, &cu, v_at, q)?;
+    let l2 = skin(vs, &cv, u_at, p)?.swapped();
+    // T: Pi_u of each grid row with the v-fields' derivatives at its v held, then of each
+    // u-field's values at the crossings with the twists held.
+    let ends_at = |y: f64| -> Result<[Vec<H>; 2], PatchError> {
+        let mut out = [Vec::new(), Vec::new()];
+        for (f, slot) in fv.iter().zip(&mut out) {
+            if let Some((f, _)) = f {
+                *slot = f.iter().map(|g| at4(g, y)).collect::<Result<_, _>>()?;
+            }
+        }
+        Ok(out)
+    };
+    let mut points = Vec::new();
+    for (k, &y) in v_at.iter().enumerate() {
+        let [a, b] = ends_at(y)?;
+        points.extend(pi(
+            &ku,
+            u_at,
             grid.get(k * n..(k + 1) * n).ok_or(defect("a grid row"))?,
+            [&a, &b],
         )?);
     }
-    for f in fits.iter().flatten().flatten() {
-        let at: Vec<H> = u_at.iter().map(|&u| at4(f, u)).collect::<Result<_, _>>()?;
-        points.extend(pi_u(&at)?);
+    let mut held = [None, None];
+    let per = ku.point_count();
+    for (e, (f, slot)) in fu.iter().zip(&mut held).enumerate() {
+        let Some((f, _)) = f else { continue };
+        *slot = Some((f.len(), points.len() / per));
+        let [a, b] = twists(e, true);
+        for g in f {
+            points.extend(pi(&ku, u_at, &values_at(g, u_at)?, [&a, &b])?);
+        }
     }
-    let count = ku.point_count();
     let t_rows = CompatibleCurves::new(
-        ku,
+        ku.clone(),
         m,
         points
-            .get(..m * count)
+            .get(..m * per)
             .ok_or(defect("the rows of T"))?
             .to_vec(),
         None,
     )
     .map_err(PatchError::Compatible)?;
-    let (t_edges, _) = held_edges(&points, count, held)?;
+    let (t_edges, _) = held_edges(&points, per, held)?;
     let [start, end] = &t_edges;
     let t = interpolate_rows(&t_rows, v_at, q, start, end).map_err(PatchError::Fit)?;
-    Ok((l1, t))
+    if !both {
+        return Ok((l1, l2, t, None));
+    }
+    let e = weighted_part(
+        &fu,
+        &fv,
+        &cu,
+        &cv,
+        (&ku, &kv),
+        (u_at, v_at),
+        (m, n),
+        h.zone,
+        stop,
+    )?;
+    Ok((l1, l2, t, Some(e)))
+}
+
+/// The weighted residuals held both ways, fitted (`weighted`, the pin's terms, corners and
+/// `fit_weighted` call in `construct`).
+#[allow(clippy::too_many_arguments)]
+fn weighted_part(
+    fu: &Fields,
+    fv: &Fields,
+    cu: &[Option<Vec<NurbsCurve<4>>>; 2],
+    cv: &[Option<Vec<NurbsCurve<4>>>; 2],
+    (ku, kv): (&KnotVector, &KnotVector),
+    (u_at, v_at): (&[f64], &[f64]),
+    (m, n): (usize, usize),
+    zone: f64,
+    stop: &Stop,
+) -> Result<NurbsSurface<4>, PatchError> {
+    let flag = |f: &Fields| f.each_ref().map(Option::is_some);
+    let (hu, hv) = (flag(fu), flag(fv));
+    // beta: the operator across's basis for the derivative at end `e`.
+    let beta = |k: &KnotVector, at: &[f64], held: [bool; 2], e: usize| {
+        let zero = vec![[0.0]; at.len()];
+        let end = |x: usize| {
+            if x == e {
+                End::Tangent { d1: [1.0] }
+            } else if held.get(x).copied().unwrap_or(false) {
+                End::Tangent { d1: [0.0] }
+            } else {
+                End::Point
+            }
+        };
+        fit::interpolate_on(k, &zero, at, &end(0), &end(1))
+            .map_err(|_| defect("a weight across"))?
+            .into_curve()
+            .map_err(PatchError::Compatible)
+    };
+    let mut terms = Vec::new();
+    let mut ub: Vec<f64> = vec![0.0, 1.0];
+    let mut vb: Vec<f64> = vec![0.0, 1.0];
+    let inner = |c: &NurbsCurve<4>| {
+        let kv = c.knot_vector();
+        let (lo, hi) = (kv.domain().min(), kv.domain().max());
+        kv.knots()
+            .iter()
+            .copied()
+            .filter(|&t| t > lo && t < hi)
+            .collect::<Vec<_>>()
+    };
+    let mut tol_der = f64::INFINITY;
+    for (along_u, fields, coarse, (k, at, held), (own, cross)) in [
+        (true, fu, cu, (kv, v_at, hu), (hu, hv)),
+        (false, fv, cv, (ku, u_at, hv), (hv, hu)),
+    ] {
+        for (e, (f, c)) in fields.iter().zip(coarse).enumerate() {
+            let (Some((f, tol)), Some(c)) = (f, c) else {
+                continue;
+            };
+            let (Some(field), Some(coarse)) = (f.first(), c.first()) else {
+                return Err(defect("a field both ways"));
+            };
+            tol_der = tol_der.min(*tol);
+            let b = beta(k, at, held, e)?;
+            let (along, across) = if along_u {
+                (&mut ub, &mut vb)
+            } else {
+                (&mut vb, &mut ub)
+            };
+            weighted::add_breaks(along, inner(field).into_iter().chain(inner(coarse)));
+            weighted::add_breaks(across, b.knot_vector().knots().iter().copied());
+            terms.push(Weighted {
+                along_u,
+                beta: b,
+                field: field.clone(),
+                coarse: coarse.clone(),
+                family: own,
+                crossing: cross,
+            });
+        }
+    }
+    weighted::add_breaks(&mut ub, u_at.iter().copied());
+    weighted::add_breaks(&mut vb, v_at.iter().copied());
+    // The corners, each with the width of its smallest cell: along each edge the fit's cross
+    // derivative is off by at most CORNER_PEAK |rho'| times the cell, `rho'` the other field's
+    // residual slope at the corner, kept within the fields' tolerance.
+    let mut corners = Vec::new();
+    for eu in (0..2).filter(|&e| hu.get(e).copied().unwrap_or(false)) {
+        for ev in (0..2).filter(|&e| hv.get(e).copied().unwrap_or(false)) {
+            let slope =
+                |fields: &Fields, coarse: &[Option<Vec<NurbsCurve<4>>>; 2], e: usize, x: usize| {
+                    let (Some(Some((f, _))), Some(Some(c))) = (fields.get(e), coarse.get(e)) else {
+                        return Ok(0.0);
+                    };
+                    let (Some(f), Some(c)) = (f.first(), c.first()) else {
+                        return Ok(0.0);
+                    };
+                    let (a, b) = (slope_at_end(f, x)?, slope_at_end(c, x)?);
+                    Ok::<_, PatchError>(
+                        a.iter()
+                            .zip(&b)
+                            .map(|(x, y)| (x - y) * (x - y))
+                            .sum::<f64>()
+                            .sqrt(),
+                    )
+                };
+            let steep = slope(fu, cu, eu, ev)?.max(slope(fv, cv, ev, eu)?);
+            corners.push(weighted::Corner {
+                u: if eu == 0 { 0 } else { m - 1 },
+                v: m + if ev == 0 { 0 } else { n - 1 },
+                at: [ev as f64, eu as f64],
+                cell: if steep > 0.0 {
+                    tol_der / (weighted::CORNER_PEAK * steep)
+                } else {
+                    f64::INFINITY
+                },
+            });
+        }
+    }
+    weighted::fit_weighted(&terms, &corners, ub, vb, [zone, tol_der], stop)
 }
 
 /// Whether every bound is within the zone.

@@ -62,6 +62,7 @@
 //!   pin used `native_piece_box`.
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
@@ -72,7 +73,8 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::circle_deviation::{RefCircle, hausdorff_about_circle};
+use scx_nurbs::{Approach, NurbsCurve};
 
 use crate::error::{Degenerate, Part};
 use crate::hull::controls;
@@ -402,6 +404,50 @@ fn natural(curve: &Curve) -> (f64, f64) {
     }
 }
 
+/// The circle a curve runs along, for the circle certificate: a circle's own.
+fn circle_of(c: &Curve) -> Option<RefCircle> {
+    match c {
+        Curve::Circle(k) => {
+            let f = k.frame();
+            Some(RefCircle {
+                center: f.origin().to_vec(),
+                x_axis: *f.x(),
+                y_axis: *f.y(),
+                radius: k.radius().mm(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A curve over `[a, b]` as a NURBS curve and its range there: a NURBS curve's own, a
+/// circle's NURBS form.
+fn as_nurbs(c: &Curve, (a, b): (f64, f64)) -> Option<(Arc<NurbsCurve<3>>, Extent1d)> {
+    let over = Extent1d::new(a, b)?;
+    match c {
+        Curve::Nurbs(n) => Some((Arc::clone(n), over)),
+        Curve::Circle(_) => {
+            let form = c.nurbs_form(over).ok()?;
+            let domain = form.curve.domain();
+            Some((form.curve, domain))
+        }
+        _ => None,
+    }
+}
+
+/// The circle certificate between a piece of each curve (the pin's
+/// `hausdorff_about_circle` in `proved_near`): where one of them is a circle and both are
+/// circles or NURBS curves, a bound of their Hausdorff distance through that circle. `None`
+/// where it gives none.
+fn about_circle(a: &Curve, ia: (f64, f64), b: &Curve, ib: (f64, f64)) -> Option<f64> {
+    let circle = circle_of(a).or_else(|| circle_of(b))?;
+    let (na, ra) = as_nurbs(a, ia)?;
+    let (nb, rb) = as_nurbs(b, ib)?;
+    hausdorff_about_circle(&na, ra, &nb, rb, &circle)
+        .ok()
+        .flatten()
+}
+
 /// The length of the first derivative at `t`, when it is finite and above zero.
 fn speed(curve: &Curve, t: f64) -> Option<f64> {
     let v = curve.jet::<1>(t, Approach::Above).d[0].length();
@@ -482,11 +528,19 @@ impl Curve {
                 return Ok(false);
             };
             let against = |u: f64, v: f64| {
-                tube(other, u, v).map(|facing| {
+                let tubes = tube(other, u, v).map(|facing| {
                     let reach = segment_distance(piece.a, facing.a, facing.b)
                         .max(segment_distance(piece.b, facing.a, facing.b));
                     (piece.rho + reach + facing.rho) * (1.0 + gamma(3))
-                })
+                });
+                // two pieces along one circle, parameterised apart: the circle certificate,
+                // where the tubes do not reach (the pin's order: either bound is true)
+                match tubes {
+                    Some(t) if t <= radius => Some(t),
+                    _ => about_circle(self, (x, y), other, (u, v))
+                        .filter(|&d| d <= radius)
+                        .or(tubes),
+                }
             };
             let (low, high) = (s.min(t), s.max(t));
             let Some(mut bound) = against(low, high) else {

@@ -560,4 +560,5 @@ mod procedural;
 #[path = "health/tests.rs"]
 mod tests;
 
+pub use base::flat_corners;
 pub use procedural::procedural_health;

@@ -209,6 +209,37 @@ impl Segment {
         }
     }
 
+    /// The same segment moved by `by`: every point, centre and control point shifted, the
+    /// axes, radius and sense kept.
+    #[must_use]
+    pub fn translated(&self, by: Vec2) -> Self {
+        match *self {
+            Self::Line { start, end } => Self::line(start + by, end + by),
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => Self::arc(centre + by, start + by, end + by, sense),
+            Self::Circle {
+                centre,
+                radius,
+                sense,
+            } => Self::circle(centre + by, radius, sense),
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } => Self::ellipse(centre + by, major, ratio, [start + by, end + by], sense),
+            Self::Cubic { start, c1, c2, end } => {
+                Self::cubic(start + by, c1 + by, c2 + by, end + by)
+            }
+        }
+    }
+
     /// The same point set traversed the other way.
     #[must_use]
     pub fn reversed(&self) -> Self {
