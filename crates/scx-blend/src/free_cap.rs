@@ -93,7 +93,12 @@ pub(crate) fn free_cap(
     };
     // two plane end faces are row BL14h's cut; the free cap takes a two-end-face end only
     // where an end face is curved (row BL38a), or on one end face's plane (rows PF922, PF963,
-    // PF976)
+    // PF976); and not where both side edges bend as the round's or meet their end faces
+    // smoothly (the plan's [`crate::Corner::both_sides_same`]): the pin cuts that round by
+    // both end faces, running it on past the vertex (row PF982)
+    if c.both_sides_same() {
+        return Ok(None);
+    }
     match walls(body, plan, (v, e), c.others(), supports) {
         Some(Walls::Plane(on)) => {
             return corner::cap_by(body, plan, v, e, corner::Next::One, Some(on))

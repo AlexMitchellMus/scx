@@ -17341,6 +17341,50 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF973 as built (2026-12-04): caps at a slant and past a smooth crossing
+
+**(b) The join's crossing where the run ends on a cap.** The leaning block (chamfer 1, the top's edge and the round's, lean −4 and −0.1, both orders). On the round, the round's rail crosses two smooth edges: onto the top just past the join, and onto the wall at the cap. Read without seams, both have no crossing (`NoCrossing`), so the run is `Unsettled` with both ends open. The seam re-read (`onto_links`) gave up on the whole run because the cap's end has no other link, and `join_read` then refused the cap. Now, when one open end meets another link and another open end meets none, `joins_read` (plan.rs) reads the run with seams and adds only those crossings at the linked ends that `roll_on_next` accepts and that were not read already. The run is still reported `Unsettled`, and the open-end `retain` after it is unchanged. Any run without that mix takes the old path.
+
+The pin finds each rail's side edge on its own, from the rail's current interval (`find_rollover_side_edge`, `sm_FindRolloverSideEdge`, fillet_solver/p2.rs, called from p5/recovery.rs): whether the run's other end has a link plays no part.
+
+| lean | scx off (both orders) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| −4 | 9.862417547 | 9.862417547 | 11/25/16 | 10/22/14 |
+| −0.1 | 10.571196203 | 10.571196203 | 11/25/16 | 10/22/14 |
+
+Both bodies are the same solid. The pin merges the top's chamfer and its run past the join into one face, while scx keeps them as two faces of one plane (as with PF939's caps). Neither is sampled.
+
+**Corpora.** The fillets corpus takes the mixed path in the 15 `18823-c…` calls only. There it reads one crossing, which the open-end `retain` then drops, so every plan reads as before. Outcome and volume are unchanged in all 342 rows. Work is up by 66 to 69 units on the 11 that build (0.04%), and the other four stay refused as before. The blend replay corpus never takes it.
+
+**(a) A cap that cuts the round at a slant.** The leaning block (chamfer 1, the round's edge and the wall's, lean 4 and 0.1, both orders). The cap at the top is on the plane square to the round's edge there, which cuts the cylinder at a slant. The chamfer's section at the vertex is off that plane: the cylinder foot is 0.068 off it at lean 4 and 0.0049 at lean 0.1. Now each rail stops where it crosses the square plane (`cap_by`: `station_on` along the spine at its rate there, which carries PF922's end-plane station over to an arc spine). A foot the plane holds at the vertex's parameter stays there, so every square cap is unchanged. Where the rails cross apart, geom ends the round on `EndAt::Square`: the round cut by that plane is the rib (`square_cut`, through the same `cut_through` as an end face's cut, over the plane's uv about both rail ends). The spoke on the cylinder is the exact ellipse the plane cuts (`spoke_curve` via `plane_cut`), turned so its short arc runs from the rail's end to the vertex. `spoke_holds` now also checks that the spoke's ends are within the approximation tolerance of the foot and the vertex.
+
+| lean | scx off (both orders, turned, mirrored) | pin off | scx F/E/V | pin F/E/V |
+|---|---|---|---|---|
+| 4 | 4.865190500 | 4.865190498 | 10/22/14 | 10/22/14 |
+| 0.1 | 5.578444051 | 5.578444050 | 10/22/14 | 10/22/14 |
+
+The cap's vertices are the pin's (lean 4: (16.7689, 0.69878, 9.98875)). Neither is sampled. The first approach, a cap on the plane through the vertex and the section's two feet, was dropped: it took off 4.859651639 and 5.577647376 as a second cap rule.
+
+**Still refused: [1, 2] at lean −4 and −0.1** (pin 11/25/16). The round's rail crosses the top's smooth edge before the square plane. The pin runs the chamfer on over the top to that plane. scx would need that rail's crossing read at the cap end and the run continued onto the top to the station, which neither (b) nor (a) does. Proposed as its own row.
+
+**Corpora.** The fillets corpus is unchanged in outcome and volume in all 342 rows, against main c870b6d1f. Only the 11 `18823-c…` rows of (b) differ, in work. The blend replay corpus is unchanged in its totals (295: 261 built, 5 differs, 23 refused, 6 unsupported).
+
+**Cost of the operation alone** (instructions; scx refused these before):
+
+| ask | pin | scx before (refused) | scx now | over pin |
+|---|---|---|---|---|
+| lean 4, [1, 2] | 330.0M | 444.3M | 1388.5M | 4.2 |
+| lean 0.1, [1, 2] | 308.6M | 544.0M | 2189.2M | 7.1 |
+| lean −4, [0, 1] | 386.5M | 655.9M | 2005.1M | 5.2 |
+| lean −0.1, [0, 1] | 370.8M | 583.9M | 2211.0M | 6.0 |
+
+A flat profile of lean 0.1 puts about 60% of the time in interval series products (`blend::net::ser` and `patch::Jet2` multiplication, `interval::point_times`). That is the blend net's certificate, as in PF936 and PF939. No call graph was taken. See docs/13.
+
+**Case cost** (`case-cost.sh`, main 0083992c2): total 6777.3G against 6777.2G. Four `18823-chain-and-wall-window-…-bands-overlap-refused` sizes are refused on both sides and cost +2.1% to +2.3%, from (b)'s read of the linked end, which nothing keeps. Reading both ends had cost +4.4%. See docs/13.
+
+**Not found:** the pin's rule for which end a chain is walked from (PF987). Nothing in plan.rs speaks to it.
+
+Sampled: none. Solidcore bugs: none.
 ## PF694 as built, second part (2026-12-04): patches that share a region, and a vertex on any NURBS edge
 
 `13462-rod-cut-by-two-counter-wound-channel-coils#16` now builds: volume 105810.288734717, the pin's to every digit printed, and area 14815.578876721 against 14815.578874873.
@@ -17448,3 +17492,27 @@ Sampled: none. Solidcore bugs: none new.
 **Cost.** `case-cost.sh` main 6ee724238 against 9d17e8251, 980 cases: 6560.4e9 instructions on both sides, no case over threshold. The added work is one tangent and one dot product, and only where an oblique cut has already found a span's end.
 
 **Sampled.** None. **Solidcore bugs.** `crossed-cylinders-near-miss-seam-check-fails` (new).
+
+## PF982 as built (2026-12-04): a line rim between two other faces
+
+**Cause.** At the end of a line rim between two other faces (the side turning into a round, the top bending down, both tangent at the vertex) scx capped the blend: `plan::end_at` read the end as `AtSmooth` wherever the edge past the vertex ran on smoothly (an exact ellipse under a bend of 10), and `free_cap` (BL14i, BL38a) took the two-end-face end with a curved end face where it was read `OnEndFace` (a fitted edge under a bend of 30). The pin does neither. Its `continuing_edges` (blend_corner/end.rs) takes an edge run on only `along_its_face`, sharing a face with the blended edge; and its nx1 end (`make_nx1_corner_topology`, `finish_nx1_end`) with both side edges the same, bending as the round's edge does or smooth, runs the blend on and cuts it by both end faces (BL14h's corner, the "same sides" rule recorded under PF923).
+
+**Built.** One reading of the pin's rule, used by both paths. `plan::Corner` keeps, at an `OnEndFace` end of one round between two end faces, each support with whether its side edge is the same (`same_sides`: the side edge tangent to the support's end face at the vertex, or meeting it sharply as the round's edge does); `Corner::same_side` and `both_sides_same` read it. `free_cap` declines the end where both sides are the same, so it goes to BL14h's two-end-face cut; `corner::caps_on_cliff_face` (PF923) reads `same_side` instead of working the sides out again. The fact names the supports, not a cap face, so a cap merged into the wall (PF934) reads it the same. `plan::end_at` takes `AtSmooth` only where the edge run on shares a face with the round's (`shares_face`, the pin's `along_its_face`).
+
+**Removed on purpose.** `corner.rs`'s exception that capped a plane round of a ball round at a smooth vertex where no face is shared (`|| (ball_round && plane_round)`, with its `along` closure). It held the bar bent past its round end (`bend_ends::a_rim_that_runs_on_between_other_faces_ends_as_it_did`) to a cap, (9, 18, 11) and 50 sections off; the pin runs that blend on and cuts it, (8, 17, 11) under a bend of 30, (9, 19, 12) under 10. The test is replaced by `a_rim_that_runs_on_between_other_faces_is_cut_past_the_vertex` at the pin's volumes.
+
+**Stair twins changed on purpose (closes PF951's cases).** In a second pass the convex round's edge runs on smoothly into the concave round's end arc, which shares no face with it; main read that `AtSmooth` and built a flat end, the pin refuses. Now scx refuses as the pin. `pin_move_pm1_8c::a_ledge_twin_of_two_equal_rounds_ends_one_flat_at_the_other_s_foot` (held main's flat end, 3000.2146) is now `a_ledge_twin_of_two_equal_rounds_is_refused_as_the_pin`; `a_ledge_twin_whose_roll_over_does_not_build_keeps_its_answer` (held the rounds ended by each other at 1/1, 1/0.9, 0.9/1) is now `..._keeps_its_refusal`; `a_stair_whose_riser_overhangs_the_wall_is_not_rolled_over` (held 3500 plus the rounds ended by each other) is now `..._still_refuses_its_corner`, all asserting a refusal at the round's end. `ledge::a_ledge_rounded_concave_first_refuses_its_convex_chain` still refuses, now through the end faces (`EndFaces`) as well as `Corner { End }`. Whether a roll-over is wanted there stays post-parity (PF951).
+
+**PF840's rule replaced.** PF840 took `AtSmooth` where the edge shares a face or its joint is not read by fit alone (`shares_face || !by_fit`), keeping the ledge and stair ends above. With the pin's `along_its_face` as the one rule, `plan::by_fit` and `chain::runs_on_by_fit` had no reader and are removed; `geom::crossed` reads `chain::runs_on`, so the cut under the exact ellipse (bend 10) is also taken only past the vertex. PF840's rows (`report-fillet-edge-tangent-at-one-end-into-cylinder#3`, the `report-peg` rows) are unmoved.
+
+**PF840's `crossed` fix.** With the end cut by both faces, the round's cut by the bent top under a bend of 10 was taken behind the vertex (19.161 for the pin's 20.839): where the shared edge runs on smoothly from the round's edge, `geom::crossed` now searches only past that vertex, as PF840 does on the arc rim.
+
+**Tests** (`bend_ends`). `a_line_rim_between_other_faces_is_cut_past_the_vertex`: bends 30 and 10, chamfer and round of 0.5, 1, 2 and 3, as is, mirrored and turned, Solid, contract, counts (9, 21, 14), the pin's volume to 1e-9 of the part's; the pin's volume is checked against the rim's 40 sections plus `run_on`, an independent column quadrature of the piece run on past the vertex, to 1e-5. The bar's test the same over 50 sections, sizes 0.5, 1 and 3. `a_smooth_end_between_other_faces_takes_no_cap`: the arc rim then a line, outer refused (`EndFaces`; the pin refuses it too, `TrimLeaks`); inner built at the pin's volumes to 2e-5 (chamfer 1, round 1 and 2). Moved off the axes, a round's two end ribs at the run-on's tangent ends are sampled (`RibTangentEnd`), off the pin by up to 6e-10 of the part. They pass as well with `pf968` merged (its exact edge between the cylinders in place of the fitted cubic, read as running on there): the end is no smooth vertex either way, as it shares no face with the rim.
+
+**Left.** The inner arc rim then a line, chamfer of 2: the pin takes off 92.389288311; scx refuses the run-on's end as `Crowded`. Asserted as a refusal in the test above.
+
+**Corpus.** No row moves in fillets, blend replay or defeature replay (count files compared row by row).
+
+**Cost** (`instructions:u`, op only, size 1, one pinned core, best of 3; branch, main, pin, in millions). Line rim, bend 30: chamfer 102.5, 63.5, 248.5; round 213.2, 64.5, 2789.9. Bend 10: chamfer 61.3, refused 59.0, 44.7 (1.37x the pin); round 71.3, 61.9, 2784.0. Bar, bend 30: chamfer 175.2, 65.4, 1800.2; round 426.8, 66.3, 4607.8. Bend 10: chamfer 63.0, refused 60.7, 43.5 (1.45x the pin); round 72.8, 63.6, 2750.5. Above main because main capped where the pin runs on and cuts; every case is within 1.5x the pin. Corpora (`case-cost.sh`, main 6ee72423 against this branch, 980 cases): total 6560.4 to 6560.2 Ginstr, no case over 1.2x and no refused case up more than 2%.
+
+**Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
