@@ -14527,7 +14527,7 @@ Two rows meet here. `23831-round-fold-and-cove-chain-meet-where-the-cove-is-spli
   - The turn is within what their records leave open: each record, as a move of every control point, swings the end tangent by `recorded * S / speed`.
   - The blend's sections on either side, `size * turn` apart, are within the sum of the two edges' records (at least the approximation tolerance).
 
-  Analytic edges have no swing, so their chains are as before. Whether this rule also settles PF979, a fitted rib whose end is off by 7.6e-4 rad, has not been checked.
+  Analytic edges have no swing, so their chains are as before. It does not settle PF979: `851-fillet-arc-then-top-front#3` and `851-fillet-top-front-then-upright#3` stay refused (`trace_station`) on this branch. A rib whose end turns by 7.6e-4 rad, under rounds of 2, puts the sections 1.5e-3 mm apart, far past any record. The pin's test is an angle alone (`sm_TestG1Continuity`, 10 degrees), whatever the size or the records. This rule admits a turn only as wide as the records make the edges themselves uncertain: at most 1e-5 rad for rounds of 2 on two edges good to 1e-5.
 - *A straight spline has a fence* (`leave/fence.rs`). It is read as its line, as an import writes one.
 - *A ball corner's leave* (`insert.rs` `refuse_ends`). A rail that ends at a ball's foot is not refused as an unsettled overflow: the ball's solve finds the foot within the rail's run. Without this, #8 is refused again. A seam skip tried in `leave.rs` was not needed and was taken out.
 
@@ -14538,8 +14538,8 @@ Two rows meet here. `23831-round-fold-and-cove-chain-meet-where-the-cove-is-spli
 | 23831 #8 | refused, `trace_undecided` | 33225.6809483686 (21, 51, 32), `built truth` | 33225.680948615 (20, 48, 30) |
 | 851 knife-edge #3 | refused, `NotPlanar` | 9524.3438060813 (10, 21, 13), `built sampled owed=RibTangentEnd` | built, truth 9524.343805690 |
 
-- *23831 #8.* 7e-12 of the pin's volume. Its truth is 33225.6523923 within 0.0370536, and this is 0.0286 off it. `contract` is Ok. FULLCHECK23831.
-- *851 #3.* 4e-11 of its closed form. FULLCHECK851.
+- *23831 #8.* 7e-12 of the pin's volume. Its truth is 33225.6523923 within 0.0370536, and this is 0.0286 off it. `contract` is Ok. `check` at `Scope::Full` calls it a solid with no finding and leaves 12 face pairs undecided, all `SsiRefused` `Procedural` (a procedural blend face, which has no patch enclosure yet).
+- *851 #3.* 4e-11 of its closed form. `check` at `Scope::Full` calls it a solid with no finding and leaves three undecided. Two are `SsiRefused` `Unresolved` (boxes of 7.6e-6 and 1e-5 at the ball's arcs' ends, (39.254, -19, 10) and (41.246, -19.174, 8)). The third is the knife's tangent `RadialOrder`, below.
 - *Why 851 is sampled.* The round on the knife's arc is a torus. Its rib on the plate's end face is cut by the certified torus–plane cut, which leaves the tangent end unresolved (a box of 8.5e-6) in the import's placement. The existing march then takes it (`marched_rib`, `RibTangentEnd`). In the test's own placement the cut resolves and nothing is sampled. Mirrored or turned it is sampled again: 4.4e-10 of the volume when mirrored. The test lets that placement owe `RibTangentEnd` within 1e-9 and no other.
 - *The knife's checker verdict.* There are no findings and one undecided: `RadialOrder` on the sphere/side-round seam, at its end, in a 2.7e-13 piece of its parameter, for `Precision`. At that vertex the sphere, the side's round and the front's round are all tangent, with normal -y. The test holds exactly that verdict and no other.
 
@@ -14570,6 +14570,8 @@ Two rows meet here. `23831-round-fold-and-cove-chain-meet-where-the-cove-is-spli
 | 851 #3 | 0.350G | not measured: its input comes from three earlier calls |
 
 **Sampled.** No new site; 851 and the moved knife take the existing `RibTangentEnd` march. Solidcore bugs: none.
+
+**Open.** PF979, a blend's own fitted rib joined at the pin's angle. PF933, a turn of two unequal rounds, comes next.
 
 
 ## PF123 slice 1 as built: lofted sheets and open sections (2026-12-04)
