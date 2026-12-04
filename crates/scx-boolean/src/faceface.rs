@@ -2467,6 +2467,16 @@ fn sections(
     });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        // From a merged point back to it and never past its reach: the point itself, not a
+        // curve (`PF770`; the edge's spans drop theirs in `lying`, `PF854`). Where a curve of
+        // the pair touches a rim the intersector cuts it twice there, and the scrap between
+        // the cuts has every sample on the rim or beside it.
+        if let ([Some(i), Some(j)], [Some(p), _]) = (ends, at)
+            && i == j
+            && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+        {
+            continue;
+        }
         match judge(ops, ix, of, &curve, t, at, acc, budget, stop)? {
             Verdict::Drop => {}
             Verdict::Along(side, e) => {

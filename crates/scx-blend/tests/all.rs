@@ -23,6 +23,7 @@ mod ellipse_rim;
 mod end;
 mod end_section;
 mod far_crown;
+mod fin_top_round;
 mod full_round;
 mod g2_corner_insert;
 mod geom;
