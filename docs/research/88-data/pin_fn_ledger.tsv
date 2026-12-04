@@ -28511,8 +28511,8 @@ solidcore_record::step::p21::Entity::record	solidcore-record	step/p21.rs	264	6	i
 solidcore_record::step::p21::Entity::has	solidcore-record	step/p21.rs	271	3	io	ported	scx_p21::parse::parse	JUDGED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
 solidcore_record::step::p21::Entity::params	solidcore-record	step/p21.rs	275	3	io	ported	scx_p21::parse::parse	JUDGED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
 solidcore_record::step::p21::Exchange::get	solidcore-record	step/p21.rs	327	3	io	replaced	direct call of `get` (forwarder: no logic of its own)	JUDGED	R5	
-solidcore_record::step::p21::Exchange::common_face_name	solidcore-record	step/p21.rs	333	7	io	ported	scx_p21::parse::parse	JUDGED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
-solidcore_record::step::p21::Exchange::face_name	solidcore-record	step/p21.rs	341	17	io	ported	scx_p21::parse::parse	JUDGED	PI-io	ISO 10303-21 exchange structure parser: scx-p21 `parse`
+solidcore_record::step::p21::Exchange::common_face_name	solidcore-record	step/p21.rs	333	7	io	ported	scx_p21::exchange::Exchange::common_face_name	JUDGED	PI-io	the label every listed face carries, through at most ORIENTED_FACE_DEPTH (the pin's 4) wrappers; was mapped to parse, which has no face labels
+solidcore_record::step::p21::Exchange::face_name	solidcore-record	step/p21.rs	341	17	io	ported	scx_p21::exchange::Exchange::face_name	JUDGED	PI-io	one face's label, as common_face_name reads it
 solidcore_record::step::p21::<String as From>::from	solidcore-record	step/p21.rs	438	3	io	replaced	scx types' own derives and impls (std trait `From`)	JUDGED	R2	
 solidcore_record::step::p21::Lexer::line	solidcore-record	step/p21.rs	444	11	io	ported	scx_p21::parse::Lexer::line	JUDGED	R8	owner and name match
 solidcore_record::step::p21::Lexer::next_header_line	solidcore-record	step/p21.rs	456	16	io	ported	scx_p21::parse::Lexer::next_header_line	JUDGED	R8	owner and name match
@@ -33931,11 +33931,11 @@ solidcore_step::validation::checked	solidcore-step	validation.rs	229	9	io	ported
 solidcore_step::validation::covered	solidcore-step	validation.rs	241	4	io	ported	scx_step::validation::covered	JUDGED	PF855	area-io-1: whole
 solidcore_step::validation::totals	solidcore-step	validation.rs	260	33	io	ported	scx_step::validation::totals	JUDGED	PF855	area-io-1: whole
 solidcore_step::validation::check	solidcore-step	validation.rs	305	60	io	ported	scx_step::validation::check	JUDGED	PF855	area-io-1: whole; typed Mismatch (Finding, Unchecked), Display gives the pin's warning text
-solidcore_step::write::product::products_with_face_names	solidcore-step	write/product.rs	225	242	io	partial	scx_step::write::write	JUDGED	PF855	the same AP242 product structure is written; PF94 (#23253): missing face names
-solidcore_step::write::product::bodies_with_face_names	solidcore-step	write/product.rs	595	6	io	partial	scx_step::write::write	JUDGED	PF855	the same AP242 product structure is written; PF94 (#23253): missing face names
+solidcore_step::write::product::products_with_face_names	solidcore-step	write/product.rs	225	242	io	ported	scx_step::write::write	JUDGED	PF855	the same AP242 product structure; face names (PF94 #23253) by WriteOptions::face_names (FaceName per part, body, face), an empty name leaving the face unnamed
+solidcore_step::write::product::bodies_with_face_names	solidcore-step	write/product.rs	595	6	io	ported	scx_step::write::write_bodies	JUDGED	PF855	one part of bodies; face names by WriteOptions::naming_faces (part 0)
 solidcore_step::write::topology::brep_with_forms	solidcore-step	write/topology.rs	521	3	io	replaced	scx_step::write::topology::body	JUDGED	PF855	a wrapper over named_brep without names
-solidcore_step::write::topology::brep_with_face_names	solidcore-step	write/topology.rs	526	3	io	partial	scx_step::write::topology::body	JUDGED	PF855	as the rest of this file; PF94 (#23253): missing face names
-solidcore_step::write::topology::named_brep	solidcore-step	write/topology.rs	530	43	io	partial	scx_step::write::topology::body	JUDGED	PF855	as the rest of this file; PF94 (#23253): missing face names
+solidcore_step::write::topology::brep_with_face_names	solidcore-step	write/topology.rs	526	3	io	partial	scx_step::write::topology::body	JUDGED	PF855	face names written (PF94 #23253); the pin writes non-manifold bodies (2 step_replay cases), scx refuses NonManifold: PT1002
+solidcore_step::write::topology::named_brep	solidcore-step	write/topology.rs	530	43	io	partial	scx_step::write::topology::body	JUDGED	PF855	face names written (PF94 #23253); the pin writes non-manifold bodies (2 step_replay cases), scx refuses NonManifold: PT1002
 solidcore_record::brep::blend::OffsetDefinitionRecord::validate	solidcore-record	brep/blend.rs	61	15	io	ported	scx_import_sc::record::validate::blend	JUDGED	PF960	the structural check of an offset definition, each cause named
 solidcore_record::brep::blend::OffsetDefinitionRecord::items	solidcore-record	brep/blend.rs	78	3	io	ported	scx_import_sc::record::validate::blend::items	JUDGED	PF855	area-io-1: whole (offset base counted with the definition)
 solidcore_record::brep::blend::BlendOffsetRecord::validate	solidcore-record	brep/blend.rs	104	16	io	ported	scx_import_sc::record::validate::blend::blend_offset	JUDGED	PF855	area-io-1: whole
