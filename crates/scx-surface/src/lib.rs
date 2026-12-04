@@ -139,6 +139,7 @@ mod same;
 mod sphere;
 pub mod spine_skin;
 mod surface;
+pub mod sweep_along;
 mod tangent_field;
 mod to_nurbs;
 mod torus;
