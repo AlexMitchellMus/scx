@@ -461,7 +461,8 @@ fn tee_volume(big: f64, r: f64) -> f64 {
 }
 
 /// Half the pipe, cut along the plane of its two axes, takes the same round along the half
-/// junction left. The round's run starts a rounding before its edge's curve does (row `PF912`).
+/// junction left. The round's run once started a rounding before its edge's curve, and
+/// the net was refused (row `PF912`).
 /// The plane is the tee's and the round's plane of symmetry and both meet it square, so the
 /// volume is half the whole's, which is integrated from no body.
 #[test]
