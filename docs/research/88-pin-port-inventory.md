@@ -16433,6 +16433,42 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## PF962 as built (12-04)
+
+Builder PF962, branch `pf962`. A cove's chamfer and a slope's that share the cove, and whose side rails reach the step's sharp edge apart, now end at the step. They were refused `Corner { Turn }` (row `BL22b`). The pin's end there is the `FilletXSideFace` one: one face cut by the other's side face.
+
+**The body.** The test's model keeps the cove as two faces at the step, and PF937 covers that. With the cove as one face, the turn at the step is this row's. The pin's own union keeps the coves apart, so it can't be run on the same input. Its body for this row is cut from one extrusion of the whole outline under one cove, with the two sides taken off by a Boolean: 13 faces, 31 edges, 20 vertices, 33231.90354678 after the step's 4 mm chamfer. scx's stand-in is the test model's union before the split, `merged()` in `scx-blend/tests/stepped_chamfers.rs`: 13, 31 and 20, 33231.9035468. The two have the same volume and the same faces.
+
+**What it does.** The turn is `stepped_mitre`'s (row `PF528`) with one change. There the net's rail on the surface the two share runs on past its support's edge to the cone, and that piece is the net's cut. Here both rails are on the one cove face, so they end where they cross on it. The net ends on the seam alone (`FaceEnd::Rounded`), and the cone is cut by the net's side plane as before. The crossing is the net rail's meeting with the cone over its whole run (`scx_surface::intersect_curve`, every meeting isolated), and it must be the only one, with the cone's rail within the zone of it. Two crossings or none are refused (`CornerError::Apart`). At the route, `turn::stepped` takes the pair where `sides` reads one shared curved support, the side rails apart, the analytic face a chamfer and the net's side face a plane.
+
+**Volumes**, the four edges up the front chamfered, upright, turned and mirrored, every body through the full check:
+
+| Size | scx | Solidcore | Integral |
+|---|---|---|---|
+| 0.5 | 33228.574677137 | 33228.574677112 | 33228.57467714 |
+| 1.0 | 33218.7733396005 | 33218.773339597 | 33218.7733397 |
+
+The integral is "The 23831 chamfer over the cove"'s with the size as a parameter: the offsets held at the size, the side face's chamfer x = 14 - d mitred against it, by Gauss rules split at the fold, 8 and 16 panels agreeing to 1e-7. Faces, edges and vertices are 18, 44 and 28 at both sizes, solidcore's 17, 41 and 26 and the roll-on piece at the other join ("PF528 as built"). From 0.1 to 1.2 every size builds and passes the full check.
+
+**Tests.** `chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cut` (`scx-blend/tests/stepped_chamfers.rs`).
+
+**Sampled.** No new site. The seam is `march_rounds`'s, `Owed::RibTrace`, as at PF528's turn: the same march between the same two kinds of face, owed the same certificate.
+
+**Rows.** None moves: fillets and blend_replay are the same row for row, against main 7b7bb7df7.
+
+**Cost** (`instructions:u`, release, one core). The call alone, the body made before it:
+
+| Size | Main (refused) | Now | Solidcore | Now / solidcore |
+|---|---|---|---|---|
+| 0.5 | 277.5M | 467.3M | 336.9M | 1.39 |
+| 1.0 | 330.3M | 609.6M | 306.5M | 1.99 |
+
+1.0 is over 1.5 times solidcore's and is in docs/13.
+
+The whole corpora, main against the branch: fillets 663.98G and 663.95G, blend_replay 2276.18G and 2276.20G.
+
+Solidcore bugs: none.
+
 ## PF963 as built (2026-12-04)
 
 The `short_end` body whose side leans in by 0.02 or 1e-3 (1.1° and 0.06°) was cut by two walls, x = 10 and the upright's back, where the pin ends the chamfer on x = 10 alone, in all four positions (PF922's table: 34116.731747 against 34116.732893 at 0.02 and size 0.5, 34106.052963 against 34106.126291 at size 2, 34000.127859 against 34000.131625 at 1e-3 and size 2).
