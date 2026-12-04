@@ -13023,6 +13023,55 @@ Two traced curves of the 1140 cases are specks. Two walls' corners lie on one pl
 
 **Tests.** `scx-boolean/src/tests/face_face.rs`, `a_speck_is_not_a_loop`: loops of four tolerances and of 1 mm stay loops; a speck of 2.5e-11 at a merged point, and at 0.99 of the coincidence from one, is dropped; at 1.01 of it, or with no point, it is loose; an open curve is not asked; a curve with both ends within reach and its middle not is loose. No test is removed.
 
+## PF872b as built (2026-12-04): a closed net's seam is no edge inside a merged face
+
+This removes one of the two causes that stop the 1140 cases. It does not build them. The other cause is their face pairs (PF693) and the edges lying on the other body's nets (the edge stage, shared with PF935).
+
+**The fault.** A closed net (a pipe's wall as one B-spline surface) comes back to its seam at the other end of a parameter that records no period. A union joined the two faces beside the seam, or a face to itself there, as across any other edge, and took the seam away. What was left was loops that jump the whole parameter range: `Defect(Loops)`.
+
+**Built** (`scx_boolean::build::on_seam`, asked by `merge` and by `spliced`). An edge is such a seam where its two uses lie on a B-spline or procedural surface at places further apart than `SAME_UV` (unchanged) in a direction without a period. A direction with a period behaves as before. It replaces BO23c's condition, which asked whether the surface had any period at all, and only within one operand face.
+- `merge` does not join two faces through such an edge. Faces that also meet along other edges are joined by those.
+- `spliced` keeps such an edge in the joined face, once each way. The faces may now be several operand faces, if all are on one equal B-spline surface and turned alike. Their use records are copied, because an edge alone does not tell its two uv places apart.
+
+**Answers.** A pipe of radius 5 and height 10 with a one-net wall, united with a block standing in its top, with the seam at two places and the operands in both orders. Main d78d83b80 refuses all eight with `Defect(Loops)`.
+
+| | scx faces | Pin faces | Pin volume | Closed form |
+|---|---|---|---|---|
+| the half about the seam | 10 | 10 | 396.6990816987241 | 125π + 4 = 396.69908169872 |
+| the whole pipe, its wall split into a ring of five pieces | 8 | 12 | 789.3981633974482, 789.3981633974481 | 250π + 4 = 789.39816339745 |
+
+scx gives the closed form within 1e-8 of itself in all eight, the bound the test holds.
+
+The ring's face counts differ on purpose. scx joins the five pieces, which lie on one net, into one wall with its seam as a slit. The pin makes the split pieces after the first cylinders, not pieces of one net, and keeps all five. Both are the same solid.
+
+**PF935.** A pipe cut by a box into two bodies and united again is still refused, `Unsupported(Nurbs { operand: 0, at: Edge })`, on main and here: an edge lies on the other body's net. The pin, on a pipe lofted through circles of radius 5, 4 and 5, gives 5 faces, 9 edges, 6 vertices and 592.7138139772742 in both orders. It answers the edge by `coincident_drop` (`drop_and_trim_curve_in_context`, else `surface_drop_curve`), after `simple_coincidence_checker`. That is at least part of what N1c still lacks; whether it is all of it has not been measured.
+
+**`one_loop`'s split.** A piece of a closed net crossed by its seam used to be joined through the seam and then split again into its two ends (`one_loop`, 75 §13.85d). `merge` now leaves the two ends apart. The split ran in none of `scx-boolean`'s tests, the four corpora named below or the 92 thread and block cases. It stays: a loop that touches the seam at one vertex could still reach it, and no test shows that it can't.
+
+**What moves.** Nothing recorded. The counts, hash and owed proofs of the 987 bodies built by the booleans, fillets, blend_replay and offset_replay corpora are the same with and without the rule. So are the 184 answers of the thread and block cases (92, both orders).
+
+**1140**, with the probes of PF693 and N1c in use, which are not part of this branch. Without them both cases stop before this.
+
+| | Faces, edges, vertices (scx and pin) | Owed | Import check |
+|---|---|---|---|
+| sweeps/1140 | 12, 28, 18 | `NurbsEdgeFoot` x4 | solid, no findings |
+| booleans/1140 | 36, 88, 54 | `NurbsEdgeFoot` x4 | solid, no findings |
+
+| | scx volume | Pin volume | Relative difference |
+|---|---|---|---|
+| sweeps/1140 | 142126.538518359 ± 5.1e-7 | 142126.53895555259 | 3.1e-9 |
+| booleans/1140 | 8157562.2160777 ± 1.2e-3 | 8157562.325651352 | 1.3e-8 |
+
+Both bodies pass the Boolean's output contract. Neither difference is explained by scx's own error figure, and neither has been traced.
+
+**Not tested.** A procedural wall closed without a period: no operand of that kind was made for the test.
+
+**Tests.** `scx-boolean/tests/nurbs.rs`, `a_closed_nets_seam_stays_where_its_faces_are_joined`: the eight runs above, with the wall's faces and slits, the face count, the closed-form volume, the full check with no findings, and the contract. BO23c's cases keep their answers. No test is removed.
+
+**Sampled.** No new site. Solidcore bugs: none.
+
+**Cost.** Instructions over the 980 cases of the booleans, fillets and blend_replay corpora, 8aa7f3961 (PF872) against 7c06814fd (this rule on it): 8772.9 and 8772.8 thousand million in all. No case is over 1.2 times, and none refused on both sides is over 2%.
+
 ## PF889 as built (12-03)
 
 Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-running-into-post-foot#5` fillets rows, built 2.1e-4 too big.
