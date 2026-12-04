@@ -33,8 +33,10 @@ use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -444,6 +446,94 @@ impl<'s> Candidates<'s> {
             now = next;
         }
         Ok(None)
+    }
+}
+
+impl Candidates<'_> {
+    /// Keeps the pairs, or the parts of them, that could hold a curve not found yet (row
+    /// PF693): `met` says whether a box is near something already found.
+    ///
+    /// The rule is the pin's (`find_interior_curves_from_node_pairs`), on its flat leaves: a
+    /// pair near what is found is dropped once both its pieces are flat ([`Self::is_flat`]) or
+    /// no larger than the resolution, and halved until then; a pair away from it is kept
+    /// whole. A second curve within a flat pair's width of one already found is therefore not
+    /// seen: an answer that rests on this is sampled, never a proof.
+    ///
+    /// Charges one unit per pair looked at, and [`Self::halve`]'s.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(super) fn leave_found(
+        &mut self,
+        met: &dyn Fn(&Extent3d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), SsiError> {
+        let mut kept = Vec::new();
+        for pair in core::mem::take(&mut self.pairs) {
+            let mut stack = vec![pair];
+            while let Some(pair) = stack.pop() {
+                budget.charge(1)?;
+                stop.check()?;
+                if !met(&pair.region()) {
+                    kept.push(pair);
+                    continue;
+                }
+                let next = match [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)] {
+                    [true, true] => continue,
+                    [true, false] => 1,
+                    [false, true] => 0,
+                    [false, false] => pair.next,
+                };
+                match self.halve(&PiecePair { next, ..pair }, budget, stop) {
+                    Ok(parts) => stack.extend(parts.into_iter().rev()),
+                    Err(SsiError::Unresolved { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        self.pairs = kept;
+        Ok(())
+    }
+
+    /// Whether a piece is as flat as a leaf of the pin's surface cache (`cache_tolerances`):
+    /// its width across its middle normal at most 1/40 of its size, and its corners' normals
+    /// within 20 degrees of the middle's (1/15 and 40 degrees on a surface of degree at most 2
+    /// both ways). A rule of effort, not of proof.
+    fn is_flat(&self, side: usize, p: &Piece) -> bool {
+        let Some(&s) = self.surfaces.get(side) else {
+            return false;
+        };
+        let low = match s {
+            Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
+                .iter()
+                .all(|&axis| n.knot_vector(axis).degree() <= 2),
+            _ => true,
+        };
+        let (flat, turn) = if low { (15.0, 40.0_f64) } else { (40.0, 20.0) };
+        let at = |x: f64, y: f64| {
+            Point2::new(p.uv.x_interval().evaluate(x), p.uv.y_interval().evaluate(y))
+        };
+        let normal = |uv: Point2| s.normal(uv, [Approach::Above; 2]);
+        let Some(n) = normal(p.uv.mid()) else {
+            return false;
+        };
+        let mid = s.point(p.uv.mid());
+        let size = 0.5
+            * [(0.0, 0.0), (1.0, 1.0), (0.9, 0.1), (0.1, 0.9)]
+                .iter()
+                .map(|&(x, y)| (s.point(at(x, y)) - mid).length())
+                .sum::<f64>();
+        // A corner with no normal (a pole) turns nothing.
+        let turns = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .iter()
+            .filter_map(|&(x, y)| normal(at(x, y)))
+            .any(|c| c.as_vec().dot(n.as_vec()) < fmath::cos(turn.to_radians()));
+        !turns
+            && self
+                .range(side, p, n.as_vec())
+                .is_some_and(|r| r.hi - r.lo <= size / flat)
     }
 }
 

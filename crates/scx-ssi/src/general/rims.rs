@@ -9,7 +9,8 @@
 //!
 //! # What makes a stretch
 //!
-//! [`intersect_curve_ranged`] gives the ranges of a side that lie on the other patch. One is a
+//! [`intersect_curve_ranged`] gives the ranges of a side that lie on the other patch, from a
+//! proof or from stations along the side: the answer built on them is sampled either way. One is a
 //! [`Stretch`] when all of these hold:
 //!
 //! - it is longer than 1/100 of the side ([`is_long`]); a shorter one is a point, at the end
@@ -101,6 +102,7 @@ pub(super) struct Stretch {
     /// both `pcurves`.
     pub(super) over: Extent1d,
     /// The other surface's side it also runs along whole, if any, with that side's range.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the tests"))]
     pub(super) twin: Option<(Side, Extent1d)>,
     /// The side's curve over the range.
     pub(super) curve: Curve,
@@ -113,9 +115,6 @@ pub(super) struct Stretch {
     pub(super) ends: [StretchEnd; 2],
     /// How the surfaces stand to each other along it.
     pub(super) kind: Kind,
-    /// Whether the range comes from stations along the side (the flag of
-    /// [`intersect_curve_ranged`]). Its `reach` is a bound either way.
-    pub(super) sampled: bool,
 }
 
 /// A point where a patch's side meets the other patch, on no [`Stretch`].
@@ -215,7 +214,7 @@ pub(super) fn rims(
 }
 
 /// Why a step gave nothing.
-enum Cut {
+pub(super) enum Cut {
     /// Nothing proved or measured says which.
     Undecided,
     /// The budget or the stop.
@@ -292,7 +291,7 @@ const fn on_side(axis: ParamAxis, c: f64, t: f64) -> Point2 {
 }
 
 /// `pair` in the caller's order, where its first is of surface `k`.
-fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
+pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
     let [this, other] = pair;
     if k == 0 { [this, other] } else { [other, this] }
 }
@@ -360,7 +359,7 @@ impl Work<'_> {
             ivl,
             curve: Curve::Nurbs(Arc::new(line)),
         };
-        let (hits, sampled) = intersect_curve_ranged(
+        let (hits, _) = intersect_curve_ranged(
             &rim.curve,
             &ivl,
             other.s,
@@ -376,9 +375,7 @@ impl Work<'_> {
                     self.point(&rim, t, uv, contact);
                     Ok(())
                 }
-                CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => {
-                    self.stretch(&rim, t, sampled)
-                }
+                CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => self.stretch(&rim, t),
                 CurveSurfaceHit::Overlap { t } => self.short(&rim, t),
             };
             match found {
@@ -506,7 +503,7 @@ impl Work<'_> {
     }
 
     /// A long range as a [`Stretch`], where it is one (module docs).
-    fn stretch(&mut self, rim: &Rim, over: Extent1d, sampled: bool) -> Result<(), Cut> {
+    fn stretch(&mut self, rim: &Rim, over: Extent1d) -> Result<(), Cut> {
         let over = self.clipped(rim, over)?;
         let [p0, p1] = [over.min(), over.max()].map(|t| rim.curve.point(t));
         let mid = rim.curve.point(over.mid());
@@ -555,7 +552,6 @@ impl Work<'_> {
             reach: ordered(rim.on.0, [near, far]),
             ends,
             kind,
-            sampled,
         });
         Ok(())
     }
@@ -736,7 +732,7 @@ pub(super) fn is_near(distance: f64, tol: f64) -> bool {
 }
 
 /// Whether `p` is within `tol` of a stretch. A distance equal to `tol` to its rounding is.
-fn on_stretch(
+pub(super) fn on_stretch(
     p: Point3,
     found: &[Stretch],
     tol: f64,
@@ -755,7 +751,7 @@ fn on_stretch(
     Ok(false)
 }
 
-fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
+pub(super) fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
     s.normal(uv, [Approach::Above; 2]).map(UnitVec3::as_vec)
 }
 

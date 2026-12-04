@@ -170,7 +170,6 @@ fn a_shared_side_is_one_stretch() {
             assert!(near(s.ends[0].point, place(f, [0.0; 3]), 1e-12));
             assert!(near(s.ends[1].point, place(f, [10.0, 0.0, 0.0]), 1e-12));
             // A straight side's range is decided, not read at stations.
-            assert!(!s.sampled);
             // Computed, not the tolerance.
             assert!(s.reach.iter().all(|d| d.mm() < 1e-2 * TOL), "{:?}", s.reach);
             assert!(r.points.is_empty(), "{:?}", r.points);
