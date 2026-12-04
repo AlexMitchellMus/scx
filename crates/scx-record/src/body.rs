@@ -202,6 +202,7 @@ tags! {
         RailMeetings = 100, "rail_meetings";
         RailEnd = 101, "rail_end";
         MovedRound = 103, "moved_round";
+        BoundaryCurve = 106, "boundary_curve";
     }
 }
 
@@ -383,6 +384,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::PathSkin => OwedKind::PathSkin,
                 Owed::ChordTouch => OwedKind::ChordTouch,
                 Owed::CoincidentRange => OwedKind::CoincidentRange,
+                Owed::BoundaryCurve => OwedKind::BoundaryCurve,
                 Owed::ChannelFill => OwedKind::ChannelFill,
                 Owed::ApexCrossing => OwedKind::ApexCrossing,
                 Owed::TraceContraction => OwedKind::TraceContraction,
@@ -645,6 +647,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::PathSkin => Owed::PathSkin,
                 OwedKind::ChordTouch => Owed::ChordTouch,
                 OwedKind::CoincidentRange => Owed::CoincidentRange,
+                OwedKind::BoundaryCurve => Owed::BoundaryCurve,
                 OwedKind::ChannelFill => Owed::ChannelFill,
                 OwedKind::ApexCrossing => Owed::ApexCrossing,
                 OwedKind::TraceContraction => Owed::TraceContraction,

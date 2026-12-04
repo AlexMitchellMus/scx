@@ -503,6 +503,34 @@ pub(crate) fn trim_net_to(
     Ok(rail.curve.point(t))
 }
 
+/// [`trim_net_to`] for a rail of an analytic round on its `surface` (row `PF898`): its foot of
+/// `want` within its run, a circle's in the run's period, and its pcurves rebuilt there.
+///
+/// # Errors
+///
+/// As [`trim_net_to`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trim_exact_to(
+    body: &Brep,
+    surface: &Surface,
+    rail: &mut FaceRail,
+    k: usize,
+    want: Point3,
+    reach: f64,
+    res: Resolution,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let (t, d) = rail_foot(rail, want, budget, stop)?;
+    if !(d <= reach) {
+        return Err(CornerError::Apart { gap: d });
+    }
+    trim(body, rail, k, in_run(rail, t), res, edge)?;
+    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res).map_err(CornerError::Pcurve)?;
+    Ok(())
+}
+
 /// The rib of `curve` over `over` on net face `f` (row `PT12`): its pcurve on the net the
 /// face evaluates as ([`net_of`]), the same points at the same `uv`, fitted within the
 /// approximation tolerance and certified span by span where no closed form holds (a Gⁿ
@@ -1561,11 +1589,7 @@ fn end_exact(
         if !(d <= reach) {
             return Err(CornerError::Apart { gap: d });
         }
-        // a circle's foot, in the period of its run
-        ts.push(match rail.curve.domain().period() {
-            Some(period) => t - period * ((t - rail.over.mid()) / period).round(),
-            None => t,
-        });
+        ts.push(in_run(rail, t));
     }
     let [ta0, ta1, tb0, tb1] = ts.as_slice() else {
         return Err(CornerError::Faces);

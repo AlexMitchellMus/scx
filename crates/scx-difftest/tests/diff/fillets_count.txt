@@ -110,7 +110,7 @@
 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
-23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 built truth pin=built -
 23835-boss-round-touches-floor-round-at-its-rail-middle#7 built truth pin=built -
 23835-cylinder-boss-round-touches-floor-round#7 built truth pin=built -
 23835-two-boss-rounds-touch-at-a-seam#9 built truth pin=built -
@@ -192,7 +192,7 @@
 851-fillet-arc-top-edge-9-5#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-arc-top-edge-full-wall-height#3 built sampled pin=built owed=NurbsEdgeFoot
 851-fillet-knife-edge-tip-r2#3 built truth pin=built -
-851-fillet-three-edges-at-knife-edge-arc-corner#3 setback - pin=built NotPlanar
+851-fillet-three-edges-at-knife-edge-arc-corner#3 built sampled pin=built owed=RibTangentEnd
 851-fillet-top-front-and-arc#3 built sampled pin=built owed=RibTangentEnd
 851-fillet-top-front-and-front-left-upright#3 built - pin=built -
 851-fillet-top-front-and-upright#3 built sampled pin=built owed=SideFaceTurn
