@@ -47,6 +47,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_surface::Surface;
 
@@ -55,7 +56,7 @@ use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::pcurve::{ExactLoop, PcurveWriteError, placed, pole_segment, use_ends};
-use crate::record::{EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
+use crate::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
 /// Two uses of one edge whose middles are this close in uv lie in one window of the
@@ -291,6 +292,17 @@ struct JoinPlan {
     gone_ends: [VertexId; 2],
     accuracy: Option<Arc<Recorded>>,
     faces: Vec<(FaceId, Vec<LoopRecord>)>,
+}
+
+/// Two edges meeting at a free vertex, `first` running into it, `second` out of it, each
+/// with its record.
+struct Pair<'a> {
+    first: (EdgeId, &'a EdgeGeom),
+    second: (EdgeId, &'a EdgeGeom),
+    /// Whether they are bound by the same faces the same way.
+    same_fins: bool,
+    /// The faces of `first`'s fins.
+    faces: Vec<FaceId>,
 }
 
 /// What two edges meeting at a free vertex need to be one.
@@ -924,6 +936,49 @@ impl Draft {
         Err(Refusal::Left(Why::Uses))
     }
 
+    /// Joins the two edges at `vertex` where their curves are different NURBS curves: the
+    /// pin's `DeleteTopologicalVertex` (`p5::delete_topological_vertex_joining`) for edges
+    /// whose curves are not coincident, which joins exact B-spline copies of the two trimmed
+    /// to their intervals within the largest of the edges' and the vertex's tolerances and
+    /// remakes the uses' trims. Here the joined curve is `NurbsCurve::joined` of the two
+    /// trimmed copies, the lower id keeps it over its whole domain, and the faces of the two
+    /// edges get their exact pcurves anew ([`Draft::write_pcurves`]), as
+    /// [`Draft::join_edges_at_anew`] writes them. The joined edge's accuracy is the larger
+    /// of the two, a bound no longer proved, grown by half the distance the joint moved the
+    /// curves' ends; Sampled where either is. The two edges must meet at a vertex nothing
+    /// else ends at, the first running into it and the second out of it, bound by the same
+    /// faces the same way.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal`]: `vertex` not live or not between two such edges on NURBS curves,
+    /// [`Why::Fins`] for edges bound by different faces, [`Why::Interval`] where the curves
+    /// do not join within the tolerance (or ends of edges with no recorded accuracy do not
+    /// meet bit for bit), and [`Why::Uses`] where a face's loops do not pass the vertex from
+    /// one edge to the other or a face has no exact pcurves. The draft is unchanged.
+    pub fn join_curves_at(
+        &mut self,
+        vertex: VertexId,
+        doc: &Document,
+    ) -> Result<EdgeJoin, Refusal> {
+        if self.t.vertices.get(vertex).is_none() {
+            return Err(Absent {
+                entity: vertex.into(),
+            }
+            .into());
+        }
+        let mut stars = Stars::of(&self.t);
+        let plan = self.splice(vertex, &stars, *doc)?;
+        let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
+        let backup = self.clone();
+        let join = self.apply_join(plan, &mut stars);
+        if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
+            return Ok(join);
+        }
+        *self = backup;
+        Err(Refusal::Left(Why::Uses))
+    }
+
     /// Joins every pair of edges that [`Draft::join_edges_at`] would, in the order of the
     /// vertices between them, once through.
     ///
@@ -1279,12 +1334,10 @@ impl Draft {
 
     /// What joining the two edges at `v` needs of the edges alone: the pair on one curve,
     /// running on, with the same faces on its sides.
-    fn link(
-        &self,
-        v: VertexId,
-        protected: &BTreeSet<EdgeId>,
-        stars: &Stars,
-    ) -> Result<Link<'_>, Skip> {
+    /// The two edges that end at `v`, `first` running into it and `second` out of it, each
+    /// with its other end elsewhere, both bound by the same faces the same way (`faces`, of
+    /// `first`'s fins). Wire edges are the shell's: left alone.
+    fn pair_at(&self, v: VertexId, stars: &Stars) -> Result<Pair<'_>, Skip> {
         let t = &self.t;
         let &[e0, e1] = stars.star(v) else {
             return Err(Skip::Silent);
@@ -1306,6 +1359,37 @@ impl Draft {
         if g_first.ends[0] == v || g_second.ends[1] == v {
             return Err(Skip::Silent);
         }
+        let (Some(a0), Some(a1)) = (t.adjacency.get(first), t.adjacency.get(second)) else {
+            return Err(Skip::Silent);
+        };
+        if a0.fins.is_empty() || a1.fins.is_empty() {
+            return Err(Skip::Silent);
+        }
+        let key = |f: &Fin| (f.face, f.sense == Sense::Forward);
+        let mut fa: Vec<_> = a0.fins.iter().map(key).collect();
+        let mut fb: Vec<_> = a1.fins.iter().map(key).collect();
+        fa.sort_unstable();
+        fb.sort_unstable();
+        Ok(Pair {
+            first: (first, g_first),
+            second: (second, g_second),
+            same_fins: fa == fb,
+            faces: a0.fins.iter().map(|f| f.face).collect(),
+        })
+    }
+
+    fn link(
+        &self,
+        v: VertexId,
+        protected: &BTreeSet<EdgeId>,
+        stars: &Stars,
+    ) -> Result<Link<'_>, Skip> {
+        let Pair {
+            first: (first, g_first),
+            second: (second, g_second),
+            same_fins,
+            faces,
+        } = self.pair_at(v, stars)?;
         let (
             EdgeShape::Curve {
                 curve: c0,
@@ -1322,22 +1406,10 @@ impl Draft {
         if c0 != c1 {
             return Err(Skip::Silent);
         }
-        let (Some(a0), Some(a1)) = (t.adjacency.get(first), t.adjacency.get(second)) else {
-            return Err(Skip::Silent);
-        };
-        if a0.fins.is_empty() || a1.fins.is_empty() {
-            // Wire edges are the shell's: left alone.
-            return Err(Skip::Silent);
-        }
         if protected.contains(&first) != protected.contains(&second) {
             return Err(Skip::Left(Why::Protected));
         }
-        let key = |f: &Fin| (f.face, f.sense == Sense::Forward);
-        let mut fa: Vec<_> = a0.fins.iter().map(key).collect();
-        let mut fb: Vec<_> = a1.fins.iter().map(key).collect();
-        fa.sort_unstable();
-        fb.sort_unstable();
-        if fa != fb {
+        if !same_fins {
             return Err(Skip::Left(Why::Fins));
         }
         let interval = run_on(c0, *i0, *i1).ok_or(Skip::Left(Why::Interval))?;
@@ -1348,7 +1420,100 @@ impl Draft {
             interval,
             ends: [g_first.ends[0], g_second.ends[1]],
             accuracy: larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref()),
-            faces: a0.fins.iter().map(|f| f.face).collect(),
+            faces,
+        })
+    }
+
+    /// The join of two edges on different NURBS curves at `v` ([`Draft::join_curves_at`]):
+    /// each curve trimmed to its edge's interval and the two joined end to start
+    /// (`NurbsCurve::joined`) within the largest of the edges' and the vertex's accuracies
+    /// (the body's resolution where none is recorded). The joined edge's accuracy is the
+    /// larger of the two grown by half the distance its ends moved, which bounds how far
+    /// the joint moves each curve; a pair of edges with no recorded accuracy whose ends do
+    /// not meet bit for bit is left, as no bound is recorded for the move.
+    fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
+        let Pair {
+            first: (first, g_first),
+            second: (second, g_second),
+            same_fins,
+            faces,
+        } = self.pair_at(v, stars)?;
+        if !same_fins {
+            return Err(Skip::Left(Why::Fins));
+        }
+        let (
+            EdgeShape::Curve {
+                curve: whole0 @ Curve::Nurbs(c0),
+                interval: i0,
+            },
+            EdgeShape::Curve {
+                curve: whole1 @ Curve::Nurbs(c1),
+                interval: i1,
+            },
+        ) = (&g_first.shape, &g_second.shape)
+        else {
+            return Err(Skip::Silent);
+        };
+        let (Ok(a), Ok(b)) = (c0.trimmed(*i0), c1.trimmed(*i1)) else {
+            return Err(Skip::Left(Why::Interval));
+        };
+        let recorded = [
+            g_first.accuracy.as_ref(),
+            g_second.accuracy.as_ref(),
+            self.t.vertices.get(v).and_then(|r| r.accuracy.as_ref()),
+        ];
+        let gap = recorded
+            .iter()
+            .flatten()
+            .map(|r| r.acc.length().mm())
+            .fold(doc.resolution().zone().mm(), f64::max);
+        let moved = (whole0.point(i0.max()) - whole1.point(i1.min())).length();
+        let joined = a.joined(&b, gap).map_err(|_| Skip::Left(Why::Interval))?;
+        let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
+        let accuracy = if moved == 0.0 {
+            kept
+        } else {
+            let Some(k) = kept else {
+                return Err(Skip::Left(Why::Interval));
+            };
+            let acc = Accuracy::new(k.acc.length() + Length::from_mm(0.5 * moved))
+                .ok_or(Skip::Left(Why::Interval))?;
+            Some(Arc::new(Recorded {
+                acc,
+                basis: k.basis,
+            }))
+        };
+        let interval = joined.domain();
+        let keep = first.min(second);
+        let gone = first.max(second);
+        let mut planned: Vec<(FaceId, Vec<LoopRecord>)> = Vec::new();
+        for f in faces {
+            if planned.iter().any(|(g, _)| *g == f) {
+                continue;
+            }
+            let rec = self.t.faces.get(f).ok_or(Skip::Left(Why::Uses))?;
+            let mut loops = Vec::with_capacity(rec.loops.len());
+            for lp in &rec.loops {
+                let uses = join_uses(&lp.uses, first, second, keep, interval, true)
+                    .ok_or(Skip::Left(Why::Uses))?;
+                loops.push(LoopRecord::new(uses));
+            }
+            planned.push((f, loops));
+        }
+        Ok(JoinPlan {
+            keep,
+            gone,
+            vertex: v,
+            curve: Curve::Nurbs(Arc::new(joined)),
+            interval,
+            ends: [g_first.ends[0], g_second.ends[1]],
+            gone_ends: if gone == first {
+                g_first.ends
+            } else {
+                g_second.ends
+            },
+            accuracy,
+            faces: planned,
         })
     }
 
