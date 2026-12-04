@@ -223,7 +223,7 @@ pub(super) fn build(
             line(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0), unit()?)?,
         ));
         let record = FaceRecord::new(
-            Surface::Nurbs(Arc::new(surface)),
+            Surface::Nurbs(Arc::new(surface).with_smooth_periods()),
             outline.sides,
             vec![LoopRecord::new(loop_uses)],
         );

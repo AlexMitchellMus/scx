@@ -788,7 +788,7 @@ fn splice(
     }
     for edit in edits {
         if let Some(f) = draft.face_mut(edit.face) {
-            f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()));
+            f.surface = Surface::Nurbs(Arc::new(edit.moved.clone()).with_smooth_periods());
         }
     }
     for (edge, curve) in moved_edges.iter().chain(&followed) {

@@ -214,13 +214,18 @@ fn triangles_off(b: &Brep, m: &Mesh, chord: f64) -> f64 {
     most
 }
 
-/// The mesh of `b`, or what is wrong with it.
-fn judge(b: &Brep, triangles: usize) -> Result<String, String> {
+/// The chord `share` of `b`'s box diagonal is, and the mesh of `b` at it.
+fn meshed(b: &Brep, share: f64) -> Result<(f64, Mesh), String> {
     let x = b.bounding_box().ok_or("no box")?;
-    let chord = 0.005 * (x.max() - x.min()).length();
-    let m = scx_tess::TessSpec::new(super::mm(chord), b.resolution())
+    let chord = share * (x.max() - x.min()).length();
+    scx_tess::TessSpec::new(super::mm(chord), b.resolution())
         .and_then(|s| scx_tess::tessellate(b, &s, &mut Budget::unlimited(), &Stop::new()))
-        .map_err(|e| e.to_string())?;
+        .map(|m| (chord, m))
+        .map_err(|e| e.to_string())
+}
+
+/// What the T13 oracle finds wrong with `m`.
+fn violations(m: &Mesh) -> Vec<oracle::Violation> {
     let soup = oracle::Mesh {
         vertices: m.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
         triangles: m.triangles.clone(),
@@ -233,7 +238,13 @@ fn judge(b: &Brep, triangles: usize) -> Result<String, String> {
             .map(|n| n.map(|n| [n.x, n.y, n.z]))
             .collect(),
     };
-    let bad = oracle::body_violations(&soup, &on, oracle::Limits::default());
+    oracle::body_violations(&soup, &on, oracle::Limits::default())
+}
+
+/// The mesh of `b`, or what is wrong with it.
+fn judge(b: &Brep, triangles: usize) -> Result<String, String> {
+    let (chord, m) = meshed(b, 0.005)?;
+    let bad = violations(&m);
     let [edges, faces] = [edges_off(b, &m), triangles_off(b, &m, chord)].map(|d| d / chord);
     let said = format!(
         "{} triangles, edges {edges:.4} and triangles {faces:.4} of the chord, violations {:?}",
@@ -264,4 +275,27 @@ fn fillets_mesh_within_their_chord_across_merged_knots() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A round of this body meets a plane at a knife edge of 16 degrees, along a curved rail. At these
+/// chords one of its triangles has all three corners on the rail, so it lies in the plane on top of
+/// the plane's own triangles: it is under 30 degrees off the round at its middle and over at a
+/// corner. The round's face is meshed again and has no such triangle.
+#[test]
+fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
+    const KEY: &str = "report-round-branch-tube-under-flange-ledge";
+    let calls = super::calls_of(|name| name == KEY);
+    let call = calls.iter().find(|c| c.index == 20).unwrap();
+    let found = super::scx_built(call, |body, _, _, _| {
+        [0.0101, 0.01, 0.0099, 0.0095, 0.009, 0.007, 0.006].map(|share| {
+            let found = meshed(&body, share).map(|(_, m)| violations(&m));
+            (share, found)
+        })
+    });
+    let Ok(found) = found else {
+        panic!("not built");
+    };
+    for (share, found) in found {
+        assert_eq!(found, Ok(vec![]), "{share}");
+    }
 }

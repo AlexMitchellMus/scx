@@ -797,7 +797,7 @@ fn a_body_of_an_older_version_reads_with_its_net_rebuilt() {
     assert!(OLD[0].starts_with("SCXB 1 ") && OLD[1].starts_with("SCXB 2 "));
     let now = scx_record::write_text(&two).unwrap();
     assert_eq!(scx_record::write_text(&one).unwrap(), now);
-    assert!(now.starts_with("SCXB 3 "));
+    assert!(now.starts_with("SCXB 4 "));
     let again = blend_body(&now);
     assert_eq!(scx_record::write_text(&again).unwrap(), now);
     let faces = blend_faces(&two);
