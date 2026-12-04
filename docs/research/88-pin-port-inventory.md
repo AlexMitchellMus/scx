@@ -22337,6 +22337,98 @@ The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
 
+## surface port slice 7 as built (12-04)
+
+This slice has three parts: the crossings below, the kernel planar chart and five vertex chamfer rows.
+
+The pin's `curve/crv_in_volume.rs` breaks are now ported for every curve kind. Before this slice, `CurveInVolume::breaks` found a lattice knot plane's crossing only for a line and refused every other curve whose box met the plane (`InVolumeError::Crossing`). The pin classifies the base curve against the lattice's knot planes (`classify_against_volume`, through `volume_discontinuity_intervals`) and adds each class boundary as a break.
+
+**The crossings** (`volume_map::carried::crossings`, private). The parameters where one coordinate of the base curve equals the knot:
+- a line: `o + t d = k`;
+- a circle or an ellipse: `o + A cos t + B sin t = k`, so `t = phi +- acos((k - o) / R)` with `R = hypot(A, B)`, `phi = atan2(B, A)`, every turn in the span;
+- a parabola: `o + a t^2 + b t = k`, by `scx_algo::polynomial::solve_quadratic`;
+- a hyperbola's branch: `o + A cosh t + B sinh t = k`, a quadratic in `e^t`, its positive roots;
+- a NURBS curve: `sum N_i(t) w_i (x_i - k)`, a B-spline function cut into its Bézier pieces over the span (each cut inserted to the degree), the roots of each piece by `scx_algo::bernstein::bernstein_roots`.
+
+**A stretch in a knot plane.** The pin's classification makes it an interval and adds its ends. Here a line or a conic in the plane over the whole span adds no break, and a NURBS Bézier piece in the plane adds its two ends, where the curve leaves the plane. A polynomial piece is in the plane throughout or meets it at isolated points, so no other stretch exists. A piece whose roots `bernstein_roots` cannot isolate is refused (`Crossing`), as before.
+
+**Joins and tolerance.** A crossing joins as the lattice's own join at that knot, capped at C2, as the line's did. The pin adds every class boundary as a C1 knot. Breaks within the pin's UVW tolerance, `EFF_ZERO (1 + max(lattice size, curve size))`, are one break joined as the rougher. A break within it of an end is that end. The curve's size is its span here; the pin's is its natural interval, unbounded for a line.
+
+**Not changed.** The joins stay algebraic. The pin's `CalculateContinuities` tests each break geometrically (`evaluate_continuity` with an angle tolerance); `continuities_at`, `calculate_continuities` and `calculate_continuities_ref` stay partial for that.
+
+**Crossing rows.** 18 ledger rows:
+- `classify_against_volume`: ported, `crossings`.
+- `compute_breaks`: ported, `CurveInVolume::breaks`.
+- `conts_of`, `cull`, `knots_with_status`, `knots_with_status_ref`, `knots`, `knots_ref`, `fill_mults`, `number_natural_knots`, `number_natural_knots_ref`: replaced by `breaks`, which gives the breaks with their joins over the span in one call (no cache, status, multiplicity or interval forms).
+- `make_exact_b_spline_1st_out_curve`, `make_exact_b_spline_out_curve_from_in_space` and `make_exact_b_spline_out_curve_from_param_space`: ported, `CurveInVolume::exact`. These were partial with nothing missing: the lattice gives no exact image, as in the pin. The affine takes any curve kind, where the pin's transform takes only B-spline-derived curves.
+- `is_analytic`: replaced. The pin's is always false.
+- `continuities_at`, `calculate_continuities`, `calculate_continuities_ref`: partial, as above.
+
+**Tests.** In `crates/scx-surface/src/volume_map/carried/tests.rs`:
+- `breaks_by_knot_and_crossing` changed: the cubic across the knot, which was refused, now breaks at its middle (C1). That refusal is removed on purpose: the crossing is now found.
+- `breaks_where_each_kind_crosses_a_knot_plane` (new): a circle over one turn and over the next, an ellipse, a parabola, a hyperbola's branch and a rational quarter circle. Each break is a point of the curve on a knot plane with that plane's join, and the counts are the closed forms'. Also: a NURBS curve in a knot plane has no inner break, and a polyline that leaves the plane at its corner breaks there, joined as the rougher (C0).
+
+**The planar chart** (`scx_nurbs_surface::planar_chart`, the pin's `eval::planar_tensor`):
+- `PlanarTensor::of`: the plane of a NURBS net, read at the middle of the domain, where every control lies within `PLANAR_HULL` (the pin's `64 eps`) of the hull's size from it.
+- `parameter_curve`: a curve's exact parameter curve in that plane, in its own parameter. The pin's `Spline` and `RationalSpline` kinds are one `NurbsCurve` here; a rational curve's homogeneous controls are projected and its weights kept.
+- `parameter_box` and `rectangular_trim`, as the pin's. The pin's refusals of a control that is not finite or a weight that is not positive hold by `NurbsCurve` construction.
+
+Forms' quad cap fill had a private copy of `of` (`planar_frame`, PF858). It now calls the shared one. The ops `face_surface` rows (`opposed`, `planar_tensor`, `chart_parameters`, `rectangular_trim`), which waited on this, can now be built on it.
+
+**Vertex chamfer.** The kernel `vertex_chamfer` keys (`plan`, `cut`, `ordered`, `side`, `grid`) are covered by `scx_blend::vertex_chamfer` (`corner_cuts`), built by the ops area. They are marked ported here; no code changed.
+
+**Rows.** 27 ledger rows: the 18 crossing rows above, 4 planar chart rows (ported) and 5 vertex chamfer rows (ported).
+
+Tests added: `crates/scx-nurbs-surface/tests/planar_chart.rs`, porting the pin's three tests:
+- `parameter_box_of_controls_and_its_refusals`;
+- `flat_tensor_projects_rational_controls_in_the_original_parameter`, which also checks a polynomial curve and refuses a corner 0.001 off the plane;
+- `rectangular_trim_needs_all_four_sides`.
+
+The pin's `coincident_support_normal_obeys_chart_orientation` tests the ops `opposed` and goes with those rows.
+
+Sampled: none. Solidcore bugs: none.
+
+## surface port slice 8 as built (12-04)
+
+This slice ports the off-range half of the pin's `eval/collapse.rs` (PT64, LP2): a point or a trim curve a little past a NURBS net's knot range. It is in `scx_nurbs_surface::collapse::near`.
+
+**Points past the range.** `collapse_near(uv, reach)` asks `collapse` at the range's end with the reach less the point's shift. The shift is `onto_range`'s bound on how far the surface moves between the two points. It is twice the overrun times a bound on the partial along each direction off the range, each grown by the other direction's continuation when both are off. A point within `ON_RANGE_SLACK` (1e-9, the pin's `BOUNDARY_ROUNDING`) of the end is on it. Where the shift is not under the reach the point is refused by name (`CollapseCause::OffRange`, with the shift and the reach), never answered. `collapse_near_certified` answers "no pole" when the shift is between half the reach and the reach, as the pin's does.
+
+**Bounds.**
+- `partial_bound`: a polynomial net's bound on `|dS/dx|` over a strip, from the derivative net's controls on the spans the strip meets, grown for a strip past the range.
+- `rational_partial_bound` (private): a rational net's bound by the quotient rule over each span's Bézier piece. It is cut into halves up to `RATIONAL_BOUND_LEVELS` (6, the pin's) times until the bound is under a target. A weight that turns non-positive on a continued piece is refused (`ContinuedWeight`), and so are weight products that underflow (`WeightProducts`) and a bound that is not finite (`BoundNotFinite`). Past both ranges at once a rational net is refused (`RationalPastBoth`).
+- `strip_shift_bound`: the overrun times the partial bound over the strip.
+- `iso_within`: whether an iso-line's piece lies within a reach of a point, from each span's Bézier piece hull with its rounding.
+
+**Trim curves.** `pcurve_onto_knots(pcurve, tolerance)` clamps a 2D trim's controls onto the knot box. It gives the moved curve (`OntoKnots`) with a bound on how far the surface point moves. The move is refused (`Displacement`) where that bound is over the tolerance, and so is a tolerance that is not finite and positive (`Tolerance`). A curve already on the box is `None`.
+
+**Changes from the pin.**
+- The pin's `onto_range` also serves planes and surfaces of revolution. Those are other surface kinds here; this is the NURBS net's.
+- `iso_within` takes each span's Bézier piece (`bezier_piece`) in place of the pin's pcurve `segment`, the same hull.
+- The pin's refusals of a knot jump, a weight not positive and a pcurve with bad knots are `NurbsSurface` and `NurbsCurve` invariants here.
+- A closed direction is `period()`. A point in it is wrapped into the range before it is asked. A trim in it is refused (`Periodic`), as the pin's closed test refuses it.
+- The net is stored as Euclidean points and weights. The pin's homogeneous overflow test of `partial_bound` does not apply.
+
+**Rows.** 9 ledger rows ported: `collapse_near`, `collapse_near_certified`, `onto_range`, `iso_within`, `partial_bound`, `bezier_piece`, `rational_partial_bound`, `strip_shift_bound`, `pcurve_onto_knots`.
+
+**Tests.** In `crates/scx-nurbs-surface/src/collapse/near/tests.rs`, ported from the pin's off-range tests:
+- a point past the range, and a pole past it;
+- a rational net a little past one range, and past both;
+- a circle's speed;
+- the STEP faces whose pcurves end past their patch (moon buggy, tork);
+- the upper half of the reach;
+- a periodic direction;
+- iso-line pieces;
+- a pcurve past both ranges;
+- the rounded corners of the pin's #15999: within the tolerance, in parts, past both refused, a rational pcurve, far from the origin;
+- weight products that underflow or overflow;
+- tiny weights;
+- a span times its weight overflowing;
+- what a rational net cannot bound;
+- the strip shift bound;
+- the rational bound over its strip.
+
+The pin's jump test is not ported because scx refuses those knots. Its homogeneous overflow test of `partial_bound` is not ported because the storage is Euclidean. No tests were removed.
 ## Fix GuideLost as built (12-04): guided chains follow mending
 
 Forms slice 6 put display guides into a face's triangulation as slit constraints
