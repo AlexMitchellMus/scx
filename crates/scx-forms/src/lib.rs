@@ -11,6 +11,14 @@
 //! - [`subdivision`]: the Catmull–Clark step of an editable cage, its limit stencils, and
 //!   the derived trim-wall preview.
 //! - [`guide_curves`]: exact rational Bézier pieces of native guide curves on their intervals.
+//! - [`fill`]: Coons fills of four directed rows (the blend shared with `scx_make::patch`,
+//!   [`scx_nurbs_surface::coons`]), and the guided fit's tensor basis.
+//! - [`fill::linkage`]: G^n continuity between surfaces as linkage-curve height jets.
+//! - [`fill::regularity`]: the outward-rounded proof that a rational tensor cap is regular.
+//! - [`fill::quad_cap`]: four exact rim sides made compatible and blended into a certified
+//!   tensor cap, or a planar rim.
+//! - [`fill::rechart`]: Duffy triangles of a Bezier patch, and source charts for a guided
+//!   fit (trims, atlas cells, sampled two-way distance, guide points).
 //!
 //! An application builds a Forms body from ordinary kernel operations; that body and its
 //! editor are application code, deferred (research 92 §2).
@@ -18,6 +26,7 @@
 pub mod cage;
 pub mod curves;
 mod error;
+pub mod fill;
 pub mod guide_curves;
 pub mod pipe;
 pub mod subdivision;

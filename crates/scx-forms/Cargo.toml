@@ -16,6 +16,9 @@ scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+# The linkage jet reads any surface kind's partials (`fill::linkage`), and rechart::chart takes
+# the certified nearest point (`Surface::invert`).
+scx-surface = { path = "../scx-surface" }
 
 [lints]
 workspace = true
