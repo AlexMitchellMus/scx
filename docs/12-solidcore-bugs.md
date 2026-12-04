@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
+- [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -111,6 +112,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
+- [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
 - [`crossing-rounds-mitred`](#crossing-rounds-mitred): rounds too big for the space between them are mitred.
 - [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
@@ -160,6 +162,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 106π, about 15% too little. Its own test `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged` asserts this number. #25032 fixed only the one-face dome.
 - scx: 124π for one face and for two. A dome split down to its base is refused.
 - Evidence: `crates/scx-offset/tests/shell_open_smooth.rs`, `a_dome_in_two_faces_opens_as_one_does`; research 74 §90.
+- Seen: current pin.
+
+### `chord-round-low-volume`
+
+**A chord-width round between two pipes is a little too small.**
+
+- Input: a pipe of radius 20 and length 240 with a branch of radius 8 up from its axis to 75, and a round 3 wide between its rails where they meet (#25171).
+- Truth: volume 312773.063434. The round's part, 39.642704, is integrated over the exact round and the strips of cylinder under it, from no body.
+- solidcore: 312773.035762, short by 0.0277, or 7.0e-4 of what the round adds. The body passes its own check.
+- scx: 312773.063434, within 2e-8 of the truth.
+- Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_pipe_with_a_chord_rounded_branch_shells_inward`; research 88, "PF742 as built".
 - Seen: current pin.
 
 ### `thin-step-shell-cavity-too-big`
@@ -902,6 +915,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `mitred-round-turn`
 
 **A round turning a sharp corner is mitred by default.** solidcore's default mitres the turn, which cuts `(1 − π/4)(5/3 − π/2)r³` deeper per corner than a rolling ball. scx's default follows the ball where it can. On the L prism the ball gives V 177.42388661871328 and A 198.60735976900786, and the mitre gives V 177.3827387166889 and A 198.66813185602746. solidcore can be asked for the ball as well. The cases `every-pocket-rim-edges-r2` and `every-pocket-floor-and-rim-edges-r2` give the mitred volume as their truth; `t_fillets` holds scx to the ball's (20911.749780915474 and 20994.522664680597). Evidence: `crates/scx-blend/tests/l_prism_turn.rs`; research 88, "PF505 as built". Current pin.
+
+### `closing-round-to-tolerance`
+
+**A round that closes to a point at its end is good to the tolerance, not to rounding.** In the cases `report-fillet-concave-arc-and-front-top-edge-together-solver-residues`, at radius 2, 5 and 7, a concave round ends in a point where it rolls over a convex one. solidcore's volumes are 8.5e-5, 4.9e-4 and 1.3e-3 mm³ under an independent integral (9584.0539953, 9484.8707744 and 9368.9535799), which is 1.4e-7 of the body at most. scx's are within 2e-6. The step that loses it was not traced. Evidence: `fillets_count.txt`; research 88, "PF901 group 8 as built". Current pin.
 
 ### `crossing-rounds-mitred`
 

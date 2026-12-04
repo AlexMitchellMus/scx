@@ -256,6 +256,21 @@ pub(crate) fn nurbs_normal(
     su.cross(sv).normalized()
 }
 
+/// The mean of the principal curvatures and half the gap between them, from the first
+/// fundamental form `[E, F, G]` and the second `[L, M, N]`: the eigenvalues of the shape operator
+/// `I^-1 II`, their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
+/// `sqrt(eps)` at an umbilic. `None` for degenerate partials.
+fn principal_mean_and_gap([e, f, g]: [f64; 3], [l, m, n]: [f64; 3]) -> Option<(f64, f64)> {
+    let det = e * g - f * f;
+    if !(det.is_finite() && det > 0.0) {
+        return None;
+    }
+    let (sa, sb) = ((g * l - f * m) / det, (g * m - f * n) / det);
+    let (sc, sd) = ((e * m - f * l) / det, (e * n - f * m) / det);
+    let half = 0.5 * (sa - sd);
+    Some((0.5 * (sa + sd), (half * half + sb * sc).max(0.0).sqrt()))
+}
+
 /// A surface's normal curvature along a direction ([`Surface::normal_curvature`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NormalBend {
@@ -361,6 +376,25 @@ impl Surface {
         }
     }
 
+    /// The principal curvatures at `uv` about the normal [`Surface::normal`] gives, the larger
+    /// first: positive where the surface bends toward that normal, so the surface moved along
+    /// it by `1 / k` folds there. From the jet, as [`Surface::normal_curvature`].
+    ///
+    /// `None` where there is no normal or the partials are degenerate.
+    #[must_use]
+    pub fn principal_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<[f64; 2]> {
+        let n = self.normal(uv, side)?.as_vec();
+        let jet = self.jet::<2>(uv, side);
+        let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+        let (suu, suv, svv) = (jet.get(2, 0)?, jet.get(1, 1)?, jet.get(0, 2)?);
+        let (mean, gap) = principal_mean_and_gap(
+            [su.dot(su), su.dot(sv), sv.dot(sv)],
+            [suu.dot(n), suv.dot(n), svv.dot(n)],
+        )?;
+        let k = [mean + gap, mean - gap];
+        k.iter().all(|k| k.is_finite()).then_some(k)
+    }
+
     /// The normal curvature at `uv` along the tangent direction `d` (a vector in the
     /// tangent plane, any length), about the normal [`Surface::normal`] gives: positive
     /// where the surface bends toward that normal. With it, the largest principal
@@ -379,16 +413,8 @@ impl Surface {
         let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let (l, m, nn) = (suu.dot(n), suv.dot(n), svv.dot(n));
         let det = e * g - f * f;
-        if !(det.is_finite() && det > 0.0) {
-            return None;
-        }
-        // The shape operator `I^-1 II`, whose eigenvalues are the principal curvatures;
-        // their half gap read off its entries, not as `sqrt(H^2 - K)`, which cancels to
-        // `sqrt(eps)` at an umbilic.
-        let (sa, sb) = ((g * l - f * m) / det, (g * m - f * nn) / det);
-        let (sc, sd) = ((e * m - f * l) / det, (e * nn - f * m) / det);
-        let half = 0.5 * (sa - sd);
-        let largest = (0.5 * (sa + sd)).abs() + (half * half + sb * sc).max(0.0).sqrt();
+        let (mean, gap) = principal_mean_and_gap([e, f, g], [l, m, nn])?;
+        let largest = mean.abs() + gap;
         // `d` in uv: the least-squares solution of `J w = d`.
         let (a, b) = (su.dot(d), sv.dot(d));
         let (w1, w2) = ((g * a - f * b) / det, (e * b - f * a) / det);

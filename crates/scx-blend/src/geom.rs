@@ -95,7 +95,7 @@ use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationEr
 use scx_surface::{
     Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
     PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
-    fitted_pcurve_gap, pcurve_of, pcurve_of_projection,
+    pcurve_edge_gap, pcurve_of, pcurve_of_projection,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -1469,10 +1469,13 @@ fn ready(
                 },
                 None => EndAt::Corner(v),
             },
-            // the run's leaves were not certified (an overflow the plan left unsettled): at an
+            // a leave of the end was not certified (an overflow the plan left unsettled): at an
             // end face both rails meet, the face is the one the corner's other edges share,
             // unless a rail runs past it onto a face beside it (row BL7n-b)
-            (None, None, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. }) if on_end => {
+            (None, _, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. })
+            | (_, None, TraceEnd::Boundary { .. }, TraceEnd::Boundary { .. })
+                if on_end =>
+            {
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
                         let reach = 4.0 * tol + run.bound();
@@ -3750,7 +3753,7 @@ enum Off {
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`
 /// ([`pcurve_of_projection`]; the pin drops the rail onto its face the same way,
 /// `SmSurface::DropCurve`) and a certified upper bound on its same-parameter gap
-/// `|S(p(t)) - C(t)|` ([`fitted_pcurve_gap`]), proved within `ask.reach`. The gap is first
+/// `|S(p(t)) - C(t)|` ([`pcurve_edge_gap`]), proved within `ask.reach`. The gap is first
 /// asked against `ask.tol`, so a rail on its support within the tolerance records no more
 /// than the tolerance; only past it is it asked against the reach.
 fn projected(
@@ -3794,7 +3797,7 @@ fn sampled_gap(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
-/// ([`fitted_pcurve_gap`]), asked against each allowance in turn: the first proved within
+/// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
 /// one records that allowance (a gap proved within it is within it, whatever the bracket's
 /// upper end), past the first the bracket's upper end.
 fn within<'a>(
@@ -3808,7 +3811,7 @@ fn within<'a>(
 ) -> Result<(&'a Curve2, f64), Off> {
     let mut lower = None;
     for (k, allowance) in allowances.into_iter().enumerate() {
-        match fitted_pcurve_gap(
+        match pcurve_edge_gap(
             surface,
             pc,
             curve,

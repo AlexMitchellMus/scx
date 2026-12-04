@@ -419,12 +419,15 @@ pub enum Owed {
     /// between the samples.
     ChordTouch,
     /// A curve lying on a NURBS surface over a stretch, the stretch found as the pin's
-    /// `coincident_drop` finds it (row `BO23m`): the curve dropped to the surface at
-    /// stations, a station on where its foot clamped into the patch is within the
-    /// resolution, the stretch's ends by bisection on that test. A short stretch off the
-    /// surface between two stations is not seen. Owed: a certified bound of the curve's
-    /// distance from the surface over each stretch (`scx_nurbs::deviation` over the
-    /// patch's iso curves or a certified foot), and none off it between the stations.
+    /// `coincident_drop` finds it (rows `BO23m`, PF694). The curve is broken where it meets the
+    /// sides of the patch and the surface's creases and at its own corners, as
+    /// `boundary_start_points` breaks it. Each piece is walked from its middle's foot, a station
+    /// on where its foot clamped into the patch is within the resolution, and where a piece
+    /// leaves the surface between two breaks is placed by halving. Two things can be missed: a
+    /// parting from the surface between two stations, and a meeting with a side that the search
+    /// for meetings (`scx_curve::Curve::meetings`) did not find. Owed: a certified bound of the
+    /// curve's distance from the surface over each stretch (`scx_nurbs::deviation` over the
+    /// patch's iso curves or a certified foot), and of its distance from zero off them.
     CoincidentRange,
     /// A body moved by a surface-to-surface morph (row `PF26`, the pin's `deform_brep`,
     /// `scx_deform::morph`): each face's surface and each edge's curve is a cubic fit to the
@@ -500,11 +503,21 @@ pub enum Owed {
     /// only where that crossing is not proved the only one. Owed: the rail's crossings
     /// isolated over its whole run, a tangent one included (the pin's `rail_crossing_nearest`).
     RailEnd,
+    /// A round that is no constant circle moved with both its supports (row `PF742`,
+    /// `scx_offset`'s `moved_round`): its points moved along its normals, fitted with a net a
+    /// tenth of the zone from them, and judged at four points of every span that are none of the
+    /// fit's. Owed: the net's distance from the moved round enclosed over every span, and the
+    /// round proved free of folds there (the pin, `certified_offset_surface`, proves its net
+    /// against its own fitted round). Tried: the certified offset of a light net of the round,
+    /// so that only that net's distance from the round was owed. On the pipe's branch of #25171
+    /// it took 7.0 s where the samples take 0.2 s, and its net stood 3.7e-5 from the moved round
+    /// where the sampled one stands 4.2e-7 (the table is in research 88, "PF742 as built").
+    MovedRound,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -547,6 +560,7 @@ impl Owed {
         Self::FootRamp,
         Self::RailMeetings,
         Self::RailEnd,
+        Self::MovedRound,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -595,6 +609,7 @@ impl Owed {
             Self::FootRamp => "FootRamp",
             Self::RailMeetings => "RailMeetings",
             Self::RailEnd => "RailEnd",
+            Self::MovedRound => "MovedRound",
         }
     }
 
@@ -682,6 +697,7 @@ impl Owed {
                 "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails"
             }
             Self::RailEnd => "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops",
+            Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
         }
     }
 }
