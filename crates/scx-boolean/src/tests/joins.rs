@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Edges that run on along one line are joined whichever way each is stored (PF904).
+//! Edges that run on along one line or circle are joined whichever way each is stored (PF904).
 //!
 //! The pin decides the same way: `is_topological_vertex` takes both tangents in the direction
 //! of travel through the vertex, so a vertex in the middle of a line goes however its two
@@ -10,21 +10,15 @@ use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 
+use super::face_face::{Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, volume};
 use super::{cuboid, pt};
 use crate::build::{backwards, lines_run_on};
 
-/// The body with its edges along x stored the other way: the same solid.
-fn turned(body: &Brep, doc: Document) -> Brep {
-    let along: Vec<EdgeId> = body
-        .edges()
-        .filter(|e| {
-            let d = e.end().point() - e.start().point();
-            d.x.abs() > d.y.abs() + d.z.abs()
-        })
-        .map(Edge::id)
-        .collect();
-    assert_eq!(along.len(), 4);
+/// The body with `picked` edges stored the other way: the same solid.
+fn stored_backwards(body: &Brep, doc: Document, picked: fn(&Edge<'_>) -> bool) -> Brep {
+    let along: Vec<EdgeId> = body.edges().filter(picked).map(Edge::id).collect();
+    assert!(!along.is_empty());
     let mut d = body.edit();
     for &e in &along {
         let g = d.edge_mut(e).unwrap();
@@ -55,6 +49,14 @@ fn turned(body: &Brep, doc: Document) -> Brep {
         d.edit_face(f.id(), |r| r.loops = new).unwrap();
     }
     d.finish(&doc).unwrap().0
+}
+
+/// The body with its edges along x stored the other way.
+fn turned(body: &Brep, doc: Document) -> Brep {
+    stored_backwards(body, doc, |e| {
+        let d = e.end().point() - e.start().point();
+        d.x.abs() > d.y.abs() + d.z.abs()
+    })
 }
 
 #[test]
@@ -135,5 +137,44 @@ fn pieces_that_fold_back_on_each_other_stay_apart() {
             (line.point(k.min()), line.point(k.max())),
             (x.point(0.0), x.point(8.0))
         );
+    }
+}
+
+#[test]
+fn arcs_of_a_circle_join_however_each_is_stored() {
+    // Two quarters of a disc, flush along x = 0, are half a disc: 4 faces, 6 edges, 4
+    // vertices, its two arcs whole.
+    let doc = Document::default();
+    let disc = cyl([0.0; 3], Z, [0.0, -1.0, 0.0], 5.0, 2.0, doc);
+    let quarter = |x0: f64| {
+        let part = cuboid([x0, 0.0, -1.0], [x0 + 10.0, 10.0, 5.0], doc);
+        checked(&disc, &part, INTERSECT, doc).body
+    };
+    let each = |b: Brep| {
+        let back = stored_backwards(&b, doc, |e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        });
+        [b, back]
+    };
+    let (left, right) = (each(quarter(-10.0)), each(quarter(0.0)));
+    for (i, a) in left.iter().enumerate() {
+        for (j, b) in right.iter().enumerate() {
+            for (order, [a, b]) in [[a, b], [b, a]].into_iter().enumerate() {
+                let d = checked(a, b, UNION, doc);
+                let got = [
+                    d.body.faces().count(),
+                    d.body.edges().count(),
+                    d.body.vertices().count(),
+                ];
+                assert_eq!(got, [4, 6, 4], "{i} {j} order {order}");
+                near(volume(&d.body), 25.0 * std::f64::consts::PI, 1e-10);
+            }
+        }
     }
 }

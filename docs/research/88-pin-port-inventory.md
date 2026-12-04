@@ -11827,7 +11827,7 @@ Group A of the row: the blends of a sloped basin's rim whose end walls are plane
 - `a_rim_chamfer_past_the_slab_front_is_trimmed`: the pin's `a_sloped_basin_rim_chamfer_past_the_slab_front_is_trimmed` and `a_small_sloped_basin_rim_chamfer_is_unchanged` (WR-635).
 - `rounds_on_walls_that_lean_differently_fill_the_gap_at_the_corner`: the pin's `sloped_basin_rim_rounds_fill_the_mitre_gap` (WR-644).
 - WR-644's `sloped_basin_rim_chamfers_fill_the_mitre_gap`: its 4 mm rim is the fourth case; its 1 mm rim is group B's, not ported yet. `an_equal_slope_basin_needs_no_gap` is the corpus row 1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5.
-- `a_rail_resting_on_another_edge_ends_there`: the chamfer 2 and 1.01 zones under the rim's width (the strip of rim is real and kept), and 0.99 under, at, 0.99 over and 2 over; as it is, scaled, turned and mirrored; by counts and volume. Mirrored, the faces and edges less vertices, since PF904's pieces stay apart. Built 2 past or refused `Crease`.
+- `a_rail_resting_on_another_edge_ends_there`: the chamfer 2 and 1.01 zones under the rim's width (the strip of rim is real and kept), and 0.99 under, at, 0.99 over and 2 over; as it is, scaled, turned and mirrored; by counts and volume. The counts are exact on every copy since PF904. Built 2 past or refused `Crease`.
 - `a_rail_beside_an_edge_that_is_not_there_is_not_resting`: a block on the slab's front from x 10 to 90 (the front edge runs beside none of the rail, which is traced as on a wide rim), 10 to 50 and 30 to 60 (beside a part of it, which leaves no strip), by counts and volume.
 - `a_rail_resting_beside_a_second_blended_edge_is_refused_in_either_order`: with the next or the back rim edge the as-wide chamfer is refused `blend_corner` or `blend_unrolled`, the same both ways round.
 - `a_round_that_uses_both_faces_up_takes_them_whole`: the L-bracket, r35, and half a zone under. Two zones under it is `blend_too_large`.
@@ -11854,7 +11854,7 @@ None removed.
 
 **Open.**
 - Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`).
-- The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases hold far. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before.
+- The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases were reported here to hold far; measured again on main with this merged (536c5fb64), all three are refused `blend_crease` far, and what changed was not looked for. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before. PF904 joins those pieces: the three mirrored copies hold.
 - A rail 1.5 zones past the slab's front edge is refused `blend_crease`; the pin builds it, 12/28/18 and 144511.670306 (PF838).
 - The crease trim's own face replacement does not use `kept_lines`.
 - PF909, strips on main that this does not reach. The scan built every fillets and blend_replay case and looked, in each face, for two edges within the zone of each other at 23 points inside each edge over more than ten zones, so it can miss a short one. It named, besides the notched block above:
@@ -14739,3 +14739,70 @@ No other case passes 1.2 times, or 2% where it is refused. The two 1140 cases sp
 **Sampled.** `Owed::CoincidentRange`, at `nurbs_hits/stretches.rs`: its doc now names the breaks, what can be missed (a parting between two stations, a meeting with a side that was not found) and the proof owed. Solidcore bugs: none.
 
 **Open.** 13462 still refuses. Left: two patches that share part of a side, two patches that are one surface within the pin's 5e-6, and a vertex on an edge where a NURBS face is involved.
+
+## PF904 as built (2026-12-04)
+
+`join_plan` (scx-boolean `build.rs`) joined two edges at a vertex only where one was stored running into it and the other out of it. Two collinear pieces both running in, or both out, stayed apart with the vertex between them.
+
+**Cause, measured.** A section of two planes runs along the cross product of their normals (`plane_plane`, scx-ssi `analytic/section.rs`). A print there and in `join_plan`, over every copy of `a_rail_resting_on_another_edge_ends_there`: both pieces of all 24 joined pairs run along a printed cross product. In 18 pairs the two products point the same way; in the 6 on the mirrored copies they point opposite ways. The direction says nothing about the solid, so `plane_plane` is left as it is.
+
+**The pin joins them.** `remove_topological_in` asks `is_topological_vertex`, which takes both tangents in the direction of travel through the vertex (limit 1 degree for lines; other curves must also have the same parameter there) and joins by `delete_topological_vertex_joining`. Run on the pin, as stored and mirrored, the counts are the same each way:
+
+| Case | Faces/edges/vertices | Volume |
+|---|---|---|
+| `1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim` | 12/28/18 | 144511.670954 |
+| `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim` | 12/30/20 | 144459.882858 |
+| `1080-fillet-sloped-basin-1-mm-rim-r4` | 12/30/20 | 144511.514676 |
+| `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges` | 13/33/22 | 144372.054184 |
+| `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges` | 13/33/22 | 144461.196347 |
+
+**Built.** Where both edges run in or both run out, the edge that goes (the higher id) is read backwards: its ends swapped, its curve run as `C(-t)` over the negated interval, its fins' senses turned. The edge that is kept is never turned, so its uses' senses stand. Then every test is the one it was: the same faces on the same sides, the pole zone, equal accuracies, the reach. Two pieces that fold back on each other run opposite ways once one is turned, and stay apart. The reading is exact for a line and a circle. A vertex in a pole zone stays whichever way its edges run: that test reads only the vertex and the faces.
+
+**Not covered.** Ellipses, NURBS and other curves stored opposite ways stay apart, as before, also where they are one curve (`c0 == c1` is asked of the curves as stored). `Draft::join_edges_at` (scx-brep `draft/heal.rs`; seams and stitching call it) has the same one-in, one-out test and can meet the same pair; it takes equal curves only, and two lines stored opposite ways are never equal, so it leaves them. It is unchanged.
+
+**What moves** (every body the four suites build, counts and volume before and after). Thirteen bodies lose one or two joined pairs each. Faces and volumes are the same to the bit, and no count file changes.
+
+| Body | Before | After | Pin | Volume |
+|---|---|---|---|---|
+| `booleans/3703-two-face-extrudes-join-keep-the-step#6` | 6/14/10 | 6/12/8 | 6/12/8 | 31500 |
+| `booleans/5462-press-pull-inner-wall-of-rectangular-opening#6` | 10/26/18 | 10/24/16 | 10/24/16 | 5800 |
+| `ladder/02-booleans/024-wall-halves-merged-into-a-flange#6` | 6/10/7 | 6/9/6 | 6/9/6 | 37875.041032 |
+| `sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6` | 8/19/13 | 8/18/12 | 8/18/12 | 3190 |
+| `12342-round-wall-edge-r5-past-the-wall-refused#0` | 9/22/15 | 9/21/14 | 9/21/14 | 9296.076594 |
+| `a_full_round_whose_rails_meet_along_part_of_one_of_them`, p2, r0.4999, both ways (2) | 12/31/21 | 12/30/20 | 12/30/20 | 1394.529842 |
+| the same, r0.5, both ways (2) | 12/31/21 | 12/30/20 | 13/31/20 | 1394.527653 |
+| `a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds` | 10/25/17 | 10/24/16 | 12/29/19 | 23763.223290 |
+| `a_fin_top_round_past_the_fin_s_sides_rolls_over_the_root_rounds` | 10/26/18 | 10/24/16 | 13/32/21 | 23751.831616 |
+| `a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form#-0.31_0.85` | 10/25/17 | 10/24/16 | 11/26/17 | 23751.759885 |
+| `a_fin_top_round_whose_seam_lies_in_the_fin_s_side_rolls_over_the_root_rounds` | 10/26/18 | 10/24/16 | 12/30/20 | 23752.033411 |
+
+The pin's counts are the case files' raw counts for the four Booleans. The rest were run on the pin's kernel: the blend tests' own bodies, and 12342's body made from its described boxes. The pin's volumes agree with ours to 1e-9 or better in those runs.
+
+- Seven of the thirteen now have the pin's counts; none had them before.
+- 3703, whose name says the step is kept, has no step in its right answer: the second extrude covers the whole side, pulled up already, so the solid is the box 35 x 20 x 45 = 31500 and 6/12/8 is all of it. What the case guards, that the first extrude's 10 mm is not lost, is its volume and its height of 45.
+- The other six have fewer faces than the pin's, before this change as after it. On the fins the pin's test says why: it keeps the sides and the Root rounds continued above the fin's top as faces of their own, and the tube's seam cuts the torus in two. Which face is the pin's thirteenth on the r0.5 full round was not looked for. A vertex joined here has two edges only, pieces of one line between the same two faces, so it marks nothing on the solid; the pin's extra vertices go with its extra faces.
+
+The circles move none of them. PF838's three mirrored basin copies, broken on main, hold; its three far copies are refused `blend_crease` as on main, the as-wide chamfer among them. With PF837's change on top, its three shapes come out with the pin's counts as they are, turned, mirrored and scaled by 0.31, the volume the same each way.
+
+**Tests.** `scx-boolean` `tests/joins.rs`, each failing without the change: two flush and two overlapping blocks, each stored both ways, both operand orders (6/12/8, volume 1500); two quarters of a disc the same way (4/6/4, the closed form). Beside them: pieces that fold back stay apart, and corners of the same operands stay corners. In `scx-blend` `basin_walls.rs` the mirrored copies are now held to exact counts. The pin's test of the rule, `tangency_and_topological_vertices` (`topology/vertex.rs`), has five parts: two collinear lines join, the cusp of WR-92 (the second line doubles back) does not, a right angle does not, and two with no curves; the first three are covered by these tests, the last two are not portable (an edge here always has a curve).
+
+**Sampled.** No site. Solidcore bugs: none.
+
+**Cost** (user instructions, the same host for both sides).
+
+| | Main | Branch |
+|---|---|---|
+| booleans corpus | 5654.11G | 5654.13G |
+| fillets corpus | 2176.79G | 2176.76G |
+| blend replay | 657.06G | 657.07G |
+| offset replay | 20.722G | 20.724G |
+| `t_slice` | 164.13G | 164.12G |
+| scx-boolean, unit / `tests/all` | 30.74G / 24,849.7G | 31.29G (3 new tests) / 24,850.0G |
+| scx-blend, unit / `tests/all` | 9.515G / 5590.94G | 9.528G / 5591.45G |
+| built: `12342-round-wall-edge-r5-past-the-wall-refused` | 36.44M | 36.24M |
+| built: `1080-chamfer-sloped-basin-1-mm-rim-as-wide` (its group) | 1797.46M | 1797.46M |
+| refused: `1080-chamfer-equal-slope-basin-1-mm-rim-loop-2` | 477.737M | 477.738M |
+| refused: `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges` | 150.001M | 150.000M |
+| refused: `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges` | 195.388M | 195.387M |
+
+The corpus totals are main 536c5fb64 against the branch on it; the test programs and the single cases (one thread, the case's bodies read and its result checked included) are main 994910ffd against the branch merged with it. No case is newly built, so there is no new ratio to the pin's operation.

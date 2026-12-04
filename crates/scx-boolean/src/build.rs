@@ -14,8 +14,8 @@
 //!   two surfaces has its loops written exact on the survivor's.
 //! - **Vertices.** An edge no kept face bounds goes, and a vertex no edge ends at; a
 //!   vertex left between two edges on one curve, bounding the same faces, goes too: the
-//!   edges are one, whichever way each is stored (lines; PF904). Two circles that are one
-//!   circle in two frames are one curve.
+//!   edges are one, whichever way each is stored (lines and circles; PF904). Two circles that
+//!   are one circle in two frames are one curve.
 //! - **Shells.** Each set of kept faces connected across edges two faces bound bounds one
 //!   solid region, with a shell on each side: the shells of its lowest face of `a` where it
 //!   has one, else new ones. An edge more than two bound (the result touching itself or
@@ -1437,11 +1437,12 @@ pub(crate) fn lines_run_on(
     Some((*line, Extent1d::new(s, e)?))
 }
 
-/// The edge run the other way, `C'(t) = C(-t)`, its interval negated: exact for a line (the
-/// same points to the bit). `None` for every other curve.
+/// The edge run the other way, `C'(t) = C(-t)`, its interval negated: exact for a line and a
+/// circle (the same points to the bit). `None` for every other curve.
 pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)> {
     let back = match curve {
         Curve::Line(l) => Curve::Line(l.reversed()),
+        Curve::Circle(c) => Curve::Circle(c.reversed()),
         _ => return None,
     };
     Some((back, Extent1d::new(-i.max(), -i.min())?))
