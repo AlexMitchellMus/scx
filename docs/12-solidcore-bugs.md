@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
+- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -98,6 +99,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 - [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
+- [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
 
 **Solver, boxes and queries**
 
@@ -154,9 +156,24 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`spline-foot-lost-on-stacked-runs`](#spline-foot-lost-on-stacked-runs): a closest point on a spline surface with stacked parallel runs may be lost.
 - [`spline-fit-short-chord`](#spline-fit-short-chord): a spline fitted to points very close together may get all its inner parameters at zero.
 - [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
-- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump may put a lump nested inside it in the outside.
 
 ## Wrong solids
+
+### `part-island-under-removed-lump-placed-outside`
+
+**The part of a body that leaves out a lump puts a lump nested inside it in the outside.**
+
+- Input: four nested tetrahedra make five shells. Lump A has a cavity. Lump B sits in A's cavity and has a cavity of its own. Lump C sits in B's cavity. The part asked for is A and C, without B.
+- Truth: C lies inside A's cavity by construction, because every point of C is inside A's inner shell (the tetrahedra are scaled copies about nested points). So C's outer shell belongs in A's cavity, and the outside holds A's outer shell alone.
+- solidcore: `Brep::part(&[A, C])` in `solidcore-record` `brep/part.rs` gives four regions:
+  - the infinite region with shells `[0, 1]`, which are A's outer shell and C's outer shell;
+  - A with `[0, 2]`;
+  - C with `[1]`;
+  - A's cavity, a void, with `[2]` alone.
+  The record passes its own `validate`. The cause: the pin looks only at the void directly around a kept lump (B's cavity, which is not in the part) and otherwise falls back to the outside.
+- scx: `Brep::part` follows the containers up to the nearest kept space, so C sits in A's cavity.
+- Evidence: the pin run on that record (a scratch test in a copy of the pin, not kept), research 88 "io port slice 5 as built" and "io port slice 6 as built"; `crates/scx-boolean/tests/lumps.rs`, `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`.
+- Seen: current pin.
 
 ### `drafted-cylinder-loses-radial-hole`
 
@@ -901,6 +918,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`; research 88, "PF947 as built".
 - Seen: current pin.
 
+### `surface-join-ignores-second-knots-across`
+
+**Joining two surfaces whose knots across the joint differ moves the second one off itself.**
+
+- Input: two biquadratic 4 x 3 nets, `P[i][j] = (i, y0 + j, 0.3 i^2 + 0.1 i (y0 + j))` with `y0` 0 and 2, so they meet along `y = 2`. Their knots along the joint are `[0, 0, 0, 0.5, 1, 1, 1]` and `[0, 0, 0, 0.2, 1, 1, 1]`. They are joined along v with tolerance 1e-6.
+- Truth: the joined surface's second half is the second surface. The distance was found by solving for the second surface's parameters in double precision, independently of both kernels.
+- solidcore: the second half is up to 0.0486 off the second surface. `nurbs::srf_tool::p3::join` checks only the net sizes and degrees across the joint, then puts the second surface's rows on the first surface's knots.
+- scx: `NurbsSurface::joined` refuses the pair (`LinesUnpaired`). A caller makes the knots compatible first.
+- Evidence: a probe of the pin's `join` on these nets; research 88, "surface port slice 3 as built".
+- Seen: current pin.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1200,10 +1228,6 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 ### `tee-union-volume-high`
 
 **The union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.** solidcore gives 308.956697417. The size is close to its own tolerances, so it may be a limit and not a fault. Evidence: `crates/scx-testkit/tests/ssi_truth.rs`; research 73. Earlier pin.
-
-### `part-island-under-removed-lump-placed-outside`
-
-**A lump whose part is taken without the lump around it may be put in the outside, even when another kept lump encloses it.** `Brep::part` in the pin's `solidcore-record` `brep/part.rs` puts a kept lump's outer shell in the infinite region whenever the void directly around it is not in the part. Example: lump A has a cavity, lump B sits in that cavity, B has a cavity of its own, and lump C sits in B's cavity. The part of A and C drops B. C is then inside A's cavity, but the pin's record puts C's outer shell in the infinite region. scx's `Brep::part` follows the containers up to the nearest kept space, which here is A's cavity. Needed: a run of the pin on such a body, checked with a point test. Evidence: research 88, "io port slice 5 as built", by reading. Current pin.
 
 ## Fixed in solidcore
 

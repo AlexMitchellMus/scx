@@ -31,7 +31,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
-    Cylinder, Plane, Sphere, Surface, SurfaceError, Torus, Written, recognize, recognize_written,
+    Cylinder, Definition, Plane, Sphere, Surface, SurfaceError, Torus, Written, recognize,
+    recognize_written,
 };
 
 use crate::import::{GeomCause, Waits};
@@ -348,22 +349,37 @@ pub(crate) fn surface(
 /// exact offset of one): the closed-form offset ([`Surface::offset`], O(1)), the distance along
 /// the basis's normal as ISO 10303-42 states it. `self_intersect` is the writer's note and is
 /// not read: a collapse is refused by the offset itself. A basis made only within a deviation
-/// (a recognition) has a normal the deviation does not bound, and a NURBS or procedural basis
-/// would be the procedural offset, whose faces the importer cannot use until their edges'
-/// pcurves are fitted (`Waits::PcurveFit`), so both still wait, before any fit is paid for.
+/// (a recognition) has a normal the deviation does not bound, so it waits, before any fit is
+/// paid for.
+///
+/// A `B_SPLINE_SURFACE` basis (the pin's `spline_offset`, #25462, its issue #15527: a lofted
+/// sheet thickened by its writer, whose offset faces were left out) is the spline the file
+/// writes, never a recognition of it, so the file's pcurves stay on its `(u, v)`; its offset is
+/// the procedural offset ([`scx_surface::Offset`]) over the spline's whole domain, its net
+/// fitted within the file's accuracy, the pin's `tol`. Where both that bound and the absence
+/// of folds are certified ([`scx_surface::OffsetProof::is_certified`]) the face is built on
+/// the fitted bicubic net, in the spline's `(u, v)`, as a recognition within its certified
+/// bound, as the pin builds its certified bicubic offset only within `tol`; otherwise it
+/// waits. A sweep basis still waits: its domain has no end where the face's extent would
+/// bound the fit.
 fn offset(
     basis: &geom::Surface,
     distance: f64,
     rec: &mut Recognize<'_>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
-    if matches!(basis, geom::Surface::BSpline(_)) {
-        return Err(NotMade::Waits(Waits::OffsetSurface));
-    }
-    let (base, dev) = surface(basis, rec)?;
-    let exact = dev.is_none_or(|d| d.mm() == 0.0);
-    if !exact || matches!(base, Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return Err(NotMade::Waits(Waits::OffsetSurface));
-    }
+    let (base, dev) = if let geom::Surface::BSpline(b) = basis {
+        (
+            Surface::Nurbs(std::sync::Arc::new(nurbs(b)?.with_periods())),
+            None,
+        )
+    } else {
+        let (base, dev) = surface(basis, rec)?;
+        let exact = dev.is_none_or(|d| d.mm() == 0.0);
+        if !exact || matches!(base, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return Err(NotMade::Waits(Waits::OffsetSurface));
+        }
+        (base, dev)
+    };
     let over = base.domain().working(Clamp::Sample, Clamp::Sample);
     let (moved, _) = base
         .offset(
@@ -374,7 +390,19 @@ fn offset(
             rec.stop,
         )
         .map_err(|e| NotMade::Bad(GeomCause::Offset(e)))?;
-    Ok((moved, dev))
+    let Surface::Procedural(p) = &moved else {
+        return Ok((moved, dev));
+    };
+    match p.definition() {
+        Definition::Offset(o) if o.proof().is_certified() => {
+            let net = o.net().clone().with_periods();
+            Ok((
+                Surface::Nurbs(std::sync::Arc::new(net)),
+                Some(Length::from_mm(o.bound())),
+            ))
+        }
+        _ => Err(NotMade::Waits(Waits::OffsetSurface)),
+    }
 }
 
 #[cfg(test)]
@@ -424,6 +452,7 @@ mod tests {
 
     use scx_num::extent2d::Extent2d;
     use scx_num::fmath::hypot;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::Approach;
     use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
 
@@ -883,5 +912,70 @@ mod tests {
             Err(NotMade::Waits(Waits::OffsetSurface))
         );
         assert_eq!(rec.budget.used(), 0);
+    }
+
+    /// An `OFFSET_SURFACE` of a B-spline (the pin's `offset_of_a_spline_is_its_certified_offset`,
+    /// #25462: a lofted sheet thickened by its writer, #15527) is the certified net of its
+    /// procedural offset over the spline's own `(u, v)`: at each of the file's parameters within the accuracy of the
+    /// spline's point moved the distance along its normal `S_u x S_v`, either way along it,
+    /// with that normal. The sheet is the pin's bicubic over `[0, 30]^2` with a bump in the
+    /// middle, sampled inside its parameters as the pin's test does.
+    #[test]
+    fn an_offset_of_a_spline_is_its_certified_offset() {
+        const TOL: f64 = 1e-6;
+        let bump = |i: usize, j: usize| [0.0, 4.0, 3.0, 1.0][i] + [0.0, 2.0, 2.5, 0.5][j];
+        let sheet = geom::BSplineSurface {
+            u_degree: 3,
+            v_degree: 3,
+            points: (0..4)
+                .map(|i| {
+                    (0..4)
+                        .map(|j| [10.0 * i as f64, 10.0 * j as f64, bump(i, j)])
+                        .collect()
+                })
+                .collect(),
+            weights: None,
+            u_knots: vec![0.0, 1.0],
+            u_multiplicities: vec![4, 4],
+            v_knots: vec![0.0, 1.0],
+            v_multiplicities: vec![4, 4],
+            form: SurfaceForm::Unspecified,
+            u_closed: Logical::False,
+            v_closed: Logical::False,
+            self_intersect: Logical::False,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        let base = Surface::Nurbs(std::sync::Arc::new(nurbs(&sheet).unwrap()));
+        let side = [Approach::Above, Approach::Above];
+        for d in [2.5, -2.5] {
+            let mut budget = Budget::unlimited();
+            let mut rec = Recognize {
+                accuracy: accuracy(TOL),
+                budget: &mut budget,
+                stop: &Stop::new(),
+            };
+            let file = geom::Surface::Offset {
+                basis: std::sync::Arc::new(geom::Surface::BSpline(Box::new(sheet.clone()))),
+                distance: d,
+                self_intersect: Logical::False,
+            };
+            let (s, dev) = surface(&file, &mut rec).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            assert!(dev.is_some_and(|b| b.mm() <= TOL), "{d}: {dev:?}");
+            assert!(matches!(s, Surface::Nurbs(_)), "{d}: {s:?}");
+            for i in 0..=8 {
+                for j in 0..=8 {
+                    let uv = Point2::new(
+                        0.01 + 0.98 * f64::from(i) / 8.0,
+                        0.01 + 0.98 * f64::from(j) / 8.0,
+                    );
+                    let n = base.normal(uv, side).unwrap().as_vec();
+                    let want = base.point(uv) + n * d;
+                    let off = (s.point(uv) - want).length();
+                    assert!(off <= TOL, "{d}: {uv:?} is {off:e} off");
+                    let theirs = s.normal(uv, side).unwrap().as_vec();
+                    assert!(theirs.dot(n) > 0.999, "{d}: {uv:?} normal {theirs:?}");
+                }
+            }
+        }
     }
 }

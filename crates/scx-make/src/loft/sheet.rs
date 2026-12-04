@@ -583,7 +583,6 @@ impl Chain {
                 FormFault::Unsupported | FormFault::Interval => {
                     refused(LoftRefusal::Form { section, curve })
                 }
-                FormFault::Defect(_) => LoftError::Defect(LoftDefect::Matching),
             })?;
             let finite = points_of(&form).iter().all(|p| p.is_finite())
                 && form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));

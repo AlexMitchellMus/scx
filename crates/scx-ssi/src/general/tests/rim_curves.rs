@@ -304,15 +304,68 @@ pub(super) fn sheet(f: &Frame, x: [f64; 2], y: [f64; 2], lean: f64, c: &[f64]) -
     )
 }
 
-/// A wall through a floor has starts and neither a stretch nor a touch: no answer here.
+/// A wall through a floor has starts and neither a stretch nor a touch: the curve is marched
+/// from them, as the pin traces from its boundary start points (`z = 0` on the wall, `x` from
+/// 2 to 8).
 #[test]
-fn a_plain_crossing_has_no_answer_here() {
-    for f in frames() {
-        let (a, b) = (
-            wall(&f, [2.0, 8.0], [-1.0, 3.0]),
-            floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+fn a_plain_crossing_is_marched_from_its_starts() {
+    each(
+        0,
+        |f| {
+            [
+                wall(f, [2.0, 8.0], [-1.0, 3.0]),
+                floor(f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+            ]
+        },
+        |f, t| {
+            assert_eq!(t.branches.len(), 1, "{t:?}");
+            assert!(t.touches.is_empty(), "{t:?}");
+            let b = &t.branches[0];
+            ends_at(b, place(f, [2.0, 0.0, 0.0]), place(f, [8.0, 0.0, 0.0]), TOL);
+            assert_eq!(b.contact(), Contact::Transversal);
+        },
+    );
+}
+
+/// A sheet at `z = 1` whose `y` runs from -1 to 1 over two quadratic spans, so that the line
+/// `y = 0` where it crosses the wall is its knot line `v = 1`, from corner to corner of both
+/// (booleans/3604, a swept tool's face through a box's wall). Every piece of the sheet ends on
+/// the curve, so the survey refuses it; the step marches it from the corners.
+fn along_knot(f: &Frame) -> [Patch; 2] {
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let ku = KnotVector::new(1, vec![2.0, 2.0, 8.0, 8.0]).unwrap();
+    let points = [2.0, 8.0]
+        .iter()
+        .flat_map(|&x| [-1.0, -0.5, 0.5, 1.0].map(|y| place(f, [x, y, 1.0])))
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(2, 4, points).unwrap(), None).unwrap();
+    [
+        wall(f, [2.0, 8.0], [-1.0, 3.0]),
+        (
+            Surface::Nurbs(Arc::new(n)),
+            Extent2d::from_bounds(2.0, 0.0, 8.0, 2.0).unwrap(),
+        ),
+    ]
+}
+
+#[test]
+fn a_crossing_along_a_knot_line_is_marched_from_the_corners() {
+    each(0, along_knot, |f, t| {
+        assert_eq!(t.branches.len(), 1, "{t:?}");
+        assert!(t.touches.is_empty(), "{t:?}");
+        ends_at(
+            &t.branches[0],
+            place(f, [2.0, 0.0, 1.0]),
+            place(f, [8.0, 0.0, 1.0]),
+            TOL,
         );
-        assert!(ask(&a, &b).is_none() && ask(&b, &a).is_none());
+    });
+    for f in frames() {
+        let [a, b] = along_knot(&f);
+        let (proved, sampled) = both(&a, &b);
+        assert!(proved.is_err(), "{proved:?}");
+        assert_eq!(sampled.unwrap().1, Some(Owed::BoundaryCurve));
     }
 }
 

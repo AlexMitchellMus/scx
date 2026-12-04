@@ -52,6 +52,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_surface::Surface;
 
 use super::Draft;
+use super::curve_join;
 use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
@@ -112,6 +113,10 @@ pub enum Why {
     /// A face's loops do not pass the vertex from one edge to the other, or two uses'
     /// pcurves are not equal and running on.
     Uses,
+    /// The edges' curves do not join as one: the longer edge's line or conic does not take
+    /// the other's curve (a curve that is not straight on the line, or not an arc of the
+    /// same conic).
+    Curves,
 }
 
 impl fmt::Display for Why {
@@ -125,6 +130,7 @@ impl fmt::Display for Why {
             Self::Fins => f.write_str("the edges' fins differ"),
             Self::Interval => f.write_str("the edges' parameters do not run on"),
             Self::Uses => f.write_str("the uses at the vertex are not one pcurve running on"),
+            Self::Curves => f.write_str("the edges' curves do not join as one"),
         }
     }
 }
@@ -936,23 +942,27 @@ impl Draft {
         Err(Refusal::Left(Why::Uses))
     }
 
-    /// Joins the two edges at `vertex` where their curves are different NURBS curves: the
-    /// pin's `DeleteTopologicalVertex` (`p5::delete_topological_vertex_joining`) for edges
-    /// whose curves are not coincident, which joins exact B-spline copies of the two trimmed
-    /// to their intervals within the largest of the edges' and the vertex's tolerances and
-    /// remakes the uses' trims. Here the joined curve is `NurbsCurve::joined` of the two
-    /// trimmed copies, the lower id keeps it over its whole domain, and the faces of the two
-    /// edges get their exact pcurves anew ([`Draft::write_pcurves`]), as
+    /// Joins the two edges at `vertex` where their curves are different: the pin's
+    /// `DeleteTopologicalVertex` (`p5::delete_topological_vertex_joining`) for edges whose
+    /// curves are not coincident. The longer edge's kind picks the route (the `curve_join`
+    /// module): a line takes a straight curve collinear with it and runs on over it, a
+    /// circle or ellipse takes an arc of the same conic and runs on over it, and any other
+    /// kind joins both curves' exact B-spline forms over their intervals end to start,
+    /// takes the joint knot out where the two pieces are one span, and reads a straight
+    /// result back as a line. Two edges on one curve value run on as
+    /// [`Draft::join_edges_at`] does. The lower id keeps the joined curve, and the faces of
+    /// the two edges get their exact pcurves anew ([`Draft::write_pcurves`]), as
     /// [`Draft::join_edges_at_anew`] writes them. The joined edge's accuracy is the larger
-    /// of the two, a bound no longer proved, grown by half the distance the joint moved the
-    /// curves' ends; Sampled where either is. The two edges must meet at a vertex nothing
-    /// else ends at, the first running into it and the second out of it, bound by the same
-    /// faces the same way.
+    /// of the two, a bound no longer proved, grown by how far the kept curve may lie from
+    /// the curves it replaces; Sampled where either is. The two edges must meet at a vertex
+    /// nothing else ends at, the first running into it and the second out of it, bound by
+    /// the same faces the same way.
     ///
     /// # Errors
     ///
-    /// [`Refusal`]: `vertex` not live or not between two such edges on NURBS curves,
-    /// [`Why::Fins`] for edges bound by different faces, [`Why::Interval`] where the curves
+    /// [`Refusal`]: `vertex` not live or not between two such edges,
+    /// [`Why::Fins`] for edges bound by different faces, [`Why::Curves`] where the longer
+    /// edge's line or conic does not take the other's curve, [`Why::Interval`] where the curves
     /// do not join within the tolerance (or ends of edges with no recorded accuracy do not
     /// meet bit for bit), and [`Why::Uses`] where a face's loops do not pass the vertex from
     /// one edge to the other or a face has no exact pcurves. The draft is unchanged.
@@ -1424,13 +1434,12 @@ impl Draft {
         })
     }
 
-    /// The join of two edges on different NURBS curves at `v` ([`Draft::join_curves_at`]):
-    /// each curve trimmed to its edge's interval and the two joined end to start
-    /// (`NurbsCurve::joined`) within the largest of the edges' and the vertex's accuracies
-    /// (the body's resolution where none is recorded). The joined edge's accuracy is the
-    /// larger of the two grown by half the distance its ends moved, which bounds how far
-    /// the joint moves each curve; a pair of edges with no recorded accuracy whose ends do
-    /// not meet bit for bit is left, as no bound is recorded for the move.
+    /// The join of two edges on different curves at `v` ([`Draft::join_curves_at`]), within
+    /// the largest of the edges' and the vertex's accuracies (the body's resolution where
+    /// none is recorded): one curve value runs on, other pairs go by the longer edge's kind
+    /// (`curve_join::join`). The joined edge's accuracy is the larger of the two grown by
+    /// the route's bound on how far the kept curve lies from the replaced ones; a pair with
+    /// no recorded accuracy whose join moves anything is left, as no bound records the move.
     fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
@@ -1443,19 +1452,16 @@ impl Draft {
         }
         let (
             EdgeShape::Curve {
-                curve: whole0 @ Curve::Nurbs(c0),
+                curve: whole0,
                 interval: i0,
             },
             EdgeShape::Curve {
-                curve: whole1 @ Curve::Nurbs(c1),
+                curve: whole1,
                 interval: i1,
             },
         ) = (&g_first.shape, &g_second.shape)
         else {
             return Err(Skip::Silent);
-        };
-        let (Ok(a), Ok(b)) = (c0.trimmed(*i0), c1.trimmed(*i1)) else {
-            return Err(Skip::Left(Why::Interval));
         };
         let recorded = [
             g_first.accuracy.as_ref(),
@@ -1467,23 +1473,45 @@ impl Draft {
             .flatten()
             .map(|r| r.acc.length().mm())
             .fold(doc.resolution().zone().mm(), f64::max);
-        let moved = (whole0.point(i0.max()) - whole1.point(i1.min())).length();
-        let joined = a.joined(&b, gap).map_err(|_| Skip::Left(Why::Interval))?;
         let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
-        let accuracy = if moved == 0.0 {
+        // one curve value running on: the pin's coincidence branch, the interval extended
+        let joined = match (whole0 == whole1)
+            .then(|| run_on(whole0, *i0, *i1))
+            .flatten()
+        {
+            Some(interval) => curve_join::Joined {
+                curve: whole0.clone(),
+                interval,
+                grown: 0.0,
+            },
+            None => curve_join::join(
+                curve_join::Piece {
+                    curve: whole0,
+                    interval: *i0,
+                },
+                curve_join::Piece {
+                    curve: whole1,
+                    interval: *i1,
+                },
+                gap,
+                kept.is_some(),
+            )
+            .map_err(Skip::Left)?,
+        };
+        let accuracy = if joined.grown == 0.0 {
             kept
         } else {
             let Some(k) = kept else {
                 return Err(Skip::Left(Why::Interval));
             };
-            let acc = Accuracy::new(k.acc.length() + Length::from_mm(0.5 * moved))
+            let acc = Accuracy::new(k.acc.length() + Length::from_mm(joined.grown))
                 .ok_or(Skip::Left(Why::Interval))?;
             Some(Arc::new(Recorded {
                 acc,
                 basis: k.basis,
             }))
         };
-        let interval = joined.domain();
+        let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
         let mut planned: Vec<(FaceId, Vec<LoopRecord>)> = Vec::new();
@@ -1504,7 +1532,7 @@ impl Draft {
             keep,
             gone,
             vertex: v,
-            curve: Curve::Nurbs(Arc::new(joined)),
+            curve: joined.curve,
             interval,
             ends: [g_first.ends[0], g_second.ends[1]],
             gone_ends: if gone == first {

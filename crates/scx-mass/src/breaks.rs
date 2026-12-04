@@ -151,7 +151,9 @@ fn inside(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
 
 /// The parameters in `(lo, hi)` where `coord(t)` crosses one of `lines`, from a sign change
 /// between `samples` (sorted, spanning `[lo, hi]`, each `(t, coord)`), bisected to the
-/// last bit. A tangent touch shows no sign change and is not split.
+/// last bit. A sample that lies on a line, with its neighbours on either side of it, is
+/// the crossing itself (no pair of samples changes sign there). A tangent touch shows no
+/// sign change and is not split.
 pub(crate) fn crossings(
     samples: &[(f64, f64)],
     lines: &[f64],
@@ -180,6 +182,17 @@ pub(crate) fn crossings(
                 }
             }
             out.push(0.5 * (a + z));
+        }
+    }
+    for w in samples.windows(3) {
+        let [(_, c0), (t, c), (_, c1)] = w else {
+            continue;
+        };
+        for &b in lines {
+            if *c == b && ((c0 - b) * (c1 - b)).partial_cmp(&0.0) == Some(std::cmp::Ordering::Less)
+            {
+                out.push(*t);
+            }
         }
     }
     out.sort_by(f64::total_cmp);
@@ -242,5 +255,16 @@ mod tests {
         let t = crossings(&samples, &[0.45, 2.0], |t| t * 0.3);
         assert_eq!(t.len(), 1);
         assert!((t[0] - 1.5).abs() < 1e-15);
+    }
+
+    /// A trim that crosses a break line exactly at one of its samples crosses it there: no
+    /// pair of samples changes sign, as the sample's own coordinate is the line's.
+    #[test]
+    fn a_crossing_at_a_sample_is_that_sample() {
+        let samples: Vec<(f64, f64)> = (0..=4).map(|i| (f64::from(i), f64::from(i))).collect();
+        assert_eq!(crossings(&samples, &[1.0, 4.0], |t| t), vec![1.0]);
+        // a touch at a sample is not a crossing
+        let touch: Vec<(f64, f64)> = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)].to_vec();
+        assert!(crossings(&touch, &[1.0], |t| 1.0 - (t - 1.0).abs()).is_empty());
     }
 }
