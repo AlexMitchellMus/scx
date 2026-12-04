@@ -15328,3 +15328,64 @@ Two other crates loft through three or more sections. A path sweep's volumes (`s
 The second skin and the crossing are paid for only where the first skin leaves the slab. The two rectangles cost 8% more because the chord lengths are now measured for every loft.
 
 **Sampled.** No site.
+
+## PF907 as built (12-04), group 1: a NURBS face read as the plane or cylinder it is
+
+Five corpus calls the pin builds were refused with `ssi_pair`. This is the first group's first two: `tessellation/1615-crossed-lofted-tubes#6` and `sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6`. Both are built.
+
+**What was wrong.** A loft or a sweep writes a round or flat wall as a net. In 1615 two equal tubes cross, which is tangent at two points; in 5037 a wall's foot lies in the plane of the plate's face. The general intersector has no answer to either. The pin reads a net as the analytic surface it is when the net is made (`recognised_analytic`), and its closed forms answer: four half ellipses for 1615 (`Cone::intersect_with_cone`), coincident planes for 5037 (`Plane::coincidence_check`).
+
+**What it does now** (`scx-boolean` `reading.rs`, asked in `faceface.rs` `pairs`).
+
+- *Order.* The closed forms on the faces' own surfaces, then `apart` (the cheap rejection), then the reading, then the general intersector as before.
+- *The reading* is `scx_surface::recognize`, unchanged, once for each face in an operation. It is taken only where the distance from the whole net to the plane or cylinder is proved within half the zone. The face keeps its net and its trims keep the net's uv.
+- *What is recorded.* Each side's accuracy is widened by its proved distance, and each curve states the larger of the two (`CurveBound::ToSurfaces`).
+- *Coincident planes* give an overlap in both faces' own uv, each vertex within reach of both faces. Two cylinders that are one surface still go to the general intersector: `sweeps/4305` needs that and is the next branch, PF907b.
+- *The rim.* A cylinder or plane runs on past the net. A point whose foot on a net is farther than the coincidence distance is now outside the face (`place`). Without it, seven corpus rows of lofts that are built on main were lost.
+- *A fault on main, mended here.* `same_sense` answered "the same way" for any coincident pair with a NURBS face. It reads the net's normal now. The general intersector's coincident pairs go through the same function.
+
+**Results.** Both cases against the pin; `Scope::Full` run on operands and results.
+
+| case | | scx | pin |
+|---|---|---|---|
+| 1615 | volume | 57498.519738463 | 57498.519738463 |
+| 1615 | area | 12223.007674897 | 12223.007675795 |
+| 5037 | volume | 17776.194618069 | 17776.194618069 |
+| 5037 | area | 18384.159213591 | 18384.159030495 |
+
+- *1615 in closed form* (radius 10, length 100): `2 pi r^2 h - 16 r^3 / 3` = 57498.519738463 and `4 pi r h + 4 pi r^2 - 16 r^2` = 12223.007675795. The pin's area is exact to the digits printed; scx's is 9.0e-7 low.
+- *5037's area* differs by 1.8e-4, 1.0e-8 of it. scx's figure is the same asked at 1e-8, 1e-10 and 1e-12, so it is not the integration. Which of the two is nearer the truth was not settled.
+- *The full check* finds nothing in either. In 1615 nothing is undecided. In 5037 two pairs of faces are undecided (`SsiRefused`), both undecided in its operand already, which has three.
+
+**The rest of the booleans group.** No other row changes its outcome and no volume changes. Two areas move in the last digits: `4431-tapered-text-cut-over-block-edge` from 16390.471233788 to 16390.471234593, and `011-crossing-pleated-loft-skins-joined` from 121420.352599255 to 121420.352601114.
+
+**Cost.** User instructions, release, one core, against main 9eefedd00.
+
+| | before | after |
+|---|---|---|
+| booleans group, one run each | 5876.85G | 5888.71G (+0.20%) |
+| `t_slice`, one run each | 169.535G | 169.505G |
+| 1615 (refused before) | 0.289G | 1.347G |
+| 5037 (refused before) | 1.210G | 11.434G |
+| `sweeps/1093`, all its calls | 419M | 511M (1.22) |
+| `sweeps/1490` | 70M | 93M (1.33) |
+| `sweeps/1669` | 131M | 156M (1.19) |
+| `sweeps/271` | 58M | 78M (1.34) |
+| `sweeps/561-extrude-the-end-face-of-a-loft` | 159M | 91M (0.58) |
+| `sweeps/96` | 74M | 30M (0.41) |
+
+- The cases are the best of three, with the program's start taken off. 1615 and 5037 are 11.3G of the group's 11.9G.
+- In the whole group 4921 pairs ask for a reading, 3277 faces are read, 297 are proved and 350 pairs are answered.
+- Against the pin, each with its volume and area: 1615 1.342G to 21.539G (0.06), 5037 11.358G to 4.026G (2.82). 84% of 5037 is the volume and area integration over the result, not the Boolean (docs/13).
+
+**Tests.** The pin's tests of this are the two corpus cases, held by `booleans_count.txt`. In `scx-boolean` `tests/nurbs.rs`:
+
+- `equal_tubes_written_as_nurbs_cross_in_ellipses`: three operations, either or both tubes a net, both orders, radius 1 and 10, closed forms.
+- `a_tube_is_read_as_a_cylinder_up_to_half_the_zone`: a dent just inside the limit is built and recorded, one just outside is refused as before, both orders.
+- `blocks_flush_with_a_flat_nurbs_top_are_built`: the same for a plane, facing the same way and against.
+- `a_quarter_rounds_wall_ends_at_its_rim`: a circle that runs past a quarter's wall. It also passes without the rule for the rim, so only the corpus rows hold that rule.
+- `reading.rs` `a_cylinders_box_holds_its_net`.
+
+**Sampled.** No new site. 5037 is built under `Owed::NurbsEdgeFoot`, as its NURBS edges' feet already are. Solidcore bugs: none.
+
+**Open.** 4305 (PF907b). The curvature fillet (group 2), on the side function of PF693. Cones, spheres and tori written as nets are not read.

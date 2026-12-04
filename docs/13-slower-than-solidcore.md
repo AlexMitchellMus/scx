@@ -667,3 +667,15 @@ final figure.
 |---|---|---|---|
 | `1140-loft-hollow-tube-bands-halved-and-joined` | 0.54G | 66.05G | 0.3 s to 10.3 s |
 | `1140-hollow-lofted-tube-cut-in-half-and-joined` | 5.68G | 136.04G | 1.2 s to 23.4 s |
+
+Found on 2026-12-04 while building PF907. Main refused this case. Instructions of the one call with the volume and area
+of its result, on one core, on the branch from main 9eefedd00 (`scx-pin-record` with and without the recorded answer for
+solidcore, the case's difftest run less an empty one for scx).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | none yet |
+
+- Where the time goes: 84% is in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
+  (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
+- Tried: nothing.
