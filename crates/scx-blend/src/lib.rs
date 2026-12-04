@@ -119,15 +119,12 @@ mod wedge;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
-    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind,
-    classify, setbacks,
+    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
+    SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify, setbacks,
 };
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
-pub use fill::{
-    FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
-};
+pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
