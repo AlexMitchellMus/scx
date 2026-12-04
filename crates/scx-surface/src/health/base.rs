@@ -4,13 +4,16 @@
 //! open surface whose opposite sides partly coincide.
 
 use scx_num::consts::ZONE_DEFAULT;
+use scx_num::domain::ParamDomain;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{Flaw, NET_TOL};
+use crate::Surface;
 use scx_nurbs_surface::closure::{Tol, closes};
 
 /// `SM_ANG_TOL_DEG`: the angle under which `Su` and `Sv` at a corner are parallel (test 1).
@@ -98,6 +101,42 @@ pub(super) fn flat_corner(s: &NurbsSurface<3>) -> Option<Flaw> {
             su.length() > XSECT && sv.length() > XSECT && su.is_parallel_to(sv, angle)
         })
         .map(|(u_max, v_max)| Flaw::FlatCorner { u_max, v_max })
+}
+
+/// The ends of a direction of a surface's natural domain: a range's, or one period's from its
+/// base; `None` for a direction without both.
+fn natural_ends(d: ParamDomain) -> Option<(f64, f64)> {
+    match d {
+        ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+        ParamDomain::Periodic { period, base, .. } => Some((base, base + period)),
+        _ => None,
+    }
+}
+
+/// The flat corners of surface `s` (the pin's `Surface::flat_corners` with its points, which
+/// test 1 reads): the corners of its natural domain where `Su` and `Sv`, read from inside the
+/// domain, are both longer than the section tolerance and parallel within half a degree, so
+/// the surface has no normal there. Their points, in the pin's corner order `(u0, v0)`,
+/// `(u0, v1)`, `(u1, v0)`, `(u1, v1)`, each tested (the pin's WR-384 reads every corner). A
+/// domain with a direction that has no two ends has no corners, and a corner where a partial
+/// vanishes (a pole) is not flat.
+#[must_use]
+pub fn flat_corners(s: &Surface) -> Vec<Point3> {
+    let dom = s.domain();
+    let (Some((u0, u1)), Some((v0, v1))) = (natural_ends(dom.u), natural_ends(dom.v)) else {
+        return Vec::new();
+    };
+    let angle = FLAT_CORNER_DEG.to_radians();
+    [(u0, v0), (u0, v1), (u1, v0), (u1, v1)]
+        .into_iter()
+        .filter_map(|(u, v)| {
+            let uv = Point2::new(u, v);
+            let jet = s.jet::<1>(uv, [inward(u, u1), inward(v, v1)]);
+            let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+            let flat = su.length() > XSECT && sv.length() > XSECT && su.is_parallel_to(sv, angle);
+            flat.then(|| s.point(uv))
+        })
+        .collect()
 }
 
 /// The pin's samples of the other direction for test 4: its breakpoints, the middle added to
