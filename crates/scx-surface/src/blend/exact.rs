@@ -32,7 +32,9 @@
 //!   the rate `c'` and its radius at the rate `r'`, and the envelope of the balls is the
 //!   [`Cone`] about the centres' line through each ball's characteristic circle, centred at
 //!   `c - (r r' / |c'|^2) c'` with radius `r cos φ` (`sin φ = r' / |c'|`), its half-angle
-//!   `φ` ([`law_cone`]). Its rails are the cone's rulings where the planes touch it.
+//!   `φ` ([`law_cone`]). Its rails are the cone's rulings where the planes touch it. One
+//!   whose values are all one (a constant piece of a law with a corner, row `PT200`) is the
+//!   round of that radius.
 //!
 //! Every other blend is `None`: a Gⁿ or conic section, a chord width or a cross-section
 //! round where the radius varies along the round, a NURBS or procedural support, and the
@@ -764,8 +766,17 @@ fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
     match size {
         Size::Constant(r) => Some([r.mm(); 2]),
         Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
-        // a law's round is no analytic surface: the net's; held setbacks are asked only
-        // where the wedge varies (research 80 BL17c), where no class holds
+        // a rolling ball's constant law is its one radius (a constant piece of a cornered
+        // law, row PT200); another law's round is no analytic surface: the net's; held
+        // setbacks are asked only where the wedge varies (research 80 BL17c), where no class
+        // holds
+        Size::Law(l)
+            if l.measure() == Measure::Radius
+                && l.round() == LawRound::RollingBall
+                && !l.varies() =>
+        {
+            l.values().first().map(|&r| [r; 2])
+        }
         Size::Law(_) | Size::Setbacks(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
@@ -1096,13 +1107,11 @@ pub(super) fn law_cone(
         let y = (n1.cross(dir) * d0 + dir.cross(n0) * d1) * (1.0 / det);
         (det != 0.0 && y.is_finite() && r > 0.0).then(|| (q + y, r))
     };
-    // a law that runs to zero at an end is above zero from its middle to its other end
-    let [ta, tb] = if law.zero_end() {
-        let (mid, width) = (law.origin() + 0.5 / law.scale(), 0.25 / law.scale().abs());
-        [mid - width, mid + width]
-    } else {
-        [t0, t0 + 1.0]
-    };
+    // two stations inside the law's own piece, where its radius is above zero (a law that
+    // runs to zero at an end is above zero from its middle to its other end; a piece of a
+    // cornered law may run to zero not far past its ends, short of the spine's seed)
+    let (mid, width) = (law.origin() + 0.5 / law.scale(), 0.25 / law.scale().abs());
+    let [ta, tb] = [mid - width, mid + width];
     let (c0, r0) = centre(ta)?;
     let (c1, r1) = centre(tb)?;
     let dc = c1 - c0;

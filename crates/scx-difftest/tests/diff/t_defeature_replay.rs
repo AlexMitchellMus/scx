@@ -505,6 +505,89 @@ fn near(a: f64, b: f64) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
+// The pin's `.smb` bodies, converted once
+
+/// A body of `tests/data/defeature-inputs/<name>.json.gz` (made once by the pin: its
+/// `.smb` read by solidcore and written as its B-rep record, by
+/// `scx-pin-record`'s `smb_to_record` example) opened by scx, and the pin's faces in the pin's
+/// own order: `faces[i]` is the record face of the pin's `i`th face.
+fn converted(name: &str) -> R<(Brep, Vec<FaceId>)> {
+    use std::io::Read as _;
+    let input = |why: String| Out::Unsupported(format!("input_{name}_{why}"));
+    let path = format!(
+        "{}/tests/data/defeature-inputs/{name}.json.gz",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let gz = std::fs::File::open(&path).map_err(|e| input(format!("open_{e}")))?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut text)
+        .map_err(|e| input(format!("gzip_{e}")))?;
+    let j: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| input(format!("json_{e}")))?;
+    let tree = super::pin_record::tree(&j["b0"]).map_err(input)?;
+    let r =
+        scx_import_sc::record::Brep::from_value(&tree).map_err(|e| input(format!("record_{e}")))?;
+    let doc = Document::default();
+    let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|e| input(format!("build_{e}")))?;
+    let faces: Vec<FaceId> = j["faces"]
+        .as_array()
+        .ok_or_else(|| input("faces".to_owned()))?
+        .iter()
+        .map(|i| {
+            i.as_u64()
+                .and_then(|i| built.index.faces.get(usize::try_from(i).ok()?))
+                .copied()
+                .ok_or_else(|| input("face_index".to_owned()))
+        })
+        .collect::<R<_>>()?;
+    let body = built
+        .draft
+        .finish(&doc)
+        .map_err(|e| input(format!("finish_{e:?}").replace(' ', "_")))?
+        .0;
+    Ok((body, faces))
+}
+
+fn picked_face(faces: &[FaceId], i: usize) -> R<FaceId> {
+    faces
+        .get(i)
+        .copied()
+        .ok_or_else(|| Out::Unsupported(format!("input_face_{i}_of_{}", faces.len())))
+}
+
+/// A case whose pin test runs the feature executive with an option scx has no counterpart for:
+/// not replayed as asked, but scx's delete of the faces the features name is run and its result
+/// kept beside what the pin's test asserts (`pin`).
+fn executive(
+    cs: &mut Vec<Case>,
+    id: String,
+    file: &'static str,
+    faces: &'static [usize],
+    why: &'static str,
+    pin: &'static str,
+) {
+    case(cs, id, move || {
+        let (b, f) = converted(file)?;
+        let gone: Vec<FaceId> = faces
+            .iter()
+            .map(|&i| picked_face(&f, i))
+            .collect::<R<_>>()?;
+        let scx = match delete(&b, &gone) {
+            Ok(r) => {
+                volume(&r).map_or_else(|_| "builds".to_owned(), |v| format!("builds_volume_{v:.4}"))
+            }
+            Err(e) => format!("refused_{}", err_name(&e)),
+        };
+        Ok(Out::Unsupported(format!(
+            "not-replayed-{why}_pin_{pin}_scx_{}",
+            scx.replace(' ', "_")
+        )))
+    });
+}
+
+// ---------------------------------------------------------------------------------------
 // Cases
 
 struct Case {
@@ -1627,55 +1710,94 @@ fn limits_cases(cs: &mut Vec<Case>) {
             rib,
         );
     }
-    // Files in the pin's native format, and the feature executive's options.
-    for (t, why) in [
+    // The pin's `.smb` bodies, read once by the pin and converted to its record (docs/research/88
+    // record-small slice 4): the feature executive's options are the pin's, scx has none, so a
+    // case is replayed as the plain delete of the faces its features name, and says what scx does
+    // beside what the pin's test asserts.
+    let t = |name: &'static str| id(T, name, "");
+    // a box face is no feature: the pin refuses it as not enclosed, and so does scx's delete
+    case(cs, t("a_box_face_is_refused_as_not_enclosed"), || {
+        let (b, f) = converted("box_with_large_fillet")?;
+        Ok(judge(delete(&b, &[picked_face(&f, 0)?]), &Want::refuses()))
+    });
+    for (name, why, pin) in [
         (
             "a_planar_cap_on_a_cylinder_fillet_s_loop_is_refused_as_not_planar",
-            "input_is_box_with_large_fillet_smb",
+            "planar_cap_option",
+            "refuses_LoopNotPlanar",
         ),
         (
             "a_not_planar_refusal_keeps_its_construction_failure",
-            "input_is_box_with_large_fillet_smb",
+            "planar_cap_option",
+            "refuses_LoopNotPlanar_with_cause",
         ),
         (
             "an_extension_by_nothing_is_refused_as_the_extension_s",
-            "input_is_box_with_large_fillet_smb",
-        ),
-        (
-            "a_box_face_is_refused_as_not_enclosed",
-            "input_is_box_with_large_fillet_smb",
+            "base_extension_distance_option",
+            "refuses_ExtensionRefused",
         ),
         (
             "an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius",
-            "input_is_box_with_large_fillet_smb",
+            "base_extension_distance_option",
+            "refuses_ExtensionWithinTolerance",
         ),
         (
             "the_identity_radius_brackets_where_the_patch_starts_to_build",
-            "input_is_box_with_large_fillet_smb",
-        ),
-        (
-            "a_kept_feature_names_its_limit",
-            "input_is_cyl_on_box_w_fillet_smb",
-        ),
-        (
-            "a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
-            "input_is_fillet1019_smb",
-        ),
-        (
-            "a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
-            "input_is_fillet1019_smb",
-        ),
-        (
-            "a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet",
-            "input_is_fillet1019_smb",
-        ),
-        (
-            "the_three_rounds_of_fillet1019_as_one_feature_leave_the_frustum",
-            "input_is_fillet1019_smb",
+            "base_extension_distance_option",
+            "refuses_below_builds_above_the_identity_radius",
         ),
     ] {
-        skip(cs, id(T, t, ""), why);
+        executive(cs, t(name), "box_with_large_fillet", &[6], why, pin);
     }
+    executive(
+        cs,
+        t("a_kept_feature_names_its_limit"),
+        "cyl_on_box_w_fillet",
+        &[3, 8],
+        "kept_feature_report",
+        "one_feature_kept_with_its_limit",
+    );
+    executive(
+        cs,
+        t("a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
+        "fillet1019",
+        &[3],
+        "base_and_feature_certificates",
+        "builds_the_rolling_ball_body",
+    );
+    executive(
+        cs,
+        t("a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
+        "fillet1019",
+        &[8],
+        "base_and_feature_certificates",
+        "builds_the_rolling_ball_body",
+    );
+    executive(
+        cs,
+        t("a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet"),
+        "fillet1019",
+        &[3],
+        "one_feature_per_fillet_option",
+        "builds_the_bottom_fillet_off",
+    );
+    // the three rounds as one feature leave the plain frustum: `4 (W^3 - top^3) / (3 t)` with
+    // `W = 25.4`, the top's half width 23.177787946441534 and `t = (W - top) / 25.4`
+    case(
+        cs,
+        t("the_three_rounds_of_fillet1019_as_one_feature_leave_the_frustum"),
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone: Vec<FaceId> = [3, 6, 8]
+                .iter()
+                .map(|&i| picked_face(&f, i))
+                .collect::<R<_>>()?;
+            let (w, top) = (25.4_f64, 23.177_787_946_441_534_f64);
+            let tan = (w - top) / 25.4;
+            let frustum = 4.0 * (w * w * w - top * top * top) / (3.0 * tan);
+            Ok(judge(delete(&b, &gone), &Want::vol(frustum).faces(6)))
+        },
+    );
 }
 
 /// A part's round faces of radius 1 near the plane `z`: the faces whose boxes span at most one
@@ -1887,14 +2009,45 @@ fn removal_cases(cs: &mut Vec<Case>) {
 }
 
 fn extrusion_cases(cs: &mut Vec<Case>) {
-    for t in [
-        "an_extension_by_whole_mirrors_has_no_sliver_span",
-        "the_extrusion_defeatures_to_the_same_solid_at_any_reach",
-        "a_feature_whose_cap_cannot_be_built_is_kept_and_named",
-        "a_feature_that_cannot_be_partitioned_refuses_the_call_and_leaves_the_base",
-        "a_cancelled_defeature_leaves_the_base",
+    let x = |name: &'static str| id(X, name, "");
+    skip(
+        cs,
+        x("an_extension_by_whole_mirrors_has_no_sliver_span"),
+        "surface_extension_by_mirrors_no_scx_entry",
+    );
+    // The three features off (faces 10, 9 and 4, the pin's loops): one closed solid of 13 faces
+    // whose volume the pin certifies to `[757.499497550496, 757.499497564175]`, at any reach.
+    case(
+        cs,
+        x("the_extrusion_defeatures_to_the_same_solid_at_any_reach"),
+        || {
+            let (b, f) = converted("defeature_extrusion")?;
+            let gone: Vec<FaceId> = [10, 9, 4]
+                .iter()
+                .map(|&i| picked_face(&f, i))
+                .collect::<R<_>>()?;
+            let mid = 0.5 * (757.499_497_550_496_5 + 757.499_497_564_175);
+            Ok(judge(delete(&b, &gone), &Want::vol(mid).faces(13)))
+        },
+    );
+    for (name, why, pin) in [
+        (
+            "a_feature_whose_cap_cannot_be_built_is_kept_and_named",
+            "kept_feature_report",
+            "one_feature_kept_open_loop",
+        ),
+        (
+            "a_feature_that_cannot_be_partitioned_refuses_the_call_and_leaves_the_base",
+            "feature_partition_check",
+            "refuses_the_call_base_unchanged",
+        ),
+        (
+            "a_cancelled_defeature_leaves_the_base",
+            "pin_cancel_hook",
+            "cancelled_base_unchanged",
+        ),
     ] {
-        skip(cs, id(X, t, ""), "input_is_defeature_extrusion_smb");
+        executive(cs, x(name), "defeature_extrusion", &[10, 9, 4], why, pin);
     }
 }
 
