@@ -11205,7 +11205,7 @@ The two kernels agree to 1.2e-7 mm^3 and share a difference of 7.3e-6 mm^3 from 
 
 **Corpus.** Main d78d83b80 against the branch: 393 booleans calls and `t_slice`. 2891 goes from `unsupported ssi_pair` to `built truth+pin`. No other row changes its outcome, reason, volume or area in the printed digits. Over booleans, fillets, blend replay and offset the 987 bodies main builds have the same content hash on the branch, and no body newly owes `TangentContact`. 2891 is the 988th; no record of its body owes anything.
 
-**Cost.** Being measured on c6068ff1c against main d1e0b6ff6, both from before PF800.
+**Cost.** Instruction counts at c6068ff1c against main d1e0b6ff6, both from before PF800. Over the 980 cases of the fillets, booleans and blend_replay corpora the total is 8792.5G against 8788.7G (ratio 1.000), and no case that main builds costs over 1.005 times main. `2891-twisted-sweep-cut-through-a-tube` goes from 4.71G to 8.49G (1.80): main refuses it in its sixth call, and this branch builds it. That operation costs 8.474G, the pin's 16.341G (0.52).
 
 **Tests.** `scx-ssi/tests/tangent.rs`, `a_contact_line_is_refitted`. No test is removed.
 
@@ -13007,6 +13007,21 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 **Open.**
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
+
+## PF872 as built (2026-12-04)
+
+Two traced curves of the 1140 cases are specks. Two walls' corners lie on one plane, 1e-10 apart, and the trace gives the arc between them. `Found::traced` calls a curve closed when its ends are on a box's rim and within the approximation tolerance of each other. That holds for any arc shorter than the tolerance, so a speck was taken for a loop, and no place on it could be put in or out of a face: `UndecidedSpan`.
+
+**Built** (`scx_boolean::faceface::speck`, asked first in `sections`).
+- A NURBS curve called closed is a speck where its whole length is proved within that same tolerance of its start (`Curve::stays_within`, PF854: on the control points, not on samples). A larger closed curve is a loop as before. An open curve and a conic are not asked.
+- A speck whose whole length is proved within the coincidence of one merged point is dropped. The point stands for it. Nothing is added to the coincidence.
+- A speck at no merged point is one open piece with no cuts, and the operation is refused if it would be kept.
+
+**Against the pin's rule** (`ProtoTopologyManager::collapsed_beside_sibling`, `speck_on_vertex`; read, not run). Both prove the speck on its control points, at one vertex. The pin asks two things more: the two ends are one final vertex in each body, and another definition of the same proto edge is imprinted between two distinct vertices, so that the proto edge is not lost. scx has no sibling test, because it has no proto edge to lose. A section's pieces are made after the points are merged, and an edge the faces share comes from its own curve. A piece within the coincidence of one merged point is nothing but that point. The pin's intersector makes no speck on sweeps/1140 (64 face pairs, no curve shorter than 12 mm), so its rule is not reached there.
+
+**Answers.** Main d78d83b80 against the branch over the 393 booleans calls and `t_slice`: no outcome, reason, volume or area changes. Three rows do slightly less work (17167 r10, 23450 to 23408; 17167 r2-5, 23952 to 23914; ladder 018, 381440 to 381124). On main the 1140 cases stop before this, at their face pairs (PF693). With the probes of PF693 in use both specks are dropped, and the cases go on to `Defect(Loops)`: the seam of a closed net is taken out of two faces merged across it. That is row PF872b.
+
+**Tests.** `scx-boolean/src/tests/face_face.rs`, `a_speck_is_not_a_loop`: loops of four tolerances and of 1 mm stay loops; a speck of 2.5e-11 at a merged point, and at 0.99 of the coincidence from one, is dropped; at 1.01 of it, or with no point, it is loose; an open curve is not asked; a curve with both ends within reach and its middle not is loose. No test is removed.
 
 ## PF889 as built (12-03)
 
