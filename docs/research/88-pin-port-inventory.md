@@ -6263,7 +6263,7 @@ Builder PT200, branch `pt200`. Multi-piece radius laws for variable rounds: a B-
 
 **Chain law (PM1-4-b #19147).** An edge's share is the pin's: its parameter interval times a running stretch, each edge's stretch the one before's times its entry speed over the one before's exit speed. Edges that are not one open chain from `from` (an edge off the chain, a start inside the chain, a closed chain) are refused `size_law_chain`; an edge closed on itself or not touching `from` stays `size_law_not_on_edge`.
 
-**Rolling ball.** A `LawRound::RollingBall` law with a corner is refused by name (`size_law_corner_rolling`, with the corner's fraction): the two cones touch the corner ball on different circles, and the pin joins them by the corner ball's zone (dip, `sphere_zone`) or the cones' crossing (peak, `touch_circle`). Not built. A rolling-ball law on one line is its one cone, as before (BL56c).
+**Rolling ball.** A `LawRound::RollingBall` law with a corner is refused by name (`size_law_corner_rolling`, with the corner's fraction): the two cones touch the corner ball on different circles, and the pin joins them by the corner ball's zone (dip, `sphere_zone`) or the cones' crossing (peak, `touch_circle`). Not built (built since: "blend-solver port slice 3 as built"). A rolling-ball law on one line is its one cone, as before (BL56c).
 
 **Truth tests** (`scx-blend/tests/law.rs`, closed forms checked piecewise, each body a solid under the contract): a degree-1 cornered law (sections against de Boor, volume as the pieces' cone-frustum sums); a quadratic law with a smooth knot and a double knot (three faces, volume by three-point Gauss, exact for the quartic r²); the rolling-ball corner refusal and the one-line cone; a linear and a cornered law along a two-edge chain in either order (two or three faces, a corner on the chain's vertex not cut again); chain refusals; knots and pieces checked by name; and the pin's #22016 slot-and-step block (the four slot and step edges, convex and concave, three cornered laws each, two faces and the closed-form volume per edge; the rolling-ball forms refused by name). `scx-brep/tests/heal.rs`: a split edge is two edges, refuses by name, and joins back. t_fillets' `fillet_variable` now asks `EdgeLaw::bspline` (knot errors `Unsupported`, other size errors `Refused`); the corpus has one linear variable case, no knotted one, and no case moves.
 
@@ -21198,6 +21198,37 @@ Removed: none.
 **Sampled.** None.
 
 **Solidcore bugs.** `cliff-overflow-round-into-wall-refused` (new, under "Differences by choice").
+
+## blend-solver port slice 3 as built
+
+**Scope.** The rolling-ball law corner (row `PT200`, pin #22016): `blend/law_corners.rs` and `fillet_standard_solver/touch_circle.rs` (9 rows decided here). The pin's executive rebuild (`fillet_executive/session/law_corners.rs`, `build_law_corners`) is another area's row; its work is done here by the same new module.
+
+**Built.** A `LawRound::RollingBall` law with a corner is no longer refused (`size_law_corner_rolling` is gone). `law_split::cut` cuts the edge at the corner as for every law, so each linear piece is its own edge's cone (BL56c) and the corner is the vertex between them. At that vertex the geometry leaves both pieces' ends to the corner step (`EndAt::Corner` at a plain join of a varying rolling ball), and the new `scx_blend::law_corner` builds it:
+
+- The corner ball: its centre is where the cone's normal at the foot meets the axis, its radius the foot's distance from it. Both pieces read the same ball within the reach, and the same feet (the rails' shared ends).
+- Each piece's touch circle is its cone's parallel through the feet, and its arc is the one between the feet that faces the edge.
+- `classify` is the pin's: the circle after's middle against the circle before's, along the edge, within the approximation tolerance.
+  - Matching: both faces share one edge on the arc.
+  - Dip (the law dips): each face ends on its own arc, and a new face on the corner ball's sphere fills the zone between them. Its poles lie along the edge and its seam lies opposite the arcs.
+  - Peak (the law peaks): both faces end on their crossing. Two cones touching one sphere meet in two plane conics (`scx_ssi::analytic`, the inscribed-sphere pair), and the crossing is the conic's arc between the feet nearer the edge.
+- A constant piece of such a law is now exact, the cylinder of its radius (`Blend::exact`: a rolling-ball law whose values are all one is the round of that radius). Its end at the corner is the join the cone's corner takes.
+
+**Departures from the pin.**
+- The pin skins the whole round, finds the corners from the skin's C0 knots (`find_law_corner_pieces`, `net_joints`, `touch_circle::fillet_curve_corners`), splits the faces there, then unstitches and rebuilds them. Here each piece is its own face from the cut, and the corners are read off the law.
+- The zone is the corner ball's sphere, not the pin's rational biquadratic patch kept beside it (`sphere_zone`).
+- The crossing is the closed-form conic, not a general intersection (`curve_between`).
+
+**Tests.** `scx-blend/tests/law.rs`. Each built body is checked against the balls' union itself: `off_balls` is a golden-section search over each linear piece. Every edge of the cones, cylinders and zones lies on the union to 1e-9.
+- `cornered_laws_on_a_slots_and_a_steps_edges_land_on_their_corners` (pin #22016) now builds the rolling ball for its 12 cases instead of asserting the refusal. Each removed or added volume equals the pin's to 1e-6: 2.900200, 0.744330, 2.883669; 9.479435, 2.376334, 9.472978 (both concave edges); 4.942629, 1.247737, 4.931130. A dip has one zone face, a peak none.
+- `a_rolling_ball_law_with_a_corner_is_refused_by_name_and_one_on_a_line_is_its_cone` is renamed `..._is_its_two_cones_and_one_on_a_line_is_its_cone`. It builds six laws on the block's edge: a peak and a dip, and four with a constant piece on either side.
+- Removed: the refusal assertions, on purpose, since the corner is built.
+- The pin's `a_zone_with_coincident_centers_is_a_typed_failure` has no counterpart: there is no zone patch to refuse.
+
+**Cost.** Laws without a rolling-ball corner are unchanged, except for one `law_varies` test per plain join in the geometry. Each law corner adds one solve: two circles, and at a peak one closed-form intersection of two cones. A constant rolling-ball piece is now an exact cylinder where it was a net, which is cheaper.
+
+**Sampled.** None.
+
+**Solidcore bugs.** None.
 ## nurbs port slice 1 as built (12-04): the held fit refined where it misses, points followed as the pin
 
 Area `nurbs` (brief area-port-1204), first slice. The pin's curve network (`nurbs::network`) fits every curve and every cross-boundary field in one common cubic space per direction, refined where a fit misses (#24605), checked at the quarter points and the midpoint of each span (#24831). scx keeps every curve exact (`scx_make::patch::gordon`, `across`), so the only fits are the derivatives across a held curve (`across::fit_across`). Before this slice that fit doubled every span until every quarter point was within `1e-4` of the derivative's largest size. It now follows the pin's refinement:

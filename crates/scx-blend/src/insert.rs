@@ -3423,6 +3423,15 @@ fn once_routed(
                     corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
                 extra.extend(made.map_err(solve)?);
             }
+            // a rolling ball's law corner (row PT200): the pieces' touch circles, the corner
+            // ball's zone at a dip, the pieces' crossing at a peak
+            CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)) => {
+                if let Some(ends) = crate::law_corner::ends(&all, *v) {
+                    budget.charge(1)?;
+                    let made = crate::law_corner::solve(body, &mut all, *v, ends, reach, res);
+                    extra.extend(made.map_err(solve)?);
+                }
+            }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
                 extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
@@ -4019,7 +4028,9 @@ fn refuse_ends(
                                 | CornerEvent::Apex
                                 | CornerEvent::Bridge
                                 // a vanishing end has no rib to set back (research 80 `BL52d`)
-                                | CornerEvent::End(EndKind::Vanishes),
+                                | CornerEvent::End(EndKind::Vanishes)
+                                // a rolling ball's law corner (row PT200, crate::law_corner)
+                                | CornerEvent::Join(JoinKind::Plain),
                             ),
                         ) => {}
                         Some(CornerRoute::ViaSetback { .. })
