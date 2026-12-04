@@ -485,7 +485,8 @@ fn unproved(r: &Recorded) -> Recorded {
 
 impl Draft {
     /// Merges the faces on both sides of `edge` with the pair's other twins, as the
-    /// [module](self) says.
+    /// [module](self) says. `edge` itself always goes: where the pair also meets across a
+    /// seam, the twins in step with `edge` go and the others stay as the seam, as in the pin.
     ///
     /// # Errors
     ///
@@ -504,7 +505,7 @@ impl Draft {
             }
             .into());
         }
-        let plan = self.plan_faces(edge, protected, *doc)?;
+        let plan = self.plan_faces(edge, protected, *doc, true)?;
         let mut stars = Stars::of(&self.t);
         Ok(self.apply_faces(plan, &mut stars))
     }
@@ -654,7 +655,7 @@ impl Draft {
             if self.t.edges.get(e).is_none() {
                 continue;
             }
-            match self.plan_faces(e, protected, doc) {
+            match self.plan_faces(e, protected, doc, false) {
                 Ok(plan) => out.faces.push(self.apply_faces(plan, stars)),
                 Err(Skip::Left(why)) => out.left.push(Left { at: e.into(), why }),
                 Err(Skip::Silent) => {}
@@ -1026,6 +1027,7 @@ impl Draft {
         e: EdgeId,
         protected: &BTreeSet<EdgeId>,
         doc: Document,
+        asked: bool,
     ) -> Result<FacePlan, Skip> {
         let t = &self.t;
         let geom = t.edges.get(e).ok_or(Skip::Silent)?;
@@ -1108,9 +1110,12 @@ impl Draft {
             .iter()
             .filter_map(|&tw| Some((tw, offset(tw)?)))
             .collect();
+        // An asked edge goes itself, and the twins in step with it; the pin takes the one edge
+        // out and keeps the other as the seam.
         let reference = offsets
             .iter()
-            .find(|(_, o)| o.length() <= SAME_UV)
+            .find(|(tw, _)| asked && *tw == e)
+            .or_else(|| offsets.iter().find(|(_, o)| o.length() <= SAME_UV))
             .or_else(|| offsets.first())
             .map(|&(_, o)| o);
         let Some(reference) = reference else {

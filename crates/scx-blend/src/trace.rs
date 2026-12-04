@@ -905,6 +905,55 @@ fn trace_links(
             *to = Some(t);
         }
     }
+    // a smooth joint where one link's rail crosses the seam onto the other's face nearer the
+    // join than the insert tells vertices apart (row `PF1006`): no roll-on piece fits there,
+    // so the link runs to its crossing and the other to the section that holds
+    // its ball there, one section both reach (the pin's Join)
+    let reach = crate::insert::vertex_reach(
+        tolerance.mm(),
+        runs.iter().map(Run::bound).fold(0.0, f64::max),
+    );
+    for k in 0..pairs {
+        let next = (k + 1) % n;
+        let (Some(a), Some(b), Some(la), Some(lb)) =
+            (runs.get(k), runs.get(next), links.get(k), links.get(next))
+        else {
+            continue;
+        };
+        let still = |r: &Run| r.closed().is_some_and(|c| c.still.is_some());
+        let edge = body
+            .edge(la.edge())
+            .ok_or_else(|| TraceError::NoEdge { edge: la.edge() })?;
+        let v = if la.is_forward() {
+            edge.end().id()
+        } else {
+            edge.start().id()
+        };
+        if still(a) || still(b) || chain.turns_at(v) {
+            continue;
+        }
+        let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        let mut moved = Vec::new();
+        for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
+            let Some((t, c)) = centre::crossing_ball(body, from, fe, to, te, reach, budget, stop)?
+            else {
+                continue;
+            };
+            moved.push((jf, fe, t));
+            if let Some(s) = closed::still::section(body, to, te, c)? {
+                moved.push((jt, te, s));
+            }
+            break;
+        }
+        for (j, end, t) in moved {
+            if let Some((_, _, _, _, on)) = asked.get(j)
+                && let Some(slot) = again.get_mut(j)
+                && let Some(to) = slot.get_or_insert(*on).get_mut(end)
+            {
+                *to = Some(t);
+            }
+        }
+    }
     for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
         if let Some(on) = on {
             *r = ask_of(r.edge(), m, joins, beside).run::<Whole>(first, on, budget)?;
