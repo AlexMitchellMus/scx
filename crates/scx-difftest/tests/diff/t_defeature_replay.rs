@@ -2051,7 +2051,14 @@ fn extrusion_cases(cs: &mut Vec<Case>) {
             "cancelled_base_unchanged",
         ),
     ] {
-        executive(cs, x(name), "defeature_extrusion", &[10, 6, 7, 8, 9, 4], why, pin);
+        executive(
+            cs,
+            x(name),
+            "defeature_extrusion",
+            &[10, 6, 7, 8, 9, 4],
+            why,
+            pin,
+        );
     }
 }
 
