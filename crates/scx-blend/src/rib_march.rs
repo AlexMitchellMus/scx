@@ -1339,4 +1339,104 @@ mod tests {
         );
         assert_eq!(got.err(), Some(Miss::Declined));
     }
+
+    /// The end cylinder `x^2 + y^2 = 100` touched at `(10, 0, 0)` by a round of radius 1, a
+    /// cylinder about `x = 9` and a torus of major radius 20 through it. Each rib is exact at
+    /// every section angle: it is a cubic within the tolerance, the curve's end away from the
+    /// touching one leaves along the surfaces' own cut, and the other end's parameters may be
+    /// given a turn away (row `PF901`).
+    #[test]
+    fn a_tangent_end_rib_follows_an_analytic_round() {
+        let end = cylinder(10.0);
+        let mm = Length::from_mm;
+        let axis = Frame::new(
+            Point3::new(9.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let straight = Surface::Cylinder(Cylinder::new(axis, mm(1.0), Sense::Forward).unwrap());
+        let about = Frame::new(
+            Point3::new(29.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let turned = Surface::Torus(Torus::new(about, mm(20.0), mm(1.0), Sense::Forward).unwrap());
+        // the cut at the section angle `s` from the touching point
+        let on_straight = |s: f64| {
+            let x = 9.0 + fmath::cos(s);
+            Point3::new(x, (100.0 - x * x).max(0.0).sqrt(), fmath::sin(s))
+        };
+        let on_turned = |s: f64| {
+            let rho = 20.0 - fmath::cos(s);
+            let x = (100.0 + 29.0 * 29.0 - rho * rho) / 58.0;
+            Point3::new(x, (100.0 - x * x).max(0.0).sqrt(), fmath::sin(s))
+        };
+        // the section angle of a point on each
+        let of_straight = |q: Point3| fmath::atan2(q.z, q.x - 9.0);
+        let of_turned = |q: Point3| fmath::atan2(q.z, 20.0 - (29.0 - q.x).hypot(q.y));
+        type Read<'a, A, B> = &'a dyn Fn(A) -> B;
+        let cuts: [(&Surface, Read<'_, f64, Point3>, Read<'_, Point3, f64>); 2] = [
+            (&straight, &on_straight, &of_straight),
+            (&turned, &on_turned, &of_turned),
+        ];
+        let top = 1.2;
+        let turn = |s: &Surface| s.domain().u.period().unwrap();
+        for (round, cut, angle) in cuts {
+            let touch = feet(round, &end, cut(0.0));
+            let (p, [on, uv]) = feet(round, &end, cut(top));
+            for (k, reversed) in [(0.0, false), (1.0, false), (-1.0, true)] {
+                let far = (
+                    p,
+                    [
+                        Point2::new(on.x + k * turn(round), on.y),
+                        Point2::new(uv.x - k * turn(&end), uv.y),
+                    ],
+                );
+                let ends = if reversed { [far, touch] } else { [touch, far] };
+                let all = Extent2d::from_bounds(-1e3, -1e3, 1e3, 1e3).unwrap();
+                let mut budget = Budget::new(1_000_000);
+                let m = from_tangent_end(
+                    round,
+                    &end,
+                    [None, None],
+                    &all,
+                    ends,
+                    TOL,
+                    1e-6,
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(m.tangent_end && m.gap <= TOL, "{}", m.gap);
+                let Curve::Nurbs(c) = &m.curve else {
+                    panic!("no spline")
+                };
+                assert_eq!(c.degree(), 3);
+                let from = |t: f64| if reversed { -t } else { t };
+                for i in 0..=200 {
+                    let t = f64::from(i) / 200.0;
+                    let q = m.curve.point(from(t));
+                    let off = (q - cut(angle(q))).length();
+                    assert!(off <= TOL, "{off:e} at {t}");
+                    for (s, pc) in [round, &end].into_iter().zip(&m.on) {
+                        let off = (s.point(pc.point(from(t))) - q).length();
+                        assert!(off <= 2.0 * TOL, "{off:e} at {t}");
+                    }
+                }
+                let h = 1e-5;
+                let d = cut(top + h) - cut(top - h);
+                let side = if reversed {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                let [_, [x, y, z]] = c.derivs::<2>(from(1.0), side).unwrap();
+                let got = Vec3::new(x, y, z);
+                let sine = got.cross(d).length() / (got.length() * d.length());
+                assert!(sine <= 1e-9, "{sine:e}");
+            }
+        }
+    }
 }

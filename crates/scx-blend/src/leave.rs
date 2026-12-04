@@ -799,9 +799,10 @@ impl Leaver<'_> {
         Ok(d.is_finite().then_some((d, r)))
     }
 
-    /// Whether the rail is proved clear of `c`'s edge (by more than its accuracy) over `met`,
-    /// widened by its own width on either side: the box of the rail's foot there, by its
-    /// sweep, does not meet the edge's. `false` too where the sweep is not proved.
+    /// Whether the rail is proved clear of `c`'s edge over `met`, widened by its own width on
+    /// either side: the box of the rail's foot there, by its sweep, is off the edge's by more
+    /// than the trace's tolerance and the edge's accuracy, so the rail as stored is clear of
+    /// the edge as stored. `false` too where the sweep is not proved.
     fn clear(&self, c: &Candidate<'_>, met: Ivl, budget: &mut Budget) -> Result<bool, TraceError> {
         let width = met.hi - met.lo;
         let over = Ivl::new(met.lo - width, met.hi + width);
@@ -813,7 +814,8 @@ impl Leaver<'_> {
             return Ok(false);
         };
         let edge = c.curve.enclose_over(c.interval[0], c.interval[1]);
-        let apart = |p: Ivl, q: Ivl| p.lo - q.hi > c.accuracy || q.lo - p.hi > c.accuracy;
+        let off = self.run.tolerance() + c.accuracy;
+        let apart = |p: Ivl, q: Ivl| p.lo - q.hi > off || q.lo - p.hi > off;
         Ok(apart(rail.x, edge.x) || apart(rail.y, edge.y) || apart(rail.z, edge.z))
     }
 

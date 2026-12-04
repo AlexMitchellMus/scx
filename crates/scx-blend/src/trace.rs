@@ -184,6 +184,8 @@ pub struct Run {
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
     /// extension or a law's held span ([`past_end`]).
     lims: [f64; 2],
+    /// The tolerance it was traced to.
+    tol: f64,
 }
 
 impl Run {
@@ -205,6 +207,12 @@ impl Run {
     #[must_use]
     pub const fn past(&self) -> [bool; 2] {
         self.past
+    }
+
+    /// The tolerance it was traced to: its stored rails' distance from the exact feet is
+    /// certified within it.
+    pub(crate) const fn tolerance(&self) -> f64 {
+        self.tol
     }
 
     /// The proof a run traced by the pin's sampled trace owes: [`Owed::TraceAtSeam`] where a
@@ -1186,6 +1194,7 @@ fn run(
                 past: [false; 2],
                 sampled: None,
                 lims,
+                tol,
             });
         }
     }
@@ -1510,6 +1519,7 @@ fn march_run(
         past: tracer.past,
         sampled: tracer.sampled,
         lims,
+        tol: tracer.tol,
     })
 }
 
@@ -3668,11 +3678,58 @@ mod tests {
                 curve_of(&body, e).is_ok_and(|(_, [a, b])| {
                     [a, b]
                         .into_iter()
-                        .all(|t| tangent_end(&body, e, t, &mut budget, &stop).unwrap())
+                        .all(|t| tangent_end(&body, e, t, 5e-6, &mut budget, &stop).unwrap())
                 })
             })
             .unwrap();
         (body, edge)
+    }
+
+    /// An end is tangent where the sine of the faces' angle there is no more than the tolerance
+    /// over the size: at it and a hair over, not a hair under (row PF901). The edge is a
+    /// prism's, its sides turned from each other by 1e-7.
+    #[test]
+    fn an_end_is_tangent_where_the_rails_meet_within_the_tolerance() {
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        let turn = 1e-7;
+        let at = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 10.0 * turn],
+            [20.0, 10.0],
+            [0.0, 10.0],
+        ]
+        .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..5)
+            .map(|i| Segment::line(at[i], at[(i + 1) % 5]))
+            .collect();
+        let doc = scx_brep::Document::default();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        let body = made::extrude(&region, &scx_num::frame::Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let (e, t) = body
+            .edges()
+            .find_map(|e| {
+                let (c, [a, b]) = curve_of(&body, e.id()).ok()?;
+                let p = c.point(0.5 * (a + b));
+                ((p - Point3::new(10.0, 0.0, 2.5)).length() < 1e-9).then_some((e.id(), b))
+            })
+            .unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let r = read(&body, e, t, &mut budget, &stop).unwrap();
+        let ([n0, n1], [b0, b1]) = (r.n, r.into);
+        let sine = b1.dot(n0).abs().max(b0.dot(n1).abs());
+        assert!((sine - turn).abs() < 1e-14, "{sine}");
+        for (within, tangent) in [
+            (sine.next_down(), false),
+            (sine, true),
+            (sine.next_up(), true),
+        ] {
+            let got = tangent_end(&body, e, t, within, &mut budget, &stop).unwrap();
+            assert_eq!(got, tangent, "{within}");
+        }
     }
 
     /// The body with its resolution `r`.
@@ -3732,8 +3789,16 @@ mod tests {
             tol: 5e-6,
             scale: 1.0,
             entry: None,
-            vanish: vanishing(&body, e, edge_t, [None; 2], &mut Budget::unlimited(), &stop)
-                .unwrap(),
+            vanish: vanishing(
+                &body,
+                e,
+                edge_t,
+                [None; 2],
+                5e-6,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap(),
             past: [false; 2],
             unrolled: [None; 2],
             zeros: [None; 2],
