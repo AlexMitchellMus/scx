@@ -292,6 +292,23 @@ seam (`AtSeam`).
 
 **Follow-up:** PF809, which would build the first two. The measurements are in research 88, "PF677 as built".
 
+### Shells that try a bridge (PF87, 2026-12-04)
+
+Instructions of the whole case, part 1 of PF87 against part 2. Two readings of one case differ by up to 1.5M
+at start-up, so the change is given as the shell's own.
+
+| Case | Before | Now | The shell's own rise |
+|---|---|---|---|
+| a box with a rounded top edge r 3, open at its top, 5.5 mm thick | 3.6M | 4.9M | 1.3M |
+| the same with a hole down through the round, 5.5 mm thick | 9.7M | 10.5M | about 1M |
+| the same with the hole, 3.5 mm thick | 9.7M | 10.6M | about 1M |
+
+**Where the time goes.** The open face is bridged by shelling the body with that face closed, then cutting the
+opening through (research 88, "PF87 as built, part 2"). Here the closed shell is refused as well. It runs only
+after the shell as asked was refused, and only beside a round whose crest is on the open face.
+
+**Ideas left.** An exact early test that the closed shell can't build. None is known that is cheaper than trying.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
