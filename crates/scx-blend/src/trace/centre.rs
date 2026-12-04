@@ -25,6 +25,7 @@ use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 use scx_surface::blend::{Size, Support};
 
@@ -86,6 +87,31 @@ pub(super) fn conic(
         .map(Curve::Ellipse)
 }
 
+/// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where
+/// both its rails reach the join there; `None` where either does not.
+pub(super) fn end_ball(
+    body: &Brep,
+    run: &Run,
+    i: usize,
+    budget: &mut Budget,
+) -> Result<Option<(Point3, f64)>, TraceError> {
+    let [a, b] = run.ends().map(|e| e.get(i).copied());
+    if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
+        return Ok(None);
+    }
+    let (_, ts) = curve_of(body, run.edge())?;
+    let t = if i == 0 { ts[0] } else { ts[1] };
+    let blend = run.blend();
+    budget.charge(1)?;
+    blend
+        .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
+        .map(|s| Some((s.centre(), s.bound())))
+        .map_err(|cause| TraceError::Station {
+            edge: run.edge(),
+            cause,
+        })
+}
+
 /// Whether the runs of `chain` meet at each join both of whose runs reach it in one ball, its
 /// centres within `tol` and the stations' bounds: runs on their own spines need not.
 pub(super) fn joined(
@@ -95,24 +121,6 @@ pub(super) fn joined(
     tol: f64,
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
-    // the run's ball at its end `i`, where both its rails reach the join there
-    let ball = |run: &Run, i: usize, budget: &mut Budget| -> Result<_, TraceError> {
-        let [a, b] = run.ends().map(|e| e.get(i).copied());
-        if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
-            return Ok(None);
-        }
-        let (_, ts) = curve_of(body, run.edge())?;
-        let t = if i == 0 { ts[0] } else { ts[1] };
-        let blend = run.blend();
-        budget.charge(1)?;
-        blend
-            .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
-            .map(|s| Some((s.centre(), s.bound())))
-            .map_err(|cause| TraceError::Station {
-                edge: run.edge(),
-                cause,
-            })
-    };
     let ahead = |k: usize| {
         chain
             .links()
@@ -126,8 +134,8 @@ pub(super) fn joined(
             continue;
         };
         let (Some((p, ep)), Some((q, eq))) = (
-            ball(a, ahead(k), budget)?,
-            ball(b, 1 - ahead(next), budget)?,
+            end_ball(body, a, ahead(k), budget)?,
+            end_ball(body, b, 1 - ahead(next), budget)?,
         ) else {
             continue;
         };

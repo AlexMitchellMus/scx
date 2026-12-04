@@ -506,3 +506,156 @@ fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cu
         }
     }
 }
+
+/// The two blocks joined by the union, the narrow one 20 deep: one cove face up the front of
+/// both, and the step between them a sharp edge, with no slope.
+fn joined() -> Brep {
+    let p = Point2::new;
+    let (low, mid, high) = (
+        p(-5.257_616_545_573_7, 28.105_958_636_065_74),
+        p(TURN.x, TURN.y),
+        p(-4.9, 29.962_912_017_836_1),
+    );
+    let lines = |ps: &[Point2]| -> Vec<Segment> {
+        ps.windows(2).map(|w| Segment::line(w[0], w[1])).collect()
+    };
+    let mut wide = lines(&[mid, p(20.9, 29.0), p(12.9, 9.0), p(-12.9, 9.0), low]);
+    wide.push(Segment::arc(CENTRE, low, mid, Sense::Forward));
+    let mut narrow = lines(&[high, p(-4.9, 65.0), p(20.9, 65.0), p(20.9, 29.0), mid]);
+    narrow.push(Segment::arc(CENTRE, mid, high, Sense::Forward));
+    with_cx(|cx| {
+        boolean(
+            &extruded(wide, 14.0),
+            &extruded(narrow, 10.0),
+            BooleanOp::Union,
+            cx,
+        )
+        .unwrap()
+        .body
+    })
+}
+
+/// Where the step's section of height `y` (over the step, `y = 29`) begins: on the cove up to
+/// its tangent with the narrow block's front, then on that front.
+fn step_start(y: f64) -> f64 {
+    if y < CENTRE.y {
+        CENTRE.x + (25.0 - (y - CENTRE.y) * (y - CENTRE.y)).sqrt()
+    } else {
+        -4.9
+    }
+}
+
+/// `f` integrated over `[a, b]`, Gauss-Legendre on 400 pieces.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let nodes = [
+        (0.0, 128.0 / 225.0),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let n = 400;
+    let h = (b - a) / f64::from(n);
+    let mut sum = 0.0;
+    for k in 0..n {
+        let mid = a + h * (f64::from(k) + 0.5);
+        for (x, w) in nodes {
+            sum += w * 0.5 * h * f(mid + 0.5 * h * x);
+        }
+    }
+    sum
+}
+
+/// What a chamfer (`round` false) or a round of the step's edge adds, of size `d`, as an
+/// integral over the height `y - 29` of the section's depth there times the step's length
+/// at that height, which runs from [`step_start`] to the far end, `x = 20.9`. Split where
+/// the start leaves the cove, both pieces smooth; the round's depth is taken in the angle
+/// round its centre.
+fn step_added(d: f64, round: bool) -> f64 {
+    let length = |h: f64| 20.9 - step_start(29.0 + h);
+    let knee = CENTRE.y - 29.0;
+    if round {
+        // h = d (1 - sin a): depth d (1 - cos a), dh = d cos a da
+        let f = |a: f64| {
+            let (s, c) = (fmath::sin(a), fmath::cos(a));
+            d * (1.0 - c) * length(d * (1.0 - s)) * d * c
+        };
+        let half = std::f64::consts::FRAC_PI_2;
+        if knee < d {
+            let at = fmath::asin(1.0 - knee / d);
+            integral(0.0, at, f) + integral(at, half, f)
+        } else {
+            integral(0.0, half, f)
+        }
+    } else {
+        let f = |h: f64| (d - h) * length(h);
+        if knee < d {
+            integral(0.0, knee, f) + integral(knee, d, f)
+        } else {
+            integral(0.0, d, f)
+        }
+    }
+}
+
+/// Row `PF953` (A): the step's edge on the union of the two blocks, chamfered or rounded. At
+/// the cove its rail on the step's top leaves onto the cove, the one end face, and from a
+/// size of about 1 the rail on the narrow block's side runs past the cove onto that block's
+/// front: the end is cut by both, the chain of the cove and the face beyond
+/// ([`scx_blend`]'s end faces round the vertex and the face a rail runs past onto, one shape
+/// with rows `BL16-cove` and `BL7n-b`). Volumes: the pin's, on its body cut from one
+/// extrusion (the same part), and an integral of the added sections computed apart from
+/// both. Faces, edges and vertices: the pin's; at 4 the chamfer meets the top's edge.
+#[test]
+fn a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both() {
+    // the size, whether a round, the pin's volume and its counts
+    let rows = [
+        (0.5, false, 33_028.624_181_128_7, [14, 34, 22]),
+        (1.0, false, 33_038.313_762_231_8, [14, 34, 22]),
+        (2.0, false, 33_077.043_690_414_5, [14, 34, 22]),
+        (3.9, false, 33_221.709_553_961_8, [14, 34, 22]),
+        (4.0, false, 33_231.903_546_780_0, [13, 31, 20]),
+        (0.5, true, 33_026.779_172_066_6, [14, 34, 22]),
+        (1.0, true, 33_030.940_330_968_6, [14, 34, 22]),
+        (2.0, true, 33_047.572_075_446_0, [14, 34, 22]),
+        (3.9, true, 33_109.684_694_883_1, [14, 34, 22]),
+        (4.0, true, 33_114.061_215_085_4, [13, 31, 20]),
+    ];
+    let part = joined();
+    let before = vol(&part);
+    let edge = edge_at(&part, [7.953_202, 29.0, 10.0]);
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        for (d, round, pin, counts) in rows {
+            let size = if round {
+                Size::Radius(Length::from_mm(d))
+            } else {
+                chamfer(d)
+            };
+            let section = if round {
+                Section::Circle
+            } else {
+                Section::Chord
+            };
+            let asks = [BlendAsk {
+                edges: vec![edge],
+                size,
+                section,
+            }];
+            let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+            sound(&out);
+            let shown = format!("{} {d} {round}", map.name);
+            let got = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(got, counts, "{shown}");
+            let v = vol(&out);
+            let integral = before + step_added(d, round);
+            // a round's volume on the turned part is read to 1e-6
+            for truth in [pin, integral] {
+                assert!((v - truth).abs() <= 1e-6, "{shown}: {v} against {truth}");
+            }
+        }
+    }
+}
