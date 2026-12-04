@@ -21046,3 +21046,23 @@ Area port (blend-removal, from the blend-exec slice notes above). The pin's fill
 - Removed: none.
 
 **Sampled.** None. The extension is exact, and the traced sections are on `delete`'s certified path, with `Work::sampled` set to `None`. **Solidcore bugs.** None.
+
+## blend-removal port slice 2 as built (2026-12-04): NURBS rounds identified
+
+Area port (blend-removal). The pin's `blend/identify_fillet.rs` reads any B-spline face as a fillet by its iso curves: the rails are the boundary isos across one direction, each carrying a tangent outer-loop edge; the ribs are the isos at the domain ends and interior knots, each a degenerate point, a line, an arc (circular or near-circular) or a G1-G3 Hermite interpolant; the radius is constant when every rib agrees. When both directions read as a round, the smaller radius wins, else the direction the face is larger along. scx `identify` read only analytic rounds (cylinder, cone, torus, sphere) and refused NURBS faces as `NotAFillet::Kind`.
+
+**What changed.**
+- **scx-local `blend::nurbs` (new).** `read` ports `identify_fillet_u_or_v`, `test_for_fillet_surface_u_or_v`, `test_for_fillet_cross_section` and `circle_from_points_tangents` with the pin's constants (10·tol rail reach, 1-degree circle angle, 10 samples, the 1e-12 / 1e-6 zeros). An unclamped surface is no round.
+- **Rail tangency is proved, not sampled.** An outer-loop edge counts as a rail's when its two faces are proved tangent along it within the pin's 5 degrees (`IdentifyFilletOptions::tangency_tol_deg`): the certified largest normal angle (`scx_surface::seam_angle`) over the faces' exact NURBS images. Undecided within the budget is not tangent, as the pin skips an edge its test rejects. The shared `tangent_all_along` refuses NURBS faces, so this route does not use it.
+- **`identify`** gains `RoundKind::Nurbs` and `Identified::Sampled` (the weakest). `FilletChain::owed()` gives `Owed::FilletRibs` (wire 121) for a sampled chain. Removal then runs as for any other round.
+- **scx-offset** `blends.rs`: the debug assertion on identified rounds also allows `Sampled` (one line, in blend-exec's file).
+
+**Mapping.**
+- `blend::identify_fillet::{identify_fillet_u_or_v, test_for_fillet_surface_u_or_v, test_for_fillet_cross_section, circle_from_points_tangents, iso_boundaries, sample} -> scx_local::blend::nurbs` (ported, Sampled).
+- `blend::identify_fillet::identify_fillet -> scx_local::blend::identify` (ported: analytic exact, NURBS Sampled).
+- `blend::identify_fillet::{nth, other_dir}` replaced by direct indexing.
+- `blend::identify_fillet::{find_fillet_min_max_radii, calculate_fillet_radius}` not needed: no pin caller asks for min/max radii (offset passes `want_min_max_radii` false).
+
+**Tests.** New in scx-blend `remove_nurbs`: a NURBS round on a block and on a cylinder's rim (the analytic round converted to its exact NURBS image) is identified as `Nurbs`/`Sampled` with `Owed::FilletRibs` and comes off to the sharp body (volume to 1e-9, faces, `Class::Solid`); a NURBS top is no round (`NoRails`). Five unit tests in `blend::nurbs`: a quarter circle from its ends and tangents, tangents off any circle, the Hermite interpolants hold their end jets, a rational quarter circle reads as an arc, a point rib is degenerate. Changed on purpose: scx-local `blend::a_nurbs_face_that_samples_agree_with_a_round_is_not_identified` (a lone NURBS round sheet refused as `Kind`, the old never-sample rule) is now `a_lone_nurbs_round_has_no_rails` (refused as `NoRails`: the pin reads a round only between its tangent neighbours). Removed: none. The pin's two tests are not ported: one checks a direction argument scx's types cannot express, the other the min/max radii solve, which is not needed. The pin has no test that reads a fillet face; scx's variable-radius and Hermite-rib faces are untested end to end (coord/test-gaps.md).
+
+**Sampled.** `Owed::FilletRibs` (121): the ribs are classified from samples (pin method `solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v`). **Solidcore bugs.** None.

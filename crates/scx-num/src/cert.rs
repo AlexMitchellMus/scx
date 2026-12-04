@@ -590,11 +590,18 @@ pub enum Owed {
     /// two-way distance between the candidate and the source enclosed over the whole trim,
     /// not at stations.
     GuidedFit,
+    /// A NURBS face read as a round by the pin's fillet test (the pin's
+    /// `blend::identify_fillet`, `scx_local::blend` module `nurbs`): its ribs, the iso curves
+    /// across its rails, are read only at the knots, and each is taken for an arc, a line or
+    /// an end interpolant by ten samples. Owed: the whole face enclosed about the round, a
+    /// bound of its distance from the circular section's sweep (or the interpolant's) over
+    /// every rib, not only those at the knots.
+    FilletRibs,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -645,6 +652,7 @@ impl Owed {
         Self::ConvexFill,
         Self::SeamWinding,
         Self::GuidedFit,
+        Self::FilletRibs,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -701,6 +709,7 @@ impl Owed {
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
+            Self::FilletRibs => "FilletRibs",
         }
     }
 
@@ -799,6 +808,7 @@ impl Owed {
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
             Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
+            Self::FilletRibs => "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v",
         }
     }
 }
