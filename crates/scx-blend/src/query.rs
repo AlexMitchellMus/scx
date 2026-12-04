@@ -33,15 +33,30 @@ pub fn edge_faces_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[(FaceId, f64); 2], TraceError> {
+    Ok(outward(body, edge, budget, stop)?.map(|(face, n)| (face, n.dot(dir))))
+}
+
+/// The two faces of `edge` in its fin order, each with its outward unit normal at the edge's
+/// middle (the pin's `chamfer_side::outward`). The work is two foot inversions.
+///
+/// # Errors
+///
+/// As [`edge_faces_along`].
+pub(crate) fn outward(
+    body: &Brep,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[(FaceId, Vec3); 2], TraceError> {
     let (_, [a, b]) = curve_of(body, edge)?;
     let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
-    let mut out = [(r.faces[0], 0.0), (r.faces[1], 0.0)];
-    for (slot, n) in out.iter_mut().zip(r.n) {
+    let mut out = [(r.faces[0], r.n[0]), (r.faces[1], r.n[1])];
+    for slot in &mut out {
         let face = body.face(slot.0).ok_or(TraceError::NotTwoFaces { edge })?;
         // the natural normal points out of the material where the material is behind it
-        let solid_front = face.shell(FaceSide::Front).region().is_solid();
-        let out_n = if solid_front { -n } else { n };
-        slot.1 = out_n.dot(dir);
+        if face.shell(FaceSide::Front).region().is_solid() {
+            slot.1 = -slot.1;
+        }
     }
     Ok(out)
 }
