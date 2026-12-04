@@ -340,6 +340,39 @@ so a misspelt setting cannot quietly run the full sweep or nothing.
   pairs of a family show (cone against sphere, say, where the family also holds cyl against sphere)
   is for CI to find. All 17 laws and every family each law has are present.
 
+### 8.7 One test program per big crate (TB1, 12-04)
+
+A crate with a `tests/all.rs` builds all its integration tests as one test program, `all`
+(`autotests = false` and one `[[test]]` in its `Cargo.toml`). Each file of `tests/` is a module of
+it, so an edit to the crate's library relinks one test executable and not one per file (research 82
+section 3). The files stay where they are. So far: `scx-blend`, `scx-make`, `scx-boolean`.
+
+- **Run one file's tests:** `cargo nextest run -p scx-blend law::` (the module name is the file's
+  stem, a prefix of the test name), or one test, `cargo nextest run -p scx-blend law::some_test`.
+  `cargo test -p scx-blend --test all law::` does the same under cargo. Filters on a test name
+  gain the module prefix; `binary(algebra)` is now `test(/^algebra::/)`.
+- **Add a test file:** create `tests/<name>.rs` and run `cargo xtask test-list` (it rewrites the
+  sorted `mod <name>;` list in `tests/all.rs`, or add the line by hand). A file `all.rs` does not
+  list is never compiled or run, so `cargo xtask lint` fails on it, and on a listed file that is
+  gone.
+- **Each test still runs in its own process** under nextest, so statics, environment variables and
+  working directory are per test; under `cargo test` the tests of the whole crate share one process
+  (and one thread pool).
+- **Measured (TB1, 12-04; CPU s user+sys, mean of two real edits, incremental on, no sccache):**
+
+  | Edit, then `cargo test -p X --tests --no-run` | before | after |
+  |---|---|---|
+  | one library file: scx-blend / scx-make / scx-boolean | 10.8 / 8.2 / 6.6 | 2.6 / 2.0 / 1.75 |
+  | one test file: scx-blend / scx-make / scx-boolean | 0.6 / 0.65 / 0.7 | 2.4 / 30 / 1.8 |
+
+  Test executables: 78, 66 and 53 files of 11.5, 6.8 and 5.4 GB become one file each of 183, 146
+  and 122 MB.
+- **Editing one test file costs more than before**, as the whole test program is one crate: for
+  `scx-make` 0.65 to about 30 CPU s (about 21 s wall), for `scx-blend` 0.6 to 2.4, for
+  `scx-boolean` 0.7 to 1.8. The cause of `scx-make`'s rise is not yet known.
+- A file's inner attributes (`#![allow(...)]`) apply to its module; a directory `tests/x/main.rs`
+  is listed with `#[path = "x/main.rs"]`.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,
