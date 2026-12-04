@@ -350,7 +350,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: moving the sections moves the body, so its volume is one number.
 - solidcore: 395.4360, 395.4360, 386.6919, 394.7064 and 378.0388.
 - Cause: the chord lengths between sections are measured between control points in homogeneous coordinates (`dist_cpt_cpt_homo`). Where two sections' weights differ, that length changes with the distance from the origin.
-- scx: measures between the points themselves, and has 391.0115763086 at all five. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `a_loft_is_the_same_wherever_it_stands`. Current pin.
+- scx: measures between the points themselves, and has 391.0115763086 at all five. Evidence: `crates/scx-make/tests/loft_slab_tp.rs`, `a_loft_is_the_same_wherever_it_stands`; `loft_runs.rs`, `runs_of_other_weights_are_the_same_wherever_they_stand`. Current pin.
 
 ### `crease-read-at-three-parameters`
 

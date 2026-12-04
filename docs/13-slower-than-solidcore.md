@@ -656,6 +656,8 @@ loft. The case below is the sheet from a square to its diamond. Times are of the
   subdivides along that edge, where the two touch everywhere.
 - Ideas left: take the shared edge out first, by proving that the walls part from it at an angle and searching only
   what is left.
+- The solid lofts of research 88, "PF123 slice 2 as built", are the same: two rounded rectangles of other radii had not
+  finished `Scope::Full` after 60 s.
 - The tests of such sheets use `Scope::Import` (`BENT` in `scx-make/tests/loft_sheet.rs`) until then.
 
 Found on 2026-12-04 (PF694, first part). **Two refused calls that now go further before they are refused.** Whole case,

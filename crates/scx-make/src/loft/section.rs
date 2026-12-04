@@ -9,7 +9,8 @@
 // flipped later ones by the planes alone). Areas and centroids of arcs are in closed form. A
 // loft of circles only starts each circle at the carried frame's x axis (the pin followed the
 // last circle's seam). Errors are typed. Ellipse arcs and cubics are taken as the pin's
-// curved segments of #16943 are (task PF19-a3, [`free`](super::free)).
+// curved segments of #16943 are (task PF19-a3, [`free`](super::free)). The runs of drawn curves
+// (`joins`, `spread_soft`, `started_nearest`) are after commit 08ddd4cd09.
 
 //! The sections of a loft matched one to one (research 75 §4.1; task MK10): every section in
 //! the carried frame, wound alike, cut where the other's lone vertices land, and circles split
@@ -23,7 +24,7 @@
 //!   `(a, n × a)`, so that sections that turn keep one sense of "round".
 //! - **Winding.** Each section is wound counter-clockwise about its normal, by signed area.
 //! - **Pairing.** Each section that is not a full circle is aligned with the last one before it
-//!   that is not ([`align`]). Each lone vertex lands at the same share of the length between
+//!   that is not ([`align`](super::pair::align)). Each lone vertex lands at the same share of the length between
 //!   the pairs either side of it (with no pair at all, the first section's vertex 0 pairs with
 //!   its nearest point of the other); two lone vertices at one share pair. Each landing cuts
 //!   its segment at that share of its length, in the section and in every section before,
@@ -33,6 +34,12 @@
 //!   circle comes first), seen in its own plane; when those do not go round once in order, at
 //!   that section's perimeter shares. It is started where its vertices line up best with the
 //!   section's. A loft of circles only keeps each circle whole, started at the carried x axis.
+//! - **Runs.** Where a section knows which segments are one drawn curve
+//!   ([`Section::with_joins`]), a vertex that only divides a smooth run is not the loft's to keep:
+//!   it pairs with nothing, lands alone and is spread evenly between the kept ones. The pairing
+//!   then starts at the first section with a vertex to keep and goes on and back from there, so
+//!   that a smooth section starts by its neighbour, not where it was drawn from. A wall's run
+//!   ends where any section keeps a vertex.
 //! - **Kinds.** Lines, arcs and circles, and ellipse arcs and cubics as free-form pieces
 //!   ([`free`](super::free), task PF19-a3): a cut lands on one at its share of the length, the
 //!   parameter there found from the summed length. A whole ellipse (equal ends) or a cubic of
@@ -47,14 +54,20 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::free::Free;
-use super::pair::{Event, align};
+use super::pair::{Event, Marked, align_marked};
+use super::runs::runs_on;
 
 /// The smallest arc a circle is split into (radians), and the least step between breaks.
 const MIN_SWEEP: f64 = 1e-9;
 /// Two lone vertices whose shares of the gap between two pairs are closer than this pair.
 const SAME_SHARE: f64 = 1e-9;
+/// Two points of a loop whose distances to another are this close, as a share of its length, are
+/// as near (the pin's, of its extent).
+const SAME_NEAREST: f64 = 1e-9;
+/// A loop started this near one of its vertices (mm along it) starts there (the pin's).
+const MIN_EDGE: f64 = 1e-5;
 /// A cut this close to a segment's end (as a share of its length) is a defect of the match.
 const END_SHARE: f64 = 1e-12;
 
@@ -68,13 +81,42 @@ pub struct Section {
     pub frame: Frame,
     /// The loop, in `frame`'s `x, y` coordinates.
     pub segments: Vec<Segment>,
+    /// Which segments go on the curve before them, where the caller knows the curves that were
+    /// drawn ([`Section::with_joins`]).
+    pub joins: Option<Vec<bool>>,
 }
 
 impl Section {
     /// The section of `segments` in `frame`'s plane.
     #[must_use]
     pub const fn new(frame: Frame, segments: Vec<Segment>) -> Self {
-        Self { frame, segments }
+        Self {
+            frame,
+            segments,
+            joins: None,
+        }
+    }
+
+    /// The section with its segments known by the curves they were drawn as: `joins[i]` where
+    /// segment `i` goes on the curve of segment `i - 1` (a closed section's first on the last's),
+    /// as the spans of one fitted spline do. A missing entry is `false`.
+    ///
+    /// When any section of a loft has these, the segments of one curve make one wall as smooth as
+    /// the curve is, up to where another section has a corner, and the walls meet tangentially
+    /// where the sections do ([`section_runs`](super::section_runs)). A section without them is
+    /// taken as segments each drawn on its own.
+    #[must_use]
+    pub fn with_joins(self, joins: Vec<bool>) -> Self {
+        Self {
+            joins: Some(joins),
+            ..self
+        }
+    }
+
+    /// Whether segment `i` goes on the curve of the one before it.
+    pub(super) fn joined(&self, i: usize) -> bool {
+        let joins = self.joins.as_ref();
+        joins.and_then(|j| j.get(i)).copied().unwrap_or(false)
     }
 }
 
@@ -164,6 +206,24 @@ impl Piece {
             Self::Arc { r, sweep, .. } => r * sweep.abs(),
             Self::Free { len, .. } => len,
         }
+    }
+
+    /// A tangent at an end, along the piece.
+    fn tangent(&self, at: End) -> Vec2 {
+        match *self {
+            Self::Line { a, b } => b - a,
+            Self::Arc { c, sweep, a, b, .. } => {
+                let r = if at == End::Start { a - c } else { b - c };
+                Vec2::new(-r.y, r.x) * sweep.signum()
+            }
+            Self::Free { ref f, .. } => f.tangent(if at == End::Start { 0.0 } else { 1.0 }),
+        }
+    }
+
+    /// Whether `next` goes on from this piece without a corner.
+    fn runs_on(&self, next: &Self) -> bool {
+        let flat = |v: Vec2| Vec3::new(v.x, v.y, 0.0);
+        runs_on(flat(self.tangent(End::End)), flat(next.tangent(End::Start)))
     }
 
     pub(super) fn reversed(&self) -> Self {
@@ -560,17 +620,26 @@ fn is_circle(segments: &[Segment]) -> bool {
     matches!(segments, [Segment::Circle { .. }])
 }
 
+/// A loft's sections matched.
+pub(super) struct Matched {
+    /// The sections, piece `j` of each between the same walls.
+    pub(super) placed: Vec<Placed>,
+    /// Which pieces go on the run before them, where a section says which of its segments are one
+    /// curve. `None`: every piece bounds a wall of its own.
+    pub(super) joins: Option<Vec<bool>>,
+}
+
 /// The sections matched one to one (the [module](self)'s rules), each with the same number of
-/// pieces, piece `j` of each bounding wall `j`. `apex` is a point the loft runs on to after
-/// the last section (a collapsed section, task `CO32b`): with one section only, the first
-/// normal is turned toward it.
+/// pieces, piece `j` of each bounding wall `j`, or with runs the wall of its run. `apex` is a
+/// point the loft runs on to after the last section (a collapsed section, task `CO32b`): with one
+/// section only, the first normal is turned toward it.
 pub(super) fn matched(
     sections: &[Section],
     apex: Option<Point3>,
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Placed>, LoftError> {
+) -> Result<Matched, LoftError> {
     if sections.len() + usize::from(apex.is_some()) < 2 {
         return Err(LoftError::Refused(LoftRefusal::TooFewSections {
             count: sections.len(),
@@ -601,6 +670,8 @@ pub(super) fn matched(
     let mut normal = if side > 0.0 { z0 } else { -z0 };
     let mut axis = *first.frame.x();
     let mut placed: Vec<Placed> = Vec::with_capacity(sections.len());
+    let runs = sections.iter().any(|s| s.joins.is_some());
+    let mut hard: Vec<Vec<bool>> = Vec::with_capacity(sections.len());
     for (k, s) in sections.iter().enumerate() {
         let pn = *s.frame.z();
         let n = if k == 0 {
@@ -619,9 +690,20 @@ pub(super) fn matched(
         normal = n;
         let side = n.cross(axis);
         let mut pieces = pieces_in(k, &s.frame, &s.segments, axis, side)?;
+        let before = pieces.iter().cycle().skip(pieces.len().saturating_sub(1));
+        let mut own: Vec<bool> = pieces
+            .iter()
+            .zip(before)
+            .enumerate()
+            .map(|(i, (p, before))| !(s.joined(i) && before.runs_on(p)))
+            .collect();
         if area_centroid(&pieces).0 < 0.0 {
             pieces = pieces.iter().rev().map(Piece::reversed).collect();
+            // Vertex `j` is now where vertex `n - j` was.
+            own.reverse();
+            own.rotate_right(1);
         }
+        hard.push(own);
         placed.push(Placed {
             origin: s.frame.origin(),
             a: axis,
@@ -630,74 +712,212 @@ pub(super) fn matched(
             pieces,
         });
     }
-    pair_all(sections, &mut placed, budget, stop)?;
-    split_circles(sections, &mut placed)?;
+    let lead = pair_all(sections, &mut placed, &mut hard, budget, stop)?;
+    split_circles(sections, &mut placed, &mut hard, lead)?;
     let n = placed.first().map_or(0, |p| p.pieces.len());
     if n == 0 || placed.iter().any(|p| p.pieces.len() != n) {
         return Err(LoftError::Defect(LoftDefect::Matching));
     }
-    Ok(placed)
+    if !runs {
+        return Ok(Matched {
+            placed,
+            joins: None,
+        });
+    }
+    // A run ends where any section has a vertex to keep; every section starts at such a one.
+    let mut joins: Vec<bool> = (0..n)
+        .map(|j| !hard.iter().any(|h| h.get(j) == Some(&true)))
+        .collect();
+    let first = joins.iter().position(|j| !j).unwrap_or(0);
+    joins.rotate_left(first);
+    if let Some(j) = joins.first_mut() {
+        *j = false;
+    }
+    for p in &mut placed {
+        p.pieces.rotate_left(first);
+    }
+    Ok(Matched {
+        placed,
+        joins: Some(joins),
+    })
 }
 
-/// Pairs each section that is not a circle with the last one before it that is not, cutting
-/// it and every one before it alike.
+/// Pairs each section that is not a circle with its neighbour that is not, cutting it and every
+/// one paired before it alike. The pairing starts at the first section with a vertex to keep (the
+/// first of all without runs), which is returned, and goes on from it, then back from it: a smooth
+/// section before it starts where the rule of [`started`] puts it, not where it was drawn from.
 fn pair_all(
     sections: &[Section],
     placed: &mut [Placed],
+    hard: &mut [Vec<bool>],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), LoftError> {
-    let mut paired: Vec<usize> = Vec::new();
-    for k in 0..placed.len() {
-        let circle = sections.get(k).is_some_and(|s| is_circle(&s.segments));
-        if circle {
-            continue;
-        }
-        let Some(&last) = paired.last() else {
-            paired.push(k);
-            continue;
-        };
-        let (a, b) = match (placed.get(last), placed.get(k)) {
-            (Some(a), Some(b)) => (a.pieces.clone(), b.pieces.clone()),
-            _ => return Err(LoftError::Defect(LoftDefect::Matching)),
+) -> Result<Option<usize>, LoftError> {
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    let others: Vec<usize> = (0..placed.len())
+        .filter(|&k| !sections.get(k).is_some_and(|s| is_circle(&s.segments)))
+        .collect();
+    let kept = |&k: &usize| hard.get(k).is_some_and(|h| h.contains(&true));
+    let origin = others.iter().position(kept).unwrap_or(0);
+    let (back, on) = others.split_at(origin);
+    let Some(&lead) = on.first() else {
+        return Ok(None);
+    };
+    let forth = on.iter().zip(on.iter().skip(1));
+    let back = back.iter().rev();
+    let back = core::iter::once(&lead).chain(back.clone()).zip(back);
+    started(placed, hard, lead, None)?;
+    let mut paired = vec![lead];
+    for (&last, &k) in forth.chain(back) {
+        let starts = started(placed, hard, k, Some(last))?;
+        let (Some(a), Some(b), Some(ha), Some(hb)) = (
+            placed.get(last).map(|p| p.pieces.clone()),
+            placed.get(k).map(|p| p.pieces.clone()),
+            hard.get(last).cloned(),
+            hard.get(k).cloned(),
+        ) else {
+            return Err(bad());
         };
         let first: Vec<Segment> = a.iter().map(Piece::segment).collect();
         let second: Vec<Segment> = b.iter().map(Piece::segment).collect();
-        let alignment = align(&first, &second, budget, stop)
-            .map_err(|cause| LoftError::Pair { section: k, cause })?;
-        let m = correspond(&a, &b, &alignment.events)?;
+        let marked = |segments, hard| Marked { segments, hard };
+        let alignment = align_marked(
+            marked(&first, &ha),
+            marked(&second, &hb),
+            starts,
+            budget,
+            stop,
+        )
+        .map_err(|cause| LoftError::Pair { section: k, cause })?;
+        let m = correspond(&a, &ha, &b, &hb, &alignment.events)?;
         for &q in &paired {
-            if let Some(p) = placed.get_mut(q) {
+            if let (Some(p), Some(h)) = (placed.get_mut(q), hard.get_mut(q)) {
                 p.pieces = cut(&p.pieces, &m.a_cuts)?;
+                *h = cut_marks(h, &m.a_cuts);
             }
         }
-        if let Some(p) = placed.get_mut(k) {
-            let mut next = cut(&p.pieces, &m.b_cuts)?;
-            next.rotate_left(m.b_start);
-            p.pieces = next;
+        if let (Some(p), Some(h)) = (placed.get_mut(k), hard.get_mut(k)) {
+            p.pieces = cut(&b, &m.b_cuts)?;
+            p.pieces.rotate_left(m.b_start);
+            *h = cut_marks(&hb, &m.b_cuts);
+            h.rotate_left(m.b_start);
         }
         paired.push(k);
     }
-    Ok(())
+    Ok(Some(lead))
 }
 
-/// The cuts that make two aligned loops correspond one to one: by segment, the shares of its
-/// length to cut at (increasing), and the new second loop's vertex that partners the first's
-/// vertex 0.
+/// Starts section `k` at its first vertex to keep. One that has none, a smooth run, starts at its
+/// point nearest the start of its neighbour `beside` (both about their centroids at unit area),
+/// the first of equal ones, or where it was drawn from without a neighbour; that vertex is then
+/// kept. Whether the two starts are one pair.
+fn started(
+    placed: &mut [Placed],
+    hard: &mut [Vec<bool>],
+    k: usize,
+    beside: Option<usize>,
+) -> Result<bool, LoftError> {
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    let start = beside
+        .and_then(|b| placed.get(b))
+        .and_then(|p| Some((p.pieces.first()?.start(), area_centroid(&p.pieces))));
+    let (p, h) = placed.get_mut(k).zip(hard.get_mut(k)).ok_or_else(bad)?;
+    if let Some(first) = h.iter().position(|&h| h) {
+        p.pieces.rotate_left(first);
+        h.rotate_left(first);
+        return Ok(false);
+    }
+    if let Some((from, (area_from, middle_from))) = start {
+        let (area, middle) = area_centroid(&p.pieces);
+        let q = middle + (from - middle_from) * (area.abs() / area_from.abs()).sqrt();
+        let (before, total) = stations(&p.pieces);
+        let at = nearest(&p.pieces, &before, q, SAME_NEAREST * total.max(1.0));
+        let e = before.partition_point(|&x| x <= at).saturating_sub(1);
+        let (piece, from) = (
+            p.pieces.get(e).ok_or_else(bad)?,
+            before.get(e).ok_or_else(bad)?,
+        );
+        let (along, whole) = (at - from, piece.length());
+        if along < MIN_EDGE {
+            p.pieces.rotate_left(e);
+        } else if whole - along < MIN_EDGE {
+            let n = p.pieces.len();
+            p.pieces.rotate_left((e + 1) % n);
+        } else {
+            let (head, tail) = piece.split(along / whole);
+            p.pieces.splice(e..=e, [head, tail]);
+            p.pieces.rotate_left(e + 1);
+            h.push(false);
+        }
+    }
+    if let Some(h) = h.first_mut() {
+        *h = true;
+    }
+    Ok(start.is_some())
+}
+
+/// Where a segment is cut: the share of its length, and whether the vertex that lands there is to
+/// be kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cut {
+    at: f64,
+    hard: bool,
+}
+
+/// The marks of a loop's vertices, `hard`, once it is cut.
+fn cut_marks(hard: &[bool], cuts: &[Vec<Cut>]) -> Vec<bool> {
+    hard.iter()
+        .zip(cuts)
+        .flat_map(|(&h, cuts)| core::iter::once(h).chain(cuts.iter().map(|c| c.hard)))
+        .collect()
+}
+
+/// Each group of cuts of `piece` (in order) that need not be kept moved evenly apart along its
+/// parameter, between the kept cuts or the ends either side. They only keep the sections' pieces
+/// one for one, and evenly apart none is too short for its run's join to read a speed from.
+fn spread(piece: &Piece, cuts: &mut [Cut]) {
+    let param = |t: f64| match piece {
+        Piece::Free { f, len, .. } => f.param_at(t, *len),
+        _ => t,
+    };
+    let share = |u: f64| match piece {
+        Piece::Free { f, len, .. } => f.length_to(u) / len,
+        _ => u,
+    };
+    let mut from = 0.0;
+    let mut rest = cuts;
+    loop {
+        let count = rest.iter().take_while(|c| !c.hard).count();
+        let (soft, kept) = rest.split_at_mut(count);
+        let to = kept.first().map_or(1.0, |c| param(c.at));
+        for (k, c) in soft.iter_mut().enumerate() {
+            c.at = share(from + (to - from) * (k + 1) as f64 / (count + 1) as f64);
+        }
+        let Some((_, after)) = kept.split_first_mut() else {
+            return;
+        };
+        (from, rest) = (to, after);
+    }
+}
+
+/// The cuts that make two aligned loops correspond one to one: by segment, where to cut it
+/// (increasing), and the new second loop's vertex that partners the first's vertex 0.
 struct Match {
-    a_cuts: Vec<Vec<f64>>,
-    b_cuts: Vec<Vec<f64>>,
+    a_cuts: Vec<Vec<Cut>>,
+    b_cuts: Vec<Vec<Cut>>,
     b_start: usize,
 }
 
 /// A point of a matched pair of loops: its place along each, by length from the loop's
-/// vertex 0, and whether it is a vertex of that loop already.
+/// vertex 0, whether it is a vertex of that loop already, and whether the vertex it is of the one
+/// loop is kept where it cuts the other.
 #[derive(Clone, Copy)]
 struct Twin {
     a: f64,
     a_vertex: bool,
     b: f64,
     b_vertex: bool,
+    hard: bool,
 }
 
 /// The lengths before each vertex of a loop, and its whole length.
@@ -711,8 +931,9 @@ fn stations(pieces: &[Piece]) -> (Vec<f64>, f64) {
     (out, total)
 }
 
-/// The place of the point nearest `q` on `pieces`, by length from vertex 0.
-fn nearest(pieces: &[Piece], before: &[f64], q: Point2) -> f64 {
+/// The place of the point nearest `q` on `pieces`, by length from vertex 0: the first of those
+/// within `tie` of each other.
+fn nearest(pieces: &[Piece], before: &[f64], q: Point2, tie: f64) -> f64 {
     let mut best = (f64::INFINITY, 0.0);
     for (p, &s0) in pieces.iter().zip(before) {
         let t = match *p {
@@ -743,26 +964,34 @@ fn nearest(pieces: &[Piece], before: &[f64], q: Point2) -> f64 {
                 // By its own parameter, not a share of its length.
                 let s = f.nearest(q);
                 let dist = f.point(s).distance(q);
-                if dist < best.0 {
+                if dist < best.0 - tie {
                     best = (dist, s0 + f.length_to(s));
                 }
                 continue;
             }
         };
         let dist = p.point(t).distance(q);
-        if dist < best.0 {
+        if dist < best.0 - tie {
             best = (dist, s0 + t * p.length());
         }
     }
     best.1
 }
 
-/// The [`Match`] of the loops `a` and `b` aligned by `events` (MK9's).
-fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftError> {
+/// The [`Match`] of the loops `a` and `b`, of which the vertices `hard_a` and `hard_b` are kept,
+/// aligned by `events` (MK9's).
+fn correspond(
+    a: &[Piece],
+    hard_a: &[bool],
+    b: &[Piece],
+    hard_b: &[bool],
+    events: &[Event],
+) -> Result<Match, LoftError> {
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let (sa, la) = stations(a);
     let (sb, lb) = stations(b);
     let at = |s: &[f64], i: usize| s.get(i).copied().ok_or_else(bad);
+    let kept = |h: &[bool], v: usize| h.get(v).copied().unwrap_or(true);
     // The pairs, in order round both.
     let mut anchors: Vec<(f64, f64)> = Vec::new();
     let mut lone_a: Vec<usize> = Vec::new();
@@ -783,7 +1012,7 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
         let scale = (area_b.abs() / area_a.abs()).sqrt();
         let p0 = a.first().ok_or_else(bad)?.start();
         let q = cb + (p0 - ca) * scale;
-        let s = nearest(b, &sb, q);
+        let s = nearest(b, &sb, q, 0.0);
         let b_vertex = sb.contains(&s);
         anchors.push((0.0, s));
         lone_a.retain(|&v| v != 0);
@@ -795,6 +1024,7 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
             a_vertex: true,
             b: s,
             b_vertex,
+            hard: kept(hard_a, 0),
         });
     } else {
         for &(x, y) in &anchors {
@@ -803,6 +1033,7 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
                 a_vertex: true,
                 b: y,
                 b_vertex: true,
+                hard: true,
             });
         }
     }
@@ -819,34 +1050,31 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
         }
         let (ra, rb) = (a1 - a0, b1 - b0);
         let share = |s: f64, s0: f64, l: f64, run: f64| (s - s0).rem_euclid(l) / run;
-        let mut ins: Vec<(f64, bool)> = lone_a
-            .iter()
-            .filter_map(|&v| sa.get(v).map(|&s| share(s, a0, la, ra)))
-            .filter(|f| *f > 0.0 && *f < 1.0)
-            .map(|f| (f, true))
-            .collect();
-        ins.extend(
-            lone_b
+        let mut ins: Vec<(f64, bool, bool)> =
+            lone_a
                 .iter()
-                .filter_map(|&v| sb.get(v).map(|&s| share(s, b0, lb, rb)))
-                .filter(|f| *f > 0.0 && *f < 1.0)
-                .map(|f| (f, false)),
-        );
+                .filter_map(|&v| Some((share(*sa.get(v)?, a0, la, ra), true, kept(hard_a, v))))
+                .chain(lone_b.iter().filter_map(|&v| {
+                    Some((share(*sb.get(v)?, b0, lb, rb), false, kept(hard_b, v)))
+                }))
+                .filter(|&(f, ..)| f > 0.0 && f < 1.0)
+                .collect();
         ins.sort_by(|x, y| x.0.total_cmp(&y.0).then(y.1.cmp(&x.1)));
         let mut i = 0;
-        while let Some(&(f, from_a)) = ins.get(i) {
+        while let Some(&(f, from_a, hard)) = ins.get(i) {
             let pairs_next = ins
                 .get(i + 1)
-                .is_some_and(|&(g, other)| other != from_a && g - f <= SAME_SHARE);
+                .is_some_and(|&(g, other, _)| other != from_a && g - f <= SAME_SHARE);
             let (pa, pb) = ((a0 + f * ra).rem_euclid(la), (b0 + f * rb).rem_euclid(lb));
             if pairs_next {
-                let (g, _) = *ins.get(i + 1).ok_or_else(bad)?;
+                let (g, ..) = *ins.get(i + 1).ok_or_else(bad)?;
                 let (fa, fb) = if from_a { (f, g) } else { (g, f) };
                 twins.push(Twin {
                     a: (a0 + fa * ra).rem_euclid(la),
                     a_vertex: true,
                     b: (b0 + fb * rb).rem_euclid(lb),
                     b_vertex: true,
+                    hard: true,
                 });
                 i += 2;
             } else {
@@ -855,37 +1083,45 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
                     a_vertex: from_a,
                     b: pb,
                     b_vertex: !from_a,
+                    hard,
                 });
                 i += 1;
             }
         }
     }
     // The cuts, by segment.
-    let cuts = |pieces: &[Piece], before: &[f64], places: &mut dyn Iterator<Item = f64>| {
-        let mut out = vec![Vec::new(); pieces.len()];
-        for s in places {
-            let e = before.partition_point(|&x| x <= s).saturating_sub(1);
+    let cuts = |pieces: &[Piece], before: &[f64], places: &mut dyn Iterator<Item = Cut>| {
+        let mut out: Vec<Vec<Cut>> = vec![Vec::new(); pieces.len()];
+        for c in places {
+            let e = before.partition_point(|&x| x <= c.at).saturating_sub(1);
             let (p, s0) = (pieces.get(e).ok_or_else(bad)?, at(before, e)?);
-            let t = (s - s0) / p.length();
-            if !(t > END_SHARE && t < 1.0 - END_SHARE) {
+            let at = (c.at - s0) / p.length();
+            out.get_mut(e).ok_or_else(bad)?.push(Cut { at, ..c });
+        }
+        for (p, c) in pieces.iter().zip(&mut out) {
+            c.sort_by(|x, y| x.at.total_cmp(&y.at));
+            spread(p, c);
+            if !c.iter().all(|c| c.at > END_SHARE && c.at < 1.0 - END_SHARE) {
                 return Err(bad());
             }
-            out.get_mut(e).ok_or_else(bad)?.push(t);
-        }
-        for c in &mut out {
-            c.sort_by(f64::total_cmp);
         }
         Ok(out)
     };
     let a_cuts = cuts(
         a,
         &sa,
-        &mut twins.iter().filter(|t| !t.a_vertex).map(|t| t.a),
+        &mut twins.iter().filter(|t| !t.a_vertex).map(|t| Cut {
+            at: t.a,
+            hard: t.hard,
+        }),
     )?;
     let b_cuts = cuts(
         b,
         &sb,
-        &mut twins.iter().filter(|t| !t.b_vertex).map(|t| t.b),
+        &mut twins.iter().filter(|t| !t.b_vertex).map(|t| Cut {
+            at: t.b,
+            hard: t.hard,
+        }),
     )?;
     // The order round each: `a`'s from its vertex 0, and `b`'s must be the same, turned.
     twins.sort_by(|x, y| x.a.total_cmp(&y.a));
@@ -911,8 +1147,8 @@ fn correspond(a: &[Piece], b: &[Piece], events: &[Event]) -> Result<Match, LoftE
     })
 }
 
-/// `pieces` with segment `e` cut at each share in `cuts[e]` (increasing).
-fn cut(pieces: &[Piece], cuts: &[Vec<f64>]) -> Result<Vec<Piece>, LoftError> {
+/// `pieces` with segment `e` cut where `cuts[e]` says (increasing).
+fn cut(pieces: &[Piece], cuts: &[Vec<Cut>]) -> Result<Vec<Piece>, LoftError> {
     if cuts.len() != pieces.len() {
         return Err(LoftError::Defect(LoftDefect::Matching));
     }
@@ -920,7 +1156,7 @@ fn cut(pieces: &[Piece], cuts: &[Vec<f64>]) -> Result<Vec<Piece>, LoftError> {
     for (p, ts) in pieces.iter().zip(cuts) {
         let mut rest = *p;
         let mut done = 0.0;
-        for &t in ts {
+        for &Cut { at: t, .. } in ts {
             let (head, tail) = rest.split((t - done) / (1.0 - done));
             out.push(head);
             rest = tail;
@@ -932,10 +1168,15 @@ fn cut(pieces: &[Piece], cuts: &[Vec<f64>]) -> Result<Vec<Piece>, LoftError> {
 }
 
 /// Splits each full circle at the directions of the section it follows (the [module](self)'s
-/// rule); a loft of circles only keeps each whole, started at the carried x axis.
-fn split_circles(sections: &[Section], placed: &mut [Placed]) -> Result<(), LoftError> {
+/// rule), the first of all at those of `lead`, and keeps the vertices that one keeps; a loft of
+/// circles only keeps each whole, started at the carried x axis.
+fn split_circles(
+    sections: &[Section],
+    placed: &mut [Placed],
+    hard: &mut [Vec<bool>],
+    lead: Option<usize>,
+) -> Result<(), LoftError> {
     let circle = |k: usize| sections.get(k).is_some_and(|s| is_circle(&s.segments));
-    let lead = (0..placed.len()).find(|&k| !circle(k));
     let Some(lead) = lead else {
         for p in placed.iter_mut() {
             if let Some(Piece::Arc { c, r, sweep, .. }) = p.pieces.first().copied() {
@@ -1023,6 +1264,10 @@ fn split_circles(sections: &[Section], placed: &mut [Placed]) -> Result<(), Loft
         }
         pieces.rotate_left(best);
         p.pieces = pieces;
+        let marks = hard.get(followed).cloned();
+        if let (Some(h), Some(marks)) = (hard.get_mut(k), marks) {
+            *h = marks;
+        }
     }
     Ok(())
 }
