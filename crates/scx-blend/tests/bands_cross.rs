@@ -698,3 +698,27 @@ fn chamfers_wider_than_half_a_land_are_refused() {
     let (b, p) = holed(1.0, 2.0, 0.5);
     assert!(run(&b, &of(p, 1.0)).is_err(), "hole over the end");
 }
+
+/// Chamfers on a land name the scale where their bands touch on the top face, in closed form
+/// (the pin's `planar_bands` contact): the slot's side leaning `atan(1 / 9)` meets the trench
+/// wall's band on their weighted bisector at `cos / (1 + cos)`, and the size named builds. (A
+/// land as good as parallel is refused first by the walls the chamfers break through.)
+#[test]
+fn chamfers_on_a_skewed_land_name_where_their_bands_touch() {
+    let of = |p, d: f64| both(p, &Ask::Chamfer(d));
+    let (b, p) = land(1.0, 0.0);
+    let cos = 9.0 / f64::sqrt(82.0);
+    let exact = cos / (1.0 + cos);
+    for d in [0.502, 0.9] {
+        match run(&b, &of(p, d)) {
+            Err(InsertError::TooLarge { fits, .. }) => {
+                assert!(
+                    (fits - exact).abs() <= 1e-9 * exact,
+                    "{d}: {fits}, exactly {exact}"
+                );
+                builds(&format!("{d} at the fit"), &b, &of(p, fits), 1e-8);
+            }
+            other => panic!("{d}: {:?}", other.map(|b| vol(&b))),
+        }
+    }
+}
