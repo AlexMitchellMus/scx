@@ -23352,6 +23352,56 @@ scx-difftest tests (1538, all passed, no count file moved), 4 faces had a vertex
 - The new functions add no work to existing callers.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## bodyq port slice 6 as built (2026-12-05): curved joints (#24166)
+
+The curved half of the pin's `surface::mid_joint` is now `scx_bodyq::round_joint`: a flat wall's mid-sheet meeting a round wall's. The straight half was already `scx_bodyq::mid_joint`.
+
+**Mapping.**
+- `plane_meets_cylinder` -> `round_joint::plane_meets_cylinder`. The pin's `None` becomes `PlaneCylinder::Misses`. The zone tolerance (lines that touch, a square cut, the centre on the plane) becomes the `Near`'s coincidence. "Along the axis" stays the pin's working precision (`EFF_ZERO`), so no tolerance turns a section into another.
+- `ellipse_in_frame` -> `round_joint::ellipse_in_frame`, with `Conic2` points as `Point2`. An edge-on ellipse is refused as `NoDirection`, one too small for its distance from the frame's origin as `FrameTooFar`. The pin's trillionth and millionth are kept, with comments.
+- `along_axis_to_plane` -> `round_joint::along_axis_to_plane`. The pin's half degree becomes coincidence over the reach, as `planes_meeting` reads it.
+- `circle_off_plane` -> `round_joint::circle_off_plane`.
+- `circle_on_plane` -> `round_joint::circle_on_plane`, with `tol` replaced by the `Near`'s coincidence.
+- `onto_cylinder` -> `round_joint::onto_cylinder`. A point on the axis is refused as `OnAxis`.
+- `circle_joint_bands` -> `round_joint::circle_joint_bands`. It builds `scx_planar::Region`s of whole circles at a resolution. `rim` is `None` when the joint's radius is the inner one: a ring of no width is no region.
+- `circle_loop` -> replaced by `Segment::circle`.
+- `regions_area` -> replaced by `Region::area`.
+- `regions_area_bounded` -> a private fn of `band_coverage`, over the new `scx_planar::Loop::signed_area_bounded` (the planar area's own rounding bound, now public).
+- `length_at_most` -> the new `scx_planar::Segment::length_bound`. An arc's sweep is shared with the area code (`winding::arc_sweep`). An elliptical arc counts its longer semi-axis times its sweep.
+- `band_coverage`, `area_left` -> `round_joint::{band_coverage, area_left}`, with `tol` replaced by the `Near`'s coincidence. `area_left` cannot fail.
+- The ops rows `solidcore_ops::mid_joint::{plane_meets_cylinder, ellipse_in_frame, along_axis_to_plane, rim_on_plane, onto_cylinder, covers, join_on_circles}` ("waits on the kernel") can now forward to these.
+
+**Tests.** scx-bodyq `tests/round_joint.rs`, ported from the pin's mid_joint tests:
+- `a_plane_square_to_a_cylinder_meets_it_in_a_circle_of_its_radius`;
+- `a_tilted_plane_meets_a_cylinder_in_an_ellipse_of_radius_over_cosine`;
+- `a_plane_along_the_axis_meets_a_cylinder_in_two_lines_one_or_none`;
+- `an_ellipse_reads_in_a_frame_as_four_exact_quarters_counter_clockwise`;
+- `a_point_is_read_along_the_axis_to_a_plane_and_moved_onto_a_cylinder`;
+- `a_plane_tilted_by_a_hair_still_meets_a_cylinder_in_its_exact_ellipse` (the pin's angular-tolerance case, at a long reach);
+- `a_slight_tilt_is_no_circle_when_the_rim_leaves_the_plane`;
+- `a_square_cut_of_a_huge_radius_is_square`;
+- `an_ellipse_its_quarters_cannot_place_is_refused`;
+- `a_huge_radius_gives_finite_lines_along_the_axis`;
+- `an_ellipse_far_from_the_origin_reads_as_the_same_quarters`;
+- `a_distance_along_the_axis_too_large_to_represent_is_refused`;
+- `an_ellipse_whose_centre_would_miss_the_plane_is_refused`;
+- `a_tilted_circle_is_bounded_whole_not_at_points_on_it`;
+- `a_circle_in_the_plane_is_zero_off_it_and_bad_input_is_refused`;
+- `a_point_is_moved_onto_a_cylinder_whatever_point_of_the_axis_is_given`;
+- `a_tubes_joint_bands_are_exact_circles_of_the_walls_radii`;
+- `nonsense_joint_circles_are_refused`;
+- `a_band_is_covered_whole_in_part_or_not_at_all`;
+- `a_band_is_whole_only_within_coincidence_times_its_perimeter`;
+- new: `an_axis_along_the_plane_is_judged_over_the_reach`.
+
+None removed.
+
+**Cost.** instructions:u on one pinned core, slice 5's tip -> this slice:
+- scx-planar `region_boolean::` (the area code's arc sweep is now a shared fn): 2431.18M -> 2431.18M.
+- The new functions add no work to existing callers.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## nurbs port slice 11 as built
 
 Branch `area-nurbs-11`, on slice 10. Scope: what shape a space curve is (row PT902 in part): the pin's `crv_basic` predicates `is_degen_tol`, `is_line` and `is_planar`, and `crv_nurb`'s `get_type` and `linear_segs`.
