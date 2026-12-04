@@ -338,3 +338,26 @@ fn the_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
         }
     }
 }
+
+/// Where the Roll-over is tried and refused, the corner's refusal names why: at `r = 10` the
+/// second pass's round runs off its face as a concave chain, which no overflow is built for.
+#[test]
+fn a_refused_cusp_says_why_its_roll_over_was() {
+    let body = peg();
+    let asks = asks_of(&body, &Size::Radius(mm(10.0)), Section::Circle);
+    let refused = run(&body, &asks).unwrap_err();
+    let InsertError::RailsCross {
+        rolled: Some(why), ..
+    } = &refused
+    else {
+        panic!("{refused:?}")
+    };
+    assert!(matches!(**why, InsertError::Unrolled { .. }), "{why:?}");
+    let (said, why) = (refused.to_string(), why.to_string());
+    assert!(
+        said.ends_with(&format!(
+            "rolling one round over the other was tried first: {why}"
+        )),
+        "{said}"
+    );
+}

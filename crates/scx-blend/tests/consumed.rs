@@ -22,7 +22,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -30,6 +30,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::{Span, cylinder, extrude};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -141,8 +142,7 @@ fn edges_where(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 /// The circle edges of radius `r` at heights `zs` about the z axis.
 fn rims(body: &Brep, r: f64, zs: &[f64]) -> Vec<EdgeId> {
     edges_where(body, |q| {
-        (scx_num::fmath::hypot(q.x, q.y) - r).abs() < 1e-9
-            && zs.iter().any(|z| (q.z - z).abs() < 1e-9)
+        (fmath::hypot(q.x, q.y) - r).abs() < 1e-9 && zs.iter().any(|z| (q.z - z).abs() < 1e-9)
     })
 }
 
@@ -348,4 +348,169 @@ fn an_l_block_inside_corner_chamfered_to_its_faces_full_width() {
         411.0 + 70.0 * 2.0_f64.sqrt(),
         7,
     );
+}
+
+/// The cylinder of radius `r` from `o` along `d`, `h` long.
+fn drill(o: [f64; 3], d: Vec3, r: f64, h: f64) -> Brep {
+    let x = if d.z.abs() > 0.5 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let frame = Frame::new(Point3::new(o[0], o[1], o[2]), d, x).unwrap();
+    cylinder(
+        &frame,
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The edges of a body a case rounds.
+type On<'a> = &'a dyn Fn(&Brep) -> Vec<EdgeId>;
+
+/// A hole whose mouth lies whole in the strip a round takes off its face (row `PF677`): no
+/// rail meets the mouth, and the trimmed face kept its loop outside itself, a body that passed
+/// the check with the hole's volume wrong. Refused, until the round opens the hole as drilling
+/// after it does. A hole across the rail and one clear of the strip build, to the body drilled
+/// after the round.
+#[test]
+fn a_hole_in_the_strip_a_round_takes_is_not_lost() {
+    let (y, z) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let shaft = cyl(20.0, 0.0, 60.0);
+    let block = rect(0.0, 0.0, 30.0, 20.0, 0.0, 10.0);
+    let rim = |b: &Brep| rims(b, 20.0, &[60.0]);
+    let side = |b: &Brep| edges_where(b, |q| q.y.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
+    let cases: [(&str, &Brep, On<'_>, Brep, bool); 10] = [
+        (
+            "side",
+            &shaft,
+            &rim,
+            drill([0.0, 10.0, 59.0], y, 0.5, 20.0),
+            false,
+        ),
+        (
+            "side, small",
+            &shaft,
+            &rim,
+            drill([0.0, 10.0, 59.2], y, 0.3, 20.0),
+            false,
+        ),
+        (
+            "at the rail",
+            &shaft,
+            &rim,
+            drill([0.0, 10.0, 58.5], y, 0.5, 20.0),
+            false,
+        ),
+        (
+            "top",
+            &shaft,
+            &rim,
+            drill([16.6, 9.6, 50.0], z, 0.3, 30.0),
+            false,
+        ),
+        (
+            "across the side's rail",
+            &shaft,
+            &rim,
+            drill([0.0, 10.0, 58.0], y, 0.5, 20.0),
+            true,
+        ),
+        (
+            "across the top's rail",
+            &shaft,
+            &rim,
+            drill([0.0, 17.0, 50.0], z, 2.0, 30.0),
+            true,
+        ),
+        (
+            "below the rail",
+            &shaft,
+            &rim,
+            drill([0.0, 10.0, 55.0], y, 0.5, 20.0),
+            true,
+        ),
+        (
+            "block",
+            &block,
+            &side,
+            drill([9.0, 1.0, -5.0], z, 0.4, 30.0),
+            false,
+        ),
+        (
+            "block, across",
+            &block,
+            &side,
+            drill([9.0, 2.0, -5.0], z, 0.4, 30.0),
+            true,
+        ),
+        (
+            "block, clear",
+            &block,
+            &side,
+            drill([9.0, 5.0, -5.0], z, 0.4, 30.0),
+            true,
+        ),
+    ];
+    for (what, whole, on, tool, builds) in cases {
+        let rounded = run(whole, &[round(on(whole), 2.0)]).done.body;
+        let want = vol(&combine(&rounded, &tool, BooleanOp::Subtract));
+        let body = combine(whole, &tool, BooleanOp::Subtract);
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match blend(&body, &[round(on(&body), 2.0)], &mut cx) {
+            Ok(b) => close(vol(&b.done.body), want),
+            Err(e) => {
+                assert!(!builds, "{what}: {e:?}");
+                assert!(matches!(e, InsertError::Consumed { .. }), "{what}: {e:?}");
+            }
+        }
+    }
+}
+
+/// A rim rounded over a mouth of several walls, two or three holes that overlap (row `PF676`):
+/// the rail leaves the top over one wall and comes back to it from another, and the round is
+/// cut at each, to the body drilled after it.
+#[test]
+fn a_rail_comes_back_from_another_wall_of_the_hole_it_leaves_over() {
+    let shaft = cyl(20.0, 0.0, 60.0);
+    let hole = |a: f64, rho: f64, r: f64| {
+        let o = [rho * fmath::cos(a), rho * fmath::sin(a), 50.0];
+        drill(o, Vec3::new(0.0, 0.0, 1.0), r, 30.0)
+    };
+    for (what, holes) in [
+        ("two", vec![hole(0.2, 17.0, 2.0), hole(0.37, 17.0, 2.0)]),
+        (
+            "far round",
+            vec![hole(4.0, 17.0, 2.0), hole(4.17, 17.0, 2.0)],
+        ),
+        (
+            "of two sizes",
+            vec![hole(0.2, 17.0, 2.0), hole(0.35, 16.8, 1.5)],
+        ),
+        (
+            "three",
+            vec![
+                hole(0.2, 17.0, 2.0),
+                hole(0.37, 17.0, 2.0),
+                hole(0.54, 17.0, 2.0),
+            ],
+        ),
+    ] {
+        let cut = |b: &Brep| {
+            holes
+                .iter()
+                .fold(b.clone(), |b, h| combine(&b, h, BooleanOp::Subtract))
+        };
+        let ask = |b: &Brep| [round(rims(b, 20.0, &[60.0]), 2.0)];
+        let want = vol(&cut(&run(&shaft, &ask(&shaft)).done.body));
+        let body = cut(&shaft);
+        let got = run(&body, &ask(&body)).done.body;
+        sound(&got);
+        assert!((vol(&got) - want).abs() <= 1e-9 * want, "{what}");
+    }
 }

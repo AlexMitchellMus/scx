@@ -207,7 +207,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = -0.25268025514208003 is not proved (residual 0.06944981616452363))
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
-cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
+cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 unsupported - pin=built blend_consumed
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
 cov-fillet-exact-coaxial-cones-r2#3 built truth pin=built -
 cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3 built truth pin=built -
