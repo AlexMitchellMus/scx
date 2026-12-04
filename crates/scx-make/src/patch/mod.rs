@@ -772,7 +772,6 @@ fn form_of(
         FormFault::Nurbs(e) => PatchError::Compatible(e),
         FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
         FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-        FormFault::Defect(why) => defect(why),
     })?;
     let [a, b] = ends(&f)?;
     // A side that is one point (every control point within the zone of the first) is the apex
@@ -812,7 +811,6 @@ pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, Patc
                 FormFault::Nurbs(e) => PatchError::Compatible(e),
                 FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
                 FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-                FormFault::Defect(why) => defect(why),
             })
         })
         .collect::<Result<_, _>>()?;

@@ -886,7 +886,19 @@ fn ef(
                     // entity is near for that reason (research 74 §78, PF941: a box edge
                     // 1.00025e-5 past a near-coincident face's corner, just beyond reach).
                     Near::Clear if point.distance(fc.surface().point(uv)) > reach + gap => {}
-                    Near::Clear => return Err(near_without(fside, f)),
+                    // A hit on the rim (its foot within rounding of a rim vertex or edge) that
+                    // is farther than the coincidence from every rim entity is not on the
+                    // boundary, as the vertex and edge tests decide there: no contact. The hit
+                    // is within the reach of the face's point and a hair past that of the rim
+                    // entity at the same place, by the rounding between the two (#18301: a
+                    // hole's rim 1e-5 inside a cone's top rim, the two seams lined up).
+                    Near::Clear => {
+                        let foot = fc.surface().point(uv);
+                        let rim = boundary_near(ops, touched, fside, f, foot, acc, budget, stop)?;
+                        if matches!(rim, Near::Clear) {
+                            return Err(near_without(fside, f));
+                        }
+                    }
                 }
             }
             CurveSurfaceHit::Overlap { t } => spans.push(Span {

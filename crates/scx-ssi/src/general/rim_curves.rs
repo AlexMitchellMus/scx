@@ -5,13 +5,15 @@
 //!
 //! 1. [`rims`] finds the stretches of the sides that lie along the other patch, and the points
 //!    where a side meets it.
-//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]).
+//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]). Where there are
+//!    starts alone, the curves are marched from them (the pin traces from its boundary start
+//!    points before it searches the interior).
 //! 3. The search of the rest is the survey's, over the parts of its pairs away from what is
 //!    found ([`Candidates::leave_found`](super::Candidates::leave_found)). As in the pin it
 //!    does not run after a stretch along which the surfaces coincide, unless a start is left.
 //!
 //! There is no answer, and the survey's refusal stands, when a side could not be decided, when
-//! there is neither a stretch nor a touch, when a start is on no curve found, when a marched
+//! there is no stretch, touch or start, when a start is on no curve found, when a marched
 //! curve runs along a stretch, and when the search of the rest refuses.
 //!
 //! Patches that share a region beside a stretch ([`region`](super::region)) have it in
@@ -37,7 +39,8 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
-use super::loops::Survey;
+use super::loops::{Seed, Site, Survey};
+use super::march::march;
 use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
@@ -155,16 +158,27 @@ impl Pair<'_> {
             if only_touches(self.s, self.e, p, tol, budget, stop)? {
                 touches.push(self.touch(p));
             } else {
-                starts.push(p.point);
+                starts.push(*p);
             }
         }
-        if region.is_none() && found.stretches.is_empty() && touches.is_empty() {
+        // With starts alone the curves are marched from them first, as the pin traces from its
+        // boundary start points before it searches the interior.
+        let lone = region.is_none() && found.stretches.is_empty() && touches.is_empty();
+        if lone && starts.is_empty() {
             return Err(Cut::Undecided);
         }
         let mut out = Traced::default();
         let ends_search = found.stretches.iter().any(|s| s.kind == Kind::Coincident);
         if region.is_some() || !ends_search || !starts.is_empty() {
-            out = self.rest(&found.stretches, &touches, region.as_ref(), budget, stop)?;
+            let from = if lone { starts.as_slice() } else { &[] };
+            out = self.rest(
+                &found.stretches,
+                &touches,
+                from,
+                region.as_ref(),
+                budget,
+                stop,
+            )?;
         }
         for b in &out.branches {
             let mid = b.curve_at_middle();
@@ -172,8 +186,8 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
-        for p in starts {
-            if !on_branch(p, &out.branches, tol, budget, stop)? {
+        for p in &starts {
+            if !on_branch(p.point, &out.branches, tol, budget, stop)? {
                 return Err(Cut::Undecided);
             }
         }
@@ -201,11 +215,14 @@ impl Pair<'_> {
         Ok((out, Owed::CoincidentPatches))
     }
 
-    /// The survey's answer over the parts of its pairs away from what is found.
+    /// The survey's answer over the parts of its pairs away from what is found, after the
+    /// curves marched from `starts` (the pin's trace from its boundary start points), which
+    /// are found too.
     fn rest(
         &self,
         stretches: &[Stretch],
         touches: &[Touch],
+        starts: &[RimPoint],
         region: Option<&Region<'_>>,
         budget: &mut Budget,
         stop: &Stop,
@@ -214,21 +231,88 @@ impl Pair<'_> {
         let tol = self.res.zone().mm();
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
+        let traced = self.marched(&survey, starts, budget, stop)?;
+        let lines: Vec<(Curve, Extent1d)> = traced
+            .branches
+            .iter()
+            .filter_map(|b| {
+                let (lo, hi) = b.curve.knot_vector().ends();
+                Some((Curve::Nurbs(Arc::clone(&b.curve)), Extent1d::new(lo, hi)?))
+            })
+            .collect();
+        if lines.len() != traced.branches.len() {
+            return Err(Cut::Undecided);
+        }
         let met = |pair: &PiecePair, flat: bool| {
             let at = pair.region();
             touches.iter().any(|t| at.contains_point(t.point, tol))
                 || stretches
                     .iter()
                     .any(|s| runs_through(&s.curve, s.over, &at, tol))
+                || lines
+                    .iter()
+                    .any(|(c, over)| runs_through(c, *over, &at, tol))
                 || region.is_some_and(|r| !flat || r.is_shared(pair))
         };
         survey
             .candidates_mut()
             .leave_found(&met, budget, stop)
             .map_err(Cut::End)?;
-        surveyed(a, ae, b, be, &survey, self.swap, budget, stop).map_err(|e| match e {
+        let mut out =
+            surveyed(a, ae, b, be, &survey, self.swap, budget, stop).map_err(|e| match e {
+                SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
+                _ => Cut::Undecided,
+            })?;
+        // A curve the search finds again beside one marched from a start is that curve.
+        for b in &out.branches {
+            if on_branch(b.curve_at_middle(), &traced.branches, tol, budget, stop)? {
+                return Err(Cut::Undecided);
+            }
+        }
+        out.branches.extend(traced.branches);
+        out.nodes.extend(traced.nodes);
+        Ok(out)
+    }
+
+    /// The curves marched from `starts` over the whole patches, by the survey's coincidence
+    /// and resolution; nothing without starts.
+    fn marched(
+        &self,
+        survey: &Survey<'_>,
+        starts: &[RimPoint],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Traced, Cut> {
+        if starts.is_empty() {
+            return Ok(Traced::default());
+        }
+        let seeds: Vec<Seed> = starts
+            .iter()
+            .map(|p| {
+                let (surface, side) = p.on;
+                Seed::found(p.point, p.uv, Site::Edge { surface, side })
+            })
+            .collect();
+        let found = survey.candidates();
+        let m = march(
+            self.s,
+            self.e,
+            &seeds,
+            &[],
+            found.tolerance(),
+            found.floor(),
+            self.swap,
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
             SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
             _ => Cut::Undecided,
+        })?;
+        Ok(Traced {
+            branches: m.branches,
+            nodes: m.nodes,
+            ..Traced::default()
         })
     }
 

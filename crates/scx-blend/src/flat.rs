@@ -48,34 +48,10 @@ use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
 use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
 
-/// The start and unit direction of the line `curve` lies on over `interval`, within `tol`:
-/// a line as it is, or a NURBS curve with positive weights whose control points all lie
-/// within `tol` of the line through its ends and run along it one way.
+/// The start and unit direction of the line `curve` lies on over `interval`, within `tol`
+/// ([`Curve::line_within`]).
 pub(crate) fn line_of(curve: &Curve, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
-    match curve {
-        Curve::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
-        Curve::Nurbs(n) => {
-            if n.weights()
-                .is_some_and(|w| w.iter().any(|w| w.is_nan() || *w <= 0.0))
-            {
-                return None;
-            }
-            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-            let dir = unit(b - a)?;
-            let mut last = f64::NEG_INFINITY;
-            for p in n.points() {
-                let w = Point3::new(p[0], p[1], p[2]) - a;
-                let along = w.dot(dir);
-                let off = (w - dir * along).length();
-                if off.is_nan() || off > tol || along < last - tol {
-                    return None;
-                }
-                last = last.max(along);
-            }
-            Some((a, dir))
-        }
-        _ => None,
-    }
+    curve.line_within(interval, tol)
 }
 
 /// Faces to put on planes, each with its plane.
@@ -434,11 +410,6 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
         (Some(a), Some(b)) => a == b || (line(&a) && line(&b)),
         _ => false,
     }
-}
-
-fn unit(v: Vec3) -> Option<Vec3> {
-    let l = v.length();
-    (l > 0.0 && l.is_finite()).then(|| v / l)
 }
 
 #[cfg(test)]
