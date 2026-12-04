@@ -210,10 +210,10 @@ impl Run {
 
     /// The proof a run traced by the pin's sampled trace owes: [`Owed::TraceAtSeam`] where a
     /// rail runs across its face's own seam, its support unrolled there (research 80
-    /// `SE1h`, `SE1j`), [`Owed::TraceContraction`] where the certified march's steps are
-    /// held far under the rails' own by its box test (row `BB1b`). Such a run's net is
-    /// built by the pin's sampled fit and recorded as owing this. `None` for a certified
-    /// trace.
+    /// `SE1h`, `SE1j`) or a net with its period (research 88 `PF717`),
+    /// [`Owed::TraceContraction`] where the certified march's steps are held far under the
+    /// rails' own by its box test (row `BB1b`). Such a run's net is built by the pin's
+    /// sampled fit and recorded as owing this. `None` for a certified trace.
     #[must_use]
     pub const fn sampled(&self) -> Option<Owed> {
         self.sampled
@@ -1113,10 +1113,11 @@ fn run(
         past: reading.faces.map(|f| past.contains(&f)),
         unrolled,
         zeros: [None, None],
-        sampled: unrolled
-            .iter()
-            .any(Option::is_some)
-            .then_some(Owed::TraceAtSeam),
+        // a net with its period needs no unrolling, but its certified rails and net cost tens
+        // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
+        sampled: (unrolled.iter().any(Option::is_some)
+            || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
+        .then_some(Owed::TraceAtSeam),
         kept: kept.map(|k| k.contains(&e)),
     };
 
@@ -1940,16 +1941,22 @@ pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
 /// closes on itself in space: it meets the cut. Topology and the surface's kind only, so a
 /// rail that would stop at the seam is refused before its march.
 fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
-    let edge = body.edge(e)?;
-    if edge.start().id() != edge.end().id() {
-        return None;
-    }
     faces.into_iter().find(|&f| {
-        body.face(f).is_some_and(|face| {
-            let d = face.surface().domain();
+        laps_cut(body, e, f)
+            && body.face(f).is_some_and(|face| {
+                let d = face.surface().domain();
+                d.u.period().is_none() && d.v.period().is_none()
+            })
+    })
+}
+
+/// Whether the closed edge `e` runs once round the NURBS face `f` across its own cut (an edge
+/// its loop holds twice), as [`seam_crossed`] reads it, whether or not the net has its period.
+fn laps_cut(body: &Brep, e: EdgeId, f: FaceId) -> bool {
+    body.edge(e)
+        .is_some_and(|edge| edge.start().id() == edge.end().id())
+        && body.face(f).is_some_and(|face| {
             matches!(face.surface(), Surface::Nurbs(_))
-                && d.u.period().is_none()
-                && d.v.period().is_none()
                 && face.loops().any(|lp| {
                     let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
                     lp.uses().any(|u| u.record().edge == e)
@@ -1958,7 +1965,6 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
                             .any(|u| u.record().edge != e && twice(u.record().edge))
                 })
         })
-    })
 }
 
 /// `cell`, which crosses the end of `domain` along `axis` (length `l`), as its two halves

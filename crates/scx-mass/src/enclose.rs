@@ -610,14 +610,16 @@ fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) ->
 /// `uv` cut to the ends of each bounded direction of `surface`'s domain: a trim lies on the
 /// surface, so its enclosure's rounding past an end it runs along (a net's knots end at
 /// exactly `0` and `1`) is not part of it, and a box over the domain is one the surface
-/// can enclose. A box that does not meet the domain, and a periodic or open direction, are
-/// left as they are.
+/// can enclose. The same rounding past the cut of a closed net is taken off. A box that does
+/// not meet the domain, and an open direction or an analytic kind's turn, are left as they are.
 fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
     let d = surface.domain();
+    let net = matches!(surface, Surface::Nurbs(_));
     let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
         ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
             (lo.max(e.min()), hi.min(e.max()))
         }
+        ParamDomain::Periodic { .. } if net => d.up_to_cut(lo, hi),
         _ => (lo, hi),
     };
     let (u0, u1) = cut(d.u, uv.min().x, uv.max().x);

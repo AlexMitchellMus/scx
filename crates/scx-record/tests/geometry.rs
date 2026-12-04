@@ -573,6 +573,89 @@ fn rational_nurbs_in_both_forms_round_trip() {
     }
 }
 
+/// The wall of a cylinder (its u round the axis, closed), its ends `gap` apart.
+fn closed_wall(gap: f64) -> NurbsSurface<3> {
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let ring = [
+        [5.0, 0.0],
+        [5.0, 5.0],
+        [0.0, 5.0],
+        [-5.0, 5.0],
+        [-5.0, 0.0],
+        [-5.0, -5.0],
+        [0.0, -5.0],
+        [5.0, -5.0],
+        [5.0, gap],
+    ];
+    let (p, w): (Vec<[f64; 3]>, Vec<f64>) = ring
+        .iter()
+        .enumerate()
+        .flat_map(|(k, &[x, y])| {
+            let w = if k % 2 == 1 { 0.5f64.sqrt() } else { 1.0 };
+            [([x, y, 0.0], w), ([x, y, 4.0], w)]
+        })
+        .unzip();
+    NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(9, 2, p).unwrap(),
+        Some(Net::new(9, 2, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// A net keeps the period it has recorded (PF717; versions up to 3 lost it): in u, in v, in
+/// both, rational or not, moved far off and back so that its ends are apart by more than the
+/// rounding the period was proved to.
+#[test]
+fn a_recorded_period_round_trips_to_the_bit() {
+    let wall = closed_wall(0.0).with_period(ParamAxis::U).unwrap();
+    let flat = Net::new(2, 2, vec![[1.0, 2.0, 3.0]; 4]).unwrap();
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let both = NurbsSurface::new(line(), line(), flat, None)
+        .unwrap()
+        .with_periods();
+    assert!(both.period(ParamAxis::U).is_some() && both.period(ParamAxis::V).is_some());
+    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 2.0), 0.7).unwrap();
+    // Its ends 5e-9 apart: within the rounding scale, 6e-9, and 7.5e-9 once moved to where the
+    // numbers are that far apart and back.
+    let mut back = closed_wall(5e-9).with_period(ParamAxis::U).unwrap();
+    for by in [5e7, -5e7] {
+        let by = Affine::translation(Vec3::new(0.0, by, 0.0));
+        back = back.transformed(&by).unwrap();
+    }
+    assert!(back.clone().with_period(ParamAxis::U).is_err());
+    for s in [
+        wall.swapped(),
+        wall.reversed(ParamAxis::U),
+        back.transformed(&turn).unwrap(),
+        back,
+        both,
+        wall,
+    ] {
+        round_trip(&s);
+        round_trip(&Surface::Nurbs(Arc::new(s)));
+    }
+}
+
+/// A period a record states for a net whose ends do not meet is refused, not believed.
+#[test]
+fn a_period_stated_for_an_open_net_is_refused() {
+    let good = txt(&closed_wall(0.0).with_period(ParamAxis::U).unwrap());
+    for (text, axis) in [
+        (good.replace("periodic_u", "periodic_v"), ParamAxis::V),
+        (good.replace("periodic_u", "periodic_uv"), ParamAxis::V),
+        (
+            txt(&closed_wall(1e-5)).replacen("points", "periodic_u\npoints", 1),
+            ParamAxis::U,
+        ),
+    ] {
+        let e = from_txt::<NurbsSurface<3>>(&text).unwrap_err();
+        let want = SurfaceError::Nurbs(NurbsSurfaceError::NotClosed { axis });
+        assert_eq!(e.cause, ReadCause::Surface(Box::new(want)), "{text}");
+    }
+}
+
 // ---- corruption ------------------------------------------------------------------------
 
 fn corrupt_bin<T: Record + core::fmt::Debug>(good: &[u8]) -> usize {
