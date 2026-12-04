@@ -1037,9 +1037,10 @@ fn on_axis(spine: &Curve, p: Point3, scale: f64) -> bool {
     (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + scale)
 }
 
-/// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`.
+/// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`: its frame's z
+/// points away from there where its sense is reversed (D14).
 fn pole_sphere(c: Point3, r: f64, pole: Point3, sense: Sense) -> Option<ExactRound> {
-    let z = (pole - c).normalized()?.as_vec();
+    let z = (pole - c).normalized()?.as_vec() * sense.sign();
     let hint = if z.x.abs() <= z.y.abs() && z.x.abs() <= z.z.abs() {
         Vec3::new(1.0, 0.0, 0.0)
     } else if z.y.abs() <= z.z.abs() {
