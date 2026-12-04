@@ -23170,3 +23170,22 @@ This is not a pin port. The pin passes the same pieces by holding each to the wh
 No tests were removed.
 
 Sampled: none. Solidcore bugs: none.
+
+## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
+
+**Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
+
+**Mapping.**
+- `prism::profile::Region2::extent_along` -> `scx_planar::Loop2::extent_along` (whole: the outer loop, the pin's holes lie inside it so never change the extent; `d` is a `UnitVec2`, so the non-unit refusal cannot occur; `None` becomes a typed `ProfileError`: `Tolerance`, `EmptyLoop`, `Malformed`, `NotTight`).
+- `prism::profile::seg_max_along` -> `scx_planar::Seg2::max_along` (whole).
+- `prism::profile::span_max_along` -> `scx_planar::profile::span_max_along` (whole, private; hull-and-halve, `MAX_EXTENT_PIECES` = 4096 as the pin).
+- `prism::profile::simple_loops_with_data`, `simple_loops` -> `scx_planar::simple_loops` (whole; one function, data `()` for none).
+- `Seg2::spans` (and `halves`, `point_of`, the homogeneous `H2`), which these need and `Seg2` lacked: `scx_planar::Seg2::spans`.
+- `solidcore_ops::prism::region_extent_along` stays not-ported (an ops forwarder over the pin's `Region2`; waits on its caller).
+- The callers in the pin are `prism::sheet` (the sheet-to-region reader), which scx lacks: `short_line` waits on it too. `scx_sheetmetal::cross::extent_along` is a second copy over its own `Seg` type, left as it is.
+
+**Tests.** The pin's `a_region_reaches_along_a_direction_as_far_as_its_outer_loop` ported against closed forms (rectangle, half disc both ways round, cubic bulge top 3, conic quarter along the diagonal; its holes case has no loop-level counterpart), the refusals named by type, and a figure eight split by `simple_loops` with its data in order (`tests/profile_extent.rs`). None removed.
+
+**Cost.** New functions with no caller in scx yet: no change to any corpus case.
+
+**Sampled.** None. **Solidcore bugs:** none found.
