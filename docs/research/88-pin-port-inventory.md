@@ -19965,6 +19965,66 @@ This is the chain's work, which the pin does as well: about 22 Krawczyk tests an
 
 **Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
 
+## local-make port slice 4 as built (12-04): spline and ellipse edges on plane faces in extend_sheet
+
+The pin's `topology/brep/trim_extend.rs` route for a plane face, finished in
+`scx_local::extend::extend_sheet`. A curved picked edge moves to its offset in the plane, and
+the neighbours are carried to meet it.
+
+- A picked ellipse arc or NURBS edge on a plane becomes `Curve::planar_offset` over the edge's
+  interval, proved within the pin's `0.1 * tol`. An offset not proved there is
+  `ExtendUnsupported::Offset`, the pin's `NotConverged`.
+- Its wall is that offset raised square to the plane through the work box, as the exact net
+  of the `Extrusion` (`Procedural::net`). The neighbours' hits are then the existing
+  `intersect_curve` search on a NURBS wall, so no second hit routine is written.
+- A NURBS edge within the tolerance of a line (`Curve::line_within`, the pin's `is_straight`)
+  moves as that line. A straight NURBS neighbour on a plane is carried as its line and
+  becomes it, as the pin lengthens it into a segment.
+- `plane_loops` now reads ellipse arcs and polynomial NURBS edges of degree 3 or less (as
+  their Bezier spans, by the uv check's `cubic_spans`). A plane face with such edges, an
+  offset among them, is checked for crossings instead of being `Unchecked`.
+- NURBS edges have no closed-form inversion. The extension now inverts with
+  `Curve::invert_within` under the operation's budget; analytic kinds answer as before.
+
+Mapping (pin `solidcore-kernel/src/topology/brep/trim_extend.rs`, ledger area brep, moved
+on the coordinator's word):
+
+- `trim_extend::offset` -> `scx_local::extend::Grow::wall` (whole)
+- `trim_extend::grown`, `extend_trim` -> `scx_local::extend::extend_sheet` (whole; the pin's
+  outer-loop-only and two-edge-loop refusals are not kept: scx grows those)
+- `trim_extend::is_straight` -> replaced by `scx_curve::Curve::line_within`
+- `trim_extend::hit` -> replaced by `Grow::reach` on the offset's wall (within the work box,
+  not the pin's `REACH`)
+- `trim_extend::outward`, `segment`, `loops_of`, `build_into`, `Use::direction`,
+  `Use::orientation` -> replaced by `Grow::wall` (o = t x N), `Grow::span` (line edges),
+  `Face::loops`, `extend::build`, `Grow::carried`, `Use::sense`
+- `trim_extend::unsupported` -> not needed: typed causes
+
+Also moved, from slice 3: `solidcore_ops::sweep::centerline::loft_centerline` -> partial
+(`scx_make::loft::loft_centerline`, cap=false left), and `straightened_planes` -> ported
+(`scx_make::loft::straightened`).
+
+Left: `side_extend::*` (local) stays partial. Its route needs the pin's
+`Surface::extended_by_distance` on a B-spline face (`surface/extend.rs`, `surface/side.rs`),
+the NURBS-face slice.
+
+Tests (scx-local `tests/extend.rs`), added:
+
+- `a_cubic_edge_moves_to_its_offset`: the new corners and edge lie 2 from the old cubic,
+  within `0.1 * tol`.
+- `a_straight_cubic_moves_as_its_line`: picked and as a neighbour; the area is exactly
+  `72 + 45`.
+- `a_cubic_neighbour_gets_an_edge_along_its_tangent`: the area grows by `10 * 5`, and the
+  face is checked with its cubic.
+- `an_ellipse_arc_moves_to_its_offset`: Steiner's area `L * d + pi * d^2 / 2`.
+
+None removed. The pin's own trim_extend tests are already in that file (rectangle,
+trapezoid, arc, curved neighbour, bad distance). `an_edge_moved_through_a_point` tests
+`extend_trim_through`, which is dead code.
+
+Cost: none on the routes already built. Line, arc and analytic edges take the same path, and
+`invert_within` is `invert` for them. Sampled: none (the offset is certified). Solidcore
+bugs: none.
 ## brep port slice 3 as built (2026-12-04): the seam turn back decided up front (PF1024)
 
 Area builder `brep`, branch `area-brep-3`.
@@ -20042,6 +20102,42 @@ At small legs, the pairs near the joint's ends halve down to the margin. Each le
 
 **Sampled.** None new. `Owed::FacesJoint` still owes the rise between the stations and the net; the strip is now proved. **Solidcore bugs.** None.
 
+## blend-feet port slice 10 as built (2026-12-04): weld beads on sheet bodies (PF42, #24127)
+
+**What.** On a sheet, both sides of a face are the void's. The pin (#24127, `bead_pair`) reads each face from its side whose normal points toward the other face. The bead then lies in the angle under 180 degrees between them, whichever way the sheet's faces run and whichever face comes first. Until now scx refused a sheet's edge as `NotTwoFaces`.
+
+The code:
+
+- `scx_weld::bead::Material` reads where a face's material is: the front, the back, neither (a sheet's face) or both.
+- `bead::sheet_side` picks a sheet face's side toward the other face. It returns `None` where the face's plane holds the other face's direction within the angle zero (a tangent edge, refused as `NotInsideCorner`).
+- The closed-form bead (`bead_cut`) and the toes along the joint (`foot::Joint::of_edge`, through `foot::sheet_sides` at the joint's middle) both read sheet faces this way. A solid's face is read as before.
+
+Differences from the pin:
+
+- The pin's ordered face pair per joint (`Option<[FaceId; 2]>`, in place of `along`) is not ported. Its new refusals are not ported either: no pair on an edge of more than two faces, a pair not two faces of the edge, another face standing in the corner. An edge of more than two faces stays `NotTwoFaces`. scx keeps `along`, which names the first face of the edge's two.
+- The pin's read-only edge-use reads (`read_edge_use`, no trimmed-surface cache written into the part) need no port. scx's reads take `&Brep`.
+
+**Result changes.** Beads on a sheet's edges between two faces now build, where they were refused. Nothing changes on solids.
+
+**Tests.** In `crates/scx-weld/tests/bead.rs`:
+
+- `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`, from the pin's test of that name. The L is the corner's floor and wall, the rest of the part taken away (`scx_local::remove_faces`), as made and turned over (`Draft::reverse_sheet`). It runs flat and convex, `along` none or either face, built whole (the closed form) and on half the edge (the toes), checking each volume exactly and that every vertex is in the corner.
+- `a_sheet_s_bead_lies_in_the_angle_under_180_degrees`: the part's outside edge, as a sheet of its two faces, takes its bead where the material was.
+- `a_flat_sheet_joint_is_refused`.
+
+None were removed. The pin's T-of-sheets tests (an edge of three faces) are not ported; see coord/test-gaps.md.
+
+**Costs.** `instructions:u` on one core, slice 8 -> slice 10, on solids:
+
+- square_flat_bead_is_the_right_triangle 4.737M -> 4.744M
+- rod_bead_takes_two_distances 10.897M -> 10.917M
+- square_spans_are_the_prism_over_their_lengths 163.90M -> 163.92M
+
+The sheet route costs one foot drop per sheet face, at the joint's middle.
+
+**docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
+
+**Sampled.** None new. **Solidcore bugs.** None.
 ## Forms port slice 1 as built (12-04): one Coons net, shared by scx-make and the Forms
 
 Area port (Forms, PF858, research 92), slice 1. Before the Forms port, the Coons net that `scx_make::patch` builds is moved into scx-nurbs-surface. The Forms fill and the brep builder's Coons patch of a loop can then call it, so there is one implementation of it.
@@ -20219,6 +20315,7 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 - None removed.
 
 **Corpora, cost.** `trim` does the same work: its steps moved into `cut_regions` unchanged. `split_sheet` and the axis reads are new entry points. **Sampled.** None. **Solidcore bugs.** None.
+**Sampled.** None new. **Solidcore bugs.** None.
 
 ## ops port slice 5 as built (2026-12-04): the spline cut back at its joints (PF61), the strip up to a target, the forwarders decided
 
@@ -20244,4 +20341,89 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
   - in the second, a failure in the bisection passed on.
 - None removed.
 
+- `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
+- `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
+- `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit`, from the #25102 follow-up. Legs 4 and a sagitta of 3 are refused with the rod's overhang bound, (c/2) tan 22.5° = 1.1716, within 2e-4 below. Both beads build at that fit.
+
+The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no port, because scx has one bead function. Its crown cases are scx's existing closed-form tests.
+
+**Costs.** No code changed.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 12 as built (2026-12-04): the tee of two tubes (PF118's #25586, #23874)
+
+**What.** #25586 in the pin made a foot solve that does not converge count as "no toe at the leg" wherever the face's section is proved not to reach the leg (`FootBlend::decided`, `reach_below`). Slice 1 ported both functions to `scx_weld::foot::size`. Their tests stand on a branch tube united with a main tube, and scx-weld had no such body. This slice ports those tests and the stitch test that uses the same tee. No code changes.
+
+**The tee in scx.** A main tube of radius 20 along z and a branch of radius 10 along x are united with `scx_boolean`. In the pin the joint line is one edge. scx cuts it at both tubes' seams into three edges, which run on along one curve over adjoining intervals. A bead over the three joints is one weld: the beads are joined at their shared square ends by a Boolean union, as the pin's `corner_beads` joins joints that run on.
+
+**Tests.** All in `crates/scx-weld/tests/beads.rs`, with helpers `branch_on_main`, `tube_face` and `tee_joints`:
+
+- `a_bead_body_runs_round_a_tube_joint`. Flat, legs 4: one weld of the three joints, 526.83 mm3 within 0.05, the pin's number (526.847 by its independent slices).
+- `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`:
+  - Leg 45 along the main tube: each joint is refused `NoToe`, naming the main tube's face and a fit below 45 (12.2166). Each edge's bead builds at its fit.
+  - Leg 45 along the branch: `ToeOffFace` with a room of 40, the branch's end. The pin names `NoToeAtLeg` there, because its foot solve finds no toe on the face. scx finds the toe on the branch's cylinder past the face's trim, which is the more exact cause.
+- `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`. A leg of 22 along either tube is never refused `NoToe`. Along the main tube it is `NotCertified`; along the branch, `CornerBuild`.
+- `a_stitch_too_deep_names_the_least_depth_of_its_spans`, on the middle edge's fractions. Each joint stands alone there, while spans at a corner are refused (`CornerWhy::Spans`). A concave depth of 1.3 over three spans names the least of the spans' own depths, to the bit, and builds at it. This holds both ways along the edge.
+
+**Differences from the pin.**
+
+- **The whole tee at the named leg is not built.** Each of the three beads builds alone at 12.2166 along the main tube, and at 22 along the branch. Their union is refused:
+  - `CornerBuild`, `Boolean(Unsupported(SsiPair { Cylinder, Nurbs, Unresolved }))` at 12.2 on the main tube
+  - `Unsupported(Nurbs)` at 22 on the branch
+
+  The union joins at legs 4 and 8. Ruled 12-04 (coordinator): joints that run on along one curve are to be one bead with no Boolean (the next slice). The union failure itself is PF1035, for the Boolean area.
+- **A bead along the branch at its room is not built.** At a leg of 39.9 the feet's proof is `NotCertified` on every edge.
+
+Both are recorded in coord/test-gaps.md.
+
+**Costs.** No code changed. The four tests take 1.1 s together, release.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 13 as built (2026-12-04): joints that run on along one curve are one bead
+
+**Why.** In the pin, the union of a branch tube with a main tube leaves the joint line as one edge, and the pin's weld builds one bead along it. `scx_boolean` cuts that line at both tubes' seams into three edges, which run on along one curve. scx-weld built a bead per edge and joined the beads at their shared square ends with a Boolean union, which is the pin's `corner_beads` route for joints that run on. Each bead built, but the union failed at the pin's legs (slice 12). The union's failure is filed as PF1035. Ruled 12-04 (coordinator): such joints are one bead.
+
+**What changed.** In `crates/scx-weld/src/beads.rs`, `units` reads the picked joints before the corners. Edge joint `a` runs on into `b` when all of these hold:
+
+- both are of one part, on the same `Curve`
+- `a`'s interval ends where `b`'s starts, bit for bit, and `a`'s end vertex is `b`'s start vertex
+- their faces and the faces' senses are the same
+- their legs are the same, with the same face first
+- no other joint has an end within the weld's fit of that vertex. Otherwise the vertex is a corner and keeps the pin's route.
+
+Each chain is a `Unit`. It is built as one bead from its first joint, along its edges in order (`bead::reach`: the curve from the first edge's start to the last one's end, closed where the last ends at the first's start vertex). It has no Boolean. `bead_cut`, `foot::bead_along`, `foot::end_of_edge` and `Joint::of_edge` take the chain, and `room::room` passes over every edge of it.
+
+The results are read back in the joints' indices:
+
+- a unit of several joints is one `Weld::Corners` of them all
+- a unit's failure is reported for each of its joints
+- a corner refused or failed names every joint of its units
+
+Joints between faces, and edge joints that run on but are not on one curve, keep the union.
+
+**Pin route replaced.** `weld_bead::corner_beads`'s join of joints that run on ("joined as they are", a Boolean union), for edges on one curve only. The pin never meets this case, because its Boolean leaves one edge.
+
+**Tests.** In `crates/scx-weld/tests/beads.rs`, slice 12's tee tests are raised to the pin's legs:
+
+- `a_bead_body_runs_round_a_tube_joint`: 526.83 mm3, and the same bytes with the joints picked in the opposite order.
+- `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`: leg 45 along the main tube is refused `NoToe` for all three joints, naming the fit 12.2166. The whole tee builds at that fit.
+- `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`: leg 22 along the branch builds. Along the main tube it is refused, not `NoToe`.
+- `a_stitch_too_deep_names_the_least_depth_of_its_spans`: now over the whole joint, at the pin's fractions (0.02 to 0.24 and 0.76 to 0.98). The stitch names the least of its spans' depths to the bit (0.6840) and builds at it.
+
+The branch's leg 45 (`ToeOffFace` room 40, where the pin gives `NoToeAtLeg`) and the bead at 39.9 (`NotCertified`) stay as gaps in coord/test-gaps.md.
+
+**Costs.** `instructions:u` of the test, before (slice 12 tip a97358e81) and after:
+
+| test | before | after |
+|---|---|---|
+| `a_bead_body_runs_round_a_tube_joint` | 25.21G (union) | 2.71G (one bead, built twice) |
+| `flat_bead_is_its_triangle` | 10.31M | 10.32M |
+| `beads_round_an_outside_corner_are_one_wrapped_weld` | 160.67M | 160.72M |
+| `faces_joints_that_run_on_are_one_weld` | 606.19M | 605.78M |
+| `a_bead_between_two_parts_is_its_triangle_as_on_their_union` | 107.03M | 107.63M |
+| `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone` | 1552.65M | 1552.65M |
+
+**Sampled.** None. **Solidcore bugs.** None.
 **Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
