@@ -336,6 +336,52 @@ pub enum CollapseCause {
         /// The side.
         side: Boundary,
     },
+    /// The parameters are off the knot range, and moving them onto it shifts the surface by
+    /// up to `shift`, not under the reach (the pin's `OffRangeBeyondReach`).
+    OffRange {
+        /// The parameters.
+        uv: [f64; 2],
+        /// The bound on twice the shift.
+        shift: f64,
+        /// The reach.
+        reach: f64,
+    },
+    /// A rational net past both of its knot ranges: its continuation across is not bounded.
+    RationalPastBoth,
+    /// A strip, a move or a centre that is not finite, empty or negative.
+    Strip,
+    /// A partial bound asked of a net with more than one weight.
+    RationalNet,
+    /// A weight of a rational net, continued over `piece` along `axis`, is not certified
+    /// positive.
+    ContinuedWeight {
+        /// The direction.
+        axis: ParamAxis,
+        /// The piece of the strip along it.
+        piece: [f64; 2],
+    },
+    /// The weights' products on a rational net leave the normal range (underflow).
+    WeightProducts,
+    /// A bound that is not finite (overflow) or, positive, not normal.
+    BoundNotFinite,
+    /// The tolerance is not finite or is negative.
+    Tolerance {
+        /// The tolerance given.
+        tolerance: f64,
+    },
+    /// Moving a pcurve onto the knot range shifts the surface by more than the tolerance.
+    Displacement {
+        /// The bound on the shift.
+        displacement: f64,
+        /// The tolerance.
+        tolerance: f64,
+    },
+    /// The surface is periodic along `axis`: its parameter wraps, so a pcurve is not moved
+    /// onto the range.
+    Periodic {
+        /// The direction.
+        axis: ParamAxis,
+    },
 }
 
 /// Why a side cannot be extended ([`NurbsSurfaceError::Extension`]).
@@ -454,9 +500,13 @@ impl CollapseCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NotCertified { .. } | Self::HighOrderPole { .. } | Self::PoleSearch { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NotCertified { .. }
+            | Self::HighOrderPole { .. }
+            | Self::PoleSearch { .. }
+            | Self::RationalPastBoth
+            | Self::ContinuedWeight { .. }
+            | Self::WeightProducts
+            | Self::BoundNotFinite => ErrorKind::Unsupported,
             _ => ErrorKind::Refused,
         }
     }
@@ -476,6 +526,16 @@ impl CollapseCause {
             Self::NotAPole { .. } => "pole_side_not_a_pole",
             Self::NoTangentToward { .. } => "pole_no_tangent_toward",
             Self::PoleSearch { .. } => "pole_search_undecided",
+            Self::OffRange { .. } => "collapse_off_range_beyond_reach",
+            Self::RationalPastBoth => "off_range_rational_past_both",
+            Self::Strip => "off_range_strip_invalid",
+            Self::RationalNet => "partial_bound_rational_net",
+            Self::ContinuedWeight { .. } => "off_range_weight_not_positive",
+            Self::WeightProducts => "off_range_weight_products_underflow",
+            Self::BoundNotFinite => "off_range_bound_not_finite",
+            Self::Tolerance { .. } => "onto_knots_tolerance_invalid",
+            Self::Displacement { .. } => "onto_knots_past_tolerance",
+            Self::Periodic { .. } => "onto_knots_periodic",
         }
     }
 }
@@ -525,6 +585,49 @@ impl fmt::Display for CollapseCause {
             Self::PoleSearch { side } => write!(
                 f,
                 "the most aligned iso-line at the {side} side could not be isolated"
+            ),
+            Self::OffRange {
+                uv: [u, v],
+                shift,
+                reach,
+            } => write!(
+                f,
+                "({u}, {v}) is off the knot range; moving it onto the range shifts the surface by up to {shift}, not under the reach {reach}"
+            ),
+            Self::RationalPastBoth => {
+                f.write_str("a rational net past both of its knot ranges is not bounded there")
+            }
+            Self::Strip => {
+                f.write_str("a strip, a move or a centre that is not finite or is empty")
+            }
+            Self::RationalNet => f.write_str("a partial bound of a net with more than one weight"),
+            Self::ContinuedWeight {
+                axis,
+                piece: [a, b],
+            } => write!(
+                f,
+                "a weight continued over [{a}, {b}] along {axis} is not certified positive"
+            ),
+            Self::WeightProducts => {
+                f.write_str("the weights' products of a rational net underflow")
+            }
+            Self::BoundNotFinite => f.write_str("a shift bound that is not finite"),
+            Self::Tolerance { tolerance } => {
+                write!(
+                    f,
+                    "the tolerance {tolerance} is not finite and not negative"
+                )
+            }
+            Self::Displacement {
+                displacement,
+                tolerance,
+            } => write!(
+                f,
+                "moving the pcurve onto the knot range shifts the surface by up to {displacement}, past the tolerance {tolerance}"
+            ),
+            Self::Periodic { axis } => write!(
+                f,
+                "the surface is periodic along {axis}; a pcurve is not moved onto its range"
             ),
         }
     }
@@ -1024,6 +1127,26 @@ mod tests {
             NurbsSurfaceError::Collapse(CollapseCause::PoleSearch {
                 side: Boundary::VMin,
             }),
+            NurbsSurfaceError::Collapse(CollapseCause::OffRange {
+                uv: [1.1, 0.5],
+                shift: 0.2,
+                reach: 0.1,
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::RationalPastBoth),
+            NurbsSurfaceError::Collapse(CollapseCause::Strip),
+            NurbsSurfaceError::Collapse(CollapseCause::RationalNet),
+            NurbsSurfaceError::Collapse(CollapseCause::ContinuedWeight {
+                axis: ParamAxis::V,
+                piece: [-0.1, 0.0],
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::WeightProducts),
+            NurbsSurfaceError::Collapse(CollapseCause::BoundNotFinite),
+            NurbsSurfaceError::Collapse(CollapseCause::Tolerance { tolerance: -1.0 }),
+            NurbsSurfaceError::Collapse(CollapseCause::Displacement {
+                displacement: 0.1,
+                tolerance: 0.01,
+            }),
+            NurbsSurfaceError::Collapse(CollapseCause::Periodic { axis: ParamAxis::U }),
             NurbsSurfaceError::NoSurfaces,
             NurbsSurfaceError::Defect { why: "a test" },
             NurbsSurfaceError::NotClosed { axis: ParamAxis::U },
@@ -1113,7 +1236,11 @@ mod tests {
                 | NurbsSurfaceError::Collapse(
                     CollapseCause::NotCertified { .. }
                     | CollapseCause::HighOrderPole { .. }
-                    | CollapseCause::PoleSearch { .. },
+                    | CollapseCause::PoleSearch { .. }
+                    | CollapseCause::RationalPastBoth
+                    | CollapseCause::ContinuedWeight { .. }
+                    | CollapseCause::WeightProducts
+                    | CollapseCause::BoundNotFinite,
                 ) => ErrorKind::Unsupported,
                 NurbsSurfaceError::Defect { .. } => ErrorKind::Defect,
                 _ => ErrorKind::Refused,
