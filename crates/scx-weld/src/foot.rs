@@ -502,6 +502,7 @@ pub(crate) fn bead_between(
     curve: &Curve,
     interval: Extent1d,
     crown: Crown,
+    run: &BeadRun,
     cuts: &[WallCut],
     cx: &Cx<'_>,
 ) -> Result<Bead, BeadError> {
@@ -513,8 +514,11 @@ pub(crate) fn bead_between(
     let sagitta = legs_and_sagitta(l, crown, zone)?;
     let mut joint = Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?;
     joint.cuts = cuts.to_vec();
-    let plan = joint.plan(&BeadRun::whole());
-    joint.check(sagitta, &plan, true, &mut budget, cx)?;
+    let plan = joint.plan(run);
+    joint.within.clone_from(&plan.within);
+    joint
+        .check(sagitta, &plan, true, &mut budget, cx)
+        .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
     cx.stop.check()?;
     joint.build(sagitta, &plan, &mut budget, cx)
 }

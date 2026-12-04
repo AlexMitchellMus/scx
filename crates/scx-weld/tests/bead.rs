@@ -350,6 +350,35 @@ fn leg_past_the_face_names_its_room() {
     built(&c, legs(REACH, 5.0), Crown::Flat);
 }
 
+/// PF592: on spans a straight joint between planes is the toes' (the pin's
+/// `beads_together`, its `planar_and_foot` only for whole runs), so a leg past its face is
+/// refused as a toe off it, with the same room as the whole run's closed form, to the
+/// face's accuracy, and that room builds on the spans.
+#[test]
+fn a_leg_past_its_face_on_spans_names_the_whole_runs_room() {
+    let c = corner(FRAC_PI_2);
+    let spans = BeadRun::new(&[(0.25, 0.75)], [BeadEnd::Square; 2]).unwrap();
+    for (d, face) in [([50.0, 5.0], c.floor), ([5.0, 50.0], c.wall)] {
+        let err = run_along(&c.body, joint(&c, legs(d[0], d[1])), Crown::Flat, &spans).unwrap_err();
+        let BeadError::Refused(BeadRefusal::ToeOffFace {
+            face: f, leg, room, ..
+        }) = err
+        else {
+            panic!("{err:?}")
+        };
+        assert_eq!(f, face);
+        assert_eq!(leg.mm(), 50.0);
+        // the room less the face's accuracy (2.4e-6 here), so the size named builds
+        assert!(room.mm() <= REACH && room.mm() > REACH - 1e-5, "{room:?}");
+        let fits = if face == c.floor {
+            legs(room.mm(), 5.0)
+        } else {
+            legs(5.0, room.mm())
+        };
+        run_along(&c.body, joint(&c, fits), Crown::Flat, &spans).unwrap();
+    }
+}
+
 #[test]
 fn outside_and_tangent_edges_are_refused() {
     let c = corner(FRAC_PI_2);

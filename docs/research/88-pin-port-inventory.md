@@ -19112,3 +19112,31 @@ Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin swe
 **Cost.** Calls without a corner do the same work. Five `tests/beads.rs` cases are within 0.15% of main in `instructions:u`: for example `flat_bead_is_its_triangle` goes from 10.29M to 10.30M, and `convex_adds_and_concave_takes_the_segment` from 41.86M to 41.87M. Corners used to be refused before any work and are now built. Whole tests, including making the part, the check and the mass: the square inside corner 18.6M, the 60 degree cut 22.3M, the square outside wrap 54.1M, the boss all round 233M. No corpus case reaches scx-weld.
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-feet port slice 3 as built (2026-12-04): spans and ends on several joints (PF590), the planar room on spans (PF592)
+
+**What changed (scx-weld).**
+- `beads` takes a `&BeadRun`: the pin's `spans` and `ends`, one for every joint, as `bead_body` and `beads_among` take them.
+  - An edge joint passes it to `bead`, which already took one.
+  - A faces joint now takes it too: `foot::bead_between` plans the run and maps a refusal through `ends_at_fit`, as `bead_along` does.
+- At a corner, the corner pieces join whole runs with square ends:
+  - named spans are refused as `CornerWhy::Spans`, as in the pin's `beads_among`;
+  - a tapered or rounded end there is refused as `CornerWhy::ShapedEnd`, as in the pin's `corner_beads`.
+- PF592 checked:
+  - On spans, a straight joint between planes is built by the toes, because the pin's `planar_and_foot` takes whole runs only. So a leg past its face is `ToeOffFace`, not `LegPastFace`.
+  - Its room (slice 1's `room`) is the whole run's closed-form room less the face's accuracy: 40 against 40 − 2.4e-6 on the test corner. A leg of that size builds.
+  - This is the pin's route; no change was needed.
+
+**Ledger.** `bead_body` and `beads_together` are now ported. The one body for all beads is, by design, a weld per corner group (ruling A).
+
+**Tests.** Removed: none. Added:
+- `tests/beads.rs`:
+  - `spans_and_ends_run_along_every_joint`: the tee's two joints on a middle half are the triangle along half the length. With tapered ends on two spans and a convex crown, each bead has the same bytes as `bead` makes alone with that run.
+  - `spans_or_shaped_ends_at_a_corner_are_refused`: Spans, Taper and Round.
+  - `faces_joints_take_spans`.
+- `tests/corners.rs`: `a_shaped_end_at_a_corner_is_refused` (the pin's test).
+- `tests/bead.rs`: `a_leg_past_its_face_on_spans_names_the_whole_runs_room` (PF592).
+
+**Cost.** Whole runs do the same work: `flat_bead_is_its_triangle` is 10.30M `instructions:u` and `convex_adds_and_concave_takes_the_segment` is 41.87M, as before. No corpus case reaches scx-weld.
+
+**Sampled.** None new. **Solidcore bugs.** None.
