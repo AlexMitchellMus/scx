@@ -18170,6 +18170,39 @@ Branch `pf987`. PF830 traced an open chain a second time, from its other end, wh
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## PF992 as built (2026-12-04): a rational spine's derivative boxes by the quotient rule
+
+**The case.** The touching pipes of `cov-fillet-exact-cylinders-touching-at-a-point-r1` #3 (`touching_pipes.rs`): R10 about y = 0, z = -10 along x and R5 about x = 0, z = -5 along y, joined and cut at z = -2. The concave arc on +y, an exact rational quartic from (4, 6, -2) through (0, 10, -10) to (-4, 6, -2), is rounded 1 (analytic 13442.703130586538). Cut deep at the pin's (4.94, 8.18, -4.25), or at its mirror, the links on the one quartic build 10/24/16. With each link on a curve of its own, cut from the quartic (the short one a single rational Bezier over [-0.7071, -0.5626], weights 12.5 down to 11.0), scx refused `Plan(Trace { Rail { NoSeries } })`. The pin samples its rails at points and builds either.
+
+**Cause.** The rail's certificate reads the spine's derivatives over each span (`Curve::enclose_derivs_over`). For a polynomial curve the orders from 2 up come from the hodograph's control boxes (`hull::derivatives`, BL31c); for a rational one only from the interval evaluator, whose width grows with the control points' size over the span's length, one more time per order. Over the first span, t in [-0.6349, -0.6247], the short piece's second derivative came out [-2231, 2086] (true about -50), the station series' 4th-order coefficient about 1e11 (1e5 on the whole quartic), the rail's deviation 70 to 114, and its cell reached past half an arc of the cylinder's parameter (`HomeArc::read`).
+
+**What scx does now.** `hull::derivatives` takes rational curves: the hodograph boxes of the homogeneous points `w (P - o)` (about the first control point met) and of the weight, each continued past the domain as before, then each order by `C^(k) = (A^(k) - sum_i C(k, i) w^(i) C^(k-i)) / w`, from the point and first derivative the caller met (the first derivative's box also met with the rule's). A weight box that is not positive gives `None`, as a polynomial box that is not finite does. The boxes are met with the evaluator's, so they only narrow. No constants, fallbacks or retries.
+
+**Volumes.** Each run upright, turned and mirrored, with the check and the contract.
+
+| Arc | Analytic | scx | Counts | Before |
+|---|---|---|---|---|
+| Links of one curve, cut deep | 13442.703130586538 | 13442.703133660087 | 10/24/16 | 13442.703133660074, 10/24/16 |
+| Links each on its own curve, cut at (4.94, 8.18, -4.25) | 13442.703130586538 | 13442.703133646675 | 10/24/16 | refused `NoSeries` |
+| The same at its mirror | 13442.703130586538 | 13442.7031336385 | 10/24/16 | refused `NoSeries` |
+
+Cut at the pin's point near the end, (-4.09, 6.16, -2.12), alone or with the other two, on one curve or on curves of their own, scx refuses `Unrolled { Off, Concave }`: that is PF997, and `cut_near_the_end_is_refused_until_pf997` holds it.
+
+**Tests.** `hull::tests::rational_derivative_boxes_hold_the_derivatives`: a quarter circle, the short quartic and a two-span rational cubic, over ranges from the whole domain to 1e-4 of it and past either end, each order to 5 holds the sampled derivatives; over the failing span the 4th-order box is under a hundredth of the evaluator's. The quarter circle's `derivatives` assert (it was `None`) now takes the rule. `touching_pipes.rs` is new: the arc whole and cut deep, the pieces (`pieces_of_the_quartic_on_curves_of_their_own`), and the PF997 refusals.
+
+**Cost.** User instructions, release, one core, each test's whole run (building the part included, about 0.2G).
+
+| Case | Before | After |
+|---|---|---|
+| Links of one curve, cut deep | 17.31G | 16.98G |
+| Links on their own curves, cut deep | 0.21G (refused) | 20.19G |
+
+Over the corpora (case-cost, every case once per side) the total goes from 6916.2G to 6895.8G: fillets 2508.7G to 2493.9G, blend replay 874.0G to 867.8G, booleans 3533.6G to 3534.2G. No case is over 1.2 times main. Nine fillet cases on rational spines cost 5 to 46% less: 14755's cone-and-plane chamfers drop from 9.52G to 5.15G, and every-block's crease from 68.3G to 62.5G. The first run flagged one case at 1.34 times main, `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` (26.7G to 35.7G). That was code generation, not work: the other functions' samples were the same, and the whole rise was in copies of the series product `Ser::mul`. That product built an array of both operand pairs, four 7x7 series copied for each call, and whether the copies were optimised away depended on which copy of the generic the compiler kept. It now tests each side in place (same arithmetic), and the case costs 25.1G.
+
+**Corpora.** No row moves in any corpus (fillets, blend replay, booleans, step, cadir, defeature, offset, sketch).
+
+**Sampled.** None. **Solidcore bugs.** None new.
+
 ## PF941 slice 2 (2026-12-04): the pair decision measured; two blocks at the resolution itself left as known refusals
 
 **The pin's plane-pair rule, measured before porting.** The pin decides once per plane pair whether the two are coincident. The normals must be parallel within the tolerance over the plane's size, the origin must lie within the tolerance, and then the overlap is tested (`Plane::coincidence_check`, `plane_overlap`). The first two steps are what `scx_surface::same_surface` decides. A side-channel probe in the pair stage compared, for every plane/plane pair in the 40 `near-coincident-boxes` cases (all seven operations, 8392 pairs), scx's current decision (the analytic intersector's: all four corners of one face's uv box within the tolerance of the other plane, then the overlap) with `same_surface` over the box of both faces. They agree on every pair except in `-947cdf59f08c2dbe`. There, b is turned 9.8e-7 rad, and its two z-face pairs are coincident to scx but not to `same_surface`: at the far corner of the faces' box, about 11 mm from the anchor, the turn drifts 1.08e-5, just past the zone. scx keeps its own decision. 947c builds today: the union and the common equal a, and the moved common is clean. The faces' own corners lie within the zone, and those are what the faces stand for. No case that fails differs on a pair decision, so the port was dropped (ruling 12-04).

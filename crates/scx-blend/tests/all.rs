@@ -97,6 +97,7 @@ mod sub_reach;
 mod swept_turn;
 mod tangent_rollover;
 mod too_large;
+mod touching_pipes;
 mod touching_rails;
 mod trace;
 mod trace_past;
