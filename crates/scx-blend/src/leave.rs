@@ -208,11 +208,29 @@ pub(crate) fn leaves_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
+    match leaves_read(body, run, seams, bridged, budget, stop)? {
+        (out, None) => Ok(out),
+        (_, Some(cause)) => Err(cause),
+    }
+}
+
+/// [`leaves_in`], with the first rail's end no crossing is read at
+/// ([`TraceError::NoCrossing`], [`TraceError::Grazing`]) beside the other ends' leaves: an
+/// end at a tangent corner has no crossing, and the run's other ends are where they cross.
+pub(crate) fn leaves_read(
+    body: &Brep,
+    run: &Run,
+    seams: bool,
+    bridged: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Leave>, Option<TraceError>), TraceError> {
     if let Some(closed) = run.closed() {
         // a closed-form run made its leaves with its rails (`crate::closed`)
-        return Ok(closed.leaves.clone());
+        return Ok((closed.leaves.clone(), None));
     }
     let mut out = Vec::new();
+    let mut unsettled = None;
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
             if bridged.get(end).copied().unwrap_or(false) {
@@ -220,11 +238,17 @@ pub(crate) fn leaves_in(
             }
             if let TraceEnd::Boundary { bracket } = e {
                 stop.check()?;
-                out.push(leave(body, run, j, end, *bracket, seams, budget, stop)?);
+                match leave(body, run, j, end, *bracket, seams, budget, stop) {
+                    Ok(l) => out.push(l),
+                    Err(cause @ (TraceError::NoCrossing { .. } | TraceError::Grazing { .. })) => {
+                        unsettled.get_or_insert(cause);
+                    }
+                    Err(cause) => return Err(cause),
+                }
             }
         }
     }
-    Ok(out)
+    Ok((out, unsettled))
 }
 
 /// The surface across a boundary edge, as its crossing is certified.
@@ -416,6 +440,17 @@ fn leave(
         }
     }
 
+    // the first crossing is the one found, or there is none, only where no procedural face's
+    // edge is met before it
+    let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
+    let met = best
+        .as_ref()
+        .map_or(Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)));
+    for c in &candidates {
+        if matches!(c.across, Across::Procedural) && !lv.clear(c, met, budget)? {
+            return Err(TraceError::Procedural { face: c.onto });
+        }
+    }
     let Some(Best {
         k,
         root,
@@ -426,24 +461,11 @@ fn leave(
         gap,
     }) = best
     else {
-        // the rail may have left through a procedural face's edge
-        return Err(candidates
-            .iter()
-            .find(|c| matches!(c.across, Across::Procedural))
-            .map_or(
-                TraceError::NoCrossing {
-                    edge: e,
-                    face: face_id,
-                },
-                |c| TraceError::Procedural { face: c.onto },
-            ));
+        return Err(TraceError::NoCrossing {
+            edge: e,
+            face: face_id,
+        });
     };
-    // the crossing found is the first one only where no procedural face's edge is met before it
-    for c in &candidates {
-        if matches!(c.across, Across::Procedural) && !lv.clear(c, bracket, root.t, budget)? {
-            return Err(TraceError::Procedural { face: c.onto });
-        }
-    }
     let c = candidates.get(k).ok_or(TraceError::NoCrossing {
         edge: e,
         face: face_id,
@@ -777,19 +799,12 @@ impl Leaver<'_> {
         Ok(d.is_finite().then_some((d, r)))
     }
 
-    /// Whether the rail is proved clear of `c`'s edge (by more than its accuracy) from the
-    /// trace's `bracket`, widened by its own width on either side, to the crossing `found`:
-    /// the box of the rail's foot over that window, by its sweep, does not meet the edge's.
-    /// `false` too where the sweep is not proved.
-    fn clear(
-        &self,
-        c: &Candidate<'_>,
-        bracket: [f64; 2],
-        found: Ivl,
-        budget: &mut Budget,
-    ) -> Result<bool, TraceError> {
-        let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
-        let over = Ivl::new((a - (b - a)).min(found.lo), (b + (b - a)).max(found.hi));
+    /// Whether the rail is proved clear of `c`'s edge (by more than its accuracy) over `met`,
+    /// widened by its own width on either side: the box of the rail's foot there, by its
+    /// sweep, does not meet the edge's. `false` too where the sweep is not proved.
+    fn clear(&self, c: &Candidate<'_>, met: Ivl, budget: &mut Budget) -> Result<bool, TraceError> {
+        let width = met.hi - met.lo;
+        let over = Ivl::new(met.lo - width, met.hi + width);
         let Some(sweep) = patch::sweep(self, over, budget)? else {
             return Ok(false);
         };
