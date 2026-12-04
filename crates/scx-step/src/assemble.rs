@@ -70,6 +70,7 @@ use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod seam;
+mod touching;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -1091,17 +1092,24 @@ impl<'a> Assembler<'a> {
                     });
                 }
             }
+            let mut outer = f.marked.then_some(0);
             if !f.marked && records.len() > 1 {
                 // No bound is marked outer: on a plane the outer loop is the one that alone
                 // bounds a region.
-                let outer = records.iter().position(|r| {
+                let found = records.iter().position(|r| {
                     FaceRecord::new(f.surface.clone(), sides, vec![r.clone()]).is_bounded_region()
                         == Some(true)
                 });
-                if let Some(o) = outer.filter(|&o| o > 0) {
+                if let Some(o) = found.filter(|&o| o > 0) {
                     let first = records.remove(o);
                     records.insert(0, first);
                 }
+                outer = found.map(|_| 0);
+            }
+            // Loops that touch at one vertex are one loop through it (the pin's
+            // `touching::join`).
+            if touching::join_touching(&f.surface, sides, &ends, outer, &mut records) {
+                self.notes.push(Note::LoopsJoined { face: f.entity });
             }
             f.id = Some(
                 self.draft
