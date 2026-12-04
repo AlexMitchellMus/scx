@@ -174,6 +174,11 @@ impl Aim {
         }
     }
 
+    /// Whether a bracket under the allowance is wider than the width asked of a straddling one.
+    fn loose(self, b: Bracket) -> bool {
+        matches!(self, Self::Decide { allowance, width } if b.upper <= allowance && b.width() > width)
+    }
+
     /// The upper bound at or under which a bracket from zero meets the aim.
     fn reach(self) -> f64 {
         match self {
@@ -1515,6 +1520,9 @@ impl Field for PcurveField<'_> {
 /// parameter), to `aim`, one budget unit per point evaluated. It is also an upper bound on
 /// the edge's gap from the face the pcurve lies in.
 ///
+/// On a NURBS surface the gap is bounded in closed form over each of the pcurve's pieces
+/// (`compose`, `PF109`, `PF524`), and only what has no closed form is searched.
+///
 /// On a procedural surface that is not exactly its net (the pin's lift through an
 /// approximate or offset net), the gap is its net's widened by
 /// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
@@ -1532,40 +1540,6 @@ pub fn pcurve_edge_gap(
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Bracket, GapError> {
-    edge_gap(surface, pcurve, curve, over, aim, budget, stop, false)
-}
-
-/// As [`pcurve_edge_gap`], for a fit's span being certified (PF109): on a NURBS surface each
-/// piece of the search inside one polynomial piece of the pcurve, the curve and the surface
-/// is first bounded in closed form ([`compose`]), which closes on a fit's own error with no
-/// jets. Other callers keep the search's own bounds.
-///
-/// # Errors
-///
-/// As [`pcurve_edge_gap`].
-pub fn fitted_pcurve_gap(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
-    over: &Extent1d,
-    aim: Aim,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Bracket, GapError> {
-    edge_gap(surface, pcurve, curve, over, aim, budget, stop, true)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn edge_gap(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
-    over: &Extent1d,
-    aim: Aim,
-    budget: &mut Budget,
-    stop: &Stop,
-    closed: bool,
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
@@ -1605,41 +1579,27 @@ fn edge_gap(
                 return Ok(b);
             }
         }
-        let closed_form = closed && compose::composes(pcurve, curve);
         let field = nurbs::PcurveOnNurbs {
             n,
             pcurve,
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
-            closed: closed_form,
-            steep: Default::default(),
         };
-        let mut cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
-        if closed_form {
-            // The closed form takes one polynomial piece of everything: the edge cut at every
-            // knot of its own and where the pcurve crosses the surface's, each part whole.
-            // That starts the search where it is no more parts than the cuts above; on a
-            // surface of many knots (a fitted ramp) a smooth run over several cells is one
-            // piece to the jets, and it is cut only where the surface is not C1.
-            let mut whole = knots3(curve);
-            whole.extend(&breaks);
-            whole.extend(compose::crossings(
-                n,
-                pcurve,
-                &whole,
-                (lo, hi),
-                compose::Lines::All,
-            ));
-            let whole = cuts_in(lo, hi, &whole, |_, _| 1);
-            if whole.len() <= cuts.len() {
-                cuts = whole;
-            } else {
-                let at = compose::crossings(n, pcurve, &breaks, (lo, hi), compose::Lines::Creased);
-                breaks.extend(at);
-                cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+        let cells = compose::PcurveOnCells(&field);
+        if cells.composes() {
+            let cuts = cuts_in(lo, hi, &breaks, |_, _| 1);
+            let found = cells
+                .gap(&cuts, aim, budget, stop)
+                .map_err(|(reached, why)| GapError::Undecided { reached, why })?;
+            if found.left.is_empty() {
+                return Ok(found.bracket);
             }
+            // The rest by the search, the closed form's bracket counted.
+            let given = Some((lo, found.bracket));
+            return distance(search_from(&field, &found.left, given, aim, budget, stop));
         }
+        let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
         return distance(search(&field, &cuts, aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
