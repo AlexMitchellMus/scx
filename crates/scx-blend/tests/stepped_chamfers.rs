@@ -20,7 +20,7 @@ use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch};
 use scx_check::{Class, Contacts, Scope};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{MassSpec, RelAccuracy, edge_length, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -164,6 +164,45 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// The volume of `out`, measured about `about`, and the most it may stand from the true
+/// solid's by what the kernel claims of the faces and edges the blend made (those not in
+/// `body`). Each such face is within the resolution's zone of its true surface (none records a
+/// wider accuracy), which moves the volume by at most the zone times its area. Each such edge
+/// is within the zone of both its faces, so the boundary may be open along it by up to the zone;
+/// the integrator closes that gap about its reference point, which moves the volume by at most
+/// the zone times the edge's length times its farthest distance from that point. Measured
+/// about a point of the body, near the blend, so that every placement measures the same thing
+/// and the second term stays small.
+fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
+    let one = || (Scratch::new(), Budget::unlimited(), Stop::new());
+    let zone = out.resolution().zone().mm();
+    let made = |f: FaceId| body.face(f).is_none();
+    let mut off = 0.0;
+    for f in out.faces().filter(|f| made(f.id())) {
+        assert!(f.accuracy().is_none(), "{:?} records an accuracy", f.id());
+        let (mut s, mut b, stop) = one();
+        off += zone
+            * face_area(f, RelAccuracy::new(1e-11).unwrap(), &mut s, &mut b, &stop)
+                .unwrap()
+                .value;
+    }
+    for e in out
+        .edges()
+        .filter(|e| e.uses().any(|u| made(u.face().id())))
+    {
+        assert!(e.accuracy().is_none(), "{:?} records an accuracy", e.id());
+        let (_, mut b, stop) = one();
+        let length = edge_length(e, RelAccuracy::new(1e-9).unwrap(), &mut b, &stop)
+            .unwrap()
+            .value;
+        off += zone * length * e.bounding_box().unwrap().max_distance_to_point(about);
+    }
+    let (mut s, mut b, stop) = one();
+    let mut spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+    spec.about = Some(about);
+    (mass(out, &spec, &mut s, &mut b, &stop).unwrap().volume, off)
+}
+
 /// The edge of `body` between `a` and `b`, both within 2e-6.
 fn between(body: &Brep, a: Point3, b: Point3) -> Edge<'_> {
     let mut found: Vec<Edge<'_>> = body
@@ -291,9 +330,9 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
     for map in [Map::IDENTITY, turned(), mirrored()] {
         let body = moved(&part, &map).unwrap();
         for (d, chamfered, rounded) in rows {
-            // the chamfer's net is within the approximation tolerance of its ruled face, the
-            // round's nearer by far
-            for (size, truths, off) in [(chamfer(d), chamfered, 3e-5), (round(d), rounded, 3e-7)] {
+            for (size, truths, is_round) in
+                [(chamfer(d), chamfered, false), (round(d), rounded, true)]
+            {
                 let asks = end_ask(&part, size);
                 let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
                 // the full check is the slow part: every size upright, the ends of the range moved
@@ -307,9 +346,17 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.vertices().count(),
                 ];
                 assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
-                let v = vol(&out);
+                // the round within 3e-7 as before; the chamfer within what the kernel claims
+                let (v, off) = if is_round {
+                    (vol(&out), 3e-7)
+                } else {
+                    vol_within_claim(&out, &body, map.affine.apply(TURN))
+                };
                 for truth in truths {
-                    assert!((v - truth).abs() <= off, "{shown}: {v} against {truth}");
+                    assert!(
+                        (v - truth).abs() <= off,
+                        "{shown}: {v} against {truth}, {off:e}"
+                    );
                 }
             }
         }
@@ -426,12 +473,17 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
                 out.vertices().count(),
             ];
             assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
-            // the chamfer's net within the approximation tolerance of its ruled faces, the
-            // round's nearer by far
-            let off = if rounded { 3e-7 } else { 3e-5 };
-            let v = vol(&out);
+            // the round within 3e-7 as before; the chamfer within what the kernel claims
+            let (v, off) = if rounded {
+                (vol(&out), 3e-7)
+            } else {
+                vol_within_claim(&out, &body, map.affine.apply(TURN))
+            };
             for truth in truths {
-                assert!((v - truth).abs() <= off, "{shown}: {v} against {truth}");
+                assert!(
+                    (v - truth).abs() <= off,
+                    "{shown}: {v} against {truth}, {off:e}"
+                );
             }
         }
     }
