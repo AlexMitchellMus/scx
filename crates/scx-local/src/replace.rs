@@ -85,7 +85,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
@@ -1324,55 +1324,58 @@ impl Work<'_, '_> {
         Ok(one.filter(|g| self.new.contains_key(g)))
     }
 
-    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere or
-    /// cone face `g` (a pole on the face's boundary, as where a half ball's flat runs through
+    /// The face whose pole `v` is, when `v` ends a collapsed edge of a replaced sphere, cone or
+    /// NURBS face `g` (a pole on the face's boundary, as where a half ball's flat runs through
     /// both poles), and the new surface's pole lies on every other face's surface round `v`
     /// (within the resolution's approximation): the vertex is then placed there, as a lone
-    /// pole is (research 80 `OF11`). `None` otherwise, and the vertex is placed by a hit.
+    /// pole is (research 80 `OF11`). Where several faces have their pole at `v` (the halves of a
+    /// dome), `g` is the first and the others' new poles are at its own. `None` otherwise, and
+    /// the vertex is placed by a hit.
     fn pole_on_faces(
         &mut self,
         v: VertexId,
         touched: &BTreeSet<EdgeId>,
     ) -> Result<Option<FaceId>, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let mut pole: Option<FaceId> = None;
-        let mut round: BTreeSet<FaceId> = BTreeSet::new();
+        let at = vx.point();
         let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        let mut poles: BTreeSet<FaceId> = BTreeSet::new();
+        let mut round: BTreeSet<FaceId> = BTreeSet::new();
         for e in edges {
             let faces = self.around(e)?;
-            let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
-            if touched.contains(&e) && matches!(edge.geometry().shape, EdgeShape::Collapsed) {
-                match faces.as_slice() {
-                    [g, ..] if faces.iter().all(|f| f == g) && pole.is_none_or(|p| p == *g) => {
-                        pole = Some(*g);
-                    }
-                    _ => return Ok(None),
-                }
+            if touched.contains(&e) && is_collapsed(self.body, e)? {
+                poles.extend(&faces);
             }
             round.extend(faces);
         }
-        let Some(g) = pole.filter(|g| self.new.contains_key(g)) else {
+        for &f in &poles {
+            let old = self.body.face(f).map(scx_brep::Face::surface);
+            let has_pole = match (old, self.new.get(&f)) {
+                (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
+                | (Some(Surface::Cone(_)), Some(Surface::Cone(_))) => true,
+                (Some(old), Some(new)) => net_pole(old, new, at, self.tol).is_some(),
+                _ => false,
+            };
+            if !has_pole {
+                return Ok(None);
+            }
+        }
+        let Some(&g) = poles.first() else {
             return Ok(None);
         };
-        let kinds = (
-            self.body.face(g).map(scx_brep::Face::surface),
-            self.new.get(&g),
-        );
-        if !matches!(
-            kinds,
-            (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
-                | (Some(Surface::Cone(_)), Some(Surface::Cone(_)))
-        ) {
-            return Ok(None);
-        }
         let p = self.lone_point(v, g)?;
         let within = self.res.approx().mm();
         for f in round {
             if f == g {
                 continue;
             }
-            let s = self.surface_of(f)?.clone();
-            if self.foot(&s, p)?.1 > within {
+            let off = if poles.contains(&f) {
+                self.lone_point(v, f)?.distance(p)
+            } else {
+                let s = self.surface_of(f)?.clone();
+                self.foot(&s, p)?.1
+            };
+            if off > within {
                 return Ok(None);
             }
         }
@@ -1490,6 +1493,9 @@ impl Work<'_, '_> {
                 if uv.y < 0.5 { south.point } else { north.point }
             }
             (Surface::Cone(_), Surface::Cone(c)) => c.pole().point,
+            (Surface::Nurbs(_), Surface::Nurbs(_)) => {
+                net_pole(&old, &new, old_p, self.tol).ok_or(ReplaceUnsupported::Seam { face: g })?
+            }
             (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
                 new.point(self.seam_start(g, old_p)?)
             }
@@ -2493,6 +2499,27 @@ fn arc_mid(
         t1 -= per;
     }
     Ok(c.point(0.5 * (t0 + t1)))
+}
+
+/// The pole of net `new` on the side that is the pole at `p` (within `tol`) of net `old`:
+/// `None` where either side is no point, or where two sides of `old` are at `p`.
+fn net_pole(old: &Surface, new: &Surface, p: Point3, tol: f64) -> Option<Point3> {
+    let at = |s: &Surface, side: Boundary| {
+        let Surface::Nurbs(n) = s else { return None };
+        let d = n.domain();
+        s.collapsed_side(side).then(|| {
+            s.point(match side {
+                Boundary::UMin | Boundary::VMin => d.min(),
+                Boundary::UMax => Point2::new(d.x_max(), d.y_min()),
+                Boundary::VMax => Point2::new(d.x_min(), d.y_max()),
+            })
+        })
+    };
+    let mut sides = Boundary::ALL
+        .into_iter()
+        .filter(|&side| at(old, side).is_some_and(|q| q.distance(p) <= tol));
+    let side = sides.next()?;
+    sides.next().is_none().then(|| at(new, side))?
 }
 
 pub(crate) fn absent(entity: scx_brep::Entity) -> LocalError {
