@@ -44,6 +44,7 @@ mod compatible;
 mod curve;
 mod curves;
 pub mod deviation;
+mod embed;
 mod error;
 mod eval_over;
 mod extend;

@@ -20804,3 +20804,26 @@ Removed: none.
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
+
+## nurbs port slice 3 as built (12-04): the general embed
+
+- `geom::spline_space::embed` -> `scx_nurbs::NurbsCurve::embed` (whole, and more general):
+  a curve written on a knot vector that contains its space, by `NurbsCurve::elevate` (A5.9)
+  then `NurbsCurve::insert_knot` for each knot the target adds. The pin raised one Bezier
+  span only; `elevate` raises any clamped curve, so the target then needs the raised inner
+  knots at their new multiplicity. A target that does not contain the curve's space is the
+  new `NurbsError::NotContained` (the pin's `NurbsFailure::Knots`).
+- scx-forms `fill::quad_cap`'s private partial copy is folded in: its `embed` is now a
+  three-line adapter over `NurbsCurve::embed`, and its piece path keeps the pin's own
+  refusal (a lower-degree piece rises as one Bezier span only) as an explicit check, so
+  `unsupported_multispan_degree_elevation_keeps_its_explicit_refusal` still holds.
+- Tests: scx-nurbs `embed::embedding_preserves_homogeneous_values` (ported, first half) and
+  `embed::a_curve_of_several_spans_is_raised_and_refined_in_one_pass` (beyond the pin:
+  a rational two-span cubic raised to a quintic with a new knot, and three refusals). The
+  pin test's second half asserts its insertion's direct factor `(b - x) / (b - a)` bit for
+  bit; scx inserts by `insert_knot`, which follows the pin's own knot insertion
+  (`1 - alpha`), so that half is not ported (coord/test-gaps.md).
+- The other spline_space rows (`Interpolant::complete`, `tensor_fit`, `contract`,
+  `Monotone::with_end_factors`) go with the network slices that call them.
+- Cost: no caller's work changes (quad_cap does the same operations). Sampled: none.
+  Solidcore bugs: none.
