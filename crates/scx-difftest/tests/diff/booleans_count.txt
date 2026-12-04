@@ -1,6 +1,6 @@
 booleans/1107-join-hollow-hub-with-nine-blades#30 built truth+pin pin=built
 booleans/114-extrude-join-on-curved-body-coincident-wall#6 built truth+pin pin=built
-booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 unsupported nurbs pin=built
+booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 built sampled owed=CoincidentRange pin=built
 booleans/1195-text-cut-into-plate#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/13-split-body-by-a-plane#6 built pin pin=built
 booleans/13-split-body-by-a-plane#13 built pin pin=built
