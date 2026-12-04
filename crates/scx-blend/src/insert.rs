@@ -3598,6 +3598,7 @@ fn refuse_ends(
                 FaceEnd::Cuts {
                     vertex,
                     edges,
+                    faces,
                     spoke,
                     ..
                 } => {
@@ -3605,12 +3606,24 @@ fn refuse_ends(
                     // or the end face's two, the shared edge at the far end of one of them
                     // (row BL7n-b, checked as it is built): the supports' two edges and
                     // each shared edge at the vertex (others away beside an end face
-                    // beyond, row BL16-cove)
+                    // beyond, row BL16-cove), and each shared edge the cuts met past
+                    // (row PF1003, checked as it is built): one between two of the chain's
+                    // faces that is not the chain's
                     let fits = if let Some(s) = spoke {
                         edges.len() == 1 && spoke_fits(others, s)
                     } else {
                         let at = edges.iter().filter(|x| others.contains(x)).count();
-                        others.len() == 2 + at
+                        let passed = others
+                            .iter()
+                            .filter(|x| !edges.contains(x))
+                            .filter(|&&x| {
+                                body.edge(x).is_some_and(|e| {
+                                    let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                                    fs.len() == 2 && fs.iter().all(|f| faces.contains(f))
+                                })
+                            })
+                            .count();
+                        others.len() == 2 + at + passed
                     };
                     if !fits {
                         return Err(InsertError::Crowded { vertex: *vertex });
@@ -6049,12 +6062,15 @@ impl Insert<'_> {
         }
     }
 
-    /// A rail run past its end face onto the face beyond (row `BL7n-b`), where `gone` is
-    /// the end face's edge with that rail's support, from the corner `v` to a far vertex `W`
-    /// that ends the end faces' `shared` edge: `gone` lies inside the round and goes, with
-    /// `W`, and the two other edges at `W` (`shared` and the support's edge with the face
-    /// beyond) re-end at the new vertices there, the cuts' common end and the rail's end.
-    /// `false` (nothing done) where `gone`'s far vertex does not end `shared`.
+    /// An edge `gone` at the corner `v` that lies inside the round, to a far vertex `W` that
+    /// ends an edge `shared` of the end faces' chain away from the corner: `gone` goes, with
+    /// `W`, and every other edge at `W` re-ends at the new vertex there nearest it. A rail
+    /// run past its end face onto the face beyond (row `BL7n-b`): `gone` is the end face's
+    /// edge with that rail's support, and `W`'s two other edges (`shared` and the support's
+    /// edge with the face beyond) re-end at the cuts' common end and the rail's end. Cuts
+    /// that meet past an end faces' shared edge's far vertex (row `PF1003`): `gone` is that
+    /// edge, and the edges round `W` re-end at the cuts' crossings. `false` (nothing done)
+    /// where `gone`'s far vertex does not end `shared`.
     fn run_past(
         &mut self,
         v: VertexId,
@@ -6080,23 +6096,20 @@ impl Insert<'_> {
         {
             return Ok(false);
         }
-        // the support's edge at `W`: on a face of `gone` and not on the end faces'
-        let mut along: Vec<EdgeId> = faces
-            .iter()
-            .filter_map(|&f| self.draft.face(f))
-            .flat_map(|f| {
-                f.loops()
-                    .flat_map(|l| l.uses().filter_map(scx_brep::Use::edge))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|e| e.id() != gone && e.id() != shared && e.ends().contains(&w))
+        // the other edges at `W`, `shared` among them
+        let mut round: Vec<EdgeId> = self
+            .draft
+            .vertex(w)
+            .ok_or_else(|| trim.clone())?
+            .edges()
             .map(scx_brep::Edge::id)
+            .filter(|&x| x != gone)
             .collect();
-        along.sort_unstable();
-        along.dedup();
-        let [m] = along[..] else {
+        round.sort_unstable();
+        round.dedup();
+        if round.len() < 2 {
             return Err(trim);
-        };
+        }
         for &g in &faces {
             self.draft
                 .edit_face(g, |rec| {
@@ -6107,8 +6120,9 @@ impl Insert<'_> {
                 .ok_or(InsertError::Loop { face: g })?;
         }
         self.draft.remove_edge(gone);
-        self.reend(shared, w, v, budget)?;
-        self.reend(m, w, v, budget)?;
+        for x in round {
+            self.reend(x, w, v, budget)?;
+        }
         self.pass_on(w, v);
         self.draft.remove_vertex(w);
         Ok(true)

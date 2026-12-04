@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -26,9 +26,10 @@ use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::deviation::distance_within;
 use scx_surface::{
-    Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve_ranged,
-    read_as,
+    Contact as HitContact, CurveSurfaceHit, KNOT_RANGE_SLACK, OnSurface, curve_on_surface,
+    intersect_curve_ranged, read_as,
 };
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -682,7 +683,9 @@ fn ef(
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let mut ranged = false;
+    let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
     let hits = match given.edge(side, e, f) {
+        None if let Some(t) = own() => vec![CurveSurfaceHit::Overlap { t }],
         None => {
             let (hits, r) =
                 intersect_curve_ranged(curve, interval, &surface, &uv_box, res, budget, stop)
@@ -791,6 +794,13 @@ fn ef(
                         )
                         .owing(touch, side, e),
                     ),
+                    // A hit past the face's uv box by up to the reach has its uv clamped
+                    // onto the box's side (`intersect_curve`), which reads `Near` the rim
+                    // there. Where `surface(uv)` then lies farther from the hit than the
+                    // reach, the hit is past the face, not on its boundary, and no boundary
+                    // entity is near for that reason (research 74 §78, PF941: a box edge
+                    // 1.00025e-5 past a near-coincident face's corner, just beyond reach).
+                    Near::Clear if point.distance(fc.surface().point(uv)) > reach + gap => {}
                     Near::Clear => return Err(near_without(fside, f)),
                 }
             }
@@ -805,6 +815,56 @@ fn ef(
         }
     }
     Ok((contacts, spans))
+}
+
+/// The part of the NURBS edge `curve` over `interval` along which it is a boundary edge of a
+/// face with `parts` in `body`: the whole edge but for rounding at its ends. `None` where no
+/// boundary edge is the same curve, and the caller searches.
+///
+/// Two halves of one cut each carry the cut's traced curve, so joining them meets a traced
+/// edge of one half with a face of the other that the same trace bounds. The
+/// pin drops the edge to the surface by tracing it (`surface_drop_curve`).
+///
+/// Certificate: the two curves are within `reach` of each other at every shared parameter
+/// ([`distance_within`]), and a face's boundary edge lies on its closed face, so the edge lies
+/// on the face there as far as any point of it near the boundary does ([`boundary_near`]).
+/// Nothing is sampled. The nets are compared first, so another curve costs a few flops.
+pub(crate) fn own_edge(
+    body: &Brep,
+    parts: &Parts,
+    curve: &Curve,
+    interval: &Extent1d,
+    reach: f64,
+) -> Option<Extent1d> {
+    let Curve::Nurbs(k) = curve else {
+        return None;
+    };
+    parts.edges.iter().find_map(|&o| {
+        let EdgeShape::Curve {
+            curve: Curve::Nurbs(m),
+            interval: oi,
+        } = body.edge(o)?.shape()
+        else {
+            return None;
+        };
+        let alike = k.degree() == m.degree()
+            && k.points().len() == m.points().len()
+            && k.points()
+                .iter()
+                .zip(m.points())
+                .all(|(p, q)| Point3::from(*p).distance(Point3::from(*q)) <= reach);
+        if !alike {
+            return None;
+        }
+        let t = interval.intersect(*oi)?;
+        // Each end may fall short of the interval's by the rounding of a parameter there: the
+        // knot rounding, KNOT_RANGE_SLACK (64 ulps) times max(|end|, 1). Two cuts' parameters
+        // for one point differ by no more.
+        let ends = |x: f64| KNOT_RANGE_SLACK * x.abs().max(1.0);
+        let whole = t.min() - interval.min() <= ends(interval.min())
+            && interval.max() - t.max() <= ends(interval.max());
+        (whole && distance_within(k, m, [t.min(), t.max()]).is_ok_and(|d| d <= reach)).then_some(t)
+    })
 }
 
 /// What of a face's boundary lies within coincidence of a point.
