@@ -99,6 +99,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 - [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
+- [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
 
 **Solver, boxes and queries**
 
@@ -915,6 +916,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `find_rollover_side_edge` finds no side edge at the start of the interval in which the rail rolls over (`RolloverIntervalNotAtEdge`, index 0). Here the rail's end is 2.6e-5 to 7.6e-5 past the vertex. Why that is too near was not traced.
 - scx: builds 0.41746 to 0.4175 at the truth, to 2.7e-7. It refuses 0.41743, which solidcore builds, to 0.41745.
 - Evidence: `crates/scx-blend/tests/bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`; research 88, "PF947 as built".
+- Seen: current pin.
+
+### `surface-join-ignores-second-knots-across`
+
+**Joining two surfaces whose knots across the joint differ moves the second one off itself.**
+
+- Input: two biquadratic 4 x 3 nets, `P[i][j] = (i, y0 + j, 0.3 i^2 + 0.1 i (y0 + j))` with `y0` 0 and 2, so they meet along `y = 2`. Their knots along the joint are `[0, 0, 0, 0.5, 1, 1, 1]` and `[0, 0, 0, 0.2, 1, 1, 1]`. They are joined along v with tolerance 1e-6.
+- Truth: the joined surface's second half is the second surface. The distance was found by solving for the second surface's parameters in double precision, independently of both kernels.
+- solidcore: the second half is up to 0.0486 off the second surface. `nurbs::srf_tool::p3::join` checks only the net sizes and degrees across the joint, then puts the second surface's rows on the first surface's knots.
+- scx: `NurbsSurface::joined` refuses the pair (`LinesUnpaired`). A caller makes the knots compatible first.
+- Evidence: a probe of the pin's `join` on these nets; research 88, "surface port slice 3 as built".
 - Seen: current pin.
 
 ## Solver, boxes and queries
