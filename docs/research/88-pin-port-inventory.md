@@ -12014,7 +12014,7 @@ The pin names a size that fits in this refusal, and scx does not (PF831).
 **Three faults found, each with a test that fails without its fix.** All three only refused; none gave a
 wrong solid.
 - `lofted`: for a chain that runs against its sections, the loft's first wall was not the chords' wall.
-  `the_first_wall_is_the_chords_either_way_along_the_chain`.
+  `the_last_wall_is_the_chords_either_way_along_the_chain`.
 - `plan_past`: the chain was continued past the face its first failing link was off, which need not be the
   one all its links border. `a_chain_asked_from_its_front_and_a_window_whose_bands_are_apart_are_chamfered_together`.
 - `scx_ssi::general::zeros::link`: on a net with knots closer together than the slack, an arc's end
@@ -14791,6 +14791,8 @@ Two of the lofts of squares need it (`bug:loft-crosses-its-own-end`). Main made 
 The dome's test took its truth from a surface written at the planes' heights. It takes it from the lofted sheet now, whose area is held to the pin's.
 
 **The corner that counts twice.** Neither kernel's choice is more right. scx counted the first corner given, the pin counts the one before. For uneven sections that are not symmetric it moves the volume by up to 3e-4 relative (853.601612 to 853.848048 over the four starts of the fourth loft above), so scx takes the pin's.
+
+Two other crates loft through three or more sections. A path sweep's volumes (`scx-paths`) are the same to rounding. The crease trim (`scx_blend::crease_trim`) lofts triangles whose third corner, the apex, is not on the sheet it is made for. With the apex counted twice, `18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3` was refused: the sheet kept within the tolerance, and the cut that takes it from the body answered `Unsupported(Nurbs)`. Its sections now start one corner later, so that a corner of the chord counts twice as it did, and all ten of its window rows build as before. That the cut depends on so small a change of the sheet is the Boolean's, and is not looked into here.
 
 **PF950: the waist as main built it.** Circles of radius 20, 10 and 20 about the z axis at z 0, 5 and 40, at the parameters 0, 1/8 and 1: the radius is 20 − (2/35) h (40 − h), which is 0 at h = 12.93 and 27.07 and −2.857 at h = 20. The wall's middle row of control points is at the radius −180/7 and the height 20. Its volume reads 8685.328261353. scx's check says nothing of it at the import or the full scope, with nothing undecided. The same body put into the pin as a record reads the same volume, and the pin's full check reports no failure. So the gap is in both, and PF950 is not a parity row.
 
