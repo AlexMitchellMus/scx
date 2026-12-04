@@ -69,9 +69,11 @@ mod across;
 mod bicubic;
 mod coons;
 mod curvature;
+mod folds;
 mod gordon;
 mod hermite;
 mod join;
+mod monotone;
 mod n_sided;
 mod weighted;
 
@@ -364,6 +366,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// A network with more than one curve collapsed to a point, or one in each family (the
+    /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
+    PointMisplaced,
+    /// A curve of a network collapsed to a point that is not the first or last of its family
+    /// (the pin's `PointInside`): the curve.
+    PointInside(usize),
+    /// A held curve of a network collapsed to a point (the pin's `PointConditioned`): a point
+    /// has no edge to hold against.
+    PointHeld(usize),
     /// [`n_sided_tangent`] given a different number of neighbours than sides.
     Neighbours {
         /// The sides.
@@ -423,6 +434,27 @@ pub enum PatchRefusal {
         v: usize,
         /// The angle between the two tangent planes, in degrees.
         degrees: f64,
+    },
+    /// A held curve's tangent strength is not a number from
+    /// [`MIN_STRENGTH`](across::MIN_STRENGTH) to [`MAX_STRENGTH`](across::MAX_STRENGTH) (the
+    /// pin's `StrengthOutOfRange`).
+    StrengthOutOfRange {
+        /// The held curve.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+    },
+    /// A tangent strength above 1 would fold the surface: its normal vanishes (to the field's
+    /// fitting tolerance) where the surface at strength 1 is shown regular (the pin's
+    /// `StrengthFolds`, #24168; `folds`).
+    StrengthFolds {
+        /// The held curve whose strength makes the fold: the checked one nearest it.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+        /// An estimate of the largest strength that fits there (the other strengths above 1
+        /// brought toward 1 in the same proportion).
+        largest: f64,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached.
@@ -513,6 +545,18 @@ pub enum PatchUnsupported {
         /// The held v-curve there.
         v: usize,
     },
+    /// A tangent strength above 1 that the fold check could not decide: the surface is not
+    /// shown regular there nor shown to fold while strength 1 is shown regular, or the check's
+    /// work ran out (the pin's `StrengthNotProved`, #24168).
+    StrengthNotProved {
+        /// The held curve.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+        /// The largest strength shown to fit where the check could decide (an estimate); 1
+        /// where it could not.
+        largest: f64,
+    },
     /// A curve of [`coons_bicubic`] is rational (the pin's too: a derivative across a
     /// rational side is not the homogeneous derivative the blend needs).
     Rational(CoonsCurve),
@@ -580,6 +624,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
+            Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
+            Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
@@ -591,6 +638,8 @@ impl PatchError {
             Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
             Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",
             Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
+            Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
+            Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -607,6 +656,9 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
             Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
             Self::Unsupported(PatchUnsupported::CornerFit { .. }) => "patch_held_corner_fit",
+            Self::Unsupported(PatchUnsupported::StrengthNotProved { .. }) => {
+                "patch_strength_not_proved"
+            }
             Self::Unsupported(PatchUnsupported::Rational(_)) => "patch_coons_rational",
             Self::Unsupported(PatchUnsupported::RationalAcross) => "patch_across_rational",
             Self::Unsupported(PatchUnsupported::Kinked) => "patch_cross_kink",
@@ -661,7 +713,7 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
-pub use across::{AcrossFace, HeldLoftFaces, loft_curves_across};
+pub use across::{AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, loft_curves_across};
 pub use bicubic::{
     CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
     cross_derivative, fit_cross_ends,
