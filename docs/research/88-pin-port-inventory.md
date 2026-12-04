@@ -22926,3 +22926,9 @@ The curved half of the pin's `surface::mid_joint` is now `scx_bodyq::round_joint
 - new: `an_axis_along_the_plane_is_judged_over_the_reach`.
 
 None removed.
+
+**Cost.** instructions:u on one pinned core, slice 5's tip -> this slice:
+- scx-planar `region_boolean::` (the area code's arc sweep is now a shared fn): 2431.18M -> 2431.18M.
+- The new functions add no work to existing callers.
+
+**Sampled.** None. **Solidcore bugs.** None.
