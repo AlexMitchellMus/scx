@@ -1832,3 +1832,47 @@ fn a_curve_through_a_nets_pole_is_traced_to_it() {
         }
     }
 }
+
+/// A hole 0.12 across against a quarter of a thin ring 1000 across (solidcore's #25120). The
+/// ring's piece is 800 long, so the field's gradient bound over it is thousands of times the
+/// bound beside the hole, and a square 0.01 from the hole could not be told from a zero of the
+/// field. Each square is judged by its own box too.
+#[test]
+fn a_small_hole_is_traced_on_a_long_thin_ring() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let (big, tube, r) = (500.0, 0.45, 0.06);
+    let ring = Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(tube), Sense::Forward).unwrap());
+    for degrees in [0.0_f64, 0.0125] {
+        let a = degrees.to_radians();
+        let c = [500.5 * fmath::cos(a), 500.5 * fmath::sin(a)];
+        let hole =
+            Surface::Cylinder(Cylinder::new(z([c[0], c[1], 0.0]), mm(r), Sense::Forward).unwrap());
+        let t = intersect(
+            &hole,
+            &rect(0.25 * TAU * r, 0.0, 0.75 * TAU * r, 0.2375),
+            &ring,
+            &rect(0.0, -0.0015, 1.0, 0.5),
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{degrees}: {e:?}"));
+        assert!(!t.branches.is_empty() && t.touches.is_empty() && t.nodes.is_empty());
+        for b in &t.branches {
+            let d = b.curve.domain();
+            for k in 0..=16 {
+                let s = d.min() + d.length() * f64::from(k) / 16.0;
+                let p = Point3::from(b.curve.point(s, Approach::Above).unwrap());
+                let off_hole = fmath::hypot(p.x - c[0], p.y - c[1]) - r;
+                let off_ring = fmath::hypot(fmath::hypot(p.x, p.y) - big, p.z) - tube;
+                assert!(
+                    off_hole.abs() <= 1e-5 && off_ring.abs() <= 1e-5,
+                    "{degrees}: {p:?}"
+                );
+            }
+        }
+    }
+}

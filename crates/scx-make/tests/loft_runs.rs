@@ -503,7 +503,12 @@ fn open_sections_are_matched_by_their_runs() {
         &[[10.0, 5.0], [10.0, 0.0], [5.0, 0.0], [0.0, 0.0]],
         vec![false, false, true],
     );
-    let m = loft_open(&[low, high], &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let m = loft_open(
+        &[low, high],
+        &[],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
     clean(&m.body, Scope::Import);
     let sources: Vec<Vec<(usize, usize)>> = m
         .faces
@@ -763,7 +768,7 @@ fn a_sheet_through_one_spline_a_section_is_one_smooth_face() {
         station(5000.0, &HULL_MID),
         station(10000.0, &HULL_STERN),
     ];
-    let m = loft_open(&sections, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    let m = loft_open(&sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
     clean(&m.body, Scope::Import);
     let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
     assert_eq!(walls.len(), 1);
