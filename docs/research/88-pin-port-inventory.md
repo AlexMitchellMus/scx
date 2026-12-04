@@ -15737,6 +15737,8 @@ The corpora (fillets, blend_replay and booleans, 980 cases), PF770's tip against
 
 Sampled: none added. Solidcore bugs: none.
 
+
+
 ## PF836 as built (2026-12-04)
 
 The two equal-slope basins of PF835's group B: a blend wider than the 1 mm rim around the whole loop.
@@ -15789,7 +15791,6 @@ The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) abov
 
 - The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
 - scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
-
 ## PF771 as built (2026-12-04)
 
 #25032's capsule with its open dome split down to its base. Main refused three of the four shells tried at each seam; each now builds and is the whole dome's shell: 124π at 1 mm, 662π/3 at 2 mm, with the same numbers of faces, edges and vertices.
