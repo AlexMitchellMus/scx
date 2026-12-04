@@ -412,7 +412,7 @@ fn an_upright_round_runs_on_into_the_top_round() {
     let mut body = extrude(outline.collect(), 20.0);
     for (at, r) in [
         (Point3::new(30.0, 40.0, 20.0), 5.0),
-        (Point3::new(60.0, 20.0, 20.0), 3.0),
+        (Point3::new(60.0, 17.5, 20.0), 3.0),
     ] {
         body = blend(&body, at, Section::Circle, r).unwrap().done.body;
     }

@@ -286,28 +286,49 @@ It is the slot and the path of the chamfer above, and the same ideas apply.
 
 **Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
+### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
+
+Instructions of the operation alone, main 536c5fb64 against branch `pf936`. scx refused both before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| chamfer of 1 on a rim 50 long | 34.7M | 44.9M, refused | 91.6M, built | 2.6 |
+| the same, 4.5 long | 36.9M | 43.6M, refused | 89.0M, built | 2.4 |
+
+The rounds of the same rims cost 0.15 of solidcore.
+
+**Where the time goes.** By samples, nearly all in the certified trace: the rails' steps and stations, the proofs
+that a span stays on its face, and the search for where a rail leaves it. Making the faces and stitching them in is
+a few percent. The plan traces the run a second time with the seams crossed, because the first is unsettled at
+the tangent side.
+
+**Ideas left.** Keep the first plan's trace up to the open end for the second. Not tried.
+
+**Follow-up:** PF755, a cheaper certificate for the rails. The measurements are in research 88, "PF936 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
 whatever their ratio to solidcore, because a refusal should not get dearer. Each change was accepted for
 what it corrects elsewhere.
 
-### Marched ribs whose pcurves follow them (PF841, 2026-12-04)
+### A rim asked alone, run on and then refused (PF936, 2026-12-04)
 
-Instructions of the whole case, main 365ed9321 against branch `pf841` (fb5e323a7).
+Instructions of the operation alone, main 536c5fb64 against branch `pf936`.
 
-| Case | Before | Now | Change |
-|---|---|---|---|
-| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.5` | 1.010G | 1.052G | +4.2% |
+| Case | Before | Now | Change | solidcore | Ratio |
+|---|---|---|---|---|---|
+| a bar's rim shorter than its run-on (4.35 long), chamfer of 1 | 43.6M | 67.4M | +55% | 358M, refused | 0.19 |
+| the same, round of 1 | 43.7M | 67.5M | +55% | 1474M, refused | 0.05 |
+| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.2M | 95.8M | +99% | 3107M, built | 0.03 |
 
-**Where the time goes.** The ribs are marched, each step now with its pcurves read against the curve, before
-the blend is refused.
+**Where the time goes.** The plan used to refuse these at the vertex. It is now complete, and the blend goes on to
+its ends: the bar's is refused where the rail is cut, after a run-on of a whole edge length, and the upright's at
+its first end rib.
 
-**Ideas left.** Refuse before the march.
+**Ideas left.** Compare the parabola's estimate with the limit before tracing.
 
-**Follow-up:** PF840. The measurements are in research 88, "PF841 as built". Three more cases rose by 1.3% to
-2.0% with it, `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base. PF791 refuses them sooner,
-and they now cost less than half of what they did before.
+**Follow-up:** PF947 for the upright, which solidcore builds. The measurements are in research 88, "PF936 as built".
 
 ### Rails that end at a spine's knots (PF791, 2026-12-04)
 

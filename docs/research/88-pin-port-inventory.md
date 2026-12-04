@@ -14379,3 +14379,71 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 `check` under `Scope::Full` after every body the fillets corpus builds: 8723.30G on main, 8735.21G here (+11.9G, +0.14%). Over the booleans corpus, case by case with a limit of 1200 s each: the 124 cases that finished on both binaries cost 40,876.6G on main and 41,011.5G here (+134.8G, +0.33%). The run was stopped there, so 210 of the 334 cases are not compared. Seven of those (threads and the pleated loft) ran into the limit on main's binary; five of the seven did here too, and the other two had not finished here.
 
 Nothing else asks for it: the `contract` tests cost 10260.15M on main and 10260.14M here, the `since` tests 178.86M on both.
+
+## PF936 as built (2026-12-04)
+
+Branch `pf936`. One rim of PF915's slot and post, or of the bar alone, asked on its own was refused `Corner { End(RunsOut) }` at (-25, 10, 10), where the side runs tangentially into the half round end. The pin builds it.
+
+**Cause.** Two stops, one after the other.
+
+- *The plan.* The wall rail ends on the tangent side edge at the vertex, where it touches and does not cross, so the plain plan is `Overflow::Unsettled`. The plan with seams certifies the crossing onto the cylinder, but then took it as a place to roll on, never as the blend's end.
+- *The run-on of the other rail.* Its crossing with the round end's rim lies far past the vertex: `sqrt(19) = 4.3589` for a size of 1. The secant that chose how far to trace put it farther still, over the limit.
+
+**What was built.**
+
+- `plan.rs` `ends_past_bend`: a certified smooth crossing ends the blend where the pin's rule says the blend leaves the part. An edge that is not asked continues the run's edge at the open end, tangent and of the same convexity, shares one face with it and turns into that face (`bend_runs_on`, `run_on_leaves`). The vertex's other edges must lie between a support and the one face crossed onto. Anywhere else the ball rolls on as before. Nothing is built without the crossing's proof.
+- `runout.rs` `run_on`: where the support's next edge is that tangent continuation, a parabola through the rail's offset from it estimates how far to trace. It only chooses the length. The crossing is still found and certified on the traced rail. At a slight bend that is not a tangent continuation the secant stays: with the parabola there too, `blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2` was refused. That row is the test of this condition.
+
+**How far.** The pin runs on by 0.5 of the edge's length and, if that fails, once more by 1.0 (`fillet_geom/p2.rs`). Run on bars of several lengths with a size of 1, it builds down to 4.5 (from 8.8 up at the first try) and refuses 4.3 and less. scx takes the whole length at once: it builds 4.37 and refuses 4.35. Past the limit the refusal is now `Geom { RunOut { edge, face } }`, not `Corner { End(RunsOut) }` at the vertex. Two retries look for the old one, and neither could have helped such a body. PF915's needs a closed face's own seam at the vertex, and #2864's needs the edge's own curve to go on across a seam there. At both, `ends_past_bend` does not hold, so the old refusal is still given. This was read in the code. PF915's is also tested, with the post's seam at either cusp.
+
+**Beside the pin**, for a size of 1. Chamfer and round volumes, then faces, edges and vertices. scx meets every volume below to 1e-10 relative.
+
+| Body | Rim | Chamfer | Round | Pin | scx |
+|---|---|---|---|---|---|
+| bar alone (11570.796326795) | either | 11544.616624914 | 11559.660201210 | 7, 15, 10 | the same |
+| slot, seam far (16283.185307180) | either | 16258.185307180 | 16272.455215350 | 8, 18, 12 | the same |
+| slot, seam down y = -10 | y = 10 | the same | the same | 8, 17, 11 | the same |
+| | y = -10 | 16258.185307180 | 16272.455215350 | refused `NoRoom` | 8, 18, 12 |
+| slot, seam down y = +10 | y = -10 | the same | the same | 8, 17, 11 | the same |
+| | y = 10 | the same | the same | 8, 17, 11 | 8, 18, 12 |
+| post in two halves | either | the same | the same | 10, 21, 13 from 8, 16, 10 | 10, 20, 12 from 9, 17, 10 |
+
+- *8, 18, 12 against 8, 17, 11* is not the seam's vertex staying. The asked rim's cusp has the post's seam in it, and PF915's turn moves that seam away to x = 15, y = 0. There it has an edge and a vertex of its own on the foot. The pin leaves it in the cusp. The solid is the same.
+- *The two halves* are made differently: scx's body is cut through by an imprint, which cuts the post's cap too. The pin also leaves a small extra face on the post's wall above the blend, and scx makes none.
+- *The pin's refusal* is `bug:rim-refused-where-seam-is-at-its-cusp` (12).
+
+The wall of `tests/run_on.rs`, a line into a tangent arc of radius 5, was refused as well and builds now. What the pin takes off it (7, 15, 10): chamfers of 0.5, 1 and 2 take 1.397462735, 5.824944560 and 24.559762658, and rounds 0.587258811, 2.430845275 and 10.169016143. scx's test holds the rounds to their closed form, with the wall as a cylinder and as NURBS.
+
+**Corpora.** Four rows of `blend_replay` move, all `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material` from `End(RunsOut)`: 0.5 is built to truth, 0.45 and 0.48 are built Sampled, and 0.42 is refused later, as `RibTrace`. No row of `fillets` moves because of this. Two of its groove rows were behind in the count file and are corrected on their own.
+
+**PF947.** At 0.42 and 0.418 the round's first end rib is 0.0034 mm long, from a tangent end. The march stalls 0.00115 mm short of that end, where the normals are under 1e-3 rad apart, and the closing chord is tried only within an eighth of the rib. With that widened to half in an experiment the rib closes, and the round is refused further on, `Unrolled` at a `Cap`. The pin builds both: 47605.603623754 at 0.42 (0.600700334 off) and 47605.609407661 at 0.418 (0.594916426 off), each 9, 23, 16, and its check passes. So it is a parity gap.
+
+**Sampled.** Only `RibTangentEnd`, a tag already in use: one rib on the bar and two on the slots for a round of 0.1, and the upright rounds of 0.45 and 0.48. Rounds of 0.5, 1 and 3 and all chamfers owe nothing.
+
+**Cost** (release, `instructions:u`, one pinned core, best of 3, op only, 1e6 instructions). scx is the mean of ten blends, the pin one blend less its set-up. Before is main at 536c5fb64, which refuses every one of these.
+
+| Body | Section | Pin | Before | Now | Now / pin |
+|---|---|---|---|---|---|
+| bar 50 long | chamfer of 1 | 34.7 | 44.9 | 91.6 | 2.6 |
+| | round of 1 | 655.9 | 45.0 | 97.0 | 0.15 |
+| bar 4.5 long | chamfer of 1 | 36.9 | 43.6 | 89.0 | 2.4 |
+| | round of 1 | 598.2 | 43.8 | 94.2 | 0.16 |
+| upright | round of 0.45 | 3711.0 | 47.6 | 149.7 | 0.04 |
+| | round of 0.48 | 3681.9 | 47.7 | 155.3 | 0.04 |
+| | round of 0.5 | 3746.2 | 47.6 | 112.5 | 0.03 |
+
+Refused still:
+
+| Body | Section | Pin | Before | Now | Now / before |
+|---|---|---|---|---|---|
+| bar 4.35 long | chamfer of 1 | 358.2 (refused) | 43.6 | 67.4 | 1.55 |
+| | round of 1 | 1473.9 (refused) | 43.7 | 67.5 | 1.55 |
+| bar 4.3 long | chamfer of 1 | 358.2 (refused) | 43.1 | 67.5 | 1.56 |
+| | round of 1 | 1469.0 (refused) | 43.2 | 67.6 | 1.56 |
+| upright | round of 0.42 | 3107.0 (built) | 48.2 | 95.8 | 1.99 |
+
+The chamfer is in 13. Over the corpora nothing else moves: all of `blend_replay` goes from 656.94e9 to 658.59e9, which is the four uprights with their harness (1.68e9, to the noise), and all of `fillets` from 2176.61e9 to 2176.49e9.
+
+**Tests.** `tests/bend_ends.rs`: the bar, the slot with the seam in three places and the post in two halves, at four sizes by both sections, each a solid under the contract with its closed form's volume; the reach, just inside and just outside; and one body for each condition failing, with the answer it had before. Those are a rim that turns at the vertex, one that runs on into a concave edge, one that runs on between other faces, and one whose part widens past the vertex. The upright at 0.45 and 0.5 is held to the pin's volumes, and 0.418 and 0.42 to their refusal. Three older tests held a refusal that is gone, and were changed: the wall of `run_on.rs`, the line onto a NURBS round in `plan.rs` (now two tests, one for a hollow round that is still refused), and the end with no seam in `turned_over_sides.rs`, which asks the arc alone now (PF939).
+
+Of the pin's tests, `round_runs_out_past_its_side_edge.rs` (#3063) is in `blend_replay` already. Its `the_edges_at_the_grazing_crossing_lie_on_their_faces` is not ported as a test of its own: scx's contract holds the edges of each body it builds to their faces. `round_ending_at_a_slight_bend.rs` (#16908), an end a few degrees off tangent, is not ported.
