@@ -543,6 +543,74 @@ fn onto_links(
     Ok(ls.iter().filter(|l| l.smooth()).all(linked).then_some(ls))
 }
 
+/// The crossings of smooth seams read at the ends of run `k` of `t` that are in `open` and
+/// meet another link, where another end in `open` meets none (row `PF973`): there
+/// [`onto_links`] reads nothing again, the run ending at a cap beside a tangent edge, yet at
+/// the join the rail rolls on past the seam onto the next link's face as there. Only those
+/// [`roll_on_next`] takes, and not already in `read`; none for any other run.
+#[allow(clippy::too_many_arguments)]
+fn joins_read(
+    body: &Brep,
+    t: &Trace,
+    k: usize,
+    bridged: [bool; 2],
+    open: [bool; 2],
+    read: &[Leave],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Leave>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(Vec::new());
+    };
+    let vertices = ends(body, run.edge())?;
+    let mut linked = [false; 2];
+    for (end, (v, open)) in vertices.into_iter().zip(open).enumerate() {
+        if !open {
+            continue;
+        }
+        let mut link = false;
+        for (j, other) in t.runs().iter().enumerate() {
+            link |= j != k && ends(body, other.edge())?.contains(&v);
+        }
+        if let Some(l) = linked.get_mut(end) {
+            *l = link;
+        }
+    }
+    let unlinked = open.iter().zip(linked).any(|(&o, l)| o && !l);
+    if !unlinked || !linked.iter().any(|&l| l) {
+        return Ok(Vec::new());
+    }
+    // only the linked ends are read: the others take nothing
+    let skip = [0, 1].map(|end| {
+        bridged.get(end).copied().unwrap_or(false) || !linked.get(end).copied().unwrap_or(false)
+    });
+    let ls = match crate::leave::leaves_in(body, run, true, skip, budget, stop) {
+        Ok(ls) => ls,
+        Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let takes = |l: &Leave| {
+        let [a, b] = l.t();
+        linked.get(l.end()).copied().unwrap_or(false)
+            && l.smooth()
+            && !read
+                .iter()
+                .any(|r| r.rail() == l.rail() && r.end() == l.end())
+            && vertices.get(l.end()).is_some_and(|&vertex| {
+                let at = Crossing {
+                    t: 0.5 * (a + b),
+                    end: l.end(),
+                    vertex,
+                    onto: l.onto(),
+                    rail: l.rail(),
+                };
+                roll_on_next(body, t.runs(), k, at).is_some()
+            })
+    };
+    Ok(ls.into_iter().filter(takes).collect())
+}
+
 /// The plan of a blend (the module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -1059,6 +1127,10 @@ fn plan_body(
                     if let Some(on) = rolled {
                         ls = on;
                     } else if let Some(cause) = unsettled {
+                        if !neighbours && matches!(cause, TraceError::NoCrossing { .. }) {
+                            let more = joins_read(body, &t, k, bridged, open, &ls, budget, stop)?;
+                            ls.extend(more);
+                        }
                         overflows.push(Overflow::Unsettled {
                             chain: index,
                             run: k,

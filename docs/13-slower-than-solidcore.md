@@ -496,6 +496,25 @@ eleven calls less one, less eleven loads less one, over ten (the difftest's and 
   profile in research 88 (PF511's measurement), so it would serve both.
 - Follow-up: none yet.
 
+### A cap at a slant and a join past a smooth crossing (PF973, 2026-12-04)
+
+Instructions of the operation alone, main c870b6d1f against branch `pf973`, on the leaning block (chamfer 1). scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| lean 4, the round's edge and the wall's | 330.0M | 444.3M, refused | 1388.5M, built | 4.2 |
+| lean 0.1, the same | 308.6M | 544.0M, refused | 2189.2M, built | 7.1 |
+| lean −4, the top's edge and the round's | 386.5M | 655.9M, refused | 2005.1M, built | 5.2 |
+| lean −0.1, the same | 370.8M | 583.9M, refused | 2211.0M, built | 6.0 |
+
+**Where the time goes.** A flat profile of lean 0.1 puts about 60% in interval series products (`blend::net::ser`
+and `patch::Jet2` multiplication, `interval::point_times`), the blend net's certificate, as in PF936 and PF939. No call
+graph was taken, so the split between the cap's cut and the rails is not known.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF973 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -536,6 +555,22 @@ its ends, where the bar's is refused as its end is cut (`RunOut`). No profile wa
 
 **Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
 this table, and is built since PF947.
+
+### A join read before a refusal (PF973, 2026-12-04)
+
+Instructions of the whole case, main 0083992c2 against branch `pf973`.
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `18823-chain-and-wall-window-…-bands-overlap-refused`, four sizes (s1p75, s1p8, s1p9, s1p95) | 0.605G to 0.606G | 0.618G to 0.619G | +2.1% to +2.3% |
+
+**Where the time goes.** The run ends on a cap at one end and a link at the other, so the planner now reads the
+linked end's crossing with seams. Nothing it reads is kept, and the case is refused later as before. The read was
+over both ends at first (+4.4%). It now covers only the linked end.
+
+**Ideas left.** Ask `roll_on_next` before the read, which needs the crossing it reads. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF973 as built".
 
 ### A round that ends a few microns past a crease (PF947, 2026-12-04)
 
