@@ -7,6 +7,7 @@ license.workspace = true
 version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 # The tangency of the faces across an edge: a move that would break it touches a blend (LO4).
@@ -37,3 +38,8 @@ scx-stitch = { path = "../scx-stitch" }
 
 [lints]
 workspace = true
+
+# One test program for every file of tests/ (tests/all.rs; `cargo xtask test-list` rewrites it).
+[[test]]
+name = "all"
+path = "tests/all.rs"
