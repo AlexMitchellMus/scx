@@ -213,7 +213,8 @@ idle. Three long tests were split by their own case axis, with every case and to
   `diff!(name, pin_defect = d, shard = (i, n, "seed"), ...)`: shard `i` of `n` judges every
   `n`-th input of the pool the whole test drew (seeded by the whole test's name, so the pool, the
   checks and the tolerance are unchanged; `Applies::Disagreeing` is decided per input, so it
-  too is unchanged). Each is eight shards (`poly_from_roots_0..7`, `nurbs_elevate_0..7`). Each
+  too is unchanged). `poly_from_roots` is eight shards (`poly_from_roots_0..7`), `nurbs_elevate` sixteen
+  (`nurbs_elevate_0..15`, TB7: its longest shard was the difftest's tail after the Boolean corpus). Each
   shard still asserts the defect applies to some input of its own. The slow-test skip of
   `diff --changed-since` matches by substring and so still skips every shard.
 
