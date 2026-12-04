@@ -21238,3 +21238,91 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `trim_null_segment`: not needed.
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
+
+## surface port slice 6 as built (12-04)
+
+The pin's `surface/extend.rs` constructions (`Local`), which are Tangent, Curvature and Ruled past one side, are now ported into `scx_nurbs_surface::extend_exact`. This reverses 78 LO1 under parity first (ruled 12-04). The distance solve stays with local-make's `scx_surface::extend_by_distance`.
+
+**API.** `SideRows::of(surface, side)` reads the rows at a side once. The solve asks it many steps.
+
+`SideRows` has these methods:
+- `least_step()`;
+- `range()`;
+- `end()`;
+- `grown(ExactContinuity, e)`, which gives a `Growth`:
+  - `Grown(SideExtension { surface, extension, source })`;
+  - `WeightNotPositive`;
+  - `Unproved`, which is the pin's `made`, returning `(None, INF)`;
+- `has_product_form()`;
+- `ruled_product(e)`.
+
+`ExactContinuity` is the pin's `Continuity`: Natural, Tangent, Curvature and Ruled. A solve takes a mode by passing it through.
+
+**Probes against the pin.** 93 cases were run through the pin's `extended_by_distance`:
+- three nets: a polynomial bicubic-by-quadratic patch, a rational one, and a rational one whose end weight ratios differ along the side;
+- each of the four sides;
+- Tangent, Curvature and Ruled;
+- distances 0.3, 2.5 and 9.
+
+The pin refuses 15 of the 108 asks, all as not exact. In each case that remains, scx's `grown` (or `ruled_product`, where the pin's solve took the product form) was given the pin's solved step. The knots match exactly. The control points match within 4.7e-16 of the net's size, and 70 of the 93 match bit for bit. The rounding bounds (`extension`, `source`) match the pin's to the last digit or two.
+
+**Natural.** Natural is `NurbsSurface::extended`, the one continuation in scx. `grown` routes it there after the same least-step check. Its `extension` bound is `None`: `NurbsCurve::extended` does not bound its rounding, whereas the pin's natural carries a local-frame bound. A solve that holds the extension bound to `1e-6 d`, as the pin's does, has none to hold for Natural. That gap is owed to the Natural port, not to this slice.
+
+**Arithmetic.** Each construction follows the pin line by line, with its rounding bounds (`err`, `err_w`, `frame`): `mirrored_by`, `mirrored`, `mirror`, `reflection`, `ruled`, `exact_leg`, `ruled_product`, `times`, `product_knots`, `product_source_bound`, `origin_diameter`, `frame_bound`, `least_step`, `merge_scale` and `knot_fixup_preserves`.
+
+Three operations are built differently:
+- **Knot insertion** (`with_knot`) and the **Bezier cut** across (`bezier_pieces`) run on each row as a `NurbsCurve<4>` of homogeneous points: Boehm's insertion, interior knots inserted up to `q`. The pin builds a net, or uses `decompose_bez`. Both give the same curves to rounding.
+- **The Bernstein product matrix** is `scx_nurbs::bezier::product_matrix`, which is new and public. It is the band of the elevation matrix.
+- **A low side** is read on the surface `reversed` (exact negation), as the pin's `Local::reverse` does, and turned back after.
+
+**Deviations.**
+- The product form is allowed up to scx's `MAX_DEGREE` of 31; the pin's limit is 17.
+- `row_origins` does not refuse a weight that is not positive, because scx surfaces have positive weights.
+- `interior_knots` does not refuse a knot past multiplicity `q`, because `KnotVector` already refuses one.
+- `keeps` is not needed: `joined` copies the source rows, and the tests check them bit for bit.
+- The sliver refusal, `ExtendCause::Sliver { reached }`, names the extension parameter it reached as a parameter. The pin names it as a distance: `bug:extend-sliver-names-parameter`, under Suspected.
+
+**New refusals.** The new `ExtendCause` variants are:
+- `NetTooSmall`;
+- `NotClamped`;
+- `NotPositive { step }`;
+- `BelowLeastStep { step, least }`;
+- `Sliver { reached }`;
+- `AcrossNotClamped`.
+
+`TooDeep` now also covers `MAX_MIRROR_STEPS`, which is the pin's `MAX_STEPS` of 4096.
+
+**Rows.** 45 ledger rows changed:
+- `Local::*` and the module helpers: ported, `scx_nurbs_surface::extend_exact`.
+- `Local::reverse`: replaced by `to_high`.
+- `Local::as_net` and `keeps`: not-needed.
+- `Local::natural`: partial, with no bound.
+- `Local::product_rounding`: retargeted. Its bulk target, `scx_algo::bernstein::product_rounding`, is a different function of the same name.
+
+Three `nurbs::geom` rows are corrected to their private ports in `skin::rails`. They are partial, because a shared port belongs to the nurbs area:
+- `dist_pt_line_seg_tol`;
+- `isect_line_line`;
+- `cpts_are_colinear_tol`.
+
+The `analytic`, `ball`, `blend`, `measure` and `sides` rows of `surface::extend` keep their mapping to `scx_surface::extend`. They extend an analytic, a ball patch or a blend by its definition, which scx does in `extend`. A row-by-row audit of them is still owed.
+
+**`nurbs::geom` rows mapped to a bare `scx_num`, for routing.** These rows (area nurbs, state replaced) name the crate `scx_num` and no function in it:
+
+`ColinearDim::flag`, `Interval::new`, `LineSeg::new`, `MinMaxBox::diagonal`, `MinMaxBox::new`, `Rectangle::new`, `cpt_reflect`, `dist_cpolygon`, `dist_cpt_cpt`, `dist_cpt_cpt_homo`, `dist_perp_pt_line_seg_tol`, `dist_polygon`, `dist_pt_inf_line`, `dist_pt_pt`, `dist_signed_pt_plane`, `dist_sq_pt_pt`, `grow`, `isect_line_plane`, `matrix4`, `net_bbox`, `normalize`, `plane_pt_normal_to_implicit`, `polygon_bbox`, `project_pt_line`, `project_pt_plane`, `rotation_matrix_about_axis`, `transform_matrix_from_axes`, `vectors_angle`, `vectors_cos_angle`.
+
+Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other names. Rows in other areas whose `scx_num` target names no function were counted but not routed: algo 5, bodyq 5, boolean 12, core 14, curve 2, make 33, mesh 5, num 25, nurbs 106 (these 29 among them) and ops 46.
+
+**Tests.** The new tests are in `crates/scx-nurbs-surface/tests/extend_exact.rs`:
+- `the_source_net_is_kept_bit_for_bit_and_the_end_knot_moves_by_the_step`
+- `tangent_is_c1_and_curvature_c2_across_the_side`
+- `ruled_is_straight_along_the_end_tangent`
+- `a_tangent_step_past_the_rows_range_mirrors_in_steps`
+- `a_low_side_is_the_high_side_of_the_surface_turned`
+- `natural_is_the_surface_continued`
+- `ruled_past_the_rows_reach_is_the_product_form`
+- `steps_not_positive_or_below_the_least_step_are_refused`
+- `an_unclamped_side_is_refused`
+
+The error table test also lists the new causes. No tests were removed.
+
+Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
