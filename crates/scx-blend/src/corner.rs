@@ -56,6 +56,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod quadric_ball;
+mod support_ball;
 mod swept;
 
 use core::fmt;
@@ -590,6 +591,14 @@ pub fn classify(
                 route => route,
             },
         },
+        // three equal convex rounds beside a straight tangent seam of a plane into a cylinder
+        // (row `PF2`, #19092): the pin's support change ([`support_ball`]), a torus about the
+        // cylinder's axis and a sphere
+        CornerKind::Meet { bend: Some(_) }
+            if blended.len() == 3 && support_ball::takes(body, plan, asks, corner) =>
+        {
+            CornerRoute::Built(CornerEvent::Ball)
+        }
         CornerKind::Meet { bend: Some(_) } if blended.len() == 3 => closed(CornerEvent::Ball, 0),
         CornerKind::Meet { bend: Some(_) } if all_chords(plan, asks, blended) => {
             chord_corner(body, plan, asks, corner, opts)
@@ -4388,7 +4397,8 @@ pub(crate) fn apex(
 /// `BL13`), the torus instead ([`suitcase_ball`]); where four supports' inner planes meet
 /// on one ridge, two spheres and the round along it ([`ridge_ball`], row `BL29c`): one
 /// builder for all, read from the radii and the supports. Three rounds beside curved faces are
-/// [`quadric_ball`]'s.
+/// [`quadric_ball`]'s, and three beside a plane's tangent seam into a cylinder
+/// [`support_ball`]'s.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ball(
     body: &Brep,
@@ -4401,6 +4411,9 @@ pub(crate) fn ball(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CornerFace>, CornerError> {
+    if let Some(faces) = support_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
+        return Ok(faces);
+    }
     if let Some(face) = quadric_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
         return Ok(vec![face]);
     }
