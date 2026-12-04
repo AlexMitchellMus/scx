@@ -204,6 +204,30 @@ times solidcore.
 **Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
 "PF717 as built".
 
+### The cusp Roll-over on a cone (PF901 group 8, 2026-12-04)
+
+scx `pf901g8` (main 9ebfdcf32 merged). Solidcore's figure is "PF22 as built"'s in research 88. Instructions of
+the one blend call, user mode, one thread: the fillets difftest (`t_fillets::fillets_corpus_progress`) with
+`SCX_FILLETS_ONLY=22151`, less the same run without the call.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| `22151-fillet-wing-cusps-tangent-chain-r2#5` | 10.106G | 21.168G | 2.09 |
+
+On main it was refused, at 1.733G.
+
+**Where the time goes.** Not split by stage. In a profile of the whole test run on the case, the largest single
+item (about a quarter of the samples) is the series arithmetic that certifies a span of the round
+(`scx-surface/src/blend/net/ser.rs`), and most of the rest is interval products. The body has two second-pass
+chains, one at each cusp, and each is marched along the first pass's round and a cone toward a tangent end,
+where the certified steps shorten.
+
+**Ideas left** (estimates, not tried). Fewer spans near the tangent end: the closing piece is tried each time
+the distance halves (research 88, "PF22-e as built"). Cheaper series for a cylinder and a cone, whose offsets
+are closed forms.
+
+**Follow-up:** none filed; the speed work comes after parity.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -226,6 +250,7 @@ the blend is refused.
 **Follow-up:** PF840. The measurements are in research 88, "PF841 as built". Three more cases rose by 1.3% to
 2.0% with it, `report-fillet-concave-arc-and-front-top-edge-together` r5, r7 and base. PF791 refuses them sooner,
 and they now cost less than half of what they did before.
+They build since PF901 group 8, at 0.60 to 0.76 of solidcore's cost.
 
 ### Rails that end at a spine's knots (PF791, 2026-12-04)
 
