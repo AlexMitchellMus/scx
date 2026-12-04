@@ -6,6 +6,7 @@ use core::fmt;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_surface::ProceduralError;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
 use crate::size::SizeError;
@@ -256,6 +257,15 @@ pub enum TraceError {
         /// The unasked edge that runs on from `edge`.
         next: EdgeId,
     },
+    /// The pin's support for a closed chamfer on an offset (research 88 `PF960`) is not proved
+    /// within the offset's bound: no net of up to its most spans is, or the certificate ran
+    /// out ([`scx_surface::Offset::closed_chamfer_support`]).
+    Support {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: ProceduralError,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -280,6 +290,7 @@ impl TraceError {
             | Self::Size { .. }
             | Self::ContinuesTangentially { .. } => ErrorKind::Refused,
             Self::Blend { cause } => cause.kind(),
+            Self::Support { cause, .. } => cause.kind(),
             Self::Osculating { .. }
             | Self::KnifeEdge { .. }
             | Self::NoFoot { .. }
@@ -336,6 +347,7 @@ impl TraceError {
             Self::Undecided { .. } => "trace_undecided",
             Self::RollOn { .. } => "trace_roll_on",
             Self::ContinuesTangentially { .. } => "trace_continues_tangentially",
+            Self::Support { .. } => "trace_support",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -434,6 +446,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the rail along the edge rolls on across the boundary edge where \
                  the edge continues tangentially into the next edge, which is not asked"
+            ),
+            Self::Support { cause, .. } => write!(
+                f,
+                "no support for the chamfer along the closed edge is proved within the \
+                 offset's bound: {cause}"
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),

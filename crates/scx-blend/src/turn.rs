@@ -13,7 +13,7 @@
 //! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled |
 //! | `blend_corner::exact_mitre_curve`, then the same march, for two chamfers whose faces are analytic | [`exact_mitre`] with [`section`] (row `PF901`): the closed form the two surfaces meet in, else the march |
 //! | `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs`): two chamfers that share no support, each ending on the seam they share and on one of the other's supports | [`stepped_mitre`] (row `PF528`), where one is analytic and the other a net |
-//! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | refused at the route ([`closes`]): row `BL22b`'s |
+//! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | [`exact_side_turn`] for two analytic rounds (row `NP1`), [`stepped_mitre`] for an analytic chamfer and a net whose side face is a plane (row `PF962`); else refused at the route ([`closes`]): row `BL22b`'s |
 //!
 //! **Why the nets.** A procedural blend face evaluates as its net (the face *is* the net, the
 //! net's gap to the true blend being the face's own recorded bound), so a curve certified on
@@ -85,7 +85,8 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 /// here: the two rails beside the sharp edge leave their supports at one point, and the two
 /// faces are either both nets ([`net_mitre`], as [`closes`] reads it) or both analytic, one
 /// of them a cone or a plane ([`exact_mitre`], row `PF901`). A net with an analytic
-/// face has no solve where they share a support; where they share none, [`stepped`] takes it.
+/// face is [`stepped`]'s where they share none, or share a curved one with their side rails
+/// apart and the net's side face a plane; it has no solve where they leave at one point.
 pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| {
         s.close
@@ -129,10 +130,24 @@ pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
     })
 }
 
-/// Whether the turn at `corner` is [`stepped_mitre`]'s (row `PF528`): a [`crossed`] one of
-/// an analytic chamfer and a net, whose supports beside one of the two other edges are one
-/// surface and beside the other are the net's plane.
+/// Whether the turn at `corner` is [`stepped_mitre`]'s: an analytic chamfer's and a net's,
+/// whose supports beside one of the vertex's other edges are one surface and beside the other
+/// are the net's plane (row `PF528`, a [`crossed`] turn), or which share a curved support and
+/// whose rails leave apart across the one sharp edge, the net's side face a plane (row
+/// `PF962`).
 pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    if let Some(s) = sides(body, plan, corner) {
+        let plane = |f: &FaceId| {
+            body.face(*f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        let net_side = match &s.exact {
+            [Some(e), None] if chamfer(e) => &s.side[1],
+            [None, Some(e)] if chamfer(e) => &s.side[0],
+            _ => return false,
+        };
+        return !s.close && s.shared[0] == s.shared[1] && !plane(&s.shared[0]) && plane(net_side);
+    }
     let [a, b] = corner.blended() else {
         return false;
     };
@@ -2310,8 +2325,9 @@ fn exact_side_turn(
 }
 
 /// The parameter where the net's rail `curve` first meets `cut` over `over`, from its `from`
-/// end; every meeting there is isolated ([`scx_surface::intersect_curve`]), so the first is
-/// proved. `None` where it meets none, or runs along it.
+/// end, and whether it meets it there alone; every meeting is isolated
+/// ([`scx_surface::intersect_curve`]), so both are proved. `None` where it meets none, or runs
+/// along it.
 #[allow(clippy::too_many_arguments)]
 fn first_meeting(
     curve: &Curve,
@@ -2321,20 +2337,21 @@ fn first_meeting(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, Point3)>, CornerError> {
+) -> Result<Option<(f64, Point3, bool)>, CornerError> {
     let hits = scx_surface::intersect_curve(curve, &over, cut.0, &cut.1, res, budget, stop)
         .map_err(|e| match e {
             SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
             SurfaceError::Stopped => CornerError::Stopped,
             _ => CornerError::Shape,
         })?;
-    let mut first: Option<(f64, Point3)> = None;
+    let once = hits.len() == 1;
+    let mut first: Option<(f64, Point3, bool)> = None;
     for h in hits {
         let CurveSurfaceHit::Point { t, point, .. } = h else {
             return Ok(None);
         };
-        if first.is_none_or(|(u, _)| (t - from).abs() < (u - from).abs()) {
-            first = Some((t, point));
+        if first.is_none_or(|(u, ..)| (t - from).abs() < (u - from).abs()) {
+            first = Some((t, point, once));
         }
     }
     Ok(first)
@@ -2353,10 +2370,17 @@ fn first_meeting(
 ///   chamfer runs on to its own rail's end, cut by the plane;
 /// - the seam is the two faces' march from `p` to `q` ([`march_rounds`]), sampled.
 ///
+/// Where the two share their curved support and their side rails reach the sharp edge apart
+/// (row `PF962`, the pin's `FilletXSideFace` end), the solve is the same but for `p`: the
+/// rails on the shared face cross there once, within the zone (two crossings, or none, are
+/// refused), and both end at `p`, so the net ends on the seam alone ([`FaceEnd::Rounded`]).
+/// The analytic chamfer is cut by the net's side plane as above.
+///
 /// # Errors
 ///
 /// [`CornerError::Apart`] where either rail of the net misses the analytic chamfer (within
-/// the trace, for the one run on), the analytic one's rail does not reach `p`, or its cut by
+/// the trace, for the one run on), meets it more than once on a shared support, the analytic
+/// one's rail does not reach `p`, or its cut by
 /// the plane has no closed form through its two ends; [`CornerError::Trace`] where the march
 /// finds no seam; [`CornerError::Faces`], [`CornerError::NotNet`], [`CornerError::Shape`],
 /// [`CornerError::Trim`], [`CornerError::Pcurve`], [`CornerError::Exhausted`] and
@@ -2400,20 +2424,30 @@ pub(crate) fn stepped_mitre(
     } else {
         net_box.x_max()
     };
-    let past = Extent1d::new(from.min(far), from.max(far))
-        .filter(|o| o.length() > 0.0)
+    // on a support they share (row `PF962`) the two rails cross on it, over the net rail's
+    // run; else the net's rail runs on past its own support's edge
+    let shared = e_one.face == n_one.face;
+    let past = if shared {
+        n_one.over
+    } else {
+        Extent1d::new(from.min(far), from.max(far))
+            .filter(|o| o.length() > 0.0)
+            .ok_or_else(|| apart(n_one.curve.point(from), low))?
+    };
+    let (tp, p, once) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
         .ok_or_else(|| apart(n_one.curve.point(from), low))?;
-    let (tp, p) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
-        .ok_or_else(|| apart(n_one.curve.point(from), low))?;
+    if shared && !once {
+        return Err(apart(n_one.curve.point(from), low));
+    }
     let (te, d) = rail_foot(&e_one, p, budget, stop)?;
-    if !(d <= reach) {
+    if !(d <= if shared { res.zone().mm() } else { reach }) {
         return Err(CornerError::Apart { gap: d });
     }
     let te = in_run(&e_one, te);
     // the net's rail on the plane, back to the chamfer
     let start = end(&n_plane, at_n.2);
     let own = e_own.curve.point(end(&e_own, at_e.2));
-    let (tq, q) = first_meeting(
+    let (tq, q, _) = first_meeting(
         &n_plane.curve,
         n_plane.over,
         start,
@@ -2449,29 +2483,42 @@ pub(crate) fn stepped_mitre(
         on_face: None,
         sampled: Some(Arc::clone(&sampled)),
     };
-    let run_on = Extent1d::new(from.min(tp), from.max(tp))
-        .filter(|o| o.length() > 0.0)
-        .ok_or(CornerError::Shape)?;
-    // its piece run on, on the support it trims: proved to lie on it, the two being one
-    // surface only within the tolerance
-    let one = body
-        .face(e_one.face)
-        .ok_or(CornerError::Faces)?
-        .surface()
-        .clone();
-    let (on_face, gap) =
-        crate::geom::dropped(&n_one.curve, &one, run_on, reach, res, budget, stop)?;
-    let ribs_n = Box::new([
-        seam(on_n),
-        Rib {
+    let net_end = if shared {
+        FaceEnd::Rounded {
+            vertex: v,
+            slot: 0,
+            rib: seam(on_n),
+        }
+    } else {
+        let run_on = Extent1d::new(from.min(tp), from.max(tp))
+            .filter(|o| o.length() > 0.0)
+            .ok_or(CornerError::Shape)?;
+        // its piece run on, on the support it trims: proved to lie on it, the two being one
+        // surface only within the tolerance
+        let one = body
+            .face(e_one.face)
+            .ok_or(CornerError::Faces)?
+            .surface()
+            .clone();
+        let (on_face, gap) =
+            crate::geom::dropped(&n_one.curve, &one, run_on, reach, res, budget, stop)?;
+        let run_on = Rib {
             grown: None,
             curve: n_one.curve.clone(),
             over: run_on,
             on_blend: n_one.on_blend.clone(),
             on_face: Some(on_face),
             sampled: None,
-        },
-    ]);
+        };
+        FaceEnd::SideCut {
+            vertex: v,
+            slot: 0,
+            face: e_one.face,
+            ribs: Box::new([seam(on_n), run_on]),
+            cut_first: j == 0,
+            off: [None, Some(gap)],
+        }
+    };
     let aim = PcurveAim::within(res.approx().mm());
     let (on_blend, fitted) = match fit_pcurve(&cut, &fe.surface, cut_over, aim, res, budget, stop) {
         Ok(PcurveFit::Fitted(fit)) => (fit.curve(), Some(fit.bound)),
@@ -2515,15 +2562,12 @@ pub(crate) fn stepped_mitre(
     let edge = f.edge;
     let rail = f.rails.get_mut(1 - j).ok_or(CornerError::Faces)?;
     trim(body, rail, at_n.2, tq, res, edge)?;
+    if shared {
+        let rail = f.rails.get_mut(j).ok_or(CornerError::Faces)?;
+        trim(body, rail, at_n.2, tp, res, edge)?;
+    }
     let slot = f.ends.get_mut(at_n.2).ok_or(CornerError::Faces)?;
-    *slot = FaceEnd::SideCut {
-        vertex: v,
-        slot: 0,
-        face: e_one.face,
-        ribs: ribs_n,
-        cut_first: j == 0,
-        off: [None, Some(gap)],
-    };
+    *slot = net_end;
     Ok(())
 }
 

@@ -905,8 +905,9 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// ([`crate::turn::chord_turn`]) mitre on the curve they meet in: two nets' (row `BL9n`) or
 /// two analytic faces' (row `PF901`). An analytic face and a net that share no support, two of
 /// their supports lying on one surface, end on the seam they share and a cut each
-/// ([`crate::turn::stepped`], row `PF528`). The rest (a turn on curved supports whose
-/// rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
+/// ([`crate::turn::stepped`], row `PF528`); on one curved support with their side rails
+/// apart, the analytic one is cut by the net's side plane (row `PF962`). The rest (a turn on
+/// curved supports whose rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
 fn chord_corner(
