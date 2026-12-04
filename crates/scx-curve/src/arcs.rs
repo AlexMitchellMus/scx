@@ -23,8 +23,10 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
 use scx_num::ring::Ring;
+use scx_num::trig::Ranged as _;
 use scx_num::trig::Trig;
 use scx_nurbs::Approach;
 
@@ -703,9 +705,9 @@ impl Arcs {
         (knots, ctrl)
     }
 
-    /// The parameter of each break in `[lo, hi]`, for tests and poles.
-    #[cfg(test)]
-    pub fn span(self) -> f64 {
+    /// The length of one arc in the parameter.
+    #[must_use]
+    pub const fn span(self) -> f64 {
         self.span
     }
 
@@ -740,9 +742,264 @@ impl Arcs {
     }
 }
 
+/// One arc of a direction whose formula is read past the arc's ends, as a proof over a box
+/// homed on it does ([`Arcs::home`]).
+///
+/// The formulas of two arcs that meet at a break are the same circle's, so the one continued
+/// past the break gives the other's points at another parameter: at `x` arcs past the break,
+/// the point the next arc has at `x / (1 + k x)`, with `k = 2 - sqrt(2)`
+/// (`tau' = (tau - 1) / (tau + 1)`, `psi` turned by a quarter). The two parameters agree to
+/// first order at the break: the parameter is `C1` across it and no more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HomeArc {
+    k: i64,
+    span: f64,
+    /// The breaks the arc ends at; infinite where its formula is the only one past the end.
+    ends: [f64; 2],
+}
+
+/// `2 - sqrt(2)`, enclosed, and wide enough for the rounding of the formulas' constants.
+const BEND: Ivl = Ivl::new(0.585_786_437_626_904, 0.585_786_437_626_906);
+
+/// The formulas' values at a break, from either arc, agree within this share of an arc.
+const AT_BREAK: f64 = 8.0 * f64::EPSILON;
+
+impl HomeArc {
+    /// The direction's parameters of the points this arc's formula has over `x`, with their
+    /// rate by this arc's parameter; `None` where `x` reaches past the next arc.
+    #[must_use]
+    pub fn own(self, x: Ivl) -> Option<(Ivl, Ivl)> {
+        let one = Ivl::from(1.0);
+        let [a, b] = self.past(x);
+        let s = a.max(b);
+        if s == 0.0 {
+            return Some((x, one));
+        }
+        if s > 2.0 || s.is_nan() {
+            return None;
+        }
+        let l = Ivl::from(self.span);
+        let pad = Ivl::new(-AT_BREAK, AT_BREAK);
+        let turned = |w: Ivl| (w / (one + BEND * w) + pad) * l;
+        let [lo, hi] = self.ends;
+        // an end of `x` on the arc stays; one past it moves back towards it
+        let own = |e: f64| {
+            let e = Ivl::from(e);
+            if e.lo > hi {
+                Ivl::from(hi) + turned((e - Ivl::from(hi)) / l)
+            } else if e.lo < lo {
+                Ivl::from(lo) - turned((Ivl::from(lo) - e) / l)
+            } else {
+                e
+            }
+        };
+        let rate = one / (one + BEND * Ivl::from(s)).sqr();
+        Some((Ivl::new(own(x.lo).lo, own(x.hi).hi), Ivl::new(rate.lo, 1.0)))
+    }
+
+    /// The breaks the arc ends at, infinite where its formula continues past the end.
+    #[must_use]
+    pub const fn ends(self) -> [f64; 2] {
+        self.ends
+    }
+
+    /// How far past the arc's ends `x` reaches, in arcs: below its start and above its end.
+    fn past(self, x: Ivl) -> [f64; 2] {
+        let [lo, hi] = self.ends;
+        let l = Ivl::from(self.span);
+        let over = |d: Ivl| if d.hi > 0.0 { (d / l).hi } else { 0.0 };
+        [
+            over(Ivl::from(lo) - Ivl::from(x.lo)),
+            over(Ivl::from(x.hi) - Ivl::from(hi)),
+        ]
+    }
+
+    /// A bound on how far the parameter of a point moves from this arc's formula to the
+    /// direction's own, for the points this arc's formula has over `x`: zero on the arc, and
+    /// at most `k s^2` arcs where `x` reaches `s` arcs past it. Infinite where `x` reaches
+    /// past the next arc.
+    #[must_use]
+    pub fn moved(self, x: Ivl) -> f64 {
+        let [a, b] = self.past(x);
+        let s = a.max(b);
+        if s == 0.0 {
+            return 0.0;
+        }
+        // the next arc ends at `s / (1 + k s) = 1`, past `s = 2`
+        if s > 2.0 || s.is_nan() {
+            return f64::INFINITY;
+        }
+        ((BEND * Ivl::from(s).sqr() + Ivl::from(AT_BREAK)) * Ivl::from(self.span)).hi
+    }
+
+    /// This arc's parameters of the points the direction has over `x`, with a bound on the
+    /// rate of the one by the other there; `None` where `x` reaches past half the next arc.
+    #[must_use]
+    pub fn read(self, x: Ivl) -> Option<(Ivl, f64)> {
+        let [a, b] = self.past(x);
+        if !(a <= 0.5 && b <= 0.5) {
+            return None;
+        }
+        let one = Ivl::from(1.0);
+        let l = Ivl::from(self.span);
+        let further = |s: f64| {
+            let s = Ivl::from(s);
+            ((s / (one - BEND * s) + Ivl::from(AT_BREAK)) * l).hi
+        };
+        let rate = |s: f64| (one / (one - BEND * Ivl::from(s)).sqr()).hi;
+        let [lo, hi] = self.ends;
+        let out = Ivl::new(
+            if a > 0.0 {
+                (Ivl::from(lo) - Ivl::from(further(a))).lo
+            } else {
+                x.lo
+            },
+            if b > 0.0 {
+                (Ivl::from(hi) + Ivl::from(further(b))).hi
+            } else {
+                x.hi
+            },
+        );
+        Some((
+            out,
+            if a > 0.0 || b > 0.0 {
+                rate(a.max(b))
+            } else {
+                1.0
+            },
+        ))
+    }
+
+    /// `x` and the rate `dx`, enclosed with `other`'s formula, with this arc's; `None` unless
+    /// the arcs are one or meet at a break.
+    #[must_use]
+    pub fn carry(self, other: Self, x: Ivl, dx: Ivl) -> Option<(Ivl, Ivl)> {
+        let one = Ivl::from(1.0);
+        let l = Ivl::from(self.span);
+        let pad = Ivl::new(-AT_BREAK, AT_BREAK) * l;
+        // `other`'s parameter as arcs past the break, and this arc's back from them
+        let turned = |w: Ivl| {
+            let d = one - BEND * w;
+            (d.lo > 0.0).then(|| (w / d, one / d.sqr()))
+        };
+        let [lo, hi] = self.ends;
+        if other.k == self.k {
+            Some((x, dx))
+        } else if other.k.checked_sub(1) == Some(self.k) {
+            let (y, r) = turned((x - Ivl::from(hi)) / l)?;
+            Some((Ivl::from(hi) + l * y + pad, dx * r))
+        } else if other.k.checked_add(1) == Some(self.k) {
+            let (y, r) = turned((Ivl::from(lo) - x) / l)?;
+            Some((Ivl::from(lo) - l * y + pad, dx * r))
+        } else {
+            None
+        }
+    }
+}
+
+impl Arcs {
+    /// The arc whose formula a box about `near` is read with ([`Arcs::piece`] from above).
+    #[must_use]
+    pub fn home(self, near: f64) -> HomeArc {
+        let k = self.piece(near, Approach::Above).k;
+        let (first, last) = match self.sweep {
+            Sweep::Turn => (false, false),
+            Sweep::Half => (k <= 0, k >= 1),
+            Sweep::Mobius => (true, true),
+        };
+        HomeArc {
+            k,
+            span: self.span,
+            ends: [
+                if first {
+                    f64::NEG_INFINITY
+                } else {
+                    self.start_of(k)
+                },
+                if last {
+                    f64::INFINITY
+                } else {
+                    self.start_of(k.saturating_add(1))
+                },
+            ],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The point a home arc's formula has past its end is the direction's own at the
+    /// parameter [`HomeArc`] says, both ways and at both ends.
+    #[test]
+    fn an_arc_read_past_its_end_is_the_next_at_another_parameter() {
+        for (a, near) in [
+            (Arcs::turn(1.0), 0.3),
+            (Arcs::turn(7.3), -0.4),
+            (Arcs::half(), 0.2),
+            (Arcs::half(), 0.7),
+        ] {
+            let h = a.home(near);
+            let l = a.span();
+            let home = a.piece(near, Approach::Above);
+            let [lo, hi] = h.ends();
+            for (e, dir) in [(lo, -1.0), (hi, 1.0)] {
+                if e.is_infinite() {
+                    assert_eq!(h.moved(Ivl::from(near + dir * 3.0 * l)), 0.0);
+                    continue;
+                }
+                for i in 0..=40 {
+                    let x = e + dir * l * f64::from(i) / 100.0;
+                    let (c, s) = a.cos_sin(x, home);
+                    // the direction's parameter of that point, by bisection on the angle
+                    let own = {
+                        let (mut p, mut q) = (e, x);
+                        let off = |t: f64| {
+                            let (ct, st) = a.cos_sin(t, a.piece(t, Approach::Above));
+                            dir * (ct * s - st * c)
+                        };
+                        for _ in 0..80 {
+                            let m = 0.5 * (p + q);
+                            if off(m) > 0.0 { p = m } else { q = m }
+                        }
+                        0.5 * (p + q)
+                    };
+                    let moved = h.moved(Ivl::from(x));
+                    assert!((x - own).abs() <= moved + 1e-14, "{x} {own} {moved}");
+                    assert!(moved <= 1.4 * (x - own).abs() + 1e-14, "{x} {own} {moved}");
+                    let next = a.home(e + dir * 0.5 * l);
+                    let (back, rate) = h.carry(next, Ivl::from(own), Ivl::from(1.0)).unwrap();
+                    assert!(back.lo - 1e-14 <= x && x <= back.hi + 1e-14, "{x} {back:?}");
+                    let (out, speed) = h.own(Ivl::from(x)).unwrap();
+                    assert!(
+                        out.lo - 1e-14 <= own && own <= out.hi + 1e-14,
+                        "{own} {out:?}"
+                    );
+                    let inverse = 2.0 / (rate.lo + rate.hi);
+                    assert!(
+                        speed.lo <= inverse + 1e-12 && inverse <= speed.hi + 1e-12,
+                        "{speed:?} {inverse}"
+                    );
+                    let (all, most) = h.read(Ivl::new(own.min(near), own.max(near))).unwrap();
+                    assert!(all.lo - 1e-14 <= x && x <= all.hi + 1e-14, "{x} {all:?}");
+                    assert!(rate.hi <= most * (1.0 + 1e-12), "{rate:?} {most}");
+                    // the rate against a difference of the map
+                    let d = 1e-6 * l;
+                    let (q, _) = h.carry(next, Ivl::from(own + d), Ivl::from(1.0)).unwrap();
+                    let fd = (q.mid() - back.mid()) / d;
+                    assert!((fd - rate.mid()).abs() < 1e-5 * fd, "{fd} {rate:?}");
+                }
+            }
+            assert_eq!(h.moved(Ivl::from(near)), 0.0);
+            assert_eq!(h.read(Ivl::from(near)), Some((Ivl::from(near), 1.0)));
+        }
+        let a = Arcs::turn(1.0);
+        assert_eq!(a.home(0.1).moved(Ivl::from(0.9)), f64::INFINITY);
+        assert!(a.home(0.1).read(Ivl::from(0.45)).is_none());
+        let zero = Ivl::from(0.0);
+        assert!(a.home(0.1).carry(a.home(0.6), zero, zero).is_none());
+    }
 
     #[test]
     fn piece_of_a_huge_parameter_does_not_overflow() {

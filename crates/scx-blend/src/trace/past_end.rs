@@ -17,6 +17,7 @@ use super::{Run, Tracer, placeholder};
 use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Support, rail_curve_closed};
 
 use crate::TraceError;
@@ -107,7 +108,7 @@ fn march_past(
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
     budget.charge(1)?;
     let k0 = tracer
-        .rail_knot(&station)
+        .rail_knot(&station, Approach::Above)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     let leg = tracer.march(&k0, dir, limit, None, budget, stop)?;
     if leg.spans.is_empty() {

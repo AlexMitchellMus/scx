@@ -16,6 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
+use super::breaks;
 use super::rail::{KnotCrossing, KnotLine};
 use super::{Blend, FeetNear, Measure, Size, Station, StationError};
 use crate::Surface;
@@ -480,24 +481,8 @@ pub(super) fn over_met(blend: &Blend, ts: Ivl, side: Approach, x: [f64; 4]) -> R
 /// formula does, so a rail can be traced past a face that fills its patch and be seen to
 /// leave it. Only an interior knot bounds a piece.
 pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
-    let Surface::Nurbs(n) = s else {
-        return true;
-    };
-    let inside = |axis: ParamAxis, m: f64, x: Ivl| {
-        let kv = n.knot_vector(axis);
-        let Ok(span) = kv.span(m, Approach::Above) else {
-            return false;
-        };
-        let k = kv.knots();
-        let d = kv.domain();
-        match (k.get(span), k.get(span + 1)) {
-            (Some(&lo), Some(&hi)) => {
-                (lo <= x.lo || lo <= d.min()) && (x.hi <= hi || hi >= d.max())
-            }
-            _ => false,
-        }
-    };
-    inside(ParamAxis::U, home.x, u) && inside(ParamAxis::V, home.y, v)
+    !breaks::leaves_piece(s, home, Point2::new(u.lo, v.lo))
+        && !breaks::leaves_piece(s, home, Point2::new(u.hi, v.hi))
 }
 
 /// The farthest any point of the enclosure `b` lies from `p`, rounded up.
@@ -584,14 +569,41 @@ pub(super) fn gap_along(
 ) -> Result<f64, Miss> {
     let value = system_over(blend, ts, Approach::Above, home).ok_or(Miss::NoBox)?;
     let [c1, c2] = value(mid)?.ok_or(Miss::NoBox)?.centres;
-    let columns = value(y)?.ok_or(Miss::NoBox)?.columns;
+    // past a home arc's end the surface's own parameter is not the arc's: the run is read on
+    // the arc where its points are, and what they moved by is owed
+    let mut read = y;
+    let mut moved = [0.0_f64; 4];
+    for ((r, m), h) in read
+        .iter_mut()
+        .zip(&mut moved)
+        .zip(breaks::homes(blend, home))
+    {
+        if let Some(h) = h {
+            let (x, _) = h.read(*r).ok_or(Miss::NoBox)?;
+            *m = (Ivl::from(x.hi) - Ivl::from(r.hi))
+                .hi
+                .max((Ivl::from(r.lo) - Ivl::from(x.lo)).hi)
+                .max(0.0);
+            if x == *r {
+                *m = 0.0;
+            }
+            *r = x;
+        }
+    }
+    let columns = value(read)?.ok_or(Miss::NoBox)?.columns;
     let zero = Ivl::from(0.0);
     let mut slope = Vec3::new(zero, zero, zero);
     for (col, dk) in columns.iter().zip(d) {
         let [x, y, z, _] = *col;
         slope = slope + Vec3::new(x, y, z) * dk;
     }
-    let gap = reach(c1 - c2 + slope * steps, Point3::ORIGIN);
+    let mut gap = reach(c1 - c2 + slope * steps, Point3::ORIGIN);
+    for (col, m) in columns.iter().zip(moved) {
+        if m > 0.0 {
+            let [x, y, z, _] = *col;
+            gap = (Ivl::from(gap) + Vec3::new(x, y, z).norm() * Ivl::from(m)).hi;
+        }
+    }
     if gap.is_finite() {
         Ok(gap)
     } else {

@@ -199,6 +199,8 @@ tags! {
         TrimShape = 56, "trim_shape";
         SpineFrame = 60, "spine_frame";
         FootRamp = 62, "foot_ramp";
+        RailMeetings = 100, "rail_meetings";
+        RailEnd = 101, "rail_end";
     }
 }
 
@@ -398,6 +400,8 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TrimShape => OwedKind::TrimShape,
                 Owed::SpineFrame => OwedKind::SpineFrame,
                 Owed::FootRamp => OwedKind::FootRamp,
+                Owed::RailMeetings => OwedKind::RailMeetings,
+                Owed::RailEnd => OwedKind::RailEnd,
             });
         }
     }
@@ -657,6 +661,8 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TrimShape => Owed::TrimShape,
                 OwedKind::SpineFrame => Owed::SpineFrame,
                 OwedKind::FootRamp => Owed::FootRamp,
+                OwedKind::RailMeetings => Owed::RailMeetings,
+                OwedKind::RailEnd => Owed::RailEnd,
             },
         },
     };

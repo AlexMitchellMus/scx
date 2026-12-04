@@ -31,11 +31,10 @@
 //! - **Seam in a run** (PF645, #23106). A collapse's run may hold a vertex its own face's seam
 //!   ends on (a cylinder wall a notch cuts): the seam is carried along its line to the new
 //!   edge, which is cut there.
-//! - **Bitten ring** (PF646, #23106). A rim round a hole cuts has two cycles, one the rail on
-//!   the side, the other the top's rail broken by the hole wall's arcs. The side and the top
-//!   close to the sharp rim as a ring's neighbours do, and the hole wall runs on to the top,
-//!   where its mouth becomes a hole of the top. One bite of one rim only; the top, a plane,
-//!   must still bound a region.
+//! - **Ring with holes** (PF646, PF677, #23106). A rim round that holes cut has a cycle for
+//!   each hole through it alone, and a rail broken by the wall's arcs where a hole lies across
+//!   that rail. The side and the top close to the sharp rim as a ring's neighbours do, and
+//!   each hole wall runs on to the one of them it comes out through ([`mouths`]).
 //! - **Fuse** (LO12). Where a four-run collapse has no meeting pair, or a ring's neighbours'
 //!   section is the whole surface, because the two neighbours are one surface (decided
 //!   exactly on their stored numbers: one plane, one cylinder or one cone, however their
@@ -83,6 +82,8 @@ use scx_surface::Surface;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
 use crate::replace::{NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic};
+
+mod mouths;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -544,6 +545,16 @@ struct LoopEdit {
     new: BTreeMap<usize, Vec<(Ins, Sense)>>,
 }
 
+/// A new loop of `face`, of new edges alone (each by its index in [`Plan::edges`], with its
+/// sense, read the way out).
+#[derive(Debug)]
+struct NewLoop {
+    face: FaceId,
+    /// It goes round the face's first loop and takes its place in the face's loop order.
+    first: bool,
+    uses: Vec<(usize, Sense)>,
+}
+
 /// Everything the draft is given.
 #[derive(Debug, Default)]
 struct Plan {
@@ -559,10 +570,8 @@ struct Plan {
     spokes: BTreeMap<EdgeId, (Curve, Extent1d)>,
     /// New edges: curve, interval, ends.
     edges: Vec<(Curve, Extent1d, [VertexId; 2])>,
-    /// New loops of one closed new edge (its index in `edges` and its sense, read the way
-    /// out): the face, and the loop of it the edge goes round or lies within, whose place it
-    /// takes in the face's loop order when that is the first.
-    loops: Vec<(FaceId, usize, (usize, Sense))>,
+    /// New loops.
+    loops: Vec<NewLoop>,
     /// Plane faces whose new loops must be shown to bound a region, and the face whose
     /// clearance rests on it, if one does ([`clears`]).
     apart: BTreeMap<FaceId, Option<FaceId>>,
@@ -678,7 +687,8 @@ fn plan(
                 b.as_ref()
                     .is_none_or(|b| !b.are_disjoint(&hull, by) && meets_zone(b, by))
             };
-            if within(0.0) {
+            let core = || added.core.as_ref().zip(b.as_ref());
+            if within(0.0) && !core().is_some_and(|(c, b)| c.holds(b, work.tol)) {
                 near.push(f.id());
                 if within(touch) {
                     meets.push(f.id());
@@ -1153,6 +1163,8 @@ fn gap_face(body: &Brep, gone: &BTreeSet<FaceId>, b: Bound) -> Result<FaceId, Lo
 struct Reach {
     parts: Vec<Extent3d>,
     split: bool,
+    /// The middle of a shaft nothing the closure adds or takes off reaches.
+    core: Option<mouths::Core>,
 }
 
 impl Reach {
@@ -1160,6 +1172,7 @@ impl Reach {
         Self {
             parts: vec![b],
             split: false,
+            core: None,
         }
     }
 }
@@ -1251,10 +1264,8 @@ fn close(
     {
         return Err(DeleteUnsupported::Reach { face: b.face }.into());
     }
-    if let [c0, c1] = cycles
-        && let Some(patch) = ring_bitten(work, &gone, [c0, c1], rails, plan)?
-    {
-        return Ok(Reach::whole(patch));
+    if let Some(reach) = mouths::ring(work, faces, cycles, &rails, plan)? {
+        return Ok(reach);
     }
     let [c] = cycles else {
         let mixed = DeleteUnsupported::MixedLoops {
@@ -1409,7 +1420,11 @@ fn banded(
     old: LocalError,
 ) -> Result<Reach, LocalError> {
     match band(work, faces, cycles, plan) {
-        Ok(Some(parts)) => Ok(Reach { parts, split: true }),
+        Ok(Some(parts)) => Ok(Reach {
+            parts,
+            split: true,
+            core: None,
+        }),
         Ok(None) | Err(LocalError::Refused(_)) => Err(old),
         Err(e) => Err(e),
     }
@@ -1721,305 +1736,6 @@ fn spoke_growth(
         out = Some(out.map_or(b, |o| o.union(b)));
     }
     Ok(out)
-}
-
-/// Whether the mouth, a circle, crosses the circle the cylinder `rail` and the plane `top` meet
-/// in, by more than `tol`: decided on the two circles before any section is made. `false` where
-/// the two are not such circles, which the healed plane's loops decide.
-fn mouth_crosses(body: &Brep, mouth: EdgeId, rail: FaceId, top: FaceId, tol: f64) -> bool {
-    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
-    let (Some(Surface::Cylinder(side)), Some(Surface::Plane(plane)), Some(edge)) =
-        (surface(rail), surface(top), body.edge(mouth))
-    else {
-        return false;
-    };
-    let EdgeShape::Curve {
-        curve: Curve::Circle(hole),
-        ..
-    } = edge.shape()
-    else {
-        return false;
-    };
-    let (n, z) = (plane.frame().z().as_vec(), side.frame().z().as_vec());
-    let (big, small) = (side.radius().mm(), hole.radius().mm());
-    if n.cross(z).length() * big > tol {
-        return false;
-    }
-    let off = hole.frame().origin() - side.frame().origin();
-    let d = (off - z * off.dot(z)).length();
-    d < big + small - tol && d > (big - small).abs() + tol
-}
-
-/// A rim round a hole bites (the pin's #23106): one cycle is a rail on one neighbour `A`, the
-/// other runs along a plane `T` and then across the round on the hole's wall `W`, from
-/// junction to junction on `T` and `W`'s own edges. The round closes where `A` meets `T`, a
-/// closed edge that becomes a loop of its own on `T`; the hole's mouth closes on `T` by the
-/// missing arc of `T` and `W`'s meeting, and `T`'s bitten loop is left round the hole. The
-/// junctions lie on that meeting already and stay. `None` for any other gap.
-fn ring_bitten(
-    work: &mut Work<'_, '_>,
-    gone: &BTreeSet<FaceId>,
-    cycles: [&[Bound]; 2],
-    rails: [Option<(Bound, Vec<Bound>)>; 2],
-    plan: &mut Plan,
-) -> Result<Option<Extent3d>, LocalError> {
-    let body = work.body;
-    let (rail, c) = match rails {
-        [Some(r), None] => (r, cycles[1]),
-        [None, Some(r)] => (r, cycles[0]),
-        _ => return Ok(None),
-    };
-    let (rail, rest) = rail;
-    // The last bound of each run: a mouth that crosses the sharp rim is refused on these, before
-    // any list is made.
-    let mut ends = c
-        .iter()
-        .zip(c.iter().cycle().skip(1))
-        .filter(|(x, y)| x.face != y.face)
-        .map(|(x, _)| x);
-    let (Some(x), Some(y), None) = (ends.next(), ends.next(), ends.next()) else {
-        return Ok(None);
-    };
-    let plane = |b: &Bound| {
-        matches!(
-            body.face(b.face).map(scx_brep::Face::surface),
-            Some(Surface::Plane(_))
-        )
-    };
-    // The rim's plane is the run whose loop the ring goes round: the only plane of the two.
-    let (top, wall) = match (plane(x), plane(y)) {
-        (true, false) => (x, y),
-        (false, true) => (y, x),
-        _ => return Ok(None),
-    };
-    let ok = |f: FaceId| {
-        body.face(f).is_some_and(|x| {
-            is_analytic(x.surface())
-                && !matches!(x.surface(), Surface::Sphere(_) | Surface::Torus(_))
-        })
-    };
-    if rail.face == top.face || rail.face == wall.face || !ok(rail.face) || !ok(wall.face) {
-        return Ok(None);
-    }
-    // The junctions: each on one edge of the plane and the wall, which does not move.
-    let mouth_at = |work: &Work<'_, '_>, v: VertexId| -> Result<Option<EdgeId>, LocalError> {
-        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let mut off = vx
-            .edges()
-            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
-            .map(scx_brep::Edge::id);
-        let (Some(s), None) = (off.next(), off.next()) else {
-            return Ok(None);
-        };
-        let f = work.fins(s)?;
-        Ok((f == [top.face, wall.face] || f == [wall.face, top.face]).then_some(s))
-    };
-    let Some(m_top) = mouth_at(work, top.to)? else {
-        return Ok(None);
-    };
-    if mouth_crosses(body, m_top, rail.face, top.face, work.tol) {
-        return Ok(None);
-    }
-    let Some(m_wall) = mouth_at(work, wall.to)? else {
-        return Ok(None);
-    };
-    let Some(runs) = runs_of(c) else {
-        return Ok(None);
-    };
-    let t = usize::from(nth(&runs, 0)?.face != top.face);
-    let (top, wall) = (nth(&runs, t)?, nth(&runs, 1 - t)?);
-    let mouth = if t == 0 {
-        [m_top, m_wall]
-    } else {
-        [m_wall, m_top]
-    };
-    let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
-        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        Ok(vx
-            .edges()
-            .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
-            .map(scx_brep::Edge::id)
-            .collect())
-    };
-    // Inside the runs: the wall's own seams, carried up to the plane.
-    let mut carried: Vec<Carry> = Vec::new();
-    for (i, r) in runs.iter().enumerate() {
-        for (j, b) in r.bounds.iter().enumerate().take(r.bounds.len() - 1) {
-            match off_gap(b.to)?[..] {
-                [] => {}
-                [s] if i != t && work.fins(s)? == [r.face, r.face] => {
-                    carried.push(own_seam(body, i, j, b.to, s)?);
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-    let spoke = match off_gap(rail.from)?[..] {
-        [] => None,
-        [s] if shared_ok(body, plan, s, rail.from)? => Some(own_seam(body, 0, 0, rail.from, s)?),
-        _ => return Ok(None),
-    };
-    let sides = |f: FaceId| -> Result<[scx_brep::ShellId; 2], LocalError> {
-        Ok(body.face(f).ok_or_else(|| absent(f.into()))?.record().sides)
-    };
-    let (f0, f1) = (sides(rail.face)?, sides(top.face)?);
-    if f0 != f1 && f0 != [f1[1], f1[0]] {
-        return Ok(None);
-    }
-    let old = |v: VertexId| -> Result<Point3, LocalError> {
-        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
-    };
-    let corners = work.work_box(&BTreeSet::new())?;
-
-    // The ring where the rail's neighbour meets the plane.
-    let used = bound_use(body, &rail)?;
-    let NewCurve::Pieces(pieces, _) = work.section(used.edge, rail.face, top.face, &corners)?
-    else {
-        return Ok(None);
-    };
-    let p0 = old(rail.from)?;
-    let Some(ring) = closed_near(&pieces, p0)?.filter(|pc| pc.contact != Contact::Tangent) else {
-        return Ok(None);
-    };
-    let plane = work.surface_of(top.face)?.clone();
-    let p = match &spoke {
-        Some(c) => {
-            let Some(p) = work.hit(&c.curve, &plane, p0, &corners)? else {
-                return Ok(None);
-            };
-            p
-        }
-        None => ring.curve.point(ring.curve.invert(p0, None)?.foot().at),
-    };
-    if ring.curve.invert(p, None)?.foot().distance > work.tol {
-        return Ok(None);
-    }
-
-    // The hole's mouth, a closed curve the wall and the plane meet in: its own edges run on
-    // along it across the gap, between the two junctions. A plane meets a cylinder or a cone
-    // in a closed curve only by crossing it.
-    let Some(OpenArc {
-        curve,
-        ivl,
-        flip,
-        turns,
-    }) = open_arc(
-        body,
-        (*nth(&mouth, t)?, top.junction),
-        (*nth(&mouth, 1 - t)?, wall.junction),
-    )?
-    else {
-        return Ok(None);
-    };
-    let mut lifted: Vec<(Point3, &Carry)> = Vec::with_capacity(carried.len());
-    for c in &carried {
-        let Some(q) = work.hit(&c.curve, &plane, old(c.vertex)?, &corners)? else {
-            return Ok(None);
-        };
-        if curve.invert(q, None)?.foot().distance > work.tol {
-            return Ok(None);
-        }
-        lifted.push((q, c));
-    }
-    // The wall's run goes from the plane's junction to its own, the plane's back.
-    let (ends, runs_at) = if flip {
-        ([wall.junction, top.junction], [t, 1 - t])
-    } else {
-        ([top.junction, wall.junction], [1 - t, t])
-    };
-    let Some(mut cuts) = cut_at(curve, ivl, &lifted, ends, runs_at)? else {
-        return Ok(None);
-    };
-    // Past a seam the pieces are taken back by the turns `open_arc` went on, to where the
-    // mouth's edge they run into starts: the parameters then run on and the heal joins them.
-    for cut in cuts.iter_mut().skip(1) {
-        cut.ivl = Extent1d::new(cut.ivl.min() - turns, cut.ivl.max() - turns)
-            .ok_or(LocalDefect::Boundary)?;
-    }
-
-    // The spokes: the rail's, and the wall's seams.
-    let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(rail.from, p)]);
-    moved.extend(lifted.iter().map(|(q, c)| (c.vertex, *q)));
-    let pairs: Vec<(EdgeId, Curve)> = spoke
-        .iter()
-        .chain(&carried)
-        .map(|c| (c.seam, c.curve.clone()))
-        .collect();
-    let prior = placed(plan);
-    let Some(extended) = extend(work, &pairs, &moved, &prior)? else {
-        return Ok(None);
-    };
-    let sense = rail_sense(body, &used, p0, &ring.curve)?;
-    let t0 = ring.curve.invert(p, None)?.foot().at;
-    let Some(whole) = ring
-        .curve
-        .domain()
-        .period()
-        .and_then(|per| Extent1d::new(t0, t0 + per))
-    else {
-        return Ok(None);
-    };
-
-    // Into the plan.
-    let mut patch = enclose(&ring.curve, whole.min(), whole.max())?;
-    for (e, (c, i)) in extended {
-        if let Some(grown) = spoke_growth(body, e, &c, i)? {
-            patch = patch.union(grown);
-        }
-        plan.spokes.insert(e, (c, i));
-    }
-    plan.points.extend(moved);
-    for x in &rest {
-        plan.merges.insert(x.from, rail.from);
-    }
-    let ed = plan.edits.entry((rail.face, rail.lp)).or_default();
-    ed.out.insert(rail.pos);
-    ed.out.extend(rest.iter().map(|y| y.pos));
-    ed.new
-        .entry(rail.pos)
-        .or_default()
-        .push((Ins::New(plan.edges.len()), sense));
-    // The plane's use of the ring runs against the rail's neighbour's, both read the way out.
-    plan.loops.push((
-        top.face,
-        nth(&top.bounds, 0)?.lp,
-        (plan.edges.len(), sense.reversed()),
-    ));
-    plan.edges.push((ring.curve.clone(), whole, [rail.from; 2]));
-    plan.touched.insert(rail.face);
-    for r in &runs {
-        plan.touched.insert(r.face);
-        for b in &r.bounds {
-            let ed = plan.edits.entry((r.face, b.lp)).or_default();
-            ed.out.insert(b.pos);
-        }
-    }
-    // The mouth is one closed meeting again: its own edges join on to the new ones. Where no
-    // seam broke the arc and it went on into the curve's next turn, the edge it runs into is
-    // read there too, so that they run on.
-    plan.open.extend(mouth.iter().copied());
-    let into = *nth(&mouth, if flip { t } else { 1 - t })?;
-    if carried.is_empty()
-        && turns != 0.0
-        && mouth.first() != mouth.last()
-        && !plan.spokes.contains_key(&into)
-    {
-        let edge = body.edge(into).ok_or_else(|| absent(into.into()))?;
-        if let EdgeShape::Curve { interval, .. } = edge.shape() {
-            let on = Extent1d::new(interval.min() + turns, interval.max() + turns)
-                .ok_or(LocalDefect::Boundary)?;
-            plan.spokes.insert(into, (curve.clone(), on));
-        }
-    }
-    let mouth = NewEdge {
-        curve: curve.clone(),
-        cuts,
-        runs: runs_at,
-    };
-    patch = patch.union(mouth.write(&runs, plan)?);
-    // The plane's loops, the ring and the hole's mouth among them, must stand apart.
-    plan.apart.insert(top.face, None);
-    Ok(Some(patch))
 }
 
 /// A ring's rail cut into several edges (#22985): the cycle `c` on one neighbour's loop,
@@ -2635,6 +2351,7 @@ fn span(i: Ivl) -> Result<Extent1d, LocalError> {
 }
 
 /// One run of a cycle: consecutive bounds on one neighbour.
+#[derive(Clone)]
 struct Run {
     face: FaceId,
     bounds: Vec<Bound>,
@@ -4563,20 +4280,25 @@ fn apply(
             })
             .ok_or_else(|| absent((*face).into()))?;
     }
-    for &(face, round, (idx, sense)) in &plan.loops {
-        let sense = if out_reversed(body, face)? {
-            sense.reversed()
-        } else {
-            sense
-        };
-        let e = *nth(&new_ids, idx)?;
-        let lp = LoopRecord::new(vec![EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN))]);
+    for NewLoop { face, first, uses } in &plan.loops {
+        let mut run = uses.clone();
+        if out_reversed(body, *face)? {
+            run.reverse();
+            for (_, sense) in &mut run {
+                *sense = sense.reversed();
+            }
+        }
+        let mut lp = Vec::with_capacity(run.len());
+        for (idx, sense) in run {
+            let e = *nth(&new_ids, idx)?;
+            lp.push(EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)));
+        }
         draft
-            .edit_face(face, |r| {
-                let at = if round == 0 { 0 } else { r.loops.len() };
-                r.loops.insert(at, lp);
+            .edit_face(*face, |r| {
+                let at = if *first { 0 } else { r.loops.len() };
+                r.loops.insert(at, LoopRecord::new(lp));
             })
-            .ok_or_else(|| absent(face.into()))?;
+            .ok_or_else(|| absent((*face).into()))?;
     }
     for (e, (curve, interval)) in &plan.spokes {
         let geom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
