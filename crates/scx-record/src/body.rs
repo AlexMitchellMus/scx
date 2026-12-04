@@ -211,6 +211,7 @@ tags! {
         CoonsFold = 109, "coons_fold";
         GuidedFit = 110, "guided_fit";
         TangentTrace = 117, "tangent_trace";
+        FilletRibs = 121, "fillet_ribs";
     }
 }
 
@@ -422,6 +423,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::SeamWinding => OwedKind::SeamWinding,
                 Owed::GuidedFit => OwedKind::GuidedFit,
                 Owed::TangentTrace => OwedKind::TangentTrace,
+                Owed::FilletRibs => OwedKind::FilletRibs,
             });
         }
     }
@@ -693,6 +695,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::SeamWinding => Owed::SeamWinding,
                 OwedKind::GuidedFit => Owed::GuidedFit,
                 OwedKind::TangentTrace => Owed::TangentTrace,
+                OwedKind::FilletRibs => Owed::FilletRibs,
             },
         },
     };
