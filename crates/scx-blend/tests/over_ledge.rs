@@ -12,7 +12,8 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, CreaseError, InsertError, RollWhy, Size, blend};
+use scx_boolean::{BooleanError, BooleanUnsupported};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -324,29 +325,52 @@ fn two_rounds_that_run_out_where_the_pin_finds_no_room() {
     }
 }
 
-/// Just past the two sizes where the case degenerates (the ledge's foot on the wall's face at
-/// 3, the two arcs touching at 4) the Boolean does not finish (row `PF983`): the pair is refused,
-/// as before, with the Boolean's cause, in either order and placed every way. The pin refuses
-/// these too.
+/// Just past the two sizes where the case degenerates (the ledge's foot within 1e-3 of the
+/// wall's face at 3, the two arcs crossing by up to 4e-6 at 4) the pair is built (row
+/// `PF983`), in either order and placed every way, at the closed form; the pin refuses these
+/// sizes inside the blend, so this builds beyond it. Mirrored at 3.0001 and 3.001, the first
+/// Boolean leaves a 2-gon a few 1e-9 wide on the cap plane, beside the wall's corner, that
+/// the second cannot class: refused with the Boolean's cause, as before (row `PF991`). At
+/// 3.00004 mirrored the 2-gon's turn is not certified: refused by type (`LoopSense`).
 #[test]
-fn where_the_boolean_does_not_finish_the_pair_is_refused() {
-    for ledge in [3.0001, 4.003] {
+fn just_past_where_the_case_degenerates_the_pair_is_built() {
+    for ledge in [3.00004, 3.0001, 3.001, 4.001, 4.003, 4.005] {
+        let want = rounded([WALL, BASE], [1.0, ledge]);
         for map in [Map::IDENTITY, turned(), mirrored()] {
-            let given = part(WALL, BASE, 0.0);
-            let [w, l] = middles(0.0).map(|m| edge_at(&given, m));
-            let body = moved(&given, &map).unwrap();
-            for of in [[(w, 1.0), (l, ledge)], [(l, ledge), (w, 1.0)]] {
-                let refused = with_cx(|cx| blend(&body, &rounds(&of), cx)).unwrap_err();
-                let named = matches!(
-                    &refused,
-                    InsertError::Unrolled {
-                        why: RollWhy::Boolean { .. },
-                        ..
-                    }
-                );
-                assert!(named, "{ledge} {} {refused:?}", map.name);
+            let got = both([WALL, BASE, 0.0], [1.0, ledge], &map);
+            if map.name == "mirrored" && ledge < 4.0 {
+                let refused = got.unwrap_err();
+                let named = if ledge == 3.00004 {
+                    matches!(
+                        &refused,
+                        InsertError::Crease {
+                            cause: CreaseError::Boolean(BooleanError::Unsupported(
+                                BooleanUnsupported::LoopSense { .. }
+                            )),
+                            ..
+                        }
+                    )
+                } else {
+                    matches!(
+                        &refused,
+                        InsertError::Unrolled {
+                            why: RollWhy::Boolean { .. },
+                            ..
+                        }
+                    )
+                };
+                assert!(named, "{ledge} {refused:?}");
                 assert_eq!(refused.kind(), ErrorKind::Unsupported);
+                continue;
             }
+            let out = got.unwrap_or_else(|e| panic!("{ledge} {}: {e:?}", map.name));
+            sound(&out);
+            assert_eq!(counts(&out), [11, 26, 17], "{ledge} {}", map.name);
+            assert!(
+                (vol(&out) - want).abs() <= 1e-11 * want,
+                "{ledge} {}",
+                map.name
+            );
         }
     }
 }

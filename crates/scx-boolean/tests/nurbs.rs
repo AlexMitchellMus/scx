@@ -23,6 +23,7 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
@@ -315,26 +316,21 @@ fn holes_in_a_seam_split_piece_go_with_their_end() {
 
 /// A rim that lies on a NURBS wall over part of its turn and ends there at the wall's corner
 /// edges (88 `PF694`): a frustum stands with its base rim in the wall of a rod cut flat along
-/// one side, and flares outwards from it. Every operation both ways round, in place and
-/// turned, against the closed forms, with the frustum's seam inside the stretch and outside
-/// it.
+/// one side, and flares outwards from it. Every operation both ways round against the closed
+/// forms, with the frustum's seam inside the stretch, in place. The seam outside the stretch,
+/// and the bodies turned, are asked with one operation each: where the rim lies is found before
+/// the operation is read.
 #[test]
 fn a_rim_lying_on_part_of_a_nurbs_wall() {
+    use BooleanOp::{Intersect, Subtract, Union};
     let doc = Document::default();
     let (r, flat) = (2.0_f64, 0.5_f64);
     let segment = r * r * fmath::acos(flat / r) - flat * (r * r - flat * flat).sqrt();
     let frustum = PI * 23.25;
     let shared = 2.0 * segment;
-    let mut wrong = Vec::new();
-    for (place, o, z, x) in [
-        ("in place", [0.0; 3], Z, X),
-        (
-            "turned",
-            [3.0, -1.0, 2.0],
-            [2.0, -1.0, 2.0],
-            [1.0, 2.0, 0.0],
-        ),
-    ] {
+    let both = 4.0 * segment + frustum - shared;
+    // the rod and the frustum, its seam `seam` from `x`
+    let bodies = |o: [f64; 3], z: [f64; 3], x: [f64; 3], seam: f64| {
         let at = frame(o, z, x);
         let on = |p: [f64; 3]| {
             let q = at.origin()
@@ -350,36 +346,48 @@ fn a_rim_lying_on_part_of_a_nurbs_wall() {
         )
         .unwrap()
         .body;
-        let rod = run(&cyl(o, z, x, r, 4.0, doc), &slab, BooleanOp::Subtract, doc).unwrap();
-        let rod = curved(&rod);
-        for (seam, sx) in [("seam on the wall", 1.1_f64), ("seam off it", -1.3)] {
-            let x = at.x().as_vec() * fmath::cos(sx) + at.y().as_vec() * fmath::sin(sx);
-            let base = frame(on([0.0, 0.0, 2.0]), z, [x.x, x.y, x.z]);
-            let flared = made::cone(&base, [mm(r), mm(3.5)], mm(3.0), &doc)
-                .unwrap()
-                .body;
-            for (op, swap, want) in [
-                (BooleanOp::Intersect, false, shared),
-                (BooleanOp::Intersect, true, shared),
-                (BooleanOp::Union, false, 4.0 * segment + frustum - shared),
-                (BooleanOp::Union, true, 4.0 * segment + frustum - shared),
-                (BooleanOp::Subtract, false, 4.0 * segment - shared),
-                (BooleanOp::Subtract, true, frustum - shared),
-            ] {
-                let (a, b) = if swap {
-                    (&flared, &rod)
-                } else {
-                    (&rod, &flared)
-                };
-                let got = run(a, b, op, doc)
-                    .map_err(|e| format!("{e:?}"))
-                    .and_then(|body| volume(&body));
-                if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
-                    wrong.push(format!(
-                        "{place}, {seam}, {op:?}, swapped {swap}: {got:?} want {want}"
-                    ));
-                }
-            }
+        let rod = run(&cyl(o, z, x, r, 4.0, doc), &slab, Subtract, doc).unwrap();
+        let x = at.x().as_vec() * fmath::cos(seam) + at.y().as_vec() * fmath::sin(seam);
+        let base = frame(on([0.0, 0.0, 2.0]), z, [x.x, x.y, x.z]);
+        let flared = made::cone(&base, [mm(r), mm(3.5)], mm(3.0), &doc)
+            .unwrap()
+            .body;
+        (curved(&rod), flared)
+    };
+    let on_the_wall = bodies([0.0; 3], Z, X, 1.1);
+    let off_it = bodies([0.0; 3], Z, X, -1.3);
+    let turned = bodies([3.0, -1.0, 2.0], [2.0, -1.0, 2.0], [1.0, 2.0, 0.0], 1.1);
+    let mut wrong = Vec::new();
+    for (name, (rod, flared), op, swap, want) in [
+        ("seam on the wall", &on_the_wall, Intersect, false, shared),
+        ("seam on the wall", &on_the_wall, Intersect, true, shared),
+        ("seam on the wall", &on_the_wall, Union, false, both),
+        ("seam on the wall", &on_the_wall, Union, true, both),
+        (
+            "seam on the wall",
+            &on_the_wall,
+            Subtract,
+            false,
+            4.0 * segment - shared,
+        ),
+        (
+            "seam on the wall",
+            &on_the_wall,
+            Subtract,
+            true,
+            frustum - shared,
+        ),
+        ("seam off it", &off_it, Subtract, true, frustum - shared),
+        ("turned", &turned, Subtract, true, frustum - shared),
+    ] {
+        let (a, b) = if swap { (flared, rod) } else { (rod, flared) };
+        let got = run(a, b, op, doc)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|body| volume(&body));
+        if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want) {
+            wrong.push(format!(
+                "{name}, {op:?}, swapped {swap}: {got:?} want {want}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -469,6 +477,156 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
             }
         }
     }
+}
+
+/// Two bodies whose curved NURBS walls coincide over part of each (88 `PF694`): pieces of
+/// coaxial rods of radius 2, each wall on its own net. What they share is bounded by both walls'
+/// own edges. Same normals: two segments of the rod. Opposite: the second body stands outside
+/// the rod and its hollow wall lies against the first. Walls of more than half the way round
+/// that face each other share two regions. Every operation against the closed forms, the
+/// contract and the full check; one case turned and one mirrored. The walls of more than half a
+/// turn, which are not read as the rod's cylinder, owe the shared region. The two unions of the
+/// hollow body within the height stop at the contract: the full check takes about ten seconds
+/// on each.
+#[test]
+fn curved_walls_that_coincide_over_part_of_each() {
+    let doc = Document::default();
+    let r = 2.0_f64;
+    let dir = |t: f64| [fmath::cos(t), fmath::sin(t), 0.0];
+    // the segment of the rod past `d` in the direction `t`, from `z` up by `h`
+    let piece = |d: f64, t: f64, z: f64, h: f64| {
+        let c = dir(t);
+        let rod = cyl([0.0, 0.0, z], Z, dir(t + 2.7), r, h, doc);
+        let o = [d * c[0] + 4.0 * c[1], d * c[1] - 4.0 * c[0], z - 1.0];
+        let slab = made::block(&frame(o, Z, c), [8.0, 8.0, h + 2.0].map(mm), &doc)
+            .unwrap()
+            .body;
+        curved(&run(&rod, &slab, BooleanOp::Intersect, doc).unwrap())
+    };
+    // the block past `d` in the direction `t` outside the rod, its sides `w` each way
+    let hollow = |d: f64, w: f64, t: f64, z: f64, h: f64| {
+        let c = dir(t);
+        let rod = cyl([0.0, 0.0, z - 1.0], Z, dir(t + 2.2), r, h + 2.0, doc);
+        let o = [d * c[0] + w * c[1], d * c[1] - w * c[0], z];
+        let block = made::block(&frame(o, Z, c), [3.0, 2.0 * w, h].map(mm), &doc)
+            .unwrap()
+            .body;
+        curved(&run(&block, &rod, BooleanOp::Subtract, doc).unwrap())
+    };
+    // twice the area under the circle from the middle to `x`
+    let strip = |x: f64| x * (r * r - x * x).sqrt() + r * r * fmath::asin(x / r);
+    let segment = |d: f64| 0.5 * PI * r * r - strip(d);
+    // what two segments turned by `turn` have in common: the arc's own, less or plus the
+    // triangle to where the chords cross on the bisector
+    let wedge = |d: f64, turn: f64| {
+        let half = fmath::acos(d / r) - 0.5 * turn;
+        let p = d / fmath::cos(0.5 * turn);
+        r * r * half - p * r * fmath::sin(half)
+    };
+    let turned = Affine::translation(Vec3::new(3.0, -4.0, 5.0))
+        * Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let mirrored =
+        Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let mut wrong = Vec::new();
+    for (name, map, d, w, turn, z, h) in [
+        (
+            "part of each",
+            None,
+            1.2_f64,
+            1.1_f64,
+            0.5_f64,
+            1.3_f64,
+            4.0_f64,
+        ),
+        ("within the height", None, 1.2, 1.1, 0.5, 1.0, 2.0),
+        ("two regions", None, -0.5, 2.5, PI, 1.0, 2.0),
+        ("turned", Some(&turned), 1.2, 1.1, 0.5, 1.3, 4.0),
+        ("mirrored", Some(&mirrored), 1.2, 1.1, 0.5, 1.3, 4.0),
+    ] {
+        let shared_h = h.min(4.0 - z);
+        let common = if d < 0.0 {
+            2.0 * strip(-d)
+        } else {
+            wedge(d, turn)
+        };
+        let outside = if w > r {
+            6.0 * w - segment(d)
+        } else {
+            2.0 * w * (3.0 + d) - strip(w)
+        };
+        let placed = |b: Brep| {
+            map.map_or_else(
+                || b.clone(),
+                |m| {
+                    let mut d = b.edit();
+                    d.transform(m, &doc).unwrap();
+                    d.finish(&doc).unwrap().0
+                },
+            )
+        };
+        let a = placed(piece(d, 0.3, 0.0, 4.0));
+        for same in [true, false] {
+            let b = placed(if same {
+                piece(d, 0.3 + turn, z, h)
+            } else {
+                hollow(d, w, 0.3 + turn, z, h)
+            });
+            let va = 4.0 * segment(d);
+            let vb = h * if same { segment(d) } else { outside };
+            let both = if same { shared_h * common } else { 0.0 };
+            for (v, x) in [(va, &a), (vb, &b)] {
+                let got = volume(x).unwrap();
+                assert!((got - v).abs() <= 1e-6 * v, "{name} {same}: {got} want {v}");
+            }
+            for (op, swap, want) in [
+                (BooleanOp::Intersect, false, both),
+                (BooleanOp::Intersect, true, both),
+                (BooleanOp::Union, false, va + vb - both),
+                (BooleanOp::Union, true, va + vb - both),
+                (BooleanOp::Subtract, false, va - both),
+                (BooleanOp::Subtract, true, vb - both),
+            ] {
+                let (p, q) = if swap { (&b, &a) } else { (&a, &b) };
+                let got = run(p, q, op, doc)
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|x| {
+                        // nothing to check, and nothing that could owe
+                        if x.faces().next().is_none() {
+                            return Ok(0.0);
+                        }
+                        let (settings, stop) = (Settings::new(), Stop::new());
+                        let mut scratch = Scratch::new();
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let owed = scx_brep::op::sampled_warnings(&x);
+                        let region = WarningKind::Sampled {
+                            owed: Owed::CoincidentPatches,
+                        };
+                        // A wall of less than half a turn is read as the rod's cylinder
+                        // (`reading`, PF907b): only the others reach the shared region.
+                        if name == "two regions" && !owed.iter().any(|w| w.kind == region) {
+                            return Err(format!("owes {owed:?}"));
+                        }
+                        scx_check::contract(&x, &mut cx, Contacts::Refused)
+                            .map_err(|e| format!("contract: {e:?}"))?;
+                        if name == "within the height" && !same && op == BooleanOp::Union {
+                            return volume(&x);
+                        }
+                        let found = scx_check::check(&x, &mut cx, scx_check::Scope::Full)
+                            .map_err(|e| format!("check: {e:?}"))?;
+                        if !found.list.is_empty() {
+                            return Err(format!("check: {:?}", found.list));
+                        }
+                        volume(&x)
+                    });
+                if !matches!(got, Ok(v) if (v - want).abs() <= 1e-6 * want.max(1.0)) {
+                    wrong.push(format!(
+                        "{name}, same {same}, {op:?}, swapped {swap}: {got:?} want {want}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet

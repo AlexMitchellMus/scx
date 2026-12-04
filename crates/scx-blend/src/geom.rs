@@ -50,7 +50,9 @@
 //! - the vertex is an [`EndKind::AtSmooth`] end the corner step builds (a plane round along a
 //!   line, row `BL10`): both rails stop at the vertex's spine parameter, and the section
 //!   there, on the plane through the vertex square to the edge, is the rib, a
-//!   [`FaceEnd::Capped`] (a rail that leaves before it is [`GeomError::CapShort`]);
+//!   [`FaceEnd::Capped`] (a rail that leaves before it is [`GeomError::CapShort`]); where the
+//!   section leans off that plane (a cylinder the plane cuts at a slant, row `PF973`), each
+//!   rail stops where it crosses the plane and the round cut by it is the rib, as below;
 //! - the vertex is an [`EndKind::OnEndFace`] end of two plane end faces where neither side
 //!   edge lies along the other's end face (row `PF922`): both rails stop where they cross the
 //!   plane of the squarer end face, and the round cut by that plane is the rib, a
@@ -1001,6 +1003,10 @@ enum EndAt {
     Capped(VertexId, f64),
     /// A free cap on the plane of an end face (row `PF922`).
     OnPlane(VertexId, FaceId),
+    /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
+    /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
+    /// face is the cap's first support, named in a refusal.
+    Square(VertexId, FaceId, Frame),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
     Seam(VertexId, f64),
 }
@@ -1281,10 +1287,22 @@ fn ready(
     // each rail's station, in support order, and the end face of a cap on that face's plane
     // (row PF922)
     let mut on_plane: [Option<(FaceId, [f64; 2])>; 2] = [None, None];
-    let at = capped.iter_mut().zip(&mut on_plane);
-    for ((slot, plane), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
+    // the plane square to the edge of a smooth vertex's cap the rails cross apart (row PF973)
+    let mut square: [Option<Frame>; 2] = [None, None];
+    let at = capped.iter_mut().zip(&mut on_plane).zip(&mut square);
+    for (((slot, plane), sq), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
         *slot = match plan.corner(v).map(crate::Corner::kind) {
-            Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
+            Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
+                let at_v = tv.get(end).copied();
+                if let Some(cap) = crate::corner::cap(body, plan, v, e)
+                    && let Surface::Plane(p) = &cap.plane
+                    && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                {
+                    *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
+                    *sq = Some(*p.frame());
+                }
+                true
+            }
             // a run-out end no end face cuts, capped at the vertex (row PT6)
             Some(CornerKind::End(EndKind::RunsOut)) => {
                 crate::corner::runout_cap(body, plan, v, e).is_some()
@@ -1298,18 +1316,7 @@ fn ready(
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923)
                     Some(cap) if cap.on.is_none() && chained(v, end) => {
-                        crate::corner::caps_on_cliff_face(
-                            body,
-                            plan,
-                            &cap,
-                            blend.size().length().mm(),
-                            budget,
-                            stop,
-                        )
-                        .map_err(|cause| match cause {
-                            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                            _ => GeomError::Stopped,
-                        })?
+                        crate::corner::caps_on_cliff_face(body, plan, &cap)
                     }
                     cap => cap.is_some(),
                 }
@@ -1496,6 +1503,9 @@ fn ready(
         let plain = kind == Some(CornerKind::Join(JoinKind::Plain));
         if capped.get(end).copied().unwrap_or(false) {
             if let Some((f, _)) = on_plane.get(end).copied().flatten() {
+                if let Some(frame) = square.get(end).copied().flatten() {
+                    return Ok(EndAt::Square(v, f, frame));
+                }
                 return Ok(EndAt::OnPlane(v, f));
             }
             return Ok(EndAt::Capped(
@@ -1549,9 +1559,9 @@ fn ready(
             (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => EndAt::Cut(v, a.onto()),
             (Some(a), Some(b), ..) if on_end => match two() {
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
-                // a rail run past its end face onto the face beyond (row BL16-cove): the
-                // cut crosses that face too
-                Some(_) => match plan.corner(v).and_then(|c| {
+                // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
+                // the cut crosses that face too
+                _ => match plan.corner(v).and_then(|c| {
                     crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()])
                 }) {
                     Some((faces, edges)) => {
@@ -1559,7 +1569,6 @@ fn ready(
                     }
                     None => EndAt::Corner(v),
                 },
-                None => EndAt::Corner(v),
             },
             // a leave of the end was not certified (an overflow the plan left unsettled): at an
             // end face both rails meet, the face is the one the corner's other edges share,
@@ -1571,7 +1580,9 @@ fn ready(
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
                         let reach = 4.0 * tol + run.bound();
-                        uncertified_end(body, run, v, f, [ta, tb], reach, budget, stop)?
+                        let others = plan.corner(v).map_or(&[][..], crate::Corner::others);
+                        let ends = [ta, tb];
+                        uncertified_end(body, run, (v, others), f, ends, reach, budget, stop)?
                     }
                     (None, Some((x, fg))) => EndAt::Cuts(v, Chain::two(fg, x)),
                     (None, None) => EndAt::Corner(v),
@@ -2374,6 +2385,17 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
                 },
+                EndAt::Square(vertex, f, frame) => FaceEnd::Capped {
+                    vertex,
+                    rib: self.square_cut(
+                        &surface,
+                        round_box(&rails),
+                        &rails,
+                        end,
+                        (f, frame),
+                        budget,
+                    )?,
+                },
             });
         }
         let ends: [FaceEnd; 2] = out
@@ -2481,6 +2503,7 @@ impl Ctx<'_> {
                 | EndAt::Cuts(vertex, ..)
                 | EndAt::Capped(vertex, _)
                 | EndAt::OnPlane(vertex, _)
+                | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
                 | EndAt::Crest(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
@@ -2614,6 +2637,42 @@ impl Ctx<'_> {
         let p = [rail_end(r0, end), rail_end(r1, end)];
         let on = OnFace::Extended;
         self.cut_between(surface, &re, f, p, on, None, self.march(), budget)
+    }
+
+    /// The round `surface` over `re` cut by the plane `frame` square to the edge at a smooth
+    /// vertex's cap, between both rails' ends at `end`, where they cross it apart (row
+    /// `PF973`), as [`Self::plane_cut`] cuts by an end face's plane: over the plane's uv about
+    /// both rail ends, within the rib's reach. `f`, the cap's first support, is named in a
+    /// refusal.
+    fn square_cut(
+        &self,
+        surface: &Surface,
+        re: Option<Extent2d>,
+        rails: &[FaceRail; 2],
+        end: usize,
+        (f, frame): (FaceId, Frame),
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
+        budget.charge(1)?;
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.edge(),
+            face: f,
+        };
+        let re = re.ok_or(general)?;
+        let [r0, r1] = rails;
+        let p = [rail_end(r0, end), rail_end(r1, end)];
+        let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
+        let [a, b] = p.map(|q| ((q - o).dot(x), (q - o).dot(y)));
+        let reach = self.rib_reach();
+        let raw = Extent2d::from_bounds(
+            a.0.min(b.0) - reach,
+            a.1.min(b.1) - reach,
+            a.0.max(b.0) + reach,
+            a.1.max(b.1) + reach,
+        )
+        .ok_or(general)?;
+        let plane = Surface::Plane(Plane::new(frame));
+        self.cut_through_on(surface, &re, f, (&plane, raw), p, None, budget)
     }
 
     /// A crest end (row `NG4`, #23675, the pin's `cap_end_whose_rail_misses_side_edge`):
@@ -3043,8 +3102,19 @@ impl Ctx<'_> {
                 .min(0.5 * (period - interval.length()).max(0.0)),
             _ => interval.length(),
         };
+        // where `x` runs on smoothly from the round's edge (row PF982, as the pin's End cut by
+        // both end faces), the round touches both end faces' surfaces along the corner and
+        // crosses `x`'s line on both sides of the vertex. The faces lie past the corner, so the
+        // cuts meet there, never behind it
+        let [s, t] = shared.ends();
+        let smooth = |v: VertexId| {
+            self.body.edge(e).is_some_and(|y| y.ends().contains(&v))
+                && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
+        };
+        let back = if smooth(s) { 0.0 } else { reach };
+        let on = if smooth(t) { 0.0 } else { reach };
         let mut wide =
-            Extent1d::new(interval.min() - reach, interval.max() + reach).unwrap_or(interval);
+            Extent1d::new(interval.min() - back, interval.max() + on).unwrap_or(interval);
         // a NURBS `x` runs on past its knots as its end pieces, as the end faces do past
         // theirs ([`Ctx::end_box`]) and as the pin extends the edge (row `PT11h`)
         let mut curve = curve.clone();
@@ -3330,11 +3400,30 @@ impl Ctx<'_> {
         end: Option<EndBox>,
         budget: &mut Budget,
     ) -> Result<Rib, GeomError> {
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.edge(),
+            face: f,
+        };
+        let face = self.body.face(f).ok_or(general)?;
+        let raw = face.uv_box().ok_or(general)?;
+        self.cut_through_on(surface, re, f, (face.surface(), raw), p, end, budget)
+    }
+
+    /// [`Self::cut_through`] by the surface `fs` over its uv box `raw`, that of end face `f`
+    /// or of a cap's plane (row `PF973`); `f` is named in a refusal.
+    #[allow(clippy::too_many_arguments)]
+    fn cut_through_on(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        f: FaceId,
+        (fs, raw): (&Surface, Extent2d),
+        p: [Point3; 2],
+        end: Option<EndBox>,
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
         let e = self.edge();
         let general = GeomError::RibNeedsGeneral { edge: e, face: f };
-        let face = self.body.face(f).ok_or(general)?;
-        let fs = face.surface();
-        let raw = face.uv_box().ok_or(general)?;
         let reach = self.rib_reach();
         // a rail end past the face's box: the cut runs on over the surface's continuation
         // (row `PT10c`)
@@ -3893,6 +3982,14 @@ impl Ctx<'_> {
                         rib: self.plane_cut(&net, Some(re), &rails, end, f, budget)?,
                     }
                 }
+                EndAt::Square(vertex, f, frame) => {
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Capped {
+                        vertex,
+                        rib: self.square_cut(&net, Some(re), &rails, end, (f, frame), budget)?,
+                    }
+                }
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
@@ -4195,15 +4292,15 @@ fn crossed_onto(
 }
 
 /// The end of a run whose leaves were not certified at an end face `f` (an
-/// [`EndKind::OnEndFace`] vertex `v`): the face's cut, unless one rail's end lies on its
-/// support's edge with another face `g` (row `BL7n-b`). That rail runs past `f` onto `g`,
-/// which meets `f` along an edge `x`: the round is cut by both, as the material is
-/// ([`EndAt::Cuts`], row `BL14h`'s end with its corner's edge not at the vertex).
+/// [`EndKind::OnEndFace`] vertex `v`, whose other edges are `others`): the face's cut, unless
+/// one rail's end lies on its support's edge with another face `g` (row `BL7n-b`). That rail
+/// runs past `f` onto `g`: the round is cut by both, as the material is ([`EndAt::Cuts`], the
+/// end faces' chain [`crate::corner::end_chain`], as for a certified leave past `f`).
 #[allow(clippy::too_many_arguments)]
 fn uncertified_end(
     body: &Brep,
     run: &Run,
-    v: VertexId,
+    (v, others): (VertexId, &[EdgeId]),
     f: FaceId,
     ends: [f64; 2],
     reach: f64,
@@ -4222,17 +4319,19 @@ fn uncertified_end(
         *slot = crossed_onto(body, run.edge(), face, q, reach, budget, stop)?;
     }
     let past = |g: Option<FaceId>| g.filter(|&g| g != f);
-    Ok(match onto.map(past) {
-        [Some(g), None] => match crate::corner::shared_edge(body, f, g) {
-            Some(x) => EndAt::Cuts(v, Chain::two([g, f], x)),
+    let onto = match onto.map(past) {
+        [Some(g), None] => [g, f],
+        [None, Some(g)] => [f, g],
+        _ => return Ok(EndAt::Cut(v, f)),
+    };
+    Ok(
+        match crate::corner::end_chain(body, others, run.faces(), onto)
+            .and_then(|(faces, edges)| Chain::of(&faces, &edges))
+        {
+            Some(chain) => EndAt::Cuts(v, chain),
             None => EndAt::Cut(v, f),
         },
-        [None, Some(g)] => match crate::corner::shared_edge(body, f, g) {
-            Some(x) => EndAt::Cuts(v, Chain::two([f, g], x)),
-            None => EndAt::Cut(v, f),
-        },
-        _ => EndAt::Cut(v, f),
-    })
+    )
 }
 
 /// The cliff at a [`JoinKind::Cliff`] vertex `v` for the round on `supports`: the face across
