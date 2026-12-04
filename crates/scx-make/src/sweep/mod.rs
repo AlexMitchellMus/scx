@@ -45,7 +45,9 @@
 //! orientation, rails, a corner, a closed path) it checks and places at every station the
 //! skin would use, then answers [`Unsupported::NeedsKind`] with
 //! [`Needed::ProceduralSweep`]: those walls need the procedural kind mitred at corners and
-//! carried by rails, not made yet. A helix piece is refused by name in either route
+//! carried by rails, not made yet. A profile kept upright ([`Orientation::Direction`]) along
+//! a path lying square to its direction (lines across it, arcs about it) is the perpendicular
+//! sweep, and takes its routes (`upright_square`, the pin's `segments_square_to`). A helix piece is refused by name in either route
 //! ([`Unsupported::HelixPiece`]).
 
 mod along;
@@ -67,7 +69,7 @@ use scx_planar::Region;
 
 use crate::Made;
 use crate::error::{MakeError, Refusal, Unsupported};
-use crate::frames::{Corner, MAX_TURNS, Path, Rotation, Station, Stop, frames};
+use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames};
 
 /// The fewest stations [`fractions`] gives (SolidCraft's).
 pub const MIN_SKIN_STATIONS: usize = 16;
@@ -611,11 +613,58 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
     Ok(out)
 }
 
+/// The sine of the angle within which a path's lines lie square to an upright sweep's
+/// direction and its arcs' axes along it ([`upright_square`]): the pin's `DRAFT.parallel`
+/// (solidcore-ops `sweep.rs`), the tolerance it reads a path as square to `up` with
+/// (`segments_square_to`).
+const SQUARE_SINE: f64 = 1e-9;
+
+/// Whether every piece of `path` lies square to the unit `up`, to [`SQUARE_SINE`]: each
+/// line's direction across it, each arc's axis along it either way (the pin's
+/// `segments_square_to`, #23824). A helix is never square.
+fn square_to(path: &Path, up: UnitVec3) -> bool {
+    path.joints().all(|(piece, ..)| match *piece {
+        Piece::Line { from, to } => (to - from)
+            .normalized()
+            .is_some_and(|d| d.dot(*up).abs() <= SQUARE_SINE),
+        Piece::Arc { axis, .. } => axis.cross(*up).length() <= SQUARE_SINE,
+        Piece::Helix { .. } => false,
+    })
+}
+
+/// `frame` as the perpendicular frame it is, for a profile kept upright
+/// ([`Orientation::Direction`]) along a path lying square to its direction ([`square_to`]);
+/// `None` for any other frame or path.
+///
+/// Along such a path every tangent is square to the direction, so the upright frame
+/// `[t, r, t x r]` has `r` the direction itself, and from one station to the next it turns
+/// about the direction by the angle the tangent turns. The rotation-minimising frame does
+/// the same: round an arc it turns about the arc's axis, the direction; at a corner between
+/// two tangents square to the direction it turns about their cross product, the direction
+/// again; along a line not at all. So the two frames place the profile alike, mitres
+/// included, and the sweep is the perpendicular one with the same twist and end scale. The
+/// pin sweeps it with its curve sweep and refuses a section passing an arc's centre as the
+/// perpendicular sweep does (`past_corner_upright`, solidcraft#23824); here the
+/// perpendicular routes build it exactly.
+fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
+    let PathFrame::Shaped(shape) = frame else {
+        return None;
+    };
+    let Orientation::Direction { along, .. } = shape.orientation else {
+        return None;
+    };
+    square_to(path, along).then_some(PathFrame::Shaped(Shape {
+        orientation: Orientation::Perpendicular,
+        ..*shape
+    }))
+}
+
 /// Sweeps `profile`, placed in `plane`'s `x, y` plane, along `path` by `frame`.
 ///
 /// The plain sweep ([`Shape::PLAIN`]: perpendicular, no twist, scale 1) builds its walls by
 /// kind (module [`walls`]): `plane`'s origin is the path's start and its z axis the start's
-/// tangent. Any other frame (a twist, an end scale, another orientation, rails) is checked in
+/// tangent. A profile kept upright along a path lying square to its direction is the
+/// perpendicular sweep with the same twist and end scale (module docs). Any other frame (a twist, an end scale, another orientation, rails) is checked in
 /// full and every station [`fractions`] gives is placed, so a refusal comes before the answer
 /// that its walls are not built yet: they are faces on step 5's procedural sweep kind.
 ///
@@ -647,6 +696,15 @@ pub fn sweep(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
+    check(frame, doc.resolution().zone().mm())?;
+    let square;
+    let frame = match upright_square(frame, path) {
+        Some(f) => {
+            square = f;
+            &square
+        }
+        None => frame,
+    };
     if *frame == PathFrame::Shaped(Shape::PLAIN) {
         return walls::build(profile, plane, path, *doc);
     }
