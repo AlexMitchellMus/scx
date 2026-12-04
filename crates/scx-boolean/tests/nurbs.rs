@@ -303,6 +303,9 @@ fn slits(f: &scx_brep::Face<'_>) -> usize {
 /// - the half about the seam, whose wall is two faces that meet only there, stays two;
 /// - the whole pipe with its wall split by two planes, a closed ring of pieces all on the net,
 ///   becomes one wall again with the seam in its loop once each way.
+///
+/// That half and the rest of the pipe, united, are the pipe again with its one wall (the pin
+/// keeps its three wall faces: it joins no net faces here, seam or not).
 #[test]
 fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
     let doc = Document::default();
@@ -316,6 +319,7 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         )
         .unwrap()
         .body;
+        let rest = run(&pipe, &half, BooleanOp::Subtract, doc).unwrap();
         let half = run(&pipe, &half, BooleanOp::Intersect, doc).unwrap();
         // One plane after the other: they cross on the axis, inside the caps.
         let mut scratch = Scratch::new();
@@ -350,21 +354,23 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         )
         .unwrap()
         .body;
-        for (name, body, share, wall, faces) in [
-            ("half", &half, 0.5, vec![0, 0], 10),
-            ("ring", &ring, 1.0, vec![1], 8),
+        for (name, body, with, want, wall, faces) in [
+            ("half", &half, &boss, 125.0 * PI + 4.0, vec![0, 0], 10),
+            ("ring", &ring, &boss, 250.0 * PI + 4.0, vec![1], 8),
+            ("halves", &half, &rest, 250.0 * PI, vec![1], 3),
         ] {
-            for (a, b) in [(body, &boss), (&boss, body)] {
+            for (a, b) in [(body, with), (with, body)] {
                 let label = format!("{name} turned {turn}");
                 let got =
                     run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{label}: {e:?}"));
                 assert_eq!(on_net(&got), wall, "{label}");
                 assert_eq!(got.faces().count(), faces, "{label}");
                 let v = volume(&got).unwrap();
-                let want = share * 250.0 * PI + 4.0;
                 assert!((v - want).abs() <= 1e-8 * want, "{label}: {v} want {want}");
                 let mut scratch = Scratch::new();
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{label}: {:?}", found.list);
                 scx_check::contract(&got, &mut cx, scx_check::Contacts::Radial)
                     .unwrap_or_else(|e| panic!("{label}: {e:?}"));
             }
