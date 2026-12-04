@@ -21929,6 +21929,92 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
 
+## offset port slice 3 as built (12-04): walls that touch (solidcore#1442)
+
+The offset's gate (`scx_offset::join::gate`) now names loops of a plane face that touch without
+crossing, as the pin's `cut_at_crossings_refusing_touch` does, instead of the general
+`TopologyChanges`.
+
+- `OffsetError::WallsTouch { face, contact }` (Refused, "offset_walls_touch"), with
+  `WallContact::{RunAlong, Touch}` as the pin's. The face is the offset body's, as the gate's
+  `TopologyChanges` names it.
+- A touch is two loops (or the one loop of a face of one) whose segments are not proved apart
+  and not proved to cross, away from the joints they share: `scx_planar::touching_pairs`, the
+  region's own certified contact, listed whether or not other pairs cross. The pin also refuses
+  a touch before cutting at crossings, and so does the gate (solidcore#1442's shell/4711 block,
+  whose hole also crosses the notch's wall).
+- `RunAlong` where the two lie on one line or one circle within the resolution and share more
+  than the resolution of it (`join::contact_of`, closed forms); `Touch` otherwise.
+- Vertex touches that `touching_loops_hold` accepts (#25285) still hold.
+- The routes that take another way past a change of topology (the winding-number offset, the
+  shell's Boolean, plane and erosion readings, the bridge) take `WallsTouch` as they took
+  `TopologyChanges` (`OffsetError::changes_topology`), so no body that built before is refused.
+
+Mapping (pin `solidcore-offset/src/offset/offset_executive/crossing_loops.rs`):
+
+- `crossing_loops::walls_touch` -> `scx_offset::OffsetError::WallsTouch` (whole)
+- `crossing_loops::loop_touches_at`, `loop_turns_back_at`, `loop_directions_at`,
+  `curve_tangent` -> replaced by `scx_planar::touching_pairs` (a contact not proved to cross)
+  and `join::contact_of`
+- `crossing_loops::shared_vertex_points` -> replaced by the region's shared joints
+- `crossing_loops::cut_at_crossings_refusing_touch` -> `join::plane_loops_hold` and
+  `scx_local::crossing::resolve_face` (partial: `AtLoopVertex` is not named, and the
+  #18301 shallow-crossing exception, `crossed_again_apart`, is not read at the gate)
+
+Tests: scx-offset `crossing_loops.rs` — the #1442 shell now asserts `WallsTouch`/`Touch`
+(it asserted `Unsupported`); added `a_plates_hole_tangent_to_its_side_once_shelled_is_refused_as_walls_that_touch`
+(x 4.5 builds to the closed form, x 5 refused) and
+`a_side_moved_onto_a_holes_wall_is_refused_as_walls_that_touch`; join.rs unit test
+`walls_that_share_a_stretch_run_along_and_others_touch`; scx-planar `tangent_touch.rs`
+`touching_pairs_lists_a_touch_beside_a_crossing`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## offset port slice 4 as built (12-04): crossing_loops closed out against scx's shell routes
+
+The pin resolves three more kinds of crossing loops inside its offset, before the merge. scx
+already builds each of their cases another way, so they are mapped, not ported. Each route
+was found by side-channel tracing of the test.
+
+- **A face of one loop turned inside out** (solidcraft#16983: a rib thinner than two walls,
+  its top edges rounded). The pin's `classify_one_loop` closes the loop's stretches into
+  simple loops and keeps those of positive area. In scx the direct write fails the gate, and
+  the shell is the Boolean of the body and its offset (`shell::by_boolean`). For all-plane
+  bodies, the winding-number offset (`planar::planar_offset`) reads the same regions. Ported
+  test: `crossing_loops::a_rib_thinner_than_two_walls_stays_solid`, walls 1.6 and 2, solid,
+  volume to 1e-9 of the closed form (the pin holds 1e-6).
+- **The cavity's floor under an opening** (fork 1b016ca: `floor_is_cavity`,
+  `outward_of_body`, `stretch_on_wall`, `stretch_too_short`). Built by `shell::by_boolean`
+  (`a_ribbed_block_shelled_open_at_the_ribs_side_keeps_the_floor_under_the_opening`).
+- **A region under no opening, its walls carried across it** (solidcore#3329:
+  `under_an_opening`, `extend_walls_across`, `wall_strip`). Built by `terms::by_terms`, the
+  body read as a union of terms of its sides
+  (`a_drafted_boss_shelled_open_at_its_top_drops_the_region_under_no_opening`).
+
+These replacements cover the shell, where all three of the pin's cases arise. In
+`offset_faces`, a face turned inside out on a body with curved faces is still refused as
+`TopologyChanges`, unless the winding-number offset builds it (all-plane bodies).
+
+Mapping (pin `solidcore-offset/src/offset/offset_executive/crossing_loops.rs`):
+
+- `classify_one_loop`, `chain_orientation`, `holes_outside_islands` -> replaced by
+  `scx_offset::shell::by_boolean` (and `planar::planar_offset` for all-plane bodies)
+- `OffsetExecutive::floor_is_cavity`, `outward_of_body`, `stretch_on_wall`,
+  `stretch_too_short` -> replaced by `scx_offset::shell::by_boolean`
+- `OffsetExecutive::under_an_opening`, `extend_walls_across`, `wall_strip` -> replaced by
+  `scx_offset::terms::by_terms`
+- `unresolved`, `defect`, `present`, `at`, `at_mut`, `edge_of`, `edge_curve`, `vertex_point`,
+  `trim_interval_mismatch`, `strip_result`, `face_outer_loop` -> not needed: the pin data's
+  index, link and status-error helpers (scx reads by typed accessors and refuses by typed
+  causes)
+
+Left in crossing_loops: `cut_passing_walls` and `cut_wall` (partial: a meet across a third
+face, S8075), `cut_at_crossings_refusing_touch` (partial), `crossed_again_apart` (partial),
+`vertex_on` (partial), `resolve_crossing_loops_of_face` (partial).
+
+Tests added: `a_rib_thinner_than_two_walls_stays_solid`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## local-make port slice 6 as built (12-04): an arch on plane legs grown at its NURBS top (side_extend)
 
 The pin's `side_extend::extended_side` (reached from ops `extend::side_extended`) is now in
