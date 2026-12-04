@@ -123,7 +123,7 @@ pub use sketch_projection::{
     SketchProjectionError, circle_plane, classify_control, classify_control_at_plane,
     classify_pieces, coalesce_linear, line_or_point, one_arc_chain, plane_relation, project_arcs,
     project_beziers, project_control, project_ellipse, project_fit, project_points,
-    projection_scale,
+    projection_scale, split_spline_at,
 };
 pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{

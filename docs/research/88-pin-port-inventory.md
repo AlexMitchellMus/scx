@@ -20265,6 +20265,44 @@ Differences from the pin:
 
 **Tests.** In `crates/scx-weld/tests/bead.rs`:
 
+- `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`, from the pin's test of that name. The L is the corner's floor and wall, the rest of the part taken away (`scx_local::remove_faces`), as made and turned over (`Draft::reverse_sheet`). It runs flat and convex, `along` none or either face, built whole (the closed form) and on half the edge (the toes), checking each volume exactly and that every vertex is in the corner.
+- `a_sheet_s_bead_lies_in_the_angle_under_180_degrees`: the part's outside edge, as a sheet of its two faces, takes its bead where the material was.
+- `a_flat_sheet_joint_is_refused`.
+
+None were removed. The pin's T-of-sheets tests (an edge of three faces) are not ported; see coord/test-gaps.md.
+
+**Costs.** `instructions:u` on one core, slice 8 -> slice 10, on solids:
+
+- square_flat_bead_is_the_right_triangle 4.737M -> 4.744M
+- rod_bead_takes_two_distances 10.897M -> 10.917M
+- square_spans_are_the_prism_over_their_lengths 163.90M -> 163.92M
+
+The sheet route costs one foot drop per sheet face, at the joint's middle.
+
+**docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-feet port slice 11 as built (2026-12-04): one entry picks the build per bead (PF86, #25102)
+
+**What.** The pin's #25102 and its follow-up make `bead_body` the one entry point. For each bead it picks the exact planar bead where the bead is straight between two planes, square and over the whole edge, and the foot blend otherwise. A crown the planar group refuses names the smallest fit over the foot blend's joints too.
+
+scx was already built this way (row LP3-A): `bead::bead_cut` picks the closed form or the toes for each joint, and `beads::BeadsError::largest_sagitta` reads the fit over every joint's failure. This slice ports the pin's tests and records one difference. No code changes.
+
+**Difference from the pin.** The pin builds a span named over the whole edge (`BeadSpan::WHOLE`) with the foot blend, because only a call with no span named takes the planar bead. In scx, `BeadRun::new(&[(0, 1)], [Square; 2])` is the whole run, the same value as no span (`BeadRun::is_whole`), so the bead is the closed form's. That bead is exact. On a face narrower than the leg it names the room exactly, where the pin's foot blend refuses with no toe at the leg. Under the truth-over-pin rule this is kept.
+
+**Tests.** In `crates/scx-weld/tests/beads.rs`:
+
+- `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
+- `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
+- `a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit`, from the #25102 follow-up. Legs 4 and a sagitta of 3 are refused with the rod's overhang bound, (c/2) tan 22.5° = 1.1716, within 2e-4 below. Both beads build at that fit.
+
+The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no port, because scx has one bead function. Its crown cases are scx's existing closed-form tests.
+
+**Costs.** No code changed.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
 
 **What.**
@@ -20306,15 +20344,29 @@ Differences from the pin:
 **Corpora, cost.** `trim` does the same work: its steps moved into `cut_regions` unchanged. `split_sheet` and the axis reads are new entry points. **Sampled.** None. **Solidcore bugs.** None.
 **Sampled.** None new. **Solidcore bugs.** None.
 
-## blend-feet port slice 11 as built (2026-12-04): one entry picks the build per bead (PF86, #25102)
+## ops port slice 5 as built (2026-12-04): the spline cut back at its joints (PF61), the strip up to a target, the forwarders decided
 
-**What.** The pin's #25102 and its follow-up make `bead_body` the one entry point. For each bead it picks the exact planar bead where the bead is straight between two planes, square and over the whole edge, and the foot blend otherwise. A crown the planar group refuses names the smallest fit over the foot blend's joints too.
+**What.**
+- `scx_planar::sketch_projection::split_spline_at` (PF61): the pin's kernel `spline_projection::split_planar_at`, behind ops `split_spline_at`. A saved sketch can hold a projected edge as pieces that a fresh projection gives as one spline (`classify_pieces` merges its joints). The spline is cut at the interior knot nearest each held point within `rel (1 + extent)`, `extent` the larger spread of its controls along x or y. A point that near an end cuts nothing. The pieces come from successive exact `NurbsCurve::split`, in order. `None` when nothing cuts. A `rel` not finite and positive is `ControlError::Roundoff`.
+- `scx_surface::ruled_strip::up_to_target` with `Reach`, `FOLD_HALVINGS` (60) and `FOLD_BISECTIONS` (24), the pin's ops search. The strip is halved while it folds, then lengthened by bisection toward the fold until the target cuts it. One change from the pin: a strip that fails in the bisection for a reason the caller's `folds` does not name is passed on, not taken as a fold.
 
-scx was already built this way (row LP3-A): `bead::bead_cut` picks the closed form or the toes for each joint, and `beads::BeadsError::largest_sagitta` reads the fit over every joint's failure. This slice ports the pin's tests and records one difference. No code changes.
+**Decided, no code.** 23 ops forwarders whose kernel function scx already has:
+- PF62 `edge_contacts::Body::open_stretches`.
+- The two region reaches (`scx_planar::inward`).
+- PF120's three past-corner rows. An upright sweep along a path square to its direction is the perpendicular sweep, whose walls refuse `Refusal::TightArc`.
+- Seven `affine` rows (`scx_num::math`, `affine_fit`, `Extent3d::ray_entry`; the turn composition is `Affine`).
+- PF122's endpoint incidence, `extended_levels`, and the five `mesh_edit` rows.
 
-**Difference from the pin.** The pin builds a span named over the whole edge (`BeadSpan::WHOLE`) with the foot blend, because only a call with no span named takes the planar bead. In scx, `BeadRun::new(&[(0, 1)], [Square; 2])` is the whole run, the same value as no span (`BeadRun::is_whole`), so the bead is the closed form's. That bead is exact. On a face narrower than the leg it names the room exactly, where the pin's foot blend refuses with no toe at the leg. Under the truth-over-pin rule this is kept.
+**Left, with the dependency.**
+- `prism::region_extent_along` waits on the kernel `Region2::extent_along` (planar, partial).
+- `sweep::ends_back_to_back` waits on the kernel `sections_back_to_back` (planar, PF91, make area).
 
-**Tests.** In `crates/scx-weld/tests/beads.rs`:
+**Tests.**
+- `scx-planar/tests/sketch_projection.rs` `a_merged_spline_cuts_back_into_its_saved_pieces`, the pin's kernel test of that name on a uniform cubic. Checked: the pieces' ends, the joint, the pieces against the spline at 101 parameters each, a held end moved 1e-4 cutting at the same knot, two joints in either order, and the refusals.
+- `scx-surface/tests/ruled_strip.rs`:
+  - `a_target_short_of_the_fold_is_reached_and_one_past_it_folds` and `an_error_that_is_not_a_fold_is_passed_on`, the pin's ops tests;
+  - in the second, a failure in the bisection passed on.
+- None removed.
 
 - `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`, from the pin. A block's foot and a rod's foot are built in one call. Each bead is byte for byte the one built alone; the block's crown is a plane; the volumes are the triangle along 20 and the ring by Pappus.
 - `a_span_over_the_whole_edge_is_the_whole_bead`, from the pin's narrow-face test, its #25102 part, with the difference above.
@@ -20439,6 +20491,7 @@ The branch's leg 45 (`ToeOffFace` room 40, where the pin gives `NoToeAtLeg`) and
 | `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone` | 1552.65M | 1552.65M |
 
 **Sampled.** None. **Solidcore bugs.** None.
+**Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
 
 ## Forms port slice 3 as built (12-04): curves, subdivision and guide curves
 
