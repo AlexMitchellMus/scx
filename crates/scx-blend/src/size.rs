@@ -490,6 +490,33 @@ pub enum Chamfer {
     },
 }
 
+impl Chamfer {
+    /// The chamfer with its first face, if it names one, `to` of it.
+    pub(crate) fn with_along(self, to: impl FnOnce(FaceId) -> FaceId) -> Self {
+        match self {
+            Self::Equal(_) => self,
+            Self::Distances {
+                first,
+                second,
+                along,
+            } => Self::Distances {
+                first,
+                second,
+                along: to(along),
+            },
+            Self::DistanceAngle {
+                distance,
+                angle,
+                along,
+            } => Self::DistanceAngle {
+                distance,
+                angle,
+                along: to(along),
+            },
+        }
+    }
+}
+
 impl Size {
     /// The largest length the size names: the scale the edge reads (smooth or sharp, the
     /// knife-edge rule) are judged at.
