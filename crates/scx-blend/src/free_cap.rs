@@ -126,12 +126,17 @@ pub(crate) fn free_cap(
 ///
 /// **Where.** Four edges meet at `v`: `e`, a side edge where each support ends on its end
 /// face, and `x`. Both side edges are cliffs (they bend against `e`, by more than the pin's
-/// tangency), and neither leaves `v` within the pin's tangency of the plane of the other's
-/// end face. There the pin (`finish_nx1_end`) closes the round on one end face and runs the
+/// tangency) or one is and the other bends against `e` by less (row `PF963`), and neither
+/// leaves `v` within the pin's tangency of the plane of the other's end face. There the pin (`finish_nx1_end`) closes the round on one end face and runs the
 /// other support's rail on to that face's plane (`rail_ends_on_end_face`); at every other
 /// such end it ends that rail on its own side edge.
 ///
-/// **Which.** The face squarer to the round: the larger cosine between `e`'s direction and a
+/// **One cliff.** The cliff's end face. A side that runs on into its end face within the
+/// pin's tangency is smooth to it, and bends as the round does (WR-600): the round is closed
+/// on the end face at the cliff's edge (`make_nx1_corner_topology`), in whatever order the
+/// vertex's edges come. Both sides smooth keep the cut by both.
+///
+/// **Two cliffs.** The face squarer to the round: the larger cosine between `e`'s direction and a
 /// face's normal. That is the measure of the pin's own `squarest_end_face` (the blended
 /// tangent against the normal of the side and middle edges' tangents, which lie in the end
 /// face), though not the pin's choice here: the pin never asks it at such an end and takes
@@ -168,14 +173,16 @@ pub(crate) fn end_plane(
     };
     let sides = [side(s0)?, side(s1)?];
     let normals = [outward(body, f0)?, outward(body, f1)?];
-    for ((s, side), n) in supports.into_iter().zip(sides).zip(normals) {
+    let mut sharp = [false; 2];
+    for (((s, side), n), sharp) in supports.into_iter().zip(sides).zip(normals).zip(&mut sharp) {
         let across = corner::into_face(body, s, side, v).ok()?.dot(n);
         let cliff = match bend {
             Bend::Convex => across > 0.0,
             Bend::Concave => across < 0.0,
         };
-        let sharp = outward(body, s)?.cross(n).length() > corner::PIN_TANGENCY_SIN;
-        if !(cliff && sharp) {
+        let on = outward(body, s)?;
+        *sharp = on.cross(n).length() > corner::PIN_TANGENCY_SIN;
+        if !(cliff && (*sharp || on.dot(n) > 0.0)) {
             return None;
         }
     }
@@ -186,21 +193,13 @@ pub(crate) fn end_plane(
     }
     let out = -leaving(body, e, v)?;
     let [a, b] = normals.map(|n| n.dot(out));
-    let mut reach = 0.0_f64;
-    let mut short = f64::INFINITY;
-    for id in [e, x, sides[0], sides[1]] {
-        let g = body.edge(id)?;
-        let [p, q] = [g.start().point(), g.end().point()];
-        short = short.min((q - p).length());
-        for c in [p, q] {
-            reach = reach.max(c.x.abs()).max(c.y.abs()).max(c.z.abs());
-        }
-    }
-    let tie = 32.0 * f64::EPSILON * (1.0 + reach / short);
-    if !((a.abs() - b.abs()).abs() > tie) {
-        return None;
-    }
-    let (face, n, along) = if a.abs() > b.abs() {
+    let on_first = match sharp {
+        [true, false] => true,
+        [false, true] => false,
+        [true, true] => squarer(body, [e, x, sides[0], sides[1]], [a.abs(), b.abs()])?,
+        [false, false] => return None,
+    };
+    let (face, n, along) = if on_first {
         (f0, normals[0], a)
     } else {
         (f1, normals[1], b)
@@ -209,6 +208,23 @@ pub(crate) fn end_plane(
         face,
         out: if along < 0.0 { -n } else { n },
     })
+}
+
+/// Whether the first of two end faces is the squarer by its measure, of `[a, b]`; `None` at a
+/// tie ([`end_plane`]). `edges` are the vertex's four.
+fn squarer(body: &Brep, edges: [EdgeId; 4], [a, b]: [f64; 2]) -> Option<bool> {
+    let mut reach = 0.0_f64;
+    let mut short = f64::INFINITY;
+    for id in edges {
+        let g = body.edge(id)?;
+        let [p, q] = [g.start().point(), g.end().point()];
+        short = short.min((q - p).length());
+        for c in [p, q] {
+            reach = reach.max(c.x.abs()).max(c.y.abs()).max(c.z.abs());
+        }
+    }
+    let tie = 32.0 * f64::EPSILON * (1.0 + reach / short);
+    ((a - b).abs() > tie).then_some(a > b)
 }
 
 /// Whether `cap`, the end of the round of `e`, is the body's boundary: every spoke that is no
