@@ -18,7 +18,7 @@
 //! |---|---|
 //! | `candidate_separating_cylinders`, `CylSpec` (origin, axis, cross-section basis, radius, eps) | [`candidates`], [`Cyl`]: a frame on the axis |
 //! | `eps`: `min(1e-11 scale, 1e-7)` plus the origin's rounding | the larger body's coincidence plus rounding: the rule [`super`]'s separating plane keeps (apart to within coincidence) |
-//! | `face_nurbs_radial_bounds` over the faces' Bezier pieces | [`box_radii`] over the face's certified box, tried first for every face |
+//! | `face_nurbs_radial_bounds` over the faces' Bezier pieces | [`piece_radii`]: [`box_radii`] over each knot-span piece's certified box ([`Surface::piece_boxes`]) of a NURBS face, the face's certified box for any other, tried first for every face |
 //! | `body_inside_cylinder`, `body_outside_cylinder`, by face kind (cylinder, plane; lines and ellipses on a plane's edges; a curve's certified box otherwise) | [`inside`], [`outside`], the same cases; a circle edge as an ellipse of equal radii |
 //! | `face_classify_uv(..) == Unknown` for the axis's point on a square plane | not [`face_contains`] (on the face's boundary counts as on it) |
 //! | `MAX_SEPARATING_CYLINDERS` | none: one candidate per distinct cylinder, every face read once per candidate |
@@ -241,14 +241,31 @@ fn edge_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
 
 /// Least distance from the 2D origin to the segment `a..b`.
 fn origin_to_segment_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 > 0.0 {
-        (-(a[0] * ab[0] + a[1] * ab[1]) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
+    super::planar::segment_distance_2d([0.0, 0.0], a, b)
+}
+
+/// A face's `[min_r, max_r]` about `cyl`'s axis from boxes: its certified box's, and for a
+/// NURBS face met with the union of its knot-span pieces' over its uv box, each read on its
+/// own (the pin's per-piece net boxes). Both hold the face, so their meet does. `None` when
+/// no box can be had.
+fn piece_radii(face: Face<'_>, cyl: &Cyl) -> Option<(f64, f64)> {
+    let whole = face.bounding_box().and_then(|bx| box_radii(&bx, 0.0, cyl));
+    let pieces = match face.surface() {
+        Surface::Nurbs(_) => face
+            .uv_box()
+            .and_then(|uv| face.surface().piece_boxes(uv))
+            .and_then(|boxes| {
+                boxes.iter().try_fold(None, |acc: Option<(f64, f64)>, bx| {
+                    let (a, b) = box_radii(bx, 0.0, cyl)?;
+                    Some(Some(acc.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b)))))
+                })?
+            }),
+        _ => None,
     };
-    fmath::hypot(a[0] + t * ab[0], a[1] + t * ab[1])
+    match (whole, pieces) {
+        (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))),
+        (w, p) => w.or(p),
+    }
 }
 
 /// Whether every face of `body` is proved inside the closed cylinder `r <= R + tol`.
@@ -261,11 +278,7 @@ pub(super) fn inside(
     let limit = cyl.radius + tol;
     for face in body.faces() {
         budget.charge(1)?;
-        if face
-            .bounding_box()
-            .and_then(|bx| box_radii(&bx, 0.0, cyl))
-            .is_some_and(|(_, hi)| hi <= limit)
-        {
+        if piece_radii(face, cyl).is_some_and(|(_, hi)| hi <= limit) {
             continue;
         }
         let far = match face.surface() {
@@ -292,11 +305,7 @@ pub(super) fn outside(
     let limit = cyl.radius - tol;
     for face in body.faces() {
         budget.charge(1)?;
-        if face
-            .bounding_box()
-            .and_then(|bx| box_radii(&bx, 0.0, cyl))
-            .is_some_and(|(lo, _)| lo >= limit)
-        {
+        if piece_radii(face, cyl).is_some_and(|(lo, _)| lo >= limit) {
             continue;
         }
         let out = match face.surface() {

@@ -69,10 +69,13 @@ mod across;
 mod bicubic;
 mod coons;
 mod curvature;
+mod folds;
 mod gordon;
 mod hermite;
 mod join;
+mod monotone;
 mod n_sided;
+mod weighted;
 
 #[cfg(test)]
 mod tests;
@@ -89,8 +92,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs_surface::coons::{CoonsError, surface_of_net};
 use scx_nurbs_surface::fit::SurfaceFitError;
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError};
 use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
@@ -362,6 +366,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// A network with more than one curve collapsed to a point, or one in each family (the
+    /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
+    PointMisplaced,
+    /// A curve of a network collapsed to a point that is not the first or last of its family
+    /// (the pin's `PointInside`): the curve.
+    PointInside(usize),
+    /// A held curve of a network collapsed to a point (the pin's `PointConditioned`): a point
+    /// has no edge to hold against.
+    PointHeld(usize),
     /// [`n_sided_tangent`] given a different number of neighbours than sides.
     Neighbours {
         /// The sides.
@@ -410,6 +423,38 @@ pub enum PatchRefusal {
     CrossCurvature {
         /// The cross curve.
         curve: usize,
+    },
+    /// Where held curves of both families meet, their faces have no common tangent plane:
+    /// their normals are more than 0.0175 rad apart (the pin's `CreasedCorner`, #23840), so no
+    /// surface is tangent to both.
+    CreasedCorner {
+        /// The held u-curve.
+        u: usize,
+        /// The held v-curve.
+        v: usize,
+        /// The angle between the two tangent planes, in degrees.
+        degrees: f64,
+    },
+    /// A held curve's tangent strength is not a number from
+    /// [`MIN_STRENGTH`](across::MIN_STRENGTH) to [`MAX_STRENGTH`](across::MAX_STRENGTH) (the
+    /// pin's `StrengthOutOfRange`).
+    StrengthOutOfRange {
+        /// The held curve.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+    },
+    /// A tangent strength above 1 would fold the surface: its normal vanishes (to the field's
+    /// fitting tolerance) where the surface at strength 1 is shown regular (the pin's
+    /// `StrengthFolds`, #24168; `folds`).
+    StrengthFolds {
+        /// The held curve whose strength makes the fold: the checked one nearest it.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+        /// An estimate of the largest strength that fits there (the other strengths above 1
+        /// brought toward 1 in the same proportion).
+        largest: f64,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached.
@@ -488,6 +533,30 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
+    /// Held curves of both families, where one is held G2 (the pin's `CurvatureBothWays`:
+    /// the corners of G2 on both are not built).
+    CurvatureBothWays,
+    /// With held curves of both families, the weighted residuals do not fit within the
+    /// tolerances in 512 more breaks a direction (the pin's `CornerNotFitted`): the corner
+    /// nearest the worst misfit.
+    CornerFit {
+        /// The held u-curve there.
+        u: usize,
+        /// The held v-curve there.
+        v: usize,
+    },
+    /// A tangent strength above 1 that the fold check could not decide: the surface is not
+    /// shown regular there nor shown to fold while strength 1 is shown regular, or the check's
+    /// work ran out (the pin's `StrengthNotProved`, #24168).
+    StrengthNotProved {
+        /// The held curve.
+        curve: usize,
+        /// The strength given.
+        strength: f64,
+        /// The largest strength shown to fit where the check could decide (an estimate); 1
+        /// where it could not.
+        largest: f64,
+    },
     /// A curve of [`coons_bicubic`] is rational (the pin's too: a derivative across a
     /// rational side is not the homogeneous derivative the blend needs).
     Rational(CoonsCurve),
@@ -555,6 +624,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
+            Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
+            Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
@@ -565,6 +637,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
             Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
             Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",
+            Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
+            Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
+            Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -579,6 +654,11 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
+            Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
+            Self::Unsupported(PatchUnsupported::CornerFit { .. }) => "patch_held_corner_fit",
+            Self::Unsupported(PatchUnsupported::StrengthNotProved { .. }) => {
+                "patch_strength_not_proved"
+            }
             Self::Unsupported(PatchUnsupported::Rational(_)) => "patch_coons_rational",
             Self::Unsupported(PatchUnsupported::RationalAcross) => "patch_across_rational",
             Self::Unsupported(PatchUnsupported::Kinked) => "patch_cross_kink",
@@ -633,7 +713,7 @@ const fn defect(why: &'static str) -> PatchError {
     PatchError::Defect { why }
 }
 
-pub use across::{AcrossFace, HeldLoftFaces, loft_curves_across};
+pub use across::{AcrossFace, HeldLoftFaces, MAX_STRENGTH, MIN_STRENGTH, loft_curves_across};
 pub use bicubic::{
     CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
     cross_derivative, fit_cross_ends,
@@ -772,7 +852,6 @@ fn form_of(
         FormFault::Nurbs(e) => PatchError::Compatible(e),
         FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
         FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-        FormFault::Defect(why) => defect(why),
     })?;
     let [a, b] = ends(&f)?;
     // A side that is one point (every control point within the zone of the first) is the apex
@@ -812,7 +891,6 @@ pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, Patc
                 FormFault::Nurbs(e) => PatchError::Compatible(e),
                 FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
                 FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-                FormFault::Defect(why) => defect(why),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -850,7 +928,8 @@ pub fn chain_side(sides: &[PatchSide], doc: &Document) -> Result<PatchSide, Patc
 }
 
 /// The surface of a homogeneous net of `nu` by `nv` points on `ku` by `kv`: polynomial where
-/// every weight is 1, refused where one is not positive.
+/// every weight is 1, refused where one is not positive
+/// ([`scx_nurbs_surface::coons::surface_of_net`]).
 fn from_net(
     ku: KnotVector,
     kv: KnotVector,
@@ -861,24 +940,11 @@ fn from_net(
     if homogeneous.len() != nu * nv {
         return Err(defect("the net's size"));
     }
-    if homogeneous
-        .iter()
-        .any(|h| !(h[3] > 0.0 && h[3].is_finite()))
-    {
-        return Err(PatchError::Unsupported(PatchUnsupported::Weights));
-    }
-    let surface = if homogeneous.iter().all(|h| h[3] == 1.0) {
-        let points = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
-        NurbsSurface::new(ku, kv, net, None)
-    } else {
-        let weighted = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let weights = homogeneous.iter().map(|h| h[3]).collect();
-        let weighted = Net::new(nu, nv, weighted).map_err(PatchError::Surface)?;
-        let weights = Net::new(nu, nv, weights).map_err(PatchError::Surface)?;
-        NurbsSurface::from_homogeneous(ku, kv, weighted, weights)
-    };
-    surface.map_err(PatchError::Surface)
+    surface_of_net(ku, kv, nu, nv, homogeneous).map_err(|e| match e {
+        CoonsError::Weights => PatchError::Unsupported(PatchUnsupported::Weights),
+        CoonsError::Surface(e) => PatchError::Surface(e),
+        _ => defect("the net's surface"),
+    })
 }
 
 /// `p` with weight `w`, homogeneous.

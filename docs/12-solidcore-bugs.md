@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
+- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -98,6 +99,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thicken-refuses-far-side-of-creased-cut`](#thicken-refuses-far-side-of-creased-cut): a sheet ending at one side of a creased seam is refused, though its mirror image is thickened.
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 - [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
+- [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
+- [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
+- [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 
 **Solver, boxes and queries**
 
@@ -144,6 +148,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`unbounded-cylinder-height-precision`](#unbounded-cylinder-height-precision): heights on an unbounded cylinder or cone.
 - [`polygon-cell-pitch`](#polygon-cell-pitch): the pitch of a grid of odd-sided polygon cells.
 - [`edge-tolerance-depends-on-routine`](#edge-tolerance-depends-on-routine): an edge's tolerance depends on which routine made its trim.
+- [`cliff-overflow-round-into-wall-refused`](#cliff-overflow-round-into-wall-refused): a convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.
 
 **Suspected**
 
@@ -153,10 +158,27 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`seam-angle-peak-missed`](#seam-angle-peak-missed): the largest angle across a seam may be too small.
 - [`spline-foot-lost-on-stacked-runs`](#spline-foot-lost-on-stacked-runs): a closest point on a spline surface with stacked parallel runs may be lost.
 - [`spline-fit-short-chord`](#spline-fit-short-chord): a spline fitted to points very close together may get all its inner parameters at zero.
+- [`extend-sliver-names-parameter`](#extend-sliver-names-parameter): a mirror extension refused for a sliver span names an extension parameter as the distance that works.
 - [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
-- [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump may put a lump nested inside it in the outside.
+- [`bands-meet-between-stations`](#bands-meet-between-stations): the size named for rounds whose bands meet may be too large to build.
 
 ## Wrong solids
+
+### `part-island-under-removed-lump-placed-outside`
+
+**The part of a body that leaves out a lump puts a lump nested inside it in the outside.**
+
+- Input: four nested tetrahedra make five shells. Lump A has a cavity. Lump B sits in A's cavity and has a cavity of its own. Lump C sits in B's cavity. The part asked for is A and C, without B.
+- Truth: C lies inside A's cavity by construction, because every point of C is inside A's inner shell (the tetrahedra are scaled copies about nested points). So C's outer shell belongs in A's cavity, and the outside holds A's outer shell alone.
+- solidcore: `Brep::part(&[A, C])` in `solidcore-record` `brep/part.rs` gives four regions:
+  - the infinite region with shells `[0, 1]`, which are A's outer shell and C's outer shell;
+  - A with `[0, 2]`;
+  - C with `[1]`;
+  - A's cavity, a void, with `[2]` alone.
+  The record passes its own `validate`. The cause: the pin looks only at the void directly around a kept lump (B's cavity, which is not in the part) and otherwise falls back to the outside.
+- scx: `Brep::part` follows the containers up to the nearest kept space, so C sits in A's cavity.
+- Evidence: the pin run on that record (a scratch test in a copy of the pin, not kept), research 88 "io port slice 5 as built" and "io port slice 6 as built"; `crates/scx-boolean/tests/lumps.rs`, `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`.
+- Seen: current pin.
 
 ### `drafted-cylinder-loses-radial-hole`
 
@@ -745,6 +767,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ## Curves and surfaces
 
+### `deform-kept-tangent-turns-end-over`
+
+**Moving a spline's end while asking for the tangent it already has turns the end over.**
+
+- Input: `BSplineCurve::deform_to_end_point_targets` with a specified tangent parallel to the curve's own at that end, in the same sense.
+- Truth: the end region needs no turn; the least rotation taking a direction to itself is the identity, so the region is only translated.
+- solidcore: builds the "from" and "to" frames with the same arbitrary second axis and negates the "to" one, a half-turn about the tangent. The end region is turned over: its curvature points the other way, though the tangent is the one asked.
+- scx: the least rotation, none here (`crates/scx-curve/src/deform.rs`).
+- Evidence: by reading `nurbs/b_spline_curve_n_lib.rs` (`make_unit_ortho_into`, `start_to_y = -start_to_y`); `crates/scx-curve/tests/blend_deform.rs`, `the_tangent_it_has_keeps_the_end_region`.
+- Seen: current pin, by reading.
+
+### `deform-rational-end-tangent-weighted`
+
+**Moving a rational spline's end with a tangent asked gives another tangent.**
+
+- Input: `BSplineCurve::deform_to_end_point_targets` on a rational curve whose first two (or last two) weights differ, with a specified tangent.
+- Truth: the end tangent of a rational curve is along `P1 - P0` of the points themselves (its derivative is `w1/w0 p (P1 - P0)`).
+- solidcore: reads the current tangent from the homogeneous points (`drop_w`, `w1 P1 - w0 P0`), so the rotation it makes starts from the wrong direction and the end's new tangent is not the one asked.
+- scx: reads it from the points (`crates/scx-curve/src/deform.rs`).
+- Evidence: by reading `nurbs/b_spline_curve_n_lib.rs`; `crates/scx-curve/tests/blend_deform.rs`, `a_rational_curve_gets_the_tangent_asked`.
+- Seen: current pin, by reading.
+
 ### `spline-tangent-backwards-at-cusp`
 
 **A spline's tangent at a cusp points backwards or is zero.**
@@ -899,6 +943,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `find_rollover_side_edge` finds no side edge at the start of the interval in which the rail rolls over (`RolloverIntervalNotAtEdge`, index 0). Here the rail's end is 2.6e-5 to 7.6e-5 past the vertex. Why that is too near was not traced.
 - scx: builds 0.41746 to 0.4175 at the truth, to 2.7e-7. It refuses 0.41743, which solidcore builds, to 0.41745.
 - Evidence: `crates/scx-blend/tests/bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`; research 88, "PF947 as built".
+- Seen: current pin.
+
+### `surface-join-ignores-second-knots-across`
+
+**Joining two surfaces whose knots across the joint differ moves the second one off itself.**
+
+- Input: two biquadratic 4 x 3 nets, `P[i][j] = (i, y0 + j, 0.3 i^2 + 0.1 i (y0 + j))` with `y0` 0 and 2, so they meet along `y = 2`. Their knots along the joint are `[0, 0, 0, 0.5, 1, 1, 1]` and `[0, 0, 0, 0.2, 1, 1, 1]`. They are joined along v with tolerance 1e-6.
+- Truth: the joined surface's second half is the second surface. The distance was found by solving for the second surface's parameters in double precision, independently of both kernels.
+- solidcore: the second half is up to 0.0486 off the second surface. `nurbs::srf_tool::p3::join` checks only the net sizes and degrees across the joint, then puts the second surface's rows on the first surface's knots.
+- scx: `NurbsSurface::joined` refuses the pair (`LinesUnpaired`). A caller makes the knots compatible first.
+- Evidence: a probe of the pin's `join` on these nets; research 88, "surface port slice 3 as built".
 - Seen: current pin.
 
 ## Solver, boxes and queries
@@ -1169,6 +1224,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **An edge's tolerance depends on which routine made its trim.** The same edge gets 3.8597e-5 or 4.1805e-5. Both cover the gap. Evidence: [issues-as-filed/g-trim-raise-depends-on-caller.md](research/issues-as-filed/g-trim-raise-depends-on-caller.md). Earlier pin.
 
+### `cliff-overflow-round-into-wall-refused`
+
+**A convex round over a cliff whose rail runs on into a wall is refused, though its own rule builds it.** The stepped bar of WR-631 is the profile (0,0) (10,0) (10,5) (7,5) (7,10) (0,10) swept 20. Its convex edge at (10, 5) rounded by 4 runs past the 3 wide step, and its rail there would run on under the wall at x = 7. solidcore refuses it (`RoundIntoMaterial`). Its cliff overflow builds the same kind of round where the rail stays clear (radius 6 at (10, 0), radius 2 here): the body less the corner region outside the ball's circle, clipped to the faces. scx applies that rule here too and builds the body less the region `{0 <= u <= 3, 0 <= v <= 4}` outside the circle, trimmed at the wall: volume `1700 - 20 * 3.3915630998811643 = 1632.1687380023768`, the closed form of the pin's own `removed_area`. The concave round of 8 at the step's foot (7, 5) is refused by both: the ball rolled on the step's rim has its foot above the wall's top (scx `RollWhy::OffFace`). Evidence: `crates/scx-blend/tests/rails_off_faces.rs` (`the_stepped_bar_overflows_as_the_pin_builds`, `a_concave_round_past_both_rims_is_refused`); research 88, "blend-solver port slice 1 as built" and "slice 2". Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -1197,13 +1256,17 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 **A spline fitted to points very close together may get all its inner parameters at zero.** That happens if the whole chord is no longer than the parameter tolerance. Needed: a run showing the bad fit. Evidence: `crates/scx-nurbs/src/fit/error.rs`, by reading. Earlier pin.
 
+### `extend-sliver-names-parameter`
+
+**A Tangent or Curvature extension refused for a sliver span names a parameter where it should name a distance.** `surface/extend.rs` `Local::mirrored_by` refuses with `not_exact(Some(e - left + step))`, which is the extension parameter reached. The solve passes the error on unchanged, so `ExtendRefused::distance` holds a parameter, not the length across the side that a caller may ask for. Needed: a run where the sliver refusal is reached, for a surface whose parameter speed is not 1. scx's `ExtendCause::Sliver` names the parameter as a parameter. Evidence: research 88, "surface port slice 6 as built", by reading. Current pin.
+
 ### `tee-union-volume-high`
 
 **The union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.** solidcore gives 308.956697417. The size is close to its own tolerances, so it may be a limit and not a fault. Evidence: `crates/scx-testkit/tests/ssi_truth.rs`; research 73. Earlier pin.
 
-### `part-island-under-removed-lump-placed-outside`
+### `bands-meet-between-stations`
 
-**A lump whose part is taken without the lump around it may be put in the outside, even when another kept lump encloses it.** `Brep::part` in the pin's `solidcore-record` `brep/part.rs` puts a kept lump's outer shell in the infinite region whenever the void directly around it is not in the part. Example: lump A has a cavity, lump B sits in that cavity, B has a cavity of its own, and lump C sits in B's cavity. The part of A and C drops B. C is then inside A's cavity, but the pin's record puts C's outer shell in the infinite region. scx's `Brep::part` follows the containers up to the nearest kept space, which here is A's cavity. Needed: a run of the pin on such a body, checked with a point test. Evidence: research 88, "io port slice 5 as built", by reading. Current pin.
+**The size named for rounds whose bands meet may be too large to build.** `bands_meet_at` (`fit_size.rs`) asks, at 32 stations of one round's edge, for the other round's ball through its foot, searching only up to the trial radius, and a station with no such ball reads clear. Where the bands meet only between stations, every station reads clear, the golden-section step that would find the meeting is never run, and the bisection settles above the true radius. Two hole rims of radius 3 whose axes are 9.5 apart, each rounded 2 on a block's top: the bands touch at 9.5 / 2 - 3 = 1.75 (closed form), and the same search ported to scx names 1.7730. scx reads, at each station, how far the other face lies beyond the other's ball of the trial radius (a value at every station, of the same sign as the pin's), and names the largest radius it found clear: 1.75 to 1e-12, which builds (`crates/scx-blend/tests/bands_cross.rs`, `rounds_whose_bands_meet_name_the_radius_where_they_touch`). Needed: a run of the pin on that body. Evidence: by reading, and research 88, "blend-exec port slice 2 as built". Current pin.
 
 ## Fixed in solidcore
 

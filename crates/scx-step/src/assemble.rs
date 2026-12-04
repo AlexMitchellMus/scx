@@ -52,7 +52,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -68,6 +68,7 @@ use scx_surface::{
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
+mod extend;
 mod seam;
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -201,6 +202,9 @@ struct EdgeIn {
     ends: [VertexId; 2],
     /// Whether it is (a piece of) the source's edge; a seam the build adds is not.
     file: bool,
+    /// The proof owed where the build placed it by a sampled read (a seam placed from
+    /// sampled pcurves): recorded on the edge by the gaps.
+    owed: Option<Owed>,
 }
 
 /// A face as the build holds it.
@@ -461,6 +465,7 @@ impl<'a> Assembler<'a> {
             interval,
             ends,
             file: true,
+            owed: None,
         });
         self.edge_at.insert(id, (eid, flipped));
         Ok((eid, along(!flipped)))
@@ -529,8 +534,8 @@ impl<'a> Assembler<'a> {
     /// later task reads ([`BuildError::Pending`]), or records that do not finish.
     pub fn finish(mut self, cx: &mut Cx<'_>) -> Result<(Brep, Assembled)> {
         self.split_at_poles()?;
-        self.seams()?;
         let mut budget = cx.budget();
+        self.seams(&mut budget, cx.stop)?;
         self.gaps(&mut budget, cx.stop)?;
         let shells = self.shells()?;
         self.write_faces(
@@ -635,23 +640,25 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
-        let edges: Vec<(u64, EdgeId, Curve, Extent1d)> = self
+        let edges: Vec<(u64, EdgeId, Curve, Extent1d, Option<Owed>)> = self
             .edges
             .iter()
-            .map(|e| (e.entity, e.id, e.curve.clone(), e.interval))
+            .map(|e| (e.entity, e.id, e.curve.clone(), e.interval, e.owed))
             .collect();
-        for (entity, id, curve, interval) in edges {
-            let mut worst: Option<f64> = None;
+        // Each edge's gap past the zone against each face that uses it.
+        let mut found: Vec<Vec<(usize, Option<f64>)>> = Vec::with_capacity(edges.len());
+        for (entity, id, curve, interval, _) in &edges {
+            let mut per = Vec::new();
             let surfaces = on
-                .get(&id)
+                .get(id)
                 .into_iter()
                 .flatten()
                 .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
             for (fi, s) in surfaces {
                 // The last search's proof: the closest bound found.
                 let mut proved = None;
-                let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aim| {
-                    let (b, p) = OnSurface::prove(id, &curve, &interval, s, aim, budget, stop)?;
+                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
+                    let (b, p) = OnSurface::prove(*id, curve, interval, s, aim, budget, stop)?;
                     if p.is_some() {
                         proved = p;
                     }
@@ -660,23 +667,72 @@ impl<'a> Assembler<'a> {
                 if let Some(p) = proved {
                     self.near.entry(fi).or_default().push(p);
                 }
-                worst = match (worst, g) {
-                    (Some(w), Some(g)) => Some(w.max(g)),
-                    (w, g) => w.or(g),
-                };
+                per.push((fi, g));
             }
-            if let Some(g) = worst {
-                let rec = self.record(
+            found.push(per);
+        }
+        // A spline face whose edges run off past its knot range: its patch continued to them
+        // where that puts them on it ([`extend`]).
+        let mut off: BTreeMap<usize, Vec<extend::Off>> = BTreeMap::new();
+        for ((entity, id, curve, interval, _), per) in edges.iter().zip(&found) {
+            for &(fi, g) in per {
+                if g.is_some()
+                    && matches!(
+                        self.faces.get(fi).map(|f| &f.surface),
+                        Some(Surface::Nurbs(_))
+                    )
+                {
+                    off.entry(fi)
+                        .or_default()
+                        .push((*entity, *id, curve.clone(), *interval));
+                }
+            }
+        }
+        for (fi, list) in off {
+            if let Some(s) = self.continued_patch(fi, &list, budget, stop)? {
+                if let Some(f) = self.faces.get_mut(fi) {
+                    f.surface = s;
+                }
+                self.notes.push(Note::PatchContinued {
+                    face: self.faces.get(fi).map_or(0, |f| f.entity),
+                });
+                for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
+                    if list.iter().any(|o| o.1 == *id) {
+                        for slot in per.iter_mut().filter(|x| x.0 == fi) {
+                            slot.1 = None;
+                        }
+                    }
+                }
+            }
+        }
+        for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
+            let worst = per
+                .iter()
+                .filter_map(|x| x.1)
+                .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
+            let mut rec = worst.and_then(|g| {
+                self.record(
                     entity,
                     GapKind::EdgeToFace,
                     g,
                     allowance,
                     zone,
                     Claim::CurveOnSurfaces,
-                );
-                if let Some(edge) = self.draft.edge_mut(id) {
-                    edge.accuracy = rec;
-                }
+                )
+            });
+            if let Some(owed) = owed {
+                // The gap is certified, the placement is not: the edge owes the placement's
+                // proof (within the zone, exact but for it).
+                let acc = rec.as_ref().map_or(Accuracy::ZERO, |r| r.acc);
+                rec = Some(Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Sampled { owed },
+                }));
+            }
+            if rec.is_some()
+                && let Some(edge) = self.draft.edge_mut(id)
+            {
+                edge.accuracy = rec;
             }
         }
         // Each vertex's entity and point, and each edge end at it.

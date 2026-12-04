@@ -105,6 +105,16 @@ pub(crate) fn elevation_matrix(p: usize, t: usize) -> Result<Vec<Vec<f64>>> {
     Ok(m)
 }
 
+/// The Bernstein product matrix of degrees `p` and `q` (the pin's `bezier::product_matrix`),
+/// rows `0..=p+q` of `p + 1` entries: `[k][i] = C(p, i) C(q, k - i) / C(p + q, k)`, so the
+/// product of the Bezier curves `a` (degree `p`) and `b` (degree `q`) has the points `c[k] =
+/// sum_i [k][i] a[i] b[k - i]`. The same band as [`elevate`]'s matrix, built the same way.
+///
+/// Errors when `p + q` exceeds [`MAX_DEGREE`].
+pub fn product_matrix(p: usize, q: usize) -> Result<Vec<Vec<f64>>> {
+    elevation_matrix(p, q)
+}
+
 /// `out[i] = sum_j dm[i][j] pw[j]` for `i` in `first..out.len()`: the control points of the
 /// Bezier piece `pw` elevated by the matrix `dm` (`N_BezElevateDegree`).
 pub(crate) fn elevate_into<P: Control>(

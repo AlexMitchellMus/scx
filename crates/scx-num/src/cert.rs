@@ -358,6 +358,13 @@ pub enum Owed {
     /// between the surface's and the face's normals (and on their normal curvatures across)
     /// along the whole edge.
     BoundaryContinuity,
+    /// The no-fold verdict of a plane face's Coons spline (the pin's kernel
+    /// `topology::brep::sheet::face_spline_sheet`, `scx_make::editable_sheet`): the patch of
+    /// the face's edges is exact and lies in the face's plane, but that it faces the face's
+    /// way everywhere is checked at a 5 by 5 grid inside its box only. Owed: a proof that its
+    /// normal faces the face's way at every point of the box (the sign of the Jacobian of the
+    /// patch in the plane, from its Bernstein coefficients).
+    CoonsFold,
     /// A profile swept along a free-form path (row `PT41c`, the pin's
     /// `nurbs::srf_adv::create_sweep_scale` under `sweep_point_path_with`): the path's
     /// rotation-minimising frame is integrated by double reflection between samples (the
@@ -439,6 +446,9 @@ pub enum Owed {
     /// is read as the pin reads it: where the curve is coincident (the normals and curvatures
     /// agree at its middle, `compute_curve_type`) nothing more is looked for, otherwise the
     /// rest is searched in the pieces of the patches that do not meet a curve already found.
+    /// Where the sides only cross the other patch, the curves are marched from those points
+    /// first, as the pin traces from its boundary start points (`SurfaceIntersector`'s
+    /// `trace_curve` loop in `p5`), and the rest is searched away from them alike.
     /// Owed: that the patches do not meet away from the curves found by more than the
     /// resolution, beside a curve and, at a coincident one, anywhere.
     BoundaryCurve,
@@ -508,11 +518,12 @@ pub enum Owed {
     SpineFrame,
     /// A weld bead's shaped end (row `FB-c`, the pin's `FootRamp` and `LegLaw`,
     /// `scx_weld::bead` with a tapered or rounded `BeadEnd`): over a taper's or a round's zone the
-    /// legs and the sagitta shrink with the end's share to the tip, each foot is searched by
-    /// Newton at its station and the zone's net interpolated through the scaled rows, checked
-    /// at the midpoints, and each scaled section's sagitta checked against its own station
-    /// bound there. Owed: the pin's proof of the feet under the leg law over the part of the
-    /// zone it reaches (`prove_law`, to a quarter of the legs), and the zone's net enclosed.
+    /// legs and the sagitta shrink with the end's share to the tip. The feet are proved under
+    /// the leg law from the whole section to a quarter of the legs (the pin's `prove_law`);
+    /// nearer the tip each foot is searched by Newton at its station, as in the pin. The
+    /// zone's net is interpolated through the scaled rows, checked at the midpoints, and each
+    /// scaled section's sagitta checked against its own station bound there. Owed: the feet
+    /// nearer the tip than a quarter of the legs, and the zone's net enclosed.
     FootRamp,
     /// Whether the rails of two blends on one support meet, and where (row `PF853`, the pin's
     /// `SessionObjects::split_touching_rails`, `scx_blend::touch`): the pair's nearest samples
@@ -566,11 +577,50 @@ pub enum Owed {
     /// proved at that degree (a deeper subdivision or an exact sign of its fundamentals), or
     /// the setbacks grown to the least that certifies (the pin's open question, #13775).
     ConvexFill,
+    /// A seam the STEP reader adds to a closed face where a loop's use has no pcurve whose
+    /// crossings of an iso line have a closed form (row `PF121`, the pin's `assembly::seams`
+    /// `spline_axis_in` and its `winding`, `SAMPLES` = 16; `scx_step`'s seam pass). On a NURBS
+    /// face a use with no closed-form pcurve is lifted as the polyline through the feet of 16
+    /// samples, each foot moved by whole periods next to the last, and from that polyline the
+    /// reader decides which loops wind, which iso line the seam takes and where a rim crosses
+    /// it (the crossing itself bisected on the feet); a closed-form pcurve that is not a line
+    /// or a conic in uv (a NURBS or chart pcurve on an analytic face) has its crossings read
+    /// at 16 samples too. Between two samples a pcurve could travel half a period or cross the
+    /// line twice unseen. Recorded on the seam edge. Owed: an enclosure of each such use's
+    /// pcurve between samples (its travel per step under half a period, and each bracketed
+    /// crossing the only one there), as the lines and conics have from their turns.
+    SeamWinding,
+    /// A Forms fill fitted to its source charts with guide points (row `PF858`, the pin's ops
+    /// `form_fill::rechart::Source::fit`, `scx_forms::fill::rechart::Source::fit`): the
+    /// candidate is taken once its two-way distance from the source, read at a grid of
+    /// stations on each chart and their nearest points, is within the tolerance. Owed: the
+    /// two-way distance between the candidate and the source enclosed over the whole trim,
+    /// not at stations.
+    GuidedFit,
+    /// A curve along which two surfaces touch, traced by the pin's tangent curve pass
+    /// (`find_tangent_curves` and its tracer `tangent_tracer`, here
+    /// `scx_ssi::general::tangent`), for a pair the general intersector refuses at a valley:
+    /// contact points (the surfaces meet with parallel normals) solved by Levenberg-Marquardt
+    /// from the survey's valleys, marched along the curve, and spans refined until the cubic
+    /// Hermite's middle is within half the coincidence of a contact solved there. The rest of
+    /// the pair is the survey's, away from the pieces the curves run through. Owed: an
+    /// enclosure of each span's distance from both surfaces (not its middle alone), a proof
+    /// that the curve is the whole contact (no second curve, crossing or touch within the band
+    /// where the surfaces are within the coincidence, which the survey of the rest leaves
+    /// out), and that the curve ends on the rim where the trace stopped.
+    TangentTrace,
+    /// A NURBS face read as a round by the pin's fillet test (the pin's
+    /// `blend::identify_fillet`, `scx_local::blend` module `nurbs`): its ribs, the iso curves
+    /// across its rails, are read only at the knots, and each is taken for an arc, a line or
+    /// an end interpolant by ten samples. Owed: the whole face enclosed about the round, a
+    /// bound of its distance from the circular section's sweep (or the interpolant's) over
+    /// every rib, not only those at the knots.
+    FilletRibs,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 53] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -595,6 +645,7 @@ impl Owed {
         Self::SurfaceCover,
         Self::HelixTilt,
         Self::BoundaryContinuity,
+        Self::CoonsFold,
         Self::PathSkin,
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
@@ -619,6 +670,10 @@ impl Owed {
         Self::CurveOnSurface,
         Self::VanishingNet,
         Self::ConvexFill,
+        Self::SeamWinding,
+        Self::GuidedFit,
+        Self::TangentTrace,
+        Self::FilletRibs,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -649,6 +704,7 @@ impl Owed {
             Self::SurfaceCover => "SurfaceCover",
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::CoonsFold => "CoonsFold",
             Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
@@ -673,6 +729,10 @@ impl Owed {
             Self::CurveOnSurface => "CurveOnSurface",
             Self::VanishingNet => "VanishingNet",
             Self::ConvexFill => "ConvexFill",
+            Self::SeamWinding => "SeamWinding",
+            Self::GuidedFit => "GuidedFit",
+            Self::TangentTrace => "TangentTrace",
+            Self::FilletRibs => "FilletRibs",
         }
     }
 
@@ -733,6 +793,7 @@ impl Owed {
             }
             Self::HelixTilt => "crates/kernel/src/helix.rs::helix_profile",
             Self::BoundaryContinuity => "solidcore::nurbs::network::network_surface",
+            Self::CoonsFold => "solidcore::topology::brep::sheet::face_spline_sheet",
             Self::PathSkin => "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced",
             Self::SurfaceClosure => "solidcore::surface::surface::p7::base_is_closed",
             Self::ThreeTwoRib => {
@@ -769,6 +830,12 @@ impl Owed {
             Self::MovedRound => "solidcore::offset::offset_executive::p1::certified_offset_surface",
             Self::CurveOnSurface => "solidcore::topology::brep::p1::check_uv_trim_curve_at",
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
+            Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
+            Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
+            Self::TangentTrace => {
+                "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves"
+            }
+            Self::FilletRibs => "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v",
         }
     }
 }

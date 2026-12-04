@@ -8,7 +8,9 @@
 //! [`loft_connectors`]).
 
 mod build;
+mod centerline;
 mod connect;
+mod dome;
 mod error;
 mod flat;
 mod frames;
@@ -33,7 +35,11 @@ mod two_rails;
 mod warp;
 
 pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft, loft_to_point};
+pub use centerline::{
+    CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet, straightened,
+};
 pub use connect::{Connector, SectionPoint, loft_connectors};
+pub use dome::{dome_wall_net, loft_to_point_tangent};
 pub use error::{End, LoftDefect, LoftError, LoftRefusal};
 pub use frames::{EndFrame, ON_END, loft_end_frames, loft_sheet_end_frames};
 pub use guide::{Guides, MAX_WIRES, RailNode, Wire, WireAt, loft_guided};

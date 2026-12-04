@@ -347,13 +347,40 @@ pub fn draft_faces(
         ) => {
             return match roof_draft(body, &with, neutral, pull, cx)? {
                 Some(roof) => Ok(roof),
-                None => Err(passed_wall(body, &with, &e)?.map_or(e, LocalError::from)),
+                None => {
+                    Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()))
+                }
             };
         }
-        Err(e) => return Err(passed_wall(body, &with, &e)?.map_or(e, LocalError::from)),
+        Err(e) => {
+            return Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()));
+        }
         Ok(r) => r,
     };
-    let checked = break_through(body, &replaced.body, &moves, angle, cx)?;
+    // A face whose loops now cross is rebuilt from the stretches that bound it, the pin's
+    // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
+    // checks read the body.
+    let crossed: Vec<FaceId> = touched
+        .iter()
+        .copied()
+        .filter(|&f| crate::crossing::loops_cross(&replaced.body, f))
+        .collect();
+    let (replaced, caps) =
+        match crate::crossing::resolve_crossing_loops(&replaced.body, &touched, cx)? {
+            Some(r) => {
+                // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
+                let caps: Vec<Surface> = crossed
+                    .iter()
+                    .filter(|&&f| !crate::crossing::loops_cross(&r.body, f))
+                    .filter_map(|&f| r.body.face(f).map(|x| x.surface().clone()))
+                    .collect();
+                let changes = replaced.changes.then(r.changes, &r.body, |o| o);
+                let work = replaced.report.work.saturating_add(r.report.work);
+                (Done::new(r.body, changes, Report::empty(work)), caps)
+            }
+            None => (replaced, Vec::new()),
+        };
+    let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
     loops_hold(&replaced.body, &touched)?;
@@ -551,7 +578,7 @@ fn cone_draft(
     Ok((surface, mv))
 }
 
-/// Enclosed vectors, for [`passed_wall`]'s proofs.
+/// Enclosed vectors, for [`missed_wall`]'s proofs.
 type Iv3 = Vec3<Ivl>;
 
 /// The surface of a drafted face or of the third face at its corner, enclosed.
@@ -713,16 +740,41 @@ impl Round {
     }
 }
 
-/// The refusal where a replacement that failed with `e` failed at a corner the draft has no
-/// image for ([`DraftRefusal::MissesWall`]): a drafted face and a kept cylinder or cone, both
-/// named by `e`, crossing at a vertex of three faces whose third is a plane, where the new
-/// surface and the wall are proved to have no common point on the third face's plane and none
-/// within more than the resolution of the vertex. `None` where that is not shown: `e` stands.
+/// A moved face's new surface proved to pass a kept cylinder or cone wall it crossed at a
+/// corner, so the corner has no image and the wall would have to be cut back or closed (the
+/// pin's `reach::corner_refusal` and `side_misses_face`, #18252, #24982).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MissedWall {
+    /// The moved face.
+    pub face: FaceId,
+    /// The kept wall.
+    pub wall: FaceId,
+    /// Their corner.
+    pub vertex: VertexId,
+    /// A certified distance from `vertex`, mm, within which the new surface and `wall` have
+    /// no common point.
+    pub clear: f64,
+}
+
+impl From<MissedWall> for DraftRefusal {
+    fn from(m: MissedWall) -> Self {
+        Self::MissesWall {
+            face: m.face,
+            wall: m.wall,
+            vertex: m.vertex,
+            clear: m.clear,
+        }
+    }
+}
+
+/// The wall passed where a replacement that failed with `e` failed at a corner the draft has
+/// no image for ([`missed_wall`] on the faces `e` names): a gap that does not close or a
+/// section not made. `None` where that is not shown: `e` stands.
 fn passed_wall(
     body: &Brep,
     with: &[(FaceId, Surface)],
     e: &LocalError,
-) -> Result<Option<DraftRefusal>, LocalError> {
+) -> Result<Option<MissedWall>, LocalError> {
     let named: BTreeSet<FaceId> = match e {
         LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { faces })) => {
             faces.iter().copied().collect()
@@ -737,14 +789,31 @@ fn passed_wall(
             .collect(),
         _ => return Ok(None),
     };
+    missed_wall(body, with, &named)
+}
+
+/// Of the faces `named` where a replacement of the faces of `with` on their new surfaces
+/// failed, a moved face and a kept cylinder or cone crossing at a vertex of three faces whose
+/// third is a plane, where the new surface and the wall are proved to have no common point on
+/// the third face's plane and none within more than the resolution of the vertex: the corner
+/// has no image (the pin's `reach::corner_refusal`, #18252). `None` where that is not shown.
+///
+/// # Errors
+///
+/// [`LocalError`] for a dangling id.
+pub fn missed_wall(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    named: &BTreeSet<FaceId>,
+) -> Result<Option<MissedWall>, LocalError> {
     let tol = body.resolution().xsect().mm();
     let moved = |f: FaceId| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
     let old = |f: FaceId| body.face(f).and_then(|g| Carrier::of(g.surface()));
-    for &wall in &named {
+    for &wall in named {
         let Some(Carrier::Round(round)) = old(wall).filter(|_| moved(wall).is_none()) else {
             continue;
         };
-        for &face in &named {
+        for &face in named {
             let (Some(new), Some(was)) = (moved(face).and_then(Carrier::of), old(face)) else {
                 continue;
             };
@@ -780,7 +849,7 @@ fn passed_wall(
                     continue;
                 }
                 if let Some(clear) = round.clear(&new, p, size).filter(|h| *h > tol) {
-                    return Ok(Some(DraftRefusal::MissesWall {
+                    return Ok(Some(MissedWall {
                         face,
                         wall,
                         vertex: *vertex,
@@ -799,6 +868,7 @@ fn break_through(
     new: &Brep,
     moves: &[(FaceId, Move)],
     angle: f64,
+    caps: &[Surface],
     cx: &mut Cx<'_>,
 ) -> Result<u64, LocalError> {
     let res = new.resolution();
@@ -858,7 +928,7 @@ fn break_through(
             if meet && sections_meet(&mut work, d, gid)? {
                 return Err(refuse());
             }
-            if in_band(&mut work, d, &old_surface, signs, gid, &verts)? {
+            if in_band(&mut work, d, &old_surface, signs, gid, &verts, caps)? {
                 return Err(refuse());
             }
         }
@@ -1102,7 +1172,8 @@ fn within(curve: &Curve, interval: &Extent1d, t: f64, near: f64) -> bool {
 }
 
 /// Whether a vertex of `g` (the middle of its uv box for a face without one) lies strictly
-/// between `d`'s old surface and its new one, over `d`'s new region.
+/// between `d`'s old surface and its new one, over `d`'s new region; a vertex on one of the
+/// `caps` (the surfaces of faces the crossing resolution rebuilt) is on the band's boundary.
 fn in_band(
     work: &mut Work<'_, '_>,
     d: FaceId,
@@ -1110,12 +1181,32 @@ fn in_band(
     signs: (f64, f64),
     g: FaceId,
     verts: &BTreeSet<VertexId>,
+    caps: &[Surface],
 ) -> Result<bool, LocalError> {
     let body = work.body;
-    let mut points: Vec<Point3> = verts
+    let points: Vec<Point3> = verts
         .iter()
         .filter_map(|v| body.vertex(*v).map(scx_brep::Vertex::point))
         .collect();
+    // A vertex on a face the crossing resolution rebuilt lies on the band's cap, not
+    // strictly inside it: that face's loops now bound it as the stretches do.
+    let mut capped = Vec::with_capacity(points.len());
+    for q in points {
+        let mut on_cap = false;
+        for s in caps {
+            if work.foot(s, q)?.1 <= work.tol {
+                on_cap = true;
+                break;
+            }
+        }
+        if !on_cap {
+            capped.push(q);
+        }
+    }
+    if capped.is_empty() && !verts.is_empty() {
+        return Ok(false);
+    }
+    let mut points = capped;
     if points.is_empty() {
         let gf = body.face(g).ok_or(LocalRefusal::NoFace(g))?;
         if let Some(b) = gf.uv_box() {
