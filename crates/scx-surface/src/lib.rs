@@ -164,7 +164,8 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_STATIONS, extend, extend_by_margin, grown_by,
+    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, Joint, MARGIN_ANGLE,
+    MARGIN_STATIONS, extend, extend_by_distance, extend_by_margin, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -176,7 +177,7 @@ pub use gap::{
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
-pub use health::{Flaw, Health, net_turns_back, nurbs_health, procedural_health};
+pub use health::{Flaw, Health, flat_corners, net_turns_back, nurbs_health, procedural_health};
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,
