@@ -389,6 +389,38 @@ impl<'a> Memo<'a> {
         let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
         (u, v, du.lo == 0.0 && du.hi == 0.0)
     }
+
+    /// `u` and `v`, a piece's ranges over `[t0, t1]`, each cut to its values at the ends
+    /// where its derivative over the cell keeps one sign (the mean value theorem): a box
+    /// evaluation's wrapping can otherwise push the range across a knot line the piece
+    /// never reaches (the pin's `tighten_monotone`).
+    fn tightened(&mut self, p: &Piece<'a>, (t0, t1): (f64, f64), u: Ivl, v: Ivl) -> (Ivl, Ivl) {
+        if t0 >= t1 {
+            return (u, v);
+        }
+        let d = self
+            .coeffs(p, Ivl::new(t0, t1), 1)
+            .get(1)
+            .copied()
+            .unwrap_or([Ivl::whole(); 2]);
+        let mono = |x: Ivl| x.lo >= 0.0 || x.hi <= 0.0;
+        let (mono_u, mono_v) = (mono(d[0]), mono(d[1]));
+        if !mono_u && !mono_v {
+            return (u, v);
+        }
+        let mut at = |t: f64| self.coeffs(p, Ivl::from(t), 0).first().copied();
+        let (Some(a), Some(b)) = (at(t0), at(t1)) else {
+            return (u, v);
+        };
+        let clamp = |cur: Ivl, h: Ivl| {
+            let (lo, hi) = (cur.lo.max(h.lo), cur.hi.min(h.hi));
+            if lo <= hi { Ivl::new(lo, hi) } else { cur }
+        };
+        (
+            if mono_u { clamp(u, a[0].hull(b[0])) } else { u },
+            if mono_v { clamp(v, a[1].hull(b[1])) } else { v },
+        )
+    }
 }
 
 /// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]), kept
@@ -1348,7 +1380,7 @@ impl<'a> Engine<'a, '_> {
         // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
         // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
         // so a cell across joins follows the chord instead, one smooth run.
-        let (trace, cuts, u, v) =
+        let (trace, cuts, mut u, v) =
             if let (End::Const(_), End::Const(_), false) = (ends.0, ends.1, cuts.is_empty()) {
                 let at = |memo: &mut Memo<'a>, t: f64| {
                     memo.coeffs(&p, Ivl::from(t), 0)
@@ -1363,14 +1395,25 @@ impl<'a> Engine<'a, '_> {
                 let (u, v, _) = self.memo.ranges(&p, t0, t1);
                 (Trace::Trim, cuts, u, v)
             };
-        let at = |e: End| match e {
+        let surface = fc.surface();
+        let at = |v: Ivl, e: End| match e {
             End::Const(c) => Ivl::from(c),
             End::Curve => v,
         };
-        let (va, vb) = (at(ends.0), at(ends.1));
-        let vr = span_range(va, vb, s0, s1);
-        let surface = fc.surface();
-        let (on_u, on_v) = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
+        let reads = |u: Ivl, v: Ivl| {
+            let (va, vb) = (at(v, ends.0), at(v, ends.1));
+            let vr = span_range(va, vb, s0, s1);
+            let on = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
+            (va, vb, vr, on)
+        };
+        let (mut va, mut vb, mut vr, (mut on_u, mut on_v)) = reads(u, v);
+        // A trim cell that seems to cross a line is read again with its ranges cut by
+        // monotonicity first, as the pin does before it ranges a cell.
+        if (on_u || on_v) && matches!(trace, Trace::Trim) {
+            let (ut, vt) = self.memo.tightened(&p, (t0, t1), u, v);
+            u = ut;
+            (va, vb, vr, (on_u, on_v)) = reads(u, vt);
+        }
         if on_u || on_v {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
