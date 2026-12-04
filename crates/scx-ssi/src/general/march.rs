@@ -130,9 +130,9 @@
 //! [`through`] writes and proves a branch through points another trace found (the field
 //! path's, row PF968), in place of a walk: from the first point, the next kept is the
 //! farthest within the step bound at the last kept one along the points' chords; each is
-//! solved onto both surfaces on the plane across the points' chord there (an open arc's
-//! ends on the extent edge they lie on, the coordinate fixed), and may move by at most
-//! eight coincidences. The vertices are then proved as the march's own are. A point that
+//! solved onto both surfaces on the plane across the points' chord there, and may move by
+//! at most eight coincidences. An open arc's ends are the traced points themselves, as the
+//! cubic keeps them: the edges and vertices they meet were placed there. The vertices are then proved as the march's own are. A point that
 //! will not solve or a span that will not prove gives no branch.
 
 use std::sync::Arc;
@@ -1027,8 +1027,8 @@ fn join(bwd: Vec<Run>, fwd: Vec<Run>) -> Vec<Run> {
 
 impl March<'_, '_> {
     /// The vertex at point `i` of `pts` ([`through`]) and its frame, solved onto both
-    /// surfaces: an end of an open arc on the extent edge it lies on (with the coordinate
-    /// fixed), any other point on the plane across the points' chord there. Oriented along the
+    /// surfaces: an end of an open arc as traced, any other point on the plane across the
+    /// points' chord there. Oriented along the
     /// points; `None` where the corrector fails or moves the point more than eight times the
     /// coincidence.
     fn through_vert(
@@ -1059,21 +1059,23 @@ impl March<'_, '_> {
         let Some(st) = self.state(uv) else {
             return Ok(None);
         };
-        let end = !closed && (i == 0 || i + 1 == n);
-        let edge = if end { self.nearest_edge(&st) } else { None };
-        let fix = if let Some((k, axis, at)) = edge {
-            Fix::Edge { k, axis, at }
+        // An open run's end is the traced rim point itself, as the cubic keeps it: the
+        // edges and vertices it meets were placed there. Inside, the point is solved again
+        // on a plane across the neighbour chord.
+        let st = if !closed && (i == 0 || i + 1 == n) {
+            Box::new(st)
         } else {
             let Some(d) = dir.normalized() else {
                 return Ok(None);
             };
-            Fix::Plane {
+            let fix = Fix::Plane {
                 x0: p,
                 n: Vec3::from(d),
-            }
-        };
-        let Corr::Done(st) = self.correct(uv, fix) else {
-            return Ok(None);
+            };
+            let Corr::Done(st) = self.correct(uv, fix) else {
+                return Ok(None);
+            };
+            st
         };
         if (st.p - p).length() > THROUGH_MOVE * self.tol {
             return Ok(None);
@@ -1083,27 +1085,6 @@ impl March<'_, '_> {
         };
         let sign = if fr.t.dot(dir) >= 0.0 { 1.0 } else { -1.0 };
         Ok(Some((Self::vert(&st, &fr, sign), fr)))
-    }
-
-    /// The extent edge (surface, axis, coordinate) `st` lies on, seams too, within the
-    /// coordinate's share of the seeds' reach ([`Self::uv_tol`]): the nearest in those
-    /// units.
-    fn nearest_edge(&self, st: &State) -> Option<(usize, usize, f64)> {
-        let mut best: Option<(f64, (usize, usize, f64))> = None;
-        for k in 0..2 {
-            let sd = self.side(k);
-            for axis in 0..2 {
-                let x = coord(&st.uv, k, axis);
-                let e = self.uv_tol(st, k, axis);
-                for at in [sd.lo(axis), sd.hi(axis)] {
-                    let off = (x - at).abs();
-                    if off <= e && e > 0.0 && best.is_none_or(|(b, _)| off / e < b) {
-                        best = Some((off / e, (k, axis, at)));
-                    }
-                }
-            }
-        }
-        best.map(|(_, x)| x)
     }
 
     fn side(&self, k: usize) -> &Side<'_> {
