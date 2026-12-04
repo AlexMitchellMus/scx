@@ -3824,7 +3824,8 @@ No new Owed and no new tag: the builds are certified (`built truth` in the corpu
 - `12034-round-loft-square-to-circle-circular-rim`: still `BL12`. Its "cliffs" are the
   loft's ruling edges, smooth at the rim and sharp below, and its walls are B-splines, so
   neither shape takes it. With the corner forced open (a probe, not kept) it lands on
-  `BL7n: geom_rib_needs_general` (88 PT11).
+  `BL7n: geom_rib_needs_general` (88 PT11). Built since: they are turns, not cliffs
+  (PF901 group 15 as built).
 
 **Pin functions** (rule `PT17`, partial):
 - `blend::fillet_cliff_overflow::cut_fillet_at_open_end` → `scx_blend::cliff::square`. The
@@ -3889,8 +3890,7 @@ compared at 1e-9 relative:
 No added work on the cases touched (under 0.02%, run noise); the classifier adds two face scans at a cliff join only.
 
 **Open.**
-1. The loft rim (`12034`): a cliff that is smooth at the vertex and sharp below it, with
-   B-spline walls. After that, the rib needs PT11's general trace.
+1. The loft rim (`12034`): closed by PF901 group 15 as built, as a turn.
 2. Square cliffs that are slanted, and tangent cliffs that are not planes (the pin refuses
    non-planar end faces too).
 3. The tangent-cliff round past the plate (`12060` round) belongs to PT7's overflow.
@@ -12573,7 +12573,7 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `session/two_offsets.rs`; `fillet_geom/tangent_end_rib.rs:606` (inf) | `runout.rs crossing` | M | |
 | 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 23831: PF528 |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
-| 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (inf) | corner.rs | L | |
+| 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
 | Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
@@ -13280,6 +13280,22 @@ The fourth is not one of the stages that match entities, but it refuses what the
 So the pin builds each tie, and the ties are parity gaps: the shelf, the six pins, the drill with the ball first, and the boss's union in a turned frame. The last one's cause is not traced; it is a `Trace`, as the upright shelf's is.
 
 **The boss's two stray vertices have another cause, traced.** `join_plan` does plan the join. `apply_join` gives it up: it writes the merged top's loops again with exact pcurves only (`Draft::exact_loops_kept`), and an edge of that top which the join does not touch is a resolution off the plane, so it is `NeedsFit`. To try: keep the pcurves the face already holds for the edges the join leaves alone, and make only the joined edge's.
+
+## PF901 group 15 as built (12-04)
+
+**What was wrong.** `plan` linked two blended edges that run on into each other whatever stood between their side faces. At the circular rim of a square-to-circle loft (`12034-round-loft-square-to-circle-circular-rim#0`) the four quarter arcs run on into each other, and between their walls stands a ruling edge that is smooth at the rim and sharp below it. The chain went on through it, the corner was a cliff, and the case was refused: `BL12: blend_corner Join(Cliff)`.
+
+**What it does now.** The pin's rule, confirmed by running it on the case: it classifies four turns and mitres them. `blend_corner::classify` makes a corner a join only where the other edges there are tangent (`side_edges_tangent`). `turns_at_side_edge` in `plan.rs` asks the same of the one other edge at the vertex, in the two places that decide it: the links, and a join of unequal rounds. The rounds' balls where their rails cross a sharp side edge stand a radius off each side face, so they are not one ball and no section joins the rounds. Their crossing is the rib, built by the mitre that was there. With two or more other edges a face stands between the side faces, or none is shared; that is still a cliff, as before.
+
+**Result.** 17488.126658 against the pin's 17488.126762, 6e-9 of it. A quadrature of the body from its definition, without scx or the pin, gives 17488.12676217936.
+
+**Every fillet row, before and after.** Of the 342 calls of the fillets corpus this one changes its result (built sampled 52 to 53, unsupported 49 to 48). No other row's result or volume changes. `blend_replay`'s 295 cases count the same: 254 built, 5 differ, 23 refused, 13 unsupported.
+
+**Tests.** `scx-blend/tests/side_edge_turn.rs`: the loft's rim turns at each side edge, its volume to the quadrature; and a fin's root whose side edge is sharp at the vertex too. The pin's other turn test, `boss_base_mitres_are_the_rounds_exact_plane_sections`, has its counterpart in `swept_turn.rs`.
+
+**Cost.** The operation on the case is 18.95G instructions against the pin's 52.38G, 0.36 times. Reading the side edge's character adds work units to about 50 other rows, 4 to 114 each; the largest is `4332-two-distance-chamfer-of-spline-rim#3`, 3500 to 3614, and the smallest bodies go from 135 to 139.
+
+**Sampled.** One row, the new one: `MitreNet`, as every mitre of two net rounds. Solidcore bugs: none.
 
 ## PF87 as built, part 2: #25032 and the other shells (2026-12-04)
 
