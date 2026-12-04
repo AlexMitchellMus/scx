@@ -33,6 +33,9 @@ scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 # The recognised prisms' volumes, against the truth.
 scx-mass = { path = "../scx-mass" }
+# The net a face is meshed past the cut of.
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 
 [lints]
 workspace = true

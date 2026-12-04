@@ -51,6 +51,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::consts::EPS_REL;
 use scx_num::domain::UvDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -189,6 +190,7 @@ impl Offset {
         if !([lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite()) && lo.x < hi.x && lo.y < hi.y) {
             return Err(ProceduralError::Fit(ApproximateError::Domain));
         }
+        let base = opened(base, &over);
         let fold = fold(&base, d, over, cap, budget, stop)?;
         let def = Def {
             base: &base,
@@ -390,6 +392,28 @@ impl Offset {
             ..self.clone()
         })
     }
+}
+
+/// `base` as an offset over `over` reads it: a net without its period in a direction the box
+/// does not leave its domain in. A period says the points meet at the cut, not the normals.
+/// Where the net has an edge there the offset's two sides are apart, and the side at the
+/// domain's end is the last piece's, not the first one's a period on.
+fn opened(base: Surface, over: &Extent2d) -> Surface {
+    let Surface::Nurbs(n) = &base else {
+        return base;
+    };
+    let d = n.domain();
+    let inside = |axis, have: Extent1d, e: Extent1d| {
+        n.period(axis).is_some() && have.min() <= e.min() && e.max() <= have.max()
+    };
+    let open = [
+        inside(ParamAxis::U, d.x_interval(), over.x_interval()),
+        inside(ParamAxis::V, d.y_interval(), over.y_interval()),
+    ];
+    if open == [false; 2] {
+        return base;
+    }
+    Surface::Nurbs(Arc::new(NurbsSurface::clone(n).opened(open)))
 }
 
 /// The definition alone, borrowed: what the fit reads before the value is built.
@@ -720,16 +744,19 @@ fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
 ///
 /// A joint only places the net's knots. The fit's cells are cut at every knot of the base
 /// ([`SurfaceFn::breaks`]) and bounded on each piece's own polynomial, so a step too small to
-/// be told from rounding, and taken for none, is inside the bound as any other error is.
+/// be told from rounding, and taken for none, is inside the bound as any other error is. So is
+/// a joint within rounding of an end of `over`: a face's box is an enclosure, which passes the
+/// joint the face ends at by a few units, and no span fits between the two.
 fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let Surface::Nurbs(n) = base else {
         return Vec::new();
     };
     let k = n.knot_vector(axis);
+    let near = EPS_REL * (1.0 + over.min().abs().max(over.max().abs()));
     k.breakpoints()
         .filter(|&(t, times)| {
-            over.min() < t
-                && t < over.max()
+            over.min() + near < t
+                && t < over.max() - near
                 && k.degree() < times + 3
                 && n.steps::<3>(axis, t).unwrap_or(true)
         })

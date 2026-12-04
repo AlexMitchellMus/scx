@@ -10915,7 +10915,7 @@ Added in `thicken_spline.rs`: the trough's closed form; the saddle; the trough u
 |---|---|
 | PF715 | `thicken` of a sheet of spline faces on more than one surface, or of a spline face joined to another kind (`SheetWhy::Mixed`). The one-to-one proof is of one surface; it needs a chart across the joins |
 | PF716 | `thicken` of a sheet on a procedural surface with no exact net, such as an offset (`SheetWhy::Net`) |
-| PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. Likely a pcurve on the seam's other side; not looked into |
+| PF717 | Stitching three pieces of the dome fails with `Defect(Pcurve { LoopOpen { gap: 16 } })` at the closed NURBS seam. The surface closed but recorded no period, so a seam's two sides were a period apart. Built: PF717 as built |
 | PF718 | `thicken` of a spline face trimmed off its iso lines (`SheetWhy::Edge`): the edge's image is then a curve lifted from the offset net |
 | PF719 | The certified offset fit's cost on a large net: the dome is 2.23 times the pin. Built: PF719 as built |
 
@@ -12390,6 +12390,50 @@ step B or before it. With the fix and without it the meshes are the same to the 
 the mesh oracle's sense on step B's mesh and none on the one before. Its round meets the plane at a knife
 edge of 16 degrees. A triangle of the round whose corners are all on the rail is flat in the plane there,
 and is 37 degrees from the round's own normal at one corner, where the oracle allows 30 for such an edge.
+PF905 mends it, below.
+
+### PF905 as built: a triangle that leans at a corner alone (12-04)
+
+**Cause.** The mesher looks for a fold across an edge only where a triangle leans over 30 degrees off its
+surface, and it asked that at the triangle's middle. The round bends away from its knife edge, so many of
+its triangles there are 10 to 20 degrees off at the middle and 30 to 55 at a corner. A triangle with all
+its corners on the rail lies in the plane beside it, folded on the plane's own triangle, and was never
+looked at.
+
+**Built** (`scx-tess` `curved.rs`). Beside an edge the same 30 degrees is asked at every corner too. A
+triangle found to lean there has its sides on the edge tested against the face across it, and a fold is
+meshed again as any other is. No limit of the mesher or of the oracle moved.
+
+**Tests.** `a_triangle_leans_at_a_corner_from_thirty_degrees_off` is on either side of the limit, at 29.999
+and 30.001 degrees, at each corner, for normals of three lengths.
+`a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again` (difftest, `t_fillets/deviation.rs`)
+builds the body and meshes it at the seven chords that fold without the fix.
+
+**The other bodies.** The 513 bodies at eight settings (chords 0.02, 0.01, 0.007, 0.005, 0.002 and 0.001;
+0.005 with angle 0.35; 0.02 with angle 0.2) give 3988 meshes and 76 refusals before and after. Only two
+lines differ: this body at 0.01 and 0.007, 970 to 972 and 1238 to 1240 triangles, and neither folds now.
+
+**Cost.** User instructions of one mesh at 0.005, best of three.
+
+| Body | Before | After | Change |
+|---|---|---|---|
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 216,668,088 | 216,900,073 | +0.1% |
+| `14755-round-between-cone-and-plane-chamfers#0` | 37,257,887 | 37,289,274 | +0.1% |
+| `3779-fillet-all-spline-spans#3` | 133,283,813 | 133,886,871 | +0.5% |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1#3` | 38,191,928 | 37,968,481 | -0.6% |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2#3` | 20,215,204 | 20,254,823 | +0.2% |
+| `3779-chamfer-all-spline-spans#3` | 53,722,849 | 53,820,474 | +0.2% |
+| `report-drafted-peg-front-round-r2#3` | 22,476,936 | 22,515,784 | +0.2% |
+| this body, at 0.005 (no fold) | 112,347,624 | 112,639,168 | +0.3% |
+| this body, at 0.01 (a face meshed again) | 88,884,696 | 102,397,583 | +15% |
+
+Over the 511 bodies measured it is 0.14% (9.054e9 to 9.067e9); the worst is 2.1%, of 0.95 million.
+
+**solidcore on this body.** With the chord alone it has no fold at any of 12 chords from 0.02 to 0.002 of
+the diagonal. At its display setting it has 2835 (`bug:display-mesh-folds`).
+
+**Left.** Our own display mesh of this body has no fold, but 365,908 to 442,570 triangles at chords 0.02 to
+0.002, where solidcore's has about 16,900. It is the same to the bit without this change.
 
 ## PF841 as built (12-03)
 
@@ -12940,6 +12984,48 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 - PF891: 4143, refused after 27G.
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
 
+## PF765 as built (12-03)
+
+**Cause.** A trim that runs along a break line of its surface lands a few ulps to either side of it. Green's base was the trims' lowest `v`, so from a base an ulp below the line every inner integral had a span of its own, a few ulps wide, up to the line, evaluated in full (15 points), and the enclosure had cells for it. On `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` those were 1115 enclosure cells (189M instructions) and 7825 inner integrals (65M). Counted over the two corpora before the change, spans at most 1e-12 wide took 14.4% of the booleans' instructions (nets and tori: base to a line just above, and base to a trim along it).
+
+**As built.**
+
+1. The base (`breaks::base_v`, for the integral and the enclosure both) is the break line within 1e-9 of the face's `v` range above the lowest `v`, where each trim whose `u` moves runs along that line or stays on or above it. One base per face, for every term. Green's theorem holds from any base where the loops' net `u` winding is zero, which both paths already refuse to go without, so no parameter moves, nothing is dropped and no term is added to the error.
+2. An inner span at most 1e-9 of the face's `v` range wide is integrated by a 3-point Kronrod rule (`K3`, exact to degree 5) with the midpoint as its Gauss rule, in place of 15 points with 7.
+3. `SurfaceJet::from_fn` is `#[inline]`. The other two changes had moved the compiler's choices so that it was no longer inlined into the torus's `jet_on`, which cost up to 2.5% on cases where the base does not move at all.
+
+**Proof or estimate.** The face integral's error was an estimate before (the two rules' difference, plus rounding bounds) and is one still: `K3` against the midpoint, with the same rounding terms. It is not a bound from the integrand's range. The enclosure is the proof; (2) does not touch it, and (1) changes only its base.
+
+**Costs** (instructions, release, one process a case on one core; main `1a6b1c8b4` against the branch with that main merged, `86c40c9af`, both on the same machine. `scx-mass` and `scx-num` are the same at the tip):
+
+| Group | Main | Branch | Change |
+|---|---|---|---|
+| booleans (354 cases) | 6820.3G | 5668.7G | -16.89% |
+| fillets (333 cases) | 2311.7G | 2309.8G | -0.08% |
+| `t_slice` | 164.38G | 164.46G | +0.04% |
+| `t_offset_replay` | 141.54G | 141.49G | -0.04% |
+| `t_mass` | 2.050G | 2.051G | +0.04% |
+| the named case | 3086M | 2617M | -15.2% |
+
+The largest falls: `4505-join-coil-through-cylinder-wall` 399G to 225G (-44%), `4726-fine-pitch-m48x0.75-thread-25-mm` 405G to 279G (-31%), `005-internal-m10-through` 83.2G to 57.4G (-31%). `scx-mass`'s own test binaries move by -2.6% to +0.83% (`spans.rs`, 5M; `enclosure.rs` +0.77%, 382M); the new `base.rs` takes 43.4G.
+
+**Over +0.5%: 9 cases**: `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` +0.79% (112M), `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` +0.62% (24M), and seven fillets from +0.53% to +0.66%, each about 1M or less. The first two come with (3): without it they cost what they do on main. The seven were +0.32% to +0.77% without it. The cause was not looked for further in any of the nine. Without (3) seven cases were over, the worst +2.49%.
+
+**Beside the pin**, the mass properties alone (the pin's volume and area calls against ours, the same bodies):
+
+| Group | Pin | Main | Branch |
+|---|---|---|---|
+| booleans | 922G | 6029G | 4878G |
+| fillets | 510G | 141G | 139G |
+| the named case | 294M | 742M | 274M |
+
+Of the 535 cases with more than 2M of it, 96 are over 1.5 times the pin (102 on main), and the median is 0.09 times. The booleans' excess is in threads, coils and twisted lofts, all slower on main too: `2992-join-disk-and-36-twisted-loft-blades` takes 2358G against the pin's 25G (2428G on main), and `4726-fine-pitch-m48x0.75-thread-25-mm` 254G against 30G (381G on main).
+
+**Values.** 1024 volumes and areas over the two corpora: 31 differ from main's, all from (1), the largest by 7.1e-7 of the two stated errors' sum. The stated errors move by -1.1% to +0.0006%. Every case's printed result is the same. `t_slice`'s 259 measures are the same bits. The corpora measure no centroid; the test below does.
+
+**Tests.** `scx-mass/tests/base.rs`: a torus shell's outside face, its trim on the line at 1/2 moved by 1, 2 and 8 ulps each way, level and drifting: the volume, the area and the first moments are within their stated errors of the closed forms, the enclosure holds the volume, and a level trim takes the work of one on the line within a quarter. `breaks.rs`: `the_base_is_the_line_a_trim_runs_along`. `K3` joins the rules' exactness tests. Full tori, bands, spheres with a pole inside or slit at the seam, and Pappus screws hold in the tests that were there.
+
+**Left.** A trim that drifts across the line costs the enclosure 4 to 6 times one on the line, as on main. Cells on blend nets a few ulps past a `u` break line are 7.4% of the fillets' instructions (PF795). Building `scx-mass` as one codegen unit took 1% to 6% off nine cases tried before (3); not adopted here.
 ## PF853 as built (12-04)
 
 **What was wrong.** Two places in `scx-blend` read rails at samples and recorded nothing (91 rows 5 and 13). `touch` found the meetings of two blends' rails from 32 points a rail, one meeting a pair. Where a rail ends on an edge (a run-out, a cut at an edge, a mitre's side), the crossing was the one found between two samples; that it was the only one was not shown.
@@ -12991,3 +13077,116 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 After that run the two searches were changed to halve each piece once, and only ten of the cases that rise most were measured again: the first two fall to 0.0665G (1.09) and 0.0772G (1.07), the other eight move by at most 0.2%. The third and the last case of the table were not among them. The first case's operation is 0.058G against solidcore's 0.538G, 0.11 times. `sharing-a-ball` and `cylinder-crease` were already far over 1.5 times solidcore's (5.5G and 4.8G for its operation) and rise by 0.5G and 0.4G.
 
 **Sampled.** Two kinds new, `RailMeetings` (two sites) and `RailEnd` (four), no case. Solidcore bugs: none.
+
+## PF717 as built (12-04)
+
+Builder PF717, branch `pf717`, on PF719. The dome of the thicken tests is one closed net. Cut into three pieces, it could not be stitched together again: `Defect(Pcurve(LoopOpen { gap: 16 }))`, where 16 is the period.
+
+**Cause.** The net closes, but recorded no period. Two pieces that meet at its cut have the cut at the two ends of the parameter range. Without a period those are two places, so the sewn face's loop was open by the whole range.
+
+**Built.**
+- *Makers record the period* (`with_smooth_periods`): the solidcore import, the dome's caps, faces moved by their control points, and `scx-make`'s spline faces. The closing is proved by PT700c's rule (`with_period`, from the control rows and not from samples).
+- *Only where the net is also smooth at its cut.* With a period, a face that ends at the cut reads the normal from the other side of it. On a net with a crease there that is the wrong normal, and an honest `Sheet(Crease { edge })` was lost. `smooth_at_cut` shows from the control points that the partial across the cut is the same on both sides, up to a positive factor and an angle of 1e-4 (`SMOOTH_CUT`), the angle up to which the offset takes an edge as smooth. A net that nearly closes, or is creased at its cut, stays without a period.
+- *STEP import and `spline_body` keep `with_periods`,* the rule without the smoothness. Seams that bow over the cut need the period there (PF814).
+- *The period stays with the net.* An affine image, a reversed net, an exchange of the directions and the record keep it. A periodic direction is never extended.
+- *Record version 4.* A net with a period has one more tag before its form (`periodic_u`, `periodic_v`, `periodic_uv`). A net without one is written as before. Versions 1 to 3 read as before. The reader shows that the ends meet, to 1e-8 of the net's size, and refuses a record that states a period it does not have (`NotClosed`). Blend nets (PF729) go through the same record of a net, so they read back to the bit too. The content hash and comparison see the period.
+- *A jet past the cut* has its derivatives. It had only its point.
+- *A mesh past the cut.* `NurbsSurface::repeated` gives the net over the range the face runs, and the grid is built on that.
+- *A box ends at the cut.* A loop's box rounded outward past the cut made every enclosure there take the whole period. `ParamDomain::up_to_cut` takes the rounding off, for nets only.
+- *The cut drops to its exact line.* An edge at the cut, on a net with a period, is the iso line on both sides.
+- *A net with its period has poles.* Where a side across the period is one point, a collapsed edge there gets its segment along that side, as a sphere's pole does, in `u` or in `v`. Before, the writer put a point there and the STEP reader's own segments came from its fitted seams. With the seam exact, a spheroid read back as a net had a loop with no turn at its poles and was refused (`LoopOrientation`). A loop that then lies wholly on another copy of the net is written on the net's own knots.
+- *A Boolean's pieces of one closed net* keep the pcurves they were imprinted with, as those of an analytic surface do.
+- *Offsets.* A box that stays inside the period is an open surface, and a joint within a rounding of an end of the box does not cut it.
+
+**A round that laps the cut stays Sampled.** A round on a rim of a closed net ran on an unrolled copy of it, by the pin's sampled trace (`Owed::TraceAtSeam`). With the period no copy is needed, and the certified trace and net build it: the two rounds below, with the pin's volumes to 1e-9. They cost 41.2G and 80.3G. So a rail that laps its support's own cut takes the sampled trace with or without a period (`laps_cut`). This also holds for a STEP net, which has had its period since PT700c and whose rim round was the certified one until now. PF813 is the way back.
+
+**Faults on main**, each with a test that fails there.
+
+| What a user does | Main gives | Test |
+|---|---|---|
+| meshes a face that runs over a periodic net's cut (a STEP file's closed surface, a `spline_body` sheet) | **wrong geometry**: past the cut the mesh is 0.21 off at a chord of 0.1, where its own stated bound is 0.096 | scx-mesh `a_face_across_its_nets_cut_is_within_the_chord_past_it` |
+| turns, moves or mirrors a `spline_body` solid whose seam bows over the cut | a refusal (`Unfinished`): `NurbsSurface::transformed` lost the period | scx-make `a_wall_over_its_nets_cut_moves` |
+| writes and reads the same solid | a refusal (`OutsideDomain`): the record had no period | scx-make `a_wall_over_its_nets_cut_reads_back` |
+| thickens a sheet on a net with its period | a refusal (`Sheet(Net)`): the jet past the cut had no derivatives | scx-nurbs-surface `a_jet_past_the_cut_keeps_its_derivatives`, scx-offset `a_tube_with_its_period_thickens_to_its_closed_form` |
+| offsets the closed wall of such a solid, or shells it | a refusal for a reason that isn't there: `Fold` at -6.9e12, `WallTooThin { room: 3691.9 }` | scx-offset `a_wall_with_its_period_is_refused_for_its_seam` (now `Replace(Seam)`) |
+
+The STEP route to the first row is read from the code; the test's face is a `spline_body` sheet's.
+
+**What moved.** No count row. The fillets (342) and Booleans (393) counts fail only where a row gets worse, so every outcome was compared with its row: the same state and the same proof owed. The offset replay's count, written again, is the same file. cadir, defeature, sketch, step and blend replay compare exactly and pass.
+
+**Tests.** The pin has no PR here. Added beside those above:
+- scx-offset `thicken_spline`. The dome's three pieces join to 3 vertices, 9 edges and 6 faces, with the area from a separate integral: as it is, turned, with its cut elsewhere, with its range starting at -5.25, and cut inside its spans. With flat ends it is a solid of 5/9/6, its volume from a flux integral. A turned dome sewn of its pieces thickens to 12/24/12 with the layer's volume. A net that nearly closes has no period; one with a crease at its cut keeps its two sides apart.
+- scx-nurbs-surface `closure` and scx-record `geometry`: the rule's two sides, the copies past the cut, images, the round trip to the bit, a stated period that isn't there.
+- scx-surface `extend` and `procedural/offset`, scx-num `domain`, scx-brep `content` and `pcurve` (a turned net's poles, on either axis), scx-make `loft_to_point` (the box ends at the cut), scx-blend `nurbs_support` (the rim round is Sampled, its volume Pappus's).
+
+None removed.
+
+**Cost** (`instructions:u`, one pinned core, release, the op alone). Main is 365ed9321, which has PF719 and not N1c. The poles of a net came after the measuring; they add a comparison of two control rows at a collapsed edge on a net with a period, and nothing elsewhere.
+
+| Built case | pin, M | main, M | branch, M | branch / main | branch / pin |
+|---|---|---|---|---|---|
+| sew of the dome's three pieces | 91.6 | refused, 11.0 | 2.86 | | 0.03 |
+| trough, 1 towards the focus | 2,306 | 173.0 | 173.0 | 1.00 | 0.08 |
+| trough, 3.9 | 2,846 | 719.4 | 719.4 | 1.00 | 0.25 |
+| saddle, 2 | 18,467 | 5,285 | 5,285 | 1.00 | 0.29 |
+| open loop, 1.5 | 8,622 | 2,039 | 2,039 | 1.00 | 0.24 |
+| closed loft, 3 | 17,945 | 7,418 | 7,418 | 1.00 | 0.41 |
+| dome | 69,723 | 71,574 | 71,575 | 1.00 | 1.03 |
+| dome cut in three, sewn, thickened | 117,147 | refused at the sew | 72,069 | | 0.62 |
+| `15858-round-circle-loft-larger-end-rim` | 659 | 980 | 997 | 1.02 | 1.51 |
+| `15858-round-spline-loft-equal-sections-rim` | 11,433 | 967 | 987 | 1.02 | 0.09 |
+
+With its contract the first of those rounds takes 4,911M on main and 3,848M here, the second 2,974M and 2,526M.
+
+| Refused case | main, M | branch, M | branch / main |
+|---|---|---|---|
+| trough at 4.1 | 268.9 | 269.1 | 1.001 |
+| open loop at 1.55 | 665.7 | 666.2 | 1.001 |
+| open loop at 3 | 707.8 | 708.4 | 1.001 |
+| twisted rim | 144.0 | 143.3 | 0.995 |
+| mixed kinds | 9.89 | 9.89 | 1.000 |
+
+Test binaries and difftests that both trees have, test profile (one thread, one run each): 1,299 entries, 66,859G to 66,545G (-0.5%). 139 of them, with every binary of scx-blend, scx-brep and scx-mass, were measured on the last code; the others before the last three changes (the box and the exact line at the cut, the sampled round). `booleans_corpus_progress` 7,083G to 6,899G (-2.6%), `fillets_corpus_progress` 2,196.6G to 2,194.3G (-0.1%), `blend_replay_progress` 701.5G to 701.3G.
+
+Entries over 50M that rise by more than 0.5%, of the 139:
+
+| Entry | Main, M | Branch, M | Change |
+|---|---|---|---|
+| scx-boolean `dipped_ball` | 622.0 | 643.8 | +3.5% |
+| scx-boolean `hair_through` | 2,196 | 2,260 | +2.9% |
+| scx-mass `faces` | 2,139 | 2,201 | +2.9% |
+| scx-offset `offset_thicken` | 1,361 | 1,392 | +2.2% |
+| scx-offset `offset_executive` | 365.7 | 373.1 | +2.0% |
+| scx-local `round_walls` | 4,067 | 4,144 | +1.9% |
+| scx-blend `pin_move_pm1_3a` | 7,823 | 7,971 | +1.9% |
+| scx-make `loft_bulge_box` | 790 | 802 | +1.5% |
+| scx-blend `pole_rim` | 575 | 582 | +1.2% |
+| difftest `t_slice7` | 5,064 | 5,121 | +1.1% |
+| scx-offset `pin_fix_pf44` | 171,934 | 173,861 | +1.1% |
+| scx-blend `crowded_ball` | 7,899 | 7,972 | +0.9% |
+| scx-tess `nurbs` | 101,356 | 102,117 | +0.8% |
+| scx-blend `chamfer_angle` | 2,087 | 2,101 | +0.7% |
+| scx-blend `l_prism_turn` | 5,979 | 6,019 | +0.7% |
+| scx-mass `memo` | 2,238 | 2,251 | +0.6% |
+| scx-boolean `nurbs` | 116,009 | 116,666 | +0.6% |
+| difftest `mass_against_pin_and_truth` | 2,076 | 2,087 | +0.5% |
+
+And of the others: scx-boolean `far_balls_mass` +3.0%, `corner_ball` +1.0%, `same_body` +0.9%, `thin_lens` +0.9%, `split` +0.6%; scx-dxf `tokens` +2.0%; scx-offset `offset_apex` +1.9%, unit tests +1.2%, `offset_sheets` +0.9%, `offset_round` +0.8%, `offset_smooth` +0.8%, `shell_cut_ball` +0.7%, `pin_move_pm1_3a` +0.6%; scx-local `src_c_local` +1.5%, `extend` +1.2%, `dome` +0.8%, `blend` +0.6%; scx-stitch `sew` +1.1%, `truth` +0.6%; scx-make `revolve_axis` +0.8%; `defeature_replay_count` +0.7%; scx-surface `geodesic_offset` +0.6%; scx-hlr `outline` +0.5%.
+
+`dipped_ball`, `faces` and `offset_executive` were profiled. The extra is generated code: `Sphere::jet_on` is no longer inlined into `IsoU::jet` in scx-mass. The others were not profiled. `tokens` reads text and no surface, so a rise of 2% can come from the build alone.
+
+Of PF719's six small binaries that rose by 0.6 to 1.9%, only `offset_executive` rises again against the new main (+2.0%, it repeats, the cause above). `tp_kernel_untrim` -0.8%, `remove` -0.05%, `offset_closes` 0.0%, `blend_tp` 0.0%, `draft_roof` +0.01%.
+
+**Sampled.** No new site. `trace.rs` `run`, `Owed::TraceAtSeam`: the seven fillets rows it had, and now also a rim round on a net that came with its period. Tried for it: the certified trace and net, which hold and cost 63 and 7 times the pin. Solidcore bugs: none.
+
+**Checks.** One full run on the branch's tip (lint, the tests of the changed crates and of those that use them, the difftests); `pin-ledger --check`; `sampled-ledger --check`.
+
+**Follow-up rows.**
+
+| Row | What is left |
+|---|---|
+| PF812 | A piece of a closed net with a crease at its cut, ending at the cut, thickens to `Defect(Pcurve(LoopOpen { gap: 0.83 }))`, or with a taper to `OffSurface { miss: 0.46 }`. The same on main. The one-sided normal at the cut is likely the cause; not looked into |
+| PF813 | The certified trace and net of a round that laps a periodic net's cut. They hold, at 63 and 7 times the pin. About 80% of it is the net's fit: `decide` and `certify`, with the series and the interval de Boor evaluation under them. Once that is cheap, the sampled trace goes there, and `TraceAtSeam` with it |
+| PF814 | A STEP or `spline_body` net with a crease at its cut carries a period, so a face that ends there reads the other side's normal. The period is needed for seams that bow over the cut; the normal there should be the face's own side's |
+| PF826 | Boxes across a periodic net's cut. The intersector takes such a box as one cell (`general/pieces.rs`), and an offset over one lists only the knots inside the box as given (`breaks`, `joints`). The mass's enclosure reads the end span's formula on past the cut: it stays sound by its strips against the 3D edges, but is wide. A spheroid's whole wall, put on the copy below its net's own, took 60 s to `SignUndecided`. The first two are read from the code, with no failing case |
+| PF827 | Where a period is still lost or not read: `insert_knot`, `elevate` and `coarsened` drop it, a procedural face is meshed only up to its net's end, and an offset's net does not close to rounding at the seam |

@@ -61,15 +61,27 @@ impl<const D: usize> NurbsSurface<D> {
         let (lo, hi) = t.ends();
         if lo == hi {
             let (h, side) = self.home(axis, lo, side);
-            let t = if h == lo { t } else { T::lift(h) };
+            let t = if h == lo { t } else { at_value(t, lo, h) };
             return pieces(kv, t, side);
         }
         let Some(wrapped) = self.param_domain(axis).wrapped(lo, hi) else {
             return pieces(kv, t, side);
         };
+        // `t` itself is moved, not its range alone: a ring with derivatives keeps them.
+        let (a, b) = kv.ends();
+        let p = self.period(axis)?;
+        let turns = ((lo - a) / p).floor();
+        let moved = |k: f64| t + T::lift(-k) * T::lift(p);
+        if hi - lo >= p {
+            return pieces(kv, moved(turns).join(moved(turns + 1.0)).clip(a, b), side);
+        }
         let mut out = Vec::new();
-        for (a, b) in wrapped {
-            out.extend(pieces(kv, T::lift(a).join(T::lift(b)), side)?);
+        for (k, (a, b)) in [turns, turns + 1.0].into_iter().zip(wrapped) {
+            let part = moved(k);
+            let (lo, hi) = part.ends();
+            if lo <= b && a <= hi {
+                out.extend(pieces(kv, part.clip(a, b), side)?);
+            }
         }
         Some(out)
     }
@@ -93,6 +105,11 @@ impl<const D: usize> NurbsSurface<D> {
         let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [x]), first, nu, nv)?;
         Some(s.map(|x| x / sw))
     }
+}
+
+/// `t`, whose value is the one point `from`, with the value `to` and its own derivatives.
+fn at_value<T: Ranged>(t: T, from: f64, to: f64) -> T {
+    (T::lift(to) + (t - T::lift(from))).clip(to, to)
 }
 
 /// `Σ_i nu[i] Σ_j nv[j] net[first + (i, j)]`, inner sum first.
@@ -156,6 +173,7 @@ fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
 #[cfg(test)]
 mod tests {
     use scx_num::interval::Ivl;
+    use scx_num::jet::Jet2;
     use scx_nurbs::{Approach, KnotVector};
 
     use crate::{Net, NurbsSurface};
@@ -235,6 +253,59 @@ mod tests {
                     .iter()
                     .all(|x| x.is_nan())
             );
+        }
+    }
+
+    /// A parameter a period away keeps its derivatives: a jet past the cut is the jet of the
+    /// same place in the domain, at a point, over a range inside, across the cut and over
+    /// more than a period (PF717: they were lost, and an offset there had no normal).
+    #[test]
+    fn a_jet_past_the_cut_keeps_its_derivatives() {
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let open = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+        let closed = open.clone().with_period(crate::ParamAxis::U).unwrap();
+        let at = |s: &NurbsSurface<3>, lo: f64, hi: f64| {
+            let t = Jet2::variable(Ivl::new(lo, hi));
+            s.point_over([t, Jet2::lift_ivl(Ivl::from(0.5))], SIDES[0])
+        };
+        let within = |got: &[Jet2; 3], want: &[Jet2; 3], what: &str| {
+            for (g, w) in got.iter().zip(want) {
+                for (g, w) in [(g.f, w.f), (g.d1, w.d1), (g.d2, w.d2)] {
+                    assert!(
+                        g.lo <= w.lo + 1e-12 && w.hi <= g.hi + 1e-12,
+                        "{what}: {g:?} {w:?}"
+                    );
+                }
+            }
+        };
+        for (lo, hi) in [(0.25, 0.25), (1.5, 1.5), (0.25, 0.5), (1.25, 2.75)] {
+            let want = at(&open, lo, hi);
+            for turn in [-6.0, -3.0, 3.0] {
+                let got = at(&closed, lo + turn, hi + turn);
+                within(&got, &want, "moved");
+                within(&want, &got, "no wider");
+            }
+        }
+        // A rounding below the start is the start.
+        within(
+            &at(&closed, -2e-300, -2e-300),
+            &at(&open, 0.0, 0.0),
+            "start",
+        );
+        // Across the cut, and round more than once.
+        for (lo, hi) in [(-0.5, 0.25), (2.75, 3.5), (-0.5, 3.5)] {
+            let got = at(&closed, lo, hi);
+            for k in 0..=40 {
+                let t = lo + (hi - lo) * f64::from(k) / 40.0;
+                let t = t.rem_euclid(3.0);
+                within(&got, &at(&open, t, t), "across");
+            }
         }
     }
 }
