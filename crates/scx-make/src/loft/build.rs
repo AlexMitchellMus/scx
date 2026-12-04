@@ -15,8 +15,8 @@
 //!
 //! The sections are matched one to one ([`section`](super::section)), written as curves of
 //! one form ([`nurbs`](super::nurbs)) and skinned by CN4's
-//! [`skin`](scx_nurbs_surface::skin::skin) at parameters across them (sections on parallel
-//! planes at their heights, others at chord length), of degree
+//! [`skin`](scx_nurbs_surface::skin::skin) at parameters across them (their chord
+//! lengths, or their planes' heights where [`slab`](super::slab) takes those), of degree
 //! `min(3, sections - 1 + square ends)` across them. Each matched segment `j` bounds the wall
 //! that is the skin over `u` in `[j, j + 1]`; the first and last sections are closed by plane
 //! caps.
@@ -41,17 +41,18 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
-use scx_nurbs::fit::{End as Held, Param};
-use scx_nurbs_surface::fit::{Edge, grid_parameters};
+use scx_nurbs::fit::End as Held;
+use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
-use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{Plane, Surface};
 
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cells, Grid, Points};
 use super::nurbs;
-use super::section::{Placed, Section, matched};
+use super::section::{Matched, Placed, Section, matched};
+use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -104,7 +105,8 @@ pub struct LoftFaces {
     pub start: Option<FaceId>,
     /// The cap on the last section; none for a [`loft_to_point`].
     pub end: Option<FaceId>,
-    /// The walls, wall `j` between segment `j` of every matched section.
+    /// The walls, wall `j` between segment `j` of every matched section, or its run `j`
+    /// ([`Section::with_joins`]).
     pub walls: Vec<FaceId>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
@@ -228,7 +230,7 @@ fn loft_to_point_within(
         budget,
         stop,
     )?;
-    if plan.pieces() > 1 {
+    if plan.walls() > 1 {
         return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
     }
     made(&plan, *doc)
@@ -236,8 +238,7 @@ fn loft_to_point_within(
 
 /// The plain loft's body of `plan`.
 fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
-    let skinned = plan.skin(&plan.curves, &plan.v)?;
-    let (body, faces) = plan.body(doc, &skinned.surface)?;
+    let (body, faces) = plan.body(doc, &plan.plain.surface)?;
     Ok(Made {
         body,
         faces: LoftFaces {
@@ -245,7 +246,7 @@ fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
             end: faces.end,
             walls: faces.walls,
             certificate: LoftCertificate {
-                through: skinned.through,
+                through: plan.plain.through,
                 wires: plan.v.len(),
                 spans: Vec::new(),
                 raised: Vec::new(),
@@ -254,42 +255,18 @@ fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
     })
 }
 
-/// The parameters of sections on parallel planes, each its plane's height along the first
-/// normal over the whole rise, when they rise in order; otherwise `None` (chord length).
-///
-/// Every section's points share its plane's height, so the skin's height is the
-/// interpolant of `(v_k, h_k)`: at these parameters that data is linear, a spline
-/// interpolates it exactly, and each wall's height runs linearly with `v` between the end
-/// planes. At chord-length parameters a section that steps far sideways for a small rise
-/// gets a long step in `v`, the height's interpolant is not linear, and the walls overshoot
-/// the end planes (81 §34c; TP-sctests-b 81 §48).
-///
-/// Each section is given as a point of its plane and the plane's normal; a section that is a
-/// point (an apex) has no normal, and is a row at its own height.
-pub(super) fn heights(planes: &[(Point3, Option<Vec3>)]) -> Option<Vec<f64>> {
-    let &(origin, _) = planes.first()?;
-    let n = planes.iter().find_map(|&(_, n)| n)?;
-    let h: Vec<f64> = planes
-        .iter()
-        .map(|&(p, m)| {
-            m.is_none_or(|m| m.cross(n).length() <= PARALLEL)
-                .then(|| (p - origin).dot(n))
-        })
-        .collect::<Option<_>>()?;
-    let rise = *h.last()?;
-    let ordered = h.windows(2).all(|w| matches!(w, [a, b] if b > a));
-    (ordered && rise.is_finite() && rise > 0.0).then(|| h.iter().map(|x| x / rise).collect())
-}
-
-/// The largest sine between two section normals taken as parallel: frames hold unit axes,
-/// so parallel planes given parallel normals agree to a few roundings.
-pub(super) const PARALLEL: f64 = 1e-12;
-
 /// A loft's sections matched and written as curves, with their parameters across the skin.
 pub(super) struct Plan {
     pub(super) placed: Vec<Placed>,
+    /// Whether the sections' pieces are in runs, so that piece `j` of one need not be wall `j`'s.
+    pub(super) runs: bool,
+    walls: usize,
+    /// The sections as curves, wall `j`'s part of each over `[j, j + 1]`.
     pub(super) curves: CompatibleCurves<3>,
+    /// The sections' parameters across the skin.
     pub(super) v: Vec<f64>,
+    /// The skin through the sections at them.
+    pub(super) plain: Skinned<3>,
     pub(super) ends: [LoftEnd; 2],
     /// The point the loft runs on to after the last section, its last row collapsed there.
     pub(super) apex: Option<Point3>,
@@ -339,7 +316,7 @@ impl Plan {
                 section: sections.len(),
             }));
         }
-        let placed = matched(sections, apex, res, budget, stop)?;
+        let Matched { placed, joins } = matched(sections, apex, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
             // Past the last plane along the loft, or the last wall folds back over it.
             let ahead = (a - last.origin).dot(last.n);
@@ -347,35 +324,37 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let curves = nurbs::curves(&placed, apex)?;
-        let cp = curves.knot_vector().point_count();
-        let net = Net::new(curves.count(), cp, curves.points().to_vec())?;
-        let planes: Vec<(Point3, Option<Vec3>)> = placed
+        let (curves, walls) = match &joins {
+            Some(joins) => nurbs::runs(&placed, joins, apex, res)?,
+            None => (
+                nurbs::curves(&placed, apex)?,
+                placed.first().map_or(0, |p| p.pieces.len()),
+            ),
+        };
+        let planes: Vec<SectionPlane> = placed
             .iter()
             .map(|p| (p.origin, Some(p.n)))
             .chain(apex.map(|a| (a, None)))
             .collect();
-        let v = match heights(&planes) {
-            Some(v) => v,
-            None => {
-                grid_parameters(&net, Param::ChordLength)
-                    .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-                    .0
-            }
-        };
+        let (v, plain) = skinned(&curves, Some(&planes), true, res, |v| {
+            skin_between(&placed, ends, &curves, v, res)
+        })?;
         Ok(Self {
             placed,
+            runs: joins.is_some(),
+            walls,
             curves,
             v,
+            plain,
             ends,
             apex,
             res,
         })
     }
 
-    /// The count of segments of each matched section: the walls.
-    pub(super) fn pieces(&self) -> usize {
-        self.placed.first().map_or(0, |p| p.pieces.len())
+    /// How many walls there are: one for each piece of a matched section, or for each of its runs.
+    pub(super) const fn walls(&self) -> usize {
+        self.walls
     }
 
     /// The skin through `wires` at the parameters `v`, with the plan's ends.
@@ -384,76 +363,7 @@ impl Plan {
         wires: &CompatibleCurves<3>,
         v: &[f64],
     ) -> Result<Skinned<3>, LoftError> {
-        let count = wires.count();
-        let squares = self
-            .ends
-            .iter()
-            .filter(|e| matches!(e, LoftEnd::Square { .. }))
-            .count();
-        let degree = (count + squares).saturating_sub(1).min(MAX_DEGREE);
-        let last = count.saturating_sub(1);
-        let start = self.edge(End::Start, wires, v, [0, 1])?;
-        let end = self.edge(End::End, wires, v, [last, last.saturating_sub(1)])?;
-        Ok(skin(wires, v, degree, &Skin::Open { start, end })?)
-    }
-
-    /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
-    fn edge(
-        &self,
-        end: End,
-        wires: &CompatibleCurves<3>,
-        v: &[f64],
-        rows: [usize; 2],
-    ) -> Result<Edge<3>, LoftError> {
-        let (i, e) = match end {
-            End::Start => (0, self.placed.first()),
-            End::End => (1, self.placed.last()),
-        };
-        let weight = match self.ends.get(i) {
-            Some(LoftEnd::Square { weight }) => *weight,
-            _ => return Ok(Edge::Point),
-        };
-        let bad = || LoftError::Defect(LoftDefect::Matching);
-        let normal = e.ok_or_else(bad)?.n;
-        let cp = wires.knot_vector().point_count();
-        let row = |k: usize| wires.points().get(k * cp..(k + 1) * cp).ok_or_else(bad);
-        let (p, q) = (row(rows[0])?, row(rows[1])?);
-        let dv = (v.get(rows[1]).ok_or_else(bad)? - v.get(rows[0]).ok_or_else(bad)?).abs();
-        // The side the neighbour is on: toward it at the start, away from it at the end.
-        let step: f64 = p
-            .iter()
-            .zip(q)
-            .map(|(p, q)| Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).dot(normal))
-            .sum::<f64>()
-            / cp.max(1) as f64;
-        if step.abs().partial_cmp(&self.res) != Some(core::cmp::Ordering::Greater) {
-            return Err(LoftError::Refused(LoftRefusal::NoSide { end }));
-        }
-        let toward = if step > 0.0 { normal } else { -normal };
-        let dir = if end == End::Start { toward } else { -toward };
-        // A finite weight can still overflow the derivative it scales (`f64::MAX` times a
-        // chord over the step), or pull the end so far (`weight` times the chord) that
-        // rounding at that length is past the resolution, so no body made from it could
-        // hold its own geometry: the caller's weight, refused by name (81 §39).
-        let held = p
-            .iter()
-            .zip(q)
-            .map(|(p, q)| {
-                let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
-                let s = weight * d / dv;
-                if s.is_finite() && weight * d * f64::EPSILON <= self.res {
-                    Ok(Held::Tangent {
-                        d1: [dir.x * s, dir.y * s, dir.z * s],
-                    })
-                } else {
-                    Err(LoftError::Refused(LoftRefusal::Weight {
-                        end,
-                        value: weight,
-                    }))
-                }
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Edge::Held(held))
+        skin_between(&self.placed, self.ends, wires, v, self.res)
     }
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
@@ -467,8 +377,8 @@ impl Plan {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
         let dom = skin.domain();
-        // Piece `j` of every section is over `[j, j + 1]`.
-        let us: Vec<f64> = (0..=self.pieces()).map(|j| j as f64).collect();
+        // Wall `j`'s part of every section is over `[j, j + 1]`.
+        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
         let mut asm = Assembly::new(&doc)?;
         let Cells { faces: walls, rows } = Grid {
             skin,
@@ -508,4 +418,94 @@ impl Plan {
             },
         ))
     }
+}
+
+/// The skin through `wires` at the parameters `v` that leaves and reaches the `placed` sections
+/// by `ends`.
+fn skin_between(
+    placed: &[Placed],
+    ends: [LoftEnd; 2],
+    wires: &CompatibleCurves<3>,
+    v: &[f64],
+    res: f64,
+) -> Result<Skinned<3>, LoftError> {
+    let count = wires.count();
+    let squares = ends
+        .iter()
+        .filter(|e| matches!(e, LoftEnd::Square { .. }))
+        .count();
+    let degree = (count + squares).saturating_sub(1).min(MAX_DEGREE);
+    let last = count.saturating_sub(1);
+    let start = held(End::Start, placed, ends, wires, v, [0, 1], res)?;
+    let end = held(
+        End::End,
+        placed,
+        ends,
+        wires,
+        v,
+        [last, last.saturating_sub(1)],
+        res,
+    )?;
+    Ok(skin(wires, v, degree, &Skin::Open { start, end })?)
+}
+
+/// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
+fn held(
+    end: End,
+    placed: &[Placed],
+    ends: [LoftEnd; 2],
+    wires: &CompatibleCurves<3>,
+    v: &[f64],
+    rows: [usize; 2],
+    res: f64,
+) -> Result<Edge<3>, LoftError> {
+    let (i, e) = match end {
+        End::Start => (0, placed.first()),
+        End::End => (1, placed.last()),
+    };
+    let weight = match ends.get(i) {
+        Some(LoftEnd::Square { weight }) => *weight,
+        _ => return Ok(Edge::Point),
+    };
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    let normal = e.ok_or_else(bad)?.n;
+    let cp = wires.knot_vector().point_count();
+    let row = |k: usize| wires.points().get(k * cp..(k + 1) * cp).ok_or_else(bad);
+    let (p, q) = (row(rows[0])?, row(rows[1])?);
+    let dv = (v.get(rows[1]).ok_or_else(bad)? - v.get(rows[0]).ok_or_else(bad)?).abs();
+    // The side the neighbour is on: toward it at the start, away from it at the end.
+    let step: f64 = p
+        .iter()
+        .zip(q)
+        .map(|(p, q)| Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).dot(normal))
+        .sum::<f64>()
+        / cp.max(1) as f64;
+    if step.abs().partial_cmp(&res) != Some(core::cmp::Ordering::Greater) {
+        return Err(LoftError::Refused(LoftRefusal::NoSide { end }));
+    }
+    let toward = if step > 0.0 { normal } else { -normal };
+    let dir = if end == End::Start { toward } else { -toward };
+    // A finite weight can still overflow the derivative it scales (`f64::MAX` times a
+    // chord over the step), or pull the end so far (`weight` times the chord) that
+    // rounding at that length is past the resolution, so no body made from it could
+    // hold its own geometry: the caller's weight, refused by name (81 §39).
+    let held = p
+        .iter()
+        .zip(q)
+        .map(|(p, q)| {
+            let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
+            let s = weight * d / dv;
+            if s.is_finite() && weight * d * f64::EPSILON <= res {
+                Ok(Held::Tangent {
+                    d1: [dir.x * s, dir.y * s, dir.z * s],
+                })
+            } else {
+                Err(LoftError::Refused(LoftRefusal::Weight {
+                    end,
+                    value: weight,
+                }))
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Edge::Held(held))
 }

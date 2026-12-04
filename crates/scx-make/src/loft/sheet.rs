@@ -7,9 +7,9 @@
 // Upstream record (verbatim from the last): Upstream: none (not in SMLib). SolidCraft's open
 // Surface Loft sections, moved into the kernel so no application builds it.
 // Changes: the sheet is the solid loft's skin and is cut into faces by the solid loft's writer
-// ([`Grid`]), which makes flat walls planes. Closed sections on parallel planes in order are
-// skinned at their heights, as the solid's are, not at their chord lengths; the sheet's walls
-// are then the solid's. An open section's piece is halved by length, not by its parameter.
+// ([`Grid`]), which makes flat walls planes. Closed plane sections are skinned at the
+// parameters the solid's are (`slab`; the pin's sheet is always at chord lengths), so the
+// sheet's walls are the solid's. An open section's piece is halved by length, not by its parameter.
 // Sections that meet inside the sheet, or whose flat walls cross themselves, are refused (the
 // pin writes a sheet that touches itself). Errors are typed.
 
@@ -33,17 +33,18 @@ use scx_brep::FaceId;
 use scx_brep::op::Cx;
 
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::Param;
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
-use scx_nurbs_surface::fit::{Edge, grid_parameters};
+use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::build::{LoftCertificate, MAX_DEGREE, PARALLEL, heights};
-use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::build::{LoftCertificate, MAX_DEGREE};
+use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Grid, Points, mean, one_point};
-use super::nurbs;
+use super::nurbs::{self, Ends};
+use super::runs::{RunSection, end, moved, section_runs, whole};
 use super::section::{Piece, Placed, Section, faces_back, pieces_in};
+use super::slab::{SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
@@ -54,6 +55,8 @@ use crate::{Made, PatchSide};
 /// The most curves the sections of a lofted sheet may have in all.
 pub const MAX_SECTION_CURVES: usize = 16_384;
 
+/// How far (as a sine) two closed sections' normals may be apart for their planes to be parallel.
+const PARALLEL: f64 = 1e-12;
 /// Points read in each knot span of a closed section for its area and its middle.
 const SPAN_SAMPLES: usize = 8;
 /// How far (relative) two sections' weights may differ and be one: how they change round two
@@ -87,11 +90,11 @@ pub struct SectionCurve {
     pub curve: usize,
 }
 
-/// A section ready to skin: one curve with piece `j` over `[j, j + 1]`, and the given curve
-/// each piece comes from.
+/// A section ready to skin: one curve with piece `j` over `[j, j + 1]`, and the given curves
+/// each piece comes from: one, or those of its run.
 struct Row {
     curve: NurbsCurve<3>,
-    sources: Vec<SectionCurve>,
+    sources: Vec<Vec<SectionCurve>>,
     /// A point of its plane and the plane's normal, for a closed plane section.
     plane: Option<(Point3, Vec3)>,
 }
@@ -146,7 +149,7 @@ pub fn loft_sheet(
     // A section that is a point is closed or open as the others are.
     let mut round = None;
     for (section, c) in chains.iter().enumerate() {
-        let closed = c.ends(0).distance(c.ends(1)) <= zone;
+        let closed = c.ends(End::Start).distance(c.ends(End::End)) <= zone;
         if c.point.is_none() && *round.get_or_insert(closed) != closed {
             return Err(refused(LoftRefusal::Mixed { section }));
         }
@@ -169,7 +172,8 @@ pub fn loft_sheet(
 /// piece of one that has fewer (the last of equal ones) is cut in half until it has the most
 /// any has, and a section whose ends lie nearer those of the one before it the other way round
 /// is turned. Segment `k` of a section is curve `k` of the faces' sources, halves and turned
-/// sections alike.
+/// sections alike. Where a section knows its curves ([`Section::with_joins`]), this is done by the
+/// runs of them between corners, each one wall of the sheet ([`section_runs`]).
 ///
 /// # Errors
 ///
@@ -184,7 +188,9 @@ pub fn loft_open(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<LoftSheet
     let zone = cx.doc.resolution().zone().mm();
     let most = sections.iter().map(|s| s.segments.len()).max().unwrap_or(0);
     few_enough(most.saturating_mul(count))?;
+    let runs = sections.iter().any(|s| s.joins.is_some());
     let mut rows = Vec::with_capacity(count);
+    let mut given: Vec<(RunSection, Vec<SectionCurve>)> = Vec::new();
     let mut before: Option<[Point3; 2]> = None;
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
@@ -208,7 +214,10 @@ pub fn loft_open(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<LoftSheet
         if let Some(&(_, segment)) = pieces.iter().find(|(p, _)| p.length() <= zone) {
             return Err(refused(LoftRefusal::Degenerate { section, segment }));
         }
-        halve(&mut pieces, most);
+        if !runs {
+            halve(&mut pieces, most);
+        }
+        let mut joins: Vec<bool> = (0..pieces.len()).map(|i| s.joined(i)).collect();
         let mut placed = Placed {
             origin: frame.origin(),
             a,
@@ -225,16 +234,44 @@ pub fn loft_open(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<LoftSheet
             placed.pieces = placed.pieces.iter().rev().map(Piece::reversed).collect();
             pieces.reverse();
             now.reverse();
+            // Piece `j` now goes on from the one that went on from it, `n - j`.
+            joins.reverse();
+            joins.rotate_right(1);
         }
         before = Some(now);
+        let of: Vec<SectionCurve> = pieces
+            .iter()
+            .map(|&(_, curve)| SectionCurve { section, curve })
+            .collect();
+        if runs {
+            let pieces = nurbs::each(&placed, Ends::Apart)?;
+            given.push((RunSection { pieces, joins }, of));
+            continue;
+        }
         rows.push(Row {
             curve: nurbs::open(&placed)?,
-            sources: pieces
-                .iter()
-                .map(|&(_, curve)| SectionCurve { section, curve })
-                .collect(),
+            sources: of.into_iter().map(|s| vec![s]).collect(),
             plane: None,
         });
+    }
+    if runs {
+        let (given, of): (Vec<_>, Vec<_>) = given.into_iter().unzip();
+        for (runs, of) in section_runs(&given, false, zone)?.into_iter().zip(of) {
+            let sources = runs
+                .iter()
+                .map(|r| {
+                    r.pieces
+                        .iter()
+                        .filter_map(|&i| of.get(i).copied())
+                        .collect()
+                })
+                .collect();
+            rows.push(Row {
+                curve: whole(runs.into_iter().map(|r| r.curve), false, zone)?,
+                sources,
+                plane: None,
+            });
+        }
     }
     sheet(&rows, false, MAX_DEGREE, cx)
 }
@@ -298,7 +335,7 @@ impl Chain {
         }
         for w in pieces.windows(2) {
             let [(a, at), (b, _)] = w else { continue };
-            if end(a, 1).distance(end(b, 0)) > zone {
+            if end(a, End::End).distance(end(b, End::Start)) > zone {
                 return Err(refused(LoftRefusal::Gap {
                     section,
                     curve: at.curve,
@@ -321,11 +358,11 @@ impl Chain {
         })
     }
 
-    /// The section's start (`0`) or end.
-    fn ends(&self, which: usize) -> Point3 {
+    /// The section's start or end.
+    fn ends(&self, which: End) -> Point3 {
         let piece = match which {
-            0 => self.pieces.first(),
-            _ => self.pieces.last(),
+            End::Start => self.pieces.first(),
+            End::End => self.pieces.last(),
         };
         piece.map_or(Point3::ORIGIN, |(c, _)| end(c, which))
     }
@@ -413,22 +450,11 @@ impl Chain {
 
     /// The section as one curve; a closed one ends at its start bit for bit.
     fn row(self, round: bool, zone: f64) -> Result<Row, LoftError> {
-        let mut sources = Vec::with_capacity(self.pieces.len());
-        let mut whole: Option<NurbsCurve<3>> = None;
-        for (c, source) in self.pieces {
-            sources.push(source);
-            whole = Some(match whole {
-                None => c,
-                Some(w) => w.joined(&c, zone)?,
-            });
-        }
-        let mut curve = whole.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+        let (curves, sources): (Vec<_>, Vec<_>) =
+            self.pieces.into_iter().map(|(c, s)| (c, vec![s])).unzip();
+        let mut curve = whole(curves, round && self.point.is_none(), zone)?;
         if let Some(p) = self.point {
             curve = moved(&curve, |_| Some(p))?;
-        } else if round {
-            let last = curve.points().len() - 1;
-            let start = end(&curve, 0);
-            curve = moved(&curve, |k| (k == last).then_some(start))?;
         }
         Ok(Row {
             curve,
@@ -436,30 +462,6 @@ impl Chain {
             plane: self.plane,
         })
     }
-}
-
-/// The curve with the control points `to` gives moved there.
-fn moved(
-    c: &NurbsCurve<3>,
-    to: impl Fn(usize) -> Option<Point3>,
-) -> Result<NurbsCurve<3>, LoftError> {
-    let points = c.points().iter().enumerate();
-    Ok(NurbsCurve::new(
-        c.knot_vector().clone(),
-        points
-            .map(|(k, &p)| to(k).map_or(p, Point3::to_array))
-            .collect(),
-        c.weights().map(<[f64]>::to_vec),
-    )?)
-}
-
-/// The first (`0`) or the last control point: a clamped curve's end.
-fn end(c: &NurbsCurve<3>, which: usize) -> Point3 {
-    let p = match which {
-        0 => c.points().first(),
-        _ => c.points().last(),
-    };
-    p.map_or(Point3::ORIGIN, |&p| Point3::from_array(p))
 }
 
 /// The knot spans of `c`.
@@ -530,23 +532,19 @@ fn sheet(
             }));
         }
     }
-    let v = match planes(rows, round).and_then(|p| heights(&p)) {
-        Some(v) => v,
-        None => {
-            grid_parameters(&net, Param::ChordLength)
-                .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-                .0
-        }
-    };
     let open = Skin::Open {
         start: Edge::Point,
         end: Edge::Point,
     };
     cx.stop.check()?;
     let degree = degree.min(rows.len() - 1);
+    let planes = planes(rows, round);
+    let (_, made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
+        Ok(skin(&wires, v, degree, &open)?)
+    })?;
     let Skinned {
         surface, through, ..
-    } = skin(&wires, &v, degree, &open).map_err(LoftError::from)?;
+    } = made;
     let points = points(&surface, [round, across], zone);
     met_inside(&surface, rows, zone)?;
     let domain = surface.domain();
@@ -633,7 +631,8 @@ fn sources(rows: &[Row], u: &[f64]) -> Vec<SectionCurve> {
         .iter()
         .flat_map(|r| r.sources.iter().enumerate())
         .filter(|&(j, _)| (j as f64) < b && a < (j + 1) as f64)
-        .map(|(_, &s)| s)
+        .flat_map(|(_, s)| s)
+        .copied()
         .collect();
     out.sort_unstable();
     // Both halves of a piece cut to match are one curve.
@@ -641,11 +640,10 @@ fn sources(rows: &[Row], u: &[f64]) -> Vec<SectionCurve> {
     out
 }
 
-/// The closed sections' planes, with the normals on the side of the last section, for
-/// [`heights`]; none unless every section is closed and in a plane, or a point.
-fn planes(rows: &[Row], round: bool) -> Option<Vec<(Point3, Option<Vec3>)>> {
-    let all: Vec<(Point3, Option<Vec3>)> = rows
-        .iter()
+/// The closed sections' planes for [`skinned`]; none unless every section is closed and in a
+/// plane, or a point.
+fn planes(rows: &[Row], round: bool) -> Option<Vec<SectionPlane>> {
+    rows.iter()
         .map(|r| {
             if let Some((p, n)) = r.plane {
                 return Some((p, Some(n)));
@@ -654,15 +652,7 @@ fn planes(rows: &[Row], round: bool) -> Option<Vec<(Point3, Option<Vec3>)>> {
             let first = *at.first()?;
             (round && at.iter().all(|&p| p == first)).then_some((first, None))
         })
-        .collect::<Option<_>>()?;
-    let (&(first, _), &(last, _)) = (all.first()?, all.last()?);
-    let n = all.iter().find_map(|&(_, n)| n)?;
-    let sign = if n.dot(last - first) < 0.0 { -1.0 } else { 1.0 };
-    Some(
-        all.into_iter()
-            .map(|(p, n)| (p, n.map(|n| n * sign)))
-            .collect(),
-    )
+        .collect()
 }
 
 /// Refuses closed sections whose weights change round them by unlike factors: the skin's first

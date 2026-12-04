@@ -114,7 +114,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
     (
@@ -122,10 +122,6 @@ const DIFFERS: [(&str, &str); 6] = [
         "bug:mitred-round-turn",
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
-    (
-        "report-chamfer-slanted-side-front-upright-corner#17",
-        "PF922",
-    ),
     (
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",
@@ -159,7 +155,34 @@ const DIFFERS: [(&str, &str); 6] = [
 /// `A = (1 - π/4) r²` along 100 mm of edges, the rim alone leaves
 /// `21000 - 100 A - 4 (π/2) r³ (5/6 - π/4)`, and the floor's rounds, mitred at the sharp
 /// vertical corners, add `100 A - 4 r³ (5/3 - π/2)`.
-const TRUTHS: [(&str, usize, f64, f64); 7] = [
+///
+/// `4365-fillet-top-outline-chain-ending-at-boss#3` (row `PF901` group 14): the plate and boss,
+/// `(2400 - (4 - π) 100) 10 + 1000 π`, less 140.676931234: the round's depth over its strip
+/// outside the boss's circle, integrated by Gauss and Legendre (10, 20 and 40 nodes agree to
+/// 1e-9). `scx-blend`'s `chain_end_at_boss.rs` says it in full.
+///
+/// `851-fillet-arc-top-edge-9-5#3` and `851-fillet-arc-top-edge-full-wall-height#3` (row
+/// `PF895`): the cases' own formula, the plate's `9591.394099417253` less
+/// `int_21^(21+s) ρ asin(21/ρ) (s - sqrt(s² - (ρ - 21 - s)²)) dρ` for the round of radius `s`
+/// over the R21 arc, down to the back plane the arc runs into. The cases give
+/// 9065.809611486 and 9011.120424705, which is 256 equal panels of 20 Gauss points in `ρ`: `asin`
+/// has a square root's end at `ρ = 21`, and that rule leaves `1.76e-5` and `1.96e-5` on the
+/// body. With `ρ = 21 + s (1 - cos t)` the integrand is smooth, and Simpson's rule at 2,000 and
+/// 20,000 steps agrees to `2e-11`, as slices in `z` by tanh-sinh do to `1e-9`.
+const TRUTHS: [(&str, usize, f64, f64); 10] = [
+    (
+        "4365-fillet-top-outline-chain-ending-at-boss",
+        3,
+        26142.508375946,
+        ACCURACY,
+    ),
+    ("851-fillet-arc-top-edge-9-5", 3, 9065.809593920, ACCURACY),
+    (
+        "851-fillet-arc-top-edge-full-wall-height",
+        3,
+        9011.120405090,
+        ACCURACY,
+    ),
     (
         "4143-fillet-notch-rim-on-bspline-ramp",
         3,

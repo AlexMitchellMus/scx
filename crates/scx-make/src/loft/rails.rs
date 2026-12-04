@@ -49,7 +49,8 @@
 use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_num::budget::Budget;
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -62,6 +63,7 @@ use super::error::{LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{Guides, RailNode, Wire, WireAt, check_tolerance, guided};
 use super::section::{Piece, Placed, Section};
+use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -119,8 +121,10 @@ pub(super) fn loft_rails_within(
     let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
+        plan.plain = plan.skin(&plan.curves, &plan.v)?;
     }
-    let guides = Railed::new(&plan, rails, fit, doc.resolution().zone().mm())?;
+    let res = doc.resolution().zone().mm();
+    let guides = Railed::new(&plan, rails, fit, res, budget, stop)?;
     guided(&plan, &guides, tolerance, *doc, budget, stop)
 }
 
@@ -178,7 +182,8 @@ fn loft_rails_to_point_within(
         budget,
         stop,
     )?;
-    let guides = Railed::new(&plan, rails, fit, doc.resolution().zone().mm())?;
+    let res = doc.resolution().zone().mm();
+    let guides = Railed::new(&plan, rails, fit, res, budget, stop)?;
     guided(&plan, &guides, tolerance, *doc, budget, stop)
 }
 
@@ -243,8 +248,19 @@ impl<'a> Railed<'a> {
         rails: &'a [NurbsCurve<3>],
         fit: RailFit,
         res: f64,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, LoftError> {
-        let plain = plan.skin(&plan.curves, &plan.v)?.surface;
+        // Sections in runs are met on their runs' curves, whose parameter is not their pieces'.
+        let runs: Vec<Curve> = if plan.runs {
+            let wires = 0..plan.placed.len();
+            wires
+                .filter_map(|k| plan.curves.curve(k))
+                .map(|c| Curve::Nurbs(Arc::new(c)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut normals: Vec<Vec3> = Vec::with_capacity(plan.placed.len());
         for p in &plan.placed {
             let prev = normals.last().copied().unwrap_or(p.n);
@@ -269,7 +285,13 @@ impl<'a> Railed<'a> {
                     .normalized()
                     .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
                 let (t, hit) = crossing_at(r, p.origin, unit, res).map_err(fault)?;
-                let (u, on, d) = on_section(p, hit);
+                let (u, on, d) = match runs.get(section) {
+                    Some(c) => {
+                        let foot = nearest(c, hit, budget, stop)?;
+                        (foot.at, foot.point, foot.distance)
+                    }
+                    None => on_section(p, hit),
+                };
                 if d.is_nan() || d > res {
                     return Err(LoftError::Refused(LoftRefusal::OffSection {
                         rail,
@@ -304,12 +326,12 @@ impl<'a> Railed<'a> {
             Parts {
                 rails,
                 crossed,
-                plain,
+                plain: plan.plain.surface.clone(),
                 v: plan.v.clone(),
                 normals,
                 anchors,
                 fit,
-                pieces: plan.pieces(),
+                pieces: plan.walls(),
                 closed: true,
                 sections: plan.placed.len(),
                 res,

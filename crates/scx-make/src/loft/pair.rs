@@ -322,6 +322,47 @@ pub fn align(
     aligned(&a, &b, MAX_CELLS, &mut Work { budget, stop })
 }
 
+/// A loop some of whose vertices only divide a smooth run (task `PF123`).
+#[derive(Clone, Copy)]
+pub(super) struct Marked<'a> {
+    pub(super) segments: &'a [Segment],
+    /// Per vertex whether it is the loft's to pair; one that is not lands alone.
+    pub(super) hard: &'a [bool],
+}
+
+/// [`align`] with only the `hard` vertices of either loop paired. With `starts`, vertex 0 of one
+/// is paired with vertex 0 of the other and the walk is the least from there (the pin's
+/// `pair_starts`); past [`MAX_CELLS`] that is left to the band.
+pub(super) fn align_marked(
+    first: Marked<'_>,
+    second: Marked<'_>,
+    starts: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Alignment, PairError> {
+    let (a, b) = (
+        Loop::new(0, first.segments)?,
+        Loop::new(1, second.segments)?,
+    );
+    same_winding(&a, &b, 1)?;
+    let mut g = Grid {
+        a: a.side(),
+        b: b.side(),
+    };
+    g.a.hard = first.hard.to_vec();
+    g.b.hard = second.hard.to_vec();
+    let mut work = Work { budget, stop };
+    let (m, n) = (g.a.count(), g.b.count());
+    if starts && (m + 1).saturating_mul(n + 1) <= MAX_CELLS {
+        let (mut lo, mut hi) = (vec![1; m + 1], vec![n; m + 1]);
+        if let (Some(l), Some(h)) = (lo.first_mut(), hi.first_mut()) {
+            (*l, *h) = (0, 0);
+        }
+        return Ok(walk(&g, 0, &lo, &hi, &mut work)?.alignment(&g, Optimality::Unproven));
+    }
+    searched(&g, MAX_CELLS, &mut work)
+}
+
 /// The banded alignment of `first` and `second` within `cells` cells, whatever their size:
 /// the answer [`align`] gives past [`MAX_CELLS`] (with `cells` that), always
 /// [`Optimality::Unproven`]. Public so that its cost can be set against the exact search's
@@ -396,11 +437,15 @@ fn aligned(a: &Loop, b: &Loop, cells: usize, work: &mut Work<'_>) -> Result<Alig
         a: a.side(),
         b: b.side(),
     };
+    searched(&g, cells, work)
+}
+
+fn searched(g: &Grid, cells: usize, work: &mut Work<'_>) -> Result<Alignment, PairError> {
     let (m, n) = (g.a.count(), g.b.count());
     if (m + 1).saturating_mul(n + 1) <= cells {
-        Ok(best_walk(&g, work)?.alignment(&g, Optimality::Optimal))
+        Ok(best_walk(g, work)?.alignment(g, Optimality::Optimal))
     } else {
-        Ok(banded_walk(&g, true, cells, work)?.alignment(&g, Optimality::Unproven))
+        Ok(banded_walk(g, true, cells, work)?.alignment(g, Optimality::Unproven))
     }
 }
 
@@ -757,6 +802,8 @@ struct Side {
     before: Vec<Vec2>,
     after: Vec<Vec2>,
     len: Vec<f64>,
+    /// Whether each vertex may be paired.
+    hard: Vec<bool>,
 }
 
 impl Side {
@@ -776,6 +823,7 @@ impl Side {
             before,
             after,
             len,
+            hard: vec![true; n],
         }
     }
 
@@ -795,6 +843,10 @@ impl Side {
         self.after.get(i).copied().unwrap_or(Vec2::ZERO)
     }
 
+    fn hard(&self, i: usize) -> bool {
+        self.hard.get(i).copied().unwrap_or(true)
+    }
+
     fn len(&self, i: usize) -> f64 {
         self.len.get(i).copied().unwrap_or(0.0)
     }
@@ -810,6 +862,9 @@ impl Grid {
     /// Vertex `i` of `a` paired with vertex `j` of `b`.
     fn pair(&self, i: usize, j: usize) -> f64 {
         let (a, b) = (&self.a, &self.b);
+        if !(a.hard(i) && b.hard(j)) {
+            return f64::INFINITY;
+        }
         (a.at(i) - b.at(j)).length()
             + TURN * 0.5 * (turn(a.before(i), b.before(j)) + turn(a.after(i), b.after(j)))
     }

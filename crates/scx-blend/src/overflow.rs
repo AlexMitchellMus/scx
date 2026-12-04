@@ -68,7 +68,7 @@ use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Intersection};
@@ -424,7 +424,7 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                crate::free_cap::free_cap(body, plan, v, edge).is_some()
+                matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
             }
             _ => false,
         }
@@ -1212,7 +1212,7 @@ impl At<'_> {
         let ring = |rho: f64, z: f64| -> Result<scx_curve::Circle, RollWhy> {
             let frame =
                 scx_num::frame::Frame::new(o + a * z, a, fr.x().into()).ok_or(RollWhy::NotExact)?;
-            scx_curve::Circle::new(frame, scx_num::units::Length::from_mm(rho), c.sense())
+            scx_curve::Circle::new(frame, Length::from_mm(rho), c.sense())
                 .map_err(|_| RollWhy::NotExact)
         };
         let c_on = Curve::Circle(why!(ring(rho_on, z_on)));
@@ -1495,6 +1495,10 @@ impl At<'_> {
             return Err(general);
         };
         for piece in curves {
+            // A near pair's curve is no section to the zone, and a rib records no distance.
+            if piece.near > Length::ZERO {
+                continue;
+            }
             let feet = ends.map(|q| piece.curve.invert(q, None).ok().map(|i| *i.foot()));
             let [Some(a), Some(b)] = feet else { continue };
             if !(a.distance <= reach && b.distance <= reach) {
