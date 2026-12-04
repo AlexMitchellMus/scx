@@ -14476,7 +14476,22 @@ The body before the chamfer, at 40, is 784796.3427679868 in scx and 784796.34276
 
 **Cost.** At 45 the blend call is 218.1G instructions against solidcore's 6.64G, and at 40 it is 318.1G against 8.18G, as on main (docs/13). Half of the call at 45 is the proof that the two rails' pcurves lie on them (PF927).
 
-The corpora, each case alone (`instructions:u`, release, main 536c5fb64 against the branch): fillets 2386.5G to 2385.2G, booleans 5706.0G to 5706.3G, blend_replay 807.1G to 807.0G. No case is over 1.06 of main, and no refused one over 1.002.
+The corpora, each case alone (`instructions:u`, release, main 536c5fb64 against the branch): fillets 2386.5G to 2385.2G, booleans 5706.0G to 5706.3G, blend_replay 807.1G to 807.0G. No case is over 1.06 of main, and no refused one over 1.002. `t_slice` is 157.55G on main and 157.52G on the branch (least of 3).
+
+The touched crates' test binaries, one round each, so differences under about 0.2% are not told from noise:
+
+| Binary | Main | Branch | Ratio |
+|---|---|---|---|
+| `scx-ssi`, unit tests | 353.93G | 354.50G | 1.002, with three new tests |
+| `scx-ssi`, the twelve others | | | 0.999 to 1.000 |
+| `scx-boolean`, unit tests | 28.95G | 28.96G | 1.000 |
+| `scx-boolean`, `all` | 23940G | 24103G | 1.007 |
+| `scx-blend`, unit tests | 9.09G | 9.10G | 1.000 |
+| `scx-blend`, `all` | 5533G | 5568G | 1.006, with two new tests |
+| `scx-offset`, unit tests | 2.55G | 2.55G | 1.000 |
+| `scx-offset`, `all` | 4888G | 4888G | 1.000 |
+
+The 163G more in `scx-boolean`'s `all` is in `algebra::absorption` (846G to 1011G). Two of its cases were refused on main (`nurbs`) and now build and hold the law: 193 asserted and 18 unsupported before, 195 and 16 after, none failed.
 
 **Tests.**
 
