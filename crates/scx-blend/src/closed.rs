@@ -26,8 +26,9 @@
 //!    cut by the rail in closed form ([`intersect_curve`]): a crossing counts where its
 //!    point is on the edge as [`crate::leaves`] judges it, and the first along each way from
 //!    the middle ends the rail there, with its [`Leave`] made at once. A tangent contact or
-//!    an overlap is the general trace's. With no crossing the rail joins the next edge or
-//!    runs out at the march's limit.
+//!    an overlap is the general trace's. A crossing read at a limit that joins nothing is
+//!    sought again past it ([`inside_limit`]): a face across at a small angle has it farther
+//!    in. With no crossing the rail joins the next edge or runs out at the march's limit.
 //! 5. **Rails.** Each rail's pcurve on its support is [`pcurve_of`]'s closed form.
 //!
 //! **Poles (row `BL31b`).** Two rims close the round to a point, where no station has a
@@ -1090,6 +1091,7 @@ fn crossings(
             Err(e) => return surface_err(e).map_or(Ok(None), Err),
         };
         for h in hits {
+            let h = inside_limit(ask, rail, reach, across.surface(), &se, h, budget, stop)?;
             if at_join(ask, rail, &h) {
                 // the chain runs on there: the trace stops at the join before it
                 continue;
@@ -1158,6 +1160,78 @@ fn crossings(
         }
     }
     Ok(Some(out))
+}
+
+/// The crossing a hit at an open limit of `reach` stands for, where that lies inside it.
+///
+/// [`intersect_curve`] places a crossing at the curve's end where the curve keeps within
+/// the zone of the surface from the one to the other. A limit no link joins is only how
+/// far the rail is searched: on a face across at a small angle the crossing may lie several
+/// section widths before it, on the edge where the limit's point is off it. The rail is
+/// cut again, run on past the limit until it is clear of the surface.
+#[allow(clippy::too_many_arguments)]
+fn inside_limit(
+    ask: &Ask<'_, '_>,
+    rail: &Curve,
+    reach: &Extent1d,
+    across: &Surface,
+    se: &Extent2d,
+    h: CurveSurfaceHit,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CurveSurfaceHit, TraceError> {
+    let CurveSurfaceHit::Point {
+        t,
+        uv,
+        contact: Contact::Crossing,
+        ..
+    } = h
+    else {
+        return Ok(h);
+    };
+    let open = ask
+        .lims
+        .iter()
+        .zip(ask.joins)
+        .any(|(lim, join)| *lim == t && join.is_none());
+    let Some(n) = across.normal(uv, [Approach::Above; 2]).filter(|_| open) else {
+        return Ok(h);
+    };
+    let vel = rail.jet::<1>(t, Approach::Above).d[0];
+    let off = n.as_vec().dot(vel).abs();
+    if !(off >= LEAST_SINE * vel.length()) {
+        return Ok(h);
+    }
+    let res = ask.body.resolution();
+    let on = 2.0 * res.zone().mm() / off;
+    let (lo, hi) = (reach.min(), reach.max());
+    let Some(past) = Extent1d::new(
+        if t == lo { lo - on } else { lo },
+        if t == hi { hi + on } else { hi },
+    ) else {
+        return Ok(h);
+    };
+    budget.charge(1)?;
+    let hits = match intersect_curve(rail, &past, across, se, res, budget, stop) {
+        Ok(hits) => hits,
+        Err(e) => return surface_err(e).map_or(Ok(h), Err),
+    };
+    Ok(hits
+        .into_iter()
+        .filter(|x| {
+            matches!(x, CurveSurfaceHit::Point { t, contact: Contact::Crossing, .. }
+                if lo < *t && *t < hi)
+        })
+        .min_by(|a, b| away(a, t).total_cmp(&away(b, t)))
+        .unwrap_or(h))
+}
+
+/// How far a point hit is from parameter `t`.
+fn away(h: &CurveSurfaceHit, t: f64) -> f64 {
+    match h {
+        CurveSurfaceHit::Point { t: at, .. } => (at - t).abs(),
+        CurveSurfaceHit::Overlap { .. } => f64::INFINITY,
+    }
 }
 
 /// The rail's certified box over `reach`; `None` where it cannot be enclosed.

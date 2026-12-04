@@ -19,7 +19,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -38,6 +38,7 @@ use crate::unroll;
 
 mod neighbour;
 mod past_end;
+mod rest;
 mod roll_on;
 mod sections;
 pub(crate) use past_end::past_end;
@@ -1163,6 +1164,15 @@ fn run(
             law_held(l, ta, lims[0], 0.5 * low),
             law_held(l, tb, lims[1], 0.5 * low),
         ];
+    }
+    if law.is_none()
+        && let Some(k) = rest::rests(&tracer, &reading, nears, budget, stop)?
+        && let Some(face) = reading.faces.get(k)
+    {
+        return Err(TraceError::StartsOutside {
+            edge: e,
+            face: *face,
+        });
     }
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
     if law.is_none() && tracer.past == [false; 2] {
@@ -3354,7 +3364,12 @@ impl<'a> Tracer<'a> {
 
     /// Halves `[from, to]` (rail `j` on its face at `from`, proved off it somewhere in the
     /// span) until the feet at its ends are within the tolerance: the bracket and the
-    /// station at its outside end.
+    /// station at its outside end. The halves that [`Self::skip_halves`] can foretell are not
+    /// solved.
+    ///
+    /// Where the rail leaves the face more than once in the span, halving finds one of the
+    /// exits, not always the first, and never a way back onto the face: the inside end is
+    /// never proved off the face, the outside end always is.
     #[allow(clippy::too_many_arguments)]
     fn bracket(
         &self,
@@ -3376,6 +3391,7 @@ impl<'a> Tracer<'a> {
         };
         // the outside end must be proved off the face; where `to` is not, the first point
         // proved off lies between (the cell said so): halve towards it
+        let mut skipped = false;
         for _ in 0..64 {
             let gap = match (foot(&lo), foot(&hi)) {
                 (Some(p), Some(q)) => (q - p).length(),
@@ -3384,6 +3400,13 @@ impl<'a> Tracer<'a> {
             let hi_out = self.point_side(j, uv(&hi))? == UvSide::Outside;
             if hi_out && gap <= self.tol {
                 break;
+            }
+            if hi_out && !skipped {
+                skipped = true;
+                if let Some(ends) = self.skip_halves(j, [a, b], [&lo, &hi], gap, budget)? {
+                    [lo, hi] = ends;
+                    continue;
+                }
             }
             let m = 0.5 * (lo.t() + hi.t());
             if m == lo.t() || m == hi.t() {
@@ -3400,6 +3423,73 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(([lo.t(), hi.t()], hi))
+    }
+
+    /// The span halving `ends` (rail `j` proved off its face at the second, `gap` from the
+    /// first) comes to just before its feet are within the tolerance, with only a few
+    /// stations solved: a station costs some hundred times a point's test on the face.
+    ///
+    /// Each half is taken by the side of the rail interpolated at its middle, and the span
+    /// they come to is proved: not proved off the face at its first end and off it at its
+    /// second. An end on the other side than foretold is kept, with how far the interpolation
+    /// was from it, and the halves are taken again. `None` where that fails four times, and
+    /// halving goes on from `ends`.
+    fn skip_halves(
+        &self,
+        j: usize,
+        [a, b]: [&RailKnot; 2],
+        ends: [&Station; 2],
+        gap: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<[Station; 2]>, TraceError> {
+        let halves = fmath::log2(gap / self.tol).floor();
+        if !(4.0..48.0).contains(&halves) {
+            return Ok(None);
+        }
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        let between = |t: f64| {
+            let [p, q] = RailKnot::between(a, b, t);
+            if j == 0 { p } else { q }
+        };
+        let mut known: Vec<(f64, bool)> = Vec::new();
+        let mut aside = Vec2::ZERO;
+        for _ in 0..4 {
+            let [mut lo, mut hi] = ends.map(Station::t);
+            for _ in 0..halves as u32 {
+                let m = 0.5 * (lo + hi);
+                let off = match known.iter().find(|k| k.0 == m) {
+                    Some(k) => k.1,
+                    None => self.point_side(j, between(m) + aside)? == UvSide::Outside,
+                };
+                if off {
+                    hi = m;
+                } else {
+                    lo = m;
+                }
+            }
+            let mut solve = |t: f64| match ends.iter().find(|e| e.t() == t) {
+                Some(&&end) => Ok(end),
+                None => self.station_at(a, b, t, budget),
+            };
+            let first = solve(lo)?;
+            if self.point_side(j, uv(&first))? == UvSide::Outside {
+                known.push((lo, true));
+                aside = uv(&first) - between(lo);
+                continue;
+            }
+            let second = solve(hi)?;
+            if self.point_side(j, uv(&second))? == UvSide::Outside {
+                // a rail much slower here than over the span was within the tolerance sooner
+                let slow = match (first.feet().get(j), second.feet().get(j)) {
+                    (Some(&p), Some(&q)) => (q - p).length() <= 0.6 * self.tol,
+                    _ => true,
+                };
+                return Ok((!slow).then_some([first, second]));
+            }
+            known.push((hi, false));
+            aside = uv(&second) - between(hi);
+        }
+        Ok(None)
     }
 }
 
@@ -3467,6 +3557,251 @@ mod tests {
         );
     }
 
+    /// A tracer of `blend` with nothing of the body read but `face`, for both rails.
+    fn bare(body: &Brep, face: FaceId, blend: Blend) -> Tracer<'_> {
+        Tracer {
+            body,
+            edge: body.edges().next().unwrap().id(),
+            faces: [face; 2],
+            blend,
+            edge_t: [0.0, 6.0],
+            tol: 1e-5,
+            scale: 0.1,
+            entry: None,
+            vanish: [None; 2],
+            past: [false; 2],
+            unrolled: [None; 2],
+            zeros: [None; 2],
+            sampled: None,
+            kept: None,
+        }
+    }
+
+    /// A ball of 0.1 in the corner of the floor and a wall, its foot on the floor the first
+    /// rail: `(t, 0.9)` along a plane wall, or `0.9` at the angle `t` inside a round one.
+    fn cornered(round: bool) -> (Blend, fn(f64) -> [Point2; 2]) {
+        use scx_curve::{Circle, Line, Line2};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::Vec2;
+        use scx_surface::{Cylinder, Plane};
+        let mm = Length::from_mm;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let at = Point3::new(0.0, 1.0, 0.0);
+        let (wall, side, spine, seed): (_, _, _, fn(f64) -> [Point2; 2]) = if round {
+            (
+                Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap()),
+                Side::Back,
+                Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap()),
+                |t| {
+                    let (s, c) = fmath::sin_cos(t);
+                    [Point2::new(0.9 * c, 0.9 * s), Point2::new(t, 0.1)]
+                },
+            )
+        } else {
+            let f = Frame::new(at, Vec3::new(0.0, -1.0, 0.0), x).unwrap();
+            (
+                Surface::Plane(Plane::new(f)),
+                Side::Front,
+                Curve::Line(Line::new(at, x).unwrap()),
+                |t| [Point2::new(t, 0.9), Point2::new(t, 0.1)],
+            )
+        };
+        let on = |s: Surface, side: Side| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), side, Curve2::Line(rail))
+        };
+        let blend = Blend::new(
+            [
+                on(Surface::Plane(Plane::new(Frame::WORLD)), Side::Front),
+                on(wall, side),
+            ],
+            spine,
+            DefSize::Constant(mm(0.1)),
+            Section::Circle,
+        )
+        .unwrap();
+        (blend, seed)
+    }
+
+    /// A prism on `outline`, and its face whose parameters are the outline's plane's.
+    fn floor(outline: &[[f64; 2]]) -> (Brep, FaceId) {
+        use scx_num::frame::Frame;
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let p = |i: usize| {
+            let [x, y] = outline[i % outline.len()];
+            Point2::new(x, y)
+        };
+        let sides = (0..outline.len())
+            .map(|i| Segment::line(p(i), p(i + 1)))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body;
+        let face = body
+            .faces()
+            .find(|f| {
+                let q = f.surface().point(Point2::new(0.25, 0.5));
+                matches!(f.surface(), Surface::Plane(_))
+                    && (q.x - 0.25).abs() + (q.y - 0.5).abs() < 1e-12
+            })
+            .unwrap()
+            .id();
+        (body, face)
+    }
+
+    /// The bracket of the floor rail's exit in `[from, to]`, proved as the search promises:
+    /// its ends' feet within the tolerance, the far one off the face; and the stations solved.
+    fn bracketed(t: &Tracer<'_>, seed: fn(f64) -> [Point2; 2], span: [f64; 2]) -> ([f64; 2], u64) {
+        let station = |at: f64| t.blend.station_from(at, seed(at)).unwrap();
+        let [from, to] = span;
+        let [a, b] = [(from, Approach::Above), (to, Approach::Below)]
+            .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+        let mut budget = Budget::unlimited();
+        let (got, end) = t
+            .bracket(0, &a, &b, from, to, station(to), &mut budget)
+            .unwrap();
+        assert_eq!(end.t(), got[1]);
+        assert!(
+            got[0] >= from && got[0] <= got[1] && got[1] <= to,
+            "{got:?}"
+        );
+        assert!(station(got[0]).feet()[0].distance(end.feet()[0]) <= t.tol);
+        assert_eq!(t.point_side(0, end.uv()[0]).unwrap(), UvSide::Outside);
+        (got, budget.used())
+    }
+
+    /// The bracket halving alone finds, every half solved.
+    fn halved(t: &Tracer<'_>, seed: fn(f64) -> [Point2; 2], span: [f64; 2]) -> [f64; 2] {
+        let station = |at: f64| t.blend.station_from(at, seed(at)).unwrap();
+        let [mut lo, mut hi] = span;
+        while station(lo).feet()[0].distance(station(hi).feet()[0]) > t.tol {
+            let m = 0.5 * (lo + hi);
+            if t.point_side(0, station(m).uv()[0]).unwrap() == UvSide::Outside {
+                hi = m;
+            } else {
+                lo = m;
+            }
+        }
+        [lo, hi]
+    }
+
+    /// A rail that leaves its face into a slot, comes back and leaves again at the face's end,
+    /// all in one bracket: the exit found is the one halving finds, to the last digit, and
+    /// never the way back in.
+    #[test]
+    fn a_bracket_over_a_slot_ends_where_the_rail_leaves_the_face() {
+        let (mut slot_found, mut end_found) = (0, 0);
+        for round in [false, true] {
+            let (blend, seed) = cornered(round);
+            for wide in [0.3, 0.05, 0.002] {
+                for k in 0..12 {
+                    // along x: the slot from `s` to `s + wide`, then the face's end
+                    let s = 0.31 + 0.03 * f64::from(k);
+                    let (outline, span, exits): (Vec<[f64; 2]>, _, _) = if round {
+                        // the angle runs against x: the slot is left at its far side first
+                        let angle = |x: f64| fmath::acos(x / 0.9);
+                        (
+                            vec![
+                                [0.2, 0.0],
+                                [2.0, 0.0],
+                                [2.0, 2.0],
+                                [s + wide, 2.0],
+                                [s + wide, 0.1],
+                                [s, 0.1],
+                                [s, 2.0],
+                                [0.2, 2.0],
+                            ],
+                            [0.2, 1.55],
+                            [angle(s + wide), angle(s), angle(0.2)],
+                        )
+                    } else {
+                        (
+                            vec![
+                                [0.0, 0.0],
+                                [1.5, 0.0],
+                                [1.5, 2.0],
+                                [s + wide, 2.0],
+                                [s + wide, 0.1],
+                                [s, 0.1],
+                                [s, 2.0],
+                                [0.0, 2.0],
+                            ],
+                            [0.1, 1.7],
+                            [s, s + wide, 1.5],
+                        )
+                    };
+                    let (body, face) = floor(&outline);
+                    let t = bare(&body, face, blend.clone());
+                    let (got, solved) = bracketed(&t, seed, span);
+                    let [out, back, end] = exits;
+                    let holds = |x: f64| got[0] - 1e-9 <= x && x <= got[1] + 1e-9;
+                    assert!(holds(out) || holds(end), "{got:?} of {exits:?}");
+                    assert!(!holds(back), "{got:?} of {exits:?}");
+                    assert_eq!(got, halved(&t, seed, span));
+                    slot_found += usize::from(holds(out));
+                    end_found += usize::from(holds(end));
+                    assert!(solved <= 10, "{solved} stations");
+                }
+            }
+        }
+        assert!(slot_found > 0 && end_found > 0);
+    }
+
+    /// A rail along its face's side within the tolerance: crossing it at a slope of 1e-6, off
+    /// it by a hair the whole way, and on it to the last digit. The search ends, where halving
+    /// ends.
+    #[test]
+    fn a_bracket_along_the_faces_side_ends() {
+        let (blend, seed) = cornered(false);
+        let span = [1.0, 9.0];
+        for tilt in [5e-6, 5e-8, 5e-10] {
+            for x in [2.0, 5.1, 8.7] {
+                // the side falls past the rail at `x`
+                let side = |at: f64| 0.9 + tilt * (x - at);
+                let (body, face) = floor(&[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, side(10.0)],
+                    [0.0, side(0.0)],
+                ]);
+                let t = bare(&body, face, blend.clone());
+                let (got, _) = bracketed(&t, seed, span);
+                assert_eq!(got, halved(&t, seed, span));
+                // a side known to 1e-15 is met to that over the slope
+                let off = 1e-14 / tilt;
+                assert!(
+                    got[0] - off <= x && x <= got[1] + off,
+                    "{got:?}, {x} at {tilt}"
+                );
+            }
+        }
+        for (below, ends) in [(1e-6, true), (1e-9, true), (0.0, false)] {
+            let y = 0.9 - below;
+            let (body, face) = floor(&[[0.0, 0.0], [10.0, 0.0], [10.0, y], [0.0, y]]);
+            let t = bare(&body, face, blend.clone());
+            if ends {
+                // off its face from the start
+                let (got, _) = bracketed(&t, seed, span);
+                assert!(got[0] == span[0], "{got:?}");
+            } else {
+                let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+                let [a, b] = [(1.0, Approach::Above), (9.0, Approach::Below)]
+                    .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+                let mut budget = Budget::unlimited();
+                let got = t.bracket(0, &a, &b, 1.0, 9.0, station(9.0), &mut budget);
+                // never proved off its face: halved to the last digit of the span's end
+                let (got, _) = got.unwrap();
+                assert!(got[1] == 9.0 && got[0] > 9.0 - 1e-14, "{got:?}");
+                assert!(budget.used() <= 65);
+            }
+        }
+    }
+
     /// A ball of 0.1 rolling on a plane about a round wall. Inside a cylinder of 1 the rail
     /// goes all the way round: a step of most of a turn is not certified as asked, and its
     /// shorter one is. Outside a sphere of 1 whose centre is as high as the ball's, the
@@ -3490,7 +3825,6 @@ mod tests {
         .unwrap()
         .body;
         let face = body.faces().next().unwrap().id();
-        let edge = body.edges().next().unwrap().id();
         let tracer = |wall: Surface, side: Side, spine: Curve| {
             let on = |s: Surface, side: Side| {
                 let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
@@ -3504,22 +3838,7 @@ mod tests {
                 Section::Circle,
             )
             .unwrap();
-            Tracer {
-                body: &body,
-                edge,
-                faces: [face; 2],
-                blend,
-                edge_t: [0.0, 6.0],
-                tol: 1e-5,
-                scale: 0.1,
-                entry: None,
-                vanish: [None; 2],
-                past: [false; 2],
-                unrolled: [None; 2],
-                zeros: [None; 2],
-                sampled: None,
-                kept: None,
-            }
+            bare(&body, face, blend)
         };
         let knot = |t: &Tracer<'_>, at: f64, seed: [Point2; 2]| {
             t.rail_knot(&t.blend.station_from(at, seed).unwrap(), Approach::Above)

@@ -43,7 +43,7 @@ pub(crate) struct RollOver {
 }
 
 /// The cusps of `plan`'s corners the routed path refuses as a Mixed corner of rounds: a
-/// corner routed [`CornerRoute::RailsCross`] (not of chamfers, which row `BL65` builds) or
+/// corner routed [`CornerRoute::RailsCross`] (not of chamfers, which row `PF889` builds in turns) or
 /// [`CornerEvent::Mixed`], where the pin's Mixed ring is found
 /// ([`crate::corner::mixed_rounds`], the pin's `classify_cusp`). Work: that test's.
 ///
