@@ -201,7 +201,7 @@ pub enum PairError {
         segment: usize,
     },
     /// The sections are past [`MAX_CELLS`] and so large that even a band one column wide
-    /// does not fit in it.
+    /// does not fit in it, or connectors are given, which the band does not take.
     TooLarge {
         /// The first section's segment count.
         first: usize,
@@ -322,17 +322,42 @@ pub fn align(
     aligned(&a, &b, MAX_CELLS, &mut Work { budget, stop })
 }
 
-/// A loop some of whose vertices only divide a smooth run (task `PF123`).
+/// What a vertex of a section is to the loft (task `PF123`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// It only divides a smooth run: it pairs with nothing and lands alone.
+    Soft,
+    /// The loft's to pair, and the end of a run.
+    Kept,
+    /// The point of this connector: kept, and paired with that connector's point on the others.
+    Pinned(usize),
+}
+
+impl Mark {
+    pub(super) fn kept(self) -> bool {
+        self != Self::Soft
+    }
+
+    /// The mark of where a vertex like this one lands on another loop.
+    pub(super) fn landed(self) -> Self {
+        if self.kept() { Self::Kept } else { Self::Soft }
+    }
+}
+
+/// A loop and what each of its vertices is.
 #[derive(Clone, Copy)]
 pub(super) struct Marked<'a> {
     pub(super) segments: &'a [Segment],
-    /// Per vertex whether it is the loft's to pair; one that is not lands alone.
-    pub(super) hard: &'a [bool],
+    pub(super) marks: &'a [Mark],
 }
 
-/// [`align`] with only the `hard` vertices of either loop paired. With `starts`, vertex 0 of one
-/// is paired with vertex 0 of the other and the walk is the least from there (the pin's
-/// `pair_starts`); past [`MAX_CELLS`] that is left to the band.
+/// [`align`] with only the kept vertices of either loop paired, and each connector's point with its
+/// point on the other loop, where both have one: the walk is then the least through those pairs.
+/// With `starts`, vertex 0 of one is paired with vertex 0 of the other and the walk is the least
+/// from there (the pin's `pair_starts`).
+///
+/// Past [`MAX_CELLS`] the starts' pair is left to the band, and connectors are
+/// [`PairError::TooLarge`].
 pub(super) fn align_marked(
     first: Marked<'_>,
     second: Marked<'_>,
@@ -340,27 +365,102 @@ pub(super) fn align_marked(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Alignment, PairError> {
-    let (a, b) = (
-        Loop::new(0, first.segments)?,
-        Loop::new(1, second.segments)?,
-    );
+    // A walk through pinned pairs starts at one, so the first loop is turned to its first.
+    let pinned = |m: &Mark| matches!(m, Mark::Pinned(_));
+    let by = first.marks.iter().position(pinned).unwrap_or(0);
+    let turned = |x: usize| wrap(x + by, first.segments.len());
+    let segments: Vec<Segment> = (0..first.segments.len())
+        .filter_map(|i| first.segments.get(turned(i)).copied())
+        .collect();
+    let mark = |marks: &[Mark], i: usize| marks.get(i).copied().unwrap_or(Mark::Kept);
+    let (a, b) = (Loop::new(0, &segments)?, Loop::new(1, second.segments)?);
     same_winding(&a, &b, 1)?;
     let mut g = Grid {
         a: a.side(),
         b: b.side(),
     };
-    g.a.hard = first.hard.to_vec();
-    g.b.hard = second.hard.to_vec();
-    let mut work = Work { budget, stop };
     let (m, n) = (g.a.count(), g.b.count());
-    if starts && (m + 1).saturating_mul(n + 1) <= MAX_CELLS {
-        let (mut lo, mut hi) = (vec![1; m + 1], vec![n; m + 1]);
-        if let (Some(l), Some(h)) = (lo.first_mut(), hi.first_mut()) {
-            (*l, *h) = (0, 0);
-        }
-        return Ok(walk(&g, 0, &lo, &hi, &mut work)?.alignment(&g, Optimality::Unproven));
+    g.a.hard = (0..m)
+        .map(|i| mark(first.marks, turned(i)).kept())
+        .collect();
+    g.b.hard = (0..n).map(|j| mark(second.marks, j).kept()).collect();
+    let mut work = Work { budget, stop };
+    let held = held_pairs(
+        (0..m).map(|i| mark(first.marks, turned(i))),
+        second.marks,
+        starts,
+    )?;
+    let Some(&(_, s)) = held.first() else {
+        return searched(&g, MAX_CELLS, &mut work);
+    };
+    if (m + 1).saturating_mul(n + 1) > MAX_CELLS {
+        return if starts {
+            searched(&g, MAX_CELLS, &mut work)
+        } else {
+            Err(PairError::TooLarge {
+                first: m,
+                second: n,
+            })
+        };
     }
-    searched(&g, MAX_CELLS, &mut work)
+    let (lo, hi) = held_bounds(m, n, &held);
+    let mut found = walk(&g, s, &lo, &hi, &mut work)?.alignment(&g, Optimality::Unproven);
+    for e in &mut found.events {
+        match e {
+            Event::Pair { first: i, .. }
+            | Event::FirstAlone { vertex: i, .. }
+            | Event::SecondAlone { on: i, .. } => *i = turned(*i),
+        }
+    }
+    Ok(found)
+}
+
+/// The pairs a walk is held to, as rows and columns that increase within one turn of the first:
+/// the two `starts`, or the connectors' points on both loops.
+fn held_pairs(
+    first: impl Iterator<Item = Mark>,
+    second: &[Mark],
+    starts: bool,
+) -> Result<Vec<(usize, usize)>, PairError> {
+    if starts {
+        return Ok(vec![(0, 0)]);
+    }
+    let n = second.len();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, mark) in first.enumerate() {
+        if !matches!(mark, Mark::Pinned(_)) {
+            continue;
+        }
+        let Some(j) = second.iter().position(|&m| m == mark) else {
+            return Err(PairError::Unreached);
+        };
+        let past = |&(_, before): &(usize, usize)| if j > before { j } else { j + n };
+        let j = out.first().map_or(j, past);
+        // The connectors come round both loops in one order, which the caller has checked.
+        if out.last().is_some_and(|&(_, before)| j <= before) {
+            return Err(PairError::Unreached);
+        }
+        out.push((i, j));
+    }
+    Ok(out)
+}
+
+/// The columns each row (0 to `m`) of a walk from the first `held` pair may visit for it to pass
+/// through all of them: none past the next pair's, nor before the one after the last pair's.
+fn held_bounds(m: usize, n: usize, held: &[(usize, usize)]) -> (Vec<usize>, Vec<usize>) {
+    let s = held.first().map_or(0, |h| h.1);
+    let (mut lo, mut hi) = (Vec::with_capacity(m + 1), Vec::with_capacity(m + 1));
+    let (mut from, mut rest) = (s, held);
+    for row in 0..=m {
+        lo.push(from);
+        hi.push(rest.first().map_or(s + n, |h| h.1));
+        if let Some((&(i, j), after)) = rest.split_first()
+            && i == row
+        {
+            (from, rest) = (j + 1, after);
+        }
+    }
+    (lo, hi)
 }
 
 /// The banded alignment of `first` and `second` within `cells` cells, whatever their size:
