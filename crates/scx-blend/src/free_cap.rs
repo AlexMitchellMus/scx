@@ -92,8 +92,13 @@ pub(crate) fn free_cap(
         return Ok(None);
     };
     // two plane end faces are row BL14h's cut; the free cap takes a two-end-face end only
-    // where an end face is curved (row BL38a)
+    // where an end face is curved (row BL38a), and not where both side edges bend as the
+    // round's or meet their end faces smoothly: the pin cuts that round by both end faces,
+    // running it on past the vertex (row PF982)
     if let Some((x, ends)) = corner::two_end_faces(body, c.others(), supports) {
+        if c.both_sides_same() {
+            return Ok(None);
+        }
         let planar = |f: FaceId| {
             body.face(f)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))

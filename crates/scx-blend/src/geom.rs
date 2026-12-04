@@ -1298,18 +1298,7 @@ fn ready(
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923)
                     Some(cap) if cap.on.is_none() && chained(v, end) => {
-                        crate::corner::caps_on_cliff_face(
-                            body,
-                            plan,
-                            &cap,
-                            blend.size().length().mm(),
-                            budget,
-                            stop,
-                        )
-                        .map_err(|cause| match cause {
-                            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                            _ => GeomError::Stopped,
-                        })?
+                        crate::corner::caps_on_cliff_face(body, plan, &cap)
                     }
                     cap => cap.is_some(),
                 }
