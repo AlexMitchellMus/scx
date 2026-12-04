@@ -628,6 +628,17 @@ pub enum GeomError {
         /// The radius below which the rail reaches the side edge, mm.
         fits: f64,
     },
+    /// A run-out rail does not reach end face `face`'s surface: the face falls away under
+    /// the round, which would run on past it, and only a radius below `fits` ends on it
+    /// (the pin's `largest_ball_ending_on_end_face`, SolidCraft #19454).
+    PassesOverEndFace {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// The radius below which the rail ends on the face, mm.
+        fits: f64,
+    },
     /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
     /// corner: that end has no closed form here.
     PoleEnd {
@@ -727,7 +738,8 @@ impl GeomError {
             | Self::Tolerance
             | Self::Empty { .. }
             | Self::Grazes { .. }
-            | Self::PastSideEdge { .. } => ErrorKind::Refused,
+            | Self::PastSideEdge { .. }
+            | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
             | Self::RibTrace { .. }
@@ -771,6 +783,7 @@ impl GeomError {
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
+            Self::PassesOverEndFace { .. } => "geom_passes_over_end_face",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
             Self::RollingBallLaw { .. } => "geom_rolling_ball_law",
@@ -852,6 +865,11 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
                  onto the faces beyond: a radius below {fits:e} mm fits"
+            ),
+            Self::PassesOverEndFace { fits, .. } => write!(
+                f,
+                "the rail along the edge passes over the end face, which falls away under the \
+                 round: a radius below {fits:e} mm fits"
             ),
             Self::RollOn { cause } => write!(f, "{cause}"),
             Self::HandOff { .. } => write!(
@@ -1630,37 +1648,15 @@ fn ready(
                 }
                 found => found,
             }
-            .or_else(|m| {
-                let missed = |m| match m {
-                    crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
-                    crate::runout::Missed::Stopped => GeomError::Stopped,
-                    _ => GeomError::RunOut { edge: e, face: f },
-                };
-                if !matches!(
+            .map_err(|m| {
+                missed_end(
+                    body,
+                    run,
+                    (e, k, f, v),
+                    [t_v, *reached, inner],
                     m,
-                    crate::runout::Missed::NoCrossing
-                        | crate::runout::Missed::PastFar(_)
-                        | crate::runout::Missed::Crest(_)
-                ) {
-                    return Err(missed(m));
-                }
-                // a rail past its side edge's far end: the pin's refusal naming the radius
-                // whose rail still reaches it
-                let tol = body.edge(e).map_or_else(
-                    || body.resolution().zone().mm(),
-                    |x| crate::chain::accuracy(body, x),
-                );
-                Err(
-                    match crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)
-                        .map_err(missed)?
-                    {
-                        Some(fits) => GeomError::PastSideEdge {
-                            edge: e,
-                            face: f,
-                            fits,
-                        },
-                        None => GeomError::RunOut { edge: e, face: f },
-                    },
+                    budget,
+                    stop,
                 )
             })?;
             if let Some(slot) = r.get_mut(end) {
@@ -1687,7 +1683,23 @@ fn ready(
                     res,
                     stop,
                 };
-                *slot = Some(crest_at(on, &curve, over, sk, end, v, f, k, fills, budget)?);
+                // a cap that fails is refused as the pin refuses a failed end, naming the
+                // radius that fits where one does
+                let cap = match crest_at(on, &curve, over, sk, end, v, f, k, fills, budget) {
+                    Err(refused @ GeomError::RunOut { .. }) => {
+                        let at = (e, k, f, v);
+                        Err(
+                            // a crest's rail turned back short of its side edge: the pin's
+                            // edges failing, its vertices found
+                            match end_fit(body, run, at, t_v, true, budget, stop) {
+                                Ok(found) => found.unwrap_or(refused),
+                                Err(m) => fit_missed(m, refused),
+                            },
+                        )
+                    }
+                    built => built,
+                };
+                *slot = Some(cap?);
             }
         }
         if let Some(slot) = run_out.get_mut(end) {
@@ -4720,6 +4732,97 @@ fn law_varies(blend: &Blend) -> bool {
 
 /// Sub-boxes of a spoke end's lower piece in its room check (row `BL35s`).
 const SPOKE_BOXES: usize = 16;
+
+/// The refusal of run-out rail `k` of `run` (on blended edge `e`, end face `f`, vertex `v`)
+/// whose end `m` was not found, its trace from `inner` past the vertex at `t_v` to
+/// `reached`: a rail that crosses no point of its side edge (or a crest that is not capped)
+/// is refused as the pin refuses it, naming the radius that fits ([`end_fit`]). Neither
+/// found, or a cause other than a miss: [`GeomError::RunOut`].
+#[allow(clippy::too_many_arguments)]
+fn missed_end(
+    body: &Brep,
+    run: &Run,
+    at: (EdgeId, usize, FaceId, VertexId),
+    trace: [f64; 3],
+    m: crate::runout::Missed,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> GeomError {
+    use crate::runout::Missed;
+    let (e, _, f, _) = at;
+    let refused = GeomError::RunOut { edge: e, face: f };
+    if !matches!(
+        m,
+        Missed::NoCrossing | Missed::PastFar(_) | Missed::Crest(_)
+    ) {
+        return fit_missed(m, refused);
+    }
+    // only a rail that crossed nothing may have missed the end face's surface; a crossing
+    // past the side edge's far end, or a crest, is on it (the pin's edges failing)
+    let judged = match m {
+        Missed::NoCrossing => {
+            let [_, reached, inner] = trace;
+            crate::runout::meets_end_surface(run, at.1, body, f, [inner, reached], budget, stop)
+        }
+        _ => Ok(true),
+    }
+    .and_then(|meets| end_fit(body, run, at, trace[0], meets, budget, stop));
+    match judged {
+        Ok(found) => found.unwrap_or(refused),
+        Err(m) => fit_missed(m, refused),
+    }
+}
+
+/// A run-out end's failure `m` while it was judged: running out of budget or stopped stands
+/// as itself, any other `refused`.
+fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
+    match m {
+        crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+        crate::runout::Missed::Stopped => GeomError::Stopped,
+        _ => refused,
+    }
+}
+
+/// The pin's refusal of a run-out end that failed (`end_passing_over_end_face`, asked only
+/// after the end failed, so it never refuses an end that builds): of rail `k` of `run` (on
+/// blended edge `e`, end face `f`, vertex `v` at spine parameter `t_v`). Without `meets` (the
+/// rail does not meet the end face's surface at all: the pin's vertices failing), the
+/// largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); with
+/// it (the pin's edges failing), the radius whose rail reaches the side edge's far end
+/// ([`GeomError::PastSideEdge`]), then that largest round. `None` where neither fits.
+fn end_fit(
+    body: &Brep,
+    run: &Run,
+    (e, k, f, v): (EdgeId, usize, FaceId, VertexId),
+    t_v: f64,
+    meets: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<GeomError>, crate::runout::Missed> {
+    let tol = body.edge(e).map_or_else(
+        || body.resolution().zone().mm(),
+        |x| crate::chain::accuracy(body, x),
+    );
+    if meets
+        && let Some(fits) =
+            crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)?
+    {
+        return Ok(Some(GeomError::PastSideEdge {
+            edge: e,
+            face: f,
+            fits,
+        }));
+    }
+    Ok(
+        crate::runout::over_end_fit(body, run, e, k, f, v, t_v, tol, budget, stop)?.map(|fits| {
+            GeomError::PassesOverEndFace {
+                edge: e,
+                face: f,
+                fits,
+            }
+        }),
+    )
+}
 
 /// Rail `k`'s end at run-out vertex `v` on end face `f` from its crossing: a crossing past
 /// its support edge's far end is a spoke end (row `BL35s`, recorded in `slot`) where
