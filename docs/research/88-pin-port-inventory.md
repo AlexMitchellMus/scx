@@ -18807,3 +18807,19 @@ Ledger only: 190 io/record rows of `solidcore-record` and `solidcore-convert` ar
 **Cost.** Both paths run only where scx used to wait or refuse: a torus face with no loops, and a band whose seam was blocked. No other face does any added work.
 
 **Sampled.** None. The crossings are bisected on the exact pcurves, as `band` already did. **Solidcore bugs.** None.
+
+## io port slice 4 as built (2026-12-04): STEP face names, written and read
+
+PF94 #23253. The pin's `products_with_face_names` names each `ADVANCED_FACE` by product, body and record face index. The app uses it to export labelled faces, and it reads the labels back with `Exchange::common_face_name`. scx wrote every face unnamed and read no labels.
+
+- `solidcore_step::write::product::products_with_face_names` -> `scx_step::write::write` (whole). The callback becomes `WriteOptions::face_names`, a list of `FaceName { part, body, face, name }` keyed by `FaceId`, which is scx's face identity. An empty name leaves a face unnamed, as in the pin. A face named twice takes the last name. The names are looked up once in a map, so a write without names does no added work beyond one empty map.
+- `bodies_with_face_names` -> `scx_step::write::write_bodies` with `WriteOptions::naming_faces` (whole).
+- `write::topology::{named_brep, brep_with_face_names}` -> `scx_step::write::topology::body` (partial). Faces are named now. Non-manifold bodies are still PT1002.
+- `solidcore_record::step::p21::Exchange::{common_face_name, face_name}` -> `scx_p21::Exchange::{common_face_name, face_name}` (whole). The ledger mapped these to `parse` before, which reads no labels. The pin's bound of four `ORIENTED_FACE` wrappers is `ORIENTED_FACE_DEPTH`.
+
+Tests:
+- Added `scx-step` `write::named_faces_are_written_with_their_names_and_nothing_else_changes`, from the pin's `exported_face_names_follow_record_faces_and_keep_body_names`. It checks a two-part assembly with three named faces, a doubled quote, an empty name, unchanged ids and an otherwise identical text.
+- Added the pin's two `common_face_names_*` tests in `scx-p21` `grammar`.
+- Removed: none.
+
+**Cost.** One map lookup per written face. The map is empty unless names are given. **Sampled.** None. **Solidcore bugs.** None.

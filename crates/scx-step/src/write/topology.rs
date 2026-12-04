@@ -92,6 +92,7 @@ pub(crate) struct Out {
 struct Item<'a> {
     w: &'a mut Writer,
     b: &'a Brep,
+    face_name: &'a dyn Fn(FaceId) -> String,
     vertices: BTreeMap<VertexId, u64>,
     edges: BTreeMap<EdgeId, u64>,
     out: &'a mut Out,
@@ -147,13 +148,14 @@ pub fn layout<'b>(
     Ok(out)
 }
 
-/// Writes `b`'s solids and sheets, each item named `name`. `budget` and `stop` serve the
-/// volume sign that tells a solid's outer shell from its voids' (only where a region has
-/// several shells).
+/// Writes `b`'s solids and sheets, each item named `name` and each face named by `face_name`
+/// (unnamed where it gives an empty name). `budget` and `stop` serve the volume sign that tells a
+/// solid's outer shell from its voids' (only where a region has several shells).
 pub(crate) fn body(
     w: &mut Writer,
     b: &Brep,
     name: &str,
+    face_name: &dyn Fn(FaceId) -> String,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Out> {
@@ -173,7 +175,7 @@ pub(crate) fn body(
     }
     let items = layout(b, budget, stop)?;
     for (outer, voids) in items.solids {
-        let mut item = Item::new(w, b, &mut out);
+        let mut item = Item::new(w, b, face_name, &mut out);
         let outer = item.shell(outer, true)?;
         let mut oriented = Vec::with_capacity(voids.len());
         for v in voids {
@@ -196,7 +198,7 @@ pub(crate) fn body(
     }
     let sheet_shells = items.sheets;
     if !sheet_shells.is_empty() {
-        let mut item = Item::new(w, b, &mut out);
+        let mut item = Item::new(w, b, face_name, &mut out);
         let mut ids = Vec::with_capacity(sheet_shells.len());
         for shell in sheet_shells {
             ids.push(item.sheet_shell(shell)?);
@@ -246,10 +248,16 @@ fn split<'b>(
 }
 
 impl<'a> Item<'a> {
-    fn new(w: &'a mut Writer, b: &'a Brep, out: &'a mut Out) -> Self {
+    fn new(
+        w: &'a mut Writer,
+        b: &'a Brep,
+        face_name: &'a dyn Fn(FaceId) -> String,
+        out: &'a mut Out,
+    ) -> Self {
         Self {
             w,
             b,
+            face_name,
             vertices: BTreeMap::new(),
             edges: BTreeMap::new(),
             out,
@@ -415,7 +423,12 @@ impl<'a> Item<'a> {
         }
         let id = self.w.add_distinct(Instance::simple(
             "ADVANCED_FACE",
-            vec![s(), list(bounds), r(surf), boolean(same_sense)],
+            vec![
+                Param::Str((self.face_name)(face.id())),
+                list(bounds),
+                r(surf),
+                boolean(same_sense),
+            ],
         ))?;
         self.out.faces.push((face.id(), id));
         Ok(id)
