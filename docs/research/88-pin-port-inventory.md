@@ -22971,3 +22971,15 @@ After main's delete_faces change, four extrusion cases of `issue_3093_extrusion_
 **Tests.** The pin's tests (`bored_block`, tangency-labs/solidcore#3405) build the mesh from explicit f32 triangles, crossing and apart; those are not ported here (gap noted in `coord/test-gaps.md`). Added: `tests/crossed.rs`: a block `60 x 40 x 30` bored on X and Y by equal bores (volume `60*40*30 - pi*36*100 + 16*216/3`, in a plain and a tilted frame, `Form::Crossed` with three axes, bit-for-bit repeat), a block bored on one axis (one prism first), a bore blind at one end (declined by name, `OffBoundary`).
 
 **Sampled.** None. **Solidcore bugs:** none found.
+
+## record-small port slice 9 as built (12-04): the silhouette clip strip (hlr)
+
+**Mapping.**
+- `hlr::silhouette::SilhouetteClip::new` -> `scx_hlr::SilhouetteClip::new` (whole; `None` is typed `BadClip`).
+- `hlr::silhouette::SilhouetteClip::remaining` -> `scx_hlr::SilhouetteClip::remaining` (whole; the pin's box `slab` reduced to the strip's two axes).
+- `Prepared::{clip_silhouettes, omit_edges, restrict_line_edge}` -> not ported yet: scx-hlr's `Scene` yields silhouettes and outlines and `Drawing` is built by `hidden_lines` from the body, with no per-edge ranges or strips to apply them to; they need that drawing step (a hook on `hidden_lines`), which is its own slice.
+- `hlr::{shadow_cuts, shadow_boxes, in_shadow}` (PT14/PT1400, shadow of a light direction) and `spline::NurbsSurface::above_plane` (#24577): not started this run; left in the ledger as not-ported.
+
+**Tests.** The pin's `a_descending_silhouette_keeps_the_gaps_between_covered_jog_spans` ported; added an ascending line, a line off the strip's plane and the typed refusals (`tests/clip.rs`).
+
+**Sampled.** None. **Solidcore bugs:** none found.
