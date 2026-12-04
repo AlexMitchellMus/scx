@@ -5521,7 +5521,7 @@ Builder BL16-cove, branch `bl16-cove` (on main e6c4fc15). Scope: the four cove-e
 - `insert.rs`: each chain edge not among the corner's others runs past as in BL7n-b (`run_past`, several per vertex). `cut_rib` adds every chain face to the rib's end vertices. `refuse_ends` fits the supports' two edges plus each chain edge at the vertex.
 - Rounds stay Sampled under the existing `RibTrace` tag, so no new Owed tag is taken (35 and 46 stay free). Chamfers are exact (truth).
 
-**Corpus.** The four rows move from unsupported to built. Round volumes are 20129.536729 against the pin's 20129.536727 (report) and 32616.195659 against 32616.195662 (22821). The chamfers are at truth. No other `fillets_count` row moves. `3369-fillet-edge-ends-on-tangent-seam#3` (built either way) now takes the 3-face chain.
+**Corpus.** The four rows move from unsupported to built. Round volumes are 20129.536729 against the pin's 20129.536727 (report) and 32616.195659 against 32616.195662 (22821). The chamfers are at truth. No other `fillets_count` row moves. `3369-fillet-edge-ends-on-tangent-seam#3` (built either way) now takes the 3-face chain. That was wrong: its volume left the closed form by 0.53 mm3. Row PF923 gives it its free cap back.
 
 **Cost** (`instructions:u`, filtered `t_fillets` on one core, `RAYON_NUM_THREADS=1`, raw, main e6c4fc15 -> branch):
 - Built rows: report round 0.275G -> 22.29G (refused at once before; the build and its sampled checks); report chamfer 0.363G -> 0.385G; 22821 round 0.266G -> 1.234G; 22821 chamfer 0.358G -> 0.384G. 3369 0.2890G -> 0.2962G.
@@ -13654,3 +13654,33 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF923 as built (2026-12-04)
+
+`3369-fillet-edge-ends-on-tangent-seam#3` was 0.53 mm3 short (9763.134418 for the closed form 9763.665662773), the pin right.
+
+**Cause, measured.** Built each side of e7792f8a6 (BL16-cove): 9763.665663 on its parent, 9763.134418 on it, the pin 9763.665663 both times. BL16-cove gave every OnEndFace end whose leaves form a chain the chain's cut in place of the free cap (BL14i, BL38a). At 3369 the chain cuts the round across the flat top's cylinder; the pin does not.
+
+**The pin's condition** (`fillet_corner/topology.rs`, the corner's `same` sides and its end face). Each support's other edge at the vertex is asked whether it bends as the round's edge does; one whose faces meet tangentially there counts as if it did. Where one does and the other does not (a cliff), the round is closed on the extended surface of the end face at the cliff's edge. At 3369 the flat top runs on smoothly into the cylinder and the floor's edge is a cliff at the slot's wall, so the round ends on the wall's plane, which is the free cap's. At the four cove ends both edges are cliffs and the two end faces are pieces of one cylinder: the cut across them is the pin's.
+
+**Built.** `corner::caps_on_cliff_face`, asked in `geom.rs` only where a free cap exists and the leaves form a chain. It holds where exactly one side runs on and the cliff's end face is a plane square to the edge, so the cap's plane. Every other end is as it was. The flush test is `runout_cap`'s, now one function.
+
+**Corpus ends with a chain of three or more faces** (a probe over all of `t_fillets`), volumes after the change; only the first row moves, and no other volume of the 342 outcome lines does:
+
+| Call | Ends | Before | After | Pin |
+|---|---|---|---|---|
+| `3369-fillet-edge-ends-on-tangent-seam#3` | two, now capped | 9763.134418 | 9763.665663 | 9763.665663 |
+| `report-round-inside-corner-ending-on-coves#13` | two | 20129.536727 | 20129.536727 | 20129.536727 |
+| `report-chamfer-inside-corner-ending-on-coves#13` | two | 20136.900000 | 20136.900000 | 20136.900000 |
+| `22821-round-concave-edge-ends-on-split-cove#2` | two | 32616.195662 | 32616.195662 | 32616.195662 |
+| `22821-chamfer-concave-edge-ends-on-split-cove#2` | two | 32647.686710 | 32647.686710 | 32647.686710 |
+| `23831-chamfer-chain-folds-onto-a-step-over-a-cove#6` | one | 33231.903547 | 33231.903547 | 33231.903547 |
+| `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5` | one | 33231.903547 | 33231.903547 | 33231.903547 |
+
+**Test.** `scx-blend` `tests/cap_at_cliff.rs`: 3369's shape made from a stadium and a slot, its volume at 1e-9 relative, check and contract.
+
+**Cost** (`instructions:u`, release difftest, the case alone on one thread, main d1e0b6ff6 against the branch on it): 3369 52.59M to 48.73M (-7.3%); the report round 18607.4M to 18606.4M, the report chamfer 100.91M to 100.90M, the 22821 round 874.33M to 874.31M, the 22821 chamfer 102.44M to 102.42M, the 23831 chamfer 371.90M to 371.89M, the 23831 round 332.26M to 332.93M (+0.2%). All of `t_fillets` 2181.47G to 2181.63G (+0.01%). The work count of each report cove row rises by 8.
+
+**Sampled.** None new. Solidcore bugs: none.
+
+**Open.** Each cap stays a face of its own on its wall's plane (13 faces and 27 edges, where the pin, ending the round on the wall itself, has 11 and 25). The solid is the same.

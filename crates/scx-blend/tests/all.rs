@@ -5,6 +5,7 @@
 mod arc_upright_turn;
 mod bands_cross;
 mod basin_walls;
+mod cap_at_cliff;
 mod chain_beside_a_window;
 mod chamfer_angle;
 mod chamfer_apex;
