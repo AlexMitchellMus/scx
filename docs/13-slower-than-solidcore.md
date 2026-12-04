@@ -570,3 +570,13 @@ loft. The case below is the sheet from a square to its diamond. Times are of the
 - Ideas left: take the shared edge out first, by proving that the walls part from it at an angle and searching only
   what is left.
 - The tests of such sheets use `Scope::Import` (`BENT` in `scx-make/tests/loft_sheet.rs`) until then.
+
+Found on 2026-12-04 (PF694, first part). **Two refused calls that now go further before they are refused.** Whole case,
+user instructions, 536c5fb64 against 3c21b7cd3. Both are refused before and after. An edge that lies on a NURBS patch is
+now answered, and the time goes to the certified searches after the old refusal. PF693 builds these calls and decides the
+final figure.
+
+| Case | Before | After | Alone in the difftest |
+|---|---|---|---|
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.54G | 66.05G | 0.3 s to 10.3 s |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 5.68G | 136.04G | 1.2 s to 23.4 s |

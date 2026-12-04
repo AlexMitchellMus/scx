@@ -373,7 +373,7 @@ fn conic_half_angle(curve: &Curve, a: f64, b: f64, axis: Vec3) -> Option<f64> {
 /// The foot of `p` on `curve` over `interval`: its parameter, clamped to the interval, and
 /// its distance. This only chooses where to look and is never part of a proof. Returns
 /// `None` where the drop finds no foot.
-fn foot_on(
+pub(crate) fn foot_on(
     curve: &Curve,
     interval: &Extent1d,
     p: Point3,
