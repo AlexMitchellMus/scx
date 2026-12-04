@@ -1501,7 +1501,7 @@ pub fn morph(
                 .record()
                 .bound
                 .as_ref()
-                .map_or(zone, |r| r.acc.length().mm());
+                .map_or(zone, |r| r.acc.length().mm().max(zone));
             let em = miss.get(i).copied().unwrap_or(0.0);
             let curve = curves.get(i).and_then(Option::as_ref);
             let gap_refused = || {

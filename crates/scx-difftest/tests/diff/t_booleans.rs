@@ -78,6 +78,64 @@ use crate::pin_cache::{self, Dec, Pins};
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
 const COUNT: &str = include_str!("booleans_count.txt");
 const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/booleans_count.txt");
+/// Case files whose recorded `volume_mm3` is off: case, recorded, true. The files are copies
+/// of the pin's (`cargo xtask sync-pin-cases --check`), so they are corrected here.
+///
+/// `3850-hole-through-wall-after-cross-cut` is the cross-cut body less the hole, with no
+/// volume code of either kernel (tanh-sinh at 50 digits, the same at two steps):
+/// - the cross-cut body: `V0 = Int_{-25}^{25} w(y) (50 - h(y)) dy`, with
+///   `w = 2 sqrt(625 - y^2) - 25 [|y| < 12.5]` and `h = 2 sqrt(400 - y^2)` for `|y| < 20`, else
+///   0, split at 12.5 and 20: 32897.506004279837.
+/// - the hole: `H = Int over x^2 + w^2 <= 25 of sqrt(625 - x^2) - sqrt(400 - w^2)`
+///   = 395.201538294041. `sqrt(400 - w^2)` is at least 19.36 there, so the 12.5 of the file's
+///   `max` is never taken.
+/// - `V0 - H = 32502.304465985796`.
+///
+/// The file's 32502.3067 is its `method`'s `32897.506 - 395.1993`: the same integrals and the
+/// right `V0`, but a hole of "395.199 (python quadrature)", 2.2e-3 too small. That figure could
+/// not be reproduced: the rule used is not recorded, and midpoint grids of 200 to 2000 cells a
+/// side over the same integral do not give it.
+///
+/// `018-external-m10-both-hands` is a d10 x 30 cylinder less a right-hand and a left-hand
+/// groove. The file's 1804.920030661 is right for grooves on true helices. The file's tool is not
+/// that body: its walls are rational quadratics of 16 arcs a turn, whose points at an angle `x`
+/// from an arc's middle stand at `z = P a sin(x) / (2 pi sin(a))` from it, `a = pi / 16`, where
+/// a helix has `P x / (2 pi)`: up to 1.16e-4 off along the axis. (All its walls, sampled, are
+/// this to 1.5e-14, its roots cylinders of radius `r1 = 5 - 5 H / 8`.) At a fixed angle the
+/// grooves repeat every `P` along the axis and the cylinder is 20 `P` long, so each groove alone
+/// still takes the fraction `g(r)` of the ideal one, and only what the two share moves, with the
+/// distance `D` between them along the axis:
+/// - ideal: `2 pi L Int_0^5 r (1 - g)^2 dr = 1804.920030660687`, the file's figure.
+/// - the shared part less the ideal one:
+///   `L Int_{r1}^5 r Int_0^{2 pi} O(D(t), g) / P - g^2 dt dr = 0.004731880225`, `O` the overlap
+///   per pitch of two grooves `g P` wide and `D` apart, linear between its kinks, which the
+///   rule is split at. Gauss with 8 points on 50 to 1600 pieces in `r`: the same to 1e-14.
+/// - together 1804.924762540911, good to about 1e-11 (the rounding of doubles at this size).
+const CORRECTED: [(&str, f64, f64); 2] = [
+    (
+        "3850-hole-through-wall-after-cross-cut",
+        32_502.306_7,
+        32_502.304_465_985_796,
+    ),
+    (
+        "018-external-m10-both-hands",
+        1_804.920_030_661,
+        1_804.924_762_540_911,
+    ),
+];
+
+/// The true volume of case `name`, whose file records `recorded` ([`CORRECTED`]).
+fn true_volume(name: &str, recorded: f64) -> f64 {
+    let Some((_, was, v)) = CORRECTED.iter().find(|c| c.0 == name) else {
+        return recorded;
+    };
+    assert_eq!(
+        recorded, *was,
+        "{name}: the file changed, check its correction"
+    );
+    *v
+}
+
 /// The rig's relative volume tolerance where a case names none.
 const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes and areas are asked for.
@@ -216,9 +274,10 @@ fn same(a: f64, b: f64) -> bool {
 }
 
 /// A relative difference as the power of ten above it: `1e-5` for anything from `1e-6` to
-/// `1e-5`, up to `>1` (stable across last-bit changes).
-fn bucket(rel: f64) -> String {
-    const STEPS: [(f64, &str); 5] = [
+/// `1e-5`, up to `>1` (stable across last-bit changes), and `1e-6` for anything below.
+pub(super) fn bucket(rel: f64) -> String {
+    const STEPS: [(f64, &str); 6] = [
+        (1e-6, "1e-6"),
         (1e-5, "1e-5"),
         (1e-4, "1e-4"),
         (1e-3, "1e-3"),
@@ -235,7 +294,7 @@ fn bucket(rel: f64) -> String {
         .to_owned()
 }
 
-fn rel(a: f64, b: f64) -> f64 {
+pub(super) fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / a.abs().max(b.abs()).max(1e-12)
 }
 
@@ -472,7 +531,7 @@ fn calls_of(wanted: impl Fn(&str) -> bool) -> Vec<Call> {
             }
             let truth = match (one_result.as_deref(), e["volume_mm3"].as_f64()) {
                 (Some(r), Some(v)) if outs.iter().any(|o| o == r) => {
-                    Some((v, e["tolerance"].clone()))
+                    Some((true_volume(&name, v), e["tolerance"].clone()))
                 }
                 _ => None,
             };

@@ -494,6 +494,64 @@ fn a_speck_is_not_a_loop() {
     assert_eq!(is(&tall, true, &[at(0.99 * REACH)]), Speck::Loose);
 }
 
+/// `PF745`: an open end of a span beside a boundary edge, at the distance `READ` stage 2 read
+/// the span at. The face is the plane `z = 0` over `y >= 0`, its edge the `x` axis, and the
+/// piece a line along the edge, 10 long, that leaves both. Its end is accepted just under,
+/// at and just over `READ` (the window's outer bound), at either end and in either direction.
+/// It is not where the piece leaves the edge onto the face, where it leaves the edge before
+/// the face, or where no place beside the end is within `READ` of the edge.
+#[test]
+fn an_open_end_beside_an_edge_is_judged_at_the_distance_it_was_read_at() {
+    use core::convert::Infallible;
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+
+    use crate::faceface::ends_beside;
+
+    const READ: f64 = 1.45e-5;
+    const ONE: f64 = 1e-5;
+    // The piece from `(0, 0, 0)` to `(10, y, z)`, its far end the open one.
+    let judged = |y: f64, z: f64| -> bool {
+        let far = pt([10.0, y, z]);
+        let answers = [false, true].map(|turned| {
+            let (a, b) = if turned {
+                (far, pt([0.0; 3]))
+            } else {
+                (pt([0.0; 3]), far)
+            };
+            let curve = Curve::Line(Line::new(a, b - a).unwrap());
+            let t = Extent1d::new(0.0, 1.0).unwrap();
+            let end = if turned { t.min() } else { t.max() };
+            let face = |t: f64, _: &mut Budget| Ok::<_, Infallible>(curve.point(t).z.abs() <= READ);
+            let edge = |t: f64, _: &mut Budget| {
+                let p = curve.point(t);
+                Ok(fmath::hypot(p.y, p.z) <= READ)
+            };
+            let mut budget = Budget::unlimited();
+            ends_beside(&curve, t, end, ONE, &mut budget, edge, face).unwrap()
+        });
+        assert_eq!(
+            answers[0], answers[1],
+            "y {y:e} z {z:e}: one answer both ways"
+        );
+        answers[0]
+    };
+    for z in [0.5 * READ, READ - 4e-13, READ, READ + 4e-13] {
+        assert!(judged(0.0, z), "z {z:e}");
+        assert!(judged(0.0, -z), "z {:e}", -z);
+    }
+    // Off the edge and still on the face: the piece goes on over it.
+    assert!(!judged(READ + 4e-13, 0.0));
+    assert!(!judged(1.1 * READ, 0.5 * READ));
+    // Off the edge at 0.95 of the way, off the face at 0.99: two places 0.4 apart.
+    let z = READ / 0.99;
+    let y = ((READ / 0.95) * (READ / 0.95) - z * z).sqrt();
+    assert!(!judged(y, z));
+    // Past `READ` from the edge at the last sample too: not an end beside it.
+    assert!(!judged(0.0, 1.2 * READ));
+}
+
 /// `PF740`: only the piece is bounded, the whole of it. Two circles of radius 0.07 in one
 /// plane, their centres 0.139985 apart, part by 0.14 on their far sides and lie within 1e-5 of
 /// each other for a few degrees about the centre line. The farthest point of a piece is read

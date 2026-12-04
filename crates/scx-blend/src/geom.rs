@@ -93,9 +93,9 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
-    Aim, BlendSurface, Closed, CurveKind, Definition, GapError, NetProof, PcurveError, Plane,
-    Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind, fitted_pcurve_gap,
-    pcurve_of, pcurve_of_projection,
+    Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
+    PcurveError, Plane, Procedural, ProceduralError, Short, Surface, SurfaceError, SurfaceKind,
+    fitted_pcurve_gap, pcurve_of, pcurve_of_projection,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -484,7 +484,8 @@ pub enum GeomError {
         other: EdgeId,
     },
     /// Where two end faces meet the round (row `BL14h`), their shared edge `other` does not
-    /// cross it at one point.
+    /// cross it at one point, or crosses its continuation where a cut from there would cross
+    /// a rail's kept run (row `PF820`).
     Crossing {
         /// The traced edge.
         edge: EdgeId,
@@ -1035,6 +1036,29 @@ struct Crossed {
     slack: f64,
 }
 
+/// The least sine between a rail and an end face's surface that tells which way the rail
+/// crosses it: at a flatter one the rail's end, within the rib's reach of the surface, reads
+/// either way.
+///
+/// A flatter rail is not cut short: the end goes to the two cuts ([`Ctx::round_cuts`]). Where
+/// the end faces' shared edge passes the round beside the steeper rail, a chamfer runs on to
+/// the second end face, a little farther than one cut short would; where it passes beside the
+/// flat rail, and for a round, the end is refused ([`GeomError::Crossing`],
+/// [`GeomError::RibNeedsGeneral`]). A cut that comes back over a rail is never built
+/// ([`Ctx::clear_of_rails`]), however flat the rail.
+const STEEP: f64 = 1e-3;
+
+/// A rail ended before its own face by the other end face's cut ([`Ctx::short`]).
+struct ShortRail {
+    /// The rail cut back.
+    rail: usize,
+    /// Where it ends.
+    t: f64,
+    /// The end face, and its cut of the round from rail 0's end to rail 1's.
+    face: FaceId,
+    rib: Rib,
+}
+
 impl Crossed {
     /// The crossing of the round `surface` (over `on`) nearest `mid`, an away edge's on the
     /// edge before one past it; `None` for none.
@@ -1067,7 +1091,7 @@ impl Crossed {
         let mut best: Option<(bool, f64, Point3)> = None;
         for h in hits {
             // a run along the round is no crossing: the end is not two cuts
-            let scx_surface::CurveSurfaceHit::Point { point, t, .. } = h else {
+            let CurveSurfaceHit::Point { point, t, .. } = h else {
                 return Err(crossing);
             };
             let past = self.away && !self.interval.contains_value(t, 0.0);
@@ -1124,6 +1148,18 @@ fn face(
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
+/// The spine parameter a rail's run ends at where it leaves its face in the certified window
+/// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there,
+/// else the window's middle. A run that ended within rounding of the knot would put the knot
+/// in its net (row PF766); the pin's surface is skinned through the traced sections and has
+/// no knot of the spine's.
+fn leaves_at(spine: &Curve, own: f64, [a, b]: [f64; 2]) -> f64 {
+    match spine {
+        Curve::Nurbs(n) if a <= own && own <= b && n.knots().contains(&own) => own,
+        _ => 0.5 * (a + b),
+    }
+}
+
 /// A run's face made ready: its ends, rails and exact round, if any.
 #[allow(clippy::too_many_arguments)]
 fn ready(
@@ -1161,11 +1197,14 @@ fn ready(
             }
         }
     }
+    let tv = match edge.shape() {
+        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
+        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
+    };
     for ((j, r), traced) in runs.iter_mut().enumerate().zip(run.ends()) {
-        for ((end, t), at) in r.iter_mut().enumerate().zip(traced) {
+        for (((end, t), at), own) in r.iter_mut().enumerate().zip(traced).zip(tv) {
             if let Some(l) = leave(j, end) {
-                let [a, b] = l.t();
-                *t = 0.5 * (a + b);
+                *t = leaves_at(blend.spine(), own, l.t());
             } else if let TraceEnd::Boundary { bracket: [a, b] } = at {
                 *t = 0.5 * (a + b);
             }
@@ -1174,12 +1213,7 @@ fn ready(
     // at a smooth vertex's cap (row BL10) both rails stop at the vertex's spine parameter,
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
-    let tv = match edge.shape() {
-        scx_brep::EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
-        scx_brep::EdgeShape::Collapsed => return Err(GeomError::Empty { edge: e }),
-    };
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
-    // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
     // BL16-cove): the end faces' cut crosses that face too, no free cap
     let chained = |v: VertexId, end: usize| {
@@ -1188,21 +1222,38 @@ fn ready(
         };
         crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()]).is_some()
     };
-    let capped = [(0, verts.0), (1, verts.1)].map(|(end, v)| {
-        match plan.corner(v).map(crate::Corner::kind) {
+    // a smooth vertex's cap (row BL10), or a crowded end's free cap (row BL14i)
+    let mut capped = [false; 2];
+    for (slot, (end, v)) in capped.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
+        *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => true,
             // a run-out end no end face cuts, capped at the vertex (row PT6)
             Some(CornerKind::End(EndKind::RunsOut)) => {
                 crate::corner::runout_cap(body, plan, v, e).is_some()
             }
             Some(CornerKind::End(EndKind::OnEndFace)) => {
-                crate::free_cap::free_cap(body, plan, v, e).is_some() && !chained(v, end)
+                match crate::free_cap::free_cap(body, plan, v, e) {
+                    // the cap on a cliff's end face comes before the cut (row PF923)
+                    Some(cap) if chained(v, end) => crate::corner::caps_on_cliff_face(
+                        body,
+                        plan,
+                        &cap,
+                        blend.size().length().mm(),
+                        budget,
+                        stop,
+                    )
+                    .map_err(|cause| match cause {
+                        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+                        _ => GeomError::Stopped,
+                    })?,
+                    cap => cap.is_some(),
+                }
             }
             // two rounds ending apart (row BL38b)
             Some(CornerKind::Turn) => crate::free_cap::two_caps(body, plan, v).is_some(),
             _ => false,
-        }
-    });
+        };
+    }
     // a roll-on's seam end (row BL47b) is at its crossing, not at the vertex's cap
     let capped = [0, 1].map(|end| {
         capped.get(end).copied().unwrap_or(false) && seams.get(end).is_some_and(Option::is_none)
@@ -1542,7 +1593,7 @@ fn build(
         return ctx.on_pole(round, pole, overs, ends, budget);
     }
     if let Some((round, curves)) = exact {
-        return ctx.on_round(round, curves, overs, ends, caps, budget);
+        return ctx.on_round(round, &curves, overs, ends, caps, budget);
     }
     let refused = match ctx.on_net(along, overs, ends, budget, stop) {
         Err(refused @ GeomError::RibNeedsGeneral { .. }) => refused,
@@ -1559,10 +1610,11 @@ fn build(
 /// stands where no such end is refused, the trace does not run on, or the wider net does
 /// not land the cut either.
 ///
-/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried. A
-/// [`GeomError::RibTrace`] is the cut's trace left unresolved inside the net, which a
-/// wider net does not answer by itself: on the corpus that retry built no case and cost
-/// one refused case a second, larger net, several times the pin's whole run.
+/// Only the reach refusal ([`GeomError::RibNeedsGeneral`]) is retried, once. Where that net
+/// lands the cut at the end it ran on past and the reach is refused at the other end's face,
+/// the trace runs on past that end too, for one more net over both (PF766's third step):
+/// the pin runs on past every open end at once. A [`GeomError::RibTrace`] is the cut's trace
+/// left unresolved inside the net, which a wider net does not answer by itself.
 #[allow(clippy::too_many_arguments)]
 fn on_net_past(
     ctx: &Ctx<'_>,
@@ -1574,54 +1626,79 @@ fn on_net_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BlendFace, GeomError> {
-    let GeomError::RibNeedsGeneral { face, .. } = refused else {
-        return Err(refused);
-    };
-    let at = |end: usize| {
-        past.get(end).copied().unwrap_or(false)
-            && matches!(ends.get(end), Some(EndAt::Cut(_, f)) if *f == face)
-    };
     let mut run = ctx.run.clone();
     let mut wide = along;
-    let mut grown = false;
-    for end in (0..2).filter(|&end| at(end)) {
-        let Some(on) = crate::trace::past_end(ctx.body, &run, end, ctx.tol, budget, stop).map_err(
-            |cause| match cause {
-                crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                _ => GeomError::Stopped,
-            },
-        )?
-        else {
-            continue;
-        };
-        let spans = on.spans();
-        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
-            continue;
-        };
-        let reached = if end == 0 { first.t()[0] } else { last.t()[1] };
-        wide = if end == 0 {
-            Extent1d::new(reached.min(wide.min()), wide.max())
-        } else {
-            Extent1d::new(wide.min(), reached.max(wide.max()))
-        }
-        .unwrap_or(wide);
-        run = on;
-        grown = true;
-    }
-    if !grown {
-        return Err(refused);
-    }
-    let on = Ctx {
-        run: &run,
-        blend: run.blend(),
-        ..*ctx
+    let mut grown = [false; 2];
+    let mut reach = match refused {
+        GeomError::RibNeedsGeneral { face, .. } => Some(face),
+        _ => None,
     };
-    match on.on_net(wide, overs, ends, budget, stop) {
-        Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => Err(e),
-        // The wider net does not land the cut either: the rails' net's refusal says why.
-        Err(_) => Err(refused),
-        built => built,
+    // one net past the ends the refusal names, and one more where it then names the other
+    while let Some(face) = reach.take() {
+        let mut more = false;
+        for (end, asked) in runs_on(face, ends, past, grown).into_iter().enumerate() {
+            let Some(done) = grown.get_mut(end).filter(|_| asked) else {
+                continue;
+            };
+            let Some((on, over)) = run_on(ctx, &run, wide, end, budget, stop)? else {
+                continue;
+            };
+            (run, wide) = (on, over);
+            (*done, more) = (true, true);
+        }
+        if !more {
+            break;
+        }
+        let on = Ctx {
+            run: &run,
+            blend: run.blend(),
+            ..*ctx
+        };
+        match on.on_net(wide, overs, ends, budget, stop) {
+            Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+            Err(GeomError::RibNeedsGeneral { face, .. }) => reach = Some(face),
+            // the wider net does not land the cut either: the rails' net's refusal says why
+            Err(_) => break,
+            built => return built,
+        }
     }
+    Err(refused)
+}
+
+/// The ends the trace is run on past for a refusal that names `face`: those the face cuts,
+/// where `past` allows it and the trace has not been run on before (`grown`). So each end is
+/// run on past once at most, and a refusal naming neither end's face, or one past which the
+/// trace has run on, ends the retries.
+fn runs_on(face: FaceId, ends: [EndAt; 2], past: [bool; 2], grown: [bool; 2]) -> [bool; 2] {
+    let [a, b] = ends.map(|e| matches!(e, EndAt::Cut(_, f) if f == face));
+    [a && past[0] && !grown[0], b && past[1] && !grown[1]]
+}
+
+/// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
+/// grown to where it reached. `None` where it does not run on.
+fn run_on(
+    ctx: &Ctx<'_>,
+    run: &Run,
+    wide: Extent1d,
+    end: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Run, Extent1d)>, GeomError> {
+    let on = crate::trace::past_end(ctx.body, run, ctx.run, end, ctx.tol, budget, stop).map_err(
+        |cause| match cause {
+            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+            _ => GeomError::Stopped,
+        },
+    )?;
+    Ok(on.and_then(|on| {
+        let (first, last) = (on.spans().first()?, on.spans().last()?);
+        let over = if end == 0 {
+            Extent1d::new(first.t()[0].min(wide.min()), wide.max())
+        } else {
+            Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+        };
+        Some((on, over.unwrap_or(wide)))
+    }))
 }
 
 struct Ctx<'a> {
@@ -1766,16 +1843,14 @@ impl Ctx<'_> {
         self.placed(face, reach, got)
     }
 
-    fn on_round(
+    /// The exact round's two rails over `overs`, on one turn of its `surface`.
+    fn round_rails(
         &self,
-        round: ExactRound,
-        curves: [Curve; 2],
+        surface: &Surface,
+        curves: &[Curve; 2],
         overs: [Extent1d; 2],
-        ends: [EndAt; 2],
-        caps: [Option<CrestAt>; 2],
         budget: &mut Budget,
-    ) -> Result<BlendFace, GeomError> {
-        let surface = round.surface();
+    ) -> Result<[FaceRail; 2], GeomError> {
         let mut rails = Vec::with_capacity(2);
         let sides = self
             .blend
@@ -1783,14 +1858,14 @@ impl Ctx<'_> {
             .iter()
             .zip(self.run.faces())
             .zip(overs);
-        for (curve, ((s, face), over)) in curves.into_iter().zip(sides) {
+        for (curve, ((s, face), over)) in curves.iter().zip(sides) {
             budget.charge(1)?;
-            let on_blend = self.pcurve(&curve, &surface, over)?;
+            let on_blend = self.pcurve(curve, surface, over)?;
             let (on_support, closed_form, bound) =
-                self.on_support_exact(s, face, &curve, over, budget)?;
+                self.on_support_exact(s, face, curve, over, budget)?;
             rails.push(FaceRail {
                 face,
-                curve,
+                curve: curve.clone(),
                 over,
                 on_blend,
                 on_support,
@@ -1802,15 +1877,276 @@ impl Ctx<'_> {
         let mut rails: [FaceRail; 2] = rails
             .try_into()
             .map_err(|_| GeomError::Empty { edge: self.edge() })?;
-        same_turn(&surface, &mut rails).map_err(|cause| GeomError::Pcurve {
+        same_turn(surface, &mut rails).map_err(|cause| GeomError::Pcurve {
             edge: self.edge(),
             cause,
         })?;
+        Ok(rails)
+    }
+
+    /// Where an end on two end faces ends on one of them alone (row `PF820`; the pin's cliff
+    /// overflow, `fillet_cliff_overflow.rs`). Rail `j` leaves onto `G`, the other onto `F`.
+    /// `F`'s surface cuts the round from the other rail's end; where that cut reaches rail `j`
+    /// at `C`, before the rail's own end, without crossing `G`'s surface on the way, the edge
+    /// `F` and `G` share never meets the round between its rails. The round then ends on `F`
+    /// and rail `j` at `C`; a cut by both would come back over the rail, a face whose sides
+    /// cross. Rail `j` crosses `F`'s surface at `C` the way the other does at its
+    /// end, or `C` is on another side of it (a cylinder's far one). The rail's crossings and
+    /// the cut's are certified ([`scx_surface::intersect_curve`]). `None` where neither rail,
+    /// or both, end so, or a crossing is not settled.
+    fn short(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        rails: &[FaceRail; 2],
+        end: usize,
+        chain: &Chain,
+        budget: &mut Budget,
+    ) -> Result<Option<ShortRail>, GeomError> {
+        let reach = self.rib_reach();
+        let mut found = None;
+        for (j, rail) in rails.iter().enumerate() {
+            let (Some(&g), Some(&f), Some(other)) = (
+                chain.faces().get(j),
+                chain.faces().get(1 - j),
+                rails.get(1 - j),
+            ) else {
+                return Ok(None);
+            };
+            let (l, q) = (rail_end(rail, end), rail_end(other, end));
+            let Some(hits) = self.meets(rail.curve(), rail.over(), f, budget)? else {
+                continue;
+            };
+            // the crossing nearest the rail's end, off it
+            let mut best: Option<(f64, Point3)> = None;
+            for h in hits {
+                let CurveSurfaceHit::Point { t, point, .. } = h else {
+                    continue;
+                };
+                let later = best.is_none_or(|(b, _)| if end == 0 { t < b } else { t > b });
+                if later && (point - l).length() > reach {
+                    best = Some((t, point));
+                }
+            }
+            let Some((t, c)) = best else { continue };
+            let o = other.over();
+            let tq = if end == 0 { o.min() } else { o.max() };
+            let (Some(a), Some(b)) = (
+                self.across(rail.curve(), t, f, budget)?,
+                self.across(other.curve(), tq, f, budget)?,
+            ) else {
+                continue;
+            };
+            if a * b <= 0.0 || a.abs().min(b.abs()) < STEEP {
+                continue;
+            }
+            let p = if j == 0 { [c, q] } else { [q, c] };
+            let rib = match self.cut_between(
+                surface,
+                re,
+                f,
+                p,
+                OnFace::Extended,
+                None,
+                self.march(),
+                budget,
+            ) {
+                Ok(rib) => rib,
+                Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+                Err(_) => continue,
+            };
+            let clear = self
+                .meets(rib.curve(), rib.over(), g, budget)?
+                .is_some_and(|hits| hits.is_empty());
+            if !clear {
+                continue;
+            }
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(ShortRail {
+                rail: j,
+                t,
+                face: f,
+                rib,
+            });
+        }
+        Ok(found)
+    }
+
+    /// Whether the edge two end faces share meets the round strictly between its rails: the
+    /// two cuts then meet there, and no rail is short ([`Ctx::short`], which costs more).
+    /// `false` where that is not settled.
+    fn met_between(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        rails: &[FaceRail; 2],
+        end: usize,
+        chain: &Chain,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let [r0, r1] = rails;
+        let q = [rail_end(r0, end), rail_end(r1, end)];
+        let mid = q[0] + (q[1] - q[0]) * 0.5;
+        let [x] = chain.edges() else {
+            return Ok(false);
+        };
+        let met = self
+            .crossed(*x, q)
+            .and_then(|x| x.nearest(self, surface, re, mid, budget));
+        let p = match met {
+            Ok(Some(p)) => p,
+            Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+            Ok(None) | Err(_) => return Ok(false),
+        };
+        self.between(p, rails, budget)
+    }
+
+    /// Whether `p`, on the round or its continuation, lies strictly between the rails. `false`
+    /// where that is not settled.
+    fn between(
+        &self,
+        p: Point3,
+        rails: &[FaceRail; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let [r0, r1] = rails;
+        let mut foot = |r: &FaceRail| match r.curve().invert_within(p, None, budget, self.stop) {
+            Ok(i) => Ok(Some(i.foot().point)),
+            Err(CurveError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(GeomError::Stopped),
+            Err(_) => Ok(None),
+        };
+        let (Some(a), Some(b)) = (foot(r0)?, foot(r1)?) else {
+            return Ok(false);
+        };
+        // the round spans less than half a turn: a point on it past a rail lies behind that
+        // rail along the chord
+        let w = (b - a).length();
+        let reach = self.rib_reach();
+        Ok((p - a).dot(b - a) > reach * w && (p - b).dot(a - b) > reach * w)
+    }
+
+    /// The sine of `curve` at `t` to the surface of `f`, signed by the surface's normal; `None`
+    /// where either has no direction.
+    fn across(
+        &self,
+        curve: &Curve,
+        t: f64,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, GeomError> {
+        let Some(face) = self.body.face(f) else {
+            return Ok(None);
+        };
+        let fs = face.surface();
+        let at = match fs.invert(curve.point(t), None, None, budget, self.stop) {
+            Ok(i) => i.into_foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        Ok(fs
+            .normal(at, ABOVE)
+            .zip(curve.tangent_dir(t, Approach::Above))
+            .map(|(n, d)| Vec3::from(n).dot(d.into())))
+    }
+
+    /// Where `curve` over `over` meets the surface of `f`, past the face too; `None` where the
+    /// crossing is not settled.
+    fn meets(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<CurveSurfaceHit>>, GeomError> {
+        let Some(face) = self.body.face(f) else {
+            return Ok(None);
+        };
+        let fs = face.surface();
+        let on = if let Surface::Nurbs(n) = fs {
+            n.domain()
+        } else {
+            let mut feet = Vec::with_capacity(3);
+            for t in [over.min(), over.mid(), over.max()] {
+                match fs.invert(curve.point(t), None, None, budget, self.stop) {
+                    Ok(i) => feet.push(i.into_foot().at),
+                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => return Ok(None),
+                }
+            }
+            let Some(b) = face
+                .uv_box()
+                .zip(bounds(&feet))
+                .map(|(a, b)| a.union(b))
+                .and_then(|b| padded(&b))
+            else {
+                return Ok(None);
+            };
+            b
+        };
+        match scx_surface::intersect_curve(curve, &over, fs, &on, self.res, budget, self.stop) {
+            Ok(hits) => Ok(Some(hits)),
+            Err(SurfaceError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => Err(GeomError::Stopped),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn on_round(
+        &self,
+        round: ExactRound,
+        curves: &[Curve; 2],
+        overs: [Extent1d; 2],
+        ends: [EndAt; 2],
+        caps: [Option<CrestAt>; 2],
+        budget: &mut Budget,
+    ) -> Result<BlendFace, GeomError> {
+        let surface = round.surface();
+        let mut rails = self.round_rails(&surface, curves, overs, budget)?;
+        // an end whose one face's surface cuts a rail before the other face is reached (row
+        // PF820): the rail ends there
+        let mut shorts = [None, None];
+        for (end, (at, slot)) in ends.iter().zip(&mut shorts).enumerate() {
+            if let EndAt::Cuts(_, chain) = at
+                && chain.n == 2
+                && let Some(re) = round_box(&rails)
+                && !self.met_between(&surface, &re, &rails, end, chain, budget)?
+            {
+                *slot = self.short(&surface, &re, &rails, end, chain, budget)?;
+            }
+        }
+        if shorts.iter().any(Option::is_some) {
+            let mut overs = overs;
+            for (end, s) in shorts.iter().enumerate() {
+                if let Some(s) = s
+                    && let Some(o) = overs.get_mut(s.rail)
+                {
+                    let (a, b) = if end == 0 {
+                        (s.t, o.max())
+                    } else {
+                        (o.min(), s.t)
+                    };
+                    *o = Extent1d::new(a, b)
+                        .filter(|x| x.length() > 0.0)
+                        .ok_or_else(|| GeomError::Empty { edge: self.edge() })?;
+                }
+            }
+            rails = self.round_rails(&surface, curves, overs, budget)?;
+        }
         let mut out = Vec::with_capacity(2);
         let mut crests = caps.into_iter();
-        for (end, at) in ends.into_iter().enumerate() {
+        for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
             let pre = crests.next().flatten();
             out.push(match at {
+                EndAt::Cuts(vertex, _) if let Some(s) = short => FaceEnd::Cut {
+                    vertex,
+                    face: s.face,
+                    rib: s.rib,
+                },
                 EndAt::Join(vertex, t) => FaceEnd::Join {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
@@ -2213,7 +2549,7 @@ impl Ctx<'_> {
                 SurfaceError::Stopped => GeomError::Stopped,
                 _ => refused,
             })?;
-        let [scx_surface::CurveSurfaceHit::Point { point: p, .. }] = hits[..] else {
+        let [CurveSurfaceHit::Point { point: p, .. }] = hits[..] else {
             return Err(refused);
         };
         // inside N, clear of its ends, and on the cut, clear of its ends
@@ -2299,7 +2635,9 @@ impl Ctx<'_> {
     /// The round cut by end faces in turn (row `BL14h`, two that meet along `x`): `P`, where
     /// `x` crosses the round nearest the vertex, then rail 0's face's cut from rail 0's end
     /// to `P` and rail 1's face's from `P` to rail 1's end. Three faces (row `BL16-cove`)
-    /// cross at two such points, the middle face's cut between them.
+    /// cross at two such points, the middle face's cut between them. Cuts that meet on the
+    /// round's continuation past a rail are refused ([`GeomError::Crossing`]) where one comes
+    /// back over a rail ([`Ctx::clear_of_rails`]).
     fn round_cuts(
         &self,
         surface: &Surface,
@@ -2431,7 +2769,60 @@ impl Ctx<'_> {
                 )?,
             ));
         }
+        let mut between = true;
+        for &p in best.iter().flatten() {
+            between = between && self.between(p, rails, budget)?;
+        }
+        if !between && !self.clear_of_rails(&out, rails, end, budget)? {
+            return Err(GeomError::Crossing {
+                edge: e,
+                other: chain.edges[0],
+            });
+        }
         Ok(out)
+    }
+
+    /// Whether no one of `cuts`, which meet past a rail, crosses a rail's kept
+    /// run off that rail's end (row `PF820`): a cut lies on its face's surface, so it crosses
+    /// the rail only where the rail meets that surface. A crossing that is not settled is not
+    /// clear.
+    fn clear_of_rails(
+        &self,
+        cuts: &[(FaceId, Rib)],
+        rails: &[FaceRail; 2],
+        end: usize,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let reach = self.rib_reach();
+        for rail in rails {
+            let l = rail_end(rail, end);
+            for (f, rib) in cuts {
+                let Some(hits) = self.meets(rail.curve(), rail.over(), *f, budget)? else {
+                    return Ok(false);
+                };
+                for h in hits {
+                    let CurveSurfaceHit::Point { point, .. } = h else {
+                        return Ok(false);
+                    };
+                    if (point - l).length() <= reach {
+                        continue;
+                    }
+                    match rib
+                        .curve()
+                        .invert_within(point, Some(&rib.over()), budget, self.stop)
+                    {
+                        Ok(scx_curve::Inversion::Inside(x)) if x.distance <= reach => {
+                            return Ok(false);
+                        }
+                        Ok(_) => {}
+                        Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                        Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                        Err(_) => return Ok(false),
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// End faces' shared edge `x`, ready to cross the round whose rails end at `q` (row
@@ -2843,10 +3234,11 @@ impl Ctx<'_> {
         let mut to = raw;
         let mut far = false;
         for (slot, &q) in feet.iter_mut().zip(&p) {
-            let foot = match fs.invert(q, None, None, budget, self.stop) {
+            let mut foot = match fs.invert(q, None, None, budget, self.stop) {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
             };
+            foot.at = nearest_turn(fs, foot.at, raw.mid());
             *slot = foot.at;
             if foot.distance > reach {
                 // off a bounded surface's domain: past it by the distance over its
@@ -2895,7 +3287,7 @@ impl Ctx<'_> {
                 if !(foot.distance <= reach) {
                     return Ok(None);
                 }
-                *slot = foot.at;
+                *slot = nearest_turn(&wide, foot.at, raw.mid());
             }
             on = Some(wide);
         }
@@ -3632,7 +4024,7 @@ fn bounds(points: &[Point2]) -> Option<Extent2d> {
 }
 
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).
-fn padded(b: &Extent2d) -> Option<Extent2d> {
+pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
     let px = PAD * x.length() + 1e-6;
     let py = PAD * y.length() + 1e-6;
@@ -3678,6 +4070,16 @@ fn same_turn(surface: &Surface, rails: &mut [FaceRail; 2]) -> Result<(), PcurveE
         }
     })?;
     Ok(())
+}
+
+/// `at` moved by whole periods of `surface` to the turn nearest `to`.
+fn nearest_turn(surface: &Surface, at: Point2, to: Point2) -> Point2 {
+    let d = surface.domain();
+    let near = |p: Option<f64>, a: f64, to: f64| p.map_or(a, |p| a + p * ((to - a) / p).round());
+    Point2::new(
+        near(d.u.period(), at.x, to.x),
+        near(d.v.period(), at.y, to.y),
+    )
 }
 
 /// Whether `at` falls in `b`, up to whole periods of a periodic direction.
@@ -3799,11 +4201,11 @@ fn crest_at(
     // Q, e_k's crossing of the plane nearest T
     let span = 4.0 * ((far - tp).length() + r);
     let square = Extent2d::from_bounds(-span, -span, span, span).ok_or(refused)?;
-    let nearest = |hits: Vec<scx_surface::CurveSurfaceHit>, to: Point3| {
+    let nearest = |hits: Vec<CurveSurfaceHit>, to: Point3| {
         hits.into_iter()
             .filter_map(|h| match h {
-                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(point),
-                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+                CurveSurfaceHit::Point { point, .. } => Some(point),
+                CurveSurfaceHit::Overlap { .. } => None,
             })
             .min_by(|a, b| (*a - to).length().total_cmp(&(*b - to).length()))
     };
@@ -3961,17 +4363,86 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Off, Projected, projected};
-    use scx_curve::{Circle, Curve};
+    use super::{EndAt, Off, Projected, leaves_at, projected, runs_on};
+    use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Surface};
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// A rail whose certified window holds the edge's end on a knot of its spine ends on that
+    /// knot (row PF766). A window that holds the edge's end off a knot, or no knot of the
+    /// edge's end, keeps its middle to the bit, as does one on a spine with no knots.
+    #[test]
+    fn a_rail_leaving_at_its_spines_end_knot_ends_on_it() {
+        let end = 16.389607926718973;
+        let p = |x: f64| [x, x * x, 0.0];
+        let curve = NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 5.0, end, end, end, end]).unwrap(),
+            [0.0, 1.0, 2.0, 3.0, 4.0].map(p).to_vec(),
+            None,
+        )
+        .unwrap();
+        let spine = Curve::Nurbs(std::sync::Arc::new(curve));
+        let held = [16.389607926717684, 16.38960792672027];
+        assert_ne!(0.5 * (held[0] + held[1]), end);
+        assert_eq!(leaves_at(&spine, end, held), end);
+        assert_eq!(leaves_at(&spine, 0.0, [-1.2685e-12, 1.2643e-12]), 0.0);
+        // the window's own bounds are held, what is a step outside them is not
+        assert_eq!(leaves_at(&spine, end, [end, end + 1e-12]), end);
+        let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
+        for (own, w) in [
+            (end, [end.next_up(), end + 3e-12]),
+            (end, [end - 3e-12, end.next_down()]),
+            (end, [15.1, 15.3]),
+            // the edge ends inside the spine, or the window is about another knot
+            (12.0, [12.0 - 1e-12, 12.0 + 3e-12]),
+            (end, [5.0 - 1e-12, 5.0 + 3e-12]),
+        ] {
+            assert_eq!(leaves_at(&spine, own, w).to_bits(), middle(w).to_bits());
+        }
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        assert_eq!(
+            leaves_at(&line, end, held).to_bits(),
+            middle(held).to_bits()
+        );
+    }
+
+    /// The trace is run on past an end only where the refusal names the face that cuts it and
+    /// only once (row PF891): a second net is the other end's, and there is no third.
+    #[test]
+    fn the_trace_runs_on_past_the_end_a_refusal_names_once() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let body = scx_testkit::bodies::made::cylinder(&frame, mm(5.0), mm(8.0), &doc)
+            .unwrap()
+            .body;
+        let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        let (f, g, other) = (faces[0], faces[1], faces[2]);
+        let v = body.vertices().next().unwrap().id();
+        let ends = [EndAt::Cut(v, f), EndAt::Cut(v, g)];
+        let (both, no) = ([true; 2], [false; 2]);
+        assert_eq!(runs_on(f, ends, both, no), [true, false]);
+        assert_eq!(runs_on(g, ends, both, no), [false, true]);
+        // the net over the first end's run names the other end, then neither again
+        assert_eq!(runs_on(g, ends, both, [true, false]), [false, true]);
+        assert_eq!(runs_on(f, ends, both, [true, false]), no);
+        assert_eq!(runs_on(f, ends, both, both), no);
+        assert_eq!(runs_on(g, ends, both, both), no);
+        // a face at neither end, an end that may not run on, an end no face cuts
+        assert_eq!(runs_on(other, ends, both, no), no);
+        assert_eq!(runs_on(g, ends, [true, false], no), no);
+        assert_eq!(runs_on(f, [EndAt::Corner(v); 2], both, no), no);
+        // one face cuts both ends: both at once, for one net
+        assert_eq!(runs_on(f, [EndAt::Cut(v, f); 2], both, no), both);
+    }
 
     fn cylinder() -> Surface {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();

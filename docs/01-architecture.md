@@ -447,8 +447,25 @@ writer that needs one returns `Unsupported`.
   - pcurve to surface and curve: on the `EdgeUse`;
   - an edge's own accuracy: on the edge's geometry part;
   - a vertex's accuracy: on the vertex.
-  - Each is an `Option`, with `None` meaning "within the resolution stamped on the body" (B2,
-    section 4).
+  - Each is an `Option` (B2, section 4). On a use, `None` means the pcurve's form is exact on the
+    surface, up to rounding. Any other form carries a bound on its distance over the whole use, even
+    when that is inside the resolution: the volume integral closes a face onto its edges only where
+    a bound says there is a gap, so an unrecorded step is a wrong volume (PF800). The exact writer,
+    the fitter and the taker of a pcurve made elsewhere (`Given`) all keep this, and refuse a gap
+    they can't prove within the edge's reach (`PcurveWriteError::PastReach`).
+    **An edge is closed on all its uses or on none:** once one use has a bound, the integral closes
+    every use onto the edge, at the largest bound on it. An exact use's strip is zero to rounding.
+    Closing one side only would leak more than closing neither.
+    **Not yet true of every writer** (PF818): `scx-blend`'s `use_bound` and `scx-mesh`'s `certified`
+    drop a bound inside the resolution, and callers of `EdgeUse::new` that pass no bound may leave a
+    form up to the resolution off (the walls of `scx-make`'s thread do). So a reader must not take
+    `None` as proof that a form is exact: one that needs the gap reads `None` as "within the
+    resolution", as the checkers do. Two readers do take it as exact: the volume integral, for an
+    edge with no bound on any use, so bodies from those writers keep their leak there, and
+    `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
+    resolution. Both hold once PF818 lands.
+  - On an edge or a vertex, `None` means "within the resolution stamped on the body".
+  - A record inside the resolution never tightens a check: a reach is the larger of the two.
 - Mate uses are found by scanning the other face's loops. These hold 4 to 20 uses on typical faces
   and about 130 on the largest measured (review K4).
 - Change if: the mate scan shows in the top five costs of a Boolean or blend. A body-level use index
@@ -749,7 +766,8 @@ pub struct Recorded { pub acc: Accuracy, pub basis: Basis }
 Where each record lives:
 
 - `EdgeGeom::accuracy`, `Vertex::accuracy` and `EdgeUse::bound` are `Option<Recorded>`. `None`
-  means "within the body's resolution stamp".
+  means "within the body's resolution stamp" on an edge or a vertex, and "exact on the surface, up
+  to rounding" on a use (2.1).
 - **A surface's accuracy has one home: the procedural kind's payload in `scx-surface`.** That payload
   holds the definition, the approximant, and a certificate per span, each with its span's uv region
   (04, 11-26, second trim-gap row).

@@ -9,8 +9,8 @@
 // Changes: only part: the round path's algebra (`breaks_coincide`, `unit`, `from_bspline`,
 // `srf_from_bspline`, their knot insertion, `coons_bilinear`, `coons_chamfer`,
 // `tensor_linear`, `tensor_scalar`, `piece` and `to_uv` are not taken: the rounds are written
-// as exact Bezier patches, the trimline is traced from `X`, and chamfers keep scx's own
-// patch). Errors are the typed [`MixedStep`] (a table past its size is `MixedStep::Table`,
+// as exact Bezier patches, the trimline is traced from `X`, and chamfers are never
+// built as this corner, row `PF917`). Errors are the typed [`MixedStep`] (a table past its size is `MixedStep::Table`,
 // the pin's `Defect`), so `out_of_table`, `unbuildable` and `c1` (its companion check)
 // return it; `c1` raises `k` to integer powers by products (no `powf`); `solve` takes
 // `atan2`, `cos` and `sin` from `scx_num::fmath`; `srf_to_bspline` makes an

@@ -83,7 +83,8 @@ use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
-    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan,
+    PlanError, Rib,
 };
 
 /// How a turn of two rounds is built.
@@ -626,11 +627,35 @@ pub fn classify(
         {
             CornerRoute::ThreeTwo { edges: [a, b] }
         }
+        // curvature-continuous rounds of both convexities along every edge there, lines between
+        // planes: set back, in one pass (the pin's `blend_corner::setback::classify_setback`,
+        // its `mixed` with the fill of order 2)
+        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner) => {
+            via(CornerEvent::Setback, SetbackWhy::Section)
+        }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
         }
     }
+}
+
+/// Whether `corner` is of both convexities and every edge there, three or more, carries a
+/// round of one Gⁿ section along a line between planes, each of a constant radius.
+pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let blended = corner.blended();
+    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
+    matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) && corner.others().is_empty()
+        && blended.len() >= 3
+        && first.is_some_and(|f| matches!(f.section, Section::Smooth { .. }))
+        && blended.iter().all(|&e| {
+            ask_of(plan, asks, e).is_some_and(|a| {
+                a.size.radius().is_some() && first.is_some_and(|f| f.section == a.section)
+            }) && plane_round(body, e)
+        })
 }
 
 /// Whether `corner` is the pin's concave N x N corner (`SmFilletCorner::Create`, its
@@ -743,7 +768,12 @@ pub(crate) fn mixed_rounds(
         return Ok(None);
     };
     for e in core::iter::once(seam).chain(beyond) {
-        if !straight(body, e, tol) || !tangent_at(body, e, v, budget, stop)? {
+        let smooth = straight(body, e, tol)
+            && tangent_at(body, e, v, budget, stop).map_err(|e| match e {
+                TraceError::Exhausted(x) => x.into(),
+                _ => crate::InsertError::Stopped,
+            })?;
+        if !smooth {
             return Ok(None);
         }
     }
@@ -784,7 +814,7 @@ fn tangent_at(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, crate::InsertError> {
+) -> Result<bool, TraceError> {
     let Some(edge) = body.edge(e) else {
         return Ok(false);
     };
@@ -801,8 +831,7 @@ fn tangent_at(
             let [n0, n1] = r.n;
             Ok(n0.cross(n1).length() <= PIN_TANGENCY_SIN)
         }
-        Err(TraceError::Exhausted(e)) => Err(e.into()),
-        Err(TraceError::Stopped) => Err(crate::InsertError::Stopped),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Err(_) => Ok(false),
     }
 }
@@ -822,9 +851,10 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// deeper is cut by the shallower one's side face, row `PT8`); three or more at a vertex of as many edges
 /// take the facet through their rails' crossings where those lie on one plane
 /// ([`ChamferCorner::Facet`]), or run on until their planes meet, each ending on its chain
-/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). On curved supports the faces are
-/// nets, and two at a turn whose side rails leave at one point ([`crate::turn::closes`])
-/// mitre on the curve the nets meet in (row `BL9n`). The rest (a turn on curved supports whose
+/// of ridges ([`ChamferCorner::Mitre`], [`apex_ends`]). With a curved support the faces are
+/// nets, cones or planes, and two at a turn whose side rails leave at one point
+/// ([`crate::turn::chord_turn`]) mitre on the curve they meet in: two nets' (row `BL9n`) or
+/// two analytic faces' (row `PF901`). The rest (a turn on curved supports whose
 /// rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
@@ -852,8 +882,7 @@ fn chord_corner(
     let law = blended
         .iter()
         .any(|&e| ask_of(plan, asks, e).is_none_or(|a| matches!(a.size, Size::Law(_))));
-    // curved supports: a turn of two nets, whose mitre the general intersector traces
-    // (row `BL9n`, [`crate::turn`])
+    // a curved support: a turn of two nets or of two analytic faces ([`crate::turn`])
     let curved = || !blended.iter().all(|&e| plane_round(body, e));
     if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
         CornerRoute::ViaSetback {
@@ -873,7 +902,7 @@ fn chord_corner(
         || law
         || corner.others().len() != sharp
         || (if curved() {
-            sharp != 1 || !crate::turn::closes(body, plan, corner)
+            sharp != 1 || !crate::turn::chord_turn(body, plan, corner)
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
@@ -1831,19 +1860,70 @@ pub(crate) fn runout_cap(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> Op
     let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let supports: Vec<FaceId> = c.spokes.iter().map(|s| s.face).collect();
     let flush = body.vertex(v)?.edges().any(|x| {
-        x.fins().any(|f| {
-            !supports.contains(&f.face)
-                && body.face(f.face).is_some_and(|face| match face.surface() {
-                    Surface::Plane(q) => {
-                        n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
-                            .length()
-                            <= FLUSH
-                    }
-                    _ => false,
-                })
-        })
+        x.fins()
+            .any(|f| !supports.contains(&f.face) && flush_with(body, f.face, n))
     });
     flush.then_some(c)
+}
+
+/// Whether `face` is a plane square to the unit direction `n`.
+fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
+    body.face(face).is_some_and(|f| match f.surface() {
+        Surface::Plane(q) => {
+            n.cross(Vec3::from(q.normal(Point2::new(0.0, 0.0))))
+                .length()
+                <= FLUSH
+        }
+        _ => false,
+    })
+}
+
+/// Whether the round of `e` ends at `v` on the plane of `cap`, its free cap there, though the
+/// cut of both end faces would close it too (row `PF923`): `cap` lies on the end face the pin
+/// puts its own cap on.
+///
+/// The pin (`make_nx1_corner_topology`, `finish_nx1_end`) asks of each support's edge at the
+/// vertex whether it bends as the round's edge does, a smooth one counting as if it did
+/// (WR-600). Where one does and the other does not (a cliff), the round is closed on the
+/// extended surface of the end face at the cliff's edge, whatever lies at the smooth one: a
+/// flat top that runs on into a round past the end of the edge is not cut. With two cliffs
+/// the end is the faces' cut.
+pub(crate) fn caps_on_cliff_face(
+    body: &Brep,
+    plan: &Plan,
+    cap: &Cap,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (v, e) = (cap.vertex, cap.edge);
+    let (Some(corner), Some(bend)) = (plan.corner(v), bend_of(plan, e)) else {
+        return Ok(false);
+    };
+    let supports = cap.spokes.map(|s| s.face);
+    let Some((_, ends)) = two_end_faces(body, corner.others(), supports) else {
+        return Ok(false);
+    };
+    let mut along = [false; 2];
+    for (slot, s) in along.iter_mut().zip(&cap.spokes) {
+        *slot = tangent_at(body, s.next, v, budget, stop)?
+            || match crate::plan::character(body, s.next, size, budget, stop) {
+                Ok(c) => c == crate::plan::Character::Sharp(bend),
+                Err(PlanError::Exhausted(x)) => return Err(x.into()),
+                Err(PlanError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => return Ok(false),
+            };
+    }
+    let Surface::Plane(p) = &cap.plane else {
+        return Ok(false);
+    };
+    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let [f, g] = ends;
+    Ok(match along {
+        [true, false] => flush_with(body, g, n),
+        [false, true] => flush_with(body, f, n),
+        _ => false,
+    })
 }
 
 /// How a cap's spoke finds its support's next edge at the vertex.
@@ -2508,10 +2588,8 @@ fn clearing(
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
         least = least.max(reach / slope);
-        *slot = (b - a * cos)
-            .normalized()
-            .ok_or(SetbackError::FaceCorner { face })?
-            .as_vec();
+        // the rail lies on the face: past the edge's line from `j` where the angle is reflex
+        *slot = into_face(body, face, e, v)?;
     }
     Ok(Clearing {
         along: a,
@@ -2748,6 +2826,12 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// The curve two chamfer faces meet in leaves one of them, a flat ring between two
+    /// circles, before it is across (row `PF901`).
+    Leaves {
+        /// The chamfer's edge.
+        edge: EdgeId,
+    },
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
@@ -2786,6 +2870,10 @@ impl fmt::Display for CornerError {
             Self::Shape => write!(f, "a rib or ball has no closed form"),
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
+            Self::Leaves { .. } => write!(
+                f,
+                "the mitre of two chamfers leaves the face of the edge between its ends"
+            ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
             Self::Fit { bound } => write!(
                 f,
@@ -3093,10 +3181,10 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
-    // two analytic rounds on one curved support (row `NP1`)
-    if face_at(all, a)?.exact.is_some()
-        && face_at(all, b)?.exact.is_some()
-        && curved_shared(body, all, [a, b])?
+    // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
+    // `NP1`)
+    if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
+        && (crate::turn::chamfered([&ea, &eb]) || curved_shared(body, all, [a, b])?)
     {
         return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
