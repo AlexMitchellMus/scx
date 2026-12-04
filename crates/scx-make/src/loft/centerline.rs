@@ -61,7 +61,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{CompatibleCurves, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -198,6 +198,35 @@ pub fn loft_centerline(
     made
 }
 
+/// The open sheet [`loft_centerline`] closes into its solid: the same walls through `sections`
+/// along `centerline`, with no caps (the pin's `loft_centerline` without `cap`). The faces are
+/// the walls; `start` and `end` are `None`.
+///
+/// # Errors
+///
+/// As [`loft_centerline`].
+pub fn loft_centerline_sheet(
+    sections: &[Section],
+    centerline: &Path,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
+        let (body, walls) = s.plan.sheet(*cx.doc, &s.surface)?;
+        Ok(Made {
+            body,
+            faces: LoftFaces {
+                start: None,
+                end: None,
+                walls,
+                certificate: s.certificate,
+            },
+        })
+    });
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
 /// [`loft_centerline`] under the caller's `budget`.
 fn loft_centerline_within(
     sections: &[Section],
@@ -205,6 +234,27 @@ fn loft_centerline_within(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    let s = skin_along(sections, centerline, cx, budget)?;
+    let (body, faces) = s.plan.body(*cx.doc, &s.surface)?;
+    Ok(Made {
+        body,
+        faces: LoftFaces {
+            start: faces.start,
+            end: faces.end,
+            walls: faces.walls,
+            certificate: s.certificate,
+        },
+    })
+}
+
+/// The plan and skin of a loft through `sections` along `centerline` (the [module](self)'s
+/// construction), its caps' planes back where the sections were given.
+fn skin_along(
+    sections: &[Section],
+    centerline: &Path,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Skin, MakeError> {
     let doc = *cx.doc;
     let stop = cx.stop;
     let res = doc.resolution();
@@ -282,21 +332,24 @@ fn loft_centerline_within(
     }
     let compatible = CompatibleCurves::from_curves(&wires).map_err(LoftError::from)?;
     let (_, skin) = skinned(&compatible, None, true, zone, |v| plan.skin(&compatible, v))?;
-    let (body, faces) = plan.body(doc, &skin.surface)?;
-    Ok(Made {
-        body,
-        faces: LoftFaces {
-            start: faces.start,
-            end: faces.end,
-            walls: faces.walls,
-            certificate: LoftCertificate {
-                through: skin.through,
-                wires: wires.len(),
-                spans: Vec::new(),
-                raised: Vec::new(),
-            },
+    Ok(Skin {
+        plan,
+        surface: skin.surface,
+        certificate: LoftCertificate {
+            through: skin.through,
+            wires: wires.len(),
+            spans: Vec::new(),
+            raised: Vec::new(),
         },
     })
+}
+
+/// A centerline loft's plan with its caps' planes back where they were given, its skin and
+/// what is proved of it.
+struct Skin {
+    plan: Plan,
+    surface: NurbsSurface<3>,
+    certificate: LoftCertificate,
 }
 
 /// The centerline pulled straight: its start `P` and unit tangent `T` there, and its length.

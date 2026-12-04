@@ -297,6 +297,13 @@ pub enum Note {
         /// The shell.
         shell: u64,
     },
+    /// The face's spline patch ended a little short of its edges: it is continued past its
+    /// knot range by its end pieces' own polynomials (the same surface on the old range) to
+    /// put them on it.
+    PatchContinued {
+        /// The face.
+        face: u64,
+    },
     /// The face's surface was written as another kind and is built as the quadric it is
     /// within the body's allowance ([`Built::recognized`] holds the surface).
     Recognized {

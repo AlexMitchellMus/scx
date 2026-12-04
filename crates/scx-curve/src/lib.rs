@@ -41,11 +41,13 @@
 mod angle_line;
 pub mod arc_def;
 pub mod arcs;
+mod blend;
 mod chart;
 pub mod chart_invert;
 mod conic;
 mod curve;
 pub mod datum;
+mod deform;
 mod edit;
 mod error;
 mod extent;
@@ -59,14 +61,18 @@ mod offset;
 mod open_conic;
 mod places;
 pub mod plane_of;
+mod point_solve;
 mod projected;
+mod property;
 pub mod proximity;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
+pub use blend::{BlendEnd, BlendError, Contact, End, Side};
 pub use chart::{Chart, ChartKind, OnChart};
 pub use conic::{Circle, Circle2, Ellipse, Ellipse2};
 pub use curve::{Curve, Curve2};
+pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
 pub use edit::ParamShift;
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
@@ -75,7 +81,9 @@ pub use meetings::{Meeting, Meetings};
 pub use offset::{OffsetError, PlanarOffset};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 pub use places::Place;
+pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
+pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;
