@@ -2508,10 +2508,8 @@ fn clearing(
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
         least = least.max(reach / slope);
-        *slot = (b - a * cos)
-            .normalized()
-            .ok_or(SetbackError::FaceCorner { face })?
-            .as_vec();
+        // the rail lies on the face: past the edge's line from `j` where the angle is reflex
+        *slot = into_face(body, face, e, v)?;
     }
     Ok(Clearing {
         along: a,
