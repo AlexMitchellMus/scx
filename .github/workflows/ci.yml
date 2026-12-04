@@ -3,7 +3,8 @@
 # The toolchain comes from rust-toolchain.toml; cargo installs it on first use.
 #
 # Wall time is the slowest job. `tests` (the tier-1 tests) and `difftest` (the differential suite)
-# are most of the work, so each has a 32 vCPU Blacksmith runner; the small jobs stay on GitHub's.
+# are most of the work, so each has a 32 vCPU Blacksmith runner, and so has `bench-compile` (main only);
+# the small jobs stay on GitHub's. Those three keep no cargo cache: it would hold only the dependencies.
 # A fork without Blacksmith sets the repository variable CI_RUNNER (say, to ubuntu-24.04).
 name: ci
 on:
@@ -23,23 +24,19 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared in bench-compile)
+      - run: cargo xtask lint # conflicts, fmt --check, clippy -D warnings, layers, headers (no pin: the derivation records are compared where ../sc-wt/scx-pin is checked out)
       - run: cargo clippy --workspace --all-targets -- -D warnings # every member, difftest too
 
   tests:
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: tests
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
@@ -55,7 +52,7 @@ jobs:
           - { name: wasm32-wasip1, os: ubuntu-24.04, target: wasm32-wasip1 }
           - { name: aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
       - if: matrix.target == 'wasm32-wasip1'
         uses: bytecodealliance/actions/wasmtime/setup@v1
@@ -79,11 +76,7 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: difftest
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.150
@@ -96,21 +89,13 @@ jobs:
   # On main only: it keeps the bench crate from rotting, which no branch has to wait for.
   bench-compile:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }} # both kernels optimised: 19 minutes on 4 vCPU
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: has
         run: test -d crates/scx-bench && echo "yes=true" >> "$GITHUB_OUTPUT" || echo "yes=false" >> "$GITHUB_OUTPUT"
       - if: steps.has.outputs.yes == 'true'
         uses: ./.github/actions/pin # the bench crate and the recorder link the pin, their own workspaces (80 QK14)
-      - if: steps.has.outputs.yes == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          # Their own workspaces, each with its own target directory.
-          workspaces: |
-            crates/scx-bench -> target
-            crates/scx-pin-record -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-bench/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
@@ -118,6 +103,4 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask headers # compares the derivation records with the pin's files (lint has no pin)
-      - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-08ddd4cd09 --check # the copied test inputs still match the pin

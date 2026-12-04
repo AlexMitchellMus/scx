@@ -260,11 +260,11 @@ fn nurbs_faces_reach_their_stage() {
 }
 
 /// A kept piece of a closed NURBS face crossed by its seam is two faces, one at each end of
-/// the `u` range (`build::one_loop`), and a hole inside the piece goes with the end that holds
-/// it (PR1j-e, the holes placed by `FaceRecord::contains_uv`). The unit NURBS sphere's seam is
+/// the `u` range (`build::merge` does not join them through the seam), and a hole inside the
+/// piece stays with the end that holds it (PR1j-e). The unit NURBS sphere's seam is
 /// the meridian through `+x`; the cap `x >= 1/2` straddles it, and two small balls centred
 /// just inside the sphere, one each side of the seam, each leave a hole in the cap's sphere
-/// face (with one hole held by the split piece's second loop). The common part is the cap
+/// face (one in each of its two pieces). The common part is the cap
 /// less the two balls' lenses with the unit ball.
 #[test]
 fn holes_in_a_seam_split_piece_go_with_their_end() {
@@ -362,4 +362,90 @@ fn a_rim_lying_on_part_of_a_nurbs_wall() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How many edges `f` uses twice.
+fn slits(f: &scx_brep::Face<'_>) -> usize {
+    let mut seen = std::collections::BTreeSet::new();
+    f.uses().filter(|u| !seen.insert(u.record().edge)).count()
+}
+
+/// `PF872b`: a closed net with no period is one surface on both sides of its seam, and the seam
+/// is no edge inside a merged face. Two bodies on a pipe of radius 5, its wall one such net with
+/// its seam along `+x` or turned off every axis, each united with a block standing in its top:
+/// - the half about the seam, whose wall is two faces that meet only there, stays two;
+/// - the whole pipe with its wall split by two planes, a closed ring of pieces all on the net,
+///   becomes one wall again with the seam in its loop once each way.
+///
+/// The pin keeps a ring of wall pieces apart, at the seam and at the plain cuts alike. The pipe
+/// cut in two bodies and united again is refused before this (`PF935`).
+#[test]
+fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
+    let doc = Document::default();
+    for turn in [0.0_f64, 0.6131] {
+        let (s, c) = fmath::sin_cos(turn);
+        let pipe = curved(&cyl([0.0; 3], Z, [c, s, 0.0], 5.0, 10.0, doc));
+        let half = made::block(
+            &frame([8.0 * s, -8.0 * c, -1.0], Z, [c, s, 0.0]),
+            [8.0, 16.0, 12.0].map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let half = run(&pipe, &half, BooleanOp::Intersect, doc).unwrap();
+        // One plane after the other: they cross on the axis, inside the caps.
+        let mut scratch = Scratch::new();
+        let (stop, settings) = (Stop::new(), Settings::new());
+        let mut ring = pipe.clone();
+        for t in [turn + 0.7, turn + 2.0] {
+            let plane =
+                scx_surface::Plane::new(frame([0.0; 3], [fmath::cos(t), fmath::sin(t), 0.0], Z));
+            let plane = Surface::Plane(plane);
+            let walls: Vec<FaceId> = ring
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let tool = [scx_boolean::Tool::Surface(&plane)];
+            ring = scx_boolean::split_faces(&ring, &walls, &tool, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let on_net = |b: &Brep| {
+            b.faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .map(|f| slits(&f))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(on_net(&half), [0, 0], "{turn}");
+        assert_eq!(on_net(&ring).len(), 5, "{turn}");
+        let boss = made::block(
+            &frame([2.0 * c + s, 2.0 * s - c, 9.0], Z, [c, s, 0.0]),
+            [1.0, 2.0, 3.0].map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for (name, body, want, wall, faces) in [
+            ("half", &half, 125.0 * PI + 4.0, vec![0, 0], 10),
+            ("ring", &ring, 250.0 * PI + 4.0, vec![1], 8),
+        ] {
+            for (a, b) in [(body, &boss), (&boss, body)] {
+                let label = format!("{name} turned {turn}");
+                let got =
+                    run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                assert_eq!(on_net(&got), wall, "{label}");
+                assert_eq!(got.faces().count(), faces, "{label}");
+                let v = volume(&got).unwrap();
+                assert!((v - want).abs() <= 1e-8 * want, "{label}: {v} want {want}");
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{label}: {:?}", found.list);
+                scx_check::contract(&got, &mut cx, scx_check::Contacts::Radial)
+                    .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            }
+        }
+    }
 }
