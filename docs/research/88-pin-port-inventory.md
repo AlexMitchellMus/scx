@@ -14995,13 +14995,13 @@ The corpus totals are main 536c5fb64 against the branch on it; the test programs
 | | scx | Pin | Independent |
 |---|---|---|---|
 | Volume | 26142.508375946 | 26142.508376 | 26142.508375946 |
-| Faces, edges, vertices | 21, @EV@ | 21, 50, 31 | |
+| Faces, edges, vertices | 21, 50, 31 | 21, 50, 31 | |
 
 The independent volume uses no kernel output. The round ends on the boss's cylinder carried on below the top, so what it takes is its depth over the strip outside the boss's circle, integrated by Gauss and Legendre: 140.676931234 with 10, 20 and 40 nodes. `check` under `Scope::Full` finds nothing.
 
 **Reach.** In the fillets and blend_replay corpora 69 starts at a join are tried, all in fillets. One builds, edge 24 of this case, for 82 units of work. The other 68 end at once at 4 units each: 64 on edge 35 of the `18823` window cases, and 4 on edges 1, 23 (both ends) and 29 of other cases.
 
-@COST@
+**Cost** (`instructions:u`, one pinned core). The call takes 1.17G with its contract check and volume, against the pin's 5.74G (0.20 times); refused, it took 0.02G. The four refused `18823` calls, which try joins, cost 0.6082G to 0.6086G against 0.6081G to 0.6085G on main. Of the 980 cases of fillets, blend_replay and booleans no other rises by over 20%, and none refused on both sides by over 2%; the total goes from 9350.5G to 9351.7G.
 
 **Tests.** `scx-blend/tests/chain_end_at_boss.rs`: both pick orders to the volume at 1e-8, with a clean full check and 8 new faces; the part turned and mirrored; and every sampled part on the boss's cylinder. `closed.rs` `a_first_foot_on_the_boundary_is_taken_at_a_join_only`: a foot 0.9 of the zone either side of the edge is accepted, 1.1 refused, and a free end or the other vertex in the same place refused. `t_fillets` `TRUTHS` has the volume. None removed.
 
