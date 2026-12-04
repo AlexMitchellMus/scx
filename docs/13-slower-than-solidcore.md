@@ -204,6 +204,39 @@ times solidcore.
 **Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
 "PF717 as built".
 
+### A chamfer on a hole's rim that runs over a rounded edge (PF770, 2026-12-04)
+
+A block with a rounded edge, a hole from above, and the hole's rim chamfered where it runs over the round
+(solidcore's #24797). The hole stands 40 or 45 from the side. Instructions of the one blend call, user mode, one
+core. To measure again: `a_holes_rim_40_from_a_rounded_edges_side_is_chamfered` and its neighbour for 45, in
+`scx-offset`'s tests (`--ignored`), less the same test without the chamfer.
+
+| Case | solidcore | scx | Ratio | Before |
+|---|---|---|---|---|
+| the hole 40 from the side | 8.18G | 318.1G | 38.9 | the same on main |
+| the hole 45 from the side | 6.64G | 218.1G | 32.8 | refused (`Trace Folds`) |
+
+**Where the time goes.** Measured with the hole at 45 only (3,073 samples of the test with their call stacks), as
+parts of the blend call:
+
+| Stage | Share |
+|---|---|
+| the two rails' pcurves on their cylinders, proved to lie on the rails (`geom::within`, `fitted_pcurve_gap`) | 50% |
+| the net, built | 12% |
+| the net's certificate | 11% |
+| the march | 22% |
+| the rest | 5% |
+
+Each rail is proved once, against 5e-6. The test's full check then proves the same gaps again, which the table
+leaves out.
+
+**Ideas left.** On a NURBS support the proof bounds a fit's gap in closed form first (`compose`). On a cylinder it
+goes straight to the search over interval jets. A closed form there, for a cubic pcurve on a cylinder, cone or
+sphere, would close on the fit's own error as it does on a net (an estimate: not tried). PF755 is a cheaper
+certificate for the net, which is a ninth of the call here.
+
+**Follow-up:** PF927 for the pcurves' proof. The measurements are in research 88, "PF770 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

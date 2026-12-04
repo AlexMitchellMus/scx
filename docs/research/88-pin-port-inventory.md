@@ -13320,9 +13320,9 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 
 | row | pin PR | what is missing |
 |---|---|---|
-| PF770 | #24797 | With the hole 45 from the side, the chamfer of its rim, before any shell: `Trace Folds`. With it 40 from the side the chamfer builds (779956.5119, the pin's to 7e-12; PF543 had refused it for a time, `RailOff`), and the shell is refused where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
+| PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
 | PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
-| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines) |
+| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other is refused past it. The last is PF742's question, so the row waits for PF742 |
 | PF773 | #24407 | The normal of a NURBS patch at a side that closes to a pole. Shared by the ball's octant, the cylinder's NURBS dome and the tight corners. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` and `scx-offset` `surface.rs` |
 | PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
 
@@ -13393,3 +13393,38 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF770 as built (12-04): a branch cut at a field's rim ends on both surfaces
+
+**The fault.** A block with a rounded edge, a hole from above, and the hole's rim chamfered where it runs over the round (solidcore's #24797). With the hole 40 from the side scx built the chamfer. At 45 it refused it with `Trace Folds`. The edge the chamfer walks is the hole's cylinder met with the round, traced by `scx-ssi`'s field path. Where the branch leaves the field side's extent the last chord was cut by bisection, so the cut lay on the chord and not on the curve, off by up to the chord's sag. At 45 the cut falls just past a vertex. The edge is a C1 cubic with Bessel's slopes, and that error over the short span turned the slope at the vertex beside it. The blend read the bent span as a fold.
+
+**The fix** (`general/field.rs`, `Out::on_rim`). The chord's cut is the start of a Newton solve for the point where the net side meets the field side's rim line: the net's two parameters and the rim's one, against the two surfaces' gap. It is taken where the gap falls to rounding within 6 steps, the point lies in both extents and it is no further from the chord than the chord's sag. Otherwise the chord's cut stands, with the bound it had. The distance checks on a cut are unchanged, and no tolerance is.
+
+**Volumes.** The body is checked in full.
+
+| Hole from the side | scx | solidcore | Apart |
+|---|---|---|---|
+| 40 | 779956.5119018136 | 779956.511896150 | 7e-12 of it |
+| 45 | 778175.1446919853 | 778175.144677292 | 1.9e-11 of it |
+
+The body before the chamfer, at 40, is 784796.3427679868 in scx and 784796.3427679884 by Simpson's rule over the hole's section, worked out apart from both kernels. scx splits a chamfer's face where its rail changes support, so it has 13 faces, 33 edges and 21 vertices to solidcore's 11, 27 and 17.
+
+@@ROWS@@
+
+**Cost.** At 45 the blend call is 218.1G instructions against solidcore's 6.64G, and at 40 it is 318.1G against 8.18G, as on main (docs/13). Half of the call at 45 is the proof that the two rails' pcurves lie on them (PF927).
+
+@@COSTS@@
+
+**Tests.**
+
+- `general/tests/field.rs`: a cut lies on both surfaces and on the rim line; so does one whose branch meets the rim at a shallow angle, and one that ends at a corner of the field.
+- `pf87_shells.rs`: `a_holes_rim_40_from_a_rounded_edges_side_is_chamfered` and its neighbour for 45, at solidcore's volumes and with the full check. They are in the slow tier.
+
+**Open.** Both shells of #24797 are still refused, where the chamfer's net is tested for tangency with its neighbours (`Tangency Unsupported Nurbs`). They stay in row PF770 with solidcore's numbers for a shell 2 inward, each of 22 faces, 56 edges and 36 vertices:
+
+| Hole from the side | Closed | Open at the bottom |
+|---|---|---|
+| 40 | 133626.834441022 | 119775.276529956 |
+| 45 | 133827.269335582 | 119975.711424516 |
+
+Sampled: none added. Solidcore bugs: none.
