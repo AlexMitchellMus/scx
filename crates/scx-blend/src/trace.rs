@@ -378,9 +378,12 @@ impl Run {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
     runs: Vec<Run>,
-    /// Whether a link was started off its middle (row `PT15e`): its first station there did
-    /// not trace, so a trace across seams ([`trace_across_seams`]) may start it otherwise.
-    restarted: bool,
+    /// The links started off their middles (row `PT15e`), each with its first station: the
+    /// middle did not trace, so a trace across seams ([`trace_across_seams`]) may start them
+    /// otherwise.
+    restarted: Vec<(EdgeId, f64)>,
+    /// Whether the runs are traced on their centre conics ([`centre`]).
+    centred: bool,
 }
 
 impl Trace {
@@ -389,7 +392,23 @@ impl Trace {
     /// station does not trace, and every link of this one traced at its middle. A plan
     /// across seams takes it from the plan before, not tracing the chain again.
     pub(crate) const fn across_seams(&self) -> bool {
-        !self.restarted
+        self.restarted.is_empty()
+    }
+
+    /// Row `PF840`: the run of `edge` a trace across seams, on its centre conics or not as
+    /// `centred` says, traces again as it is here when it starts at `first` (`None` for the
+    /// link's middle): [`Self::across_seams`]'s reason, link by link.
+    fn same_across_seams(&self, edge: EdgeId, centred: bool, first: Option<f64>) -> Option<&Run> {
+        let started = self.restarted.iter().find(|(e, _)| *e == edge);
+        // beside a still ball (row `PF896`) a link's end is set by the ball's run: traced again
+        let still = self
+            .runs
+            .iter()
+            .any(|r| r.closed().is_some_and(|c| c.still.is_some()));
+        if still || self.centred != centred || started.map(|&(_, t)| t) != first {
+            return None;
+        }
+        self.runs.iter().find(|r| r.edge() == edge)
     }
 
     /// Whether a run lies off its edge's own faces (row `BL16u`).
@@ -519,7 +538,8 @@ pub fn trace_across_seams(
 }
 
 /// [`trace_across_seams`], and whether a run was traced off its edge's own faces before it
-/// ended, each run traced as `kept` says ([`Kept`]).
+/// ended, each run traced as `kept` says ([`Kept`]). `before` is [`trace_kept`]'s trace of
+/// the same chain, whose links that start where they did there are not traced again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trace_tried(
     body: &Brep,
@@ -528,6 +548,7 @@ pub(crate) fn trace_tried(
     section: Section,
     tolerance: Length,
     kept: Kept<'_>,
+    before: Option<&Trace>,
     rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -541,6 +562,7 @@ pub(crate) fn trace_tried(
         &[],
         true,
         kept,
+        before,
         rims,
         budget,
         stop,
@@ -623,7 +645,7 @@ fn traced(
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
     traced_off(
-        body, chain, size, section, tolerance, past, neighbours, kept, rims, budget, stop,
+        body, chain, size, section, tolerance, past, neighbours, kept, None, rims, budget, stop,
     )
     .0
 }
@@ -640,6 +662,7 @@ fn traced_off(
     past: &[FaceId],
     neighbours: bool,
     kept: Kept<'_>,
+    before: Option<&Trace>,
     rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -647,8 +670,8 @@ fn traced_off(
     let go = |centred: bool, budget: &mut Budget| {
         let mut off = false;
         let trace = trace_links(
-            body, chain, size, section, tolerance, past, neighbours, centred, kept, rims, &mut off,
-            budget, stop,
+            body, chain, size, section, tolerance, past, neighbours, centred, kept, before, rims,
+            &mut off, budget, stop,
         );
         (trace, off)
     };
@@ -687,6 +710,7 @@ fn trace_links(
     neighbours: bool,
     centred: bool,
     kept: Kept<'_>,
+    before: Option<&Trace>,
     rims: &closed::Rims<'_>,
     off: &mut bool,
     budget: &mut Budget,
@@ -696,7 +720,7 @@ fn trace_links(
     let n = links.len();
     let mut runs: Vec<Run> = Vec::with_capacity(n);
     let mut asked = Vec::with_capacity(n);
-    let mut restarted = false;
+    let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
     let go = |e: EdgeId,
@@ -727,6 +751,7 @@ fn trace_links(
         )
     };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
+        let same = |first| before.and_then(|b| b.same_across_seams(link.edge(), centred, first));
         let has_prev = k > 0 || chain.is_closed();
         let has_next = k + 1 < n || chain.is_closed();
         let (start_join, end_join) = if link.is_forward() {
@@ -754,6 +779,12 @@ fn trace_links(
         } else {
             [edge_of(next), edge_of(prev)]
         };
+        if let Some(r) = same(None) {
+            *off |= off_own(body, r);
+            asked.push((m, None, joins, beside, [None; 2]));
+            runs.push(r.clone());
+            continue;
+        }
         let go =
             |on, first, budget: &mut Budget| go(link.edge(), m, first, joins, beside, on, budget);
         let (_, tv) = curve_of(body, link.edge())?;
@@ -763,6 +794,7 @@ fn trace_links(
         // the march then reaching the end as from the middle, and at each join last, in
         // closed form only
         let mut first = None;
+        let mut most_on = crate::runout::RUN_ON;
         let mut r = match go([None; 2], None, budget) {
             Err(outside @ TraceError::StartsOutside { face, .. })
                 if n > 1 && !split_at_join(body, face, joins) =>
@@ -770,6 +802,12 @@ fn trace_links(
                 let mut found = None;
                 for t in starts(tv, joins) {
                     budget.charge(1)?;
+                    // the trace before started the link here, and ran it on already
+                    if let Some(r) = same(Some(t)) {
+                        most_on = 0;
+                        found = Some((t, r.clone()));
+                        break;
+                    }
                     match go([None; 2], Some(t), budget) {
                         Ok(r) => {
                             found = Some((t, r));
@@ -785,7 +823,7 @@ fn trace_links(
                 }
                 let (t, r) = found.ok_or(outside)?;
                 first = Some(t);
-                restarted = true;
+                restarted.push((link.edge(), t));
                 r
             }
             r => r?,
@@ -793,7 +831,7 @@ fn trace_links(
         // a rail that ran out at an open end short of its support's edge there runs on
         // until it crosses it (row `PT10b`, [`crate::runout::run_on`])
         let mut on = [None; 2];
-        for _ in 0..crate::runout::RUN_ON {
+        for _ in 0..most_on {
             let want = crate::runout::run_on(body, &r, joins, tv, on, budget, stop).map_err(
                 |m| match m {
                     crate::runout::Missed::Exhausted(x) => TraceError::Exhausted(x),
@@ -889,7 +927,11 @@ fn trace_links(
             *off |= off_own(body, r);
         }
     }
-    Ok(Trace { runs, restarted })
+    Ok(Trace {
+        runs,
+        restarted,
+        centred,
+    })
 }
 
 /// Whether run `r` lies off its edge's own faces (row `BL16u`).
@@ -1145,7 +1187,8 @@ fn run(
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
     // round can be the closed form ([`closed`])
-    let spine = curve.as_line().map(Curve::Line);
+    let spine =
+        crate::chain::turned_spine(body, e, beside)?.or_else(|| curve.as_line().map(Curve::Line));
     let curve = spine.as_ref().unwrap_or(curve);
     // the first station: the edge's middle, read once per chain, or a station `first` off
     // it (row `PT15e`), read there

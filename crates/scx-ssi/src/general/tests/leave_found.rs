@@ -8,6 +8,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 
 use super::super::Candidates;
+use super::super::pieces::PiecePair;
 use super::rim_curves::sheet;
 use super::rims::{Patch, TOL, floor, frames, place, res};
 use crate::SsiError;
@@ -30,11 +31,12 @@ fn what_is_found_is_left_out_and_the_rest_stays() {
             .map(|i| place(f, [0.01 * f64::from(i), 0.0, 0.0]))
             .collect();
         let met = |r: &Extent3d| line.iter().any(|&p| r.contains_point(p, TOL));
+        let near = |p: &PiecePair, _| met(&p.region());
         let mut left = candidates(&s, &fl);
         let before = left.pairs().to_vec();
         assert!(before.iter().any(|p| met(&p.region())));
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        left.leave_found(&met, &mut budget, &stop).unwrap();
+        left.leave_found(&near, &mut budget, &stop).unwrap();
         assert!(!left.pairs().is_empty());
         assert!(left.pairs().iter().all(|p| !met(&p.region())));
         for i in 0..=100 {
@@ -47,13 +49,13 @@ fn what_is_found_is_left_out_and_the_rest_stays() {
         }
         // Nothing found: nothing changes.
         let mut same = candidates(&s, &fl);
-        same.leave_found(&|_| false, &mut budget, &stop).unwrap();
+        same.leave_found(&|_, _| false, &mut budget, &stop).unwrap();
         assert_eq!(same.pairs(), before);
         // The budget and the stop end it.
-        let out = candidates(&s, &fl).leave_found(&met, &mut Budget::new(1), &stop);
+        let out = candidates(&s, &fl).leave_found(&near, &mut Budget::new(1), &stop);
         assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
         stop.set();
-        let out = candidates(&s, &fl).leave_found(&met, &mut budget, &stop);
+        let out = candidates(&s, &fl).leave_found(&near, &mut budget, &stop);
         assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
     }
 }
@@ -83,7 +85,7 @@ fn the_limits_of_a_flat_piece() {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut pairs = candidates(&s, &fl);
             assert_eq!(pairs.pairs().len(), 1);
-            pairs.leave_found(&|_| true, &mut budget, &stop).unwrap();
+            pairs.leave_found(&|_, _| true, &mut budget, &stop).unwrap();
             assert!(pairs.pairs().is_empty());
             budget.used()
         };
