@@ -18561,3 +18561,49 @@ Mapping:
 **Cost.** New entry points only; no existing path gains work.
 
 **Sampled.** No new site. **Solidcore bugs.** None new.
+
+## surface port slice 2 as built (12-04)
+
+Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 2: surface knot removal, the removal of every removable knot, and the join of two surfaces (the pin's `nurbs::srf_tool` p2, p3, p4; PT1302's `join`).
+
+**Built.** In scx-nurbs-surface `removal.rs`:
+- `NurbsSurface::remove_knot(axis, u, times, tolerance)` removes up to `times` copies of `u`. Each copy is taken from every line along `axis` by the curve's removal equations (`CompatibleCurves::without_knot`, A5.8 through the plan `Removal::of` that `NurbsCurve::remove_knot` now shares), and kept only while the surface stays within `tolerance`, certified.
+- `NurbsSurface::remove_knots(axes, keep, tolerance)` removes every interior knot of `axes` but the listed ones, one copy per pass, always the one with the smallest bound that fits (the pin's order).
+- `NurbsSurface::joined(other, axis, tolerance)` joins two surfaces with one knot vector across. The lower degree along `axis` is raised and a mixed pair is made rational. The boundary lines are averaged, and the joint knot is then removed within what the tolerance leaves.
+- `NurbsSurface::distance_along(other, axis)` is the certificate: two surfaces whose lines along `axis` pair up differ by a convex combination of their lines' differences, each bounded by `scx_nurbs::deviation`.
+  - A rational pair is bounded through the homogeneous forms, `(dP + R dw) / wmin`.
+  - Removals add their bounds over the knot cells they change (`U[r-p]..U[r+p]`), and a removal is kept only while every touched cell stays within the tolerance.
+  - The result is a `SurfaceRemoval { surface, removed, bound }`.
+- New refusals: `Tolerance`, `LinesUnpaired`, and `Deviation { axis, cause }`. `ParamAxis::opposite` is new.
+
+**Differences from the pin, by design.**
+- The pin's one-step error estimate (`cut`, `cut1`, scaled by `wmin / (1 + pmax)`) is replaced by the certified bound.
+- A parameter that is not a knot is the knot vector's `Edit` refusal. The pin returns 0 removed; scx's curve removal also refuses.
+- `join` requires one knot vector across. The pin checks only the net sizes and degrees there, and reads the first surface's knots for both.
+- `join` reports the averaging's bound and gives the removal only the remaining tolerance. The pin gives the removal the whole tolerance and reports no bound.
+
+Mapping:
+- `nurbs::srf_tool::p2::remove_knot_conditional`, `remove_knot_conditional_with_status -> scx_nurbs_surface::removal::NurbsSurface::remove_knot` (whole)
+- `nurbs::srf_tool::p2::remove_conditional_rows`, `remove_one_knot -> scx_nurbs::curves::CompatibleCurves::without_knot` (whole)
+- `nurbs::srf_tool::p2::cut`, `cut1 ->` replaced by the certified lines bound (removal module docs)
+- `nurbs::srf_tool::p3::span_maxima -> ` replaced by the per-cell bounds (`Cells`)
+- `nurbs::srf_tool::p3::remove_all_knots`, `remove_knots_kept`, `RemoveAll::step`, `p4::remove_knots_constrained -> NurbsSurface::remove_knots` (whole)
+- `nurbs::srf_tool::p3::join -> NurbsSurface::joined` (whole)
+- `nurbs::srf_deviation::certified_distance`: left `partial`. `NurbsSurface::distance_along` covers surfaces with paired lines. The general common refinement in both directions, with its rounding count, is not built; its only pin caller is the ops `surface_cvs` rebuild.
+
+**Rows.** 12 ledger rows from `not-ported`: 9 to `ported`, 3 to `replaced` (p2 `cut`, `cut1`, p3 `span_maxima`).
+
+**Tests.** scx-nurbs-surface `knot_removal`, the pin's p2, p3 and p4 tests ported on its sample surface, each result checked against its certified bound:
+- `an_inserted_knot_is_removed_again`
+- `a_genuine_knot_stays_at_a_tight_tolerance`
+- `remove_all_undoes_insertion`
+- `kept_knots_survive`
+- `split_then_join_round_trips`
+- `rational_and_polynomial_halves_join_as_rational`
+- `the_lines_distance_bounds_a_moved_surface`
+
+None removed.
+
+**Cost.** New entry points only. `NurbsCurve::remove_knot` now plans through the shared `Removal::of`, with the same arithmetic.
+
+**Sampled.** No new site. **Solidcore bugs.** None new. The pin's `join` reading the first surface's knots across, when two same-sized surfaces' knots differ, is refused here. It has no pin caller and is not a catalogued bug.
