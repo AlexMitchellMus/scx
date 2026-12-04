@@ -36,7 +36,7 @@ const LINE: NurbsSurfaceError = NurbsSurfaceError::Defect {
 };
 
 /// The edited lines do not share a knot vector or a shape.
-const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
+pub(crate) const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "the edited lines do not form one net",
 };
 
@@ -237,7 +237,7 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The surfaces `N` edits of the lines along `axis` give: the lines as
     /// [`CompatibleCurves`], edited together.
-    fn edit_lines<const N: usize>(
+    pub(crate) fn edit_lines<const N: usize>(
         &self,
         axis: ParamAxis,
         edit: impl Fn(

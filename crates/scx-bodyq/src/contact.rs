@@ -46,7 +46,9 @@
 //! boundaries' certified ranges keep apart to within coincidence proves them disjoint, as
 //! does a cylinder of a cylindrical face of either body that keeps one body inside it and
 //! the other outside to within coincidence (a peg flush in its bore, the pin's #23563;
-//! `contact/cylinder.rs`); else the interiors are [`Interiors::Undecided`].
+//! `contact/cylinder.rs`). Last, where every face near the overlap is a plane with straight
+//! edges, an exact polygon proof decides either way (the pin's #22050; `contact/planar.rs`);
+//! else the interiors are [`Interiors::Undecided`].
 //!
 //! **Budgets, not caps** (74 R6). One unit per pair split, per cell or piece made, per
 //! edge brought in, per projection and per range read; when the budget runs out the answer
@@ -72,6 +74,7 @@ use crate::geom::{coincidence, edge_foot, face_foot};
 use crate::reads::outward_normal;
 
 mod cylinder;
+mod planar;
 mod profile;
 
 /// Projections each way from a cell centre in a witness search.
@@ -1298,7 +1301,8 @@ fn interiors(
             }
         }
     }
-    Ok(Interiors::Undecided)
+    // Every face near the overlap a plane with straight edges: the exact polygon proof.
+    planar::interiors(a, b, budget, stop)
 }
 
 /// Whether `p` is in `body`'s material: `Some(true)` inside a solid region, `Some(false)`

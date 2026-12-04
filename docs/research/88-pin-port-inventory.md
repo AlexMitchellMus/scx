@@ -19103,6 +19103,35 @@ Tests:
 - Removed: none.
 
 **Cost.** One map lookup per written face. The map is empty unless names are given. **Sampled.** None. **Solidcore bugs.** None.
+
+## io port slice 5 as built (2026-12-04): a body's lumps on scx_brep::Brep
+
+This ports the pin's `solidcore-record` `brep/part.rs`. The pin's kernel `Body::lumps`, `Body::parts`, `Body::region_contacts` and `ops::join_pieces` stand on it. scx had none of them.
+
+- `Brep::material_regions` -> `scx_brep::Brep::lumps` (whole): the bounded solid regions, in id order.
+- `Brep::region_contacts` -> `scx_brep::Brep::region_contacts` (whole). It gives pairs of lumps by `RegionId`, each with the most they share (`Contact::{Vertex, Edge, Face}`), sorted. As in the pin, it includes the copies a producer writes when it keeps each solid closed on its own: edges of the same shape between vertices at the same points, and vertices at the same point.
+- `Brep::part` -> `scx_brep::Brep::part` (whole). The part is an edit of the body, so ids are kept and its `Changes` name what was removed. The kept lumps keep their voids. Faces with kept material on neither side are removed. The space sides that are left are joined across their edges into the shells of the outside and of the kept voids. A shell keeps its id where it bounds the same faces as before. Edges and vertices that nothing uses are removed.
+  - Nesting comes from the topology alone: each region's depth in faces from the outside. A solid's container is its nearest space neighbour, and a void's is its nearest solid neighbour. The pin reads nesting from its record's order instead.
+  - A lump nested under a removed lump lands in the nearest kept space around it. The pin puts it in the outside: `bug:part-island-under-removed-lump-placed-outside` (suspected).
+  - A removed lump with no space around it is refused with `PartError::Uncontained`. That is material that fills another lump's cavity face to face, and the pin refuses it too.
+- `compound` -> `scx_brep::compound` (whole). Bodies apart from each other become one body. The first body keeps its ids; each later body is appended and returns its `IdMap`. Fins keep their radial order.
+- `Renumber::{visit, get}` -> replaced: ids are kept, and `Changes` and `IdMap` say where things went. `part_uses` -> replaced by `Draft::remove_face`, which keeps the other fins in radial order.
+- `Brep::canonical`: not needed. scx ids are table slots kept across edits (01 §2.2), so there is no canonical record order to restore. A dense renumbering is `Brep::compact`.
+
+The corpus tests of `scx-pin-record` (`tree`, `open_corpus`) and its `open_count` and `heal_count` examples, plus `scx-bench`'s `step7_work`, read the corpus from the current pin (`08ddd4cd09`) instead of the 11-26 one.
+
+Tests added (`scx-boolean` `lumps`, on bodies the Boolean builds; closed-form volumes, point tests and the contract check):
+- `a_nested_island_and_its_shell_are_parts_each_with_its_own_cavity`
+- `blocks_sharing_an_edge_meet_at_it_and_part_into_blocks`
+- `blocks_sharing_a_corner_meet_at_a_vertex_and_part_into_blocks`
+- `bodies_apart_join_into_one_and_part_back`
+- `blocks_built_apart_that_touch_at_a_corner_meet_at_their_copies_of_it`
+- `a_part_is_of_lumps_only`
+- `a_lump_under_a_removed_one_stays_in_the_cavity_around_it`
+
+Removed: none.
+
+**Cost.** New calls only; no existing path does added work. `part` is linear in the body's entities, plus one union-find over the space sides. **Sampled.** None: the operations are topological. **Solidcore bugs.** `part-island-under-removed-lump-placed-outside` (suspected, by reading).
 ## local-make port slice 1 as built (12-04): collinear path lines joined, upright on a square path
 
 Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin sweep routes scx-make's own `sweep` reaches today with a different answer.
@@ -19127,4 +19156,228 @@ Area port (ledger areas `local`, `make`, `sheetmetal`), slice 1: the two pin swe
 
 **Cost.** User-mode instructions, best of 3 on one core, main 399f0f81 against the branch: `sweep::polyline_tube_out_of_plane` 310.70M / 310.71M, `sweep::bent_rod_is_line_arc_line` 590.58M / 590.53M, `sweep::square_l_mitre` 11.589M / 11.588M; the refused off-square upright case 1.746M / 1.752M (+0.35%, the join check). Against the pin (its `sweep_placed`, release, the same shapes): the flat bend kept upright is its curve sweep, 3.04G for the one sweep (14 faces), where scx's whole test (the plain sweep, both upright sweeps and three mass integrals at 1e-12) is 0.154G; the three collinear lines are the pin's linear sweep, 46.4M, against 3.0M for scx's test with its mass integral.
 
+
+## bodyq port slice 2 as built (2026-12-04): the planar overlap-region proof of interiors
+
+**What the pin does.** `query::planar_disjoint::planar_interiors_disjoint` (#22050) is the last stage of `interiors_disjoint`, after the separating plane and cylinder. Every face whose box meets the two bodies' overlap box (grown by 16 tolerances) must be a plane with straight edges; curved loops and edges clear of the other body's grown box are dropped or replaced by chords. Then four checks run each way: polygon vertices, edges cut at the other's face planes, face pairs (coplanar overlap of one outward normal, a sub-tolerance slab, transverse crossing with a convexity test where an edge lies in a face) and one strict interior point per face. Points are classified strictly: within `eps` of an overlap face is on the boundary; under the body's tolerance, a unique nearest face tells the side. An overlap anywhere wins; any check that cannot decide makes the answer Undecided.
+
+**Why it is a port and not "replaced".** The ledger had these 34 keys as `replaced` by `contact::interiors`, but scx did not do this job. tests/interiors.rs ignored the tenon in its slot (the pin says Yes) and crossing bars, rings sharing a wall and a tenon sunk into the wall (the pin says No).
+
+**What scx does now.** `scx_bodyq::contact::planar` (new), called last in `contact::interiors`, following the pin's route function by function. In scx idiom:
+- `Extent3d` is the box;
+- the outward normal comes from the face's two shells' material (`FaceSide`);
+- a curved edge is boxed by `Edge::bounding_box` (grown by its accuracy) joined with its chord;
+- the tolerance is the body's coincidence;
+- the strict classifier asks `contact::material` (`classify_point`), and where that finds the point on the boundary while it is strictly off every overlap face, the pin's nearest-face rule decides;
+- the pin's caps on faces (256), segment pairs (65,536) and scan events (16,384) are budget charges (74 R6). Running out is `Exhausted`, never a verdict from part of the events;
+- classifier errors propagate; the pin mapped them to Undecided.
+
+The pin's constants are kept, each named in the module note: `eps = 1e-9` of the union box's diagonal (at least 1), 16 coincidences of growth, two coincidences for a slab, `-0.9999`, `1e-12` and `1e-18`. `contact::cylinder::origin_to_segment_2d` now calls the one 2D segment distance, `planar::segment_distance_2d`.
+
+Mapping:
+- pin `planar_interiors_disjoint` -> `contact::planar::interiors` (whole)
+- `extract_planar_faces` -> `planar_faces`; `extract_single_planar_face` and `void_side_faceuse` -> `planar_face`; `edge_certified_aabb` -> `edge_box` (whole)
+- `classify_point_strict` -> `classify_strict`; `check_vertices`, `check_edges`, `check_face_interiors`, `check_face_pairs`, `signed_range_on_plane`, `index_edge_faces`: the same names; `check_single_face_pair` -> `check_face_pair`; `check_edge_touching_face_interior` -> `edge_in_face_interior` (whole)
+- `dot2`, `cross2`, `sub2`, `point_in_polygon_2d`, `point_to_face_distance_3d`, `scanline_intervals_2d`, `face_interior_point_3d`, `polygons_2d_interiors_overlap`, `clip_line_to_face_2d`, `dedup_sorted`, `PlanarFace::{project_2d, lift_3d}`: the same names (whole); `dist_point_to_segment_2d` -> `segment_distance_2d` (whole)
+- `Aabb::{from_pair, intersect, inflated, meets, union, contains, from_segment}` -> `Extent3d::{from_corners, intersect, expanded, are_disjoint, union, contains_point, spanning}` (replaced by scx's box)
+
+**Results.** Each was Undecided before (verified by stubbing the stage out):
+- tenon in its slot at lifts 0, 3e-5 and 2: Disjoint;
+- the tenon flush in the bolt-holed plate's window: Disjoint, and pushed 0.05 into its wall: Overlap;
+- crossing bars (low and through, both orders): Overlap;
+- rings sharing a wall: Overlap;
+- tenon sunk 0.5, 1e-2, 1e-3, 1e-4 into the wall: Overlap.
+
+The cylinder through a box's wall stays Undecided (curved faces in the overlap), as in the pin.
+
+**Tests.** Un-ignored in scx-bodyq tests/interiors.rs:
+- `a_tenon_the_size_of_its_slot_only_touches_the_plate`;
+- `crossing_bars_are_proved_to_overlap_either_way_round`;
+- `rings_sharing_a_wall_are_proved_to_overlap`;
+- `a_tenon_sunk_into_the_wall_is_proved_to_overlap`.
+
+New:
+- `a_tenon_flush_in_a_window_of_a_plate_with_bolt_holes_only_touches_it` (the pin's window test; it exercises dropping a curved loop);
+- unit tests in `contact::planar`: `a_polygon_sweep_past_its_budget_is_exhausted_not_decided` (the pin's budget test), `squares_overlap_by_area_not_by_a_shared_side`, `a_point_is_inside_a_square_with_a_hole_only_off_the_hole`.
+
+The pin's other planar tests were already ported in tests/interiors.rs. None removed.
+
+**Cost.** instructions:u, one pinned core, whole test, without the stage -> with it:
+- `overlaps_it_cannot_prove_are_not_called_disjoint`: 111.84M -> 113.62M (+1.6%);
+- `a_tenon_pushed_into_the_wall_is_never_called_disjoint`: 63.82M -> 68.60M (+7.5%);
+- `a_peg_wider_than_its_bore_is_never_called_apart`: 363.18M -> 363.18M;
+- `a_pair_overlapping_by_less_than_the_coincidence_only_touches`: 34.02M -> 34.00M.
+
+The stage runs only where every earlier stage left the answer Undecided. Where it decides, scx-boolean's interference no longer needs its Boolean shared-volume ask.
+
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 2 as built (2026-12-04): weld beads meeting at a corner (PF530)
+
+**What changed (scx-weld).** `beads` now builds the corners where beads meet, as the pin's `corner_beads` does (#17916), and returns `Vec<Weld>`. Each group of joints linked through corners is one weld (coordinator ruling A, 12-04); a joint with no corner stays its own.
+- New `corner.rs` ports the corner's reading, pair by pair:
+  - Run-on ends (`sine` at most the pin's `EFF_ZERO_RAD`, leaving the corner opposite ways) are joined as they are.
+  - An inside corner of 90 degrees or more is joined as it is. Below 90 degrees, each bead is cut at the other's wall. The cut is the pin's `WallCut`, a block of side `4 reach` in the wall's plane and `reach` deep, with `reach = 4 lead / sine` and `lead` the larger leg plus the sagitta. It needs planar walls, square to the floor within the weld's fit, and a bead longer than `lead / sine`.
+  - An outside corner (two beads of the same legs on a planar floor) is joined by the wrap. The wrap is the first bead's end section, turned about the floor's normal through the corner by the angle between the beads. It is checked by the walls' offsets and `turned_gap`, both within the fit.
+  - Refusals are typed: `BeadsError::Corner { at, joints, why: CornerWhy }`, with `CornerWhy` one of `Spread`, `BothEnds`, `Legs`, `Overlap`, `NoFloor`, `Mixed`, `WallNotPlane`, `WallNotSquare`, `TooShort`, `OutsideNotTwo`, `FloorNotPlane`, `LegsDiffer` or `TurnedGap`. A failed cut, wrap or join is `BeadsError::CornerBuild` with the kernel's or the boolean's error.
+- A toe inside a cut's block is excused, as in the pin's `toes_on_faces_except`:
+  - in the foot blend's station check (`Joint::excused`);
+  - in the closed-form room of a planar bead, where `room::room` skips the line pieces a block holds (`WallCut::span_of`).
+- The end of a joint at a corner is read by `Joint::end_reading`, the pin's `end_section`. The section rows give the wrap's profile: a chord, or an arc through its circumcentre.
+- `weld_groups`:
+  - groups the joints by union-find;
+  - subtracts each bead's blocks from it;
+  - unions the beads, then the wraps, with `scx_boolean`;
+  - sums the work of every step into the weld's report.
+- `Weld::{Alone { joint, bead }, Corners { joints, done }}`. `Weld::joints()` gives the joint indices, and `Outcome` gives the body.
+
+**Ledger.**
+- Ported:
+  - `corner_beads`, `wall_block`, `WallCut::{new, holds}`, `Profile::{turned, weight}`, `turned_gap` and `square_to`;
+  - `CornerEnd::{side_on, toward, planar, faces}`;
+  - foot_blend's `toes_on_faces_except` and `end_section`.
+- `refuse_repeats_and_corners` is replaced: repeats are `TwiceListed`, and corners are built.
+- `bead_body` and `beads_together` stay partial, for spans and shaped ends on several joints (PF590).
+
+**Tests.**
+- `tests/corners.rs` ports the pin's `mod corners` (16 tests). Every expected volume is a closed form, to 1e-6:
+  - flat beads in a square inside corner, `2 FLAT WALL - L^3/3`;
+  - three beads with one up the walls' edge;
+  - the 60 degree inside corner, cut at the walls;
+  - the square outside wrap and the wrap at 60 and 120 degrees, by Pappus;
+  - the rectangular boss all round;
+  - the U with an inside corner at each end;
+  - a bead away from the corner as its own weld;
+  - different legs below 90 degrees, picked in both orders;
+  - convex and concave beads in inside corners at 60, 90 and 120 degrees, alone and with a third bead;
+  - the D-shaped boss;
+  - the tangent line-to-arc run-on;
+  - refusals: different legs round an outside corner (`LegsDiffer`), a wall curved in its section (`WallNotSquare`), a third bead at an outside corner, and an edge listed twice (`TwiceListed`).
+- `tests/beads.rs`:
+  - `beads_meeting_at_a_vertex_are_refused` becomes `beads_round_an_outside_corner_are_one_wrapped_weld`, because the pin now builds that corner;
+  - `faces_joints_that_run_on_both_build` becomes `faces_joints_that_run_on_are_one_weld`;
+  - new: `faces_joints_round_an_outside_corner_wrap_as_on_the_union`.
+- Unit tests in `corner.rs` cover the turned profile meeting its twin, the gap catching a wall foot off the axis, and a line clipped to a block.
+- Not ported, and noted in the test gaps:
+  - the pin's four leaning-wall tests, because `extrude` sweeps along the normal only;
+  - shaped ends at a corner, because `beads` lays square ends;
+  - the section faces' records after the joins.
+
+**Difference from the pin.** A convex or concave bead round an outside corner is refused at the join as `CornerBuild::Boolean(Unsupported::Nurbs)`. The pin builds it. The wrap's crown is an arc turned about an axis nearer than its radius, a spindle torus, which `revolve` makes as a NURBS revolution and `scx_boolean` does not yet join. The corner's logic is ported; the missing piece is in scx-boolean. Flat beads wrap at every angle tested.
+
+**Cost.** Calls without a corner do the same work. Five `tests/beads.rs` cases are within 0.15% of main in `instructions:u`: for example `flat_bead_is_its_triangle` goes from 10.29M to 10.30M, and `convex_adds_and_concave_takes_the_segment` from 41.86M to 41.87M. Corners used to be refused before any work and are now built. Whole tests, including making the part, the check and the mass: the square inside corner 18.6M, the 60 degree cut 22.3M, the square outside wrap 54.1M, the boss all round 233M. No corpus case reaches scx-weld.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+## surface port slice 2 as built (12-04)
+
+Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 2: surface knot removal, the removal of every removable knot, and the join of two surfaces (the pin's `nurbs::srf_tool` p2, p3, p4; PT1302's `join`).
+
+**Built.** In scx-nurbs-surface `removal.rs`:
+- `NurbsSurface::remove_knot(axis, u, times, tolerance)` removes up to `times` copies of `u`. Each copy is taken from every line along `axis` by the curve's removal equations (`CompatibleCurves::without_knot`, A5.8 through the plan `Removal::of` that `NurbsCurve::remove_knot` now shares), and kept only while the surface stays within `tolerance`, certified.
+- `NurbsSurface::remove_knots(axes, keep, tolerance)` removes every interior knot of `axes` but the listed ones, one copy per pass, always the one with the smallest bound that fits (the pin's order).
+- `NurbsSurface::joined(other, axis, tolerance)` joins two surfaces with one knot vector across. The lower degree along `axis` is raised and a mixed pair is made rational. The boundary lines are averaged, and the joint knot is then removed within what the tolerance leaves.
+- `NurbsSurface::distance_along(other, axis)` is the certificate: two surfaces whose lines along `axis` pair up differ by a convex combination of their lines' differences, each bounded by `scx_nurbs::deviation`.
+  - A rational pair is bounded through the homogeneous forms, `(dP + R dw) / wmin`.
+  - Removals add their bounds over the knot cells they change (`U[r-p]..U[r+p]`), and a removal is kept only while every touched cell stays within the tolerance.
+  - The result is a `SurfaceRemoval { surface, removed, bound }`.
+- New refusals: `Tolerance`, `LinesUnpaired`, and `Deviation { axis, cause }`. `ParamAxis::opposite` is new.
+
+**Differences from the pin, by design.**
+- The pin's one-step error estimate (`cut`, `cut1`, scaled by `wmin / (1 + pmax)`) is replaced by the certified bound.
+- A parameter that is not a knot is the knot vector's `Edit` refusal. The pin returns 0 removed; scx's curve removal also refuses.
+- `join` requires one knot vector across. The pin checks only the net sizes and degrees there, and reads the first surface's knots for both.
+- `join` reports the averaging's bound and gives the removal only the remaining tolerance. The pin gives the removal the whole tolerance and reports no bound.
+
+Mapping:
+- `nurbs::srf_tool::p2::remove_knot_conditional`, `remove_knot_conditional_with_status -> scx_nurbs_surface::removal::NurbsSurface::remove_knot` (whole)
+- `nurbs::srf_tool::p2::remove_conditional_rows`, `remove_one_knot -> scx_nurbs::curves::CompatibleCurves::without_knot` (whole)
+- `nurbs::srf_tool::p2::cut`, `cut1 ->` replaced by the certified lines bound (removal module docs)
+- `nurbs::srf_tool::p3::span_maxima -> ` replaced by the per-cell bounds (`Cells`)
+- `nurbs::srf_tool::p3::remove_all_knots`, `remove_knots_kept`, `RemoveAll::step`, `p4::remove_knots_constrained -> NurbsSurface::remove_knots` (whole)
+- `nurbs::srf_tool::p3::join -> NurbsSurface::joined` (whole)
+- `nurbs::srf_deviation::certified_distance`: left `partial`. `NurbsSurface::distance_along` covers surfaces with paired lines. The general common refinement in both directions, with its rounding count, is not built; its only pin caller is the ops `surface_cvs` rebuild.
+
+**Rows.** 12 ledger rows from `not-ported`: 9 to `ported`, 3 to `replaced` (p2 `cut`, `cut1`, p3 `span_maxima`).
+
+**Tests.** scx-nurbs-surface `knot_removal`, the pin's p2, p3 and p4 tests ported on its sample surface, each result checked against its certified bound:
+- `an_inserted_knot_is_removed_again`
+- `a_genuine_knot_stays_at_a_tight_tolerance`
+- `remove_all_undoes_insertion`
+- `kept_knots_survive`
+- `split_then_join_round_trips`
+- `rational_and_polynomial_halves_join_as_rational`
+- `the_lines_distance_bounds_a_moved_surface`
+
+None removed.
+
+**Cost.** New entry points only. `NurbsCurve::remove_knot` now plans through the shared `Removal::of`, with the same arithmetic.
+
+**Sampled.** No new site. **Solidcore bugs.** None new. The pin's `join` reading the first surface's knots across, when two same-sized surfaces' knots differ, is refused here. It has no pin caller and is not a catalogued bug.
+## local-make port slice 2 as built (12-04): SM_API sweep wrappers decided, the least distance between two loops
+
+Area port local-make, slice 2: rows scx's design already covers or does not need, and one small port.
+
+**Mapping.**
+
+- `prism::placement::Loop2::nearest -> scx_planar::placement::loop_nearest (whole)`: the least distance between two loops of lines and arcs, zero where they cross within `tol`. `placement` now asks it (one implementation of the piece distances and checks); refusals typed (`PlacementError`) where the pin returns `None`.
+- `p2::taper_walls::Sections::refuse_apart -> scx_taper::extrude::extrude (whole)`: the offset event `EventKind::Apart`, refused as `TaperRefusal::CornerParts` (#24053).
+- `p3::construct::join_collinear_lines -> not needed`: the pin joins a profile's collinear lines (T-2272) so its composite NURBS profile does not crease in its own UV at hidden knots; scx sweeps each profile segment to its own exact wall, with no composite profile.
+- `p3::construct::straight_segment -> not needed`: the profile join's line test; scx segments say their kind.
+- `p1::primitives::create_rectangle`, `create_circle -> replaced by scx_make::sheet` of a rectangle or circle `Region`; `circle_curve -> replaced by scx_planar::Segment::circle` (exact); `circle_error -> not needed` (SMLib status mapping).
+- `sweep::api_brep::create_linear_sweep -> replaced by scx_make::extrude`; `rotational_sweep`, `create_rotational_sweep_at_scale -> replaced by scx_make::revolve` (an arc piece of a path is an exact partial revolve inside `sweep`'s walls); `create_taper_extrude`, `create_taper_extrude_with_corner -> replaced by scx_taper::extrude`.
+- `sweep::api_brep::copy_curves_for_consuming_sweep`, `repeated`, `check_region_brep`, `selection_is_owned_by` (and `owned`), `build`, `curve_sweep`, `curve_sweep_with`, `sweep_curves -> not needed`: SM_API copies, option builders, handle and pointer checks and face-list wrappers; scx borrows its inputs, looks ids up on its one body and returns typed faces.
+
+Left in `api_brep` for later slices: the pipe's bend check on a free-form path (`create_pipe_sweep`, `bend_found_within`), the curve sweeps (PF921), and the sweep of a body's selected faces and edges with its refusals (`face_swept_into_body`, `edge_swept_onto_body`, `face_turned_in_its_plane`, `outward_plane_normal`, `non_manifold_sweep_with`; PF881).
+
+**Tests.** scx-planar `placement.rs`: `the_least_distance_between_two_loops` (closed forms: squares 3 apart, a circle beside a side and beside a corner, half circles whose nearest point is inside the arc and at its end, crossing and touching loops, nested circles), `the_least_distance_refuses_as_the_placement`. The pin has no direct test of `nearest`. None removed.
+
+**Cost.** `placement` does the same work as before (the loop moved into `least`); nothing else touches a corpus.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 3 as built (2026-12-04): spans and ends on several joints (PF590), the planar room on spans (PF592)
+
+**What changed (scx-weld).**
+- `beads` takes a `&BeadRun`: the pin's `spans` and `ends`, one for every joint, as `bead_body` and `beads_among` take them.
+  - An edge joint passes it to `bead`, which already took one.
+  - A faces joint now takes it too: `foot::bead_between` plans the run and maps a refusal through `ends_at_fit`, as `bead_along` does.
+- At a corner, the corner pieces join whole runs with square ends:
+  - named spans are refused as `CornerWhy::Spans`, as in the pin's `beads_among`;
+  - a tapered or rounded end there is refused as `CornerWhy::ShapedEnd`, as in the pin's `corner_beads`.
+- PF592 checked:
+  - On spans, a straight joint between planes is built by the toes, because the pin's `planar_and_foot` takes whole runs only. So a leg past its face is `ToeOffFace`, not `LegPastFace`.
+  - Its room (slice 1's `room`) is the whole run's closed-form room less the face's accuracy: 40 against 40 − 2.4e-6 on the test corner. A leg of that size builds.
+  - This is the pin's route; no change was needed.
+
+**Ledger.** `bead_body` and `beads_together` are now ported. The one body for all beads is, by design, a weld per corner group (ruling A).
+
+**Tests.** Removed: none. Added:
+- `tests/beads.rs`:
+  - `spans_and_ends_run_along_every_joint`: the tee's two joints on a middle half are the triangle along half the length. With tapered ends on two spans and a convex crown, each bead has the same bytes as `bead` makes alone with that run.
+  - `spans_or_shaped_ends_at_a_corner_are_refused`: Spans, Taper and Round.
+  - `faces_joints_take_spans`.
+- `tests/corners.rs`: `a_shaped_end_at_a_corner_is_refused` (the pin's test).
+- `tests/bead.rs`: `a_leg_past_its_face_on_spans_names_the_whole_runs_room` (PF592).
+
+**Cost.** Whole runs do the same work: `flat_bead_is_its_triangle` is 10.30M `instructions:u` and `convex_adds_and_concave_takes_the_segment` is 41.87M, as before. No corpus case reaches scx-weld.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-feet port slice 4 as built (2026-12-04): a face over a convex bead beyond its toe
+
+**What changed (scx-weld).** `foot::Joint::toe_normals_clear` ports the pin's `toe_normals_clear`. It applies to a convex crown along a curved joint of one part, the joints that pass the convex gate (`arc_unproved`).
+- At the check stations, each toe's normal in the station's plane is cast as a ray at the part, using `scx_bodyq::pick` with no aperture.
+- It runs from the toe to where the two normals meet, and no farther than the chord.
+- The first face met, past the resolution's zone and not the ray's own support, must be the other support or lie beyond that point. Otherwise the bead is refused as `BeadUnsupported::FaceBeyondToe { face, at }`, the pin's `WeldGap::FaceBeyondToe`.
+- If the ray query does not answer a face, the bead is refused as `BeadUnsupported::FaceBeyondToeUnread`, carrying the query's cause.
+- Nothing is read on a straight joint between planes, the planar bead's case, or on a joint between two parts, as in the pin.
+- The check runs after the toes and the arc gate and before the sagitta's fit, the pin's order.
+- The pin's "past" is eight times the body's tolerance, the smallest size it builds. Here it is the resolution's zone, scx's smallest size (`BeadRefusal::BelowResolution`).
+- scx-weld now depends on scx-bodyq, which is below it in the layers.
+
+**Tests.** `tests/bead.rs`: `a_convex_bead_under_a_face_beyond_its_toe_is_refused`, the pin's test scaled to the radius-10 rod. A hook stands on the plate 8 beyond the rod, and its lip reaches back over the plate's toe 2.2 up. The convex bead of sagitta 1 is refused, naming a face that is not a support; the flat bead builds. `foot_circle` is split out of `on_plate`. Removed: none.
+
+**Cost.** A convex curved bead casts two rays per check station. `rod_bead_is_the_section_turned_about_the_axis` goes from 2877.5M to 2879.1M `instructions:u` (+0.06%, pinned to one core). Flat and planar beads read nothing new.
+
+**Sampled.** At the check stations, as the pin reads it and as the toes on their faces are read. No new Owed kind: the stations are the joint's existing `FootNet` sampling. **Solidcore bugs.** None.
