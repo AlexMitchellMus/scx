@@ -15904,7 +15904,7 @@ Sampled: none. Solidcore bugs: none.
 
 **Corpus rows** (PF773's tip against the branch on it). None moves in fillets, booleans, blend_replay or offset_replay, in outcome, work, volume or area.
 
-@@COSTS772@@
+**Cost.** The shell call alone, user instructions, one core: 422.3G against solidcore's 100.3G, 4.2 times (docs/13). About 80% is the two checks for faces that cross. It was refused before. The corpora (fillets, blend_replay and booleans, 980 cases), PF773's tip against the branch on it: 9409.9G both, a ratio of 1.000. No case is over 1.2, and no refused case is over by 2%.
 
 **Tests.** `pf87_shells.rs`: solidcore's `a_circle_to_rectangle_loft_shells_open_at_both_ends`. `scx-ssi`'s `march.rs`: a flat and a saddle a gap apart meet at one node with four arcs, at gaps of 0, 3e-7 and 6e-7 either way (3e-7 stalled before). `replace/nodes.rs`: four arcs at a crossing are two curves, arcs at a pole stay arcs, and arcs that would close on themselves are left.
 
