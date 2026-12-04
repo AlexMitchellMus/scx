@@ -38,6 +38,7 @@ use crate::unroll;
 
 mod neighbour;
 mod past_end;
+mod rest;
 mod roll_on;
 mod sections;
 pub(crate) use past_end::past_end;
@@ -1157,6 +1158,15 @@ fn run(
             law_held(l, ta, lims[0], 0.5 * low),
             law_held(l, tb, lims[1], 0.5 * low),
         ];
+    }
+    if law.is_none()
+        && let Some(k) = rest::rests(&tracer, &reading, nears, budget, stop)?
+        && let Some(face) = reading.faces.get(k)
+    {
+        return Err(TraceError::StartsOutside {
+            edge: e,
+            face: *face,
+        });
     }
     // a continued rail is marched: the closed-form run ends its rails on the faces' edges
     if law.is_none() && tracer.past == [false; 2] {
