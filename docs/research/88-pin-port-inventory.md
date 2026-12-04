@@ -12763,3 +12763,63 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 - PF792: certified rail spans across a spine's knots, where it is smooth enough.
 - PF891: 4143, refused after 27G.
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
+
+## PF776 as built (2026-12-04)
+
+Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cross or lie along each other closes, meets its contract and has a volume, so nothing saw it.
+
+**What it says** (`scx-check` `loops.rs`, its module doc has the proofs).
+- `Finding::LoopsCross`: two edges of one face, of any of its loops, pass through each other deeper than the sum of their two allowances. Proved by a sign change and a monotone difference over a window of one sheet of the surface, with the depth bracketed. Read in space, so seams, poles and pcurves don't matter. A NURBS edge is also asked against itself.
+- `Finding::EdgesOverlap`: two edges lie within that sum of each other over a run longer than ten of them, by the certified one-sided distance (`curve_curve_gap`), and at most one of them ends at both ends of the run.
+- `Undecided::LoopsCross` with its reason: `Contact` (below), `Precision`, `Exhausted`.
+
+**Where it runs.** `check` under `Scope::Full`, after the faces pass, and `scx_check::loops_cross` alone. Not in `contract` or `contract_since`. The four corpus suites (fillets, booleans, blend replay, offset replay) ask every body they build through one helper, `tests/diff/boundaries.rs`. Known faults are named there with their rows: a finding not named fails the suite, and so does a name without its finding. A body with an entry is asked again with its vertices, edges, faces and loops in another order, and must say the same.
+
+**A contact line is not a spike.** A solid may touch itself along a line. The rule:
+1. Where only one of the two edges ends at an end of the run, the boundary folds back or runs along another loop unsplit: the finding.
+2. Where both end at both ends and the two lie whole periods apart in uv, in one loop, the face goes round its surface between them: a wall that touches itself, no entry. 307's bores are this: edge 39 at u 12.5997 and edge 45 at -18.8162, the period 31.4159; 41 and 43 against 47 and 49 the same way.
+3. Otherwise they coincide in uv too, where a contact and a lens of no width have the same records: undecided, `Contact`.
+
+**What the corpora hold.** Four rows, named in the helper; every other body is clean.
+
+| Body | Says | Row |
+|---|---|---|
+| `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` | 2 crossings, 0.71 deep | PF819 |
+| `report-chamfer-slanted-side-into-upright-corner#17` | 1 crossing, 0.67 deep | PF820 |
+| `1080-fillet-notched-block-top-outline-r7#3` | 2 overlaps of 5 mm | PF832 |
+| `a_full_round_whose_rails_meet_along_part_of_one_of_them` p1_rev0, p1_rev1 at r 0.5 | 1 overlap of 50 mm each | PF833 |
+| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` | 1 undecided, `Precision` | |
+
+851 (PF821) says nothing since its fix. `report-round-branch-tube-under-flange-ledge`, a tangent contact, says nothing. The four bodies whose arcs run 1e-4 apart are settled with the work cap as it was.
+
+**What the pin says of its own bodies.** Its level 2 check (Face 33 and 34) has no failure and `faces_with_crossing_loop` is empty on 1080 at r 7, on 307, and on the full round with one plate and two, in both edge orders. No face of these holds an overlap: the pin splits 1080's rails at (35, 0, 3) and (40, 5, 3) and the full round's at (0, 0, 9.5), and 307's coincident edges are on different faces, since each bore is two faces there. So PF832 and PF833 are scx's: a vertex on an edge that was not split.
+
+**Against PF711's refusal.** Measured on an earlier revision of this check, not repeated on the final one. With `bands_cross` on, the overlaps of 2e-5 it accepts give no finding; three bodies (holes, boss, laws) have one `Precision` pair each. With it off, 14 wrong bodies are built and each has two findings.
+
+**Tests.** `scx-check/tests/loops_cross.rs` (15), `src/loops/tests.rs` (3). Changed: `faces_cross.rs` `one_surface_pairs_are_settled_in_uv` asks `faces_cross` alone and expects under twice the Import scope's work, where it asked `Full` and expected under three times.
+
+| Pin test | Here |
+|---|---|
+| the two Face 34 tests (#18212) | ported |
+| `round_room`'s two tests | ported; the tolerance half of the second is refused by `Draft::finish` (`EdgeEndOffVertex`) |
+| the joint rule (#21270) | ported on a sheet, `a_meeting_off_its_vertex_is_the_joint`; its full part is a listed test gap |
+| `loops_crossing_in_uv_fail` | covered, `a_hole_that_pokes_through_the_outline_crosses_it_twice` |
+| `coincident_vertices_and_edges_fail` (edges) | covered, `two_edges_along_each_other_with_the_same_vertices_stay_undecided`: undecided here, a failure there |
+| `box_faces_pass`, `a_box_has_no_crossing_loop` | covered, `clean_boundaries_are_clean` |
+| `a_full_round_whose_rails_meet_along_part_of_one_of_them` | replayed in the blend corpus (PF833) |
+| `cancellation_status_face_assertion_failures_are_not_inconclusive` | not portable: it tests the pin's error-swallowing wrapper; `a_stop_ends_it_cancelled` is the counterpart |
+
+**Sampled.** No site. Solidcore bugs: none.
+
+**Cost** (user instructions, the same binary but for the call; main 02a8c547a, whose kernel the loops pass does not touch).
+
+| | Main | Branch, no call | One ask per body | The suites' call, reordered asks in |
+|---|---|---|---|---|
+| fillets | 1845.96G | 1845.74G | 1858.96G | 1861.69G (+0.86%) |
+| booleans | 6845.83G | 6845.83G | 7164.01G | the same, +4.65%: no body is asked twice |
+| blend replay | 662.52G | 662.53G | 668.06G | 668.14G (+0.85%) |
+| offset replay | 141.59G | 141.58G | 142.09G | 142.08G (+0.34%) |
+
+`check` under `Scope::Full` after every body the fillets corpus builds: 8723.30G on main, 8735.21G here (+11.9G, +0.14%). Over the booleans corpus it is being measured case by case.
+
+Nothing else asks for it: the `contract` tests cost 10260.15M on main and 10260.14M here, the `since` tests 178.86M on both.
