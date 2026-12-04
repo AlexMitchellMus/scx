@@ -22131,6 +22131,48 @@ This is the curve area port of the pin's `curve::blend` and its `DeformToEndPoin
 - **Tests.** `crates/scx-curve/tests/blend_deform.rs`, 12: the pin's four blend tests (on an exact circle where the pin made a rational arc), a G2 blend from a spline's start, the pin's `deform_and_backedges` (its `StartTangentNotGiven` arm is unrepresentable), both ends moved and turned with degree 4 raised to 5, the kept tangent, the rational tangent, the line, a circle's arc through its form, and the refusals.
 
 **Sampled.** None. **Solidcore bugs.** `deform-kept-tangent-turns-end-over`, `deform-rational-end-tangent-weighted` (new).
+
+
+## curve port slice 7 as built (12-04): point solves
+
+This is the curve area port of the pin's curve/point global solve (`Curve::global_point_solve`, `CpGlobalSolver`, `FindPcExtremaEfo`, `local_point_solve`) and `DropPoint` (`drop_point` and its cache forms, `sm_SnapSolToSpecifiedEndpoint`). It is built as `scx_curve::point_solve`: `Curve::point_solve` and `Curve::drop_point`. It covers 22 ledger rows: 1 `ported`, 17 `replaced` and 4 `partial`.
+
+- **Route.** Every answer comes from the certified property search of slice 5, `Curve::property_zeros`. The pin uses a span tree, Newton from each span's chord foot, and the cache's analytic replacement.
+  - An extreme of a distance over a closed range is at an end or where the distance is stationary. So the nearest and farthest are the least and greatest over the ends and the zeros of `Property::Foot`, or of `Property::LineFoot` for a distance seen along a view, and no foot is missed.
+  - Points at a distance are the zeros of `Property::Sphere`.
+  - Directed answers are the zeros of `Property::Plane` through the point, with normal direction × view.
+  - The value is the pin's `proj_dist`: the distance seen along the view, signed by the direction.
+- **Queries.** `PointQuery` covers these pin operations:
+  - Nearest and Farthest (`Minimize`, `Maximize`). Every answer within the tolerance of the extreme is returned, the extreme first.
+  - Feet (`Normalize`).
+  - AtDistance.
+  - On (`Intersect`).
+  - Ray (`Rayfire`, `Signed3dDirectedMinimize`).
+  - Directed with a `Pick` (`DirectedMinimize`, `DirectedMaximize`, `SignedDirectedMinimize`).
+  - Projected (`ProjectedMinimize`, `ProjectedMaximize`).
+  
+  A directed query whose view and direction are parallel is refused with the new `PropertyError::Parallel`.
+- **Drop point.** `Curve::drop_point` takes `DropTo` (`Nearest`, `On`, `Foot`), so the pin's fallback of any other operation to `Minimize` cannot be asked. With `inside` given, an answer within the tolerance of an end is moved onto that end, or refused, by the pin's end test. That end test is ported whole, where the ledger had judged it replaced.
+- **Not ported.**
+  - The pin's `ProjectedIntersect`, `RotatedProjectedIntersect`, `PerspectiveIntersect` and `SignedPivotMinimize`: `global_point_solve` stays `partial`.
+  - The local answer Newton reaches from a guess (`local_point_solve`, and `drop_point` with a guess): the answers are the global ones.
+- **A known limit.** A circle seen down its axis from a point on the axis is as near everywhere. Its `LineFoot` property is zero everywhere, but the search's enclosure of `u · w` does not shrink to the tolerance, so it runs out of budget instead of returning one stretch. The same holds for `Foot` at a circle's centre. It is recorded in coord test gaps. `Curve::invert` answers the nearest of a circle in closed form.
+- **Tests.** `crates/scx-curve/tests/point_solve_truth.rs` has 12 tests against closed forms on circles, lines and the S cubic:
+  - the nearest and the farthest, as a foot or an end;
+  - tied nearest points;
+  - every foot;
+  - the points at a distance;
+  - the points on a point, including an end;
+  - a spline's middle;
+  - the points seen on a ray;
+  - directed nearest, farthest and signed;
+  - projected;
+  - drop point's end choice on a whole circle;
+  - drop point On and Foot.
+  
+  The pin has no unit tests of the global point solve. No tests were removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
