@@ -87,7 +87,8 @@ pub use arc_conversion::{
     ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
 };
 pub use boolean::{
-    Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on, regions_overlap,
+    Atom, Bbox, CHORDED, RegionBooleanError, RegionOp, RegionPiece, boolean, boolean_chorded,
+    point_on, regions_overlap,
 };
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
@@ -95,7 +96,7 @@ pub use bounds::{
 };
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
-pub use erode::{ErodeError, eroded, eroding_copies};
+pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::{Clearance, smooth_joint, walls_apart};

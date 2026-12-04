@@ -20916,3 +20916,22 @@ Pin PR #23061 (`mesh_reduce`). The pin's reducer takes exact repeated facets out
 **Open (record-small, mesh).** `mesh_reconstruction::crossed::*` (9 rows, a block with cylindrical holes that cross, read back from its mesh, #23546): needs `scx_mesh::reconstruct`'s prism, sides and chord-certificate pieces for several axes at once; not started.
 
 **Stale ledger rows left for the app layer.** `cell_grid::voronoi::*` (18 rows) is in SolidCraft's `feature-cell-grid` crate at this pin, not in solidcore; `prism::member::{to_point, to_line, gap_moves, run_on}` (4 rows) is not in the pin tree at all. Both stay `not-ported`; neither is a solidcore function.
+
+## record-small port slice 3 as built (12-04): the region Boolean takes ellipse arcs and cubics (PF1037)
+
+`scx_planar::eroded` (ops slice 8) refused a region with an ellipse arc or a cubic, because the exact region Boolean refuses `GeneralCurve`, while the pin chords such curves and erodes.
+
+**Built.**
+- `scx_planar::boolean_chorded` (new; `boolean` is unchanged and still refuses `GeneralCurve`, so its other callers, in scx-offset, scx-make, scx-boolean and cell grids, see no difference). Each ellipse arc and cubic of an operand is cut as chords (24 to a cubic, 96 to an ellipse's turn, the counts `find_profiles` already uses, from the pin), the arrangement runs on the chords through the same cut, arrange, select and trace as `boolean`, and each stretch of a result loop that lies on chords of one curve is put back as the exact curve between where Newton finds it meets its neighbours: `profiles::exact_loop_on`, the restore step of `find_profiles`, given every chord of both operands. `Region::new` checks each result loop. Operands with only lines and arcs take the same path as `boolean`, result and cost.
+- `RegionPiece::basis`: `None` when exact, `scx_planar::CHORDED` (`Basis::Sampled { owed: Owed::ChordArrangement }`) when a curve was chorded. `scx_planar::Eroded { regions, basis }` is what `eroded` now returns (it was `Vec<Region>`); `regions_overlap` takes the chorded path, so it no longer refuses a curve (it returns a `bool`, so the basis is not reported there; its callers outside scx-planar are one test).
+- `Owed::ChordArrangement`, record tag **125**, source `solidcore::prism::profile::flat_pieces`. Proof owed: a bound of each curve's distance from its chords, so that every crossing and touch of the exact curves, and no other, is one the chords show. A crossing or tangency between two samples of a curve is not seen.
+
+**Mapping.**
+- `prism::profile::regions_overlap` -> `scx_planar::regions_overlap` (whole, now: curves chorded as the pin halves them; the pin's `eps` band is the arrangement's resolution).
+- `surface::mid_sheet::eroding_copies` -> `scx_planar::eroding_copies` (whole; ops slice 8).
+
+**Tests.** `crates/scx-planar/tests/boolean_chorded.rs`: an ellipse cut by a box has the closed-form area `2 (pi/6 + sqrt(3)/4)` to 1e-9 and its curved sides come back as exact ellipse arcs; a cubic cut by a box has the closed-form area 31/18 and the remainder 4.5 - 31/18 in two pieces; a union and a disjoint pair; exact operands report no basis; overlap with a curve; erosion of an ellipse keeps a part (reporting `CHORDED`) and an ellipse thinner than the width wears away whole; the exact `boolean` still refuses by name. `inward_overlap::an_ellipse_is_refused_by_name` is now `an_ellipse_is_read_off_chords` (overlap true with a box it crosses, false with a distant one): on purpose, the refusal is gone from `regions_overlap`. Removed: none other.
+
+**Cost.** `boolean` gains a call layer and one `origins.is_empty()` test in its restore closure; none of its work changes. A chorded case does the arrangement on up to 24 lines for each cubic (96 per ellipse turn) that was one atom before: it ran nowhere before (it refused). Not measured against the pin.
+
+**Sampled.** `scx_planar::boolean_chorded`: `Owed::ChordArrangement`, the ellipse and cubic cases (the tests above, `eroded` of an ellipse). **Solidcore bugs.** None.

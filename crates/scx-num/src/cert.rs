@@ -590,11 +590,20 @@ pub enum Owed {
     /// two-way distance between the candidate and the source enclosed over the whole trim,
     /// not at stations.
     GuidedFit,
+    /// A region Boolean whose operands have an ellipse arc or a cubic (`scx_planar::boolean`,
+    /// row PF1037; the pin's chording of such curves in `prism::profile::flat_pieces`): each
+    /// such curve is cut as chords (24 to a cubic, 96 to an ellipse's turn), the arrangement
+    /// runs on the chords, and each stretch of a result's loop on chords of one curve is put
+    /// back as the exact curve between where Newton finds it meets its neighbours. Owed: a
+    /// bound of each curve's distance from its chords (the flatness of each span, as
+    /// `scx_nurbs::deviation` gives for a curve), so that every crossing and touch of the exact
+    /// curves, and no other, is one the chords show.
+    ChordArrangement,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -645,6 +654,7 @@ impl Owed {
         Self::ConvexFill,
         Self::SeamWinding,
         Self::GuidedFit,
+        Self::ChordArrangement,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -701,6 +711,7 @@ impl Owed {
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
+            Self::ChordArrangement => "ChordArrangement",
         }
     }
 
@@ -799,6 +810,7 @@ impl Owed {
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
             Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
+            Self::ChordArrangement => "solidcore::prism::profile::flat_pieces",
         }
     }
 }
