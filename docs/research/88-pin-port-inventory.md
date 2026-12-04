@@ -23916,6 +23916,49 @@ New: `bad_stretch_asks_are_refused`. No tests were removed.
 **Ledger.** `find_boundary_start_points_under`: still partial (note updated).
 
 **Sampled.** No new site. The answer is the rim step's `Owed::BoundaryCurve`. **Solidcore bugs.** None.
+
+## boolean port slice 6 as built (12-05): #24261 and #24264 (PF71), and the imprint walk at a cone's apex
+
+**Cases.** PF71 holds two pin PRs. #24261: a box filling a trough cut in a cradle, touching
+the trough's bottom, whose edges coincide with the cradle's over part of their length.
+#24264: a through cut whose 3 square tool has a corner on a cone wall's rim, the pin's
+reported script and its sweeps (radii round the rim, five slopes, two ways of writing the 45
+degree ray, a nearly cylindrical wall, a frustum, and a solid cone cut through its apex).
+
+**Pin route.** `boolean::merge::coincident_edges::within` and `joins` unmate edges of the two
+operands that coincide over part of their length and join them again. scx never mates a
+partial run: stage 4's lying pieces cut an operand edge at the other's ends and stage 5
+records the shared piece coincident, so the keys are `replaced`. Their test, the cradle, is
+ported in all four operations.
+
+**As built.** One change in scx: `scx_boolean::imprint` orders the half-edges round a vertex in
+3D, about the surface's normal there. At a cone's apex the inverted foot lies within rounding of
+the apex on one generator, whose normal it took; that normal is square to its generator. Viewed
+along it, a cone steeper than 45 degrees folds, the opposite generator pointing the same way, and
+the walk paired the wrong half-edges (`Defect::Trace`, `Defect::Seeds`: the solid cone cut
+through its apex with the tool in the second or third quadrant). At a vertex that is a pole of
+the face (it carries the face's collapsed edge), the walk now views along the sum of the unit
+normals a little along each half-edge leaving it. Every generator of a convex cone lies behind
+each of its normals, the generator itself excepted, so it lies strictly behind that sum, and the
+generators keep their order round the apex. The pin orders a corner's edge uses in uv
+(`topology::vertexuse::compute_uv_sector`, which reads a vertex on a pole by `is_singularity`
+and steps each curve off it into the face), where the apex is the pole line and each generator
+leaves it at its own u; scx's walk is in 3D, so the view along the sum is its form of that order.
+
+**Result changes.** None in the count files expected (the cone-apex cut is new). #24264: every
+radius at, inside, or past the zone outside the rim builds 128 pi - 9; corners 1e-10 to 1e-6
+outside the rim are refused `ThinnerThanResolution` (PF506). Short of the pin: the slender wall
+(slope 0.01) with the corner 0.3 to 0.03 of the zone inside its rim is `TouchSpread`, the typed
+case ruled 11-30 until merged points record a spread; the pin builds it.
+
+**Tests.** Added: `scx-boolean pf48_49::a_box_filling_a_trough_that_touches_the_bottom_cuts_and_intersects_either_way`;
+`scx-make revolve_sheet_tp::a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_cone_wall_at_any_slope_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body`. None removed.
+
+**Ledger.** `coincident_edges::within`, `joins`, `topology_intersector::p1::MateMap::forget`: not-ported -> replaced. `api_brep::solid_result_holds` stays partial, its note now naming the #24264 tests.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
