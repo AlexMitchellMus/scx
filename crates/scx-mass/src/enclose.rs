@@ -1678,13 +1678,8 @@ impl<'a> Engine<'a, '_> {
             sign: 1.0,
         };
         let c = memo.coeffs(&path, boxed, 1);
-        let [mut u, mut v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
+        let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
         let s = fc.surface();
-        // A cell that seems to cross a line is read with its ranges cut by monotonicity
-        // first, as a span cell is (the pin's `strip_cell_eval`).
-        if crosses(s, Dir::U, u) || crosses(s, Dir::V, v) {
-            (u, v) = memo.tightened(&path, (t0, t1), u, v);
-        }
         // D(t) = S(pcurve(t)) - C(t) in series.
         let diff =
             |memo: &mut Memo<'a>, t: Ivl, n: usize, near: Point2| -> Result<P3<SMALL>, MassError> {
