@@ -6,6 +6,7 @@
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2, ParamShift};
+use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -39,6 +40,58 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
         _ => None,
     };
     arcs.and_then(|a| a.breaks(lo, hi)).unwrap_or_default()
+}
+
+/// A span of `v` this small a part of its face's `v` range is short: far below any feature,
+/// far above the rounding of a trim that runs along a line.
+pub(crate) const SHORT: f64 = 1e-9;
+
+/// The sampled extent of one trim piece in the parameter plane.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Extent {
+    pub(crate) u: (f64, f64),
+    pub(crate) v: (f64, f64),
+}
+
+impl Extent {
+    pub(crate) fn of(points: impl IntoIterator<Item = Point2>) -> Self {
+        let none = (f64::INFINITY, f64::NEG_INFINITY);
+        let grow = |(lo, hi): (f64, f64), x: f64| (lo.min(x), hi.max(x));
+        points
+            .into_iter()
+            .fold(Self { u: none, v: none }, |e, q| Self {
+                u: grow(e.u, q.x),
+                v: grow(e.v, q.y),
+            })
+    }
+}
+
+/// The `v` a face's inner integrals run from, for its trims' `extents`: the lowest `v`, or
+/// the highest break line a [`SHORT`] way above it; zero where no sample is finite.
+///
+/// Both the integral and the enclosure take their base here. Green's theorem holds from any
+/// base where the loops' net `u` winding is zero, which both check, so the choice moves no
+/// parameter and adds no error. A trim along a line rounds to either side of it, and from a
+/// base an ulp below the line every integral has a span of its own up to the line.
+///
+/// The line is taken only where each piece that counts (its `u` moves) runs along it or
+/// stays on or above it: one that rises through it would leave the enclosure a cell across
+/// the line at that end, split down to the last bit.
+pub(crate) fn base_v(s: &Surface, extents: &[Extent]) -> f64 {
+    let lo = extents.iter().fold(f64::INFINITY, |a, e| a.min(e.v.0));
+    let hi = extents.iter().fold(f64::NEG_INFINITY, |a, e| a.max(e.v.1));
+    if !lo.is_finite() {
+        return 0.0;
+    }
+    let near = lo + SHORT * (hi - lo);
+    if !(lo < near && near.is_finite()) {
+        return lo;
+    }
+    let Some(line) = surface_breaks(s, Dir::V, lo, near).last().copied() else {
+        return lo;
+    };
+    let clear = |e: &Extent| e.u.0 >= e.u.1 || line <= e.v.0 || e.v.1 <= near;
+    if extents.iter().all(clear) { line } else { lo }
 }
 
 /// A trim's own breaks strictly inside `(lo, hi)`: a NURBS curve's distinct knots. An angle
@@ -137,6 +190,29 @@ pub(crate) fn crossings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Torus;
+
+    /// The base is the line where the trims run along it or stay above it, and the lowest
+    /// `v` where one that counts rises through it or the line is no rounding away.
+    #[test]
+    fn the_base_is_the_line_a_trim_runs_along() {
+        let mm = Length::from_mm;
+        let t = Torus::new(Frame::WORLD, mm(10.0), mm(3.0), Sense::Forward).unwrap();
+        let s = Surface::Torus(t);
+        let e = |u: (f64, f64), v: (f64, f64)| Extent { u, v };
+        let low = 0.25_f64.next_down().next_down();
+        let along = e((0.0, 1.0), (low, 0.25_f64.next_up()));
+        let top = e((0.0, 1.0), (0.4, 0.4));
+        let side = e((0.0, 0.0), (low, 0.4));
+        assert_eq!(base_v(&s, &[along, top, side]), 0.25);
+        let rising = e((0.0, 0.1), (low, 0.4));
+        assert_eq!(base_v(&s, &[along, top, rising]), low);
+        let below = e((0.0, 1.0), (0.2499, 0.2499));
+        assert_eq!(base_v(&s, &[below, top]), 0.2499);
+        assert_eq!(base_v(&s, &[]), 0.0);
+    }
 
     #[test]
     fn knots_inside_are_distinct() {
