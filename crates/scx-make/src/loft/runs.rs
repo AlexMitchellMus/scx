@@ -106,6 +106,18 @@ pub fn section_runs(
     closed: bool,
     gap: f64,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
+    strip_runs(sections, &[], closed, gap)
+}
+
+/// [`section_runs`] where the open sections are held together at `strips`: for each section the
+/// pieces that start a run there, in order, as many as the others have. Between two of them the
+/// sections are brought to one count of runs as they are between their ends.
+pub(super) fn strip_runs(
+    sections: &[RunSection],
+    strips: &[Vec<usize>],
+    closed: bool,
+    gap: f64,
+) -> Result<Vec<Vec<SectionRun>>, LoftError> {
     let count = |section, count| LoftError::Refused(LoftRefusal::Count { section, count });
     let mut all = sections
         .iter()
@@ -113,13 +125,34 @@ pub fn section_runs(
         .map(|(k, s)| runs_of(k, s, closed, gap))
         .collect::<Result<Vec<_>, _>>()?;
     let most = all.iter().map(Vec::len).max().unwrap_or(0);
-    for (section, runs) in all.iter_mut().enumerate() {
+    for (section, runs) in all.iter().enumerate() {
         if runs.is_empty() || (closed && runs.len() != most) {
             return Err(count(section, runs.len()));
         }
-        while runs.len() < most {
-            halve_longest(runs)?;
+    }
+    let held = strips.iter().map(Vec::len).max().unwrap_or(0);
+    let mut most = 0;
+    for strip in 0..=held {
+        // The runs of the strip after the `most` ones of those before it.
+        let mut own = Vec::with_capacity(all.len());
+        for (k, runs) in all.iter().enumerate() {
+            let next = strips.get(k).and_then(|s| s.get(strip));
+            let before = |r: &&Run| next.is_none_or(|n| r.pieces.first() < Some(n));
+            own.push(runs.iter().skip(most).take_while(before).count());
         }
+        let want = own.iter().copied().max().unwrap_or(0);
+        for (runs, own) in all.iter_mut().zip(own) {
+            if own < want {
+                let after = runs.split_off(most + own);
+                let mut strip = runs.split_off(most);
+                while strip.len() < want {
+                    halve_longest(&mut strip)?;
+                }
+                runs.extend(strip);
+                runs.extend(after);
+            }
+        }
+        most += want;
     }
     smooth_joints(&mut all, closed)?;
     let mut out: Vec<Vec<SectionRun>> = all.iter().map(|_| Vec::with_capacity(most)).collect();
