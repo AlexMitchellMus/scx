@@ -28,6 +28,13 @@
 //! for the vertex it names: the seams that end there, and at the other such ends of the asks,
 //! are turned clear of their faces' features ([`Region::Features`]) and the asks are blended
 //! once more. The seam stays turned here too. The pin builds a corner with the seam in it.
+//!
+//! **A seam that ends near a chain's end** (row `PF39`, [`off_near_ends`]): a closed face
+//! round an end of the chain whose own seam ends within the ask's reach of it, not at an
+//! asked edge's end (a notch cut down from a sphere's flat rim at its seam). The pin's band
+//! runs across that seam, its section's parameter wrapped across it (#23810); scx turns the
+//! seam into the widest gap of its face's features first, decided before the blend, and a
+//! seam ending on the notch's wall moves off it onto the rim's arc.
 
 use std::collections::BTreeMap;
 
@@ -196,6 +203,115 @@ pub(crate) fn off_crowded_ends(
         return None;
     }
     mapped(draft, &joins, asks, cx)
+}
+
+/// [`Off`] for `asks` on `body` where a closed face at the chain has its own seam end
+/// near an end of the chain, before the blend (row `PF39`, the pin's #23810 case: a notch
+/// cut down from a sphere's flat rim at its seam). A seam ends near an end where its
+/// vertex, not itself an end of an asked edge, is within the ask's reach (the zone and its
+/// largest size) of an asked edge's end, on a face round that end (the edge's own, or an
+/// end face, as the notch's wall whose own seam stands beside the end): the blend's band would cross the seam
+/// there, past the chain's end, where the pin wraps its section's parameter across the seam
+/// and scx's trim of the edge beside the end meets the seam's vertex instead of the rail.
+///
+/// Each such seam is turned into the widest gap its face's features leave
+/// ([`Region::Features`]): a seam ending on a notch's wall moves off it onto the rim's arc
+/// there, splitting the arc, so the chain's ends keep only the notch's edges and the seam
+/// meets the chain where a rim's seam always does. An asked arc's ask takes both its
+/// pieces. The seam stays turned, as [`off_crowded_ends`] leaves it. `None` where no seam
+/// ends so, none has room to go, a join would change what is asked or take an edge a
+/// setback of `opts` names, or the draft does not finish: the blend then runs on the body as
+/// given.
+pub(crate) fn off_near_ends(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<Off> {
+    let zone = body.resolution().zone().mm();
+    let ends: Vec<VertexId> = asks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .filter_map(|&e| body.edge(e))
+        .flat_map(Edge::ends)
+        .collect();
+    let mut seams: Vec<FaceId> = Vec::new();
+    for a in asks {
+        let reach = zone + a.size.scale().mm();
+        for edge in a.edges.iter().filter_map(|&e| body.edge(e)) {
+            for v in edge.ends().iter().filter_map(|&v| body.vertex(v)) {
+                let p = v.point();
+                // the faces round the end: the edge's own and its end faces
+                for f in v.edges().flat_map(|x| x.fins().map(|fin| fin.face)) {
+                    if seams.contains(&f) {
+                        continue;
+                    }
+                    let near = seam_ends(body, f).into_iter().any(|w| {
+                        !ends.contains(&w)
+                            && body
+                                .vertex(w)
+                                .is_some_and(|w| (w.point() - p).length() <= reach)
+                    });
+                    if near {
+                        seams.push(f);
+                    }
+                }
+            }
+        }
+    }
+    if seams.is_empty() {
+        return None;
+    }
+    let mut draft = body.edit();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
+    let mut asks = asks.to_vec();
+    let mut turned = false;
+    for f in seams {
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &Region::Features) else {
+            continue;
+        };
+        // a refused turn leaves the draft as it was
+        let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) else {
+            continue;
+        };
+        turned = true;
+        joins.extend(t.joins());
+        if let Some([arc, piece]) = t.split_arc() {
+            for a in &mut asks {
+                if let Some(i) = a.edges.iter().position(|&e| e == arc) {
+                    a.edges.insert(i + 1, piece);
+                }
+            }
+        }
+    }
+    if !turned
+        || joins
+            .iter()
+            .any(|j| opts.setbacks.iter().any(|s| s.edge == j.absorbed))
+    {
+        return None;
+    }
+    mapped(draft, &joins, &asks, cx)
+}
+
+/// The ends of `face`'s own seam edges (each with the face on both its sides), in order.
+fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
+    let Some(f) = body.face(face) else {
+        return Vec::new();
+    };
+    let mut out: Vec<VertexId> = Vec::new();
+    for u in f.record().loops.iter().flat_map(|l| &l.uses) {
+        let Some(x) = body.edge(u.edge) else { continue };
+        if !x.fins().all(|fin| fin.face == face) {
+            continue;
+        }
+        for v in x.ends() {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
 }
 
 /// The turns a single open round takes before it is blended (pin #24782,

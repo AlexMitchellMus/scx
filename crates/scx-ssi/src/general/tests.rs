@@ -479,6 +479,7 @@ mod rim_curves;
 mod rim_point;
 mod rims;
 mod shared;
+mod tangent;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
 #[test]
