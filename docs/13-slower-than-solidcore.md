@@ -270,7 +270,21 @@ stations and spans. Nothing stands out apart from the number of spans.
 **Ideas left** (none tried). The exact rational surface solidcore writes for a round between a plane and a cylinder,
 which has no net to fit. Fewer spans where the centre's ellipse turns sharply.
 
-**Follow-up:** no row yet. The measurements are in research 88, "PF901 group 11 as built".
+**Follow-up:** PF929, the exact rational surface (after parity). The measurements are in research 88, "PF901 group 11
+as built".
+
+### A round whose ball touches beyond a narrow arc (PF900, 2026-12-04)
+
+User instructions of the one call, without reading the case and the checks after it, on branch `pf900`. Solidcore
+builds the call; scx refused it before.
+
+| Call | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `round-slot-back-wall-across-a-rounded-groove-r0-9#25` | 1.835G | 0.001G, refused | 7.31G, built | 4.0 |
+
+It is the slot and the path of the chamfer above, and the same ideas apply.
+
+**Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
 ## Refused cases that cost more than before
 
@@ -315,6 +329,24 @@ first case makes 349 steps where it made 326; the others make 1 to 6 more.
 
 **Follow-up:** PF792 for that, PF755 for a cheaper certificate. The measurements are in research 88, "PF791 as
 built".
+
+### A refused closed saddle, marched knot by knot (PF791, 2026-12-04)
+
+Instructions of the whole case, main 1a6b1c8b4 against ae2b07e8a (PF791 merged).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join` | 2.02G | 57.4G | 28 times |
+
+**Where the time goes.** The march of the rails. The edge is a fitted intersection curve with 6990 knots inside
+the run, and each one now ends a step: 9409 steps where there were 252. The refusal
+(`blend_corner_End(AtSmooth)`) is the same, and comes after the march.
+
+**Ideas left.** Prove one span across several knots of a spine that is smooth enough there. Asking for the corner
+first doesn't work as it is: whether a run vanishes at an end is read from its rails, and some ends of this kind
+are turned into more edges to round, so the refusal isn't settled before the march.
+
+**Follow-up:** PF792. The measurements are in research 88, "PF912 as built".
 
 ### Faces whose edges cross (PF560, 2026-12-04)
 

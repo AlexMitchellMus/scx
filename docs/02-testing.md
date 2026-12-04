@@ -455,10 +455,10 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | Job | What |
 |---|---|
 | `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest` |
-| `tests` | four shards of `cargo xtask tests` (`scx-surface`; `scx-mass`; `scx-ssi` and `scx-record`; `--except` those, which also runs xtask's tests): together exactly what `cargo xtask fast` tests |
+| `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (GitHub's native `ubuntu-24.04-arm` runner). Both legs are hard checks |
-| `difftest` | `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
-| `bench-compile` | with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1) |
+| `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
+| `bench-compile` | on main only: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1) |
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at `../sc-wt/scx-pin`
 holding the public mirror tangency-labs/solidcore at a commit whose tree is the pin's `solidcore/`
@@ -468,7 +468,7 @@ tree (`c5c43059c9`). Its commit hash differs from the pin's, so the recorder's b
 and two derived copies of pin sources). The jobs that check it out: `lint` (its headers check compares
 the derivation records with the pin's files), `difftest` (its tests read the pin's case files) and
 `bench-compile`. The toolchain comes from
-`rust-toolchain.toml`; every job that runs tests installs cargo-nextest (`taiki-e/install-action`, pinned) and runs them with it, wasm32-wasip1 under wasmtime included; `Swatinem/rust-cache` keeps the registry and `target/` (saved on main only; `pin.sh` fixes the pin's file times so cargo keeps its build of the pin).
+`rust-toolchain.toml`; every job that runs tests installs cargo-nextest (`taiki-e/install-action`, pinned) and runs them with it, wasm32-wasip1 under wasmtime included; `Swatinem/rust-cache` keeps the registry and `target/` in the small jobs (not in `tests` and `difftest`, where the dependencies are a few seconds of the build; saved on main only; `pin.sh` fixes the pin's file times so cargo keeps its build of the pin).
 
 ## 9. What replaces the goldens
 

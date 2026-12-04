@@ -21,15 +21,23 @@
 //! join two asks, leaves the body as it was and the blend runs as before.
 //!
 //! Asks on faces with no split seam cost one look at each asked edge's faces' surfaces.
+//!
+//! **A seam that ends where an asked edge ends** (row `PF915`, [`off_crowded_ends`]). The
+//! vertex then has one edge more than the solid needs there, and the blend's end may be
+//! refused as crowded or as running out. The turn is tried only after such a refusal, and only
+//! for the vertex it names: the seams that end there, and at the other such ends of the asks,
+//! are turned clear of their faces' features ([`Region::Features`]) and the asks are blended
+//! once more. The seam stays turned here too. The pin builds a corner with the seam in it.
 
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::seam::{Region, seam_room, turn_seam};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::seam::{Hull, Region, SeamRoom, seam_frame, seam_room, seam_room_beside, turn_seam};
+use scx_brep::{Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, FaceId, VertexId};
 use scx_num::fmath;
 use scx_surface::Surface;
 
+use crate::corner::BlendOptions;
 use crate::plan::BlendAsk;
 
 /// The body with the seams taken off the chains, its changes, and the asks on it.
@@ -58,7 +66,7 @@ pub(crate) fn off_split_seams(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -
     }
     let mut draft = body.edit();
     let mut turned = false;
-    let mut back: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
     for f in faces {
         let Ok(room) = seam_room(body, f, &Region::Loops) else {
             continue;
@@ -67,13 +75,18 @@ pub(crate) fn off_split_seams(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -
             continue;
         };
         turned |= t.carried_whole();
-        for j in t.joins() {
-            back.insert(j.absorbed, j.survivor);
-        }
+        joins.extend(t.joins());
     }
     if !turned {
         return None;
     }
+    mapped(draft, &joins, asks, cx)
+}
+
+/// `draft` finished, and `asks` on it with the edges `joins` joined; `None` where a join
+/// would change what is asked (module docs) or the draft does not finish.
+fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Off> {
+    let back: BTreeMap<EdgeId, EdgeId> = joins.iter().map(|j| (j.absorbed, j.survivor)).collect();
     let survivor = |mut e: EdgeId| {
         while let Some(&s) = back.get(&e) {
             e = s;
@@ -117,6 +130,114 @@ pub(crate) fn off_split_seams(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -
         changes,
         asks: out,
     })
+}
+
+/// [`Off`] for `asks` on `body`, refused at its end `vertex`: the own seam of each closed
+/// face that ends there, and at every other crowded vertex where an asked edge ends, turned
+/// clear of its face's features. `None` where no seam ends at `vertex` or it has nowhere to go:
+///
+/// - no gap that clears both the features of its face and the blend's own band, or an end the
+///   turn cannot carry (its new place is another vertex's too), as [`seam_room_beside`] and
+///   [`turn_seam`] refuse them. The band is what is within an ask's largest size, in angle
+///   about the face's axis, of an asked edge that bounds the face, or of the end of one that
+///   only ends on its boundary. A closed edge is left out, since the seam crosses it wherever
+///   it is;
+/// - a join that would change what is asked, or take an edge a setback of `opts` names.
+pub(crate) fn off_crowded_ends(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    vertex: VertexId,
+    cx: &Cx<'_>,
+) -> Option<Off> {
+    let mut seams = own_seams(body, vertex);
+    if seams.is_empty() {
+        return None;
+    }
+    let ends = asks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .filter_map(|&e| body.edge(e));
+    for v in ends.flat_map(Edge::ends) {
+        // an end that has no seam has three edges
+        if v != vertex && body.vertex(v).is_some_and(|v| v.edges().count() > 3) {
+            for f in own_seams(body, v) {
+                if !seams.contains(&f) {
+                    seams.push(f);
+                }
+            }
+        }
+    }
+    let mut draft = body.edit();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
+    let mut turned: Vec<FaceId> = Vec::new();
+    for f in seams {
+        let Some(band) = band(body, f, asks) else {
+            continue;
+        };
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room_beside(body, f, &band) else {
+            continue;
+        };
+        // a refused turn leaves the draft as it was
+        if let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) {
+            turned.push(f);
+            joins.extend(t.joins());
+        }
+    }
+    if !own_seams(body, vertex).iter().any(|f| turned.contains(f))
+        || joins
+            .iter()
+            .any(|j| opts.setbacks.iter().any(|s| s.edge == j.absorbed))
+    {
+        return None;
+    }
+    mapped(draft, &joins, asks, cx)
+}
+
+/// The faces whose own seam (an edge with the face on both its sides) ends at `v`, in order.
+fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = Vec::new();
+    for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        let mut fins = e.fins();
+        if let (Some(a), Some(b)) = (fins.next(), fins.next())
+            && a.face == b.face
+            && !out.contains(&a.face)
+        {
+            out.push(a.face);
+        }
+    }
+    out
+}
+
+/// The hull on `face`'s [`seam_frame`] of the band of `asks` ([`off_crowded_ends`]).
+fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
+    let f = body.face(face)?;
+    let frame = seam_frame(f.surface(), face).ok()?;
+    let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
+    let corners: Vec<VertexId> = uses()
+        .filter_map(|u| body.edge(u.edge))
+        .flat_map(Edge::ends)
+        .collect();
+    let zone = body.resolution().zone().mm();
+    let mut hull = Hull::new();
+    for a in asks {
+        let reach = zone + a.size.scale().mm();
+        for e in a.edges.iter().filter_map(|&e| body.edge(e)) {
+            let ends = e.ends();
+            if uses().any(|u| u.edge == e.id()) {
+                if ends[0] != ends[1]
+                    && let EdgeShape::Curve { curve, interval } = e.shape()
+                {
+                    hull.add_curve(&frame, curve, *interval, reach);
+                }
+                continue;
+            }
+            for v in ends.iter().filter(|v| corners.contains(v)) {
+                hull.add_points(&frame, &[body.vertex(*v)?.point()], reach);
+            }
+        }
+    }
+    Some(hull)
 }
 
 /// The faces whose split seam meets a short piece of the chain (module docs), in order.

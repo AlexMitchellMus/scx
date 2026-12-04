@@ -893,12 +893,52 @@ pub fn blend_with(
     crate::law_split::zero_ends(body, asks)?;
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
-    let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
-        return blend_placed(body, asks, opts, cx);
+    if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
+        return blend_off(off, opts, 0, cx);
+    }
+    let before = cx.scratch.charged();
+    let first = blend_placed(body, asks, opts, cx);
+    // an end refused as crowded or as running out, where a closed face's own seam ends:
+    // blended once more with such seams turned away, on what the first blend left of the
+    // budget, and if that is refused too the first refusal stands (row `PF915`)
+    let Err(
+        InsertError::Crowded { vertex }
+        | InsertError::ViaSetback {
+            vertex,
+            why: SetbackWhy::Crowded,
+            ..
+        }
+        | InsertError::Corner {
+            vertex,
+            kind: CornerKind::End(EndKind::RunsOut),
+        },
+    ) = first
+    else {
+        return first;
     };
+    let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx) else {
+        return first;
+    };
+    let mut budget = cx.budget();
+    budget.charge(cx.scratch.charged().saturating_sub(before))?;
+    let spent = budget.used();
+    match cx.metered(&mut budget, |cx| blend_off(off, opts, spent, cx)) {
+        Err(e) if !matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => first,
+        done => done,
+    }
+}
+
+/// The blend of a body with seams turned off its asks, `work` spent before, its changes told
+/// from the body the seams were turned on.
+fn blend_off(
+    off: crate::seam_pieces::Off,
+    opts: &BlendOptions,
+    work: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, done.report.work);
+    let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
         done: Done::new(done.body, changes, report),
         made,
@@ -1204,9 +1244,9 @@ fn turned_over_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let Some(turns) =
-        crate::mixed::turned_over(body, asks, &mut budget, cx.stop).map_err(InsertError::Plan)?
-    else {
+    let turns = crate::mixed::turned_over(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
     in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
@@ -1236,9 +1276,9 @@ fn crossing_ends_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let Some(turns) = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop)
-        .map_err(InsertError::Plan)?
-    else {
+    let turns = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
     match in_turns(body, asks, &turns, budget.used(), opts, cx) {
@@ -2002,6 +2042,9 @@ fn flattened(
     }
 }
 
+/// One blend of `asks` on `body`. Its work is noted on the scratch
+/// ([`scx_brep::op::Scratch::note_charged`]) however it ends, for a blend tried again on the
+/// rest of the same budget.
 fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2009,15 +2052,29 @@ fn blend_once(
     cx: &mut Cx<'_>,
     choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
+    let mut budget = cx.budget();
+    let done = blend_metered(body, asks, opts, cx, choice, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    done
+}
+
+/// [`blend_once`] on `budget`.
+fn blend_metered(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    choice: &mut Choice,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let mut budget = cx.budget();
-    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), &mut budget, cx.stop)
+    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), budget, cx.stop)
         .map_err(InsertError::Plan)?;
     choice.note(&plan);
-    let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
+    let plan = across_seams(body, asks, plan, tolerance, choice, budget, cx.stop)?;
     choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
     choice.note_routes(&routes);
@@ -2025,37 +2082,30 @@ fn blend_once(
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
-    let with = crate::flat::corner_flats(body, &plan, &routes, &mut budget, cx)?;
+    let with = crate::flat::corner_flats(body, &plan, &routes, budget, cx)?;
     let first_flat = plan
         .corners()
         .iter()
         .zip(&routes)
         .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
     if let Some(vertex) = first_flat
-        && let Some(done) = flattened(body, asks, vertex, &with, opts, &budget, cx)?
+        && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
     {
         return Ok(done);
     }
     // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
     // routed path refuses, built in two passes, the convex round first; where it does not
     // build, the refusal stands
-    let cusps = crate::rollover::cusp::cusps(
-        body,
-        &plan,
-        asks,
-        &routes,
-        tolerance.mm(),
-        &mut budget,
-        cx.stop,
-    )?;
+    let cusps =
+        crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
     let mut refused = None;
     if !cusps.is_empty() {
-        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)? {
+        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, budget, cx)? {
             Rolled::Built(made) => return Ok(*made),
             Rolled::Refused(why) => refused = why,
         }
     }
-    passes(body, &plan, &routes, asks, opts, cx, choice, &mut budget)
+    passes(body, &plan, &routes, asks, opts, cx, choice, budget)
         .map_err(|e| e.after_rolling(refused))
 }
 
