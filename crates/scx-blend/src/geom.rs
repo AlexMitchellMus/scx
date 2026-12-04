@@ -1013,12 +1013,13 @@ enum EndAt {
 
 #[allow(clippy::too_many_arguments)]
 /// The end faces a round's cut crosses in turn, from rail 0's end to rail 1's, and the edges
-/// each next two share: two faces (row `BL14h`), or three or four where a rail runs past its
-/// end face onto the face beyond (row `BL16-cove`).
+/// each next two share: two faces (row `BL14h`), three or four where a rail runs past its
+/// end face onto the face beyond (row `BL16-cove`), and the faces round the far vertex of a
+/// shared edge the cuts meet past (row `PF1003`), up to [`CHAIN`].
 #[derive(Clone, Copy)]
 struct Chain {
-    faces: [FaceId; 4],
-    edges: [EdgeId; 3],
+    faces: [FaceId; CHAIN],
+    edges: [EdgeId; CHAIN - 1],
     /// How many of `faces` are the chain's.
     n: usize,
 }
@@ -1026,9 +1027,11 @@ struct Chain {
 impl Chain {
     /// Two end faces meeting along `x`.
     const fn two(faces: [FaceId; 2], x: EdgeId) -> Self {
+        let mut all = [faces[1]; CHAIN];
+        all[0] = faces[0];
         Self {
-            faces: [faces[0], faces[1], faces[1], faces[1]],
-            edges: [x; 3],
+            faces: all,
+            edges: [x; CHAIN - 1],
             n: 2,
         }
     }
@@ -1036,7 +1039,7 @@ impl Chain {
     /// The end faces of [`crate::corner::end_chain`].
     fn of(faces: &[FaceId], edges: &[EdgeId]) -> Option<Self> {
         let n = faces.len();
-        if !(2..=4).contains(&n) || edges.len() + 1 != n {
+        if !(2..=CHAIN).contains(&n) || edges.len() + 1 != n {
             return None;
         }
         let mut chain = Self::two([*faces.first()?, *faces.get(1)?], *edges.first()?);
@@ -1054,6 +1057,10 @@ impl Chain {
         self.edges.get(..self.n - 1).unwrap_or(&self.edges)
     }
 }
+
+/// The most end faces a [`Chain`] holds: a vertex the cuts pass with more faces round it is
+/// refused as before ([`GeomError::Crossing`]).
+const CHAIN: usize = 8;
 
 /// An end faces' shared edge readied to cross a round ([`Ctx::crossed`]).
 struct Crossed {
@@ -1097,7 +1104,7 @@ struct ShortRail {
 
 impl Crossed {
     /// The crossing of the round `surface` (over `on`) nearest `mid`, an away edge's on the
-    /// edge before one past it; `None` for none.
+    /// edge before one past it, and its parameter on the edge's curve; `None` for none.
     fn nearest(
         &self,
         cx: &Ctx<'_>,
@@ -1105,7 +1112,7 @@ impl Crossed {
         on: &Extent2d,
         mid: Point3,
         budget: &mut Budget,
-    ) -> Result<Option<Point3>, GeomError> {
+    ) -> Result<Option<(f64, Point3)>, GeomError> {
         let crossing = GeomError::Crossing {
             edge: cx.edge(),
             other: self.x,
@@ -1124,7 +1131,7 @@ impl Crossed {
             SurfaceError::Stopped => GeomError::Stopped,
             _ => crossing,
         })?;
-        let mut best: Option<(bool, f64, Point3)> = None;
+        let mut best: Option<(bool, f64, f64, Point3)> = None;
         for h in hits {
             // a run along the round is no crossing: the end is not two cuts
             let CurveSurfaceHit::Point {
@@ -1164,11 +1171,30 @@ impl Crossed {
                 }
                 let d = (point - mid).length();
                 if best.is_none_or(|b| (past, d) < (b.0, b.1)) {
-                    best = Some((past, d, point));
+                    best = Some((past, d, t, point));
                 }
             }
         }
-        Ok(best.map(|b| b.2))
+        Ok(best.map(|b| (b.2, b.3)))
+    }
+
+    /// Whether crossing `hit` (`None`: none in reach) of this edge, at the round's end
+    /// vertex, lies past its end `far` (0 its start) by more than `reach`: the cuts meet beyond
+    /// that vertex (row `PF1003`).
+    fn passed(&self, hit: Option<(f64, Point3)>, far: usize, reach: f64) -> bool {
+        let Some((t, p)) = hit else {
+            return true;
+        };
+        let beyond = if far == 0 {
+            t < self.interval.min()
+        } else {
+            t > self.interval.max()
+        };
+        beyond
+            && self
+                .tips
+                .get(far)
+                .is_some_and(|w| (p - *w).length() > reach)
     }
 }
 
@@ -2178,7 +2204,7 @@ impl Ctx<'_> {
             .crossed(*x, q)
             .and_then(|x| x.nearest(self, surface, re, mid, budget));
         let p = match met {
-            Ok(Some(p)) => p,
+            Ok(Some((_, p))) => p,
             Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
             Ok(None) | Err(_) => return Ok(false),
         };
@@ -2350,22 +2376,23 @@ impl Ctx<'_> {
                         budget,
                     )?,
                 },
-                EndAt::Cuts(vertex, chain) => FaceEnd::Cuts {
-                    vertex,
-                    edges: chain.edges().into(),
-                    faces: chain.faces().into(),
-                    cuts: self
-                        .round_cuts(
-                            &surface,
-                            round_box(&rails).as_ref(),
-                            &rails,
-                            end,
-                            &chain,
-                            budget,
-                        )?
-                        .into_boxed_slice(),
-                    spoke: None,
-                },
+                EndAt::Cuts(vertex, chain) => {
+                    let (cuts, chain) = self.round_cuts(
+                        &surface,
+                        round_box(&rails).as_ref(),
+                        &rails,
+                        end,
+                        &chain,
+                        budget,
+                    )?;
+                    FaceEnd::Cuts {
+                        vertex,
+                        edges: chain.edges().into(),
+                        faces: chain.faces().into(),
+                        cuts: cuts.into_boxed_slice(),
+                        spoke: None,
+                    }
+                }
                 EndAt::Spoke(vertex, f, at) => {
                     self.round_spoke(&surface, &rails, end, vertex, f, at, budget)?
                 }
@@ -2895,7 +2922,10 @@ impl Ctx<'_> {
     /// to `P` and rail 1's face's from `P` to rail 1's end. Three faces (row `BL16-cove`)
     /// cross at two such points, the middle face's cut between them. Cuts that meet on the
     /// round's continuation past a rail are refused ([`GeomError::Crossing`]) where one comes
-    /// back over a rail ([`Ctx::clear_of_rails`]).
+    /// back over a rail ([`Ctx::clear_of_rails`]). Where the cuts meet past the far vertex
+    /// of a shared edge at the round's end vertex, the faces round that vertex take the
+    /// edge's place (row `PF1003`, [`Ctx::round_far`]). The chain cut is returned with the
+    /// cuts.
     fn round_cuts(
         &self,
         surface: &Surface,
@@ -2904,8 +2934,9 @@ impl Ctx<'_> {
         end: usize,
         chain: &Chain,
         budget: &mut Budget,
-    ) -> Result<Vec<(FaceId, Rib)>, GeomError> {
+    ) -> Result<(Vec<(FaceId, Rib)>, Chain), GeomError> {
         budget.charge(1)?;
+        let given = (surface, re);
         let e = self.edge();
         let faces = chain.faces();
         let general = GeomError::RibNeedsGeneral {
@@ -2955,20 +2986,43 @@ impl Ctx<'_> {
                 }
             }
         }
+        // the cuts meet past the far vertex of a shared edge at the round's end vertex, or
+        // nowhere in reach of it (row `PF1003`): the edge lies inside the round, and the cut
+        // crosses the faces round that vertex in its place, as the pin's insertion cuts the
+        // round by every face it crosses. Their edges are away from the corner, so this is
+        // asked once. Where those cuts are not made either, the end is answered as before
+        let reach = 4.0 * self.tol + self.run.bound();
+        for (i, (b, a)) in best.iter().zip(&along).enumerate() {
+            if a.away {
+                continue;
+            }
+            if let Some((far, w)) = self.far_end(a.x)
+                && a.passed(*b, far, reach)
+                && let Some(round) = self.round_far(chain, i, w)
+            {
+                match self.round_cuts(given.0, given.1, rails, end, &round, budget) {
+                    Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
+                    Err(_) => break,
+                    cut => return cut,
+                }
+            }
+        }
         // the points the cut runs through in turn: rail 0's end, each crossing, rail 1's end
         let mut at = Vec::with_capacity(best.len() + 2);
         at.push(q[0]);
         for (b, a) in best.iter().zip(&along) {
-            at.push(b.ok_or(GeomError::Crossing {
-                edge: e,
-                other: a.x,
-            })?);
+            at.push(
+                b.ok_or(GeomError::Crossing {
+                    edge: e,
+                    other: a.x,
+                })?
+                .1,
+            );
         }
         at.push(q[1]);
         // an edge crosses at a rail's end: that rail's face is left whole, the next cut
         // runs from the rail's end (row `BL14j`; the pin's cap on the face that holds both);
         // a crossing at a rail's end it does not neighbour is no chain
-        let reach = 4.0 * self.tol + self.run.bound();
         let near = |p: Point3| q.map(|q| (q - p).length() <= reach);
         let last = along.len();
         for (j, a) in along.iter().enumerate() {
@@ -2993,7 +3047,7 @@ impl Ctx<'_> {
         // the one cut may run past its face onto the face's surface: the pin's Nx1 end
         // extends the end face to cover the round (row `BL62`)
         if let [(f, _)] = pieces[..] {
-            return Ok(vec![(
+            let one = vec![(
                 f,
                 self.cut_between(
                     surface,
@@ -3005,7 +3059,8 @@ impl Ctx<'_> {
                     self.march(),
                     budget,
                 )?,
-            )]);
+            )];
+            return Ok((one, *chain));
         }
         let n = pieces.len();
         let mut out = Vec::with_capacity(n);
@@ -3028,7 +3083,7 @@ impl Ctx<'_> {
             ));
         }
         let mut between = true;
-        for &p in best.iter().flatten() {
+        for &(_, p) in best.iter().flatten() {
             between = between && self.between(p, rails, budget)?;
         }
         if !between && !self.clear_of_rails(&out, rails, end, budget)? {
@@ -3037,7 +3092,76 @@ impl Ctx<'_> {
                 other: chain.edges[0],
             });
         }
-        Ok(out)
+        Ok((out, *chain))
+    }
+
+    /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
+    /// one end on it.
+    fn far_end(&self, x: EdgeId) -> Option<(usize, VertexId)> {
+        let ours = self.body.edge(self.edge())?.ends();
+        match self.body.edge(x)?.ends() {
+            [a, b] if ours.contains(&a) && !ours.contains(&b) => Some((1, b)),
+            [a, b] if ours.contains(&b) && !ours.contains(&a) => Some((0, a)),
+            _ => None,
+        }
+    }
+
+    /// `chain` with its `i`th edge, which ends at `w`, replaced by the faces round `w` between
+    /// the edge's two faces and the edges between them in turn (row `PF1003`,
+    /// [`crate::corner::faces_round`]); `None` where `w` has no such walk, a face would be
+    /// met twice, or the chain would pass [`CHAIN`].
+    fn round_far(&self, chain: &Chain, i: usize, w: VertexId) -> Option<Chain> {
+        let x = *chain.edges().get(i)?;
+        let (f, g) = (*chain.faces().get(i)?, *chain.faces().get(i + 1)?);
+        let mut others: Vec<EdgeId> = self
+            .body
+            .vertex(w)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&o| o != x)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        let (path, _) = crate::corner::faces_round(self.body, &others, [f, g])?;
+        if path.iter().any(|p| chain.faces().contains(p)) {
+            return None;
+        }
+        // the edge at `w` between each next two faces of the walk, `f` first and `g` last
+        let walk: Vec<FaceId> = core::iter::once(f)
+            .chain(path.iter().copied())
+            .chain(core::iter::once(g))
+            .collect();
+        let mut between = Vec::with_capacity(walk.len() - 1);
+        for pair in walk.windows(2) {
+            let &[a, b] = pair else { return None };
+            let mut on = others.iter().filter(|&&o| {
+                self.body.edge(o).is_some_and(|e| {
+                    let fs: Vec<FaceId> = e.fins().map(|fin| fin.face).collect();
+                    fs.len() == 2 && fs.contains(&a) && fs.contains(&b)
+                })
+            });
+            let (Some(&o), None) = (on.next(), on.next()) else {
+                return None;
+            };
+            between.push(o);
+        }
+        let faces: Vec<FaceId> = chain
+            .faces()
+            .get(..i)?
+            .iter()
+            .copied()
+            .chain(walk)
+            .chain(chain.faces().get(i + 2..)?.iter().copied())
+            .collect();
+        let edges: Vec<EdgeId> = chain
+            .edges()
+            .get(..i)?
+            .iter()
+            .copied()
+            .chain(between)
+            .chain(chain.edges().get(i + 1..)?.iter().copied())
+            .collect();
+        Chain::of(&faces, &edges)
     }
 
     /// Whether no one of `cuts`, which meet past a rail, crosses a rail's kept
@@ -3959,13 +4083,13 @@ impl Ctx<'_> {
                         face: chain.faces[0],
                     };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
+                    let (cuts, chain) =
+                        self.round_cuts(&net, Some(&re), &rails, end, &chain, budget)?;
                     FaceEnd::Cuts {
                         vertex,
                         edges: chain.edges().into(),
                         faces: chain.faces().into(),
-                        cuts: self
-                            .round_cuts(&net, Some(&re), &rails, end, &chain, budget)?
-                            .into_boxed_slice(),
+                        cuts: cuts.into_boxed_slice(),
                         spoke: None,
                     }
                 }
