@@ -14587,3 +14587,61 @@ The round is as on main: this branch changes nothing in the blend. It was 159.4G
 **Sampled.** `Owed::MovedRound` (record number 103), at `scx-offset` `moved_round.rs`: the net's distance from the moved round, and the round's freedom from folds, read at points. Solidcore bugs: `bug:chord-round-low-volume`.
 
 **Open.** The proof above. PF918 (a G2 round). PF908 (`Offset::new` refuses the half round as `Collapses`, wrongly). The blend's own cost, PF743.
+
+## PF901 group 9 as built (2026-12-04)
+
+The ledge Roll-over (solidcore #10876 and #16286): `10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3`. A convex round `B1` ends square on its end face `E` at a cliff, and the concave round `B2`, between `E` and the plane `T` both are cut from, rolls over it.
+
+**What was wrong.** Two things. `B1` alone was refused: its end on the bore was given a straight side, which is off the cylinder. And nothing took the corner of both in two passes.
+
+**What was built.**
+
+1. *The end on a bore.* The end cap's side on a cylinder that the cap's plane cuts square to its axis is the arc it cuts (`insert.rs` `spoke`). An oblique plane cuts an ellipse, which isn't built: the end stays a typed refusal (`InsertError::Loop`), tested.
+2. *The classification* (`rollover/ledge.rs` `ledge`), in the table below. The corner then takes the cusp's two passes (`cusp::roll`).
+3. *The cap is merged into `E`* (`level`). The first pass ends `B1` in `E`'s plane, beyond `E`'s boundary, as a cap beside it. Where two links of a concave chain meet and the faces beside them are planes split by an unasked edge, the later face is proved within the approximation tolerance of the other's plane over its box, rewritten on it and merged. A merge that isn't exact isn't made.
+
+**No second chain code was needed.** The plan was to widen `rollover::concave` from one cylinder to a chain of a line and an arc. With the cap merged, the ordinary pass builds the chain exactly: a cylinder and a torus about `B1`'s axis, ended by the cliff's faces. `concave.rs` is untouched, and so are its bodies.
+
+**The pin's conditions.** `classify_roll_over` (`rollover.rs:133`) against ours. The tests move one thing at a time off a stair that rolls over.
+
+| The pin | Ours | The test that just fails it |
+|---|---|---|
+| a Mixed ring of four edges, not both chamfers | `mixed_ring`, with `beyond` | covered by the cusp's ring of three |
+| the seam is tangent at V, within 10° | `tangent_at(seam)` | the riser's wall leans 9.9° (passes), 10.1° (fails) |
+| the edge beyond isn't tangent at V | `tangent_at(rim)` | none: follows from the others, since `E` is square to `B1`'s edge and the face beyond is smooth with `F1`, which holds that edge |
+| the edge beyond isn't concave | `character(rim)` | none, for the same reason |
+| `T` is a plane | `mixed_ring` | the slab's top is a cylinder |
+| `E` is a plane | `square` | the riser's front is a cylinder |
+| `B1`'s edge is a line | `straight`, which also takes a net proved a line within the tolerance | the slab's wall is a cylinder about an upright axis |
+| `E`'s normal is along `B1`'s edge, within 10° | `square` | the front leans 9.9° (passes), 10.1° (fails) |
+| `F1` is a plane, or a cylinder along `B1`'s edge | `ruled_along` | the slab's wall is a cone |
+
+In its `blend.rs` `roll_over` the pin also refuses a concave chain that doesn't meet the cliff and concave rounds of different sizes. Ours refuses the second the same way. For the first there is no separate test: the second pass builds or refuses, and the refusal carries its cause (`Unrolled { why: Concave }`).
+
+**Volumes.** scx 43913.831957 on the corpus case, the closed form 43913.83195727927 and the pin 43913.831957. The closed form (the bore's section by Green's theorem, the arc's sweep by Pappus) also holds at r 0.1, 0.5 and 2 in `tests/ledge.rs`. All pass the full check.
+
+**Topology.** The pin's body keeps an edge from the first pass's end W to the cliff point S, between two pieces of the bore's wall. Ours has no vertex at W: the bore's seam with the flat wall is one edge from its far end to S, and S has three edges. The solid is the same.
+
+**Order.** Both edges in one ask, in either order, as one ask each, and the chain as its own later feature on `B1`'s body give the same solid (`a_ledge_rolls_over_alike_in_any_order`). The concave edge first and the convex one later is refused, as the pin refuses it.
+
+**Where the roll-over doesn't build.** On the stair of four edges with equal rounds of 1 the torus's rail leaves `E` above the corner. Both kernels' second pass refuses. The pin then refuses the corner. scx keeps the answer its ordinary pass gave: `B1` ends on `B2`, at 3000 + (1 - π/4)(10 r2² - (10 - r2) r1²), which is right and is tested.
+
+**Every row.** In the fillets group the corpus row above is the only one that changes, from `unsupported End(AtSmooth)` to built. `blend_replay`'s outcomes are the same. Step 1 changes or builds no other corpus case.
+
+**Tests.** Added: `a_ledge_fails_each_of_the_pin_s_conditions_alone` and the five of `tests/ledge.rs`. The pin's, in `tests/pin_move_pm1_8c.rs`: `a_ledge_twin_of_four_edges_rolls_over_in_one_call` (it was ignored as Open), `a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round`, `a_ledge_twin_whose_roll_over_does_not_build_keeps_its_answer`, `a_stair_whose_riser_overhangs_the_wall_is_not_rolled_over`, `an_oversized_ledge_chain_keeps_its_refusal`, `a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal`, `a_pocket_floor_with_rounded_corners_is_rounded_as_before`. `a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split` stays ignored, for the split at C. Not ported: three that read the kernel session's own state (`only_an_overflow_across_the_cliffs_rim_at_v_is_the_roll_overs`, `only_the_corner_at_v_looks_across_the_cliffs_seam`, `only_the_ledges_chain_is_the_roll_overs_second_pass`), a mass test (`the_ledge_operand_asked_below_its_strips_ends_at_its_floor`) and one of `without_splits_at_picks`, which scx doesn't have (`a_seam_from_a_corner_that_keeps_its_splits_stays_where_the_other_end_s_come_out`). None removed.
+
+**Cost** (instructions, the op alone, group 8 against this).
+
+| | before | after | solidcore's op | ratio |
+|---|---|---|---|---|
+| `10876 r0-5 #3` | 0.061G refused | 0.852G built | 6.058G | 0.14 |
+| the fillets group but for that row, 331 cases | 943.376G | 943.223G | | x1.000 |
+| `blend_replay`, 79 groups | 265.542G | 265.480G | | x1.000 |
+| scx-blend's unit tests, 80 to 81 | 9.100G | 9.370G | | x1.030 |
+| scx-blend's `tests/all.rs`, 481 to 493 run | 5465.7G | 5518.8G | | x1.010 |
+
+The classification costs the calls that don't use it nothing that shows: the largest rises are `20531 round cone end, 10 degree ring` (0.441G to 0.451G, x1.022) and `2708 angled ends` (1.862G to 1.892G, x1.016). The test programs' rise comes with the twelve tests now run and the new unit test.
+
+**Open.** An end cut obliquely on a bore (an ellipse). The corner of three picks that loses its split (#25385).
+
+**Sampled.** No new site and no new tag. Solidcore bugs: none.
