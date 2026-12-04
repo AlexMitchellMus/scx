@@ -17168,3 +17168,23 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 - `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF982 as built (2026-12-04): a line rim between two other faces
+
+**Cause.** At the end of a line rim between two other faces (the side turning into a round, the top bending down, both tangent at the vertex) scx capped the blend: `plan::end_at` read the end as `AtSmooth` wherever the edge past the vertex ran on smoothly (an exact ellipse under a bend of 10), and `free_cap` (BL14i, BL38a) took the two-end-face end with a curved end face where it was read `OnEndFace` (a fitted edge under a bend of 30). The pin does neither. Its `continuing_edges` (blend_corner/end.rs) takes an edge run on only `along_its_face`, sharing a face with the blended edge; and its nx1 end (`make_nx1_corner_topology`, `finish_nx1_end`) with both side edges the same, bending as the round's edge does or smooth, runs the blend on and cuts it by both end faces (BL14h's corner, the "same sides" rule recorded under PF923).
+
+**Built.** One reading of the pin's rule, used by both paths. `plan::Corner` keeps, at an `OnEndFace` end of one round between two end faces, each support with whether its side edge is the same (`same_sides`: the side edge tangent to the support's end face at the vertex, or meeting it sharply as the round's edge does); `Corner::same_side` and `both_sides_same` read it. `free_cap` declines the end where both sides are the same, so it goes to BL14h's two-end-face cut; `corner::caps_on_cliff_face` (PF923) reads `same_side` instead of working the sides out again. The fact names the supports, not a cap face, so a cap merged into the wall (PF934) reads it the same. `plan::end_at` takes `AtSmooth` only where the edge run on shares a face with the round's (`shares_face`, the pin's `along_its_face`).
+
+**Removed on purpose.** `corner.rs`'s exception that capped a plane round of a ball round at a smooth vertex where no face is shared (`|| (ball_round && plane_round)`, with its `along` closure). It held the bar bent past its round end (`bend_ends::a_rim_that_runs_on_between_other_faces_ends_as_it_did`) to a cap, (9, 18, 11) and 50 sections off; the pin runs that blend on and cuts it, (8, 17, 11) under a bend of 30, (9, 19, 12) under 10. The test is replaced by `a_rim_that_runs_on_between_other_faces_is_cut_past_the_vertex` at the pin's volumes.
+
+**PF840's `crossed` fix.** With the end cut by both faces, the round's cut by the bent top under a bend of 10 was taken behind the vertex (19.161 for the pin's 20.839): where the shared edge runs on smoothly from the round's edge, `geom::crossed` now searches only past that vertex, as PF840 does on the arc rim.
+
+**Tests** (`bend_ends`). `a_line_rim_between_other_faces_is_cut_past_the_vertex`: bends 30 and 10, chamfer and round of 0.5, 1, 2 and 3, as is, mirrored and turned, Solid, contract, counts (9, 21, 14), the pin's volume to 1e-9 of the part's; the pin's volume is checked against the rim's 40 sections plus `run_on`, an independent column quadrature of the piece run on past the vertex, to 1e-5. The bar's test the same over 50 sections, sizes 0.5, 1 and 3. `a_smooth_end_between_other_faces_takes_no_cap`: the arc rim then a line, outer refused (`EndFaces`; the pin refuses it too, `TrimLeaks`); inner built at the pin's volumes to 2e-5 (chamfer 1, round 1 and 2). Moved off the axes, a round's two end ribs at the run-on's tangent ends are sampled (`RibTangentEnd`), off the pin by up to 6e-10 of the part.
+
+**Left.** The inner arc rim then a line, chamfer of 2: the pin takes off 92.389288311; scx refuses the run-on's end as `Crowded`. Asserted as a refusal in the test above.
+
+**Corpus.** No row moves in fillets, blend replay or defeature replay (count files compared row by row).
+
+**Cost** (`instructions:u`, op only, size 1, one pinned core, best of 3; branch, main, pin, in millions). Line rim, bend 30: chamfer 102.5, 63.5, 248.5; round 213.2, 64.5, 2789.9. Bend 10: chamfer 61.3, refused 59.0, 44.7 (1.37x the pin); round 71.3, 61.9, 2784.0. Bar, bend 30: chamfer 175.2, 65.4, 1800.2; round 426.8, 66.3, 4607.8. Bend 10: chamfer 63.0, refused 60.7, 43.5 (1.45x the pin); round 72.8, 63.6, 2750.5. Above main because main capped where the pin runs on and cuts; every case is within 1.5x the pin. Corpora (`case-cost.sh`, main 6ee72423 against this branch, 980 cases): total 6560.4 to 6560.2 Ginstr, no case over 1.2x and no refused case up more than 2%.
+
+**Sampled.** `RibTangentEnd` at the run-on's two tangent end ribs of a round, moved off the axes (an existing tag). **Solidcore bugs.** None new.
