@@ -627,12 +627,14 @@ fn traced_off(
         Err(
             first @ (TraceError::Station { edge, .. }
             | TraceError::Folds { edge, .. }
-            | TraceError::Stalled { edge, .. }),
+            | TraceError::Stalled { edge, .. }
+            | TraceError::StartsOutside { edge, .. }),
         ) if past.is_empty() && centre::may_hold(body, edge) => first,
         trace => return (trace, off),
     };
-    // where a plane square to an edge misses the ball's centre, the whole chain once more on its
-    // centre conics ([`centre`]), kept where its balls meet at the joins; else the first error
+    // where a plane square to an edge misses the ball's centre, or holds a ball whose foot is
+    // beyond the arc (row `PF900`), the whole chain once more on its centre conics ([`centre`]),
+    // kept where its balls meet at the joins; else the first error
     let (again, again_off) = go(true, budget);
     let joined = again.and_then(|t| {
         centre::joined(body, chain, t.runs(), tolerance.mm(), budget).map(|ok| ok.then_some(t))
