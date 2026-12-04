@@ -13951,3 +13951,33 @@ Two rows the fix doesn't reach (`report-round-branch-tube-under-flange-ledge#20`
 
 **Sampled.** None new, two fewer. Solidcore bugs: none.
 
+
+## PF605, the join, as built (12-04)
+
+The stray vertices of the stepped boss, the part of PF740 and PF605 that is not a tie. The ties themselves are still open, as PF605.
+
+**Cause.** Two tops up to a resolution (1e-5) apart are joined to one. An edge of the joined top that came from the other height is then up to a resolution off its plane and has no exact pcurve. `join_edges` removes a vertex in the middle of a straight run, but `apply_join` wrote the whole face again with exact pcurves, so it was refused (`NeedsFit`) for an edge the join does not touch, and the vertex stayed.
+
+**Fix.** The rewrite starts from what the face holds: `Draft::kept_uses` (new, `scx-brep/src/pcurve.rs`) takes each curve use's pcurve, interval and recorded bound as they are, and `apply_join` resolves only the joined edge's uses. `join_edges` changes no face's surface, so a kept pcurve is always kept on the surface it was made for, and its bound is carried unchanged. A pole's use is still made from its neighbours. No limit moved.
+
+**The stepped boss**, two bosses side by side on a slab, one a step higher, 576 rows: steps about 0.5, 1 and 2 resolutions and 1e-12 to 1e-2 either side of each, upright and turned, high or low first, operands swapped (`zone_apart.rs`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`).
+
+- Under one resolution: 11 faces, 24 edges, 16 vertices, no stray vertex. Over it: 13, 30, 20, exact. Every built row passes the full contract.
+- 28 rows are still refused, `Defect(Trace)`: the turned ones within 1e-9 of one resolution. They are PF605's, and the test counts them. The pin builds the one it was asked, exactly one resolution, with both tops.
+- A joined top's volume is checked upright only. Turned, its faces are not exactly planar and the volume's own bound is too wide to say (PF783).
+
+**Where the pin is better.** At a step of one resolution the pin keeps two tops and its volumes are exact. Ours joins them, and is off by up to 4e-5 mm^3: 1e-8 of the solid and 2 to 3e-8 of its shells. The pin's own test allows 1e-8, so ours does not meet it. `a_boss_stepped_by_the_zone_stays_solid` runs now (it was ignored), but held to the step times the area that moves, not to the pin's 1e-8. Where we join is not moved (ruled 12-04).
+
+**What else changes.** Nothing recorded: the booleans and offset count files, recorded again on this branch, are the same to the byte, and no case of the fillets, booleans or blend_replay corpora changes between built and refused.
+
+**Cost**, instructions of the release difftest, main 38ef27c45 against the branch on it, less the process's fixed cost:
+
+| corpus | cases | main | here | ratio |
+|---|---|---|---|---|
+| booleans | 353 | 5582.8G | 5572.9G | 0.998 |
+| fillets | 332 | 2380.0G | 2380.0G | 1.000 |
+| blend_replay | 295 | 759.8G | 759.8G | 1.000 |
+
+scx-boolean's own tests, the new ones aside: 23918.8G and 23918.3G. 18 cases were over +0.5% in a single run. Run again, the least of five a side, 17 are at or under main. The last is `001-coincident-face-join`, +0.9%: 0.2M instructions, where the fixed cost of the two processes differs by 0.4M.
+
+**Sampled.** None new. Solidcore bugs: none.
