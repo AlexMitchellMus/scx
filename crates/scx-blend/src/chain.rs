@@ -8,6 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -61,6 +62,17 @@ impl Chain {
     /// one before it ends, and [`TraceError::NotSmooth`] where the chain turns at a vertex
     /// (the closing vertex of a closed chain included).
     pub fn new(body: &Brep, edges: &[EdgeId]) -> Result<Self, TraceError> {
+        Self::rolled(body, edges, None)
+    }
+
+    /// [`Chain::new`] for a blend of size `size`: a joint may also turn by what its edges'
+    /// recorded accuracy leaves open ([`Turns`]).
+    pub(crate) fn rolled(
+        body: &Brep,
+        edges: &[EdgeId],
+        size: Option<Length>,
+    ) -> Result<Self, TraceError> {
+        let turns = Turns::of(body, size);
         let Some(&first) = edges.first() else {
             return Err(TraceError::EmptyChain);
         };
@@ -106,7 +118,7 @@ impl Chain {
             };
             let prev = links.last().copied().unwrap_or(Link { edge: e, forward });
             let next = Link { edge: e, forward };
-            smooth_join(body, prev, next, exit)?;
+            smooth_join(body, prev, next, exit, turns)?;
             links.push(next);
             exit = if forward { t } else { s };
         }
@@ -117,7 +129,7 @@ impl Chain {
                 forward,
             });
             let head = links.first().copied().unwrap_or(last);
-            smooth_join(body, last, head, exit)?;
+            smooth_join(body, last, head, exit, turns)?;
         }
         Ok(Self { links, closed })
     }
@@ -154,11 +166,55 @@ pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {
 
 /// A tangent read along the chain: its unit direction and how far that direction may
 /// stand from the one its exact data gives, by the rounding of the curve's stored
-/// coordinates ([`direction_rounding`]).
+/// coordinates ([`direction_swing`]).
 #[derive(Debug, Clone, Copy)]
 struct Tangent {
     unit: Vec3,
     rounding: f64,
+    /// How far (a sine) the direction may stand from the true edge's by `recorded` in each
+    /// stored point; 0 for an analytic curve.
+    loose: f64,
+    /// The accuracy the edge records, or the zone where it records none ([`accuracy`]); 0
+    /// where it is no edge.
+    recorded: f64,
+}
+
+/// How much two blended edges' tangents may turn at their joint and the edges still run on into
+/// each other.
+///
+/// An imported or fitted edge is the true one only within its recorded accuracy, and so is its
+/// end tangent: 23831's cove edge, good to 2e-5 mm, meets the line it is tangent to at 6e-8 rad.
+/// The pin takes a joint of up to 10 degrees (`sm_TestG1Continuity`). Here it runs on where the
+/// turn is within what the two records leave open, and the blend's sections on either side of
+/// the joint, `size` times the turn apart at most, are one within the two edges' recorded
+/// accuracies (no nearer than the approximation tolerance), which is as well as the edges place
+/// them anyway.
+#[derive(Debug, Clone, Copy)]
+struct Turns {
+    /// The blend's size; 0 where none is given, and then no turn runs on.
+    size: f64,
+    /// The approximation tolerance.
+    approx: f64,
+}
+
+impl Turns {
+    fn of(body: &Brep, size: Option<Length>) -> Self {
+        Self {
+            size: size.map_or(0.0, Length::mm),
+            approx: body.resolution().approx().mm(),
+        }
+    }
+
+    /// Whether `a` and `b`, along the chain, run on into each other.
+    fn run_on(self, a: Tangent, b: Tangent) -> bool {
+        let turn = a.unit.cross(b.unit).length();
+        let apart = self.size * turn;
+        a.unit.dot(b.unit) > 0.0
+            && (a.parallel(b)
+                || (self.size > 0.0
+                    && turn <= a.loose + b.loose
+                    && apart <= self.approx.max(a.recorded + b.recorded)))
+    }
 }
 
 impl Tangent {
@@ -172,6 +228,7 @@ impl Tangent {
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.edge)?;
+    let recorded = body.edge(link.edge).map_or(0.0, |e| accuracy(body, e));
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -179,17 +236,28 @@ fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Tangent, Trac
     } else {
         (a, Approach::Above)
     };
-    Ok(tangent_at(curve, t, side, link.forward))
+    Ok(tangent_at(curve, t, side, link.forward, recorded))
 }
 
-/// The unit tangent of `curve` at `t` from `side`, reversed unless `forward`.
-fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool) -> Tangent {
+/// The unit tangent of `curve`, good to `recorded`, at `t` from `side`, reversed unless
+/// `forward`.
+fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool, recorded: f64) -> Tangent {
     let d = curve.jet::<1>(t, side).d[0];
     let speed = d.length();
     let d = if forward { d } else { -d };
+    let (size, by) = direction_swing(curve, t, side, speed);
+    let or_unread = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
+    let rounding = or_unread(gamma(32) * size * by);
+    let loose = if recorded > 0.0 && by.is_finite() {
+        recorded * by
+    } else {
+        0.0
+    };
     Tangent {
         unit: d / speed,
-        rounding: direction_rounding(curve, t, side, speed),
+        rounding,
+        loose,
+        recorded,
     }
 }
 
@@ -207,20 +275,22 @@ fn tangent_at(curve: &Curve, t: f64, side: Approach, forward: bool) -> Tangent {
 /// differ by 7e-9 a million out, past [`ROUNDING`], though the loop is the same. `delta`
 /// is `gamma_32` of the largest point read, as [`scx_num::tol::within_contact_tol`] takes
 /// a length read off two copies of the same geometry; in place it adds about 1e-12.
-/// Infinite (nothing is parallel by it) where the basis cannot be read.
-fn direction_rounding(curve: &Curve, t: f64, side: Approach, speed: f64) -> f64 {
+///
+/// Gives the size of the largest point read, and `S / speed`; that is infinite where the basis
+/// cannot be read.
+fn direction_swing(curve: &Curve, t: f64, side: Approach, speed: f64) -> (f64, f64) {
     let Curve::Nurbs(n) = curve else {
-        return 0.0;
+        return (0.0, 0.0);
     };
     let Ok(jet) = n.knot_vector().basis_jet::<1>(t, side) else {
-        return f64::INFINITY;
+        return (1.0, f64::INFINITY);
     };
     let (Some(values), Some(slopes)) = (jet.row(0), jet.row(1)) else {
-        return f64::INFINITY;
+        return (1.0, f64::INFINITY);
     };
     let first = jet.first();
     let Some(points) = n.points().get(first..first + values.len()) else {
-        return f64::INFINITY;
+        return (1.0, f64::INFINITY);
     };
     let size = points
         .iter()
@@ -230,7 +300,7 @@ fn direction_rounding(curve: &Curve, t: f64, side: Approach, speed: f64) -> f64 
         None => slopes.iter().map(|x| x.abs()).sum(),
         Some(w) => {
             let Some(w) = w.get(first..first + values.len()) else {
-                return f64::INFINITY;
+                return (1.0, f64::INFINITY);
             };
             // C' = (sum N'_i w_i P_i - W' C) / W, C = sum N_i w_i P_i / W: a move of P_i
             // moves C' by up to (|N'_i| + N_i |W'| / W) w_i / W.
@@ -244,19 +314,24 @@ fn direction_rounding(curve: &Curve, t: f64, side: Approach, speed: f64) -> f64 
                 .sum()
         }
     };
-    let r = gamma(32) * size * sensitivity / speed;
-    if r.is_nan() { f64::INFINITY } else { r }
+    (size, sensitivity / speed)
 }
 
-/// Whether `next` runs on from `prev` at their joint without turning, to rounding.
-fn continues(body: &Brep, prev: Link, next: Link) -> Result<bool, TraceError> {
+/// Whether `next` runs on from `prev` at their joint, by `turns`.
+fn continues(body: &Brep, prev: Link, next: Link, turns: Turns) -> Result<bool, TraceError> {
     let a = chain_tangent(body, prev, true)?;
     let b = chain_tangent(body, next, false)?;
-    Ok(a.parallel(b) && a.unit.dot(b.unit) > 0.0)
+    Ok(turns.run_on(a, b))
 }
 
-fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<(), TraceError> {
-    if continues(body, prev, next)? {
+fn smooth_join(
+    body: &Brep,
+    prev: Link,
+    next: Link,
+    vertex: VertexId,
+    turns: Turns,
+) -> Result<(), TraceError> {
+    if continues(body, prev, next, turns)? {
         Ok(())
     } else {
         Err(TraceError::NotSmooth { vertex })
@@ -267,6 +342,17 @@ fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<
 /// the test [`Chain::new`] holds its joints to: a chain may pass through `v` from `a` to `b`.
 /// `a` and `b` may be one closed edge.
 pub(crate) fn runs_on(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    rolls_on(body, a, b, v, None)
+}
+
+/// [`runs_on`] for two edges blended at size `size` ([`Chain::rolled`]'s joints).
+pub(crate) fn rolls_on(
+    body: &Brep,
+    a: EdgeId,
+    b: EdgeId,
+    v: VertexId,
+    size: Option<Length>,
+) -> Result<bool, TraceError> {
     let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
     let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
     let prev = Link {
@@ -277,7 +363,7 @@ pub(crate) fn runs_on(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<
         edge: b,
         forward: eb.start().id() == v,
     };
-    continues(body, prev, next)
+    continues(body, prev, next, Turns::of(body, size))
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
@@ -780,8 +866,8 @@ mod tests {
     /// The loop's closing tangents: the end's and the start's, along the loop.
     fn closing(curve: &Curve) -> (Tangent, Tangent) {
         (
-            tangent_at(curve, 4.0, Approach::Below, true),
-            tangent_at(curve, 0.0, Approach::Above, true),
+            tangent_at(curve, 4.0, Approach::Below, true, 0.0),
+            tangent_at(curve, 0.0, Approach::Above, true, 0.0),
         )
     }
 
@@ -814,6 +900,9 @@ mod tests {
             scx_curve::Line::new(Point3::new(1.0e6, -1.0e6, 1.0e6), Vec3::new(1.0, 2.0, 3.0))
                 .unwrap(),
         );
-        assert_eq!(tangent_at(&c, 0.0, Approach::Above, true).rounding, 0.0);
+        assert_eq!(
+            tangent_at(&c, 0.0, Approach::Above, true, 0.0).rounding,
+            0.0
+        );
     }
 }

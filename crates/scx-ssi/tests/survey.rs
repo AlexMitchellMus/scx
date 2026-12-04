@@ -489,3 +489,68 @@ fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
 }
+
+/// Two walls that leave the same straight side smoothly, `gap` apart across it, in a frame no
+/// axis of which is a coordinate's: a flat one in `x <= -gap`, `z = 0`, and one whose section is the
+/// parabola from the origin along `x` with the control points (0, 0), (2, 0), (2, 2), both over `y`
+/// from 0 to 8. The second lies in `x >= 0`, so they are `gap` apart exactly, all along the side.
+/// The second starts at the height `shift` beside the first, so no side or middle of one is
+/// level with the other's.
+fn beside(gap: f64, shift: f64) -> [(Surface, Extent2d); 2] {
+    let x = Vec3::new(0.48, 0.6, 0.64);
+    let y = Vec3::new(0.8, -0.6, 0.0) - x * x.dot(Vec3::new(0.8, -0.6, 0.0));
+    let y = *y.normalized().unwrap();
+    let z = x.cross(y);
+    let at = |a: f64, b: f64, c: f64| {
+        let p = x * a + y * b + z * c;
+        [p.x, p.y, p.z]
+    };
+    let row = |a: f64, c: f64, y0: f64| [at(a, y0, c), at(a, y0 + 8.0, c)];
+    [
+        bezier_strip(&[
+            row(-3.0, 0.0, 0.0),
+            row(-1.0, 0.0, 0.0),
+            row(-gap, 0.0, 0.0),
+        ]),
+        bezier_strip(&[
+            row(0.0, 0.0, shift),
+            row(2.0, 0.0, shift),
+            row(2.0, 2.0, shift),
+        ]),
+    ]
+}
+
+/// The plans of the pair and the work they took, or the refusal.
+fn planned(
+    [(a, ae), (b, be)]: &[(Surface, Extent2d); 2],
+    budget: u64,
+) -> Result<(usize, u64), SsiError> {
+    let (mut budget, stop) = (Budget::new(budget), Stop::new());
+    let survey = Survey::new(a, ae, b, be, acc(), res(), &mut budget, &stop)?;
+    let plans = survey.plans(&mut budget, &stop)?;
+    Ok((plans.len(), budget.used()))
+}
+
+/// Walls that leave a straight side smoothly are proved apart at once where they are further
+/// apart than the coincidence by a ten-thousandth of it (1e-13 mm, some fifty roundings of their
+/// coordinates), and not where they are nearer by as much (row PF965). Main proved neither
+/// below twice the coincidence.
+#[test]
+fn walls_beside_a_straight_side_are_apart_by_more_than_the_coincidence() {
+    let tol = scx_num::units::coincident(res(), acc()[0], acc()[1]).mm();
+    for shift in [0.0, 0.3, 5.0] {
+        let far = beside(tol * (1.0 + 1e-4), shift);
+        let [a, b] = far.clone();
+        for pair in [far, [b, a]] {
+            let (plans, used) = planned(&pair, 2_000).unwrap();
+            assert_eq!(plans, 0, "{shift}");
+            assert!(used < 100, "{shift}: {used}");
+        }
+        let near = beside(tol * (1.0 - 1e-4), shift);
+        let [a, b] = near.clone();
+        for pair in [near, [b, a]] {
+            let got = planned(&pair, 2_000);
+            assert!(!matches!(got, Ok((0, _))), "{shift}: {got:?}");
+        }
+    }
+}

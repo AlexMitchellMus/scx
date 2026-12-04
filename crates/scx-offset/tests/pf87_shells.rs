@@ -20,6 +20,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan, cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
@@ -248,7 +249,12 @@ fn nurbs_image(b: &Brep, faces: &[FaceId]) -> Brep {
             Some(p) => x.x_max().min(x.x_min() + p),
             None => x.x_max(),
         };
-        let x = Extent2d::from_bounds(x.x_min(), x.y_min(), hi, x.y_max()).unwrap();
+        // A sphere ends at its poles, and the box may pass one.
+        let (lo_v, hi_v) = match face.surface().domain().v {
+            ParamDomain::Bounded(v) => (x.y_min().max(v.min()), x.y_max().min(v.max())),
+            _ => (x.y_min(), x.y_max()),
+        };
+        let x = Extent2d::from_bounds(x.x_min(), lo_v, hi, hi_v).unwrap();
         let image = face.surface().to_nurbs(&x).unwrap();
         d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
     }
@@ -279,11 +285,9 @@ fn a_boss_two_walls_wide_holds_no_cavity_and_a_wider_one_does() {
 
 /// #24967 (solidcore#3495), the pin's
 /// `a_circle_to_rectangle_loft_shells_open_at_both_ends`. At each corner's ruling the offsets
-/// of the two walls touch 0.031 above the floor and two branches of their intersection cross
-/// there. The trace stalls beside that node; past it the smooth seam between two walls that
-/// continue each other is refused too.
+/// of the two walls touch by the floor, and a second branch of their intersection crosses the
+/// corner there, 0.031 above the floor. The corner runs on through that node.
 #[test]
-#[ignore = "PF772: the walls' offsets cross at a node beside which the trace stalls"]
 fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
     let b = loft3495();
     let made = shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
@@ -401,7 +405,6 @@ fn a_chamfered_hole_40_from_a_rounded_edges_side_shells() {
 /// #24407. An eighth of a ball whose cap is a NURBS image, one side of it a pole: its offsets
 /// are the concentric caps, and its shells the concentric eighths.
 #[test]
-#[ignore = "PF773: the offset of a NURBS patch has no normal at a collapsed side"]
 fn a_nurbs_cap_with_a_pole_offsets_and_shells() {
     let b = op(
         &ball([0.0; 3], 10.0),
@@ -435,8 +438,17 @@ fn a_nurbs_cap_with_a_pole_offsets_and_shells() {
 /// #24407. A cylinder with a half ball on it, the ball in two NURBS halves that meet at its
 /// pole, open at the bottom.
 #[test]
-#[ignore = "PF773: the offset of a NURBS patch has no normal at a collapsed side"]
-fn a_cylinder_with_a_nurbs_dome_shells() {
+fn a_cylinder_with_a_nurbs_dome_shells_inward() {
+    nurbs_dome_shells(-1.0, 1112.0 / 3.0 * PI);
+}
+
+/// As the test above, outward. Apart from it because each is most of a minute (docs/13, PF773).
+#[test]
+fn a_cylinder_with_a_nurbs_dome_shells_outward() {
+    nurbs_dome_shells(1.0, 1292.0 / 3.0 * PI);
+}
+
+fn nurbs_dome_shells(t: f64, want: f64) {
     let b = op(
         &cylinder([0.0; 3], 10.0, 10.0),
         &ball([0.0, 0.0, 10.0], 10.0),
@@ -452,16 +464,13 @@ fn a_cylinder_with_a_nurbs_dome_shells() {
         .unwrap()
         .body;
     let b = nurbs_image(&b, &on(&b, is_ball));
-    for (t, want) in [(-1.0, 1112.0 / 3.0 * PI), (1.0, 1292.0 / 3.0 * PI)] {
-        near(vol(&shelled(&b, &[top(&b, 0.0)], t), 1e-8), want, 1e-6);
-    }
+    near(vol(&shelled(&b, &[top(&b, 0.0)], t), 1e-8), want, 1e-6);
 }
 
 /// #25120. Half a torus (500, 0.5) with a notch in its flat rim, on the torus's seam and just
 /// beside it, open at the flat face. The notch's wall and the torus's offset meet in a curve
 /// about 0.1 across on a torus 1000 across.
 #[test]
-#[ignore = "PF774: the cavity's cut leaves a cylinder and a torus unresolved"]
 fn a_half_torus_notched_at_its_seam_shells() {
     let torus = with_cx(|cx| scx_make::torus(&at([0.0; 3]), mm(500.0), mm(0.5), cx))
         .unwrap()

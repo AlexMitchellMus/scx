@@ -114,7 +114,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
     (
@@ -122,10 +122,6 @@ const DIFFERS: [(&str, &str); 6] = [
         "bug:mitred-round-turn",
     ),
     ("every-pocket-rim-edges-r2#3", "bug:mitred-round-turn"),
-    (
-        "report-chamfer-slanted-side-front-upright-corner#17",
-        "PF922",
-    ),
     (
         "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5",
         "bug:closing-round-to-tolerance",
@@ -173,7 +169,18 @@ const DIFFERS: [(&str, &str); 6] = [
 /// has a square root's end at `ρ = 21`, and that rule leaves `1.76e-5` and `1.96e-5` on the
 /// body. With `ρ = 21 + s (1 - cos t)` the integrand is smooth, and Simpson's rule at 2,000 and
 /// 20,000 steps agrees to `2e-11`, as slices in `z` by tanh-sinh do to `1e-9`.
-const TRUTHS: [(&str, usize, f64, f64); 10] = [
+///
+/// `851-fillet-top-front-then-upright#3` and `851-fillet-arc-then-top-front#3` (row `PF896`):
+/// the plate with the corner's three edges rounded at `r = 2`, in closed form but for one
+/// smooth integral. In plan the rounds leave flat what is `r` inside the front and the wall,
+/// and at a distance `d` from that region they take `r - sqrt(r² - d²)` of the height. With the
+/// wall's axis at `X = 62 1/6` and the ball's centre at `x = X - sqrt(23² - r²)`,
+/// `a = asin(r/23)`, they take of the plate's `9591.394099417` (its 10 mm of height):
+/// the front's strip `x r² (1 - π/4) = 33.695740158`; the wall's,
+/// `int_21^23 (r - sqrt(r² - (23 - ρ)²)) ρ (asin(21/ρ) - a) dρ = 23.903652827`; the ball's
+/// sector, turned `π/2 - a`, `(π/2 - a) r³/6 = 1.978306459`; and the whole height over the
+/// `0.747259428 mm²` between that sector and the sharp corner, `7.472594283`.
+const TRUTHS: [(&str, usize, f64, f64); 12] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -224,6 +231,13 @@ const TRUTHS: [(&str, usize, f64, f64); 10] = [
         9368.9535799,
         ACCURACY,
     ),
+    (
+        "851-fillet-top-front-then-upright",
+        3,
+        9524.343805690,
+        ACCURACY,
+    ),
+    ("851-fillet-arc-then-top-front", 3, 9524.343805690, ACCURACY),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",
@@ -1269,6 +1283,16 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// Transformed variants that fail today, each with its cause and proposed row (research 74
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
+    relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
+    relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
     relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",

@@ -280,7 +280,7 @@ shell/1972-shell-one-half-sphere-leaves-the-other#6 built pin pin=built
 shell/391-deboss-text-on-flange-of-filleted-shelled-body#6 built sampled owed=NurbsEdgeFoot pin=built
 shell/745-offset-face-then-cut-boss-away#6 built truth+pin pin=built
 sweeps/1093-circular-pattern-of-a-lofted-join-blade#27 built truth+pin pin=built
-sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 unsupported nurbs pin=built
+sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 unsupported ssi_pair pin=built
 sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/1411-coil-intersected-with-a-cylinder-holding-it#6 built truth+pin pin=built
 sweeps/1490-loft-joined-into-a-window-of-a-wall-that-it-overhangs#6 built truth+pin pin=built
@@ -315,7 +315,7 @@ sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=Nur
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
 sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built truth+pin pin=built
-sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 unsupported ssi_pair pin=built
+sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
 sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
 sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built

@@ -575,6 +575,70 @@ fn crossing_branches_meet_at_their_nodes() {
     }
 }
 
+/// Two patches whose branches miss each other by a gap within the coincidence meet at one
+/// crossing node (row `PF772`): the flat `z = 0` and the saddle `z = (x^2 - 4 y^2) / 40 + gap`,
+/// whose true intersection is a hyperbola with the lines `x = 2 y` and `x = -2 y` for
+/// asymptotes. A knot line of the saddle 0.02 beside the node crosses the hyperbola off the
+/// node's arcs by far more than the coincidence, and those points are the arcs' own, not new
+/// branches. (A gap nearer the coincidence than these leaves a span's residual no room, and is
+/// refused.)
+#[test]
+fn branches_a_gap_apart_meet_at_one_node() {
+    let flat = bilinear([
+        [[-4.0, -4.0, 0.0], [-4.0, 4.0, 0.0]],
+        [[4.0, -4.0, 0.0], [4.0, 4.0, 0.0]],
+    ]);
+    for gap in [0.0, 3e-7, -3e-7, 6e-7, -6e-7] {
+        let z = |x: f64, y: f64| (x * x - 4.0 * y * y) / 40.0 + gap;
+        // Degree two each way: the middle control value of `s^2` over `[-4, 4]` is -16.
+        let sq = [16.0, -16.0, 16.0];
+        let at = [-4.0, 0.0, 4.0];
+        let net: Vec<[f64; 3]> = (0..9)
+            .map(|k| {
+                let (i, j) = (k / 3, k % 3);
+                [at[i], at[j], (sq[i] - 4.0 * sq[j]) / 40.0 + gap]
+            })
+            .collect();
+        let knots = || scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = scx_nurbs_surface::Net::new(3, 3, net).unwrap();
+        let cut = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None)
+            .unwrap()
+            .insert_knot(scx_nurbs_surface::ParamAxis::U, 0.5025, 1)
+            .unwrap();
+        let saddle = (Surface::Nurbs(Arc::new(cut)), ex(0.0, 0.0, 1.0, 1.0));
+        let t = run(
+            &[flat.clone(), saddle],
+            COARSE,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{gap}: {e:?}"));
+        let [node] = &t.nodes[..] else {
+            panic!("{gap}: {:?}", t.nodes)
+        };
+        assert_eq!(node.kind, NodeKind::Crossing);
+        assert!(node.point.distance(Point3::ORIGIN) < 1e-5, "{gap}");
+        assert_eq!(t.branches.len(), 4, "{gap}");
+        for b in &t.branches {
+            let Ends::Open { start, end } = b.ends else {
+                panic!("{gap}")
+            };
+            assert_eq!(
+                [start, end].iter().filter(|e| **e == End::Node(0)).count(),
+                1
+            );
+            for p in samples(&b.curve, PER_SPAN) {
+                // on both surfaces, and along one of the two lines
+                assert!(p[2].abs() < 4.0 * COARSE, "{gap} {p:?}");
+                assert!((p[2] - z(p[0], p[1])).abs() < 4.0 * COARSE, "{gap} {p:?}");
+            }
+            for o in b.certificate.on_surface {
+                assert!(matches!(o, OnSurface::Within(w) if w.mm() < 4.0 * COARSE));
+            }
+        }
+    }
+}
+
 #[test]
 fn the_answer_is_the_same_bits_every_run_under_any_budget_and_either_way_round() {
     // Debug builds take the cases whose survey is quick (not the spheres').

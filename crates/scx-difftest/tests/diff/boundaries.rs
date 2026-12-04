@@ -23,18 +23,7 @@ use scx_check::{Finding, Findings, Undecided};
 use scx_num::budget::Stop;
 
 /// The bodies known to have such a face: `suite:case`, the finding, and the row that mends it.
-const EXPECTED: &[(&str, &str, &str)] = &[
-    (
-        "blend:blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5",
-        "overlaps",
-        "PF833",
-    ),
-    (
-        "blend:blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.5",
-        "overlaps",
-        "PF833",
-    ),
-];
+const EXPECTED: &[(&str, &str, &str)] = &[];
 
 /// The suite and the case each thread runs.
 static RUNS: Mutex<Vec<(ThreadId, &'static str, String)>> = Mutex::new(Vec::new());
