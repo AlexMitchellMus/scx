@@ -725,6 +725,61 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
     check_proved(body, &[], cx, scope)
 }
 
+/// The gaps alone of [`check`] (the pin's `Bad Gap` tests, `SmBrep::Test #0` to `#4`, as
+/// its `heal::bad_gaps` asks them): each edge against its faces, its uses and its vertices
+/// and its own extent, and under [`Scope::Full`] the ratio limit, with [`check`]'s
+/// allowances and budget shares. No structure, clearance, radial or crossing test is asked,
+/// so a caller that only needs the gaps does not pay for those. `class` is the body's.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `cx.stop` is set; [`CheckError::Exhausted`] is never
+/// given (an edge that spends its share is listed as undecided).
+pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let found = gaps::run(body, scope, &[], &mut budget, cx.stop)?;
+    let (mut list, mut undecided) = (found.list, found.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class: classify(body).0,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
+/// Whether one vertex's ball or one edge's tube, at its recorded reach whatever its width,
+/// reaches an entity it does not bound (the pin's `vertex_ball_reaches` and
+/// `edge_tube_reaches_trimmed`, which `heal::bad_gaps` asks of each tolerance it grows):
+/// [`check`]'s search, asked of `entity` alone. Clean when the ball or tube is proved clear;
+/// otherwise one [`Finding::TubeNotClear`] or [`Undecided::TubeNotClear`], at the first
+/// entity it is not proved clear of. A face, or an entity the body does not have, is clean.
+///
+/// # Errors
+///
+/// As [`gaps`].
+pub fn tube_clearance(
+    body: &Brep,
+    entity: Entity,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let found = tube::one(body, entity, &mut budget, cx.stop)?;
+    Ok(Findings {
+        list: found.list,
+        undecided: found.undecided,
+        class: classify(body).0,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
 /// [`check`], taking what the body's builder proved of its uses (`PF107`): under
 /// [`Scope::Import`] and [`Scope::Stitched`], a use with no recorded bound whose pcurve,
 /// edge curve, interval and surface are exactly those of one of `proved`, with a bound

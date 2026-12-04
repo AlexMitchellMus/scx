@@ -592,6 +592,10 @@ pub(crate) struct Points {
     pub(crate) across: Vec<([u32; 2], Vec3)>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
+    /// The face's display guides as chains of point indices ([`crate::guided`]), each two in
+    /// a row a segment: renumbered when points are taken out ([`Points::drop`]) and given the
+    /// middle where a side on one is cut ([`split`]), so they stay the triangles' sides.
+    pub(crate) guides: Vec<Vec<u32>>,
 }
 
 impl Points {
@@ -613,6 +617,7 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.guides.clear();
         self.sided = false;
         self.unshaped = None;
     }
@@ -660,6 +665,9 @@ impl Points {
             kept += u32::from(!g);
         }
         for i in self.segments.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
+        for i in self.guides.iter_mut().flatten() {
             *i = *at.get(*i as usize)?;
         }
         keep(&mut self.uv, gone);
@@ -1332,8 +1340,25 @@ fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
                 s.segments.push([m, end]);
             }
         }
+        split_chains(&mut s.guides, [p, q], m);
     }
     Some(())
+}
+
+/// Puts point `m` between `x` and `y` wherever they are next to each other in one of `chains`
+/// (either way round): the side between them cut at `m`.
+pub(crate) fn split_chains(chains: &mut [Vec<u32>], [x, y]: [u32; 2], m: u32) {
+    for chain in chains {
+        let mut k = 1;
+        while k < chain.len() {
+            let pair = (chain.get(k - 1).copied(), chain.get(k).copied());
+            if pair == (Some(x), Some(y)) || pair == (Some(y), Some(x)) {
+                chain.insert(k, m);
+                k += 1;
+            }
+            k += 1;
+        }
+    }
 }
 
 /// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
@@ -1833,5 +1858,34 @@ mod tests {
             Some(Unfold::Stuck)
         );
         assert_eq!(s.uv.len(), 3);
+    }
+
+    /// A display guide's chain follows its points through mending: a point taken out before
+    /// it renumbers it, and its piece cut at a middle takes the middle. Before, the chains
+    /// were held apart from the points, so either left the guide on points it does not run
+    /// through, and reading it back off the triangles failed as `GuideLost`.
+    #[test]
+    fn guides_follow_points_taken_out_and_sides_cut() {
+        let (mut s, surface) = sliver(true);
+        // a guide from the inner point (3) to a fifth point (4), given twice as a slit
+        let uv = Point2::new(0.3, 5e-5);
+        s.push(uv, surface.point(uv), None, false);
+        s.segments.extend([[3, 4], [3, 4]]);
+        s.guides = vec![vec![3, 4]];
+        // a sixth point, before none of the guide's, taken out
+        let uv = Point2::new(0.1, 2e-5);
+        s.push(uv, surface.point(uv), None, false);
+        s.drop(&[false, false, false, false, false, true]).unwrap();
+        assert_eq!(s.guides, vec![vec![3, 4]]);
+        // the guide's side cut at its middle, point 5
+        split(&mut s, &[[3, 4]], &surface).unwrap();
+        assert_eq!(s.guides, vec![vec![3, 5, 4]]);
+        assert_eq!(s.uv[5], Point2::new(0.25, 5e-5));
+        // a point before the guide's taken out renumbers it
+        let mut gone = vec![false; s.uv.len()];
+        gone[0] = true;
+        s.segments.retain(|seg| !seg.contains(&0));
+        s.drop(&gone).unwrap();
+        assert_eq!(s.guides, vec![vec![2, 4, 3]]);
     }
 }
