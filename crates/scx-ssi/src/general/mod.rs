@@ -50,6 +50,9 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+// Its call in `marched` comes with the answer's `owed` (PF693).
+#[cfg_attr(not(test), expect(dead_code))]
+mod rims;
 mod sampled;
 mod shared;
 mod solve;

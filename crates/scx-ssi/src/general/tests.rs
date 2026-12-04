@@ -473,6 +473,7 @@ fn an_empty_trace_is_the_proof_of_no_meeting() {
 
 mod apart;
 mod field;
+mod rims;
 mod shared;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
