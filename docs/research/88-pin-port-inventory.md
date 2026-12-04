@@ -21010,6 +21010,28 @@ Area port (Forms, PF858, research 92), slice 4, on top of slice 3. It adds the f
 
 **Sampled.** One site: `Source::fit` (`GuidedFit`, wire 110). The fit is accepted once its two-way distance, read at stations (`Source::measure`, the pin's method), is within tolerance. Owed: that distance enclosed over the whole trim. `singular_corner` is a flag that the docs say certifies nothing, and the regularity proof's candidate directions are only proposed; outward Bernstein bounds decide. **Solidcore bugs.** None.
 
+## blend-solver port slice 1 as built
+
+**Scope.** The 62 partial and not-ported ledger rows of the pin's `blend/fillet_solver/`: `p2` (the rail's crossing of a face boundary, the cliff roll-over side face, the roll-over side edge), `p5` (classification of a rail against its face), `p5/recovery` (rollover recovery) and `p5/rails_fit` (the WR-302/631 rails-fit judgement). This slice maps them and ports the pin's integration tests for the behaviour; no library code changes.
+
+**Mapping.** The pin classifies each rail against its face into sampled intervals, joins (WR-301, #485) and squeezes them (the 50 approx-tol rule), then recovers rail by rail: a tangent hit swaps the offset surface to the face beyond and retraces, a cliff hit builds the cliff roll-over. scx decides the same cases before the trace:
+- certified crossings (`leave::leaves`, BL7a; G1 crossings BL47) replace the classification, joining and squeezing (no sampled slivers to connect);
+- the plan's `Overflow` and `overflow::plan_overflow` (BL16, BL25) replace the dispatch;
+- the trace's roll-on (`trace::roll_on`, BL47b; PF1002 for the #2406 Ends) replaces the tangent recovery, its splits and the #2406 `keeps_round`/`retraced_end`/`end_sections`;
+- the crease trim (`crease.rs`, BL36c/d/e) replaces the convex cliff roll-over;
+- the rails are traced over the edge's span only, so #17646's `in_span_stretches` is the trace's design.
+The `RecoveryOps`/`OwnSolver`/`RailAdapter` trait seams, accessor seams and SMLib table lookups are not needed. Ledger: 19 replaced, 38 not needed, 5 left partial (notes tagged "blend-solver slice 1").
+
+**Left (partial, 5 rows).** `create_cliff_roll_over_side_fg`, `Recovery::segments` and `rails_fit_their_faces_with_crossings_with_ops`: the concave crease, where a concave round's rail runs under a finite wall (WR-631 `finite_concave_crash_bar`): the pin builds `B u W` (1550 + 10A + 10B), scx refuses `RollWhy::Concave` (row BL36d). `find_rollover_side_edge` and `side_edge_across_rolled_edge`: the face beyond on another surface (PF967, #15767).
+
+**Differences from the pin, found by the ported tests.**
+- WR-631 stepped bar, round 4 at (10, 5) (rail runs past the step's foot into the wall): the pin refuses `RoundIntoMaterial`; scx builds the body less the corner region clipped to the 3 wide step, `1700 - 20 removed_area(4, 3, 5)` = 1632.1687, the pin's own construction rule for its cliff overflow. Held for the coordinator's ruling.
+- WR-631 stepped bar, concave round 8 at (7, 5) (past the step's rim and the wall's top): the pin refuses `ConcaveOverflow`; scx builds 1813.72, a ball rolled on the step's rim whose contact on the wall's plane is at y = 5 + sqrt 39, above the wall's top: a lip above the top face. Ignored test (`a_concave_round_past_both_rims_is_refused`), ruling asked.
+- WR-631 concave round wholly off its support (the slot): the pin refuses `ConcaveOverflow`; scx builds `B u W` = 1800 + 20 (6 - 9 pi/4 + sqrt 2 + 4.5 asin(1/3)), exact to 1e-8. Truth over pin: a buildable case the pin refuses, not a wrong body.
+
+**Tests.** New file `crates/scx-blend/tests/rails_off_faces.rs`, eight tests ported from the pin's integration tests: `issue_2175` (closed chamfer rails refused at its smooth End, as the pin), `wr302` (rail back on its face beyond the boss, built), `issue_1024` (rail through a boundary vertex past the edge end, built), `issue_1467` (round just past the face, closed form), `wr631_cliff_overflow_choice` (stepped bar, closed forms; the crash and both-rims cases ignored as Open; the wholly-off case built to truth; the concave crash plus an unrelated convex overflow refused in either order). Removed: none. The pin's `p5/tests.rs` unit tests drive the `RecoveryOps` seams and are not portable.
+
+**Cost.** No library change. **Sampled.** None. **Solidcore bugs.** None (the wholly-off refusal is a refusal of a buildable case, not a wrong body).
 ## nurbs port slice 1 as built (12-04): the held fit refined where it misses, points followed as the pin
 
 Area `nurbs` (brief area-port-1204), first slice. The pin's curve network (`nurbs::network`) fits every curve and every cross-boundary field in one common cubic space per direction, refined where a fit misses (#24605), checked at the quarter points and the midpoint of each span (#24831). scx keeps every curve exact (`scx_make::patch::gordon`, `across`), so the only fits are the derivatives across a held curve (`across::fit_across`). Before this slice that fit doubled every span until every quarter point was within `1e-4` of the derivative's largest size. It now follows the pin's refinement:
@@ -21040,6 +21062,76 @@ Not carried, with reasons: the pin's lean rule and `LeansOffFace` belong to a fi
 **Cost** (instructions:u, one pinned core, best of 3, whole test; main 8bff8c22 vs branch): loft held G1 7.410M -> 7.469M (+0.8%), loft held G2 9.161M -> 9.240M (+0.9%), network held G1 24.498M -> 24.627M (+0.5%), network held G2 10.737M -> 10.786M (+0.5%), the bump loft 24.88M -> 12.71M (-49%); refused: held loft refusals 1.320M -> 1.322M (+0.2%), held network refusals 4.623M -> 4.656M (+0.7%: the midpoint sample of the fit before a later refusal). No corpus case reaches the held fits. The pin's op is not measured: these are unit networks with no pin record.
 
 **Sampled.** None new: the held fits stay under `Owed::BoundaryContinuity`. **Solidcore bugs:** none.
+
+## nurbs port slice 4 as built (12-04): conditions on both families
+
+Branch `area-nurbs-4` (from slice 1). PF859's "conditions on both families" piece; the pin's
+#23840/#23841.
+
+- `scx_make::gordon_across` takes `across: [[Option<AcrossFace>; 2]; 2]`, the u-curves' faces
+  first. Held both ways is G1 only: `PatchUnsupported::CurvatureBothWays` for G2 on either
+  family (the pin's refusal). `scx_surfacing::bridge::boundary_surface` passes both families
+  and no longer refuses them; `BridgeUnsupported::EdgeContinuity` is removed (nothing else
+  raised it). Held one way, the bridge still swaps the families as before, so one-family
+  results are unchanged.
+- `patch::gordon::held_parts` replaces `held_skins`. It builds `L1`, `L2` and `T` for either
+  family held (`skin`, `pi`), and both ways it adds the twists, the coarse parts and the fitted
+  weighted residuals `E` to the sum. `patch::across::creased_corner` is the pin's
+  creased-corner check (`PatchRefusal::CreasedCorner`). It runs before the cross curves are
+  checked against each face, in the pin's order. `network_holds` numbers curves for either
+  family and returns the first derivative fit's tolerance (`tol_der`).
+- New `patch::weighted` ports `Weighted`, `distance_product`, `squared`, `TermGrid`,
+  `add_breaks`, `graded`, `samples` and `fit_weighted` (complete cubic tensor interpolant,
+  split by misfit direction, corner grading by `CORNER_PEAK`, `MAX_SPANS` cap,
+  `PatchUnsupported::CornerFit`). `CORNER_PEAK = 0.171` is the pin's constant, with a comment.
+  The fit's value tolerance is the document's zone: the terms vanish on every network curve
+  and the fit holds that exactly, so the zone bounds only the interior.
+- spline_space: `Interpolant::complete` is replaced by `interpolate_on` with end derivatives;
+  `tensor_fit` by `tensor_complete`; `contract` by evaluating the fitted net as curves. These
+  are the only uses the pin's caller makes of them.
+- `embed_net` is not needed: `E` is a surface of its own, and `CompatibleSurfaces` makes it
+  compatible with the others before the sum.
+- Tests (scx-surfacing `bridge`):
+  - `conditions_on_both_ways_leave_both_faces_tangent`: the pin's test on real faces (the
+    plane and the bilinear saddle), within the pin's 0.01 degrees;
+  - `conditions_on_both_ways_with_curves_inside`: the pin's test;
+  - `a_network_held_g1_both_ways_takes_each_face_s_tangent_plane`;
+  - `a_network_held_both_ways_follows_faces_that_lean_between_the_corners`: fails with `E`
+    left out, so the weighted fit is what holds it;
+  - `a_network_held_both_ways_refuses_a_creased_corner_and_g2`;
+  - `weighted` unit tests (weights add to 1, grading).
+  The assertion in `a_boundary_surface_refuses_what_it_does_not_build_by_name` that expected
+  `EdgeContinuity` now expects `NoFace` (points held both ways have no face).
+- Left for later slices: tangent strength (#24168/#24169, with `Monotone::with_end_factors`),
+  the fold check, point sides and chain curves.
+
+## nurbs port slice 5 as built
+
+Point sides and chain curves of a Gordon network (pin `network.rs` `PointCurve`, `NetCurve`,
+and `network/sources.rs` `CurveChain`).
+
+- A side whose points all lie within the zone of its start is a point side
+  (`patch::gordon::collapsed`). Nothing on the curve marks it, unlike the pin's
+  `PointCurve` flag. The pin's rules hold:
+  - at most one point side (`PatchRefusal::PointMisplaced`);
+  - it is the first or last curve of its family (`PatchRefusal::PointInside(k)`);
+  - a point in each family is `PointMisplaced`.
+- A point side's crossings are at the other curves' ends within the zone, and the crossing
+  point is the point itself. Its strand (`Strand::collapsed`) takes the common parameters, and
+  `common()` leaves it out when averaging. A held point side is refused as
+  `PatchRefusal::PointHeld(k)`: no face runs along a point.
+- Chain curves are `patch::chain_side`: the exact forms are joined end to start within the
+  zone. The joints are knots of full multiplicity (`across::joints_of`), the pin's
+  `NetCurve::joints`. Not needed:
+  - the pin's arc-length chain parameter, because the network measures arc length itself;
+  - `MAX_CHAIN_CURVES`, because scx has no fixed budget per piece;
+  - `sharpest_joint` and `tangent`, which only name a joint in a refusal message.
+- Tests (scx-make `gordon`), both pin ports:
+  - `three_sides_collapse_one_to_a_point`: a triangle stays on its plane within 1e-9 and has
+    area 40 within 1e-3; a quarter disc has area within 2e-3; the point given as a v-curve
+    gives the same patch;
+  - `misplaced_points_are_refused`.
+- Still left: tangent strength (#24168/#24169) and the fold check.
 ## Forms port slice 5 as built (12-04): matching, surface replacement, transforms and view queries
 
 Area port (Forms, PF858, research 92), slice 5, on top of slice 4. It adds the last kernel Forms files and the ops logic that was more than record conversion: one damped Form Match step, how supports qualify for replacing a planar face by a skin (with the ops `replacement_contacts`), weighted cage moves with soft-selection weights, and the viewport picking queries (with the ops `RayFrame::nearest`).
@@ -21080,6 +21172,131 @@ Removed: none.
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None tagged. `view_queries::curve_hits` takes the pin's 65 samples, plus a ternary refinement, to find the projected nearest points to a pointer in `f32` screen space. It picks within a pixel radius for display and makes no model result, so it is not tagged (ruling asked). **Solidcore bugs.** None.
+
+## boolean port slice 4 as built (12-04): a window cut back at a cone's apex (PF1032)
+
+Builder area-boolean, branch `area-boolean-4`. Row PF1032: a weld corner's wrap cone (apex `(8, 0, 5)` on the bead's cylinder r 8, its axis along a ruling of that cylinder, the face a quarter turn running to the apex) against the bead's cylinder was refused `SsiPair [Cylinder, Cone] Unresolved` at the apex, size 0 (found by blend-feet slice 9, `corners::two_edges_sharing_both_vertices_take_each_corner_from_its_vertex`).
+
+**Cause.** The cone face's uv box is a rounded-out enclosure and ends at `v = 5.000000000000002`, past the apex's `v`. `one_period` cut periodic and bounded directions back to the domain, but not a direction bounded at one end (`AtLeast`, `AtMost`: a cone's `v` ends at its apex), so the general intersector's field trace asked the cone's NURBS image over the window, which refused (`OutsideDomain`, `field::branch`), and that surfaced as `Unresolved`. The row first named `Found::closed` and then `field::runs`; neither is involved (the closed forms decline this pair).
+
+**Fix** (`scx-surface` `read.rs` `one_period`). A half-bounded direction is cut back at its end, as a bounded one is: the cone has no points past its apex, so nothing is lost and no gap is added. The pair is then one touch at `(8, 0, 5)`, which is the truth (inside the quarter patch the faces meet only at the apex; the real curve leaves along the patch's `u = 0` side, just outside it), and the weld corner builds.
+
+**Mapping.** No pin function: the pin's cone has no domain end to round past (scx design, `one_period`).
+
+**Tests.** `scx-boolean` `apex_on_wall::a_cone_box_past_its_apex_is_cut_back_to_it`: the cone of the row with a box a few ulps past its apex is cut back to the apex and its NURBS image is then read; a box short of the apex is kept (fails on main). `apex_on_wall::a_cone_touching_a_cylinders_wall_with_its_apex_is_cut`: a cone whose apex touches a cylinder's wall from outside, three leans: union, intersection and both differences build solids with the closed-form volumes (passes on main too; it guards the apex touch). The row's own case is covered by the blend-feet test once that branch lands. None removed.
+
+**Corpus.** No count row moves. **Sampled.** None new. **Solidcore bugs.** None.
+## io port slice 10 as built
+
+The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
+
+**The wrong solid it fixes.** A ball cut flat, written as a sphere face bounded by the cut's circle alone (clockwise about the outward normal, no seam edge) and the flat, read as the cap turned over when the sphere's frame axis does not pass through the cut. `write_faces` turns a bounded face whose loop does not bound a region, so the solid came out as the cap: volume 435.6 where the ball less its cap is 3753.2. There was no finding. A ball written as a cap and the rest round it read the same way.
+
+**As built** (`scx_step::assemble::seam`):
+- `seam_face`: a face with no seam points and no winding loop now tries `sphere_outside` first. If that seats the sphere anew, the face is seamed again on the new surface.
+- `Assembler::sphere_outside`: one loop on a sphere, with a settling neighbour (`patch_beside`), is reseated. The new frame keeps the centre and radius. Its axis runs towards the loop's mean point and its x axis through the loop's first vertex, as in the pin. The face is kept only if the loop, lifted again, winds once the way `u` falls (`turns == [-1, 0]`). That winding is the pin's clockwise test, read from the lift (exact on closed-form pcurves) instead of 16-sample longitude/latitude areas.
+- `Assembler::patch_beside`: a neighbour sharing an edge on the same sphere (centre and radius within the allowance) facing the same way, or a plane neighbour that runs every shared edge against the face and is `plane_settled`. The way a face is used is its natural flag; the pin also reads the shell's sides.
+- `Assembler::plane_settled`: the plane's exact loops about its natural normal (`Draft::exact_loops`) and `FaceRecord::is_bounded_region`, the same judgement the reader makes of every face. The pin integrates the areas of NURBS-form loops. No exact loops settles nothing, as in the pin.
+
+A loop that passes through a pole of its sphere's frame still waits on `step_waits_seamless` (a refusal, not a wrong solid). The torus outsides (`complete_outsides`) come next.
+
+Tests added (`scx-step` `tp_step`):
+- `a_ball_cut_flat_is_the_ball_less_its_cap`: four frames (axis along `z`, along `x`, and two oblique), each the ball less its cap in volume and area, with no findings. Under the old code the `z` frame gave 435.6.
+- `a_ball_cut_flat_with_no_flat_is_left_as_read`: the sphere face alone is a sheet, the cap, as the pin leaves it.
+- `a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball`: two faces on one sphere sharing one loop are the whole ball.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::complete_sphere_outside` -> `scx_step::assemble::seam::Assembler::sphere_outside` (whole).
+- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: natural flag for the side; spheres only until the torus slice).
+- `Assembly::plane_settled` -> `Assembler::plane_settled` (whole; replaced by exact loops and `is_bounded_region`).
+
+**Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
+
+**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
+
+## io port slice 11 as built
+
+The pin's torus outside completion (#17930, #20550): `complete_outsides` for a torus, `widest_free` and `torus_seams` in `assembly/seams.rs`.
+
+**The refusal it fixes.** A ring written as two faces on one torus sharing one loop (a patch, and the rest round it with the loop run back) was read with the rest as the patch turned over. Both faces then lay on the patch, and the solid was refused because its volume enclosure held zero (`sign_undecided`).
+
+**As built** (`scx_step::assemble::seam`):
+- `seam_face`: in the no-winding arm, after `sphere_outside`, a face on a ring torus tries `torus_outside`. When that gives a point, the face gets the torus's two seams through it as its outer bound (`torus_box`), reversed for a face against its natural normal. Its own loops stay as holes.
+- `Assembler::torus_outside` needs every loop clockwise and a face beside it that settles the way round.
+  - Clockwise: each loop's exact pcurves, alone, must not bound a region (`FaceRecord::is_bounded_region` is `Some(false)`). This is the judgement the reader makes of every face. The pin integrates 16 samples a use instead.
+  - Settling: `patch_beside` with any torus (#20550: another ring of a union), or a settled plane.
+  - Seam point: the middle of the widest stretch of `u` and of `v` that the loops leave free.
+- `widest_free` reads the stretches from each use's exact uv extent (`Curve2::extent_over`, within the allowance in turns), not from samples. It keeps the pin's margin: four times the allowance at the smallest radius that angle is measured at (`R - r` for `u`, `r` for `v`).
+- `Assembler::torus_box` is the pin's `torus_seams` at any `(u, v)`. `whole_torus` (#22997) now calls it at the origin.
+
+Unlike the pin, scx does not turn the torus to start at the seams: scx tori have no tube start, and the loops' exact pcurves place the box wherever the seams lie. A patch at `u0 = 3, v0 = 1.5` and one at `5.5, 4.0` (seams across `u = 0` and `v = 0`) build the same ring as one at the origin.
+
+The ledger rows `complete_sphere_outside` and `plane_settled` set to `whole` in slice 10 (not a ledger state) are now `ported` and `replaced`.
+
+Tests added:
+- `scx-step` `tp_step`:
+  - `a_ring_as_a_patch_and_the_rest_round_it_is_the_whole_ring`: three patch placements, each with the volume `2 pi^2 R r^2` and the area `4 pi^2 R r`.
+  - `a_ring_rest_with_no_patch_is_left_as_read`: the rest alone is a sheet, the patch, as in the pin.
+- `scx-step` `assemble::seam::tests`:
+  - `the_widest_free_stretch_is_found_round_the_turn`: inner gaps, the gap round the turn's end, overlapping spans, full cover, and the margin.
+
+Removed: none.
+
+Not tested: two rings joined (#20550), whose shared loop is a quartic intersection curve; no hand-written STEP case builds one.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::complete_outsides` -> `scx_step::assemble::seam::Assembler::torus_outside` (and `sphere_outside`, slice 10) (ported).
+- `seams::widest_free` -> `seam::widest_free` (replaced: exact extents instead of samples).
+- `Assembly::torus_seams` -> `Assembler::torus_box` (ported).
+- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: the natural flag gives the side, not the shell's sides map).
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
+**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 905 tests, removed before the commit). `torus_outside` ran 7 times, only on torus faces whose loops wind round nothing. 4 had every loop clockwise, which took one `exact_loops` per loop. 3 of those had a settling neighbour and were completed, all from the new tests; each read the extents of its 4 uses. No other test's result changed.
+### blend-feet port slice 14 as built
+
+Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
+R0.22 round on the rim of a sphere R2 cut flat at z = 1.2, after a notch R0.19 cut down from
+the cap at the sphere's seam. scx refused it (`InsertError::Trim`): the seam's meridian
+cuts the notch wall's edge with the sphere 0.0024 of its parameter from the rim's end, so
+the rail's end on that edge lay past a short piece whose far vertex is the seam's end, and
+the band crossed the seam. The pin's band runs across the seam, its round class reading the
+base at the uv the offset wraps across it (`fillet_exact.rs`, `OffsetSurface::evaluated_uv`).
+
+scx turns the seam off instead, decided before the blend (no retry): `seam_pieces::off_near_ends`
+takes each closed face round an end of the chain (the edge's own faces and its end faces)
+whose own seam ends within the ask's reach of that end, not at an asked edge's end, and
+turns its seam into the widest gap of the face's features (`Region::Features`). The lift
+off a feature (#24728, `scx_brep::seam::lift`) now takes a sphere's meridian as well as a
+cylinder's or cone's ruling: the meridian's parameter at the rim's height is the root of
+`centre + A cos(t - phi) = h` on the half turn between the poles that holds the seam. A
+seam that lands on an asked arc splits it, and the arc's ask takes both pieces
+(`Turned::split_arc`). The seam stays turned, as `off_crowded_ends` leaves it.
+
+The same rule takes the notch wall's own seam: with the notch turned 2 radians about the
+axis, the cylinder's seam stood 0.09 from the rim's end, and the round was refused as an
+unrolled end overflow (`RollWhy::NotPlane`); it now builds.
+
+| pin | scx | as |
+|---|---|---|
+| `blend::fillet_exact::classify_exact_blend` (#23810 station uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::fillet_exact::class::BlendQuadric::offset` (#23810 foot uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `surface::offset_surface::OffsetSurface::evaluated_uv` (its #23810 use) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::foot_blend::krawczyk_about` | `scx_weld::foot::proof::krawczyk_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_chain` | `scx_weld::foot::proof::Joint::prove_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_box` | `scx_weld::foot::proof::Joint::prove_box` | whole (ledger caught up) |
+
+Tests (`scx-blend/tests/sphere_rim_seam.rs`): the pin's case to its analytic 29.8314709
+(scx 6.7e-9 under it, the case's tolerance 1e-4), and the notch turned 0.5, 1, 2, 3 and -1
+radians about the axis, each to the same volume, a solid, the same bytes twice. The
+#23818 chamfer half of `PF39` (`19691`, chain_seams spline seam rows) is not in this slice.
+
+Costs (instructions:u, slice 13's tip against this): seam band 36.559G / 36.570G, open
+round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a seam 182.127G /
+182.124G, pole rim dome 155.17M / 155.18M, notched loop chamfer 1.6209G / 1.6212G: the
+rule's look at the faces round each end costs nothing measurable.
 
 ## nurbs port slice 3 as built (12-04): the general embed
 
@@ -21158,6 +21375,76 @@ KeepPoint deletes the faces on the other side from the reference. DeletePoint de
 - Ported: `p10` `create_parallel_projection_curves`, `project_and_trim`, `project_and_trim_body`, `faces_to_delete`, `side_vote`, `ends_inside`, `find_side_of_curve`; `p1` `find_side_of_curve` and `side_of_curve`; and `api_trim_ops::project_and_trim`, which is retargeted.
 - Partial: `p10::point_from_solution`, because of the curved-face silhouette case.
 - Replaced: `p1::nearer_inside_than_at_ends`.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## ssi port slice 1 as built (12-04, branch area-ssi-1)
+
+**What.** The pin's tangent curve pass (`tangent_curves::find_tangent_curves`) and its Levenberg-Marquardt tracer (`tangent_tracer`), in tangent mode, as a sampled route of the general intersector: `scx_ssi::general::tangent` (the pass) and `general::tangent::tracer` (the tracer). For two NURBS patches that touch along a curve, `intersect` refuses at the valley (`Untraced`, or `Singular` for a flat one); `intersect_sampled` now answers with the traced curve and owes `Owed::TangentTrace` (wire 117).
+
+**Route.** The pin's order in `moved`'s sampled arm: the curves along the sides (PF693, `rim_curves::trace`) first, then, where a valley refused, the tangent pass. The pass:
+1. seeds from the survey's valleys, those of whole pairs and those its plans find inside a pair (the pin seeds from its node pairs skipped for parallel normals and from marched curve ends);
+2. the pin's seed filters (a hundredth of the model size from the other surface; normals within 10 degrees; not near a found curve or contact, `node_reach`);
+3. `solve_free`, `probe`, then `march` both ways (one or two directions);
+4. 12 refinement passes splitting spans whose cubic Hermite middle is more than half the coincidence from a contact solved on the plane across it, capped at 6000 points (the pin's constants), with the span parameter the branch is built with (`span_length`);
+5. the branch built by the marcher's own assembly (`march::hermite_branch`, which shares `assemble` with `March::branch`);
+6. the rest of the pair surveyed as `rim_curves::rest` does: `Candidates::leave_found` drops the pieces a tangent curve runs through, `surveyed` answers the rest, and a rest touch within `node_reach` of a tangent curve is that curve's.
+
+It declines (the refusal stands) where a valley lies on no traced curve, where a curve ends inside both extents, where more than two directions leave a contact (a tangent node), and where a curve of the rest runs along a tangent one.
+
+**Mapping.**
+- `tangent_tracer::TangentTracer::{eval, regular_at, clamp, residual, solve, drop_dir, exit_fraction, step}` -> `general::tangent::tracer::Tracer::<same>` (whole, tangent mode). The solve modes and the `fix2` cell are one `Hold` value; the step codes are `enum Step`.
+- `tangent_tracer::TangentTracer::{march, probe}` -> `Tracer::{march, probe}` (partial: the crossing mode is left for slice 2).
+- `tangent_tracer::{tc_uv_der, tc_near_poly, tc_tangents}` -> `tracer::{uv_velocity, near_poly, tangents}` (whole).
+- `tangent_tracer::TangentTracer::solve4` -> duplicate of `general::march::solve4`.
+- `tangent_tracer::TangentTracer::fix_partial` and `SolveMode::{plane, fix}` -> replaced by `Hold` and the residual rows.
+- `tangent_tracer::{at, at_mut, unit, deg2rad, smax, smin, comp}` and `tangent_curves::{deg2rad, unit, smax, smin, at4, curve_point}` -> replaced by scx vector, slice and `fmath` operations.
+- `tangent_curves::{covers, drop_distance, remove_curve}` -> replaced by `Candidates::leave_found` plus `rim_curves::on_branch`: the rest is surveyed after the pass without the pieces a tangent curve runs through, so no marched curve covers a tangent one; one that runs along one declines.
+- `tangent_curves::node_reach` -> `general::tangent::node_reach` (whole).
+- `tangent_curves::find_tangent_curves` -> `general::tangent::trace` (partial: crossing branches through contact nodes, tangent nodes and interior ends are left for slice 2).
+- Left for slice 2: `tangent_tracer::{TangentTracer::meets, TangentTracer::solve_node, plane_point_rounding, tc_poly_dist}`, `tangent_curves::{covers_crossing, along_one_line, add_tangent_nodes}`.
+
+**Results.** No count-file row moves: no corpus case reaches a valley refusal of the general intersector (booleans: every pin=built row is built). The new answer is the scratch case of the tests: a trough `z = y^2` resting on a floor along `y = 0`, which both calls refused before (`Untraced`) and the sampled call now answers with one rim-to-rim branch, checked against the closed form (within its bound of both surfaces at 257 samples, and within `sqrt(tol)` of the line).
+
+**Tests.** New in `general/tests/tangent.rs`: `a_trough_on_a_floor_is_one_tangent_curve` (in place and turned, both orders), `the_tangent_pass_stops_with_the_budget_and_the_stop` (the pin's `the_tangent_curve_pass_stops_when_cancelled`), `a_sphere_on_a_plane_is_a_touching_point` (the pin's `sphere_on_plane_is_a_touching_point`), and `the_tangents_of_three_points` (the pin's `tangent_tangents_of_three_points`, without `tc_poly_dist`). Changed: `rim_curves::a_refusal_stands_where_the_sides_have_no_answer` is now `the_sides_have_no_answer_for_a_line_inside_both`. It proved that both calls refused the trough on a floor; that refusal is now the tangent pass's answer, so it checks that the sides alone give none and that the call owes `TangentTrace`. Removed: none. The pin's `the_probe_continues_only_where_the_surfaces_meet` and `a_contact_where_the_surfaces_do_not_meet_is_no_node` are crossing mode and wait for slice 2 (coord/test-gaps.md).
+
+**Cost.** Nothing answered before runs new code: the pass runs only where the sampled call refused before. On the trough case the old refusal (`intersect` plus the side step) is 104.3M instructions:u a call and the new answer 680.6M. The profile is the interval enclosures of the surveys (the refused `intersect`, the side step, the pass's survey, valleys and plans, and the rest's), not the tracer.
+
+**Sampled.** One site: `general::tangent::trace`, owing `TangentTrace` (wire 117). Owed: an enclosure of each span's distance from both surfaces (the bound is the measured worst at the Hermite middles and the points), a proof that the curve is the whole contact, and that it ends on the rim where the trace stopped. Pin method: `tangent_curves::find_tangent_curves`.
+
+**Deviation.** The tracer's evaluation uses scx's `jet` with the limit normal where a partial vanishes. The pin put in an arbitrary tangent there. The pole test (sphere on a plane) passes either way.
+## brep port slice 6 as built (2026-12-04): a face cut along its surface's knots
+
+Area builder `brep`, branch `area-brep-6`. This ports the pin's `SmBrep::SubdivideFaceAtDiscontinuities` and `subdivide_face_at_knots` (`brep::p10`).
+
+**Built.** `scx_local::subdivide_face(body, face, lines, cx)` returns `Subdivided { done, faces, cut, basis }`. `KnotLines` picks the knots:
+- `Every`: every interior knot of a NURBS surface, both directions. This is the pin at `SM_CT_CINFINITY`.
+- `UpTo(join)`: the knots whose join (`knot_joins`, the pin's `CalculateContinuities`) is at most the given one on the pin's ladder, which orders by parametric order and then geometric (`C0 < G1 < G1G2 < C1 < C1G2 < C2`). A knot that no iso line was read across counts as below all of them. The joins are read at samples, so the result is Sampled, owing `Owed::SurfaceClosure`, as theirs are.
+- `At { u, v }`: the given parameters strictly inside the domain, sorted, each cut once. On a surface that is not NURBS, the iso lines are those of its exact NURBS image over the face's uv box (`Surface::to_nurbs`, same uv).
+
+All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::imprint_curves`. When no knot is picked, the body is returned as it was, and the face is its one region.
+
+**Differences from the pin.**
+- **The V pass.** The pin's V pass counts the U knots (WR-589). Here every V knot is cut.
+- **Null spans.** The pin's null-span clean-up of the edge curves is not needed. The imprint meets the lines with the edges' pcurves in uv.
+- **Joins above C2.** These are not told apart.
+- **Surfaces that are not NURBS.** They have no knots for `Every`/`UpTo`.
+- **Closed iso lines.** An iso line that closes on itself across a seam (a cylinder's circle at one height) is `SubdivideUnsupported::ClosedIso`. This is decided before the imprint, because the imprint's uv route does not yet give it a pcurve in one piece; it read such a line as a curve that misses the face.
+
+**Tests.** `scx-local` `subdivide` has 9 tests:
+- the pin's `subdivide_face_v_knots.rs` degree-1 grids, with their closed-form face counts and vertex grids (6, 2, 2);
+- by joins, a flat sheet is not cut at C0, and a bent sheet is cut at its crease only (and at every knot at the top of the ladder);
+- given knots;
+- a plane face is unchanged;
+- a cylinder wall is cut at one angle, and its circle is `ClosedIso`;
+- the refusals.
+
+**Ledger.**
+- `subdivide_face_at_discontinuities`: ported.
+- `subdivide_face_at_knots` and `subdivide_face_body`: partial, because of `ClosedIso`.
+- `trim_null_segment`: not needed.
+
+**Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
 ## io port slice 10 as built
 
 The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`, `patch_beside` and `plane_settled` in `assembly/seams.rs`.
@@ -21170,68 +21457,89 @@ The pin's sphere outside completion (#15046, #25090): `complete_sphere_outside`,
 - `Assembler::patch_beside`: a neighbour sharing an edge on the same sphere (centre and radius within the allowance) facing the same way, or a plane neighbour that runs every shared edge against the face and is `plane_settled`. The way a face is used is its natural flag; the pin also reads the shell's sides.
 - `Assembler::plane_settled`: the plane's exact loops about its natural normal (`Draft::exact_loops`) and `FaceRecord::is_bounded_region`, the same judgement the reader makes of every face. The pin integrates the areas of NURBS-form loops. No exact loops settles nothing, as in the pin.
 
-A loop that passes through a pole of its sphere's frame still waits on `step_waits_seamless` (a refusal, not a wrong solid). The torus outsides (`complete_outsides`) come next.
+## brep port slice 7 as built (2026-12-04): a vertex split by its fans, and joined again
 
-Tests added (`scx-step` `tp_step`):
-- `a_ball_cut_flat_is_the_ball_less_its_cap`: four frames (axis along `z`, along `x`, and two oblique), each the ball less its cap in volume and area, with no findings. Under the old code the `z` frame gave 435.6.
-- `a_ball_cut_flat_with_no_flat_is_left_as_read`: the sphere face alone is a sheet, the cap, as the pin leaves it.
-- `a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball`: two faces on one sphere sharing one loop are the whole ball.
+Area builder `brep`, branch `area-brep-7`. This ports the pin's `vertex_fans::split_vertex_by_fans` and `join_vertex_fans` (the fork's `SmBrep::SplitVertexByFans` / `JoinVertexFans`).
 
-Removed: none.
+**Built.**
+- `scx_local::split_vertex_fans(body, vertex, cx)` returns `FansSplit { done, made }`. The fans are those of the parting of a touch (`part::fans`, PF741): the edge ends at the vertex, joined through the corners of the faces they bound. Each fan past the first gets a vertex of its own at the vertex's point, with its accuracy, derived from it in the lineage, and the fan's edge ends move onto it. A vertex with one fan, with a wire edge ending there, or whose fans share an edge is left as it is, as the pin leaves it.
+- `scx_local::join_vertex_fans(body, survivor, other, cx)` is the inverse: the other vertex's edge ends move onto the survivor, which absorbs it (`Draft::merge_vertex`). It is refused (`FanRefusal`) for the same vertex twice, a vertex not in the body, vertices farther apart than the larger of their reaches (the zone, or a recorded accuracy past it), or two vertices that bound one edge.
+- The vertex-making step and the ends write-back are now one helper each in `part.rs` (`split_ends`, `write_ends`), used by both the parting and the split.
 
-Mapping:
-- `solidcore_step::assembly::seams::Assembly::complete_sphere_outside` -> `scx_step::assemble::seam::Assembler::sphere_outside` (whole).
-- `Assembly::patch_beside` -> `Assembler::patch_beside` (partial: natural flag for the side; spheres only until the torus slice).
-- `Assembly::plane_settled` -> `Assembler::plane_settled` (whole; replaced by exact loops and `is_bounded_region`).
+**Differences from the pin.**
+- **Faces through the vertex twice.** Such a face's loop is cut into one loop per fan, as the pin's `split_pinched_loops` does afterwards; the pin's split alone leaves the loop running through both new vertices. A face not on a plane whose outer loop would be cut up this way is `FanUnsupported::CurvedOuter`, and passes that do not pair within the fans are `FanUnsupported::Unpaired`. Both are decided before anything is written.
+- **Vertex uses.** `remove_vertexuse` and `post_insert_vertexuse` are not needed: scx keeps no vertex-use lists, and an edge's ends are the one store.
+- **Which fan keeps the vertex.** Here it is the fan holding the lowest edge's first end; in the pin it is the first vertex use's. Only the ids differ.
 
-**Sampled.** None new; the reseated face is seamed through `seam_face`, which tags `SeamWinding` as before. **Solidcore bugs.** None: the pin completes these faces.
+**Tests.** `scx-local` `fans` has 4 tests, after the pin's `wr665` fixture of two blocks meeting at one corner:
+- the union's shared corner splits into two, each with 3 edges; the volume stays 2, and the body passes the manifold contract it failed before;
+- neither corner splits again, and the join puts back the one vertex with 6 edges;
+- two blocks laid side by side as one body join at their copies of the corner;
+- a block's corners are one fan each;
+- the join's refusals.
 
-**Cost** (side-channel census over the `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` tests, 902 tests, removed before the commit). `sphere_outside` ran 19 times: only on sphere faces with one loop that winds round nothing. 6 had no settling neighbour and stopped after one scan of the faces. 13 were lifted a second time on the reseated sphere: 5 wound `-1` and were completed (all five from the new tests), 7 wound `+1` (caps, left as read) and 1 wound `0`. No other test's result changed.
-### blend-feet port slice 14 as built
-
-Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
-R0.22 round on the rim of a sphere R2 cut flat at z = 1.2, after a notch R0.19 cut down from
-the cap at the sphere's seam. scx refused it (`InsertError::Trim`): the seam's meridian
-cuts the notch wall's edge with the sphere 0.0024 of its parameter from the rim's end, so
-the rail's end on that edge lay past a short piece whose far vertex is the seam's end, and
-the band crossed the seam. The pin's band runs across the seam, its round class reading the
-base at the uv the offset wraps across it (`fillet_exact.rs`, `OffsetSurface::evaluated_uv`).
-
-scx turns the seam off instead, decided before the blend (no retry): `seam_pieces::off_near_ends`
-takes each closed face round an end of the chain (the edge's own faces and its end faces)
-whose own seam ends within the ask's reach of that end, not at an asked edge's end, and
-turns its seam into the widest gap of the face's features (`Region::Features`). The lift
-off a feature (#24728, `scx_brep::seam::lift`) now takes a sphere's meridian as well as a
-cylinder's or cone's ruling: the meridian's parameter at the rim's height is the root of
-`centre + A cos(t - phi) = h` on the half turn between the poles that holds the seam. A
-seam that lands on an asked arc splits it, and the arc's ask takes both pieces
-(`Turned::split_arc`). The seam stays turned, as `off_crowded_ends` leaves it.
-
-The same rule takes the notch wall's own seam: with the notch turned 2 radians about the
-axis, the cylinder's seam stood 0.09 from the rim's end, and the round was refused as an
-unrolled end overflow (`RollWhy::NotPlane`); it now builds.
-
-| pin | scx | as |
-|---|---|---|
-| `blend::fillet_exact::classify_exact_blend` (#23810 station uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `blend::fillet_exact::class::BlendQuadric::offset` (#23810 foot uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `surface::offset_surface::OffsetSurface::evaluated_uv` (its #23810 use) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
-| `blend::foot_blend::krawczyk_about` | `scx_weld::foot::proof::krawczyk_chain` | whole (ledger caught up) |
-| `blend::foot_blend::FootBlend::prove_chain` | `scx_weld::foot::proof::Joint::prove_chain` | whole (ledger caught up) |
-| `blend::foot_blend::FootBlend::prove_box` | `scx_weld::foot::proof::Joint::prove_box` | whole (ledger caught up) |
-
-Tests (`scx-blend/tests/sphere_rim_seam.rs`): the pin's case to its analytic 29.8314709
-(scx 6.7e-9 under it, the case's tolerance 1e-4), and the notch turned 0.5, 1, 2, 3 and -1
-radians about the axis, each to the same volume, a solid, the same bytes twice. The
-#23818 chamfer half of `PF39` (`19691`, chain_seams spline seam rows) is not in this slice.
-
-Costs (instructions:u, slice 13's tip against this): seam band 36.559G / 36.570G, open
-round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a seam 182.127G /
-182.124G, pole rim dome 155.17M / 155.18M, notched loop chamfer 1.6209G / 1.6212G: the
-rule's look at the faces round each end costs nothing measurable.
+**Ledger.**
+- `split_vertex_by_fans` and `join_vertex_fans`: ported.
+- `remove_vertexuse` and `post_insert_vertexuse`: not needed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## brep port slice 8 as built (2026-12-04): a sheet's edge mated to a surface
+
+Area builder `brep`, branch `area-brep-8`. This ports the pin's `MateLaminaEdgeToSurface` (`brep::p2::mate_lamina_edge_to_surface`).
+
+**Built.** `scx_local::mate_sheet_edge(sheet, edge, mating, cx)` returns `Done<Extended>`. It runs on `extend_sheet`'s planner, with the given surface as the wall:
+- The edge's new curve is the piece of its face's surface's section with `mating` nearest the edge's middle. The section comes from `scx_ssi` closed forms first, else the general method's certified branches, as `replace` takes them (`Work::section_of`, now shared by both). Only hits on that piece count.
+- Each neighbour is first cut back on its own curve where it crosses `mating` between its ends, taking the crossing nearest the moved corner. Otherwise it is carried forward as the extension carries it (a line or conic on its own curve, a curved neighbour on a plane by its end tangent). An arc cut back keeps its ends inside its old interval.
+- A corner already on `mating` stays, so an edge on it is left as it is.
+- Refusals: `ExtendRefusal::NoSection` where the surfaces do not meet in the work box (the pin's `NoMatingCurve`) and `ExtendRefusal::OnMating` where they are one surface. `NoEdge`, `NotBoundary` and `OtherDocument` are as for `extend_sheet`.
+
+**Differences from the pin.**
+- **No sampled step.** The pin samples the edge's distance at 21 points, extends the face's surface by 1.5 times the largest distance and the neighbours' uv curves by ten times their length, and takes the first section curve both extended neighbours hit. Here the work box (the body's box grown by its diagonal and twice the corners' distance from the surface) bounds the search, and the piece is picked by distance. There is no factor and no sampled step.
+- **Face surfaces.** The face's surface must be analytic (plane, cylinder, cone, sphere or torus), whose continuation is itself. A NURBS or procedural face is `ExtendUnsupported::Surface`; the pin extends such a surface, so the row is partial.
+- **Unused parameter.** The pin's `uv_curve_extension_factor` is unused upstream and is not taken.
+
+**Tests.** `scx-local` `mate` has 7 tests, each area in closed form on the 10 by 10 square sheet:
+- a plane beyond the edge (150) and a plane inside it (60);
+- a leaning plane (a trapezoid, 115);
+- a cylinder of radius 12 that grows one neighbour and cuts the other back, the edge on the circle (`5√44 + 72 asin(5/6)`);
+- a quarter disc whose arc is cut back (`50π/3 − 2.5√75`);
+- an edge already on the surface, which stays;
+- the refusals.
+
+`edge_through` moved from the `extend` tests into the shared test helpers; no test was removed.
+
+**Ledger.** `mate_lamina_edge_to_surface`: partial (NURBS and procedural faces).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 9 as built (2026-12-04): an edge split, and an edge made in a face
+
+Area builder `brep`, branch `area-brep-9`. This ports the pin's `MakeVertexSplitEdge` family (`brep::p9::make_vertex_split_edge*`) and `MakeEdgeInFace` family (`brep::p5`/`brep::p9::make_edge_in_face*`).
+
+**Built.** In `scx-local` `edge_edit`:
+- `split_edge(body, edge, t, cx)` returns an `EdgeSplit`: the body, and `SplitAt::Made { vertex, edge }` or `SplitAt::End(vertex)`. It cuts the edge at its curve's parameter `t` with `Draft::split_edge`, so each face's use becomes two uses over the same pcurve; no uv curve is split by hand (the pin's `split_uv_trim`). A point within an end vertex's reach (its recorded accuracy, at least the zone) is that vertex: nothing is cut, and the vertex is returned, as the pin returns its nearby end.
+- `make_edge_in_face(body, face, ends, curve, span, cx)` returns an `EdgeInFace`: the body, and the faces the face became. It proves the curve's ends over `span` lie at the two vertices, then imprints the curve on the face with one `Cut::over` (`scx_boolean::imprint_curves`). Where the edge closes a loop the face is split; where it joins two loops, or runs into the face's own loop without closing one, the face is slit.
+- Refusals: `EdgeEditRefusal` (`NoEdge`, `NoFace`, `NoVertex`, `NoCurve`, `NotFinite`, `NotOnEdge`, `EndsApart`), carried by `LocalRefusal::EdgeEdit` for the split and by `EdgeInFaceError::Refused` for the made edge; the imprint's own errors are `EdgeInFaceError::Imprint`.
+
+**Differences from the pin.**
+- **Near-end test.** The pin samples the two pieces' lengths (at 2, then 10 points) against the edge's tolerance. Here the split point's distance to the end vertex decides, against the vertex's reach, which is the rule a draft's finish uses to tell two points apart. There is no sampled step.
+- **Crossings.** The pin's `MakeEdgeInFace` adds the one edge and trusts it not to cross the face's boundary. The imprint cuts it where it does, so a curve that crosses an edge gives one edge per stretch, each its own region's boundary.
+- **Sector search and loop bookkeeping.** The pin finds the vertex sector the edge leaves through (`find_vertex_sector`, `is_no_vertex_sector`), then moves inner loops to the new face, reorders loop uses and recomputes loop orientation (`redistribute_inner_loops`, `faceuse_pre_insert_loopuse`, `compute_loop_orientation`). The imprint traces the regions from the cut arrangement, so these steps are replaced, not ported.
+
+**Tests.** `scx-local` `edge_edit` has 6 tests:
+- a block edge cut at its middle (9 vertices, 13 edges, two 5-use loops, area 6, still a solid);
+- a parameter at the start returns the start vertex;
+- refusals (a parameter not finite, a parameter outside the edge);
+- a diagonal from corner to corner splits the 10 by 10 square into two faces of area 50;
+- a bridge from the outer loop to a hole slits the face (one face, area 96, 9 edges);
+- a curve whose end is not at its vertex is refused (`EndsApart`).
+
+No test was removed.
+
+**Ledger.** `make_vertex_split_edge*` (5 rows) and the `make_edge_in_face` family (5 rows) ported; `make_edge_in_face_with_uv_curve` partial (a caller's uv curve is not taken: the imprint writes the exact pcurve on a plane, the fitted one elsewhere); `split_uv_trim` and the sector, loop-redistribution and orientation helpers (10 rows) replaced by `Draft::split_edge` and `scx_boolean::imprint_curves`.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ### blend-feet port slice 15 as built (12-04): a still ball's zone open at an end (PF952)
 
 The pin decides, before any trace, whether a constant ball as wide as one of its faces (a
@@ -21297,6 +21605,21 @@ Costs (instructions:u, slice 14's tip against this):
 Every change is under 0.01%: one `Blend::still` read per closed-form attempt.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## offset port slice 2 as built (12-04): the wall a moved face misses (PF885); crossings read by their sides
+
+**PF885 (#18252).** `scx_local::missed_wall(body, with, named)` (from the draft's `passed_wall`, now shared): of the faces a failed replacement names, a moved face and a kept cylinder or cone crossing at a corner whose third face is a plane, the new surface proved apart from the wall on that plane and within a certified `clear` of the corner (the pin's `reach::corner_refusal`). The draft keeps `DraftRefusal::MissesWall`. The offset names it at its public boundary, after `FaceCloses` and `PastSide` (`closes::named`, where the join refuses `TopologyChanges`): new `OffsetError::MissesWall { face, wall, vertex, clear }`, kind Refused, name `offset_misses_wall`, the pin's `SideMissesFace`. The internal routes (shell, planar winding) still see `TopologyChanges`, so nothing they build changes. Test `pin_fix_pf885.rs`: the #18252 frustum's side offset by 2.5 either way past the rim notch is refused naming the notch's wall; the notch inside the top builds. Left: `side_misses_face`'s edge-end form where the corner has no plane.
+
+**Crossings read by their sides (#18301 rim touch).** A stretch a hair from the other loop (the lens no wider than the tolerance where the moved rim passes the hole's rim at a shallow angle) has no middle the other loop's region places. Its winding is now read from the side it leaves (or comes into) a crossing with that loop on, the pin's `side_left_at_crossing` (`crossing_side`, the pin's 64-ulp turn test); containment of its middle otherwise. The meet's chain also runs a closed section piece on from its own other end. `crossing_loops::a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind` (un-ignored: the boolean area fixed its input) builds both turns, up 8 within the issue's 5.33e-6 and down 8 to 1e-9.
+
+Mapping:
+
+- `reach::corner_refusal -> scx_local::missed_wall (whole)`
+- `reach::side_misses_face -> scx_local::missed_wall (partial: the edge-end form with no plane at the corner)`
+- `reach::reach_uncertified -> replaced by closes::named (the join's refusal stands where no wall is named)`
+- `crossing_loops::side_left_at_crossing -> scx_local::crossing::crossing_side (whole)`
+- `crossing_loops::crossed_again_apart -> scx_local::crossing::carrier_meets (partial: touches not built)`
+
+sampled: none. solidcore bugs: none new.
 ## blend-removal port slice 1 as built (2026-12-04): rounds off NURBS, sphere and torus neighbours
 
 Area port (blend-removal, from the blend-exec slice notes above). The pin's fillet removal (`blend/fillet_removal.rs`) takes a four-sided fillet off whatever its neighbours are: every SMLib surface is an `SmBSplineSurface`, so `intersect_tangent_surfaces` traces the two tangent faces' meet on out-of-bounds copies, and `grow_face` grows each face's domain to the new edge (`expand_relative(2.0)`, `ExpandBoundarySpan`, `UpdateAnalyticalDomain`). scx's `delete_faces` collapse refused any neighbour that was not a plane, cylinder or cone (`DeleteUnsupported::Surface`). This slice lifts that refusal for NURBS, sphere and torus neighbours. Procedural neighbours are still refused.
@@ -21418,3 +21741,90 @@ NURBS top waits on PF1036.
 
 Cost: none on routes already built. Sampled: none (the band is enclosed). Solidcore bugs:
 none.
+## surface port slice 6 as built (12-04)
+
+The pin's `surface/extend.rs` constructions (`Local`), which are Tangent, Curvature and Ruled past one side, are now ported into `scx_nurbs_surface::extend_exact`. This reverses 78 LO1 under parity first (ruled 12-04). The distance solve stays with local-make's `scx_surface::extend_by_distance`.
+
+**API.** `SideRows::of(surface, side)` reads the rows at a side once. The solve asks it many steps.
+
+`SideRows` has these methods:
+- `least_step()`;
+- `range()`;
+- `end()`;
+- `grown(ExactContinuity, e)`, which gives a `Growth`:
+  - `Grown(SideExtension { surface, extension, source })`;
+  - `WeightNotPositive`;
+  - `Unproved`, which is the pin's `made`, returning `(None, INF)`;
+- `has_product_form()`;
+- `ruled_product(e)`.
+
+`ExactContinuity` is the pin's `Continuity`: Natural, Tangent, Curvature and Ruled. A solve takes a mode by passing it through.
+
+**Probes against the pin.** 93 cases were run through the pin's `extended_by_distance`:
+- three nets: a polynomial bicubic-by-quadratic patch, a rational one, and a rational one whose end weight ratios differ along the side;
+- each of the four sides;
+- Tangent, Curvature and Ruled;
+- distances 0.3, 2.5 and 9.
+
+The pin refuses 15 of the 108 asks, all as not exact. In each case that remains, scx's `grown` (or `ruled_product`, where the pin's solve took the product form) was given the pin's solved step. The knots match exactly. The control points match within 4.7e-16 of the net's size, and 70 of the 93 match bit for bit. The rounding bounds (`extension`, `source`) match the pin's to the last digit or two.
+
+**Natural.** Natural is `NurbsSurface::extended`, the one continuation in scx. `grown` routes it there after the same least-step check. Its `extension` bound is `None`: `NurbsCurve::extended` does not bound its rounding, whereas the pin's natural carries a local-frame bound. A solve that holds the extension bound to `1e-6 d`, as the pin's does, has none to hold for Natural. That gap is owed to the Natural port, not to this slice.
+
+**Arithmetic.** Each construction follows the pin line by line, with its rounding bounds (`err`, `err_w`, `frame`): `mirrored_by`, `mirrored`, `mirror`, `reflection`, `ruled`, `exact_leg`, `ruled_product`, `times`, `product_knots`, `product_source_bound`, `origin_diameter`, `frame_bound`, `least_step`, `merge_scale` and `knot_fixup_preserves`.
+
+Three operations are built differently:
+- **Knot insertion** (`with_knot`) and the **Bezier cut** across (`bezier_pieces`) run on each row as a `NurbsCurve<4>` of homogeneous points: Boehm's insertion, interior knots inserted up to `q`. The pin builds a net, or uses `decompose_bez`. Both give the same curves to rounding.
+- **The Bernstein product matrix** is `scx_nurbs::bezier::product_matrix`, which is new and public. It is the band of the elevation matrix.
+- **A low side** is read on the surface `reversed` (exact negation), as the pin's `Local::reverse` does, and turned back after.
+
+**Deviations.**
+- The product form is allowed up to scx's `MAX_DEGREE` of 31; the pin's limit is 17.
+- `row_origins` does not refuse a weight that is not positive, because scx surfaces have positive weights.
+- `interior_knots` does not refuse a knot past multiplicity `q`, because `KnotVector` already refuses one.
+- `keeps` is not needed: `joined` copies the source rows, and the tests check them bit for bit.
+- The sliver refusal, `ExtendCause::Sliver { reached }`, names the extension parameter it reached as a parameter. The pin names it as a distance: `bug:extend-sliver-names-parameter`, under Suspected.
+
+**New refusals.** The new `ExtendCause` variants are:
+- `NetTooSmall`;
+- `NotClamped`;
+- `NotPositive { step }`;
+- `BelowLeastStep { step, least }`;
+- `Sliver { reached }`;
+- `AcrossNotClamped`.
+
+`TooDeep` now also covers `MAX_MIRROR_STEPS`, which is the pin's `MAX_STEPS` of 4096.
+
+**Rows.** 45 ledger rows changed:
+- `Local::*` and the module helpers: ported, `scx_nurbs_surface::extend_exact`.
+- `Local::reverse`: replaced by `to_high`.
+- `Local::as_net` and `keeps`: not-needed.
+- `Local::natural`: partial, with no bound.
+- `Local::product_rounding`: retargeted. Its bulk target, `scx_algo::bernstein::product_rounding`, is a different function of the same name.
+
+Three `nurbs::geom` rows are corrected to their private ports in `skin::rails`. They are partial, because a shared port belongs to the nurbs area:
+- `dist_pt_line_seg_tol`;
+- `isect_line_line`;
+- `cpts_are_colinear_tol`.
+
+The `analytic`, `ball`, `blend`, `measure` and `sides` rows of `surface::extend` keep their mapping to `scx_surface::extend`. They extend an analytic, a ball patch or a blend by its definition, which scx does in `extend`. A row-by-row audit of them is still owed.
+
+**`nurbs::geom` rows mapped to a bare `scx_num`, for routing.** These rows (area nurbs, state replaced) name the crate `scx_num` and no function in it:
+
+`ColinearDim::flag`, `Interval::new`, `LineSeg::new`, `MinMaxBox::diagonal`, `MinMaxBox::new`, `Rectangle::new`, `cpt_reflect`, `dist_cpolygon`, `dist_cpt_cpt`, `dist_cpt_cpt_homo`, `dist_perp_pt_line_seg_tol`, `dist_polygon`, `dist_pt_inf_line`, `dist_pt_pt`, `dist_signed_pt_plane`, `dist_sq_pt_pt`, `grow`, `isect_line_plane`, `matrix4`, `net_bbox`, `normalize`, `plane_pt_normal_to_implicit`, `polygon_bbox`, `project_pt_line`, `project_pt_plane`, `rotation_matrix_about_axis`, `transform_matrix_from_axes`, `vectors_angle`, `vectors_cos_angle`.
+
+Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other names. Rows in other areas whose `scx_num` target names no function were counted but not routed: algo 5, bodyq 5, boolean 12, core 14, curve 2, make 33, mesh 5, num 25, nurbs 106 (these 29 among them) and ops 46.
+
+**Tests.** The new tests are in `crates/scx-nurbs-surface/tests/extend_exact.rs`:
+- `the_source_net_is_kept_bit_for_bit_and_the_end_knot_moves_by_the_step`
+- `tangent_is_c1_and_curvature_c2_across_the_side`
+- `ruled_is_straight_along_the_end_tangent`
+- `a_tangent_step_past_the_rows_range_mirrors_in_steps`
+- `a_low_side_is_the_high_side_of_the_surface_turned`
+- `natural_is_the_surface_continued`
+- `ruled_past_the_rows_reach_is_the_product_form`
+- `steps_not_positive_or_below_the_least_step_are_refused`
+- `an_unclamped_side_is_refused`
+
+The error table test also lists the new causes. No tests were removed.
+
+Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
