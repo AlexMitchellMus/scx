@@ -25,6 +25,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
+- [`grazing-drill-first-invalid`](#grazing-drill-first-invalid): a drill that grazes a rim gives an invalid body when it is the first operand.
+- [`turned-step-union-invalid`](#turned-step-union-invalid): a union with a step of 2e-5 in a turned frame gives an invalid body.
 - [`wall-chamfer-hair-gap-invalid`](#wall-chamfer-hair-gap-invalid): a chamfer that leaves a 3e-5 gap to the next wall gives an invalid body.
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
@@ -202,9 +204,31 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a shelf shifted by `d` from a pocket wall, `d` from 1.01e-5 to 2e-5.
 - Truth: volume `3968 − 36d`, with the gap left open.
-- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5.
+- solidcore: volume 3968 at every probed `d` up to 2e-5, and the right volume at 2.01e-5. At exactly 2e-5 it refuses (status 1001) with the operands swapped, and in both orders when turned in space.
 - scx: keeps the gap: 15 faces, 36 edges, 24 vertices.
 - Evidence: research 88, "PF48/PF49 as built".
+- Seen: current pin.
+
+### `grazing-drill-first-invalid`
+
+**A drill that grazes a rim gives an invalid body when it is the first operand.**
+
+- Input: a ball of radius 2 cut flat at z = 1.2, and a drill of radius 0.19 whose wall passes the seam vertex of the cut's rim by 0.5e-5 to 1.5e-5. The drill is the first operand of the union, the common part or the cut.
+- Truth: the closed-form volume, in a valid body. The ball-first union and common part are the same solids.
+- solidcore: the right volume, in a body with 3 failures in its own check, upright and turned. With the ball first the same solid passes.
+- scx: exact and valid, but for the refusals at one resolution (PF605).
+- Evidence: research 88, "PF605, the design to start from".
+- Seen: current pin.
+
+### `turned-step-union-invalid`
+
+**A union with a step of 2e-5 in a turned frame gives an invalid body.**
+
+- Input: a 20 x 20 x 10 block with two 2 x 2 bosses side by side, 2 and 2.00002 tall, all turned about a skew axis before the unions, the block first.
+- Truth: volume 4016.00008, 13 faces, 30 edges, 20 vertices.
+- solidcore: the right volume with 13 faces, 28 edges and 18 vertices, and 3 failures in its own check. Every shell of it is refused (`Argument`). Upright, or with the operands swapped, it is valid.
+- scx: the exact solid in both frames and both orders.
+- Evidence: research 88, "PF605, the design to start from".
 - Seen: current pin.
 
 ### `wall-chamfer-hair-gap-invalid`
