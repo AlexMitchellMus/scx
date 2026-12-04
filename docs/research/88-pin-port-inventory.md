@@ -12687,6 +12687,22 @@ No crossing was lost and none is new. The check's work units fell from 71.24M to
 
 `pin_move_pm1_5c` is the only binary that rose by more than 0.5% (+2.33%, 50.20 to 51.37): two pairs main leaves `Unresolved` after 5 units are proved clear in about 17,000. Eight other single readings were up by 0.3% to 5% and level when read again. The largest falls: `offset_reshaped` -67%, `offset_half_cone` -44%, `pin_move_pm1_8c` -33%, `faces_cross_shared` -26%, `draft` and `touching_rails` -17%.
 
+**Cost of the difftests.** User instructions in 1e9, one thread, one reading of each group (`t_fillets` case by case, the least of one to five readings each: the same binary reads up to 15% more on some runs). solidcore's own work is in the groups that run it.
+
+| group | main | branch | change |
+|---|---|---|---|
+| `t_booleans` | 6841.444 | 6841.376 | -0.001% |
+| `t_fillets`, 332 cases | 2335.136 | 2335.081 | -0.002% |
+| `t_blend_replay` | 807.967 | 796.198 | -1.5% |
+| `t_step_replay` | 559.561 | 559.570 | +0.002% |
+| `t_slice` | 159.056 | 159.059 | +0.002% |
+| `t_offset_replay` | 152.142 | 24.836 | -84% |
+| `t_ssi` | 113.224 | 107.626 | -4.9% |
+| `t_cadir_replay`, `t_defeature_replay` | 11.060 | 11.060 | 0.0% |
+| `t_taper`, `t_local`, `t_seam`, least of 9 | 0.471 | 0.471 | 0.0% |
+
+One fillet case rose by more than 0.3%: `851-fillet-arc-and-upright` (built), 2.937 to 2.961, +0.8%. The outcomes of `t_booleans` are the same line for line. Those of `t_fillets` differ in one work count, 111 to 77.
+
 **Open.** The rest of PF87 follows in its own parts: #25032, #24967, #24797, #24407 and #25120. The pin's `join_seam_splits` and its third clearance (`TorusRims`) are not ported.
 
 **Checks.** The shared full run over the merged tip (lint, the tests of the changed crates and of their users, the difftests) and `pin-ledger --check`.
