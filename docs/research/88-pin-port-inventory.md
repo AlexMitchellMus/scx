@@ -22690,3 +22690,41 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 **Tests.** New in scx-blend `remove_nurbs`: an upright cylinder with its top rim rounded and its top face converted to its exact NURBS image; the round is identified as a closed ring and comes off to the sharp cylinder (volume to 1e-9, faces, `Class::Solid`). Removed: none. Not covered: the same with the wall as NURBS. The closed NURBS wall's own seam lies at the rail's ends and the tangency proof stays undecided (`Precision`), so identify reports `TangencyUndecided`; recorded as a test gap.
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## io port slice 14 as built
+
+Loops of one face that touch at a vertex. Some systems write a hole whose rim touches the
+face's outer loop at one point (or two holes that touch) as bounds of their own. scx refused
+such a face (`VertexOnTwoLoops`). The pin (`assembly::touching::join`) joins them into one loop
+through the vertex twice, the form ISO 10303-42 and the kernel take. Two loops that each pass
+once through a vertex, both running the way their place has them, are walked as one: along the
+first to the vertex, round the second, then on along the first. Loops that touch at two vertices,
+form a ring or meet three at a vertex cut the face, so they are left as written and still refused.
+
+`scx_step::assemble::touching::join` is the pin's function, generic over the vertex id, with its
+three tests. `join_touching` wires it into `write_faces` after the outer loop is placed first:
+- a loop is sound where it alone bounds a region and is the outer loop, or alone bounds none
+  and is not;
+- two uses at one vertex start at one place where their uv starts are less than half a period
+  apart in each periodic direction (the pin's test, which also compares half a range across a
+  direction with no period: at one vertex that never differs).
+A joined face records `Note::LoopsJoined`. Faces with no vertex on two loops are not asked
+anything more.
+
+Tests added (`scx-step`): the pin's `a_hole_touching_the_outer_loop_is_walked_at_the_vertex`,
+`loops_that_touch_as_a_tree_are_one_loop` and
+`loops_that_cut_the_face_or_meet_three_at_a_vertex_are_left` (unit);
+`holes_that_touch_the_outer_loop_at_a_vertex_are_one_loop_with_it` (one hole, then two, against
+the square's area less the holes') and `a_hole_touching_the_outer_loop_twice_is_left_as_written`
+(still `vertex_on_two_loops`). Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::touching::join` -> `scx_step::assemble::touching::join` (ported).
+- `touching::find` -> `scx_step::assemble::touching::find` (ported).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** One map of the faces' loop starts per face; the soundness and place checks run only
+where a vertex is on two loops. Over the scx-step, scx-cadir, scx-iges, scx-make and
+scx-difftest tests (1538, all passed, no count file moved), 4 faces had a vertex on two loops:
+2 were joined (the new test's) and 2 were left as written, as before.
