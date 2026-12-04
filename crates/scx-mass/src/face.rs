@@ -44,7 +44,7 @@ use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
-use crate::kronrod::{self, Fail, K3, K7, K15, MAX_COMPONENTS, Meter, Tol};
+use crate::kronrod::{self, Fail, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
@@ -536,6 +536,8 @@ struct Inner<'n> {
     reference: Vec3,
     /// What its points and derivatives are summed from.
     terms: Terms,
+    /// Whether the integrand along `v` is a low polynomial: a plane's or a ruled quadric's.
+    low: bool,
     /// The widest span taken by the 3-point rule.
     short: f64,
     accuracy: f64,
@@ -617,6 +619,16 @@ const PCURVE_ROUNDINGS: u32 = 8;
 /// ([`conic_size`]).
 fn point_rounding(q: Point2, build: f64) -> f64 {
     gamma(PCURVE_ROUNDINGS) * q.x.abs().max(q.y.abs()).max(build)
+}
+
+/// The part of its face a span of a trim runs over, or of its edge a span of a strip, below
+/// which the 5-point rule is tried first. A trim cut into thousands of spans by its own knots
+/// has as many pieces whatever the accuracy, each far smoother than the larger rule needs.
+const SMALL: f64 = 1.0 / 256.0;
+
+/// The rules of a trim's span, `small` as [`SMALL`] says.
+const fn outer(small: bool) -> &'static [&'static Rule] {
+    if small { &[&K5, &K7] } else { &[&K7] }
 }
 
 /// The share of the asked accuracy a band's cells are held to: they are few beside the trims'
@@ -1042,9 +1054,15 @@ impl Inner<'_> {
                 within_rounding: self.counted,
             };
             // A trim that runs along the base or a break leaves a span of a few roundings.
-            let rule = if b - a <= self.short { &K3 } else { &K15 };
+            let rules: &[&Rule] = if b - a <= self.short {
+                &[&K3]
+            } else if self.low {
+                &[&K5, &K15]
+            } else {
+                &[&K15]
+            };
             kronrod::integrate(
-                rule,
+                rules,
                 (a, b),
                 tol,
                 g.get_mut(..n).unwrap_or_default(),
@@ -1290,6 +1308,10 @@ fn attempt(
         counted: local.is_some() || in_place.is_some(),
         polygon: in_place.and_then(|n| Some((n, Polygon::of(n)?))),
         plane: PlaneAxes::of(evaluated),
+        low: matches!(
+            evaluated,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        ),
         short: SHORT * (v_hi - v_lo),
         accuracy: held,
         density,
@@ -1337,8 +1359,11 @@ fn attempt(
                 } => derivative_rounding(c, a, b),
                 _ => 0.0,
             };
+            let (from, to) = (p.point(a), p.point(b));
+            let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
+                && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
             kronrod::integrate(
-                &K7,
+                outer(small),
                 (a, b),
                 tol,
                 value.get_mut(..n).unwrap_or_default(),
@@ -1430,7 +1455,7 @@ fn attempt(
                     within_rounding: true,
                 };
                 kronrod::integrate(
-                    &K7,
+                    outer(b - a <= SMALL * width),
                     (a, b),
                     tol,
                     value.get_mut(..n).unwrap_or_default(),
@@ -1486,7 +1511,7 @@ fn attempt(
             };
             let count = f64::from(cell.count);
             kronrod::integrate(
-                rule,
+                &[rule],
                 (a, b),
                 tol,
                 value.get_mut(..n).unwrap_or_default(),

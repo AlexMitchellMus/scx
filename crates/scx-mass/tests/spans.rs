@@ -132,9 +132,8 @@ fn measured(n: [usize; 2]) -> (f64, f64, u64) {
 #[test]
 fn a_long_faces_volume_holds_and_its_cost_grows_with_its_spans() {
     // Long in `u`; and long in `v`, where each face of these is taken in bands.
-    let ways: [(fn(usize) -> [usize; 2], _); 2] =
-        [(|n| [n, 4], [4, 16, 64]), (|n| [4, n], [16, 64, 256])];
-    for (long, sizes) in ways {
+    for (in_v, sizes) in [(false, [4, 16, 64]), (true, [16, 64, 256])] {
+        let long = |n| if in_v { [4, n] } else { [n, 4] };
         let mut rows = Vec::new();
         for n in sizes {
             let (got, want, used) = measured(long(n));

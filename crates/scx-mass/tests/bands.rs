@@ -16,13 +16,16 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
+use scx_brep::record::UseGeom;
 use scx_brep::{Brep, Document, FaceId};
+use scx_curve::Curve2;
 use scx_mass::{Estimate, MassSpec, RelAccuracy, area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_testkit::bodies::made::{cone, cut_sphere, sphere, torus};
@@ -218,5 +221,109 @@ fn a_dense_nets_work_is_its_cells() {
     for (_, used) in measured(&b, 1e-8) {
         let cell = used / (n * n) as u64;
         assert!(cell <= 450, "{cell} evaluations a cell");
+    }
+}
+
+/// `curve` over `[lo, hi]` as `n` cubic pieces through its points and tangents, each cut into
+/// `cuts` equal spans: the same curve for every `cuts`.
+fn pieces(curve: &Curve2, (lo, hi): (f64, f64), n: usize, cuts: usize) -> Curve2 {
+    let at = |i: usize| lo + (hi - lo) * (i as f64 / n as f64);
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    let mut knots = vec![lo];
+    for i in 0..n {
+        let (a, b) = (at(i), at(i + 1));
+        let (from, to) = (
+            curve.jet::<1>(a, Approach::Above),
+            curve.jet::<1>(b, Approach::Below),
+        );
+        let third = (b - a) / 3.0;
+        let bezier = [
+            from.point,
+            from.point + from.d[0] * third,
+            to.point - to.d[0] * third,
+            to.point,
+        ];
+        // The cubic's blossom at the thirds of each part: that part's own control points.
+        let blossom = |t: [f64; 3]| {
+            let mut p = bezier;
+            for (k, t) in t.into_iter().enumerate() {
+                for j in 0..3 - k {
+                    p[j] = p[j] + (p[j + 1] - p[j]) * t;
+                }
+            }
+            [p[0].x, p[0].y]
+        };
+        for c in 0..cuts {
+            let (s, e) = (c as f64 / cuts as f64, (c + 1) as f64 / cuts as f64);
+            if points.is_empty() {
+                points.push(blossom([s, s, s]));
+            }
+            points.extend([blossom([s, s, e]), blossom([s, e, e]), blossom([e, e, e])]);
+            let end = if c + 1 == cuts { b } else { a + (b - a) * e };
+            knots.extend([end; 3]);
+        }
+    }
+    knots.splice(0..1, [lo; 4]);
+    knots.push(hi);
+    let knots = KnotVector::new(3, knots).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// The cut ball with the cut's pcurve on both its faces drawn by [`pieces`].
+fn drawn(n: usize, cuts: usize) -> Brep {
+    let doc = Document::default();
+    let m = cut_sphere(&Frame::WORLD, mm(3.0), mm(1.25), &doc).unwrap();
+    let mut d = m.body.into_draft();
+    let mut drawn = 0;
+    for (id, ring) in [(m.faces.sphere, 1), (m.faces.disc, 0)] {
+        for u in &mut d.face_mut(id).unwrap().loops[ring].uses {
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("the cut is a curve");
+            };
+            *curve = pieces(curve, (interval.min(), interval.max()), n, cuts);
+            drawn += 1;
+        }
+    }
+    assert_eq!(drawn, 2);
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A trim drawn with thousands of tiny spans (a section as the operations write it, the
+/// blades' of `crashes/2992`) measures as the same trim drawn with few, within what each
+/// states, and as the closed form; and each of its spans is a piece of few evaluations.
+#[test]
+fn a_trim_of_tiny_spans_measures_as_one_of_few() {
+    let (r, h) = (3.0_f64, 1.25_f64);
+    let cap = r - h;
+    let want = [
+        4.0 / 3.0 * PI * r * r * r - PI * cap * cap * (3.0 * r - cap) / 3.0,
+        4.0 * PI * r * r - 2.0 * PI * r * cap + PI * (r * r - h * h),
+    ];
+    let (few, many) = (drawn(512, 1), drawn(512, 16));
+    let finer = drawn(8192, 1);
+    for acc in [1e-8, 1e-10] {
+        let (f, m, x) = (
+            measured(&few, acc),
+            measured(&many, acc),
+            measured(&finer, acc),
+        );
+        for (i, want) in want.into_iter().enumerate() {
+            let ((f, _), (m, _), (x, used)) = (f[i], m[i], x[i]);
+            assert!(
+                (f.value - m.value).abs() <= f.error + m.error,
+                "{acc:e}, {i}: {f:?} {m:?}"
+            );
+            assert!(
+                (x.value - want).abs() <= x.error,
+                "{acc:e}, {i}: {x:?} {want}"
+            );
+            for e in [f, m, x] {
+                assert!(e.error <= 10.0 * acc * want, "{acc:e}, {i}: {e:?}");
+            }
+            // Five samples of a span on the sphere, each through few inner pieces, and five of
+            // one on the disc (346 a span with seven).
+            let span = used / 8192;
+            assert!(acc < 1e-8 || span <= 300, "{i}: {span} evaluations a span");
+        }
     }
 }
