@@ -19,6 +19,24 @@ Each entry gives:
 
 ## Entries
 
+### A chamfer that ends where its support is split (PF937, 2026-12-04)
+
+scx `pf937` against solidcore 08ddd4cd09. 23831's edges 22 and 31 chamfered alone. User-mode instructions of the one
+blend call, on one core of one machine: for scx, the process with two calls less the one with none, halved; for
+solidcore, the recorder stopped just after the call less just before it.
+
+| Size | solidcore | scx | Ratio |
+|---|---|---|---|
+| 0.1 | 441M | 648M | 1.47 |
+| 0.5 | 394M | 666M | 1.69 |
+| 0.8 | 427M | 783M | 1.83 |
+
+**Where the time goes.** The blend is made twice: once on the body as given, which is refused (273M to 309M), and once
+on a copy with the split faces merged. The merge and the put-back weren't counted apart. The same edges as a round cost
+1225M to 1396M against solidcore's 6213M to 6377M.
+
+**To fix.** Find the split before the first trace, or keep the links of the first trace that the split doesn't touch.
+
 ### A chain of chamfers beside a window's chamfer, and one on a slot's wall (PF106, 2026-12-03)
 
 scx dcab22c85 (main 8ec5c962a merged) against solidcore 08ddd4cd09. Instructions of the one blend call, user mode, one
@@ -681,3 +699,15 @@ final figure.
 |---|---|---|---|
 | `1140-loft-hollow-tube-bands-halved-and-joined` | 0.54G | 66.05G | 0.3 s to 10.3 s |
 | `1140-hollow-lofted-tube-cut-in-half-and-joined` | 5.68G | 136.04G | 1.2 s to 23.4 s |
+
+Found on 2026-12-04 while building PF907. Main refused this case. Instructions of the one call with the volume and area
+of its result, on one core, on the branch from main 9eefedd00 (`scx-pin-record` with and without the recorded answer for
+solidcore, the case's difftest run less an empty one for scx).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| `5037-sweep-wall-round-rounded-rectangle-rim#6` | 4.026G | 11.358G | 2.82 | none yet |
+
+- Where the time goes: 84% is in `scx-mass`, integrating the result's volume and area over its NURBS faces at 1e-8
+  (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
+- Tried: nothing.
