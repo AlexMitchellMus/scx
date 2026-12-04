@@ -144,6 +144,14 @@ pub(crate) fn curve_of(body: &Brep, e: EdgeId) -> Result<(&Curve, [f64; 2]), Tra
     }
 }
 
+/// How far the curve of `edge` may stand from where the edge is: the accuracy it records, and
+/// never less than the zone of `body`, which an edge with nothing recorded is within.
+pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {
+    let zone = body.resolution().zone().mm();
+    edge.accuracy()
+        .map_or(zone, |r| r.acc.length().mm().max(zone))
+}
+
 /// A tangent read along the chain: its unit direction and how far that direction may
 /// stand from the one its exact data gives, by the rounding of the curve's stored
 /// coordinates ([`direction_rounding`]).

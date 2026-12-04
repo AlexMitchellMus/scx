@@ -273,7 +273,7 @@ the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a
 knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
 
 **Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
-ulps. It covers part of the fillets here. No row covers the integral on threads, coils and lofts yet. The
+ulps. It covers part of the fillets here. PF930 covers the integral on threads, coils and lofts. The
 measurements are in research 88, "PF765 as built".
 
 ### A chamfer round an arc hardly wider than its ball (PF901 group 11, 2026-12-04)
