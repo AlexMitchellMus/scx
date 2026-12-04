@@ -57,7 +57,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 
-use super::sampled;
+use super::{boundaries, sampled};
 
 const BLESS: &str = "SCX_BLESS_BLEND_REPLAY";
 const COUNT: &str = include_str!("blend_replay_count.txt");
@@ -192,7 +192,7 @@ fn minus(a: &Brep, b: &Brep) -> Brep {
 }
 
 /// The distance from `p` to the edge's curve.
-fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
+pub(crate) fn edge_distance(body: &Brep, e: EdgeId, p: Point3) -> f64 {
     let Some(edge) = body.edge(e) else {
         return f64::INFINITY;
     };
@@ -455,6 +455,7 @@ fn blend_body(
 
 /// A built body against the case's truth and the contract.
 fn judge(b: &Brep, want: &Want) -> Out {
+    boundaries::look(b);
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -3678,6 +3679,7 @@ fn run_all(cs: &[Case]) -> Vec<(String, Out)> {
                     loop {
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some(c) = cs.get(i) else { break };
+                        boundaries::enter("blend", &c.id);
                         let o = guarded(|| (c.run)());
                         done.lock().unwrap().push((i, o));
                     }
@@ -3724,8 +3726,10 @@ fn blend_replay_progress() {
         *tally.entry(kind).or_default() += 1;
     }
     println!("blend replay: {} cases {tally:?}", rows.len());
+    let mut bad = boundaries::settle("blend");
     if only.is_some() {
         print!("{text}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
         return;
     }
     if std::env::var(BLESS).is_ok() {
@@ -3739,7 +3743,6 @@ fn blend_replay_progress() {
             Some((id, (rank, l.split_once(' ')?.1)))
         })
         .collect();
-    let mut bad = Vec::new();
     for (id, o) in &rows {
         let now = o.line();
         match was.get(id) {

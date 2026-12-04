@@ -280,7 +280,11 @@ fn jacobian(
 
 /// The rail's sweep over the window `t`: knots at its ends and the sweep between (a
 /// station and a knot each end, and the sweep, charged two as the analytic path's).
-fn sweep(lv: &Leaver<'_>, t: Ivl, budget: &mut Budget) -> Result<Option<RailSweep>, TraceError> {
+pub(super) fn sweep(
+    lv: &Leaver<'_>,
+    t: Ivl,
+    budget: &mut Budget,
+) -> Result<Option<RailSweep>, TraceError> {
     let ends: [Option<Station>; 2] = [
         soft(lv.station(t.lo, budget))?,
         soft(lv.station(t.hi, budget))?,

@@ -24,9 +24,10 @@
 //!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition,
 //!   never by offsetting its surface: a round whose net is not rebuilt (a plane and a
 //!   cylinder at a slant, the pin's #22985) would offset to a procedural offset whose
-//!   certification costs minutes and is no blend. Any other section is offset by its
-//!   procedural [`Definition::Offset`](scx_surface::Definition::Offset) (77 `PK2`): not built
-//!   yet, [`BlendWhy::NotExact`].
+//!   certification costs minutes and is no blend. Any other round (a chord's width or a
+//!   conic section) is moved in place, its points along its normals, on a fitted net
+//!   ([`crate::moved_round`]). A stored chamfer and a smooth round are not:
+//!   [`BlendWhy::NotExact`].
 //! - Otherwise (one support moves, or neither and an end face does): the blend is removed
 //!   ([`scx_local::delete_faces`], `LO5`), the other faces are offset as without blends, and
 //!   the blend is made again on the supports' new edge at its recorded size and section
@@ -77,6 +78,8 @@ enum Route {
     Reblend,
     /// A constant circle made again at the offset radius; `None` where it collapses.
     Exact(Option<Length>),
+    /// Any other round, moved in place along its normals ([`crate::moved_round`]).
+    Moved(Length),
 }
 
 /// How the asked faces move, for the blends that follow them.
@@ -144,10 +147,16 @@ fn found(
             if linked.contains(&f) {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
-            if section != Section::Circle || !matches!(size, AskSize::Radius(_)) {
-                return Err(unsupported(f, BlendWhy::NotExact));
+            let d = Length::from_mm(d1);
+            match (section, &size) {
+                (Section::Circle, AskSize::Radius(_)) => {
+                    Route::Exact(exact_radius(body, f, d, cx)?)
+                }
+                (Section::Chord | Section::Smooth { .. }, _) => {
+                    return Err(unsupported(f, BlendWhy::NotExact));
+                }
+                _ => Route::Moved(d),
             }
-            Route::Exact(exact_radius(body, f, Length::from_mm(d1), cx)?)
         } else {
             Route::Reblend
         };
@@ -391,21 +400,39 @@ pub(crate) fn with_blends(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, Moves::Offset, cx)?;
+    let mut carried = found(body, asks, Moves::Offset, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
+    // The rounds moved in place are asked with their supports, not taken off.
+    let mut rounds: Vec<(FaceId, Length)> = Vec::new();
+    carried.retain(|c| match c.route {
+        Route::Moved(d) => {
+            rounds.push((c.face, d));
+            false
+        }
+        _ => true,
+    });
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
-    let rest: Vec<(FaceId, Length)> = asks
+    let mut rest: Vec<(FaceId, Length)> = asks
         .iter()
         .copied()
         .filter(|(f, _)| !gone.contains(f))
         .collect();
+    for &(f, d) in &rounds {
+        if asks.iter().all(|&(a, _)| a != f) {
+            rest.push((f, d));
+        }
+    }
+    let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
+    if carried.is_empty() {
+        return extend_resolved(body, &rest, &rounds, cx).map(Some);
+    }
     follow(body, &carried, cx, |removed, cx| {
         if rest.is_empty() {
             return Ok(None);
         }
-        let off = extend_resolved(removed, &rest, cx)?;
+        let off = extend_resolved(removed, &rest, &rounds, cx)?;
         Ok(Some((off.body, off.changes, off.report.work)))
     })
     .map(Some)
@@ -472,8 +499,9 @@ fn follow<K>(
         let size = match c.route {
             Route::Reblend => c.size.clone(),
             Route::Exact(Some(r)) => AskSize::Radius(r),
-            // The round collapses: the edge stays sharp.
-            Route::Exact(None) => continue,
+            // The round collapses and the edge stays sharp; `with_blends` keeps a round that
+            // moves in place out.
+            Route::Exact(None) | Route::Moved(_) => continue,
         };
         let mut edges = made_between(body, &moved, &changes, c.supports);
         if !alike {
