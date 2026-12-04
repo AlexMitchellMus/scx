@@ -49,8 +49,13 @@ use scx_surface::patch::{Jet, Jet1};
 use std::sync::Arc;
 
 use super::{Joint, Miss, Newton, Support, dropped, newton, normal_at, partials};
+
+mod strip;
+
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::Ramp;
+use strip::StripCover;
+pub(super) use strip::{Strip, strip_margin};
 
 /// The times a piece not proved is halved before the side is not certified.
 const PROOF_HALVINGS: usize = 4;
@@ -445,10 +450,12 @@ fn krawczyk_chain(
 }
 
 /// The joint's edge over a piece `lo..hi` about its middle `t̃`, as the chain's boxes read
-/// it: `t − t̃` over the piece, `e(t̃)` and `e′(t̃)`, `e′` and `e″` over the piece.
+/// it: `t − t̃` over the piece, `e(t̃)` and `e′(t̃)`, `e`, `e′` and `e″` over the piece.
 #[derive(Clone, Copy)]
 struct EdgeOver {
     dt: Ivl,
+    /// `e` over the piece.
+    e: Vec3<Ivl>,
     em: Vec3<Ivl>,
     dm: Vec3<Ivl>,
     d: Vec3<Ivl>,
@@ -464,6 +471,7 @@ impl Joint<'_> {
         let [d, dd] = over.d;
         EdgeOver {
             dt: Ivl::new(lo, hi) - Ivl::from(tm),
+            e: over.point.to_vec(),
             em: at_mid.point.to_vec(),
             dm,
             d,
@@ -686,7 +694,7 @@ impl Joint<'_> {
             // changes, the feet alone are proved
             if let Some(path) = proved.filter(|_| za == zb)
                 && self
-                    .prove_chain(i, &a, &b, za, &path, budget, cx)?
+                    .prove_chain(i, &a, &b, za, &path, None, budget, cx)?
                     .is_none()
             {
                 proved = None;
@@ -826,7 +834,10 @@ impl Joint<'_> {
     /// the boxes' roots are one branch over all of the piece.
     ///
     /// `Some(n)` where it is proved, `n` the support's normal `S_u × S_v` over the root's
-    /// path; `None` where any of it is not proved.
+    /// path; `None` where any of it is not proved. With `cover`, each box's points of the
+    /// branch are enclosed and added to it (the support over the box's region of the
+    /// parameters, at the box's `t` and `ρ`), with a ball of the first's reach about the
+    /// joint's piece for the points nearer the root ([`StripCover`]).
     ///
     /// # Errors
     ///
@@ -839,6 +850,7 @@ impl Joint<'_> {
         b: &Toe,
         z: f64,
         foot: &PiecePath,
+        mut cover: Option<&mut StripCover>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Vec3<Ivl>>, BeadError> {
@@ -855,7 +867,9 @@ impl Joint<'_> {
         // the edge over the piece and at t̃, once for all the boxes
         let edge = self.edge_over(lo, hi, tm);
         let at_tm = self.edge_over(tm, tm, tm);
-        let EdgeOver { dt, em, dm, d, dd } = edge;
+        let EdgeOver {
+            dt, em, dm, d, dd, ..
+        } = edge;
         // the roots on the support, on the foot's side of a seam
         let (pu, pv) = (period(&sup.domain.u), period(&sup.domain.v));
         let near = |p: Point2, n: Point2| Point2::new(unwrap(p.x, n.x, pu), unwrap(p.y, n.y, pv));
@@ -953,6 +967,20 @@ impl Joint<'_> {
         if into.lo <= 0.0 {
             return Ok(None);
         }
+        // the strip's points below the first step, `x = r(t) + ρ y` with `ρ` from `start` to
+        // the first step and `y` in Krawczyk's box: their enclosure; and those nearer the
+        // root than `start`, in the ball of that radius about the joint's piece
+        if let Some(c) = cover.as_deref_mut() {
+            let [ky0, ky1] = ky;
+            let Some(q) = point_of(sup, p0 + reach * ky0, p1 + reach * ky1) else {
+                return Ok(None);
+            };
+            c.boxes.push(([lo, hi], q));
+            let ball = Ivl::new(-start, start);
+            let e = edge.e;
+            c.boxes
+                .push(([lo, hi], Vec3::new(e.x + ball, e.y + ball, e.z + ball)));
+        }
         // the point at (t̃, ρ₁) in its region: y = (x − r(t̃))/ρ₁
         let inside = |e: Ivl, r: Ivl| e.lo > r.lo && e.hi < r.hi;
         let Some(&[p0u, p0v]) = held.first() else {
@@ -985,11 +1013,27 @@ impl Joint<'_> {
                 [rs0 + (fs0 - rs0) * r1 / z, rs1 + (fs1 - rs1) * r1 / z]
             };
             let out = [(u1 - u0) / (r1 - r0), (v1 - v0) / (r1 - r0)];
-            let Some(ProvedRoot { region: yq, .. }) =
-                Self::prove_box(sup, &edge, [r0, r1], r1, [u1, v1], along, out)
+            let Some(ProvedRoot {
+                root: kq,
+                region: yq,
+            }) = Self::prove_box(sup, &edge, [r0, r1], r1, [u1, v1], along, out)
             else {
                 return Ok(None);
             };
+            // the strip's points over the step: `x = mid + along (t − t̃) + out (ρ − r1) + δ`,
+            // `δ` in Krawczyk's box, and their enclosure
+            if let Some(c) = cover.as_deref_mut() {
+                let [o0, o1] = out;
+                let [l0, l1] = along;
+                let [d0, d1] = kq;
+                let back = Ivl::new(r0, r1) - Ivl::from(r1);
+                let x0 = Ivl::from(u1) + Ivl::from(l0) * dt + Ivl::from(o0) * back + d0;
+                let x1 = Ivl::from(v1) + Ivl::from(l1) * dt + Ivl::from(o1) * back + d1;
+                let Some(q) = point_of(sup, x0, x1) else {
+                    return Ok(None);
+                };
+                c.boxes.push(([lo, hi], q));
+            }
             // the points at (t̃, r0) and (t̃, r1) in this box's region there
             let [y0, y1] = yq;
             let [o0, o1] = out;
@@ -1032,7 +1076,9 @@ impl Joint<'_> {
         out: [f64; 2],
     ) -> Option<ProvedRoot<2>> {
         let [r0, r1] = r;
-        let EdgeOver { dt, em, dm, d, dd } = *edge;
+        let EdgeOver {
+            dt, em, dm, d, dd, ..
+        } = *edge;
         let rho = Ivl::new(r0, r1);
         let dr = rho - Ivl::from(rm);
         let [m0, m1] = mid.map(Ivl::from);
@@ -1481,13 +1527,13 @@ mod tests {
         let (a, b) = (&toes[0], &toes[1]);
         let path = j.prove_piece(0, a, b, Ivl::from(5.0)).unwrap();
         let chain = j
-            .prove_chain(0, a, b, 5.0, &path, &mut budget, &cx)
+            .prove_chain(0, a, b, 5.0, &path, None, &mut budget, &cx)
             .unwrap();
         assert!(chain.is_some());
         let mut turned = j.clone();
         turned.supports[0].side = -1.0;
         let chain = turned
-            .prove_chain(0, a, b, 5.0, &path, &mut budget, &cx)
+            .prove_chain(0, a, b, 5.0, &path, None, &mut budget, &cx)
             .unwrap();
         assert!(chain.is_none(), "{chain:?}");
     }

@@ -114,6 +114,7 @@ mod face_surface;
 mod flush;
 mod geom;
 mod joint;
+mod measure;
 mod mid_joint;
 mod mid_sheet;
 mod near;
@@ -168,6 +169,11 @@ pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact
 pub use joint::{
     Convexity, FrameMoved, Leaving, Missing, Turn, convex_at, convex_mid, frame_moved, joint_turn,
     leaving, pose_moved, turn_at,
+};
+pub use measure::{
+    ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, classify_with_normals,
+    distance_across_surface, edge_points, face_normal_at, face_plane_normal, levels_along,
+    material_sides_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
