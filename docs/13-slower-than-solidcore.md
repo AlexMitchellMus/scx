@@ -434,15 +434,29 @@ Instructions of the operation alone, main 77e55c3ac against branch `pf936` merge
 |---|---|---|---|---|---|
 | a bar's rim shorter than its run-on (4.35 long), chamfer of 1 | 47.0M | 70.7M | +50% | 358M, refused | 0.19 |
 | the same, round of 1 | 47.1M | 70.9M | +51% | 1474M, refused | 0.05 |
-| `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material#r0.42` | 48.1M | 144.8M | +201% | 3109M, built | 0.05 |
 
 **Where the time goes.** The plan used to refuse these at the vertex. It is now complete, and the blend goes on to
-its ends: the bar's is refused where its end is cut (`RunOut`), and the upright's at the cap after its ribs (`Cap`). No profile was
-taken of them.
+its ends, where the bar's is refused as its end is cut (`RunOut`). No profile was taken.
 
 **Ideas left.** Compare the estimated run-on with the limit before tracing. Not tried.
 
-**Follow-up:** PF947 for the upright, which solidcore builds. The measurements are in research 88, "PF936 as built".
+**Follow-up:** none filed. The measurements are in research 88, "PF936 as built". The upright round of 0.42 was in
+this table, and is built since PF947.
+
+### A round that ends a few microns past a crease (PF947, 2026-12-04)
+
+Instructions of the operation alone, main 46eaee8ed against branch `pf947` merged with it.
+
+| Case | Before | Now | Change | solidcore | Ratio |
+|---|---|---|---|---|---|
+| the upright round of `bend_ends.rs` at r = 0.41743 | 166.6M | 170.8M | +2.5% | 1659M, built | 0.10 |
+
+**Where the time goes.** By the code, the crease's contact with the round is asked again at 1e-9, and the stretch between
+is certified, before the rib is refused as too short. No profile was taken.
+
+**Ideas left.** Refuse a rib too short to make before its end is looked for again. Not tried.
+
+**Follow-up:** none filed. The measurements are in research 88, "PF947 as built".
 
 ### Rails that end at a spine's knots (PF791, 2026-12-04)
 

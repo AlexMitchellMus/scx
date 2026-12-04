@@ -15328,3 +15328,69 @@ Two other crates loft through three or more sections. A path sweep's volumes (`s
 The second skin and the crossing are paid for only where the first skin leaves the slab. The two rectangles cost 8% more because the chord lengths are now measured for every loft.
 
 **Sampled.** No site.
+
+## PF947 as built (2026-12-04)
+
+Branch `pf947`. A box of 60 x 40 x 20 has its top edge at y = 40 rounded by 5, then the one at x = 60 by 3. Its upright edge at (60, 40) is then rounded by r. From r = 5 − √21 = 0.4174243 the round ends on both top rounds, and the crease between them crosses it at a point S. Below 0.42 or so scx refused it (`RibTrace` or `Unrolled` at a `Cap`). The pin builds it.
+
+**Cause.** The crease's old end vertex, (60, 39.582575695, 17), stands 8e-10 to 1e-5 off the round, and S is close beside it. `intersect_curve` answers one contact for a stretch of the crease that stays within the zone of 1e-5. Three things followed.
+
+- *The wrong corner* (`geom.rs`, `Crossed::nearest`). To 0.4192 the contact is the place where the crease turns back between its two crossings, not a crossing. The rib was drawn to the turn. (Not to a second crossing past the rail, as first thought.)
+- *The old vertex taken for the corner* (`end_fits.rs`, `meets_within`). To 0.4203 the contact is the crease's end, 0.0034 from S at 0.42, and was read as a meeting inside the rib.
+- *A rib with two tangent ends* (`rib_march.rs`, `from_tangent_end`). At 0.418 the normals are under 1e-3 rad apart at both ends of the short rib, 4.3e-7 and 6.8e-4. It was declined, since neither end is the steep one, and the march from the other end stalls.
+
+**What was built.**
+
+- `apart.rs`: a contact is asked again at 1e-9 (`APART`, where the value is explained). A finer crossing is taken only if the crease from the contact to it is certified within the zone, so a crossing elsewhere never replaces a contact. An empty or failed second answer keeps the first. Both places above use it.
+- `from_tangent_end` starts from the end with the smaller angle if both are tangent. The station, gap and reach checks are as they were. An end whose normals are parallel to rounding is still declined.
+
+**The range.** scx builds from 0.41746 up, each body 9 faces, 21 edges and 14 vertices, and `scx_check` finds nothing. It refuses 0.41743 to 0.41745. The pin builds 0.41743 and 0.41744: there the rib on the second round is 7e-6 long, too short for scx to make (`RibTrace`). At 0.41745 the old vertex is 8e-10 off the round, under `APART`, and the pin refuses too. The pin's two defects beside this are `bug:round-refused-just-past-a-crease` and `bug:round-over-a-crease-gets-a-sliver-face`.
+
+**Beside the pin and the truth.** What comes off, in mm³. The truth is integrated over the plan and again over the height, and the two agree to 1e-9. The pin's body has two edges and two vertices more than scx's from 0.41752 to 0.4256, for the same solid.
+
+| r | Truth | scx − truth | Pin |
+|---|---|---|---|
+| 0.4174 | 0.593186815 | 2.7e-7 (built before) | 0.593186815, 9/20/13 |
+| 0.4175 | 0.593474906 | 2.7e-7 | refused |
+| 0.418 | 0.594916426 | 1.7e-8 | 0.594916426, 9/23/16 |
+| 0.4185 | 0.596359730 | 2.7e-7 | 0.596359730, 9/23/16 |
+| 0.419 | 0.597804815 | under 5e-7 (test) | 0.597804815, 9/23/16 |
+| 0.42 | 0.600700334 | 1.7e-8 | 0.600700334, 9/23/16 |
+| 0.426 | 0.618223212 | under 5e-7 (test) | its check fails, 10/23/15 |
+| 0.45 | 0.690885078 | 1.7e-8 | 0.690885078, 9/21/14 |
+
+**Where scx's difference comes from.** It is the sampled rib on the first top round, 2.11 long. The rib is a cubic through points on both surfaces, and the volume is over by 2.7e-7 where it has 16 spans and by 1.7e-8 where it has 32. The ratio of 16 is the cubic's fourth order, and main has the same 2.7e-7 at 0.4174, which it built already.
+
+It is within the accuracy the edge records:
+
+| r | Recorded gap of the long rib | Gap x length (mm²) | Volume difference (mm³) |
+|---|---|---|---|
+| 0.4175 | 4.8e-6 | 1.0e-5 | 2.7e-7 |
+| 0.418 | 4.9e-7 | 1.0e-6 | 1.7e-8 |
+| 0.4185 | 4.5e-6 | 9.6e-6 | 2.7e-7 |
+| 0.42 | 5.9e-7 | 1.2e-6 | 1.7e-8 |
+
+A strip as wide as the gap, times the round's radius of about 0.42 as its depth, allows 4.2e-6 at 0.4175 and 5.2e-7 at 0.42: 15 and 30 times the difference. That is an estimate. The body records a gap for its edges and no bound for its volume. For the short rib the gap times the length is at most 4e-10 mm² at these radii.
+
+**What moves.** One row of `blend_replay`, `the_upright_round_runs_on_until_it_leaves_the_material#r0.42`, from `BL16: blend unrolled Cap` to built Sampled. No row of `fillets`. Each place the new code acts was printed over the 627 cases of the two corpora and the scx-blend tests (before the last merge of main). Outside the upright round it changed no point, contact or rib. In `14755-round-between-cone-and-plane-chamfers` and `either_side_of_the_flattest_short_rail` the second question is asked and answers nothing. The ribs of the latter that are tangent at both ends are still declined.
+
+**Sampled.** No new site or tag. Two warnings a body, both `RibTangentEnd`, one at 0.4174 and none at 0.5.
+
+**Tests.** `bend_ends.rs`, `an_upright_round_runs_on_into_the_top_round`: nine radii from 0.4175 to 0.5 against the truth to 5e-7, with `scx_check`, the counts and the tags, and 0.41743 and 0.41745 refused by name. It held 0.418 and 0.42 to their refusal before. `rib_march.rs`, `two_tangent_ends_are_declined`: a plane touching a cylinder along a ruling, and two equal cylinders that cross and touch twice, have two tangent ends and no rib from them.
+
+**Cost** (release, `instructions:u`, one pinned core, best of 3, operation only, 1e6 instructions). scx is the mean of ten blends, the pin one blend less its set-up. Before is main at 46eaee8ed, now is this branch merged with it. The pin copy prints traces, which are counted.
+
+| r | Pin | Before | Now | Now / pin |
+|---|---|---|---|---|
+| 0.41743 | 1658.5 | 166.6, refused | 170.8, refused | 0.10 |
+| 0.4175 | 45.2, refused | 171.5, refused | 202.4 | 4.5 (to a refusal) |
+| 0.418 | 2959.7 | 165.4, refused | 194.9 | 0.07 |
+| 0.4185 | 3144.8 | 103.2, refused | 133.5 | 0.04 |
+| 0.419 | 3200.7 | 103.6, refused | 132.9 | 0.04 |
+| 0.42 | 3182.2 | 151.4, refused | 128.3 | 0.04 |
+| 0.45 | 3792.4 | 141.7 | 141.7 | 0.04 |
+| 0.5 | 3826.0 | 119.4 | 119.4 | 0.03 |
+
+The refusal at 0.41743 is 2.5% dearer (13). Whole cases on the same trees: `fillets` 2478.95e9 to 2479.10e9 and `blend_replay` 801.11e9 to 801.19e9, the upright of 0.42 with its harness being 0.07e9 of that. The only other case over 0.4% is `14755-round-between-cone-and-plane-chamfers`, 9.54e9 to 9.71e9 (+1.8%), which asks the second question twice.
+
+The scx-blend test program on one thread, main at 661d90582 against this branch merged with it: 5535.74e9 to 5535.71e9 without the test that changed, and that test 0.77e9 to 4.91e9, with nine bodies built and checked where it had two.
