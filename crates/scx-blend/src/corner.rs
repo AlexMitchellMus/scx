@@ -667,18 +667,57 @@ pub fn classify(
 /// Whether `corner` is of both convexities and every edge there, three or more, carries a
 /// round of one Gⁿ section along a line between planes, each of a constant radius.
 pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
-    let blended = corner.blended();
-    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
     matches!(
         corner.kind(),
         CornerKind::Mixed | CornerKind::Meet { bend: None }
-    ) && corner.others().is_empty()
+    ) && smooth_rounds(plan, asks, corner, |e| plane_round(body, e))
+}
+
+/// Whether every edge at `corner`, three or more, carries a round of one Gⁿ section along a
+/// line between planes, each of a constant radius, of one convexity or both: the corners the
+/// order-2 fill between planes takes (PF911; the pin's `fill_hole_with` at order 2, no face
+/// curved).
+pub(crate) fn smooth_planar(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let tol = body.resolution().approx().mm();
+    smooth_rounds(plan, asks, corner, |e| straight_plane_round(body, e, tol))
+}
+
+/// Whether `corner` is a meeting of three or more rounds and nothing else, each of one Gⁿ
+/// section and a constant radius, each on an edge that `between_planes`.
+fn smooth_rounds(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    between_planes: impl Fn(EdgeId) -> bool,
+) -> bool {
+    let blended = corner.blended();
+    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
+    matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
+        && corner.others().is_empty()
         && blended.len() >= 3
         && first.is_some_and(|f| matches!(f.section, Section::Smooth { .. }))
         && blended.iter().all(|&e| {
             ask_of(plan, asks, e).is_some_and(|a| {
                 a.size.radius().is_some() && first.is_some_and(|f| f.section == a.section)
-            }) && plane_round(body, e)
+            }) && between_planes(e)
+        })
+}
+
+/// [`plane_round`], the edge straight as [`crate::flat::line_of`] proves it within `tol`: a
+/// recorded body's straight edge may be a NURBS curve of degree 1.
+fn straight_plane_round(body: &Brep, e: EdgeId, tol: f64) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    let fins: Vec<_> = edge.fins().collect();
+    crate::flat::line_of(curve, *interval, tol).is_some()
+        && fins.len() == 2
+        && fins.iter().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
         })
 }
 

@@ -100,18 +100,18 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
+///
+/// PF911 took `cov-fillet-g2-oblique-three-edge-corner#3` off this list and [`DIFFERS`]: its G2 corner is the pin's
+/// order-2 fill now, at the pin's volume, its runs' sections exact for their own angles
+/// (`oblique-g2-corner-weight` in docs/12; the corner patch's truth is PF1011).
 const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 6] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF926"),
     ("15858-chamfer-spline-loft-larger-end-rim#4", "PF925"),
-    (
-        "cov-fillet-g2-oblique-three-edge-corner#3",
-        "bug:oblique-g2-corner-weight",
-    ),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",

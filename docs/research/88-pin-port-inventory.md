@@ -18222,6 +18222,43 @@ Most of the work at every lean is the net's certified products (`blend::net::ser
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## PF911 as built (2026-12-04): a one-convexity G2 corner is the pin's order-2 fill
+
+**Cause.** A G2 corner between planes whose rounds' sections all lie on one side of their faces failed `smooth_mixed`, so `corner_fill` sent it to `setback_fill_g2`: scx-make's `n_sided_tangent` with an `n_sided_curvature` bound, recorded `G2Unproven`. The pin fills it with the order-2 least-energy fill (`fill_hole_with`, degrees 5 to 9), takes the first degree its convexity certificate passes (`certify::certified_convex`, depth 6, about the summed face normals), and where none passes builds the fill again without it (solidcore-blend `blend_corner/setback.rs`, #13775). The certificate is a degree preference; it never refuses.
+
+**Built.**
+
+- **Route, by topology.** `corner::smooth_planar`: a Mixed or Meet corner with no sharp edge at the vertex, three or more rounds, every one with a radius and the first ask's Gⁿ section, every edge straight (`flat::line_of`, so a recorded body's degree-1 NURBS edge counts) between two planes. `corner_fill` sends it to `order2_fill` (was `mixed_fill`, which took Mixed corners only and still takes them, unchanged).
+- **The certificate** (`planar_fill/certify.rs`): `axis` (the pin's `cert_axis`: the faces' normals summed, negated where every section's middle is inside its face, `None` at a corner of both convexities), `sides_on_planes` (the pin's `PLANE_SIDE_ROUNDING`, 1e-14), `fundamentals` (`l`, `m`, `n`, `o` as 4 x 4 determinants along the minors of `H, Hu, Hv`) and `certified_convex`. The tensor algebra is scx-algo's `Bernstein2`: `mul` now scales each factor by its binomials once (the same bits, tested to the bit against the per-coefficient product), and new `nonneg` (halving to a depth, `Nonneg::{Proved, Refuted, Undecided}`), `det3`, `det4_minors` and `det4_along`. The operations are the pin's in its order; the one difference is that scx-algo's binomials past 2^53 are Pascal's sums where the pin multiplies them out, so a product of degree above 56 (only the discriminant `l n - m^2` reaches it) may differ in its last bits.
+- **One pass.** `planar_fill` runs each degree once: fold and interior refusals end the search (returning the first built fill if there is one), a net that turns back goes on to the next degree, and then `shape` is asked. The first certified degree is taken; otherwise the first that built, with `PlanarFill::shaped` false. No fill is built twice.
+- **Sampled.** An uncertified pick's sheet marks its spokes (the fill's inner edges) `Basis::Sampled { owed: Owed::ConvexFill }` (new kind, Owed107: the proof owed is that the fill bends one way; the pin's method is `certified_convex`). `insert::add_fill` carries the records into the body.
+
+**Left on `setback_fill_g2`.** A G2 corner that is not `smooth_planar`: a round beside a curved face or along a curved edge (the pin drops these to G1, `graph_g1_curved`: PF1005); rounds of unlike sections (a circle with a Gⁿ round, or two Gⁿ sections); a size with no one radius (a law); a sharp edge at the vertex (turns, joins); fewer than three rounds.
+
+**Truth: the pin's runs** (pin probe, `blend_ordered`, `Blend::Curvature`, `Corners::Filled`). Every case is uncertified at the default setbacks in both, as the pin's own `box_corner_g2_rounds_refused_at_the_default_setbacks` says, so each is the least degree that built and owed `ConvexFill`.
+
+| Case | Pin | scx (branch) |
+|---|---|---|
+| block 10, corner (10,10,10) and (0,0,0), r 1, 1, 1 | 993.918373949 | the same, both corners |
+| r 2, 2, 2 | 977.099211982 | the same |
+| r 1, 2, 3 and 3, 2, 1 | 973.120296956 | the same |
+| r 0.5, 0.5, 2 | refused (hole cannot be filled) | refused `NetTurnsBack` |
+| cavity [1,2]^3 in [0,3]^3, concave corners (1,1,1) and (2,2,2), r 0.2 | 26.022900788 | the same |
+| r 0.1 | 26.006081626 | the same |
+| r 0.1, 0.2, 0.3 | 26.026879703 | the same |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 4731.954354 | 4731.954354 (was 4725.954034); degree 5, uncertified |
+
+Turned (0.83 rad about a skew axis) and mirrored (in a skew plane), the block corner keeps the pin's volume to 1e-9.
+
+**Tests.** scx-algo `tests/bernstein_algebra.rs`: `products_are_the_per_coefficient_products_bit_for_bit` (the pin's), `det3_is_the_determinant_of_the_values`, `det4_along_its_last_row_is_the_determinant_of_the_values`, `nonneg_proves_refutes_and_stops_at_its_depth` (native and wasm32-wasip1). `planar_fill/certify/tests.rs`: `a_side_only_near_its_plane_keeps_its_curvature` and `a_side_exactly_on_its_plane_is_marked_and_certified` (the pin's), `a_patch_bending_the_other_way_is_certified_about_the_other_axis`, `the_axis_is_into_the_material_at_a_convex_corner_and_none_at_a_mixed_one`. `planar_fill/tests.rs`: `the_shape_the_budget_and_the_stop_end_the_search` now checks the uncertified pick (least degree, `shaped` false, the same nets) and the certified one (a higher degree). `tests/order2_corner.rs`: the table above, placed and mirrored, the refusal. `mixed_setback.rs` (the mixed corner) passes unchanged. No test was removed.
+
+**Corpus.** fillets: `cov-fillet-g2-oblique-three-edge-corner#3` moves from built (`differs` 1e-2, in DIFFERS under the docs/12 slug since PF968) to built sampled at the pin's volume; it leaves DIFFERS, and docs/12 `oblique-g2-corner-weight` records the parity. Its runs' sections were checked against the truth (coordinator, against PF968's slab check): the plane square to each edge at mid-run cuts each round face, found by bisection in the face's uv at 20,001 points, and the removed area is that section closed by the edge's point. An equal-area G2 section takes off what a circular round of radius 2 does, r²(cot(φ/2) − (π−φ)/2): edges 3 and 2 (105°) 0.451314077411 against 0.451314073924, edge 6 (93.841°) 0.732934854259 against 0.732934848944, each 3.5e-9 to 5.3e-9 over (the polyline's sampling). So each run takes its own angle's weight. The old and new routes build the same hole, so main's 6.0 mm³ less sat in the old fill alone. The pin's `blend_ordered` agrees to 5e-7, so the shared weight docs/12 names is the recorder's `blend_setback_open` alone (inference); the corner patch has no truth yet (PF1011). PF968 had blessed it built unsampled in DIFFERS on the old fill; PF911, merged after it, blesses it again. With PF968 merged (its runs no longer Sampled) the count line says `owed=ConvexFill`: the fill is its one Sampled record. Blend replay, cadir replay, defeature replay, step replay, offset replay and slice7 are unchanged with bless set; the mesh deviation test passes.
+
+
+**Cost.** User-mode instructions, one pinned core. The op alone (pin `blend_ordered` against scx `blend`): block r 2, pin 22.41G against scx 1.562G (0.07x); cavity r 0.2, pin 27.68G against scx 1.535G (0.055x). `cov-fillet-g2-oblique-three-edge-corner#3` whole case: main 120.674G against pin 60.902G (1.98x), branch 117.669G against pin 60.905G (1.93x), 2.5% under main; the 1.9x over the pin is main's run cost, not the fill. case-cost over 980 cases: total ratio 1.001; one flag, a blend_replay case refused on both sides at 1.02x (no blend corner on its path).
+
+**Sampled.** `planar_fill/sheet.rs` marks the fill's spokes, through `fill.rs` `order2_fill`, `Owed::ConvexFill` (Owed107, pin method `solidcore::blend::blend_setback::certify::certified_convex`) whenever no degree certifies: every corner reachable at the default setbacks, the pin's as well, and oblique#3. **Solidcore bugs.** `oblique-g2-corner-weight` narrowed to the recorder's `blend_setback_open`, marked inference, the open corner patch at PF1011.
+
 ## PF992 as built (2026-12-04): a rational spine's derivative boxes by the quotient rule
 
 **The case.** The touching pipes of `cov-fillet-exact-cylinders-touching-at-a-point-r1` #3 (`touching_pipes.rs`): R10 about y = 0, z = -10 along x and R5 about x = 0, z = -5 along y, joined and cut at z = -2. The concave arc on +y, an exact rational quartic from (4, 6, -2) through (0, 10, -10) to (-4, 6, -2), is rounded 1 (analytic 13442.703130586538). Cut deep at the pin's (4.94, 8.18, -4.25), or at its mirror, the links on the one quartic build 10/24/16. With each link on a curve of its own, cut from the quartic (the short one a single rational Bezier over [-0.7071, -0.5626], weights 12.5 down to 11.0), scx refused `Plan(Trace { Rail { NoSeries } })`. The pin samples its rails at points and builds either.
