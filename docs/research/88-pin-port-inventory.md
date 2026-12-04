@@ -20041,3 +20041,43 @@ At small legs, the pairs near the joint's ends halve down to the margin. Each le
 - None removed.
 
 **Corpora, cost.** No blend or Boolean route changes; both are new entry points. **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
+
+**What.**
+- `scx_boolean::split_sheet` (ops `trim::split_sheet`): a target cut by a sheet into every region of the cut, each its own body, in the order of its lowest face. The cut and the regions are `trim`'s steps 1 and 2, now one private `cut_regions` that both use (the pin's `sheet_regions`). Each piece is the cut less every other region (`without`), its changes the cut's composed with that removal. A target may be closed (a solid): its regions are open sheets. A tool that is not a sheet, a target with no face and a tool that cuts nothing are refused as the trim refuses them. The pin refused the same operand twice by pointer; scx bodies are values, and a sheet split by its own copy is `DoesNotCut`, which the tests check.
+- `scx-surface/src/about_axis.rs` (PF53, #23832; ops `axial_section::turns_about`, `spread_about_axis`, `points_round_axis`, with the kernel functions they forward to):
+  - `turns_about`: whether a surface's own axis is a given line. The own axis is the one its parametrisation turns about: a cylinder's, cone's, sphere's or torus's frame z, a revolution's axis. It must lie within `tol` of the line at the line's origin and at `reach` either side of it, and the line within `tol` of it the same way (the pin's `Axis2Placement::are_coaxial`). A sphere answers for its frame z only, as the pin does: the app asks where a whole-turn revolve's seam turns, and a sphere's seam turns about that axis alone. A plane and the other kinds turn about nothing.
+  - `spread_about_axis`: the least and greatest distance of points from a line, the widest turn with no point in it, and the most a unit normal leans along the line. A point within `1e-12` of its scale counts for the distances only (the pin's constant).
+  - `points_round_axis`: points evenly round a line at a level and radius.
+  - The axis is a `UnitVec3`, so the pin's "direction of no length" cases are gone.
+
+**Mapped, not ported.**
+- trim.rs:
+  - `trim_sheet` is `scx_boolean::trim` (BO16), now marked ported.
+  - `keep_picked` is `trim::picked_regions` with `regions` and `without`, shared with `trim_by_dropped_curves`.
+  - `cut_dropped` is the cut inside `trim_by_dropped_curves`.
+  - `merge_on` and `cut` are `imprint_curves`: a hanging curve is `CutRefusal::Dangles`, and one that splits nothing is `Misses`.
+  - `validate_face_indices` checked record indices; scx takes `FaceId`s, so it is not needed.
+  - The groove removals stay partial (PT14).
+- split.rs:
+  - `both_sides` is `split`'s one pass.
+  - `split_body_by_sheet` is `split` with `Tool::Sheet`, now marked ported. A sheet that only nicks the body is `DoesNotDivide`, where the pin gave `None`.
+  - `split_body`, `split_faces` and `cut_face` stay partial: a tool surface other than a plane for `split`, or a torus or NURBS tool for `split_faces`, is `SplitUnsupported::Surface`.
+  - `by_closed_tool` (a sphere or whole torus as the tool) is not ported. It waits on `split` taking those surfaces; that is boolean area.
+- datum.rs: the 17 rows were forwarders to the kernel datum constructions, which are ported. They are now marked replaced by:
+  - `scx_algo::geom::datum` (the planes, lines and points);
+  - `scx_surface::datum::facing_point`;
+  - `scx_curve::datum::point_at_fraction` and `point_at_fraction_of_chain`.
+  
+  The model tolerances the pin read from the session are the caller's `Tolerances::of_model`.
+
+**Tests.**
+- `scx-boolean/tests/trim.rs`, three new tests, ported from the pin's `tests/trim.rs:256`, `:322` and `:348` against closed forms:
+  - `a_sheet_splits_into_every_region`: the bent cutter gives 35 and 65; two walls cut at z = 4 give 40, 40, 60 and 60.
+  - `a_closed_body_splits_into_open_sheets`: the box gives 260 and 340, five faces each. Each piece is a sheet, and its rim is the four cut lines, which name the tool's face.
+  - `a_split_refuses_non_cuts_and_solid_tools`, which also covers the same sheet twice.
+- New `scx-surface/tests/about_axis.rs`, seven tests ported from the pin's `solidcore-ops/tests/turns_about.rs` and `solidcore/tests/axial_common_axis.rs:233-299`: each kind's axis, a line moved or tilted off it, a sphere's frame z only, a plane none, the spread's distances, gap and lean, the non-finite inputs, and the probe points.
+- None removed.
+
+**Corpora, cost.** `trim` does the same work: its steps moved into `cut_regions` unchanged. `split_sheet` and the axis reads are new entry points. **Sampled.** None. **Solidcore bugs.** None.
