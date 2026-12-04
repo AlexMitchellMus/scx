@@ -58,6 +58,7 @@ use scx_curve::{
     Hyperbola2, Line2, OnChart, Parabola2,
 };
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -360,6 +361,31 @@ pub fn pcurve_of(
     over: Extent1d,
     res: Resolution,
 ) -> Result<Curve2, PcurveError> {
+    pcurve_standing(curve, surface, over, res).map(|(pc, _)| pc)
+}
+
+/// How a pcurve [`pcurve_standing`] gives stands to its curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// On it at every sample, to the rounding of the points compared.
+    Exact,
+    /// Off it at a sample by more than rounding, within `res.approx()`: the form is of a
+    /// curve near this one. How far off it is everywhere is the caller's to certify
+    /// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)).
+    Near,
+}
+
+/// [`pcurve_of`]'s pcurve, and whether its lifting check found it on the curve to rounding.
+///
+/// # Errors
+///
+/// As [`pcurve_of`].
+pub fn pcurve_standing(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+) -> Result<(Curve2, Standing), PcurveError> {
     let tol = res.approx().mm();
     if over.min() >= over.max() {
         return Err(PcurveError::EmptyInterval { at: over.min() });
@@ -372,13 +398,8 @@ pub fn pcurve_of(
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
         let pc = iso_line(c, s, points[0], over, tol).ok_or(no_form)?;
-        for (&t, &p) in ts.iter().zip(&points) {
-            let miss = (surface.point(pc.point(t)) - p).length();
-            if miss.is_nan() || miss > tol {
-                return Err(PcurveError::Inexact { at: t, miss });
-            }
-        }
-        return Ok(pc);
+        let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
+        return Ok((pc, fit));
     }
     // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
     // face's own (the sweep of a conic): the exact angle line through that arc's map, in
@@ -386,26 +407,18 @@ pub fn pcurve_of(
     // before.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
         && let Some(pc) = conic_iso(c, s, over, tol)
-        && ts.iter().zip(&points).all(|(&t, &p)| {
-            let miss = (surface.point(pc.point(t)) - p).length();
-            miss <= tol
-        })
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
-        return Ok(pc);
+        return Ok((pc, fit));
     }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
     // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
     // curve through the definition; otherwise no closed form, as before.
-    if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface) {
-        let pc = iso_line(c, s.net(), points[0], over, tol);
-        if let Some(pc) = pc.filter(|pc| {
-            ts.iter().zip(&points).all(|(&t, &p)| {
-                let miss = (surface.point(pc.point(t)) - p).length();
-                miss <= tol
-            })
-        }) {
-            return Ok(pc);
-        }
+    if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface)
+        && let Some(pc) = iso_line(c, s.net(), points[0], over, tol)
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
     }
     for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
         let miss = distance(surface, p).ok_or(no_form)?;
@@ -418,13 +431,73 @@ pub fn pcurve_of(
         Some(pc) => pc,
         None => on_chart(curve, surface, over, tol)?.ok_or(no_form)?,
     };
-    for (&t, &p) in ts.iter().zip(&points) {
+    let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
+    Ok((pc, fit))
+}
+
+/// The lifting check of `pc` against `curve`'s `points` at `ts`: [`PcurveError::Inexact`] at
+/// the first sample off by more than `tol`.
+fn lifted(
+    pc: &Curve2,
+    curve: &Curve,
+    surface: &Surface,
+    ts: &[f64; SAMPLES],
+    points: &[Point3; SAMPLES],
+    tol: f64,
+) -> Result<Standing, PcurveError> {
+    let mut worst = 0.0_f64;
+    for (&t, &p) in ts.iter().zip(points) {
         let miss = (surface.point(pc.point(t)) - p).length();
         if miss.is_nan() || miss > tol {
             return Err(PcurveError::Inexact { at: t, miss });
         }
+        worst = worst.max(miss);
     }
-    Ok(pc)
+    Ok(if worst <= lift_rounding(curve, surface, points) {
+        Standing::Exact
+    } else {
+        Standing::Near
+    })
+}
+
+/// How a pcurve its caller already holds stands to `curve` over `over`, by the samples
+/// [`pcurve_standing`] takes. A miss that is not a number is [`Standing::Near`].
+#[must_use]
+pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d) -> Standing {
+    let ts = samples(over);
+    let points = ts.map(|t| curve.point(t));
+    lifted(pc, curve, surface, &ts, &points, f64::INFINITY).unwrap_or(Standing::Near)
+}
+
+/// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
+/// is summed from, the points themselves, the two frames' origins and the steps from them.
+/// An evaluation, an inversion and a difference take under 32 steps on those; as many again
+/// are for the frames' own construction.
+fn lift_rounding(curve: &Curve, surface: &Surface, points: &[Point3; SAMPLES]) -> f64 {
+    let big = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let from = |o: Option<Point3>| {
+        o.map_or(0.0, |o| {
+            points.iter().fold(big(o), |m, &p| m.max((p - o).length()))
+        })
+    };
+    let on_curve = match curve {
+        Curve::Line(l) => Some(l.origin()),
+        Curve::Circle(c) => Some(c.frame().origin()),
+        Curve::Ellipse(c) => Some(c.frame().origin()),
+        Curve::Parabola(c) => Some(c.frame().origin()),
+        Curve::Hyperbola(c) => Some(c.frame().origin()),
+        _ => None,
+    };
+    let on_surface = match surface {
+        Surface::Plane(s) => Some(s.frame().origin()),
+        Surface::Cylinder(s) => Some(s.frame().origin()),
+        Surface::Cone(s) => Some(s.frame().origin()),
+        Surface::Sphere(s) => Some(s.frame().origin()),
+        Surface::Torus(s) => Some(s.frame().origin()),
+        Surface::Nurbs(_) | Surface::Procedural(_) => None,
+    };
+    let size = points.iter().fold(0.0_f64, |m, &p| m.max(big(p)));
+    gamma(64) * size.max(from(on_curve)).max(from(on_surface))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`, for a curve

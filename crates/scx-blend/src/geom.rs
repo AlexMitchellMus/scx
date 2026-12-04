@@ -3218,10 +3218,11 @@ impl Ctx<'_> {
         let mut to = raw;
         let mut far = false;
         for (slot, &q) in feet.iter_mut().zip(&p) {
-            let foot = match fs.invert(q, None, None, budget, self.stop) {
+            let mut foot = match fs.invert(q, None, None, budget, self.stop) {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
             };
+            foot.at = nearest_turn(fs, foot.at, raw.mid());
             *slot = foot.at;
             if foot.distance > reach {
                 // off a bounded surface's domain: past it by the distance over its
@@ -3270,7 +3271,7 @@ impl Ctx<'_> {
                 if !(foot.distance <= reach) {
                     return Ok(None);
                 }
-                *slot = foot.at;
+                *slot = nearest_turn(&wide, foot.at, raw.mid());
             }
             on = Some(wide);
         }
@@ -4053,6 +4054,16 @@ fn same_turn(surface: &Surface, rails: &mut [FaceRail; 2]) -> Result<(), PcurveE
         }
     })?;
     Ok(())
+}
+
+/// `at` moved by whole periods of `surface` to the turn nearest `to`.
+fn nearest_turn(surface: &Surface, at: Point2, to: Point2) -> Point2 {
+    let d = surface.domain();
+    let near = |p: Option<f64>, a: f64, to: f64| p.map_or(a, |p| a + p * ((to - a) / p).round());
+    Point2::new(
+        near(d.u.period(), at.x, to.x),
+        near(d.v.period(), at.y, to.y),
+    )
 }
 
 /// Whether `at` falls in `b`, up to whole periods of a periodic direction.

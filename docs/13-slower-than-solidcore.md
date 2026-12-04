@@ -204,6 +204,74 @@ times solidcore.
 **Follow-up:** PF813, the certified trace there once the net's fit is cheap. The measurements are in research 88,
 "PF717 as built".
 
+### The mass properties of threads, coils and lofts (PF765, 2026-12-04)
+
+Instructions of the volume and area calls alone on one body, solidcore 08ddd4cd09 against scx 86c40c9af (the same
+`scx-mass` as main since PF765). Each figure is the case's run with the calls less its run without them, in user
+instructions, one process on one core. 535 corpus cases have more than 2M of it; 96 are over 1.5 times solidcore's.
+Five of those have a solidcore figure near zero, so the difference did not measure it:
+`5323-sweep-circle-along-polyline-turning-in-two-planes`, `5324-sweep-square-round-closed-path-from-mid-edge`,
+`96-sweep-rectangle-round-a-mitred-corner` and the two `17422-tab-slot-laser` cases, 4M to 124M in scx. The other
+91 are:
+
+| Cases | Number | solidcore | scx | Over solidcore |
+|---|---|---|---|---|
+| threads and coils | 40 | 347G | 2168G | 6.2 |
+| `2992-join-disk-and-36-twisted-loft-blades` | 1 | 24.9G | 2358G | 95 |
+| other booleans: lofts, spline revolves, tangent cuts | 17 | 29.5G | 170G | 5.8 |
+| fillets | 33 | 8.3G | 95G | 11 |
+
+The largest, and the highest ratios:
+
+| Case | solidcore | scx | Over solidcore |
+|---|---|---|---|
+| `4726-fine-pitch-m48x0.75-thread-25-mm` | 30.1G | 254G | 8.4 |
+| `4505-join-coil-through-cylinder-wall` | 5.4G | 216G | 40 |
+| `016-external-m10-left-hand` | 22.8G | 148G | 6.5 |
+| `001-external-m10-full` | 15.3G | 73.4G | 4.8 |
+| `4879-cut-through-thickened-spline-revolve` | 1.27G | 34.0G | 27 |
+| `4683-cut-mirrored-loft-with-tilted-last-section` | 0.45G | 13.4G | 30 |
+| the eleven `18823` chamfers (each) | 0.24G | 6.6G to 7.3G | 27 to 31 |
+
+All of them were slower before PF765 too, which took 17% off the booleans' total. The median of the 535 is
+0.09 times solidcore's.
+
+**Where the time goes.** From a profile of four whole runs. In the two threads and the blades nearly all of it is
+the surface integral: the inner integral's samples (`Inner::at`, the Kronrod rule and the rounding terms) and, under
+it, the net's value and first derivatives at each sample, one point at a time. The blades' nets spend about 45% in
+the derivatives and 28% in the samples' own sums. In the `18823` chamfer about a third is the volume's enclosure
+(`patch`, `tseries`, interval products) and the rest the same integral.
+
+**What was tried.** PF765: one base line for each face and a short rule for the spans a few ulps wide. Building
+`scx-mass` as one codegen unit took 1% to 6% off nine cases and was not adopted.
+
+**Ideas left** (estimates, none measured). Evaluate a row of samples of one net together, since a row shares its
+knot span and one parameter's basis. Stop the blades' nets being cut at every knot line where they are smooth enough for a longer span.
+
+**Follow-up:** PF795, which is the enclosure's cells on blend nets whose `u` range passes a break line by a few
+ulps. It covers part of the fillets here. No row covers the integral on threads, coils and lofts yet. The
+measurements are in research 88, "PF765 as built".
+
+### A chamfer round an arc hardly wider than its ball (PF901 group 11, 2026-12-04)
+
+User instructions of the whole run of the case without its volume and area calls, one process on one core, branch
+`pf901g11` (554560f02) against main 29c74e6cc. The figures include reading the case and the contract's check.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-4` | 1.126G | 0.067G, refused | 21.05G, built | 18.7 |
+
+Its sister `...-0-2-fits`, which traces on its edges, is 2.763G against 1.133G (2.4 times), the same as before.
+
+**Where the time goes.** The net on the tight arc has 1843 spans; the other two links have 3 and 34. In a profile
+about 27% is the contract's orientation test (`scx_check::outward`), 25% the net's certified fit and 21% the march's
+stations and spans. Nothing stands out apart from the number of spans.
+
+**Ideas left** (none tried). The exact rational surface solidcore writes for a round between a plane and a cylinder,
+which has no net to fit. Fewer spans where the centre's ellipse turns sharply.
+
+**Follow-up:** no row yet. The measurements are in research 88, "PF901 group 11 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -330,6 +398,35 @@ section cost more than a box test.
 **Ideas left.** Ask only at the size that is kept: a wrong trial size could then be reported as one that fits.
 
 **Follow-up:** none. The measurements are in research 88, "PF819 as built".
+
+### Bodies whose pcurves come with no bound (PF800, 2026-12-04)
+
+Instructions of the whole case, main 1a6b1c8b4 against branch `pf800` (cc52f47dc).
+
+| Case | Before | Now | Change |
+|---|---|---|---|
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | 3.661G | 12.182G | 3.33 times |
+| `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | 0.158G | 0.428G | 2.72 times |
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.219G | 0.526G | 2.40 times |
+| `every-fillet-after-fillet-curvature-front-then-side-r3` | 0.449G | 0.991G | 2.20 times |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 2.798G | 5.658G | 2.02 times |
+| `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain` | 0.132G | 0.150G | +13% |
+| `3604-cut-with-g2-swept-tool-along-projected-edge` | 18.442G | 19.733G | +7.0% |
+| `report-peg-concave-round-r3-then-front-round-r1-5` | 0.535G | 0.564G | +5.5% |
+| `report-peg-concave-round-then-front-round-r2` | 0.617G | 0.646G | +4.7% |
+
+solidcore's cost was not measured for these.
+
+**Where the time goes.** In opening the body, not in the operation. A file's pcurves come with no bound, and
+each spline one is now measured against its edge and the distance recorded. Before, it was taken for exact,
+and volumes were wrong by up to 2.5e-5 mm³. It is paid once for each body opened.
+
+**What was tried.** Closed bounds for an edge's own curve on a cone, sphere or torus, and for pieces that
+overhang a knot line. The points searched over the corpora fell from 1,992,195 to 195,285.
+
+**Ideas left.** Keep the bounds in the file, so that a body scx wrote is not measured again.
+
+**Follow-up:** PF804. The measurements, and the built cases that cost more, are in research 88, "PF800 as built".
 
 ## Known, not accepted
 

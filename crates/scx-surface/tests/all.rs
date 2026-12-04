@@ -1,0 +1,49 @@
+// Written for solidcorex. Apache-2.0.
+//! All of this crate's integration tests as one test program: each file of `tests/` is a module
+//! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
+
+mod any_curve;
+mod approximate_exact;
+mod arcs_on_planes;
+mod axial_section;
+mod blend_exact;
+mod blend_offset;
+mod blend_tp;
+mod closed_nets;
+mod curves_on_surfaces;
+mod drop_truth;
+mod eval_tp;
+mod extend;
+mod facing_trough;
+mod gap_curves_tp;
+mod gap_truth;
+mod geodesic_offset;
+mod intersect;
+mod intersect_nurbs;
+mod invert;
+mod iso_curve;
+mod lift_gap_curved;
+mod line_nurbs_truth;
+mod nurbs_curve_hits;
+mod nurbs_feet;
+mod nurbs_hits;
+mod nurbs_invert;
+mod offset;
+mod offset_definition;
+mod offset_nurbs_b3;
+mod pcurve_nurbs_iso;
+mod pcurve_tp;
+mod pin_move_2b;
+mod plane_patch_tp;
+mod project;
+mod recognize;
+mod ruled_strip;
+mod src_b_truth;
+mod tangent_field;
+mod tangent_side;
+mod tp_src_e_nurbs;
+mod tp_src_e_volume;
+mod truth;
+mod validity_truth;
+mod vertex_meet;
+mod volume_exact;
