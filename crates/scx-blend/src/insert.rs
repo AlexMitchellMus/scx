@@ -99,7 +99,7 @@ use scx_surface::{
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
 use crate::crease::CreaseError;
-use crate::fill::{FillError, SetbackFill, corner_fill};
+use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
@@ -161,14 +161,17 @@ impl MadeFill {
     }
 
     /// The fill's faces, in the blended body: face `i` from side `i`'s middle to side
-    /// `i + 1`'s.
+    /// `i + 1`'s; of an order-2 fill of both convexities, the patch at each section, then the
+    /// part at each face.
     #[must_use]
     pub fn faces(&self) -> &[FaceId] {
         &self.faces
     }
 
     /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), the
-    /// proved bound of the distance between its curve and the fill's two edges along it.
+    /// proved bound of the distance between its curve and the fill's two edges along it. None
+    /// for an order-2 fill of both convexities: its sections are the rounds' own and its
+    /// springs are its own curves on the faces.
     #[must_use]
     pub fn sides(&self) -> &[SpanBound] {
         &self.sides
@@ -890,12 +893,52 @@ pub fn blend_with(
     crate::law_split::zero_ends(body, asks)?;
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
-    let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) else {
-        return blend_placed(body, asks, opts, cx);
+    if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
+        return blend_off(off, opts, 0, cx);
+    }
+    let before = cx.scratch.charged();
+    let first = blend_placed(body, asks, opts, cx);
+    // an end refused as crowded or as running out, where a closed face's own seam ends:
+    // blended once more with such seams turned away, on what the first blend left of the
+    // budget, and if that is refused too the first refusal stands (row `PF915`)
+    let Err(
+        InsertError::Crowded { vertex }
+        | InsertError::ViaSetback {
+            vertex,
+            why: SetbackWhy::Crowded,
+            ..
+        }
+        | InsertError::Corner {
+            vertex,
+            kind: CornerKind::End(EndKind::RunsOut),
+        },
+    ) = first
+    else {
+        return first;
     };
+    let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx) else {
+        return first;
+    };
+    let mut budget = cx.budget();
+    budget.charge(cx.scratch.charged().saturating_sub(before))?;
+    let spent = budget.used();
+    match cx.metered(&mut budget, |cx| blend_off(off, opts, spent, cx)) {
+        Err(e) if !matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => first,
+        done => done,
+    }
+}
+
+/// The blend of a body with seams turned off its asks, `work` spent before, its changes told
+/// from the body the seams were turned on.
+fn blend_off(
+    off: crate::seam_pieces::Off,
+    opts: &BlendOptions,
+    work: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
-    let report = reported(&done.body, done.report.work);
+    let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
         done: Done::new(done.body, changes, report),
         made,
@@ -1201,9 +1244,9 @@ fn turned_over_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let Some(turns) =
-        crate::mixed::turned_over(body, asks, &mut budget, cx.stop).map_err(InsertError::Plan)?
-    else {
+    let turns = crate::mixed::turned_over(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
     in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
@@ -1233,9 +1276,9 @@ fn crossing_ends_in_turns(
         return Ok(None);
     }
     let mut budget = cx.budget();
-    let Some(turns) = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop)
-        .map_err(InsertError::Plan)?
-    else {
+    let turns = crate::crossing_ends::passes(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
     match in_turns(body, asks, &turns, budget.used(), opts, cx) {
@@ -1999,6 +2042,9 @@ fn flattened(
     }
 }
 
+/// One blend of `asks` on `body`. Its work is noted on the scratch
+/// ([`scx_brep::op::Scratch::note_charged`]) however it ends, for a blend tried again on the
+/// rest of the same budget.
 fn blend_once(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2006,15 +2052,29 @@ fn blend_once(
     cx: &mut Cx<'_>,
     choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
+    let mut budget = cx.budget();
+    let done = blend_metered(body, asks, opts, cx, choice, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    done
+}
+
+/// [`blend_once`] on `budget`.
+fn blend_metered(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    choice: &mut Choice,
+    budget: &mut Budget,
+) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let mut budget = cx.budget();
-    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), &mut budget, cx.stop)
+    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), budget, cx.stop)
         .map_err(InsertError::Plan)?;
     choice.note(&plan);
-    let plan = across_seams(body, asks, plan, tolerance, choice, &mut budget, cx.stop)?;
+    let plan = across_seams(body, asks, plan, tolerance, choice, budget, cx.stop)?;
     choice.note(&plan);
     let routes = route(body, &plan, asks, opts);
     choice.note_routes(&routes);
@@ -2022,37 +2082,30 @@ fn blend_once(
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
-    let with = crate::flat::corner_flats(body, &plan, &routes, &mut budget, cx)?;
+    let with = crate::flat::corner_flats(body, &plan, &routes, budget, cx)?;
     let first_flat = plan
         .corners()
         .iter()
         .zip(&routes)
         .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
     if let Some(vertex) = first_flat
-        && let Some(done) = flattened(body, asks, vertex, &with, opts, &budget, cx)?
+        && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
     {
         return Ok(done);
     }
     // the corner Roll-over at a cusp (row PF22, pin #23442): a Mixed corner of rounds the
     // routed path refuses, built in two passes, the convex round first; where it does not
     // build, the refusal stands
-    let cusps = crate::rollover::cusp::cusps(
-        body,
-        &plan,
-        asks,
-        &routes,
-        tolerance.mm(),
-        &mut budget,
-        cx.stop,
-    )?;
+    let cusps =
+        crate::rollover::cusp::cusps(body, &plan, asks, &routes, tolerance.mm(), budget, cx.stop)?;
     let mut refused = None;
     if !cusps.is_empty() {
-        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, &mut budget, cx)? {
+        match crate::rollover::cusp::roll(body, &plan, asks, &cusps, opts, budget, cx)? {
             Rolled::Built(made) => return Ok(*made),
             Rolled::Refused(why) => refused = why,
         }
     }
-    passes(body, &plan, &routes, asks, opts, cx, choice, &mut budget)
+    passes(body, &plan, &routes, asks, opts, cx, choice, budget)
         .map_err(|e| e.after_rolling(refused))
 }
 
@@ -2939,7 +2992,7 @@ fn once_routed(
 /// hole's loop order.
 struct SetbackCorner {
     vertex: VertexId,
-    fill: SetbackFill,
+    fill: CornerFill,
     ends: Vec<At>,
 }
 
@@ -3321,7 +3374,7 @@ fn continued(
 fn refuse_ends(
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
-    fills: &[(VertexId, SetbackFill)],
+    fills: &[(VertexId, CornerFill)],
     crowded: &[Crowded],
     chain: usize,
     got: &[BlendFace],
@@ -6372,9 +6425,9 @@ impl Insert<'_> {
     }
 
     /// Adds a setback corner's fill (row `BL14d`): the sheet's vertices (its corners at the
-    /// rails' ends), its edges and faces copied into the draft, each section's two edges in
-    /// place of its round's rib and each spring's in its face's gap. A fill face takes the
-    /// sides of the face across its outer side, where their normals agree.
+    /// rails' ends), its edges and faces copied into the draft, each section's edges in place
+    /// of its round's rib and each spring's in its face's gap. A fill face takes the sides of
+    /// the face across its outer side, where their normals agree.
     fn add_fill(
         &mut self,
         sc: &SetbackCorner,
@@ -6385,7 +6438,6 @@ impl Insert<'_> {
     ) -> Result<MadeFill, InsertError> {
         let v = sc.vertex;
         let sheet = &sc.fill.sheet;
-        let faces = &sc.fill.faces;
         let hole = &sc.fill.hole;
         let bad_rib = InsertError::Rib { vertex: v };
         // the sheet's vertices: its corners are the rails' ends
@@ -6450,12 +6502,11 @@ impl Insert<'_> {
             new_edges.push(id);
         }
         let edge = |id: EdgeId| emap.iter().find(|m| m.0 == id).map(|m| m.1);
-        // each side's two edges, with their pcurves on the face across
-        let mut across: Vec<(EdgeId, FaceId, Curve2)> = Vec::with_capacity(2 * faces.outer.len());
-        for (k, join) in faces.outer.iter().enumerate() {
-            let (Some(h0), Some(h1)) = (edge(join.edges[0]), edge(join.edges[1])) else {
-                return Err(bad_rib);
-            };
+        // each side's edges, with their pcurves on the face across
+        let mut across: Vec<(EdgeId, FaceId, Curve2)> = Vec::with_capacity(sheet.edges().len());
+        for (k, rim) in sc.fill.rims.iter().enumerate() {
+            let rim: Option<Vec<EdgeId>> = rim.iter().map(|&e| edge(e)).collect();
+            let rim = rim.ok_or_else(|| bad_rib.clone())?;
             let i = k / 2;
             // a section's face is its round's; a spring's is its face's, or at a seam (row
             // BL14e) each half's own
@@ -6475,7 +6526,7 @@ impl Insert<'_> {
                 None
             };
             let mut by_face: Vec<(FaceId, Vec<OnFace>)> = Vec::with_capacity(2);
-            for h in [h0, h1] {
+            for &h in &rim {
                 let shape = self.draft.edge(h).map(|x| x.geometry().shape.clone());
                 let Some(EdgeShape::Curve { curve, interval }) = shape else {
                     return Err(bad_rib);
@@ -6528,7 +6579,7 @@ impl Insert<'_> {
                     .ok_or_else(|| bad_rib.clone())?;
                 self.splice_rib(face, rib, &pieces)?;
                 self.draft.remove_edge(rib);
-                self.fit_face(face, &[h0, h1])?;
+                self.fit_face(face, &rim)?;
             } else {
                 for (face, pieces) in by_face {
                     self.close_gap_with(face, &pieces)?;
@@ -6537,8 +6588,9 @@ impl Insert<'_> {
             }
         }
         // its faces, on the sides of the face across where the normals agree
-        let mut made = Vec::with_capacity(faces.fill.faces.len());
-        for &f in &faces.fill.faces {
+        let mut made = Vec::with_capacity(sc.fill.faces.len());
+        let mut before = None;
+        for &f in &sc.fill.faces {
             budget.charge(1)?;
             let bad = InsertError::Loop { face: f };
             let rec = sheet.face(f).ok_or_else(|| bad.clone())?.record();
@@ -6575,7 +6627,9 @@ impl Insert<'_> {
                 });
                 break;
             }
-            let sides = sides.ok_or(bad)?;
+            // one inside the fill faces as those before it
+            let sides = sides.or(before).ok_or(bad)?;
+            before = Some(sides);
             let id = self
                 .draft
                 .add_face(FaceRecord::new(rec.surface.clone(), sides, loops))?;
@@ -6585,7 +6639,7 @@ impl Insert<'_> {
         Ok(MadeFill {
             vertex: v,
             faces: made,
-            sides: faces.fill.sides.clone(),
+            sides: sc.fill.sides.clone(),
         })
     }
 

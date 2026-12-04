@@ -150,6 +150,10 @@ pub(crate) struct Span {
     /// Whether the span is a stretch the pin's coincident drop reads, sampled
     /// ([`Owed::CoincidentRange`], 80 `BO23m`).
     pub(crate) ranged: bool,
+    /// The distance from the face it was read at: the coincidence distance, and the gap of
+    /// the net a procedural face is read through ([`read_as`]). Only an open end of the span
+    /// is judged by it (`faceface::left_at_rim`, `PF745`).
+    pub(crate) read: f64,
 }
 
 /// What stage 2 found: contacts and spans, each in candidate order.
@@ -848,6 +852,7 @@ fn ef(
                 face: f,
                 t,
                 ranged,
+                read: reach + gap,
             }),
         }
     }

@@ -276,6 +276,7 @@ fn a_torus_touches_a_cylinder_along_their_common_rim() {
             let out = scx_ssi::general::refit(
                 &b.curve,
                 &b.pcurves,
+                b.contact(),
                 [f.1.0, f.2.0],
                 TOL,
                 &mut Budget::new(2_000_000),
@@ -285,6 +286,72 @@ fn a_torus_touches_a_cylinder_along_their_common_rim() {
                 panic!("{}: refit {out:?}", f.0)
             };
             assert_eq!(taken.owed, Owed::TangentContact, "{}", f.0);
+        }
+    }
+}
+
+/// The refit places its span ends on a whole line of contact (row PF692): the crossing it
+/// solves elsewhere is a double root there, so it solves the contact. Torus R 3, r 1 on its
+/// tangent plane z = 1 and inside the cylinder r 4 about its axis: the refitted curve is
+/// within its deviation of the circle, and owes the tangent proof.
+#[test]
+fn a_contact_line_is_refitted() {
+    let t = torus(
+        common::world(),
+        3.0,
+        1.0,
+        Sense::Forward,
+        [0.0, TAU],
+        [0.0, TAU],
+    );
+    let pl = plane_side(
+        frame(p(0.1, 0.2, 1.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+        [-5.0, 5.0],
+        [-5.0, 5.0],
+    );
+    let c = cylinder(
+        common::world(),
+        4.0,
+        Sense::Forward,
+        [0.0, TAU],
+        [-0.4, 0.5],
+    );
+    for (name, o, r, z) in [("plane", &pl, 3.0, 1.0), ("cylinder", &c, 4.0, 0.0)] {
+        let (tn, on) = (nurbs(&t), nurbs(o));
+        for f in forms(&t, &tn, o, &on) {
+            let Ok(Answer::Traced(tr)) = ask(&f).0 else {
+                panic!("{name} {}: not traced", f.0)
+            };
+            assert!(!tr.branches.is_empty(), "{name} {}", f.0);
+            for b in &tr.branches {
+                let out = scx_ssi::general::refit(
+                    &b.curve,
+                    &b.pcurves,
+                    b.contact(),
+                    [f.1.0, f.2.0],
+                    TOL,
+                    &mut Budget::new(2_000_000),
+                    &Stop::new(),
+                );
+                let Ok(Some((curve, _, taken))) = out else {
+                    panic!("{name} {}: refit {out:?}", f.0)
+                };
+                assert_eq!(taken.owed, Owed::TangentContact, "{name} {}", f.0);
+                let d = curve.domain();
+                let off = (0..=1000)
+                    .map(|i| {
+                        let t = d.min() + (d.max() - d.min()) * f64::from(i) / 1000.0;
+                        let [x, y, w] = curve.point(t, scx_nurbs::Approach::Above).unwrap();
+                        hypot(hypot(x, y) - r, w - z)
+                    })
+                    .fold(0.0_f64, f64::max);
+                println!(
+                    "{name} {}: {} spans, off {off}",
+                    f.0,
+                    (curve.points().len() - 1) / 3
+                );
+                assert!(off <= 2.0 * TOL, "{name} {}: {off} from the circle", f.0);
+            }
         }
     }
 }

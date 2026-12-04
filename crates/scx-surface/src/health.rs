@@ -427,6 +427,14 @@ fn line_folds(line: &[Point3], closed: bool) -> bool {
         }
 }
 
+/// Whether the control net of the open surface `s` turns back along a row or a column, beyond
+/// the rounding of its steps: the pin's `net_turns_back`, which refuses such a patch to a
+/// blend's fill because its check reads a fold there.
+#[must_use]
+pub fn net_turns_back(s: &NurbsSurface<3>) -> bool {
+    grid_folds(&net_points(s), false, false)
+}
+
 /// `SmPointGrid::HasNonMonotonicPoints` over the rounding-aware zero step: some row (along
 /// V, closed when `closed_rows`) or column (along U, closed when `closed_cols`) turns back.
 fn grid_folds(net: &[Vec<Point3>], closed_rows: bool, closed_cols: bool) -> bool {

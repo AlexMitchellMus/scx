@@ -890,6 +890,18 @@ pub(crate) fn refine(
     let mut fallback = fallback;
     let defect = |d: TessDefect| TessError::Defect(d);
     let lost = || defect(TessDefect::Triangulation { face: id });
+    let failed = |f: CdtError| match f {
+        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
+        CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
+        // The mesher's own points and segments are finite and in range: as before the
+        // entry was public, any of these is the triangulation's fault.
+        CdtError::Lost
+        | CdtError::Parity
+        | CdtError::NotFinite { .. }
+        | CdtError::TooLarge { .. }
+        | CdtError::NoSuchPoint { .. } => lost(),
+        CdtError::Exhausted(e) => e.into(),
+    };
     let surface = face.surface();
     let mut tris;
     let mut worst: f64;
@@ -922,18 +934,7 @@ pub(crate) fn refine(
                     needed: s.xy.len() as f64,
                 }));
             }
-            tris = triangulate(&s.xy, &s.segments, budget).map_err(|f| match f {
-                CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
-                CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
-                // The mesher's own points and segments are finite and in range: as before the
-                // entry was public, any of these is the triangulation's fault.
-                CdtError::Lost
-                | CdtError::Parity
-                | CdtError::NotFinite { .. }
-                | CdtError::TooLarge { .. }
-                | CdtError::NoSuchPoint { .. } => lost(),
-                CdtError::Exhausted(e) => e.into(),
-            })?;
+            tris = triangulate(&s.xy, &s.segments, budget).map_err(failed)?;
             let mut added = Vec::new();
             worst = 0.0;
             leaning.clear();
@@ -989,7 +990,7 @@ pub(crate) fn refine(
         }
         if let Some(min) = s.shape
             && shaped < crate::shape::ROUNDS
-            && shape_round(s, &tris, min, scale, zone, surface).ok_or_else(lost)?
+            && shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)?
         {
             shaped += 1;
             continue;
@@ -1336,8 +1337,8 @@ fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
 }
 
 /// One shaping round of [`refine`]: adds to `s` the points [`crate::shape::points`] takes,
-/// on `surface`. Returns whether it added any; `None` for an index out of range. Kept out of
-/// line, so unshaped meshing's loop is compiled as before.
+/// on `surface`. Returns whether it added any, or the error of [`crate::shape::points`]. Kept out
+/// of line, so unshaped meshing's loop is compiled as before.
 #[cold]
 #[inline(never)]
 fn shape_round(
@@ -1347,13 +1348,14 @@ fn shape_round(
     scale: (f64, f64),
     zone: f64,
     surface: &Surface,
-) -> Option<bool> {
+    budget: &mut Budget,
+) -> Result<bool, CdtError> {
     let mut added = Vec::new();
-    crate::shape::points(s, tris, min, scale, zone, &mut added)?;
+    crate::shape::points(s, tris, min, scale, zone, &mut added, budget)?;
     for &g in &added {
         s.push(g, surface.point(g), None, false);
     }
-    Some(!added.is_empty())
+    Ok(!added.is_empty())
 }
 
 /// Names in `s.unshaped` the sharpest triangle of `tris` where it is sharper than `min`.
