@@ -60,7 +60,7 @@
 //! | `network::breaks_at`, `network::breaks_at_joint` | `breaks_at`, `breaks_at_joint` whole for fields (the curve-tangent branch: curves are exact here) |
 //! | `network::not_fitted`, `network::named` | replaced by [`PatchUnsupported::AcrossFit`] (no fitted curve to name a joint or a lean of) |
 //! | `network::network_surface` (u-curves only, conditioned) | [`loft_curves_across`] whole |
-//! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted |
+//! | `network::network_surface` (both families, conditioned) | `network_holds` and [`gordon_across`](super::gordon_across) partial: the curves kept exact, not refitted; held both ways G1 (#23840) with the creased-corner check `creased_corner` and the weighted residuals (`weighted`); tangent strength and the fold check not yet |
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
@@ -113,7 +113,7 @@ const EDGE_SAMPLES: usize = 16;
 const SCALE_SAMPLES: usize = 32;
 /// The fit's first and most spans (the pin's `MIN_SPANS`, `MAX_SPANS`).
 const MIN_SPANS: usize = 8;
-const MAX_SPANS: usize = 512;
+pub(super) const MAX_SPANS: usize = 512;
 /// The fit's tolerance, of the derivative's largest size (the pin's `scale * 1e-4`).
 const FIT_SHARE: f64 = 1e-4;
 
@@ -190,7 +190,7 @@ fn loft_curves_across_within(
             second: a.order == EndOrder::G2,
             fix: None,
         };
-        let fits = fit_across(&h, &[0.0, 1.0], k, budget, stop)?;
+        let (fits, _) = fit_across(&h, &[0.0, 1.0], k, budget, stop)?;
         *slot = Some((fits.len(), curves.len()));
         curves.extend(fits);
     }
@@ -494,12 +494,12 @@ fn point_of(c: &NurbsCurve<4>, x: f64) -> Result<Point3, PatchError> {
 
 /// Breaks closer than this are one break (the pin's `BREAK_GAP`): the parameters carry about
 /// 1e-13 of rounding, so finer breaks resolve nothing.
-const BREAK_GAP: f64 = 1e-12;
+pub(super) const BREAK_GAP: f64 = 1e-12;
 /// Where each span of the fit is checked, as fractions of the span: the quarter points and
 /// the midpoint (the pin's `SAMPLES`, #24831). The error of a cubic that meets its data at a
 /// span's ends has the shape `t^2 (1 - t)^2` of the Hermite remainder, largest at the
 /// midpoint, which the quarter points alone see at 9/16 of its peak.
-const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
+pub(super) const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
 /// The misfit a kink leaves at the quarter point nearer it, in units of `h J` (`h` the span's
 /// width, `J` the jump of the slope), for a kink at a break of equal spans (the pin's
 /// `KINK_QUARTER`, derived there: `(9 + 3 (2 - sqrt 3)) / 128`).
@@ -794,7 +794,7 @@ fn fit_across(
     k: usize,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<NurbsCurve<4>>, PatchError> {
+) -> Result<(Vec<NurbsCurve<4>>, f64), PatchError> {
     let refused = || PatchError::Unsupported(PatchUnsupported::AcrossFit { curve: k });
     let scale = h.scale(budget, stop)?;
     let tol = scale.map(|s| s * FIT_SHARE);
@@ -900,7 +900,7 @@ fn fit_across(
             misses.extend(found.into_iter().flatten());
         }
         if misses.is_empty() {
-            return Ok(fits);
+            return Ok((fits, tol[0]));
         }
         let mut cut = vec![false; mesh.spans.len()];
         for m in &misses {
@@ -970,22 +970,28 @@ fn fit_across(
 
 /// The angle (radians) within which a cross curve must leave a held face tangent, and its
 /// tangent must leave the face (the pin's `TANGENT_TOL`).
-const TANGENT_TOL: f64 = 0.0175;
+pub(super) const TANGENT_TOL: f64 = 0.0175;
 /// The share of the face's normal curvature (or of `1 / size`, the larger) within which a
 /// cross curve must follow it at a G2 edge (the pin's `CURVATURE_TOL`).
 const CURVATURE_TOL: f64 = 0.02;
+
+/// The fitted derivative fields across a held end of a network (one for G1, two for G2) and
+/// the tolerance the first met, for each end; `None` for an end not held.
+pub(super) type Fields = [Option<(Vec<NurbsCurve<4>>, f64)>; 2];
 
 /// The held edges of a network (row `PT37d`, the pin's `network_surface` with an
 /// `EndCondition` on the first or last u-curve and cross curves): `us` and `vs` the homogeneous
 /// curves on `[0, 1]` that the surface is blended from, crossing at `u_at` and `v_at`, `size`
 /// the network's size. For each held end, the fits of the homogeneous derivatives across it
 /// (one for G1, two for G2), whose values at the crossings are the cross curves' own up to
-/// their part along the face's normal (module docs of `gordon`, "Held"); `None` for an end not
-/// held.
+/// their part along the face's normal (module docs of `gordon`, "Held"), with the tolerance
+/// the first derivative's fit met; `None` for an end not held. `first` numbers the curves for
+/// the refusals: `us[k]` is curve `first[0] + k`, `vs[l]` curve `first[1] + l` (the v-curves
+/// count after the u-curves, whichever family is held).
 ///
 /// # Errors
 ///
-/// As [`loft_curves_across`]'s held curves, the cross curves counted after the `us`:
+/// As [`loft_curves_across`]'s held curves, the cross curves numbered by `first`:
 /// [`PatchRefusal::CrossNotTangent`], [`PatchRefusal::TurnsBack`] and
 /// [`PatchRefusal::CrossCurvature`] where a cross curve does not leave the face tangent, turns
 /// back over it, or does not follow its curvature.
@@ -996,11 +1002,13 @@ pub(super) fn network_holds(
     u_at: &[f64],
     v_at: &[f64],
     across: &[Option<AcrossFace<'_>>; 2],
+    first: [usize; 2],
     size: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<[Option<Vec<NurbsCurve<4>>>; 2], PatchError> {
+) -> Result<Fields, PatchError> {
     let m = us.len();
+    let [own, cross_first] = first;
     let p = CROSS_DEGREE.min(vs.len().saturating_sub(1)).max(1);
     let mut out = [None, None];
     for ((end, a), slot) in across.iter().enumerate().zip(&mut out) {
@@ -1017,7 +1025,7 @@ pub(super) fn network_holds(
             neighbour,
             end,
             gap: (vk - vn).abs().max(1e-12),
-            face: FaceAlong::new(a, k)?,
+            face: FaceAlong::new(a, own + k)?,
             second: a.order == EndOrder::G2,
             fix: None,
         };
@@ -1030,7 +1038,7 @@ pub(super) fn network_holds(
         let mut rows: Vec<[f64; 6]> = Vec::with_capacity(vs.len());
         for (l, (cross, &x)) in vs.iter().zip(u_at).enumerate() {
             let nat = h.natural(x, &mut near, budget, stop)?;
-            let row = crossing(&h, &nat, cross, vk, side, m + l, size)?;
+            let row = crossing(&h, &nat, cross, vk, side, cross_first + l, size)?;
             rows.push(row);
         }
         let fix = fit::interpolate(&rows, u_at, p, &End::Point, &End::Point)
@@ -1052,9 +1060,62 @@ pub(super) fn network_holds(
         base.sort_by(f64::total_cmp);
         base.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
         h.fix = Some(fix);
-        *slot = Some(fit_across(&h, &base, k, budget, stop)?);
+        *slot = Some(fit_across(&h, &base, own + k, budget, stop)?);
     }
     Ok(out)
+}
+
+/// The corner where held curve `curve` (numbered `ids[0]`, held against `a`) meets held
+/// curve `other` (numbered `ids[1]`, held against `b`) at its parameter `x`: refused as
+/// [`PatchRefusal::CreasedCorner`] where the two faces' tangent planes there are more than
+/// [`TANGENT_TOL`] apart, whichever way each normal points (the pin's check in `construct`,
+/// #23840). `ids` are `[u-curve, v-curve]` when `curve` is a u-curve.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn creased_corner(
+    curve: &NurbsCurve<4>,
+    x: f64,
+    other: &NurbsCurve<4>,
+    y: f64,
+    faces: [&AcrossFace<'_>; 2],
+    ids: [usize; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
+    for ((c, t), (face, (id, n))) in [(curve, x), (other, y)]
+        .into_iter()
+        .zip(faces.into_iter().zip(ids.into_iter().zip(&mut normals)))
+    {
+        let side = if t >= 1.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let [h, dh] = c.derivs::<2>(t, side).map_err(PatchError::Compatible)?;
+        let w = h[3];
+        if !(w.is_finite() && w > 0.0) {
+            return Err(defect("a curve's weight"));
+        }
+        let p = Point3::new(h[0] / w, h[1] / w, h[2] / w);
+        let tangent = Vec3::new(
+            dh[0] * w - h[0] * dh[3],
+            dh[1] * w - h[1] * dh[3],
+            dh[2] * w - h[2] * dh[3],
+        );
+        *n = FaceAlong::new(face, id)?
+            .frame(p, tangent, None, budget, stop)?
+            .n;
+    }
+    let [nu, nv] = normals;
+    let sin = nu.cross(nv).length().clamp(0.0, 1.0);
+    if sin > scx_num::fmath::sin(TANGENT_TOL) {
+        return Err(PatchError::Refused(PatchRefusal::CreasedCorner {
+            u: ids[0],
+            v: ids[1],
+            degrees: scx_num::fmath::asin(sin).to_degrees(),
+        }));
+    }
+    Ok(())
 }
 
 /// The interior knots of `kv`.
