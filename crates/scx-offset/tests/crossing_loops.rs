@@ -1,0 +1,535 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's crossing-loop scenarios (its `offset_executive::crossing_loops`), each against its
+//! closed form: an offset or drafted face whose loops cross once its walls move.
+//!
+//! - #18301 (solidcraft, stress corpus S0561): a cone's top moved up past a hole's reach, the
+//!   hole touching the rim (`pin_move_pm1_4c` holds the hole clear of it).
+//! - #18374: a cylinder with a boss near its rim, its side drafted under the boss.
+//! - S8075: a cylinder with three blind holes, its side drafted through the hole walls.
+//! - fork 1b016ca: a ribbed block shelled open at the rib's outer side (the cavity's floor
+//!   under the opening).
+//! - solidcore#3329: a drafted boss shelled open at its top (a region under no opening).
+//! - solidcore#1442: walls that touch without crossing are refused; apart or crossing build.
+//! - solidcraft#16983: a rib thinner than two walls, its top turned inside out, stays solid.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{acos, cos, powi, sin, tan};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_offset::{Join, OffsetError, WallContact, offset_faces, shell};
+use scx_surface::{Plane, Surface};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+fn up(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn block(o: [f64; 3], s: [f64; 3]) -> Brep {
+    scx_make::block(
+        &up(o),
+        s.map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+fn cylinder(o: [f64; 3], r: f64, h: f64) -> Brep {
+    scx_make::cylinder(
+        &up(o),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+
+/// The plane face square to z at height `z` (its whole extent there).
+fn flat_at(b: &Brep, z: f64, tol: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                s.frame()
+                    .z()
+                    .as_vec()
+                    .cross(Vec3::new(0.0, 0.0, 1.0))
+                    .length()
+                    < 1e-12
+                    && (s.frame().origin().z - z).abs() < tol
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The plane face square to `n` through `p`.
+fn plane_face(b: &Brep, p: [f64; 3], n: [f64; 3]) -> FaceId {
+    let (p, n) = (Point3::new(p[0], p[1], p[2]), Vec3::new(n[0], n[1], n[2]));
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let z = s.frame().z().as_vec();
+                z.dot(n).abs() > 1.0 - 1e-12 && (p - s.frame().origin()).dot(z).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+fn near(case: &str, got: f64, want: f64, rel: f64) -> Result<(), String> {
+    if (got - want).abs() <= rel * want.abs() {
+        Ok(())
+    } else {
+        Err(format!("{case}: {got} vs {want}"))
+    }
+}
+
+/// The 32-point Gauss-Legendre rule on `[a, b]` of `f`, by Newton on the Legendre roots.
+fn gauss(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    const N: usize = 32;
+    let (mut sum, half, mid) = (0.0, 0.5 * (b - a), 0.5 * (a + b));
+    for i in 1..=N / 2 {
+        #[allow(clippy::cast_precision_loss)]
+        let mut x = cos(PI * (i as f64 - 0.25) / (N as f64 + 0.5));
+        let mut dp = 0.0;
+        for _ in 0..100 {
+            let (mut p0, mut p1) = (1.0, x);
+            for k in 2..=N {
+                #[allow(clippy::cast_precision_loss)]
+                let k = k as f64;
+                let p2 = ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k;
+                p0 = p1;
+                p1 = p2;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let n = N as f64;
+            dp = n * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() < 1e-16 {
+                break;
+            }
+        }
+        let w = 2.0 / ((1.0 - x * x) * dp * dp);
+        sum += w * (f(mid + half * x) + f(mid - half * x));
+    }
+    sum * half
+}
+
+/// The area common to the discs of radii `r` and `s` whose centres are `d` apart.
+fn discs_overlap(r: f64, s: f64, d: f64) -> f64 {
+    if d >= r + s {
+        return 0.0;
+    }
+    if d <= (r - s).abs() {
+        let m = r.min(s);
+        return PI * m * m;
+    }
+    let a = acos((d * d + r * r - s * s) / (2.0 * d * r));
+    let b = acos((d * d + s * s - r * r) / (2.0 * d * s));
+    r * r * a + s * s * b - 0.5 * ((-d + r + s) * (d + r - s) * (d - r + s) * (d + r + s)).sqrt()
+}
+
+/// #18301: the frustum r 25 at z 0 to r 10 at z 50 less a blind hole r 1.2 from z 40 up,
+/// its axis `x` out turned `turn` about the cone's axis.
+fn holed_cone(x: f64, turn: f64) -> Brep {
+    let cone = scx_make::cone(
+        &Frame::WORLD,
+        [mm(25.0), mm(10.0)],
+        mm(50.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    op(
+        &cone,
+        &cylinder([x * cos(turn), x * sin(turn), 40.0], 1.2, 10.0),
+        BooleanOp::Subtract,
+    )
+}
+
+/// #18301 with the hole's rim touching the cone's top rim (x = 8.79999): the top moved up 8
+/// opens the hole through the side from `z0 = (25 - 9.99999) / 0.3`, the issue's
+/// 52946.19784613412 within the 1e-5 notch's 5.33e-6; down 8, a blind hole 2 deep in the
+/// frustum to z 42. Both with the hole on the seam's side and turned 30 degrees.
+#[test]
+fn a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind() {
+    let x = 8.79999;
+    let side = |z: f64| 25.0 - 0.3 * z;
+    let frustum = |h: f64| PI * h / 3.0 * (25.0 * 25.0 + 25.0 * side(h) + side(h) * side(h));
+    let z0 = (25.0 - (x + 1.2)) / 0.3;
+    let hole = PI * 1.2 * 1.2 * (z0 - 40.0) + gauss(z0, 58.0, |z| discs_overlap(side(z), 1.2, x));
+    let opened = frustum(58.0) - hole;
+    assert!(
+        (opened - 52_946.197_846_134_12).abs() < 1e-6 * opened,
+        "{opened}"
+    );
+    let blind = frustum(42.0) - PI * 1.2 * 1.2 * 2.0;
+    let mut fails = Vec::new();
+    for turn in [0.0, PI / 6.0] {
+        let b = holed_cone(x, turn);
+        let top = flat_at(&b, 50.0, 1e-4);
+        for (d, want, tol) in [(8.0, opened, 5.33e-6), (-8.0, blind, 1e-9 * blind)] {
+            let case = format!("turn {turn} moved {d}");
+            match with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx)) {
+                Err(e) => fails.push(format!("{case}: {e:?}")),
+                Ok(done) => {
+                    if class(&done.body) != Class::Solid {
+                        fails.push(format!("{case}: not solid"));
+                    }
+                    let got = vol(&done.body);
+                    if (got - want).abs() > tol + 1e-9 * want {
+                        fails.push(format!("{case}: {got} vs {want}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// #18374: a cylinder r 1.5, z 0 to 4, with a 0.36 cube on its top 0.12 in from the rim; the
+/// side drafted 3 degrees about its base leans in under the cube, which stays as it was: the
+/// frustum plus the cube.
+#[test]
+fn a_cylinder_with_a_boss_near_its_rim_drafts_under_the_boss() {
+    let b = op(
+        &cylinder([0.0; 3], 1.5, 4.0),
+        &block([1.02, -0.18, 4.0], [0.36, 0.36, 0.36]),
+        BooleanOp::Union,
+    );
+    let side = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let three = 3f64.to_radians();
+    let neutral = Plane::new(Frame::WORLD);
+    let d = with_cx(|cx| scx_offset::draft_faces(&b, &[side], &neutral, UnitVec3::Z, three, cx))
+        .unwrap();
+    let small = 1.5 - 4.0 * tan(three);
+    let want = PI * 4.0 * (1.5 * 1.5 + 1.5 * small + small * small) / 3.0 + 0.36 * 0.36 * 0.36;
+    assert_eq!(class(&d.body), Class::Solid);
+    near("drafted", vol(&d.body), want, 1e-9).unwrap();
+    // As the pin's: the cone, its base and top, the cube's underside past the cone (the top's
+    // lens, turned) and the cube's five other faces.
+    assert_eq!(d.body.faces().count(), 9);
+}
+
+/// S8075: a cylinder r 600, z 0 to 2400, less three blind holes r 60 from z 1920 up at
+/// x = -480; drafting the side 3 degrees opens them through it. The volume: the frustum less
+/// each hole's disc where it lies inside the side's circle.
+#[test]
+#[ignore = "Open: each hole wall's meet with the drafted side runs on through the hole's floor, a cut through two faces not built (the pin's cut_passing_walls); the draft then refuses NoClosedForm"]
+fn a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls() {
+    let mut b = cylinder([0.0; 3], 600.0, 2400.0);
+    for y in [-180.0, 0.0, 180.0] {
+        b = op(
+            &b,
+            &cylinder([-480.0, y, 1920.0], 60.0, 480.0),
+            BooleanOp::Subtract,
+        );
+    }
+    let side = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Cylinder(c) => (c.radius().mm() - 600.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let three = 3f64.to_radians();
+    let neutral = Plane::new(Frame::WORLD);
+    let d = with_cx(|cx| scx_offset::draft_faces(&b, &[side], &neutral, UnitVec3::Z, three, cx))
+        .unwrap();
+    let r = |z: f64| 600.0 - z * tan(three);
+    let frustum = PI * 2400.0 * (600.0 * 600.0 + 600.0 * r(2400.0) + r(2400.0) * r(2400.0)) / 3.0;
+    let hole = |y: f64| {
+        let c = (480.0f64 * 480.0 + y * y).sqrt();
+        gauss(1920.0, 2400.0, |z| discs_overlap(r(z), 60.0, c))
+    };
+    let want = frustum - hole(-180.0) - hole(0.0) - hole(180.0);
+    assert_eq!(class(&d.body), Class::Solid);
+    near("drafted", vol(&d.body), want, 1e-9).unwrap();
+}
+
+/// Fork 1b016ca: a 20 x 20 x 5 block with a rib x `inset`..`inset + 3`, y 2..18, z 5..8, shelled
+/// 0.5 in open at the rib's outer side: 587.5 whether the rib stands 0.15 in (the floor under
+/// the opening, where the top's loops wind the other way) or 0.6 in (loops apart).
+#[test]
+fn a_ribbed_block_shelled_open_at_the_ribs_side_keeps_the_floor_under_the_opening() {
+    let mut fails = Vec::new();
+    for inset in [0.15, 0.6] {
+        let b = op(
+            &block([0.0; 3], [20.0, 20.0, 5.0]),
+            &block([inset, 2.0, 5.0], [3.0, 16.0, 3.0]),
+            BooleanOp::Union,
+        );
+        let open = plane_face(&b, [inset, 10.0, 6.0], [1.0, 0.0, 0.0]);
+        let case = format!("inset {inset}");
+        match with_cx(|cx| shell(&b, &[open], mm(-0.5), Join::Extend, cx)) {
+            Err(e) => fails.push(format!("{case}: {e:?}")),
+            Ok(s) => {
+                if class(&s.body) != Class::Solid {
+                    fails.push(format!("{case}: not solid"));
+                }
+                if let Err(e) = near(&case, vol(&s.body), 587.5, 1e-9) {
+                    fails.push(e);
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// solidcore#3329: the base 16 x 6.4 x 4 (z -4..0) with a 45 degree drafted square boss,
+/// foot 6 x 6, top 2 x 2 at z 2, shelled 0.5 in open at the boss's top: the region the base
+/// top's loops wind the other way lies under no opening and is dropped, the walls across it
+/// meeting above it.
+#[test]
+fn a_drafted_boss_shelled_open_at_its_top_drops_the_region_under_no_opening() {
+    let base = block([-8.0, -3.2, -4.0], [16.0, 6.4, 4.0]);
+    let corners: Vec<Point3> = [
+        [-3.0, -3.0, 0.0],
+        [3.0, -3.0, 0.0],
+        [3.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0],
+        [-1.0, -1.0, 2.0],
+        [1.0, -1.0, 2.0],
+        [1.0, 1.0, 2.0],
+        [-1.0, 1.0, 2.0],
+    ]
+    .iter()
+    .map(|p| Point3::new(p[0], p[1], p[2]))
+    .collect();
+    let rings = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let boss = scx_make::polyhedron(
+        &corners,
+        &rings,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = op(&base, &boss, BooleanOp::Union);
+    let open = flat_at(&b, 2.0, 1e-9);
+    let s = with_cx(|cx| shell(&b, &[open], mm(-0.5), Join::Extend, cx)).unwrap();
+    let a = 3.0 - 0.5 * 2f64.sqrt();
+    let body = 16.0 * 6.4 * 4.0 + 104.0 / 3.0;
+    let cavity = 243.0
+        + 5.4 * ((a + 0.5) * (a + 0.5) - 2.7 * 2.7)
+        + 4.0 / 3.0 * (powi(2.7, 3) - powi(a - 2.0, 3));
+    assert_eq!(class(&s.body), Class::Solid);
+    near("shelled", vol(&s.body), body - cavity, 1e-9).unwrap();
+}
+
+/// solidcore#1442: a 60 x 40 x 10 block less an r 3 through hole at (22.5, 7) and a 10 x 10
+/// notch through the front, shelled in open at the bottom. At 2 the hole wall's offset is
+/// tangent to the front wall's: refused. At 1.5 and 2.5 (apart, crossing) it builds.
+#[test]
+fn a_shell_whose_walls_would_touch_is_refused_and_builds_either_side() {
+    let b = op(
+        &op(
+            &block([0.0; 3], [60.0, 40.0, 10.0]),
+            &cylinder([22.5, 7.0, -5.0], 3.0, 20.0),
+            BooleanOp::Subtract,
+        ),
+        &block([25.0, -5.0, -5.0], [10.0, 10.0, 20.0]),
+        BooleanOp::Subtract,
+    );
+    let bottom = flat_at(&b, 0.0, 1e-9);
+    for t in [1.5, 2.0, 2.5] {
+        let r = with_cx(|cx| shell(&b, &[bottom], mm(-t), Join::Extend, cx));
+        match r {
+            // The pin's `WallsTouch`: the floor's loops touch without crossing.
+            Err(e) if t == 2.0 => {
+                assert!(
+                    matches!(
+                        e,
+                        OffsetError::WallsTouch {
+                            contact: WallContact::Touch,
+                            ..
+                        }
+                    ),
+                    "{t}: {e:?}"
+                );
+                assert_eq!(e.name(), "offset_walls_touch");
+                assert!(e.to_string().contains("touch without crossing"), "{e}");
+            }
+            Err(e) => panic!("{t}: {e:?}"),
+            Ok(s) if t == 2.0 => panic!("{t}: built {}", vol(&s.body)),
+            Ok(s) => assert_eq!(class(&s.body), Class::Solid, "{t}"),
+        }
+    }
+}
+
+/// solidcore#1442 on #854's plate (40 x 40 x 10, an r 2 through hole) shelled 1.5 in, open at
+/// the top: with the hole at x = 4.5 its offset (r 3.5) crosses the side's (x = 1.5) and the
+/// floor is resolved; at x = 5 they are tangent at (1.5, 20) and the walls touch.
+#[test]
+fn a_plates_hole_tangent_to_its_side_once_shelled_is_refused_as_walls_that_touch() {
+    let plate = |x: f64| {
+        op(
+            &block([0.0; 3], [40.0, 40.0, 10.0]),
+            &cylinder([x, 20.0, -1.0], 2.0, 12.0),
+            BooleanOp::Subtract,
+        )
+    };
+    let b = plate(4.5);
+    let top = flat_at(&b, 10.0, 1e-9);
+    let s = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx)).unwrap();
+    assert_eq!(class(&s.body), Class::Solid);
+    // The part less its cavity: the plate's inside 37 x 37 from z = 1.5 to 10, less the
+    // hole's offset disc (r 3.5) where it lies inside x = 1.5 (3 from its centre).
+    let (r, d) = (3.5_f64, 3.0_f64);
+    let segment = r * r * acos(d / r) - d * (r * r - d * d).sqrt();
+    let cavity = (37.0 * 37.0 - (PI * r * r - segment)) * 8.5;
+    let want = 40.0 * 40.0 * 10.0 - PI * 2.0 * 2.0 * 10.0 - cavity;
+    near("plate 4.5", vol(&s.body), want, 1e-9).unwrap();
+    let b = plate(5.0);
+    let top = flat_at(&b, 10.0, 1e-9);
+    let e = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            OffsetError::WallsTouch {
+                contact: WallContact::Touch,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+/// solidcore#1442's local form: the same plate with its hole at x = 5 and its side x = 0
+/// moved in to x = 3. The hole's wall (x 3..7) is then tangent to the moved side at (3, 20),
+/// so the top and bottom faces have loops that touch without crossing.
+#[test]
+fn a_side_moved_onto_a_holes_wall_is_refused_as_walls_that_touch() {
+    let b = op(
+        &block([0.0; 3], [40.0, 40.0, 10.0]),
+        &cylinder([5.0, 20.0, -1.0], 2.0, 12.0),
+        BooleanOp::Subtract,
+    );
+    let side = plane_face(&b, [0.0, 20.0, 5.0], [-1.0, 0.0, 0.0]);
+    let e = with_cx(|cx| offset_faces(&b, &[(side, mm(-3.0))], Join::Extend, cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            OffsetError::WallsTouch {
+                contact: WallContact::Touch,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // Short of the hole, the side builds.
+    let near_ = with_cx(|cx| offset_faces(&b, &[(side, mm(-2.5))], Join::Extend, cx)).unwrap();
+    assert_eq!(class(&near_.body), Class::Solid);
+}
+
+/// solidcraft#16983: a 40 x 20 x 10 box with a 3 x 10 rib along its back face (y 0..3,
+/// z 10..20), the rib's two top edges rounded r 0.75, shelled in open at the bottom. Walls of
+/// 1.6 and 2, thicker than half the rib, leave it solid: the rib's sides' offsets cross, so
+/// the offset of its top turns inside out (the pin's `classify_one_loop`), and its rounds'
+/// offsets collapse. The cavity is `(40 - 2t) x (20 - 2t) x (10 - t)`; the body is the box and
+/// the rib less the rounds' `(1 - pi/4) r^2` over the length.
+#[test]
+fn a_rib_thinner_than_two_walls_stays_solid() {
+    let b = op(
+        &block([0.0; 3], [40.0, 20.0, 10.0]),
+        &block([0.0, 0.0, 10.0], [40.0, 3.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let edges: Vec<_> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve, interval, ..
+            } => {
+                let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+                (p.z - 20.0).abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9
+            }
+            scx_brep::EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 2, "the rib's top edges");
+    let ask = scx_blend::BlendAsk {
+        edges,
+        size: scx_blend::Size::Radius(mm(0.75)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let b =
+        with_cx(|cx| scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx))
+            .unwrap()
+            .done
+            .body;
+    let bottom = flat_at(&b, 0.0, 1e-9);
+    let body = 40.0 * 20.0 * 10.0 + 40.0 * 3.0 * 10.0 - 2.0 * (1.0 - PI / 4.0) * 0.75 * 0.75 * 40.0;
+    for t in [1.6, 2.0] {
+        let want = body - (40.0 - 2.0 * t) * (20.0 - 2.0 * t) * (10.0 - t);
+        let s = with_cx(|cx| shell(&b, &[bottom], mm(-t), Join::Extend, cx)).unwrap();
+        assert_eq!(class(&s.body), Class::Solid, "wall {t}");
+        near(&format!("wall {t}"), vol(&s.body), want, 1e-9).unwrap();
+    }
+}

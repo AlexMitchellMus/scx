@@ -211,7 +211,9 @@ fn simpson(c: &Curve, a: f64, b: f64) -> f64 {
 /// closed form `F (t sqrt(1 + t^2) + asinh t)`, a quadrature elsewhere.
 #[test]
 fn the_parameter_at_an_arc_length_is_enclosed() {
-    let accuracy = 1e-4;
+    // the pin's `length_bound` brackets (slice 3): 1e-6 on curves some 10 across, where
+    // slice 1's reached 1e-4 (the arc-length tests in scx-nurbs go to 1e-8)
+    let accuracy = 1e-6;
     for (c, e) in kinds() {
         let start = e.min() + 0.3 * (e.max() - e.min());
         let total = simpson(&c, start, e.max());
@@ -233,6 +235,31 @@ fn the_parameter_at_an_arc_length_is_enclosed() {
             );
         }
     }
+}
+
+/// Every kind's length bracket holds its quadrature length over part of its extent, as
+/// narrow as asked; a line's and a circle's are their closed forms.
+#[test]
+fn a_curve_s_length_bracket_holds_its_length() {
+    for (c, e) in kinds() {
+        let (a, b) = (
+            e.min() + 0.2 * (e.max() - e.min()),
+            e.min() + 0.7 * (e.max() - e.min()),
+        );
+        let truth = simpson(&c, a, b);
+        let width = 1e-8 * truth;
+        let br = c.length_bracket(ext(a, b), width).unwrap();
+        assert!(br.short.is_none() && br.width() <= width, "{c:?}: {br:?}");
+        assert!(
+            br.lower - 1e-12 * truth <= truth && truth <= br.upper + 1e-12 * truth,
+            "{c:?}: {br:?} vs {truth}"
+        );
+    }
+    let (c, e) = kinds().into_iter().next().unwrap();
+    assert!(matches!(
+        c.length_bracket(e, f64::NAN),
+        Err(CurveError::Length(_))
+    ));
 }
 
 /// Closed forms: a circle's parameter at length `s` is `s / R` on, through its form as
@@ -336,4 +363,54 @@ fn closed_form_arc_lengths_stop_at_the_extent_and_refuse() {
     };
     assert_eq!(param, 0.5);
     assert!(bound < 1e-13);
+}
+
+/// Two curves are proved within a budget of each other from their ends and their lengths:
+/// parallel segments a millimetre apart, and an arc against its chord (its sagitta); a
+/// budget below the true distance is never proved. A length is settled against a limit
+/// either side of it.
+#[test]
+fn curves_are_proved_within_a_budget_and_lengths_against_a_limit() {
+    let a: Curve = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+        .unwrap()
+        .into();
+    let b: Curve = Line::new(Point3::new(0.0, 1e-3, 0.0), Vec3::new(1.0, 0.0, 0.0))
+        .unwrap()
+        .into();
+    let e = ext(0.0, 10.0);
+    assert!(a.proved_within(e, &b, e, 2e-3));
+    assert!(!a.proved_within(e, &b, e, 0.9e-3));
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    // a 0.1 rad arc of radius 10: sagitta 10 (1 - cos 0.05), about 0.0125
+    let arc: Curve = Ellipse::new(f, mm(10.0), mm(10.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let (p, q) = (arc.point(0.0), arc.point(0.1));
+    let chord: Curve = Line::new(p, q - p).unwrap().into();
+    let sagitta = 10.0 * (1.0 - 0.05_f64.cos());
+    // the bound is the ellipse's semi-minor axis `sqrt(L^2 - c^2) / 2`, some 1.15 sagittas,
+    // counted for both curves' share of the budget
+    assert!(arc.proved_within(ext(0.0, 0.1), &chord, ext(0.0, 1.0), 2.5 * sagitta));
+    assert!(!arc.proved_within(ext(0.0, 0.1), &chord, ext(0.0, 1.0), 0.9 * sagitta));
+    assert!(!arc.proved_within(ext(0.0, 0.1), &chord, ext(0.0, 1.0), f64::NAN));
+    // the arc's length 1, either side
+    assert_eq!(
+        arc.length_at_most(ext(0.0, 0.1), 1.0 + 1e-6, 1 << 16),
+        Ok(Some(true))
+    );
+    assert_eq!(
+        arc.length_at_most(ext(0.0, 0.1), 1.0 - 1e-6, 1 << 16),
+        Ok(Some(false))
+    );
+    let c: Curve = Circle::new(f, mm(2.0), Sense::Forward).unwrap().into();
+    assert_eq!(
+        c.length_at_most(ext(0.0, 1.0), 2.0 + 1e-9, 1),
+        Ok(Some(true))
+    );
+    assert_eq!(c.length_at_most(ext(0.0, 1.0), 2.0, 1), Ok(None));
 }

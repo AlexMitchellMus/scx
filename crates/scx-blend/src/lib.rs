@@ -77,6 +77,7 @@
 
 mod angle;
 mod apart;
+mod carry_on;
 mod chain;
 mod cliff;
 mod closed;
@@ -87,6 +88,7 @@ mod crossing_ends;
 mod end_fits;
 mod error;
 mod fill;
+mod fit;
 mod flat;
 mod free_cap;
 mod geom;
@@ -97,9 +99,11 @@ mod law_split;
 mod leave;
 mod mixed;
 mod on_edge;
+mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
+mod planar_bands;
 mod planar_fill;
 mod query;
 mod rib_march;
@@ -115,6 +119,7 @@ mod touch;
 mod trace;
 mod turn;
 mod unroll;
+mod vertex_chamfer;
 mod wedge;
 
 pub use chain::{Chain, Link, sides};
@@ -125,6 +130,7 @@ pub use corner::{
 pub use crease::CreaseError;
 pub use error::{PlanError, TraceError};
 pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
@@ -132,13 +138,14 @@ pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
     mixed_vertices,
 };
+pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
     plan_across_seams,
 };
 pub use planar_fill::PlanarFillRefusal;
-pub use query::edge_faces_along;
+pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
@@ -147,3 +154,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
+pub use vertex_chamfer::{
+    VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
+    vertex_chamfers, vertex_corner,
+};

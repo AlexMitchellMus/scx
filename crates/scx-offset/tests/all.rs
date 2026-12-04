@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod crossing_loops;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;
@@ -28,6 +29,7 @@ mod offset_topology;
 mod pf87_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;
+mod pin_fix_pf885;
 mod pin_move_pm1_2c;
 mod pin_move_pm1_3a;
 mod pin_move_pm1_3b;
