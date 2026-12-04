@@ -79,6 +79,7 @@ mod net;
 pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
+pub mod planar_chart;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;

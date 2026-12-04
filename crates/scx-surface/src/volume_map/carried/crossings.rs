@@ -24,6 +24,8 @@
 //! roots [`bernstein_roots`] cannot isolate (a touch it cannot resolve, a root of even
 //! multiplicity) is refused ([`Undecided`]), as is a curve kind not listed.
 
+use std::cmp::Ordering;
+
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_algo::polynomial::solve_quadratic;
 use scx_curve::Curve;
@@ -71,7 +73,7 @@ pub(super) fn crossings(
                 knot,
                 (ta, tb),
                 tol,
-            )?
+            )
         }
         Curve::Ellipse(e) => trig(
             e.frame(),
@@ -81,7 +83,7 @@ pub(super) fn crossings(
             knot,
             (ta, tb),
             tol,
-        )?,
+        ),
         Curve::Parabola(p) => {
             let f = p.focal().mm();
             let (o, x, y) = parts(p.frame(), pick);
@@ -143,16 +145,15 @@ fn trig(
     knot: f64,
     (ta, tb): (f64, f64),
     tol: f64,
-) -> Result<Vec<f64>, Undecided> {
+) -> Vec<f64> {
     let (o, x, y) = parts(f, pick);
     let (a, b) = (a * x, b * y);
     let r = fmath::hypot(a, b);
-    if in_plane(r, o - knot, tol) {
-        return Ok(Vec::new());
-    }
     let c = (knot - o) / r;
-    if !(c.abs() <= 1.0) {
-        return Ok(Vec::new());
+    // a NaN `c` (no radius along the axis) has no crossing either
+    let beyond = matches!(c.abs().partial_cmp(&1.0), None | Some(Ordering::Greater));
+    if in_plane(r, o - knot, tol) || beyond {
+        return Vec::new();
     }
     let (phi, half) = (fmath::atan2(b, a), fmath::acos(c));
     let turn = std::f64::consts::TAU;
@@ -165,7 +166,7 @@ fn trig(
             t += turn;
         }
     }
-    Ok(out)
+    out
 }
 
 /// The crossings of a NURBS curve's coordinate over its Bézier pieces in the span.
