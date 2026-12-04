@@ -16360,3 +16360,44 @@ The one-plate walls cost 7 times main's wrong answer. The time is in the certifi
 - PF978: a wall round of 1 with a ledge round of 5. Solidcore builds it with an underside (9457.336263712055, 11/26/17); scx refuses it (`PastFace`), away from the crease path.
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF965 as built (2026-12-04): walls that leave a straight edge together
+
+**The case.** The full check of a loft of rounded rectangles (`lofts-equal-sections` of the conformance suite, first 6b173964a691320b: three equal sections, each turned on by one segment) did not finish: `FacesCross` `Exhausted` for the pairs of neighbouring walls, a flat one and a quarter-round one that meet tangentially along a straight edge, at budgets 1e4, 1e5 and 1e6 (8 pairs undecided at each, up to 13 s), and unlimited not done in 8 minutes.
+
+**The cause.** All the work is in `Survey::plans`. Pieces of the two walls beside their shared edge are apart, a strip's width from it, by little more than the coincidence, and only along the one direction square to the edge in the tangent plane there. The normal cones overlap, so the pair goes to the 256-box trial solve, which finds no isolated critical point (the walls are tangent along a line) and runs out; then it is halved 64 times, and each part's apart test (`Candidates::apart`) takes its direction between the parts' box middles, which leans along the edge, and `range_along` there overshoots by the square of the part's size. Next to the edge the gap is then about 1.2e-5 against the coincidence 1e-5, never proved, and the critical solve sweeps the edge box by box.
+
+**What scx does now.** Before the trial solve, after the normal-cone proofs, `Candidates::apart_square` tries the four directions square to the pieces' sides at their middles, in the tangent plane there, with the ranges of the pieces' own control points: the Bézier patch cut to the piece by `BezierPatch::clipped`, the cut widened by 16 eps of the patch's parameters to carry the cut's rounding (under 6 eps), the ranges and the coincidence compared in interval arithmetic. Along that direction a straight side of a net is one point and the net lies to one side of it, so the range ends at the side to within rounding. A pair proved so has no intersection and is dropped. Only pieces of NURBS surfaces with whole-patch hulls are tried; the rest go on as before. Walls that leave a bent edge have no one such direction and are not helped: strong tapers (0.6 of the first section at the last) and bent rims stay undecided, row PF945.
+
+**The proof's margin** (`survey.rs`, `walls_beside_a_straight_side_are_apart_by_more_than_the_coincidence`): two walls leaving a straight side 8 long, a flat one and a parabolic one, in a frame turned off every axis, with the coincidence 1e-9 mm. Apart by 1.0001 times it (1e-13 mm more, some fifty roundings of their coordinates), they are proved apart at once (4 units); 1.00003 times also, 1.00001 not. Nearer by a ten-thousandth they are never proved apart. Main proved them apart only from twice the coincidence (at 1.1 times it ran out of 1e7 units).
+
+**Crossings beside the edge are still found** (`faces_cross_shared.rs`, `walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found`): two NURBS walls share a straight edge and leave it smoothly, and the second turns back over it and comes down through the first, `back` from the edge. Main and this branch answer the same: crossing found at 1e-4 (ten times the zone of 1e-5), 1e-3, 1e-2 and 0.1 from the edge, the depth past the zone and the witness on the line; undecided (never clean) at 1.5e-5 and 3e-5; clean when the wall turns back without reaching (−1e-4).
+
+**The lofts**, `check` at `Scope::Full`, budget 2e5 (main: 8 pairs undecided in each, about 93,000 to 105,000 units):
+
+| Loft (corner radius r, half sides a, b) | Sections | Now | Units |
+|---|---|---|---|
+| 6b173964a691320b (r 2.1605, a 1.6026, b 1.3499, turned by one segment each) | 3 | clean | 5,326 (about 83 ms) |
+| the same, first and last | 2 | clean | 5,302 |
+| r 0.5, a 8, b 3, equal | 2 / 3 | clean | 7,525 / 7,549 |
+| r 0.1, a 5, b 5, equal | 2 / 3 | clean | 13,852 / 13,876 |
+| r 4, a 0.5, b 2, equal | 2 / 3 | clean | 5,874 / 5,898 |
+| r 4, a 0.5, b 2, the last 0.9 times the first | 2 | clean | — |
+| r 0.5, a 8, b 3 and r 0.1, a 5, b 5, the same | 2 | 8 undecided (PF945) | — |
+| any of them tapering to 0.6, or three uneven sections | 2 / 3 | undecided (PF945) | — |
+
+**The pin** checks 6b173964a691320b at `CheckLevel::All` with no failure in 57 ms and 936M user instructions (its loft: volume 384.8169, 10 faces).
+
+**Cost** of the corpora, user instructions per case, main against this branch on one machine (`case-cost` with the offset corpus added, every case its own process):
+
+| Corpus | Cases | Main | Branch | Ratio |
+|---|---|---|---|---|
+| booleans | 353 | 6135.99 G | 6133.16 G | 0.9995 |
+| offset | 109 | 21.80 G | 21.80 G | 1.0000 |
+| scx-make loft tests | 120 | 256.36 G | 256.51 G | 1.0006 |
+
+No verdict moves in booleans or offset. Of the 189 boolean cases over 0.1 G, all are within 1% but two lofts of elbows (968-loft-hollow-elbow-60deg-5sections 0.897, -90deg-10sections 0.920), which are cheaper. 13 cases of 20 to 50 M instructions showed 2 to 6% more once; three runs of four of them each give −2.4% to +0.9%, the same either way: the noise of the process at that size, not the change. The loft tests are all within 0.5%. The lofts of the table move from undecided to clean, and nothing else moves.
+
+**Tests.** New: the two above. Not portable: the pin has no test of these walls. The 12 conformance lofts are rerun by the suite's owner.
+
+**Sampled.** No site. Solidcore bugs: none.
