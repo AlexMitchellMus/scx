@@ -3824,7 +3824,8 @@ No new Owed and no new tag: the builds are certified (`built truth` in the corpu
 - `12034-round-loft-square-to-circle-circular-rim`: still `BL12`. Its "cliffs" are the
   loft's ruling edges, smooth at the rim and sharp below, and its walls are B-splines, so
   neither shape takes it. With the corner forced open (a probe, not kept) it lands on
-  `BL7n: geom_rib_needs_general` (88 PT11).
+  `BL7n: geom_rib_needs_general` (88 PT11). Built since: they are turns, not cliffs
+  (PF901 group 15 as built).
 
 **Pin functions** (rule `PT17`, partial):
 - `blend::fillet_cliff_overflow::cut_fillet_at_open_end` → `scx_blend::cliff::square`. The
@@ -3889,8 +3890,7 @@ compared at 1e-9 relative:
 No added work on the cases touched (under 0.02%, run noise); the classifier adds two face scans at a cliff join only.
 
 **Open.**
-1. The loft rim (`12034`): a cliff that is smooth at the vertex and sharp below it, with
-   B-spline walls. After that, the rib needs PT11's general trace.
+1. The loft rim (`12034`): closed by PF901 group 15 as built, as a turn.
 2. Square cliffs that are slanted, and tangent cliffs that are not planes (the pin refuses
    non-planar end faces too).
 3. The tangent-cliff round past the plate (`12060` round) belongs to PT7's overflow.
@@ -12573,7 +12573,7 @@ Of the 324 fillet cases solidcore builds, scx refuses 45 (`fillets_count.txt`). 
 | 12. A tangent bore's chamfer | 14283 #3 | `RunOut`, e17 on f1 | `session/two_offsets.rs`; `fillet_geom/tangent_end_rib.rs:606` (inf) | `runout.rs crossing` | M | |
 | 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 23831: PF528 |
 | 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
-| 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (inf) | corner.rs | L | |
+| 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs` (inf) | insert.rs | L | |
 | Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
@@ -13281,6 +13281,71 @@ So the pin builds each tie, and the ties are parity gaps: the shelf, the six pin
 
 **The boss's two stray vertices have another cause, traced.** `join_plan` does plan the join. `apply_join` gives it up: it writes the merged top's loops again with exact pcurves only (`Draft::exact_loops_kept`), and an edge of that top which the join does not touch is a resolution off the plane, so it is `NeedsFit`. To try: keep the pcurves the face already holds for the edges the join leaves alone, and make only the joined edge's.
 
+## PF901 group 15 as built (12-04)
+
+**What was wrong.** `plan` linked two blended edges that run on into each other whatever stood between their side faces. At the circular rim of a square-to-circle loft (`12034-round-loft-square-to-circle-circular-rim#0`) the four quarter arcs run on into each other, and between their walls stands a ruling edge that is smooth at the rim and sharp below it. The chain went on through it, the corner was a cliff, and the case was refused: `BL12: blend_corner Join(Cliff)`.
+
+**What it does now.** The pin's rule, confirmed by running it on the case: it classifies four turns and mitres them. `blend_corner::classify` makes a corner a join only where the other edges there are tangent (`side_edges_tangent`). `turns_at_side_edge` in `plan.rs` asks the same of the one other edge at the vertex, in the two places that decide it: the links, and a join of unequal rounds. The rounds' balls where their rails cross a sharp side edge stand a radius off each side face, so they are not one ball and no section joins the rounds. Their crossing is the rib, built by the mitre that was there. With two or more other edges a face stands between the side faces, or none is shared; that is still a cliff, as before.
+
+**Result.** 17488.126658 against the pin's 17488.126762, 6e-9 of it. A quadrature of the body from its definition, without scx or the pin, gives 17488.12676217936.
+
+**Every fillet row, before and after.** Of the 342 calls of the fillets corpus this one changes its result (built sampled 52 to 53, unsupported 49 to 48). No other row's result or volume changes. `blend_replay`'s 295 cases count the same: 254 built, 5 differ, 23 refused, 13 unsupported.
+
+**Tests.** `scx-blend/tests/side_edge_turn.rs`: the loft's rim turns at each side edge, its volume to the quadrature; and a fin's root whose side edge is sharp at the vertex too. The pin's other turn test, `boss_base_mitres_are_the_rounds_exact_plane_sections`, has its counterpart in `swept_turn.rs`.
+
+**Cost.** The operation on the case is 18.95G instructions against the pin's 52.38G, 0.36 times. Reading the side edge's character adds work units to about 50 other rows, 4 to 114 each; the largest is `4332-two-distance-chamfer-of-spline-rim#3`, 3500 to 3614, and the smallest bodies go from 135 to 139.
+
+**Sampled.** One row, the new one: `MitreNet`, as every mitre of two net rounds. Solidcore bugs: none.
+
+## PF87 as built, part 2: #25032 and the other shells (2026-12-04)
+
+**#25032, a shell open at a face that runs smoothly into a wall.** The capsule open at its dome (124π) and the slot open at its round end built on main already. Three kinds of body did not, or differed from the pin.
+
+- *A round whose crest is on a flat open face* (a box with a rounded top edge, open at its top). The round's offset never reaches the plane. `scx-offset` `bridge.rs` (new) shells the body with that face closed, then cuts the opening through from the cavity's ceiling, so the wall ends in a flat face under the edge, as the pin ends it. It runs only after today's path refuses with `Unsupported`, inward and with `Join::Extend`, and only where the stored cylinder, sphere or torus lies wholly behind the plane and touches it (`crests`). The offset is then the wall's thickness or more from the plane everywhere. If a step refuses, the first refusal stands.
+- *A dome in several faces.* `one_dome` merges open faces that meet on one stored sphere before shelling, so a split does not move the rim: 124π at 1 mm and 662π/3 at 2 mm. The pin gives 106π (`bug:capsule-shell-bridges-split-dome`). Equal spheres stored apart are not merged.
+- *A round whose torus keeps its blend's frame* (the capsule's rounded bottom). `scx-local` `replace.rs` `seam_start` keeps a seam where it stood on the old surface when the new one has its axis and zero angle. It used to go to the new surface's period start, and left the seam beyond the rim behind. A tie between two hits of an edge and a surface is now broken by the edges' middles too, when the corners lie evenly about the point.
+
+| case | pin's volume | scx, relative error | pin's op, 1e9 | scx's op, 1e9 |
+|---|---|---|---|---|
+| capsule open at its dome, 1 mm | 124π | 2e-16 | 9.887 | 0.005 |
+| slot open at its round end | 895.240038 | 3e-16 | 6.447 | 0.033 |
+| box with a rounded top edge, open at its top | 707.553093 | 5e-16 | 3.787 | 0.024 |
+| capsule open at its dome and its rounded bottom | 341.817324 | 7e-16 | 12.935 | 0.022 |
+
+User instructions of the shell alone, one pinned core, least of 3 or more, release. scx's numbers are the mean over the sizes and seams its case runs.
+
+**Refused cases.** A body that offers a bridge and is refused all the same pays for the closed shell it tries: 1.0M to 1.3M instructions more on the three made for it (docs/13). One whose split dome is joined first pays 0.7M more or 1.2M less. Every other refusal is untouched: the bridge asks the open faces' neighbours and stops.
+
+**The other pin shells** are in `pf87_shells.rs`. #24980's boss passes as it is: nothing to build. The others are refused, and each test is ignored under its row with the pin's numbers:
+
+| row | pin PR | what is missing |
+|---|---|---|
+| PF770 | #24797 | With the hole 45 from the side, the chamfer of its rim, before any shell: `Trace Folds`. With it 40 from the side the chamfer builds (779956.5119, the pin's to 7e-12; PF543 had refused it for a time, `RailOff`), and the shell is refused where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
+| PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
+| PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines) |
+| PF773 | #24407 | The normal of a NURBS patch at a side that closes to a pole. Shared by the ball's octant, the cylinder's NURBS dome and the tight corners. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` and `scx-offset` `surface.rs` |
+| PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
+
+None of the refusals is a wrong answer.
+
+**Open.** Where the open plane cuts the round just below its crest (z 9.1 to 9.999 of 10), the answer is the body less every point nearer than the wall to what stays, as on main, and its rim is round. At the crest it is the pin's flat end. So the answer jumps there.
+
+**Cost of the suites.** User instructions in 1e9, part 1's tip against this, over the tests both have.
+
+| crate | programs | before | after | change |
+|---|---|---|---|---|
+| scx-offset | 40 | 5217.2 | 5217.3 | +0.00% |
+| scx-local | 19 | 1401.7 | 1400.5 | -0.09% |
+| scx-blend | 79 | 3983.1 | 3967.7 | -0.39% |
+| scx-make | 67 | 1557.1 | 1556.1 | -0.06% |
+| scx-repair, scx-stitch, scx-taper, scx-paths | 26 | 868.5 | 868.0 | -0.05% |
+| scx-deform, scx-fabrication, scx-plastic, scx-prismatic | 15 | 136.0 | 136.0 | -0.02% |
+
+The programs that read higher at first were counted again, six times a side, and the table has their least. Two stayed above +0.3%: `offset_shell`, +0.60% (34M, the bridges its refusals try), and `draft_roof`, +0.8% (0.4M). Those that read lower were not counted again.
+
+**Checks.** The shared full run over the merged tip (lint, the tests of the changed crates and of their users, the difftests) and `pin-ledger --check`.
+
+Sampled: none added. Solidcore bugs: `bug:capsule-shell-bridges-split-dome`, already catalogued; its scx line is updated.
 ## PF892 as built (12-04), with PF766 and PF891
 
 Three changes to the trace and the net of a round, each its own commit. `4143-fillet-notch-rim-on-bspline-ramp#3`, which the pin builds and scx refused, is built.
