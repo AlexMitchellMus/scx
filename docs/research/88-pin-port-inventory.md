@@ -20151,3 +20151,29 @@ The sheet route costs one foot drop per sheet face, at the joint's middle.
 - None removed.
 
 **Corpora, cost.** `trim` does the same work: its steps moved into `cut_regions` unchanged. `split_sheet` and the axis reads are new entry points. **Sampled.** None. **Solidcore bugs.** None.
+
+## ops port slice 5 as built (2026-12-04): the spline cut back at its joints (PF61), the strip up to a target, the forwarders decided
+
+**What.**
+- `scx_planar::sketch_projection::split_spline_at` (PF61): the pin's kernel `spline_projection::split_planar_at`, behind ops `split_spline_at`. A saved sketch can hold a projected edge as pieces that a fresh projection gives as one spline (`classify_pieces` merges its joints). The spline is cut at the interior knot nearest each held point within `rel (1 + extent)`, `extent` the larger spread of its controls along x or y. A point that near an end cuts nothing. The pieces come from successive exact `NurbsCurve::split`, in order. `None` when nothing cuts. A `rel` not finite and positive is `ControlError::Roundoff`.
+- `scx_surface::ruled_strip::up_to_target` with `Reach`, `FOLD_HALVINGS` (60) and `FOLD_BISECTIONS` (24), the pin's ops search. The strip is halved while it folds, then lengthened by bisection toward the fold until the target cuts it. One change from the pin: a strip that fails in the bisection for a reason the caller's `folds` does not name is passed on, not taken as a fold.
+
+**Decided, no code.** 23 ops forwarders whose kernel function scx already has:
+- PF62 `edge_contacts::Body::open_stretches`.
+- The two region reaches (`scx_planar::inward`).
+- PF120's three past-corner rows. An upright sweep along a path square to its direction is the perpendicular sweep, whose walls refuse `Refusal::TightArc`.
+- Seven `affine` rows (`scx_num::math`, `affine_fit`, `Extent3d::ray_entry`; the turn composition is `Affine`).
+- PF122's endpoint incidence, `extended_levels`, and the five `mesh_edit` rows.
+
+**Left, with the dependency.**
+- `prism::region_extent_along` waits on the kernel `Region2::extent_along` (planar, partial).
+- `sweep::ends_back_to_back` waits on the kernel `sections_back_to_back` (planar, PF91, make area).
+
+**Tests.**
+- `scx-planar/tests/sketch_projection.rs` `a_merged_spline_cuts_back_into_its_saved_pieces`, the pin's kernel test of that name on a uniform cubic. Checked: the pieces' ends, the joint, the pieces against the spline at 101 parameters each, a held end moved 1e-4 cutting at the same knot, two joints in either order, and the refusals.
+- `scx-surface/tests/ruled_strip.rs`:
+  - `a_target_short_of_the_fold_is_reached_and_one_past_it_folds` and `an_error_that_is_not_a_fold_is_passed_on`, the pin's ops tests;
+  - in the second, a failure in the bisection passed on.
+- None removed.
+
+**Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
