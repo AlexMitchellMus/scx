@@ -26,6 +26,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::deviation::distance_within;
 use scx_surface::{
     Contact as HitContact, CurveSurfaceHit, OnSurface, Surface, curve_on_surface,
     intersect_curve_ranged, read_as,
@@ -734,7 +735,9 @@ fn ef(
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let mut ranged = false;
+    let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
     let hits = match given.edge(side, e, f) {
+        None if let Some(t) = own() => vec![CurveSurfaceHit::Overlap { t }],
         None => {
             let (hits, r) =
                 intersect_curve_ranged(curve, interval, &surface, &uv_box, res, budget, stop)
@@ -858,6 +861,56 @@ fn ef(
     }
     Ok((contacts, spans))
 }
+
+/// The part of the NURBS edge `curve` over `interval` along which it is a boundary edge of a
+/// face with `parts` in `body`: the whole edge but for rounding at its ends. `None` where no
+/// boundary edge is the same curve, and the caller searches.
+///
+/// Two halves of one cut each carry the cut's traced curve, so joining them meets a traced
+/// edge of one half with a face of the other that the same trace bounds. The
+/// pin drops the edge to the surface by tracing it (`surface_drop_curve`).
+///
+/// Certificate: the two curves are within `reach` of each other at every shared parameter
+/// ([`distance_within`]), and a face's boundary edge lies on its closed face, so the edge lies
+/// on the face there as far as any point of it near the boundary does ([`boundary_near`]).
+/// Nothing is sampled. The nets are compared first, so another curve costs a few flops.
+pub(crate) fn own_edge(
+    body: &Brep,
+    parts: &Parts,
+    curve: &Curve,
+    interval: &Extent1d,
+    reach: f64,
+) -> Option<Extent1d> {
+    let Curve::Nurbs(k) = curve else {
+        return None;
+    };
+    parts.edges.iter().find_map(|&o| {
+        let EdgeShape::Curve {
+            curve: Curve::Nurbs(m),
+            interval: oi,
+        } = body.edge(o)?.shape()
+        else {
+            return None;
+        };
+        let alike = k.degree() == m.degree()
+            && k.points().len() == m.points().len()
+            && k.points()
+                .iter()
+                .zip(m.points())
+                .all(|(p, q)| Point3::from(*p).distance(Point3::from(*q)) <= reach);
+        if !alike {
+            return None;
+        }
+        let t = interval.intersect(*oi)?;
+        let ends = (interval.max() - interval.min()) * OWN_ENDS;
+        let whole = t.min() - interval.min() <= ends && interval.max() - t.max() <= ends;
+        (whole && distance_within(k, m, [t.min(), t.max()]).is_ok_and(|d| d <= reach)).then_some(t)
+    })
+}
+
+/// How much of its interval an edge may run past a boundary edge of the same curve at either
+/// end: the rounding of two cuts' parameters ([`own_edge`]), far under any coincidence.
+const OWN_ENDS: f64 = 1e-12;
 
 /// What of a face's boundary lies within coincidence of a point.
 enum Near {
