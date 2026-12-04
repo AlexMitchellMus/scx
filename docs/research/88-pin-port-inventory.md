@@ -22311,3 +22311,7 @@ Class tally of the 16: 1 refused-by-name, 15 unsupported. Nothing differs. Only 
 **Cost.** Events carry a `Site` (two points more for a crossing). The sort compares by the same enclosure test, and calls `orient2d` only where enclosures overlap and keys differ, which was a refusal before.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## record-small slice 4 follow-up (12-05): defeature replay count re-blessed
+
+After main's delete_faces change, four extrusion cases of `issue_3093_extrusion_defeature.rs` (the converted `extrusion.smb` input) no longer end at `Unsupported:Delete:Surface` but at `Refused:Delete:GapDoesNotClose:NoMeet`: three stay "unsupported" rows (the pin's cancel, partition and kept-feature behaviours are not replayed whatever scx answers), one (`the_extrusion_defeatures_to_the_same_solid_at_any_reach`) moves from "unsupported" to "differs": the pin removes the extrusion feature, scx refuses it by name (the gap between the neighbours does not close). Re-blessed on purpose: nothing got worse (both ended without the pin's solid), the cause is now typed and named, and the case is a live result gap for the defeature area (the extrusion's surface of extrusion is accepted now, the neighbours' meeting is not found).
