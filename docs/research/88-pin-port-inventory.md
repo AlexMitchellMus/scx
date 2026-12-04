@@ -21751,3 +21751,19 @@ Degenerate runs (pin `crv_nurb::Curve::degen_segs`; `crv_tool::p2` `Curve::remov
   (its run `[0, 0.25]` not at a knot is accepted here, so that case is dropped); new
   `an_interior_run_collapses_to_its_middle`,
   `runs_over_the_whole_domain_remove_the_interior_knots`, `a_bad_tolerance_is_refused`.
+
+## nurbs port slice 11 as built
+
+Branch `area-nurbs-11`, on slice 10. Scope: what shape a space curve is (row PT902 in part): the pin's `crv_basic` predicates `is_degen_tol`, `is_line` and `is_planar`, and `crv_nurb`'s `get_type` and `linear_segs`.
+
+- `scx-nurbs` `shape.rs`:
+  - `NurbsCurve::is_degenerate`, `is_line` and `planarity` (`Planarity::{Flat, NotFlat, NoPlane}`) test the control points. A curve lies in the convex hull of its control points, so a curve they accept is within the tolerance of the point, segment or plane.
+  - `NurbsCurve::shape` (`CurveShape::{Line, Circle, FreeForm}`) is the pin's sampled `get_type`: `2p` samples per span on the segment between the end points, then the osculating circles at `2p` samples per span agreeing in radius and the samples on their mean circle. At a knot the samples take the span that starts there; that is the pin's `Side::Left` (`U[i] <= u < U[i+1]`), here `Approach::Above`. It decides the pin's answer where the derivatives jump at a knot (the golden `arc_with_shifted_last_quarter` reads the shifted quarter's centre five times, not four). A sampled answer carries the new `Owed::ShapeSamples` (tag 115): a `Line` of more than two control points and every `Circle`. A curve of two control points is a segment and owes nothing.
+  - `NurbsCurve::linear_runs` (`LinearRun { range, linear }`) is `linear_segs`. A span is straight where its control polygon turns by less than the pin's `0.99985` cosine at every vertex and `is_line` holds. Neighbouring straight spans are one run while their union is a line, and neighbouring curved spans are one run. Degree 1 is answered; the pin refuses degrees below 2.
+- Deviations:
+  - `is_line` counts a collapsed segment as a point only when its ends are equal. The pin takes any segment shorter than `NL_MTOL` as its midpoint.
+  - Where the pin's `get_type` errors (a zero-length x axis or an angle that cannot be formed), the curve is `FreeForm`, as the pin answers wherever a sample cannot be read.
+- Tests (`scx-nurbs` `tests/shape.rs`):
+  - Pin ports: `predicates`, `type_recognition` (plus a two-point segment that owes nothing), `linear_segments` (plus a degree 1 curve) and `degenerate_runs_need_the_length` (slice 10's `degenerate_runs`).
+  - `the_pins_goldens` takes 83 inline cases of the pin's `nlib.crv_nurb` goldens (SMLib's answers recorded at the pin; `tests/data/crv_nurb_shapes.txt`): 33 `get_type`, 24 `linear_segs` and 26 `degen_segs`. Shapes and geometry agree within `1e-7`, runs exactly, and degenerate runs once runs that touch are merged. The 6 `linear_segs` cases of degree 1 that the pin refuses are answered over the domain. Fuzz curves with weights that are not positive are not curves here and are skipped. The pin's `NOW` weight (`-f64::MAX`) reads as polynomial and `NOZ` z (`f64::MAX`) as a plane curve.
+- Ledger: 5 keys. `is_line` and `is_degen_tol` had been mapped to `NurbsCurve` (validity) and are now ported.

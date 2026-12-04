@@ -609,11 +609,17 @@ pub enum Owed {
     /// where the surfaces are within the coincidence, which the survey of the rest leaves
     /// out), and that the curve ends on the rim where the trace stopped.
     TangentTrace,
+    /// A curve recognised as a line or a circular arc (`scx_nurbs::NurbsCurve::shape`, the
+    /// pin's `crv_nurb::Curve::get_type`, `N_CrvGetType`) from `2p` samples per span: on the
+    /// segment between its end points, or on the mean of the osculating circles there. Owed:
+    /// a bound on the curve's distance from the line or circle between the samples, as
+    /// `scx_nurbs::deviation` bounds two curves.
+    ShapeSamples,
 }
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -666,6 +672,7 @@ impl Owed {
         Self::SeamWinding,
         Self::GuidedFit,
         Self::TangentTrace,
+        Self::ShapeSamples,
     ];
 
     /// The kind's name, as count files and warnings print it (`owed=<name>`).
@@ -724,6 +731,7 @@ impl Owed {
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
             Self::TangentTrace => "TangentTrace",
+            Self::ShapeSamples => "ShapeSamples",
         }
     }
 
@@ -826,6 +834,7 @@ impl Owed {
             Self::TangentTrace => {
                 "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves"
             }
+            Self::ShapeSamples => "solidcore::nurbs::crv_nurb::Curve::get_type",
         }
     }
 }
