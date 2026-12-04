@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Whether two surface records stand for one point set: the analytic kinds compared by
 //! their defining parameters, whatever frame each is written on.
 
