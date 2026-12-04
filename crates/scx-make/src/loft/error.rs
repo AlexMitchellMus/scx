@@ -219,6 +219,10 @@ pub enum LoftRefusal {
         /// Which segment.
         segment: usize,
     },
+    /// The walls and caps enclose their volume on the wrong side: the sections run one way at
+    /// the first and the other way over most of the loft. [`loft`](super::loft) has then been made
+    /// both ways round; a loft to a point or along rails or guides is made one way only.
+    InsideOut,
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
@@ -430,6 +434,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::FreeForm { .. }) => "loft_hull_free_form",
+            Self::Refused(LoftRefusal::InsideOut) => "loft_inside_out",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -593,6 +598,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::FreeForm { section, segment }) => write!(
                 f,
                 "segment {segment} of section {section} is an elliptical arc or a cubic, which a hull loft does not take"
+            ),
+            Self::Refused(LoftRefusal::InsideOut) => write!(
+                f,
+                "the loft is inside out: its first step runs against the rest of it"
             ),
             Self::Refused(LoftRefusal::ApexNotAhead) => write!(
                 f,
