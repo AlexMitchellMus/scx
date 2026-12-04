@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
+- [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -121,6 +122,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
 - [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
 - [`crossing-rounds-mitred`](#crossing-rounds-mitred): rounds too big for the space between them are mitred.
+- [`coil-overlapping-itself`](#coil-overlapping-itself): a coil whose turns overlap.
 - [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
@@ -251,6 +253,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: right on these. The thin lens, the one exception, has [its own entry](#thin-lens-intersection-empty).
 - Evidence: research 74 §75.2 and §75.3 (case by case).
 - Seen: earlier pin.
+
+### `near-parallel-boxes-union-and-intersection-swapped`
+
+**Two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.**
+
+- Input: two boxes of 4.565119349038742 x 9.907169657794112 x 2.600177689307876. One stands in the world frame. The other's corner is at (3.836136085189068e-5, -2.4741115411508474e-5, 2.6918562464617324e-5), its x axis is (0.9999999999717433, 7.083279657678758e-6, 2.51805193544373e-6), its y axis (-7.083263052395317e-6, 0.9999999999531703, -6.594443218241515e-6), and its z axis their cross product.
+- Truth: exact rational arithmetic on the twelve planes. Each box holds 117.599307364931, the intersection 117.598002851733 and the union 117.600611878130.
+- solidcore: the union comes back as 117.598002851733 with 12 faces and the intersection as 117.600611878148 with 28, in both orders, and its own check passes both. One difference holds 0.001304513217, which is right, and the other is refused (status 1001).
+- scx: refuses all of them (`LooseSection`).
+- Evidence: research 88, "PF940 as built".
+- Seen: current pin.
 
 ### `thin-lens-intersection-empty`
 
@@ -1014,6 +1027,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `crossing-rounds-mitred`
 
 **Rounds too big for the space between them are mitred.** solidcore mitres two rounds that cross (#23105: volume 59677.6979 at radius 2). scx refuses them as too large. Evidence: `crates/scx-blend/tests/pin_move_pm1_3cbd.rs`. Current pin.
+
+### `coil-overlapping-itself`
+
+**A coil whose turns overlap.** A rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072 covers some places twice. The sweep covers itself, and the conformance suite it comes from expects a refusal. solidcore builds the union of the turns on purpose (#24205; 30 faces, volume 82.521678695893, which is the closed form `pi (R^2 - r^2)(height + pitch)`) and does not say that they overlap. scx also builds the union of most such coils, and refuses this one because its copies' crossings are not decided (`Screw(Meeting(Planar(Undecided)))`), which is a gap of ours (PF969). Evidence: research 88, "PF656 as built" and "PF940 as built". Current pin.
 
 ### `bevelled-chamfer-corner`
 
