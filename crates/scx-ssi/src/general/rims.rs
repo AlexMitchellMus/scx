@@ -375,7 +375,16 @@ impl Work<'_> {
                     Contact::Crossing => Ok((t, uv)),
                     Contact::Tangent => self.settled(&rim, t, uv),
                 }
-                .map(|(t, uv)| self.point(&rim, t, uv, contact)),
+                .and_then(|(t, uv)| {
+                    let inside = other.e.contains_point(uv, EFF_ZERO);
+                    let uv = if inside {
+                        uv
+                    } else {
+                        self.foot(other, rim.curve.point(t))?.0
+                    };
+                    self.point(&rim, t, uv, contact);
+                    Ok(())
+                }),
                 CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => self.stretch(&rim, t),
                 CurveSurfaceHit::Overlap { t } => self.short(&rim, t),
             };
@@ -393,7 +402,25 @@ impl Work<'_> {
         let f =
             on.s.invert(p, None, Some(&on.e), self.budget, self.stop)?
                 .into_foot();
-        Ok((f.at, f.distance))
+        if on.e.contains_point(f.at, EFF_ZERO) {
+            return Ok((f.at, f.distance));
+        }
+        // The net's nearest point is past the patch's end: the patch's is on a side. On a part
+        // of a closed net that starts at the seam, a point at its corner is also at the net's
+        // other end.
+        let mut best: Option<(Point2, f64)> = None;
+        for side in SIDES {
+            let (axis, c, ivl) = on.held(side);
+            let line = on.n.iso(axis, c).map_err(|_| Cut::Undecided)?;
+            let line = line.trimmed(ivl).map_err(|_| Cut::Undecided)?;
+            let f = Curve::Nurbs(Arc::new(line))
+                .invert_within(p, Some(&ivl), self.budget, self.stop)?
+                .into_foot();
+            if best.is_none_or(|(_, d)| f.distance < d) {
+                best = Some((on_side(axis, c, ivl.clamp_value(f.at)), f.distance));
+            }
+        }
+        best.ok_or(Cut::Undecided)
     }
 
     /// Adds the side's point at `t`, met at `uv` of the other patch: not at a pole of either,

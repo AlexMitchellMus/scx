@@ -830,10 +830,14 @@ fn blocks_flush_with_a_flat_nurbs_top_are_built() {
     let flush = cuboid([2.0, 1.0, 1.0], [6.0, 3.0, 4.0], doc);
     let on = cuboid([1.0, 1.0, 4.0], [3.0, 3.0, 6.0], doc);
     // A bulge is read while the plane nearest the wall stays within half the zone of it, so
-    // up to the whole zone; a block standing on the bulge's top stops a little sooner.
-    for (what, b, volumes, inside, outside) in [
-        ("flush", &flush, [76.0, 52.0, 12.0], 1.98, 2.02),
-        ("on", &on, [72.0, 64.0, 0.0], 1.3, 1.4),
+    // up to the whole zone; a block standing on the bulge's top stops a little sooner. Past
+    // that, the flush block's walls are refused where they meet the bulge; the block standing
+    // on it meets the bulge along its foot's sides only, lying in its plane, which the pin's
+    // boundary step takes (PF907 group 2), and the bulge under its foot, thinner than the
+    // resolution, is then refused as a thin wall.
+    for (what, b, volumes, inside, outside, refused) in [
+        ("flush", &flush, [76.0, 52.0, 12.0], 1.98, 2.02, "ssi_pair"),
+        ("on", &on, [72.0, 64.0, 0.0], 1.3, 1.4, "thin_wall"),
     ] {
         for d in [0.0, inside * half] {
             let a = bulged(&block, d);
@@ -874,7 +878,7 @@ fn blocks_flush_with_a_flat_nurbs_top_are_built() {
         let a = bulged(&block, outside * half);
         for (x, y) in [(&a, b), (b, &a)] {
             let e = run(x, y, BooleanOp::Union, doc).map(|_| ()).unwrap_err();
-            assert_eq!(e.name(), "ssi_pair", "{what}: {e:?}");
+            assert_eq!(e.name(), refused, "{what}: {e:?}");
         }
     }
 }
