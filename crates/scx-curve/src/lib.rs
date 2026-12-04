@@ -52,6 +52,7 @@ mod hull;
 mod invert;
 mod line;
 mod meetings;
+mod nurbs_form;
 mod nurbs_invert;
 mod open_conic;
 mod places;
