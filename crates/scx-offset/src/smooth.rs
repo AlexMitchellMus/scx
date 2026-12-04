@@ -247,6 +247,9 @@ pub(crate) fn moved_edges(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
+        // A loft stores a straight ruling as a net's column: it is read as the line it is.
+        let line = curve.as_line().map(Curve::Line);
+        let curve = line.as_ref().unwrap_or(curve);
         if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
             continue;
         }
