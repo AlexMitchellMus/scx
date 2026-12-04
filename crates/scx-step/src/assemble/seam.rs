@@ -23,6 +23,7 @@
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, VertexId, VertexRecord};
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -30,7 +31,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{PcurveError, Pole, Surface, pcurve_of};
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ use crate::import::{BuildError, Waits};
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
 const MAX_SPLITS: usize = 8;
-/// Steps per use in a lifted chain.
+/// Steps per use in a lifted chain (the pin's `SAMPLES`, `assembly::seams`).
 const STEPS: usize = 16;
 /// The most rulings a band's seam through its other loops tries (the pin's 100).
 const MAX_RULINGS: usize = 100;
@@ -57,14 +58,37 @@ fn with(p: Point2, k: usize, c: f64) -> Point2 {
     }
 }
 
-/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one).
+/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one, and each end in
+/// `v` of a NURBS surface closed round `u` that is one point).
 fn poles(surface: &Surface) -> Vec<Pole> {
     match surface {
         Surface::Sphere(s) => s.poles().to_vec(),
         Surface::Cone(c) => vec![c.pole()],
         Surface::Torus(t) => t.pole().into_iter().collect(),
+        Surface::Nurbs(n) => nurbs_poles(surface, n),
         _ => Vec::new(),
     }
+}
+
+/// The poles of a NURBS surface closed round `u` (the pin's `spline_axis_in` pole: an end of
+/// the other parameter where the surface's points across the closed one are one point): each
+/// end in `v` whose side [`Surface::collapsed_side`] proves one point, to rounding, from its
+/// control points rather than the pin's 8 samples at `1e-9` relative. A surface closed round
+/// `v` only has its poles at ends in `u`, which [`Pole`] (a `v`) cannot name: none.
+fn nurbs_poles(surface: &Surface, n: &NurbsSurface<3>) -> Vec<Pole> {
+    if n.period(ParamAxis::U).is_none() || n.period(ParamAxis::V).is_some() {
+        return Vec::new();
+    }
+    let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+    let u = n.knot_vector(ParamAxis::U).ends().0;
+    [(Boundary::VMin, lo), (Boundary::VMax, hi)]
+        .into_iter()
+        .filter(|&(side, _)| surface.collapsed_side(side))
+        .map(|(_, v)| Pole {
+            v,
+            point: surface.point(Point2 { x: u, y: v }),
+        })
+        .collect()
 }
 
 /// One use of a loop, its pcurve sampled and lifted into the loop's chain.
@@ -112,6 +136,8 @@ struct Seam {
     vb: VertexId,
     curve: Curve,
     interval: Extent1d,
+    /// The proof owed where the seam was placed from sampled pcurves.
+    owed: Option<Owed>,
 }
 
 /// The seam's curve from `p0` to `p1` on `surface`, along an iso line: a ruling of a cylinder
@@ -329,12 +355,13 @@ impl Assembler<'_> {
         let Some(old) = self.edges.get(k) else {
             return Ok(None);
         };
-        let (curve, entity, [a, z], iv, file) = (
+        let (curve, entity, [a, z], iv, file, owed) = (
             old.curve.clone(),
             old.entity,
             old.ends,
             old.interval,
             old.file,
+            old.owed,
         );
         let (Some(i0), Some(i1)) = (Extent1d::new(iv.min(), at), Extent1d::new(at, iv.max()))
         else {
@@ -360,6 +387,7 @@ impl Assembler<'_> {
             interval,
             ends,
             file,
+            owed,
         };
         if let Some(slot) = self.edges.get_mut(k) {
             *slot = made(p0, i0, [a, v]);
@@ -654,7 +682,7 @@ impl Assembler<'_> {
                 self.whole_sphere(&surface, &mut points)?
             }
             [] => return wait(Waits::VertexLoop),
-            [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points)?,
+            [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points, work)?,
             [a, b] => match self.band(&surface, &lifted, a, b, pers, work)? {
                 None if points.is_empty()
                     && lifted.len() > 2
@@ -672,6 +700,13 @@ impl Assembler<'_> {
         if !points.is_empty() {
             return wait(Waits::VertexLoop);
         }
+        // Placed from the polylines of sampled feet (the pin's 16 samples): which loops wind,
+        // the seam's line and the rims' crossings of it are read between samples unproved.
+        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.exact);
+        let seam = Seam {
+            owed: sampled.then_some(Owed::SeamWinding),
+            ..seam
+        };
         self.add_seam(fi, entity, seam)
     }
 
@@ -715,6 +750,7 @@ impl Assembler<'_> {
                 interval,
                 ends: [v, v],
                 file: false,
+                owed: None,
             });
             uses.push(id);
         }
@@ -762,11 +798,12 @@ impl Assembler<'_> {
             vb,
             curve,
             interval,
+            owed: None,
         }))
     }
 
-    /// One loop winding once round a sphere's or a cone's axis: a seam from one of its
-    /// vertices to the pole on the face's side.
+    /// One loop winding once round a sphere's, a cone's or a closed NURBS surface's axis: a
+    /// seam from one of its vertices to the pole on the face's side.
     fn seam_to_pole(
         &mut self,
         surface: &Surface,
@@ -774,8 +811,12 @@ impl Assembler<'_> {
         a: usize,
         pers: [Option<f64>; 2],
         points: &mut Vec<VertexId>,
+        work: &mut Work<'_>,
     ) -> Result<Option<Seam>> {
-        if !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
+        if !matches!(
+            surface,
+            Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
+        ) {
             return Ok(None);
         }
         let Some(la) = lifted.get(a) else {
@@ -816,6 +857,7 @@ impl Assembler<'_> {
                 vb,
                 curve,
                 interval,
+                owed: None,
             }));
         }
         // No vertex sees the pole (the pin's #22812: arcs passing near the pole fan out round
@@ -844,7 +886,14 @@ impl Assembler<'_> {
                 let Some(t) = crossing(u, 0, c, pu) else {
                     continue;
                 };
-                let pa = u.at(t);
+                let (t, pa) = if u.exact {
+                    (t, u.at(t))
+                } else {
+                    match self.foot_crossing(surface, u, 0, c, t, pers, work) {
+                        Some(x) => x,
+                        None => continue,
+                    }
+                };
                 let span = (pole.v - pa.y) * side;
                 if span <= 0.0 || Self::blocked(lifted, 0, pa.x, pa.y, side, span, pers) {
                     continue;
@@ -876,6 +925,7 @@ impl Assembler<'_> {
                     vb,
                     curve,
                     interval,
+                    owed: None,
                 }));
             }
         }
@@ -943,6 +993,7 @@ impl Assembler<'_> {
                         vb: ub.start,
                         curve,
                         interval,
+                        owed: None,
                     }));
                 }
             }
@@ -996,6 +1047,7 @@ impl Assembler<'_> {
                     vb,
                     curve,
                     interval,
+                    owed: None,
                 }));
             }
         }
@@ -1198,6 +1250,7 @@ impl Assembler<'_> {
                     vb: *vb,
                     curve,
                     interval,
+                    owed: None,
                 },
             )?;
         }
@@ -1230,6 +1283,7 @@ impl Assembler<'_> {
             interval: seam.interval,
             ends,
             file: false,
+            owed: seam.owed,
         });
         let Some(f) = self.faces.get(fi) else {
             return Ok(());

@@ -19661,3 +19661,27 @@ Tests added:
 Removed: none.
 
 **Cost.** Added work: on a face on a closed NURBS surface with no edge used twice (one the file left without a seam), each loop is now lifted through 17 inversions per use, each warm-started from the last. That is plus about 60 bisection inversions per crossing where a rim is split. Faces with a written seam (an edge used twice) return before any lifting, as before. Analytic faces are unchanged. Before this slice those faces either waited or, where their loops did not wind, were left as they were after no work. The second group now pays the 17 inversions per use and then finds no winding loop. **Sampled.** None new: the seam is the surface's exact iso curve, and the feet only place it (where a split vertex lands is a bisection on the edge's own points). **Solidcore bugs.** None.
+
+
+## io port slice 8 as built (2026-12-04): seams to the pole of a closed B-spline dome (PF121, `spline_axis_in`)
+
+The pin's `spline_axis_in` also gives each closed spline its poles: an end of the other parameter where the surface's points across the closed one are one point, tested over 8 samples at `1e-9` relative. A loop winding once round such a surface gets a seam up to that pole. scx's seam pass knew the poles of the sphere, the cone and the torus only.
+
+- `seam::nurbs_poles`: on a NURBS surface closed round `u` (and not round `v`), each end in `v` whose side `Surface::collapsed_side` proves to be one point, from its control points to rounding, is a `Pole`. Those control points decide where the pin used samples, which is the same rule `boundary_collapsed` already gives the pin's `GetSingularities`. A surface closed round `v` only has its poles at ends in `u`, which `Pole` (a `v`) cannot name, so it still waits.
+- `seam_to_pole` now takes NURBS faces as well. The seam is `nurbs_seam`'s iso line from a loop vertex to the pole. Where no vertex sees the pole, the crossing that splits the edge is refined on the feet (`foot_crossing`), as for bands.
+
+Mapping: `solidcore_step::assembly::seams::spline_axis_in` and `spline_axis` -> `scx_step::assemble::seam::{nurbs_seam, nurbs_poles}` (partial: poles at the ends of `u` on a spline closed round `v`).
+
+Tests added:
+- `scx-step` `tests/analytic.rs` `a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole`: the upper half of an ellipsoid (7.5, 5, 5), its dome the exact rational B-spline of the stretched half sphere, bounded by its rim ellipse alone with no seam and no `VERTEX_LOOP`. Checks: no recognition, no raise, one NURBS seam, and volume `2/3 pi a b c`.
+- The rational B-spline writer of the band test moved into a helper, `stretched_rational`, shared by both tests.
+
+Removed: none.
+
+**Cost.** `poles` on a NURBS surface closed round `u` is a check of two sides' control points. It runs once per such face in the seam pass, and again in `lift` per loop. Lifting costs as in slice 7. **Solidcore bugs.** None.
+
+**Sampled (slices 7 and 8, coordinator's question 12-04).** Where a use has no closed-form pcurve, the seam pass decides from the polyline through 16 feet which loops wind, which iso line the seam takes, and where a rim crosses that line. The crossing point itself is bisected on the feet. Nothing bounds the pcurve between two samples. It could travel half a period there, which would change the winding count, or cross the line twice unseen. So the decision is a sampled read, as in the pin, whose `winding` and lifting sample each edge at its `SAMPLES` = 16. scx's `STEPS` = 16 is that number, and its comment now names it.
+- New kind `Owed::SeamWinding` (cert.rs, recorded tag 108, `Owed::ALL` 49). Pin method: `solidcore_step::assembly::seams::spline_axis_in`.
+- `seam_face` gives it to a seam placed from any use that is not exact. `EdgeIn::owed` carries it into the gaps, which record the edge's certified gap with `Basis::Sampled { owed }`, or with `Accuracy::ZERO` where the gap is within the zone.
+- Both closed-spline tests now check that the seam owes `SeamWinding`.
+- Seams on analytic faces, whose pcurves are exact, keep no tag. Their winding is exact, from the ends of the chained closed-form pcurves. Their crossing search (`crossing`, `blocked`) still reads 16 samples of the exact pcurve; this predates slices 7 and 8 and is raised with the coordinator.
