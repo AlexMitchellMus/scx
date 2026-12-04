@@ -494,7 +494,7 @@ fn chord_round_volume(pipe: f64, branch: f64, chord: f64) -> f64 {
     let step = 2.0 * PI / N as f64;
     let slope = |f: &[f64]| -> Vec<f64> {
         let w = |k: usize| {
-            let sign = if k % 2 == 0 { 0.5 } else { -0.5 };
+            let sign = if k.is_multiple_of(2) { 0.5 } else { -0.5 };
             sign / tan(0.5 * step * k as f64)
         };
         (0..N)
