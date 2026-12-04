@@ -67,8 +67,16 @@ pub fn nurbs_sheet(
     cx.stop.check()?;
     let whole = Bound::Box(surface.domain());
     let bound = trim.unwrap_or(&whole);
-    let nurbs = Arc::new(surface);
+    let nurbs = Arc::new(surface).with_smooth_periods();
     nurbs_face(&Surface::Nurbs(Arc::clone(&nurbs)), &nurbs, bound, *doc)
+}
+
+/// The surface of a face on `nurbs`: periodic in each direction its ends are proved one curve
+/// in and join smoothly ([`NurbsSurface::with_smooth_periods`]), as an analytic kind's is. A
+/// face of a piece of a closed surface then joins the piece across the cut, whose pcurves are a
+/// period away.
+pub(crate) fn face_surface(nurbs: Arc<NurbsSurface<3>>) -> Surface {
+    Surface::Nurbs(nurbs.with_smooth_periods())
 }
 
 /// The face of the NURBS `surface` inside `bound`, as a sheet.

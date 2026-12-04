@@ -65,6 +65,7 @@ pub use rail::{
     RailSweep, rail_curve, rail_curve_closed,
 };
 
+mod breaks;
 mod close;
 mod exact;
 mod law;

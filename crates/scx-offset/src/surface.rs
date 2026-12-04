@@ -459,13 +459,18 @@ fn spindle(
 }
 
 /// `b` within the domain's ends (a face's box is an enclosure of its pcurves, and may pass a
-/// knot domain's end by a rounding); `None` where nothing is left.
+/// knot domain's end by a rounding); `None` where nothing is left. Along a period only such a
+/// rounding is taken off: a face across the cut keeps its box.
 pub(crate) fn clamped(b: Extent2d, domain: &UvDomain) -> Option<Extent2d> {
     let side = |e: Extent1d, p: &ParamDomain| match *p {
         ParamDomain::Bounded(k) => Extent1d::new(e.min().max(k.min()), e.max().min(k.max())),
         ParamDomain::AtLeast { from, .. } => Extent1d::new(e.min().max(from), e.max()),
         ParamDomain::AtMost { to, .. } => Extent1d::new(e.min(), e.max().min(to)),
-        _ => Some(e),
+        ParamDomain::Periodic { .. } => {
+            let (lo, hi) = p.up_to_cut(e.min(), e.max());
+            Extent1d::new(lo, hi)
+        }
+        ParamDomain::Unbounded => Some(e),
     };
     Some(Extent2d::from_intervals(
         side(b.x_interval(), &domain.u)?,

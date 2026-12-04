@@ -150,7 +150,7 @@ fn segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
 }
 
 /// The angle between `a` and `b`: `atan2` of the cross product's length and the dot product.
-fn angle(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 
@@ -341,6 +341,33 @@ fn tube(curve: &Curve, a: f64, b: f64) -> Option<Tube> {
         b: last,
         rho,
     })
+}
+
+/// The widest angle from `axis`, a chord's direction, to a tangent of the circle or ellipse
+/// over `[a, b]`. Over less than half a turn the tangent turns one way, and the chord's
+/// direction is among those it passes, so it is widest at an end. At half a turn and over that
+/// fails, so the rule stops short of it, at 3 radians. `None` for another curve or a longer
+/// piece.
+fn conic_half_angle(curve: &Curve, a: f64, b: f64, axis: Vec3) -> Option<f64> {
+    let size = match curve {
+        Curve::Circle(c) => c.radius().mm(),
+        Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+        _ => return None,
+    };
+    if b - a >= 3.0 {
+        return None;
+    }
+    let mut widest = 0.0_f64;
+    for t in [a, b] {
+        let d = curve.jet::<1>(t, Approach::Above).d[0];
+        // the tangent's own rounding: the sines, the frame's and the sums'
+        let wide = angle(axis, d) + fmath::asin((gamma(32) * size / d.length()).min(1.0));
+        if wide.is_nan() {
+            return None;
+        }
+        widest = widest.max(wide * (1.0 + gamma(8)));
+    }
+    Some(widest)
 }
 
 /// The foot of `p` on `curve` over `interval`: its parameter, clamped to the interval, and
@@ -736,8 +763,10 @@ impl Curve {
     /// (`i < j`) of its control points (Floater, "Derivatives of rational Bezier curves",
     /// CAGD 9, 1992). So the cone about the chord that holds those differences holds the
     /// tangent. Each difference is widened by the `asin` of its points' rounding over its
-    /// length. Returns `None` for a piece of no length, a difference no longer than its
-    /// rounding (its direction is not known), or a cone of a quarter turn or more.
+    /// length. A difference no longer than its rounding has no direction known (a circle's
+    /// piece that ends one rounding past a quarter turn): a circle or ellipse takes its end
+    /// tangents then. Returns `None` for a piece of no length, such a difference on another
+    /// curve, or a cone of a quarter turn or more.
     #[must_use]
     pub fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone> {
         if !(a.is_finite() && b.is_finite() && a < b) {
@@ -766,7 +795,13 @@ impl Curve {
                     let d = q - p;
                     let len = d.length();
                     if len.is_nan() || len <= 2.0 * rounding {
-                        return None;
+                        let half_angle = conic_half_angle(self, a, b, axis)? + own;
+                        return (half_angle < FRAC_PI_2).then_some(TangentCone {
+                            axis,
+                            half_angle,
+                            ends: [first, last],
+                            rounding,
+                        });
                     }
                     let wide = angle(axis, d) + fmath::asin((2.0 * rounding / len).min(1.0)) + own;
                     half_angle = half_angle.max(wide * (1.0 + gamma(8)));

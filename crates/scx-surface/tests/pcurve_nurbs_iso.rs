@@ -15,6 +15,7 @@
     clippy::disallowed_methods
 )]
 
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
@@ -218,4 +219,224 @@ fn a_seam_row_on_both_sides_is_left_to_the_fit() {
         1.0,
         0.0,
     );
+}
+
+/// The part of `c` over `[a, b]` as its own curve, on the domain `[a, b]`.
+fn part(c: &NurbsCurve<3>, a: f64, b: f64) -> NurbsCurve<3> {
+    let part = c.trimmed(Extent1d::new(a, b).unwrap()).unwrap();
+    assert_eq!(part.domain(), Extent1d::new(a, b).unwrap());
+    part
+}
+
+/// The rows the part tests take: two sides and an inner iso, its `f` within the inversion's
+/// gap, and the parts of `[0, 1]`: at either end and in the middle.
+const ROWS: [(ParamAxis, f64, f64); 3] = [
+    (ParamAxis::U, 0.0, 0.0),
+    (ParamAxis::V, 1.0, 0.0),
+    (ParamAxis::U, 0.37, 1e-7),
+];
+const PARTS: [(f64, f64); 3] = [(0.0, 0.4), (0.2, 0.65), (0.6, 1.0)];
+
+#[test]
+fn a_curve_on_a_part_of_the_isos_domain_is_the_line() {
+    // A split of a side row, or of an inner iso, keeps the parameter but not the domain.
+    for rational in [false, true] {
+        let s = surface(rational);
+        for (axis, f, df) in ROWS {
+            for (a, b) in PARTS {
+                let piece = part(&s.iso(axis, f).unwrap(), a, b);
+                for (a, b) in [(a, b), (a + 0.05, b - 0.1)] {
+                    let over = Extent1d::new(a, b).unwrap();
+                    is_iso_line(&s, piece.clone(), over, axis, f, df);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reversed_iso_whole_or_in_part_is_the_line_run_backwards() {
+    // `C(-t)` of the iso `C`: its pcurve is `t -> (f, -t)` or `(-t, f)`.
+    for rational in [false, true] {
+        let s = surface(rational);
+        let surf = Surface::Nurbs(Arc::new(s.clone()));
+        for (axis, f, df) in ROWS {
+            for (a, b) in [(0.0, 1.0), PARTS[0], PARTS[1], PARTS[2]] {
+                let back = part(&s.iso(axis, f).unwrap(), a, b).reversed();
+                let c = Curve::Nurbs(Arc::new(back));
+                let over = Extent1d::new(-b, -a).unwrap();
+                let pc = pcurve_of(&c, &surf, over, res()).unwrap();
+                assert!(matches!(pc, Curve2::Line(_)), "{pc:?}");
+                for k in 0..=40 {
+                    let t = -b + (b - a) * (k as f64 / 40.0);
+                    let uv = pc.point(t);
+                    let (fixed, moving) = match axis {
+                        ParamAxis::U => (uv.x, uv.y),
+                        ParamAxis::V => (uv.y, uv.x),
+                    };
+                    assert!((fixed - f).abs() <= df && (moving + t).abs() <= 1e-15);
+                    let gap = (surf.point(uv) - c.point(t)).length();
+                    assert!(gap <= 1e-9, "lifts {gap} off at {t}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_off_the_iso_by_more_than_the_allowance_is_not_the_line() {
+    // Lifted whole, so its distance from the iso is the lift at every parameter: under the
+    // allowance it is the line, past it it is not, nor where one inner point alone is moved
+    // (its ends stay on the iso).
+    let s = surface(false);
+    let surf = Surface::Nurbs(Arc::new(s.clone()));
+    let allowed = res().approx().mm();
+    for (a, b) in PARTS {
+        let piece = part(&s.iso(ParamAxis::U, 0.0).unwrap(), a, b);
+        let over = Extent1d::new(a, b).unwrap();
+        let moved = |by: f64, all: bool| {
+            let last = piece.points().len() - 1;
+            let pts = piece.points().iter().enumerate().map(|(i, p)| {
+                let d = if all || i == last / 2 { by } else { 0.0 };
+                [p[0], p[1], p[2] + d]
+            });
+            let c = NurbsCurve::new(piece.knot_vector().clone(), pts.collect(), None).unwrap();
+            pcurve_of(&Curve::Nurbs(Arc::new(c)), &surf, over, res())
+        };
+        assert!(matches!(moved(0.9 * allowed, true), Ok(Curve2::Line(_))));
+        for r in [moved(1.1 * allowed, true), moved(10.0 * allowed, false)] {
+            assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn an_arc_of_a_tubes_section_is_the_line() {
+    // A rational quadratic quarter on `[0, 1/4]`: the first span of the section of a tube of
+    // radius 5, 7, 6 along z, whose section is on `[0, 1]`.
+    let w = FRAC_1_SQRT_2;
+    let ring = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ];
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (r, z) in [(5.0, 0.0), (7.0, 4.0), (6.0, 9.0)] {
+        for (k, [x, y]) in ring.iter().enumerate() {
+            points.push([r * x, r * y, z]);
+            weights.push(if k % 2 == 1 { w } else { 1.0 });
+        }
+    }
+    let quarters = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let tube = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, quarters).unwrap(),
+        Net::new(3, 9, points).unwrap(),
+        Some(Net::new(3, 9, weights).unwrap()),
+    )
+    .unwrap();
+    let arc = |r: f64| {
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.25]).unwrap(),
+            vec![[r, 0.0, 9.0], [r, r, 9.0], [0.0, r, 9.0]],
+            Some(vec![1.0, w, 1.0]),
+        )
+        .unwrap()
+    };
+    let over = Extent1d::new(0.0, 0.25).unwrap();
+    is_iso_line(&tube, arc(6.0), over, ParamAxis::U, 1.0, 0.0);
+    // An arc of ten tolerances more radius is no iso of the tube.
+    let off = Curve::Nurbs(Arc::new(arc(6.0 + 1e-5)));
+    let r = pcurve_of(&off, &Surface::from(tube), over, res());
+    assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
+}
+
+/// The pin's #18325 surface: control point `(0.01 i, 0.01 j, z[i][j])`, row 0 collapsed to the
+/// point `(0, 0)` in x and y, biquadratic on interior knots `0.1116` and `0.4809`.
+fn collapsed_row() -> NurbsSurface<3> {
+    let z = [
+        [
+            -0.018312366950226835,
+            0.01071154283020613,
+            0.0025677038194224047,
+            -0.012671751225806162,
+        ],
+        [
+            0.007209397218335374,
+            -0.0012793880455714746,
+            0.01683268638338247,
+            0.0070781513750238605,
+        ],
+        [
+            0.003377609487654132,
+            0.002398042956638,
+            -0.00011398683205153581,
+            -0.0052018205137808506,
+        ],
+        [
+            -0.0036062392242838114,
+            -0.016842755072325893,
+            -0.012347925951995312,
+            -0.013455795300022402,
+        ],
+    ];
+    let mut pts = Vec::new();
+    for (i, row) in z.iter().enumerate() {
+        for (j, &h) in row.iter().enumerate() {
+            let (x, y) = if i == 0 {
+                (0.0, 0.0)
+            } else {
+                (0.01 * i as f64, 0.01 * j as f64)
+            };
+            pts.push([x, y, h]);
+        }
+    }
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.1116114584111405, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.48093325471811293, 1.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(4, 4, pts).unwrap(), None).unwrap()
+}
+
+#[test]
+fn a_side_of_a_restricted_box_on_a_collapsed_patch_is_the_line() {
+    // The pin's `issue_18325_iso_drop_exact_ends.rs`: each side of the box
+    // `[0.1, 0.8] x [0.2, 0.9]` of the patch, as its own curve on the box's own range, and
+    // a shorter range of it.
+    let n = collapsed_row();
+    for (axis, f, (a, b)) in [
+        (ParamAxis::U, 0.1, (0.2, 0.9)),
+        (ParamAxis::U, 0.8, (0.2, 0.9)),
+        (ParamAxis::V, 0.2, (0.1, 0.8)),
+        (ParamAxis::V, 0.9, (0.1, 0.8)),
+    ] {
+        let side = part(&n.iso(axis, f).unwrap(), a, b);
+        for over in [(a, b), (a + 0.1, b - 1e-9)] {
+            let over = Extent1d::new(over.0, over.1).unwrap();
+            is_iso_line(&n, side.clone(), over, axis, f, 1e-6);
+        }
+    }
+    // The same side on a moved domain is no iso, parameter for parameter.
+    let side = n.iso(ParamAxis::U, 0.1).unwrap();
+    let knots = side.knot_vector();
+    let moved: Vec<f64> = knots.knots().iter().map(|k| k + 0.05).collect();
+    let moved = NurbsCurve::new(
+        KnotVector::new(knots.degree(), moved).unwrap(),
+        side.points().to_vec(),
+        None,
+    )
+    .unwrap();
+    let r = pcurve_of(
+        &Curve::Nurbs(Arc::new(moved)),
+        &Surface::from(n),
+        Extent1d::new(0.2, 0.9).unwrap(),
+        res(),
+    );
+    assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
 }

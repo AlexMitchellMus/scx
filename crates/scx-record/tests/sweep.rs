@@ -295,19 +295,19 @@ fn an_axis_the_reader_would_normalize_is_not_canonical() {
 }
 
 /// A body record written before the sweep kind (format version 1) loads unchanged: versions 2
-/// and 3 each add a tag and nothing else.
+/// to 4 each add a tag and nothing else.
 #[test]
 fn a_version_1_record_still_loads() {
     for kind in Kind::ALL {
         let b = body(kind, 1, 1);
         let bytes = encode(&b).unwrap();
-        assert_eq!(&bytes[4..6], &3u16.to_le_bytes());
+        assert_eq!(&bytes[4..6], &4u16.to_le_bytes());
         let mut old = bytes.clone();
         old[4..6].copy_from_slice(&1u16.to_le_bytes());
         let back = dec(&old).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
         assert_eq!(encode(&back).unwrap(), bytes, "{}: binary", kind.name());
         let text = write_text(&b).unwrap();
-        let old_text = text.replacen("SCXB 3", "SCXB 1", 1);
+        let old_text = text.replacen("SCXB 4", "SCXB 1", 1);
         assert_ne!(old_text, text);
         let back = dec_text(&old_text).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
         assert_eq!(write_text(&back).unwrap(), text, "{}: text", kind.name());

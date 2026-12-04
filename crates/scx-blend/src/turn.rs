@@ -1589,8 +1589,10 @@ const WALK: u32 = 64;
 
 /// The parameter where `rail` (a curve on its support) meets cylinder `cyl`, nearest its
 /// end `k`: the first change of side of the cylinder walking in from that end over its run,
-/// by bisection. `None` where the rail stays on one side.
-fn rail_on_cylinder(rail: &FaceRail, k: usize, cyl: &Cylinder) -> Option<f64> {
+/// by bisection. `None` where the rail stays on one side. With it, whether it is proved the
+/// run's only meeting: a line's squared distance from the axis has one least value, so a line
+/// with its ends on different sides of the cylinder meets it once.
+fn rail_on_cylinder(rail: &FaceRail, k: usize, cyl: &Cylinder) -> Option<(f64, bool)> {
     let (o, u, r) = (
         cyl.frame().origin(),
         cyl.frame().z().as_vec(),
@@ -1619,7 +1621,8 @@ fn rail_on_cylinder(rail: &FaceRail, k: usize, cyl: &Cylinder) -> Option<f64> {
                     hi = mid;
                 }
             }
-            return Some(0.5 * (lo + hi));
+            let once = matches!(rail.curve, Curve::Line(_)) && g(to) * s0 < 0.0;
+            return Some((0.5 * (lo + hi), once));
         }
         prev = t;
     }
@@ -1698,14 +1701,15 @@ fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Cu
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `deep` from its end `k`, where it left its support: on a cylinder by
 /// [`rail_on_cylinder`]; on a torus where the rail, a line of the plane the torus is cut by,
-/// meets the cut circle `cut`.
-fn rail_stops(rail: &FaceRail, k: usize, deep: &ExactRound, cut: &Curve) -> Option<f64> {
+/// meets the cut circle `cut`. With it, whether that is proved and not read at samples: the
+/// torus's line has both its meetings in closed form.
+fn rail_stops(rail: &FaceRail, k: usize, deep: &ExactRound, cut: &Curve) -> Option<(f64, bool)> {
     match (deep, cut) {
         (ExactRound::Cylinder(c), _) => rail_on_cylinder(rail, k, c),
         // the line meets the circle where it meets the cylinder through it
         (ExactRound::Torus(_), Curve::Circle(c)) => {
             let through = Cylinder::new(*c.frame(), c.radius(), Sense::Forward).ok()?;
-            crate::corner::rail_meets(rail, k, &Surface::Cylinder(through))
+            crate::corner::rail_meets(rail, k, &Surface::Cylinder(through)).map(|t| (t, true))
         }
         _ => None,
     }
@@ -1717,8 +1721,10 @@ struct Turn {
     plane: Plane,
     /// The deeper round's cut by it.
     cut: Curve,
-    /// The shallower side rail's end on the deeper round: its parameter, its point.
+    /// The shallower side rail's end on the deeper round: its parameter, whether it is proved
+    /// the rail's only one, its point.
     ts: f64,
+    once: bool,
     fv: Point3,
 }
 
@@ -1741,12 +1747,13 @@ fn runs_on(
     };
     let round = fd.exact.as_ref()?;
     let cut = side_cut(round, plane, vertex, res.zone().mm())?;
-    let ts = rail_stops(s1, k, round, &cut)?;
+    let (ts, once) = rail_stops(s1, k, round, &cut)?;
     let fv = s1.curve.point(ts);
     between_rails(fd, fv, reach).then_some(Turn {
         plane: *plane,
         cut,
         ts,
+        once,
         fv,
     })
 }
@@ -1821,7 +1828,13 @@ fn exact_side_turn(
     let (Some((d0, d1)), Some((s0, s1))) = (pair(fd, fs), pair(fs, fd)) else {
         return Err(CornerError::Faces);
     };
-    let Turn { plane, cut, ts, fv } = turn;
+    let Turn {
+        plane,
+        cut,
+        ts,
+        once,
+        fv,
+    } = turn;
     let [_, last] = &fd.rails;
     let i_deep = usize::from(d1.face == last.face);
     let side_face = s1.face;
@@ -1911,7 +1924,17 @@ fn exact_side_turn(
         on_face: Some(pcurve_of(&cut, &side, cut_over, res).map_err(CornerError::Pcurve)?),
         curve: cut,
         over: cut_over,
-        sampled: None,
+        // it starts where the shallower round's rail meets the cylinder, which may be read at
+        // samples only (row PF853)
+        sampled: (!once).then(|| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(d_fv.max(f64::EPSILON)))
+                    .unwrap_or(Accuracy::ZERO),
+                basis: Basis::Sampled {
+                    owed: Owed::RailEnd,
+                },
+            })
+        }),
     };
     if let Some(e) = f.ends.get_mut(deep.2) {
         *e = FaceEnd::SideCut {
@@ -2050,10 +2073,12 @@ mod section_tests {
     use scx_curve::{Curve, Curve2, Line, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{FaceRail, Sections};
+    use super::{Cylinder, FaceRail, Sections, rail_on_cylinder};
 
     fn rail(dir: Vec3) -> FaceRail {
         let line2 = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
@@ -2097,6 +2122,27 @@ mod section_tests {
                     (p - want).length() <= 1e-9 * (1.0 + rho / beta),
                     "beta {beta} theta {theta}: {p:?} vs {want:?}"
                 );
+            }
+        }
+    }
+
+    /// The line `y = 8` through the cylinder of radius 10 about z, at `x = -6` and `6`.
+    #[test]
+    fn a_line_s_one_way_out_of_a_cylinder_is_proved_and_one_of_two_is_not() {
+        let mut r = rail(Vec3::new(1.0, 0.0, 0.0));
+        r.curve =
+            Curve::Line(Line::new(Point3::new(0.0, 8.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+        for (lo, hi, want) in [
+            (0.0, 20.0, Some((6.0, true))),
+            (-20.0, 20.0, Some((-6.0, false))),
+            (-5.0, 5.0, None),
+        ] {
+            r.over = Extent1d::new(lo, hi).unwrap();
+            let got = rail_on_cylinder(&r, 0, &cyl);
+            assert_eq!(got.map(|g| g.1), want.map(|w| w.1), "{lo} {hi}");
+            if let (Some(g), Some(w)) = (got, want) {
+                assert!((g.0 - w.0).abs() < 1e-9, "{g:?}");
             }
         }
     }

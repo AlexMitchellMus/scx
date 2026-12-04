@@ -290,6 +290,30 @@ fn within_a_range_the_bound_is_the_largest_of_the_spans_meeting_it_bit_for_bit()
     }
 }
 
+/// Curves on domains that only overlap are compared on the shared part: the same polynomial
+/// on `[0, 1]` and on `[1/4, 2]` is one curve there, and a point moved by `d` is seen.
+#[test]
+fn distance_within_reads_the_shared_part_of_two_domains() {
+    let knots = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let line = |a: f64, b: f64, lift: f64| {
+        let at = |t: f64| [2.0 * t, 1.0 - t, 0.5 * t + lift];
+        NurbsCurve::new(knots(a, b), vec![at(a), at(b)], None).unwrap()
+    };
+    let (a, b) = (line(0.0, 1.0, 0.0), line(0.25, 2.0, 0.0));
+    let d = distance_within(&a, &b, [0.25, 1.0]).unwrap();
+    assert!(d < 1e-13, "{d}");
+    let d = distance_within(&a, &line(0.25, 2.0, 0.125), [0.5, 0.75]).unwrap();
+    assert!((0.125..0.125 + 1e-13).contains(&d), "{d}");
+    assert!(matches!(
+        distance_within(&a, &b, [0.2, 1.0]),
+        Err(DeviationError::Curve(NurbsError::ParameterOutside { .. }))
+    ));
+    assert!(matches!(
+        distance_within(&a, &line(1.0, 2.0, 0.0), [1.0, 1.0]),
+        Err(DeviationError::Domains { .. })
+    ));
+}
+
 #[test]
 fn the_spans_are_the_union_of_the_breakpoints_in_order() {
     let a = spline(&WAVE, 3); // breakpoints 1/3, 2/3

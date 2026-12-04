@@ -121,8 +121,16 @@ fn passes_on(e: &InsertError) -> bool {
     matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
 }
 
-/// `body` with `asks` blended as the cusps' Roll-over (module docs); `None` where it does
-/// not build, so the caller's refusal stands. Each [`crate::MadeFace`] is named by the chain
+/// What [`roll`] gives.
+pub(crate) enum Rolled {
+    /// The blended body.
+    Built(Box<Blended>),
+    /// It does not build, for the pass's refusal where a pass refused: the caller's refusal
+    /// stands, with this as its reason.
+    Refused(Option<Box<InsertError>>),
+}
+
+/// `body` with `asks` blended as the cusps' Roll-over (module docs). Each [`crate::MadeFace`] is named by the chain
 /// and the ask of `plan` (the plan of `asks` on `body`): the second pass's by `B2`'s.
 ///
 /// # Errors
@@ -136,23 +144,23 @@ pub(crate) fn roll(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Blended>, InsertError> {
+) -> Result<Rolled, InsertError> {
     let concave: BTreeSet<EdgeId> = cusps.iter().map(|c| c.concave).collect();
     // the second pass's size and section: one, the concave rounds' (the pin refuses a
     // roll-over's concave rounds of different sizes)
     let mut second_ask: Option<(&crate::Size, scx_surface::blend::Section)> = None;
     for &e in &concave {
         let Some(a) = crate::corner::ask_of(plan, asks, e) else {
-            return Ok(None);
+            return Ok(Rolled::Refused(None));
         };
         match second_ask {
             None => second_ask = Some((&a.size, a.section)),
             Some((s, sec)) if *s == a.size && sec == a.section => {}
-            Some(_) => return Ok(None),
+            Some(_) => return Ok(Rolled::Refused(None)),
         }
     }
     let Some((size, section)) = second_ask else {
-        return Ok(None);
+        return Ok(Rolled::Refused(None));
     };
     let lead: Vec<BlendAsk> = asks
         .iter()
@@ -170,7 +178,7 @@ pub(crate) fn roll(
     let first = match crate::blend_with(body, &lead, opts, cx) {
         Ok(first) => first,
         Err(e) if passes_on(&e) => return Err(e),
-        Err(_) => return Ok(None),
+        Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
     };
     let at = &first.done.body;
     let ball = size.radius().map_or(0.0, scx_num::Length::mm);
@@ -188,7 +196,7 @@ pub(crate) fn roll(
         }
     }
     if remnants.is_empty() {
-        return Ok(Some(renamed(first, plan)));
+        return Ok(Rolled::Built(Box::new(renamed(first, plan))));
     }
     let faces: BTreeSet<FaceId> = first.made.iter().map(|m| m.face).collect();
     let chain = concave_chain(at, &remnants, &faces, ball, budget, cx.stop)?;
@@ -200,7 +208,7 @@ pub(crate) fn roll(
     let second = match crate::blend_with(at, core::slice::from_ref(&ask), opts, cx) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
-        Err(_) => return Ok(None),
+        Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
     };
     let Blended {
         done: Done {
@@ -228,7 +236,7 @@ pub(crate) fn roll(
         made,
         fills,
     };
-    Ok(Some(renamed(both, plan)))
+    Ok(Rolled::Built(Box::new(renamed(both, plan))))
 }
 
 /// `b` with each made face named by the chain and the ask of `plan` that blend its edge.

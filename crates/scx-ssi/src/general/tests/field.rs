@@ -643,6 +643,49 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
     assert!(far <= 2.0 * bar, "a truth sample {far} from the trace");
 }
 
+/// A flat patch that crosses both nappes of a cone's implicit form is traced on the cone's
+/// own nappe, whichever way the cone opens and whichever way it runs along its frame (a
+/// mirrored cone is the reversed kind). The check that drops the other nappe (#24728) must
+/// not read the axis the wrong way and drop this one.
+#[test]
+fn a_cone_is_met_on_its_own_nappe_alone() {
+    let patch = nurbs(&flat_x(1.0), rect(-5.0, -5.0, 5.0, 5.0));
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for half in [0.7, -0.7] {
+            let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let c = Cone::new(f, mm(0.5), half, sense).unwrap();
+            let pole = c.pole();
+            // The way the surface runs from its apex.
+            let up = half.signum() * sense.sign();
+            let far = pole.v + 8.0 * half.signum();
+            let e = rect(0.0, pole.v.min(far), 1.0, pole.v.max(far));
+            let t = trace(
+                &[patch.clone(), (Surface::Cone(c), e)],
+                &mut Budget::unlimited(),
+            )
+            .unwrap();
+            let mut pts = 0;
+            for br in &t.branches {
+                for &k in br.curve.knots() {
+                    let p = p3(br.curve.point(k, Approach::Above).unwrap());
+                    assert!((p.z - pole.point.z) * up > 1.0, "{sense:?} {half}: {p:?}");
+                    pts += 1;
+                }
+            }
+            assert!(pts > 2, "{sense:?} {half}: {t:?}");
+        }
+    }
+}
+
+/// The plane `x = at`.
+fn flat_x(at: f64) -> Surface {
+    Surface::Plane(Plane::new(frame(
+        [at, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )))
+}
+
 // --- coincidence ------------------------------------------------------------------------
 
 fn flat(o: [f64; 3]) -> Surface {
