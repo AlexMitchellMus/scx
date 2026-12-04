@@ -19,6 +19,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -310,7 +311,7 @@ fn slits(f: &scx_brep::Face<'_>) -> usize {
 fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
     let doc = Document::default();
     for turn in [0.0_f64, 0.6131] {
-        let (s, c) = turn.sin_cos();
+        let (s, c) = fmath::sin_cos(turn);
         let pipe = curved(&cyl([0.0; 3], Z, [c, s, 0.0], 5.0, 10.0, doc));
         let half = made::block(
             &frame([8.0 * s, -8.0 * c, -1.0], Z, [c, s, 0.0]),
@@ -325,12 +326,13 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         let (stop, settings) = (Stop::new(), Settings::new());
         let mut ring = pipe.clone();
         for t in [turn + 0.7, turn + 2.0] {
-            let plane = scx_surface::Plane::new(frame([0.0; 3], [t.cos(), t.sin(), 0.0], Z));
+            let plane =
+                scx_surface::Plane::new(frame([0.0; 3], [fmath::cos(t), fmath::sin(t), 0.0], Z));
             let plane = Surface::Plane(plane);
             let walls: Vec<FaceId> = ring
                 .faces()
                 .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
-                .map(|f| f.id())
+                .map(scx_brep::Face::id)
                 .collect();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let tool = [scx_boolean::Tool::Surface(&plane)];
