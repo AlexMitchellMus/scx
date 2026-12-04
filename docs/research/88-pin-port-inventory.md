@@ -20295,3 +20295,49 @@ Both are recorded in coord/test-gaps.md.
 **Costs.** No code changed. The four tests take 1.1 s together, release.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 13 as built (2026-12-04): joints that run on along one curve are one bead
+
+**Why.** In the pin, the union of a branch tube with a main tube leaves the joint line as one edge, and the pin's weld builds one bead along it. `scx_boolean` cuts that line at both tubes' seams into three edges, which run on along one curve. scx-weld built a bead per edge and joined the beads at their shared square ends with a Boolean union, which is the pin's `corner_beads` route for joints that run on. Each bead built, but the union failed at the pin's legs (slice 12). The union's failure is filed as PF1035. Ruled 12-04 (coordinator): such joints are one bead.
+
+**What changed.** In `crates/scx-weld/src/beads.rs`, `units` reads the picked joints before the corners. Edge joint `a` runs on into `b` when all of these hold:
+
+- both are of one part, on the same `Curve`
+- `a`'s interval ends where `b`'s starts, bit for bit, and `a`'s end vertex is `b`'s start vertex
+- their faces and the faces' senses are the same
+- their legs are the same, with the same face first
+- no other joint has an end within the weld's fit of that vertex. Otherwise the vertex is a corner and keeps the pin's route.
+
+Each chain is a `Unit`. It is built as one bead from its first joint, along its edges in order (`bead::reach`: the curve from the first edge's start to the last one's end, closed where the last ends at the first's start vertex). It has no Boolean. `bead_cut`, `foot::bead_along`, `foot::end_of_edge` and `Joint::of_edge` take the chain, and `room::room` passes over every edge of it.
+
+The results are read back in the joints' indices:
+
+- a unit of several joints is one `Weld::Corners` of them all
+- a unit's failure is reported for each of its joints
+- a corner refused or failed names every joint of its units
+
+Joints between faces, and edge joints that run on but are not on one curve, keep the union.
+
+**Pin route replaced.** `weld_bead::corner_beads`'s join of joints that run on ("joined as they are", a Boolean union), for edges on one curve only. The pin never meets this case, because its Boolean leaves one edge.
+
+**Tests.** In `crates/scx-weld/tests/beads.rs`, slice 12's tee tests are raised to the pin's legs:
+
+- `a_bead_body_runs_round_a_tube_joint`: 526.83 mm3, and the same bytes with the joints picked in the opposite order.
+- `a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`: leg 45 along the main tube is refused `NoToe` for all three joints, naming the fit 12.2166. The whole tee builds at that fit.
+- `a_leg_both_faces_of_a_tee_reach_is_not_refused_for_no_toe`: leg 22 along the branch builds. Along the main tube it is refused, not `NoToe`.
+- `a_stitch_too_deep_names_the_least_depth_of_its_spans`: now over the whole joint, at the pin's fractions (0.02 to 0.24 and 0.76 to 0.98). The stitch names the least of its spans' depths to the bit (0.6840) and builds at it.
+
+The branch's leg 45 (`ToeOffFace` room 40, where the pin gives `NoToeAtLeg`) and the bead at 39.9 (`NotCertified`) stay as gaps in coord/test-gaps.md.
+
+**Costs.** `instructions:u` of the test, before (slice 12 tip a97358e81) and after:
+
+| test | before | after |
+|---|---|---|
+| `a_bead_body_runs_round_a_tube_joint` | 25.21G (union) | 2.71G (one bead, built twice) |
+| `flat_bead_is_its_triangle` | 10.31M | 10.32M |
+| `beads_round_an_outside_corner_are_one_wrapped_weld` | 160.67M | 160.72M |
+| `faces_joints_that_run_on_are_one_weld` | 606.19M | 605.78M |
+| `a_bead_between_two_parts_is_its_triangle_as_on_their_union` | 107.03M | 107.63M |
+| `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone` | 1552.65M | 1552.65M |
+
+**Sampled.** None. **Solidcore bugs.** None.
