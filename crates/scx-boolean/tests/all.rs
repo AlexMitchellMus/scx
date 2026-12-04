@@ -1,0 +1,57 @@
+// Written for solidcorex. Apache-2.0.
+//! All of this crate's integration tests as one test program: each file of `tests/` is a module
+//! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
+
+mod algebra;
+mod api_cases;
+mod bo29_operands;
+mod bore_wall;
+mod corner_ball;
+mod crossed_cylinders;
+mod dipped_ball;
+mod drum;
+mod far_balls_mass;
+mod fitted_pcurves;
+mod given;
+mod grazing_cap;
+mod hair_through;
+mod horn;
+mod imprint;
+mod imprint_curves;
+mod interference;
+mod intersect;
+mod join;
+mod mass_memo;
+mod merge;
+mod nodal_mass;
+mod nurbs;
+mod ops_cases;
+mod pf48_49;
+mod pm14_boolean;
+mod recipes;
+mod ring_union;
+mod same_body;
+mod seam_slits;
+mod section;
+mod section_regions;
+mod sliver;
+mod split;
+mod split_faces;
+mod tangent_tee;
+mod tangent_under;
+mod thin_lens;
+mod thin_wall;
+mod tilt_area;
+mod torus_slab;
+mod tp_kernel_contact;
+mod tp_kernel_d;
+mod tp_kernel_lump;
+mod tp_kernel_split;
+mod tp_kernel_trim;
+mod tp_kernel_untouched;
+mod tp_src_e_split;
+mod traced_mass;
+mod trim;
+mod trim_dropped;
+mod turned_cubes;
+mod zone_apart;

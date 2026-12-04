@@ -23,9 +23,10 @@ filter = 'test(~poly_from_roots_) | test(~nurbs_elevate_) | test(=width_falls_to
 priority = 90
 
 # The `scx-boolean` algebra laws, the long ones split into parts (XT6, docs/02-testing.md 8.4), are
-# most of the workspace's test CPU: start them early. Each sweeps its cases on up to eight threads
+# the tests of the `algebra` module of its one test program (`all`, TB1, docs/02-testing.md 8.7);
+# they are most of the workspace's test CPU: start them early. Each sweeps its cases on up to eight threads
 # of its own; reserving those threads (`threads-required`) was measured slower, as a part's few
 # cases leave most of them idle.
 [[profile.default.overrides]]
-filter = 'package(scx-boolean) & binary(algebra)'
+filter = 'package(scx-boolean) & test(/^algebra::/)'
 priority = 80
