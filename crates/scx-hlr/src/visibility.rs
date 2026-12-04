@@ -212,6 +212,7 @@ impl Scene<'_> {
         work.gather()?;
         cx.trace.event(Event::Phase("hlr.cuts"));
         work.image_cuts()?;
+        work.shadow_cuts()?;
         work.piercings()?;
         cx.trace.event(Event::Phase("hlr.visibility"));
         let (spans, exhausted) = work.classify(cx)?;
@@ -322,6 +323,10 @@ struct Open {
     best: Option<(f64, usize, FaceId)>,
     pending: Option<Pending>,
     unplaced: Option<(usize, FaceId)>,
+    /// The outline not known exactly whose box the span lies in, behind its nearest depth: a
+    /// span left visible by the faces known is [`Pending::Outline`] (a hidden one stays
+    /// hidden, since an outline can only hide more).
+    shadow: Option<Pending>,
     done: Option<Visibility>,
 }
 
@@ -580,6 +585,72 @@ impl<'a> Work<'a, '_> {
         Ok(())
     }
 
+    /// Cuts every curve where its image crosses a side of an unknown outline's box (the
+    /// pin's `shadow_cuts`): a span between cuts then lies wholly in the box or wholly out of
+    /// it, and only the spans in it wait on the outline. The pin finds each crossing by
+    /// bisecting the curve against a chord's side; the images here are exact, so the crossings
+    /// are [`crossings`] of each piece with the box's four sides.
+    fn shadow_cuts(&mut self) -> Result<(), HlrError> {
+        let pad = self.res.zone().mm();
+        let sides: Vec<(usize, [[Point2; 2]; 4])> = self
+            .outlines
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.bounds.iter().all(|x| x.is_finite()))
+            .map(|(n, o)| {
+                let [x0, y0, x1, y1] = o.bounds;
+                let (a, b, c, d) = (
+                    Point2::new(x0, y0),
+                    Point2::new(x1, y0),
+                    Point2::new(x1, y1),
+                    Point2::new(x0, y1),
+                );
+                (n, [[a, b], [b, c], [c, d], [d, a]])
+            })
+            .collect();
+        for i in 0..self.items.len() {
+            let own = {
+                let item = at(&self.items, i)?;
+                match item.source {
+                    Source::Silhouette { face, .. } => Some((item.body, face)),
+                    Source::Edge(_) => None,
+                }
+            };
+            let mut cuts = Vec::new();
+            let mut waits = Vec::new();
+            let item = at(&self.items, i)?;
+            for piece in &item.pieces {
+                for (n, c) in &sides {
+                    let o = at(&self.outlines, *n)?;
+                    if own == Some((o.body, o.face)) || !meet(&o.bounds, &piece.bounds, pad) {
+                        continue;
+                    }
+                    for &[start, end] in c {
+                        self.stop.check()?;
+                        let side = scx_planar::Curve2::Line { start, end };
+                        match crossings(&piece.image, &side, self.res, self.budget, self.stop) {
+                            Ok(found) => {
+                                for m in &found.meets {
+                                    cuts.push(piece.map.t(0.5 * (m.a[0] + m.a[1])));
+                                }
+                                for ov in &found.overlaps {
+                                    cuts.extend([piece.map.t(ov.a[0]), piece.map.t(ov.a[1])]);
+                                }
+                            }
+                            Err(CrossError::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
+                            Err(CrossError::Stopped(_)) => return Err(HlrError::Stopped),
+                            Err(e) => waits.push((piece.t, Pending::Crossing(e))),
+                        }
+                    }
+                }
+            }
+            let item = at_mut(&mut self.items, i)?;
+            item.cuts.append(&mut cuts);
+            item.pending.append(&mut waits);
+        }
+        Ok(())
+    }
+
     /// Cuts every curve where it passes through a face of another body.
     fn piercings(&mut self) -> Result<(), HlrError> {
         for n in 0..self.items.len() {
@@ -773,6 +844,8 @@ impl<'a> Work<'a, '_> {
             } else if let Some((body, face)) = sp.unplaced {
                 (sp.probes >= PROBES)
                     .then_some(Visibility::Pending(Pending::Unplaced { body, face }))
+            } else if let Some(p) = sp.shadow {
+                Some(Visibility::Pending(p))
             } else {
                 Some(Visibility::Visible)
             };
@@ -1051,21 +1124,37 @@ impl<'a> Work<'a, '_> {
             .pending
             .iter()
             .find(|(r, _)| r[0] <= t[1] && t[0] <= r[1])
-            .map(|(_, p)| *p)
-            .or_else(|| {
-                item.curve.as_ref()?;
-                self.outlines
-                    .iter()
-                    .find(|o| {
-                        !(o.body == item.body && matches!(item.source, Source::Silhouette { face, .. } if face == o.face))
-                            && o.near < far
-                            && meet(&o.bounds, &bounds, self.res.zone().mm())
-                    })
-                    .map(|o| Pending::Outline {
-                        body: o.body,
-                        face: o.face,
-                    })
-            });
+            .map(|(_, p)| *p);
+        // The pin's `in_shadow`: the span's box meets an unknown outline's, the outline can
+        // lie in front of it, and its middle lies in the box (the cuts at the box's sides
+        // ([`Work::shadow_cuts`]) leave each span wholly in or out of it).
+        let shadow = if waits.is_none()
+            && let Some(curve) = &item.curve
+        {
+            let lens = self.lenses.get(item.body);
+            self.outlines
+                .iter()
+                .find(|o| {
+                    !(o.body == item.body
+                        && matches!(item.source, Source::Silhouette { face, .. } if face == o.face))
+                        && o.near < far
+                        && meet(&o.bounds, &bounds, self.res.zone().mm())
+                        && lens.is_some_and(|l| {
+                            let (m, _) = l.image(curve.point(0.5 * (t[0] + t[1])));
+                            let pad = self.res.zone().mm();
+                            m.x >= o.bounds[0] - pad
+                                && m.x <= o.bounds[2] + pad
+                                && m.y >= o.bounds[1] - pad
+                                && m.y <= o.bounds[3] + pad
+                        })
+                })
+                .map(|o| Pending::Outline {
+                    body: o.body,
+                    face: o.face,
+                })
+        } else {
+            None
+        };
         let done = match waits {
             Some(p) => Some(Visibility::Pending(p)),
             None if item.curve.is_none() => Some(Visibility::Pending(Pending::Curve)),
@@ -1078,6 +1167,7 @@ impl<'a> Work<'a, '_> {
             best: None,
             pending: None,
             unplaced: None,
+            shadow,
             done,
         }
     }

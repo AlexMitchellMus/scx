@@ -77,6 +77,7 @@
 
 mod angle;
 mod apart;
+mod carried;
 mod carry_on;
 mod chain;
 mod cliff;
@@ -115,7 +116,9 @@ mod seam_pieces;
 mod setback;
 mod size;
 mod split_support;
+mod tangent_roll;
 mod tight;
+mod too_small;
 mod touch;
 mod trace;
 mod turn;
@@ -123,6 +126,9 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 
+pub use carried::{
+    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
+};
 pub use chain::{Chain, Link, sides};
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,

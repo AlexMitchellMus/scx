@@ -37,6 +37,8 @@ use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
 use crate::{Result, Surface, SurfaceError};
 
+mod mirror;
+
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +68,12 @@ pub enum Continuity {
     /// The piece past the joint is the end piece's own polynomial (rational: on the
     /// homogeneous points): smooth to every order, a knot of the representation only.
     SamePiece,
+    /// Tangent continuous: the homogeneous surface is C1 across the joint (a mirror of the
+    /// boundary piece, or a ruled span along the side's end tangent).
+    Tangent,
+    /// Curvature continuous: the homogeneous surface is C2 across the joint (the mirror with
+    /// its second row from the C2 condition).
+    Curvature,
 }
 
 /// Whether `e` lies in `d`: inside its ends, and no longer than its period.
@@ -315,12 +323,11 @@ const BRACKET_TRIES: usize = 60;
 pub enum ContinueAs {
     /// The surface itself, continued: its boundary span's polynomial.
     Natural,
-    /// Tangent continuous: the boundary piece mirrored (not built yet).
+    /// Tangent continuous: the boundary piece mirrored.
     Tangent,
-    /// Curvature continuous: the mirror with its second row from the C2 condition (not built
-    /// yet).
+    /// Curvature continuous: the mirror with its second row from the C2 condition.
     Curvature,
-    /// Tangent continuous and ruled: each row continued along its end tangent (not built yet).
+    /// Tangent continuous and ruled: each row continued along its end tangent.
     Ruled,
 }
 
@@ -332,13 +339,23 @@ pub struct ByDistance {
     /// The face box, grown past the side to where the length across it is the distance.
     pub to: Extent2d,
     /// A bound on how far the length across, at the side's middle, may lie from the
-    /// distance: at most [`ACROSS_STOP`] of it.
+    /// distance: at most [`ACROSS_STOP`] of it (a mirror's or a ruled span's, held wider by
+    /// its rounding, at most `1e-6` of it).
     pub bound: f64,
+    /// A certified bound on the 3D distance of the part past the side from its construction
+    /// (the mirror, the C2 row, the line): [`scx_nurbs_surface::SideExtension::extension`].
+    /// `None` for Natural, the surface's own continuation.
+    pub extension: Option<f64>,
+    /// A certified bound on the 3D distance of the result over the source's box from the
+    /// source: 0 but for a Ruled span past its rows' reach, which writes the source in its
+    /// product form ([`scx_nurbs_surface::SideExtension::source`]).
+    pub source: f64,
 }
 
 /// A NURBS surface continued past side `side` of its face box `dom` by `distance`, measured
-/// across the side at its middle (the pin's `Surface::extended_by_distance`, Natural mode):
-/// the box grown to the parameter where the iso curve across the side's middle, continued as
+/// across the side at its middle (the pin's `Surface::extended_by_distance`), as `how` says.
+///
+/// Natural: the box grown to the parameter where the iso curve across the side's middle, continued as
 /// its end piece's polynomial, has run `distance` from the side, and the surface
 /// [`extend`]ed to that box. The iso curve of the continued surface is the continued iso
 /// curve (both carry on the same end pieces, linear in the rows), so the length is the
@@ -349,12 +366,21 @@ pub struct ByDistance {
 /// stopping at `1e-9` of the distance ([`ACROSS_STOP`]); the trial extension doubles as the
 /// pin's bracket does, from the box's own length across. A continued weight that is not
 /// positive is refused as [`extend`] refuses it; the pin names the longest distance whose
-/// weights are, which this does not. Only `how` = [`ContinueAs::Natural`] is built; the
-/// others are the pin's mirror constructions, owed.
+/// weights are, which this does not.
+///
+/// Tangent, Curvature and Ruled: the pin's mirror and ruled constructions
+/// ([`scx_nurbs_surface::SideRows::grown`]) past the side, which must be the end of the net,
+/// one parameter step per ask, the step solved by the pin's bracket and Illinois steps on the
+/// certified length of the grown surface's iso curve across (module `mirror`'s docs). A Ruled
+/// span whose rows saturate short of the distance is the ruled surface itself past their reach
+/// ([`scx_nurbs_surface::SideRows::ruled_product`]).
 ///
 /// # Errors
 ///
-/// [`SurfaceError::ContinuationNotBuilt`] for a `how` other than Natural;
+/// For Tangent, Curvature and Ruled: [`SurfaceError::SideNotAtFormEnd`] where `dom`'s side is
+/// not the net's end; [`SurfaceError::BelowLeastStep`] for a distance the side's least step is
+/// proved past; [`SurfaceError::WeightVanishes`] and [`SurfaceError::NotExact`], each naming
+/// a distance that works where one was found; those of the construction.
 /// [`SurfaceError::NotReached`] for a distance not finite and positive, or not reached in
 /// [`BRACKET_TRIES`] doublings; [`SurfaceError::NotExtendable`] for a kind other than a
 /// NURBS surface (an analytic face is grown by its own closed forms); [`SurfaceError::Across`]
@@ -367,9 +393,6 @@ pub fn extend_by_distance(
     distance: f64,
     how: ContinueAs,
 ) -> Result<ByDistance> {
-    if how != ContinueAs::Natural {
-        return Err(SurfaceError::ContinuationNotBuilt { how });
-    }
     let across = match side {
         Boundary::UMin | Boundary::UMax => ParamAxis::U,
         Boundary::VMin | Boundary::VMax => ParamAxis::V,
@@ -383,6 +406,9 @@ pub fn extend_by_distance(
             kind: "surface other than a NURBS one, by a distance",
         });
     };
+    if how != ContinueAs::Natural {
+        return mirror::by_distance(n, dom, side, distance, how);
+    }
     let (row, span) = match across {
         ParamAxis::U => (
             n.iso(ParamAxis::V, dom.y_interval().mid())?,
@@ -433,6 +459,8 @@ pub fn extend_by_distance(
                     extended: extend(surface, to)?,
                     to,
                     bound,
+                    extension: None,
+                    source: 0.0,
                 });
             }
             AtLength::PastEnd { .. } => e *= 2.0,
