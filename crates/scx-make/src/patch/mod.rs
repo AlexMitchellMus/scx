@@ -364,6 +364,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// A network with more than one curve collapsed to a point, or one in each family (the
+    /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
+    PointMisplaced,
+    /// A curve of a network collapsed to a point that is not the first or last of its family
+    /// (the pin's `PointInside`): the curve.
+    PointInside(usize),
+    /// A held curve of a network collapsed to a point (the pin's `PointConditioned`): a point
+    /// has no edge to hold against.
+    PointHeld(usize),
     /// [`n_sided_tangent`] given a different number of neighbours than sides.
     Neighbours {
         /// The sides.
@@ -580,6 +589,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
+            Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
+            Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",

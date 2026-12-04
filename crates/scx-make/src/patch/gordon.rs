@@ -254,6 +254,22 @@ fn gordon_across_within(
     }
     let held = all().next().is_some();
     let (net, accuracy) = network_of(us, vs, *doc, budget, stop)?;
+    // A point has no edge to hold against (the pin's `PointConditioned`).
+    for (family, (strands, first)) in [(&net.us, 0), (&net.vs, net.us.len())]
+        .into_iter()
+        .enumerate()
+    {
+        let last = strands.len().saturating_sub(1);
+        for (e, i) in [0, last].into_iter().enumerate() {
+            let held = across
+                .get(family)
+                .and_then(|f| f.get(e))
+                .is_some_and(Option::is_some);
+            if held && strands.get(i).is_some_and(|s| s.point) {
+                return Err(PatchError::Refused(PatchRefusal::PointHeld(first + i)));
+            }
+        }
+    }
     let holds = Holds {
         across,
         size: net.size()?,
@@ -300,11 +316,11 @@ fn network_of(
     let accuracy = target(doc)?;
     let mut cu = Vec::with_capacity(m);
     for (k, s) in us.iter().enumerate() {
-        cu.push(form_of(k, s, zone, false)?);
+        cu.push(form_of(k, s, zone, true)?);
     }
     let mut dv = Vec::with_capacity(n);
     for (l, s) in vs.iter().enumerate() {
-        dv.push(form_of(m + l, s, zone, false)?);
+        dv.push(form_of(m + l, s, zone, true)?);
     }
     Ok((network(cu, dv, zone, budget, stop)?, accuracy))
 }
@@ -452,6 +468,7 @@ pub(super) fn loft_strands(
                 rail,
                 work,
                 own: vec![0.0, 1.0],
+                point: false,
             })
         })
         .collect::<Result<_, PatchError>>()?;
@@ -541,11 +558,24 @@ pub(super) struct Strand {
     /// Its homogeneous form on `[0, 1]`.
     pub(super) work: NurbsCurve<4>,
     /// Its own crossing parameters on `[0, 1]`, one for each curve of the other family, the
-    /// ends exactly 0 and 1.
+    /// ends exactly 0 and 1 (a point's are the common parameters).
     own: Vec<f64>,
+    /// A side collapsed to a point.
+    point: bool,
 }
 
 impl Strand {
+    /// A side collapsed to a point: its parameters are set to the common ones once known.
+    fn collapsed(rail: NurbsCurve<3>) -> Result<Self, PatchError> {
+        let work = unit(&homogeneous(&rail)?)?;
+        Ok(Self {
+            rail,
+            work,
+            own: Vec::new(),
+            point: true,
+        })
+    }
+
     /// The rail's parameter at the unit parameter `s`.
     fn rail_at(&self, s: f64) -> f64 {
         let d = self.rail.domain();
@@ -584,24 +614,62 @@ fn network(
     stop: &Stop,
 ) -> Result<Network, PatchError> {
     let (m, n) = (cu.len(), dv.len());
-    // pairs[k][l]: the unit parameters on u-curve k and v-curve l.
+    // A side collapsed to a point (the pin's `PointCurve`): one at most, the first or last of
+    // its family; the curves the other way run from it.
+    let pu: Vec<bool> = cu.iter().map(|c| collapsed(c, zone)).collect();
+    let pv: Vec<bool> = dv.iter().map(|c| collapsed(c, zone)).collect();
+    let point = match (
+        pu.iter().position(|p| *p),
+        pv.iter().position(|p| *p),
+        pu.iter().chain(&pv).filter(|p| **p).count(),
+    ) {
+        (_, _, 0) => None,
+        (Some(k), None, 1) => Some((0, k, m)),
+        (None, Some(l), 1) => Some((1, l, n)),
+        _ => return Err(PatchError::Refused(PatchRefusal::PointMisplaced)),
+    };
+    if let Some((family, i, count)) = point
+        && i != 0
+        && i + 1 != count
+    {
+        let id = if family == 0 { i } else { m + i };
+        return Err(PatchError::Refused(PatchRefusal::PointInside(id)));
+    }
+    // pairs[k][l]: the unit parameters on u-curve k and v-curve l. Where one is a point, the
+    // crossing is the point itself, at the other's end there (its parameter along the point is
+    // the common one, set below).
     let mut pairs = vec![vec![(0.0, 0.0); n]; m];
     for (k, c) in cu.iter().enumerate() {
         for (l, d) in dv.iter().enumerate() {
-            let found = crossings(c, d, zone, budget, stop)?
-                .ok_or(PatchError::Refused(PatchRefusal::Touching { u: k, v: l }))?;
-            let &[(s, t)] = found.as_slice() else {
-                return Err(PatchError::Refused(PatchRefusal::Crossings {
-                    u: k,
-                    v: l,
-                    count: found.len(),
-                }));
+            let pair = match (pu.get(k).copied(), pv.get(l).copied()) {
+                (Some(true), _) => (
+                    0.0,
+                    end_at(d, super::at(c, c.domain().min())?, zone)
+                        .ok_or(PatchError::Refused(PatchRefusal::Touching { u: k, v: l }))?,
+                ),
+                (_, Some(true)) => (
+                    end_at(c, super::at(d, d.domain().min())?, zone)
+                        .ok_or(PatchError::Refused(PatchRefusal::Touching { u: k, v: l }))?,
+                    0.0,
+                ),
+                _ => {
+                    let found = crossings(c, d, zone, budget, stop)?
+                        .ok_or(PatchError::Refused(PatchRefusal::Touching { u: k, v: l }))?;
+                    let &[(s, t)] = found.as_slice() else {
+                        return Err(PatchError::Refused(PatchRefusal::Crossings {
+                            u: k,
+                            v: l,
+                            count: found.len(),
+                        }));
+                    };
+                    (unit_of(c, s), unit_of(d, t))
+                }
             };
             let slot = pairs
                 .get_mut(k)
                 .and_then(|r| r.get_mut(l))
                 .ok_or(defect("a crossing's slot"))?;
-            *slot = (unit_of(c, s), unit_of(d, t));
+            *slot = pair;
         }
     }
     let mut us = Vec::with_capacity(m);
@@ -612,7 +680,11 @@ fn network(
             .iter()
             .map(|p| p.0)
             .collect();
-        us.push(strand(c, own, k, zone)?);
+        us.push(if pu.get(k).copied().unwrap_or(false) {
+            Strand::collapsed(c)?
+        } else {
+            strand(c, own, k, zone)?
+        });
     }
     let mut vs = Vec::with_capacity(n);
     for (l, d) in dv.into_iter().enumerate() {
@@ -621,10 +693,25 @@ fn network(
             .map(|row| row.get(l).map(|p| p.1))
             .collect::<Option<_>>()
             .ok_or(defect("a v-curve's crossings"))?;
-        vs.push(strand(d, own, m + l, zone)?);
+        vs.push(if pv.get(l).copied().unwrap_or(false) {
+            Strand::collapsed(d)?
+        } else {
+            strand(d, own, m + l, zone)?
+        });
     }
-    let u_at = common(us.iter().map(|s| s.own.as_slice()), n)?;
-    let v_at = common(vs.iter().map(|s| s.own.as_slice()), m)?;
+    // A point has no positions along it to average: it takes the common ones.
+    let u_at = common(us.iter().filter(|s| !s.point).map(|s| s.own.as_slice()), n)?;
+    let v_at = common(vs.iter().filter(|s| !s.point).map(|s| s.own.as_slice()), m)?;
+    for s in &mut us {
+        if s.point {
+            s.own.clone_from(&u_at);
+        }
+    }
+    for s in &mut vs {
+        if s.point {
+            s.own.clone_from(&v_at);
+        }
+    }
     let mut cross = Vec::with_capacity(m);
     for c in &us {
         let mut row = Vec::with_capacity(n);
@@ -633,7 +720,14 @@ fn network(
             let (Some(&s), Some(&t)) = (c.own.get(l), d.own.get(k)) else {
                 return Err(defect("a crossing's parameters"));
             };
-            row.push(c.point(s)?.lerp(d.point(t)?, 0.5));
+            // at a point, the point itself, so the side stays collapsed
+            row.push(if c.point {
+                c.point(s)?
+            } else if d.point {
+                d.point(t)?
+            } else {
+                c.point(s)?.lerp(d.point(t)?, 0.5)
+            });
         }
         cross.push(row);
     }
@@ -644,6 +738,32 @@ fn network(
         v_at,
         cross,
     })
+}
+
+/// Whether `c` is one point: every control point within `zone` of its start (`form_of`'s
+/// test).
+fn collapsed(c: &NurbsCurve<3>, zone: f64) -> bool {
+    let Some(a) = c.points().first() else {
+        return false;
+    };
+    c.points().iter().all(|q| {
+        let d = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
+    })
+}
+
+/// The unit parameter of the end of `c` within `zone` of `p`, the nearer where both are.
+fn end_at(c: &NurbsCurve<3>, p: Point3, zone: f64) -> Option<f64> {
+    let d = c.domain();
+    let a = super::at(c, d.min()).ok()?.distance(p);
+    let b = super::at(c, d.max()).ok()?.distance(p);
+    if a <= zone && a <= b {
+        Some(0.0)
+    } else if b <= zone {
+        Some(1.0)
+    } else {
+        None
+    }
 }
 
 /// The unit parameter of `c`'s parameter `t`.
@@ -673,7 +793,12 @@ fn strand(
         return Err(PatchError::Refused(PatchRefusal::Order(index)));
     };
     let work = unit(&homogeneous(&rail)?)?;
-    let mut out = Strand { rail, work, own };
+    let mut out = Strand {
+        rail,
+        work,
+        own,
+        point: false,
+    };
     let (Some(&first), Some(&last)) = (out.own.first(), out.own.last()) else {
         return Err(defect("a curve without crossings"));
     };

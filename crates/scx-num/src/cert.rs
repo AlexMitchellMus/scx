@@ -597,6 +597,18 @@ pub enum Owed {
     /// two-way distance between the candidate and the source enclosed over the whole trim,
     /// not at stations.
     GuidedFit,
+    /// A curve along which two surfaces touch, traced by the pin's tangent curve pass
+    /// (`find_tangent_curves` and its tracer `tangent_tracer`, here
+    /// `scx_ssi::general::tangent`), for a pair the general intersector refuses at a valley:
+    /// contact points (the surfaces meet with parallel normals) solved by Levenberg-Marquardt
+    /// from the survey's valleys, marched along the curve, and spans refined until the cubic
+    /// Hermite's middle is within half the coincidence of a contact solved there. The rest of
+    /// the pair is the survey's, away from the pieces the curves run through. Owed: an
+    /// enclosure of each span's distance from both surfaces (not its middle alone), a proof
+    /// that the curve is the whole contact (no second curve, crossing or touch within the band
+    /// where the surfaces are within the coincidence, which the survey of the rest leaves
+    /// out), and that the curve ends on the rim where the trace stopped.
+    TangentTrace,
     /// A NURBS face read as a round by the pin's fillet test (the pin's
     /// `blend::identify_fillet`, `scx_local::blend` module `nurbs`): its ribs, the iso curves
     /// across its rails, are read only at the knots, and each is taken for an arc, a line or
@@ -608,7 +620,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -660,6 +672,7 @@ impl Owed {
         Self::ConvexFill,
         Self::SeamWinding,
         Self::GuidedFit,
+        Self::TangentTrace,
         Self::FilletRibs,
     ];
 
@@ -718,6 +731,7 @@ impl Owed {
             Self::ConvexFill => "ConvexFill",
             Self::SeamWinding => "SeamWinding",
             Self::GuidedFit => "GuidedFit",
+            Self::TangentTrace => "TangentTrace",
             Self::FilletRibs => "FilletRibs",
         }
     }
@@ -818,6 +832,9 @@ impl Owed {
             Self::ConvexFill => "solidcore::blend::blend_setback::certify::certified_convex",
             Self::SeamWinding => "solidcore_step::assembly::seams::spline_axis_in",
             Self::GuidedFit => "solidcore::geom::form_fill::rechart::chart::Source::measure",
+            Self::TangentTrace => {
+                "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves"
+            }
             Self::FilletRibs => "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v",
         }
     }
