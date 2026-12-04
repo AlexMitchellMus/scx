@@ -1073,9 +1073,27 @@ fn blend_uncut(
     }
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-        Err(refused) => Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?),
+        Err(refused) => {
+            // an equal chamfer or a constant round refused or not built: carried on past its
+            // edges' ends until it leaves the part, where every edge is straight between
+            // planes and the part falls away past its ends (the pin's `blend_running_out`,
+            // tried where the pin tries it: before the full round in turns)
+            if carries_on(&refused)
+                && let Some(made) = crate::carry_on::carry_on(body, asks, opts, cx)?
+            {
+                return Ok(made);
+            }
+            Ok(full_round_in_turns(body, asks, opts, cx)?.ok_or(refused)?)
+        }
         done => done,
     }
+}
+
+/// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
+/// on past (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`): a refusal or a case not
+/// supported, never a defect.
+fn carries_on(e: &InsertError) -> bool {
+    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
