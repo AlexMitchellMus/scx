@@ -429,6 +429,25 @@ form, which would need no search (an estimate, not measured).
 
 **Follow-up:** PF755, a cheaper certificate for the rails. The measurements are in research 88, "PF936 as built".
 
+### A blend capped at a smooth vertex (PF939, 2026-12-04)
+
+Instructions of the operation alone, main 4828884d6 against branch `pf939`. scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| a bar's arc rim alone, chamfer of 1 | 199.5M | 742.5M, refused | 746.1M, built | 3.7 |
+| the same, round of 1 | 232.6M | 741.2M, refused | 745.1M, built | 3.2 |
+| a 10-cube edge's split part, chamfer of 1 | 27.1M | 57.5M, refused | 58.5M, built | 2.2 |
+| a line rim widening past the vertex, chamfer of 1 | 28.9M | 47.0M, refused | 48.6M, built | 1.7 |
+
+**Where the time goes.** The cap adds under 2%. The rest was spent before the refusal: a chamfer of a whole cube
+edge, with no cap, costs 41.9M and its round 1.5M. The chamfer's rail certificate is the cost, as in PF936. No
+profile was taken of the arc rim.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -770,3 +789,15 @@ solidcore, the case's difftest run less an empty one for scx).
   (`face.rs`, `kronrod.rs`). The rest, about 1.8G, is the Boolean and its checks. Solidcore's figure was not split.
 - PF958 (2026-12-04): the volume and area calls on the result went from 10.49G to 1.14G, so the case is now about
   2.7G against solidcore's 4.0G. Most of it came from the bands of a face long in `v` (research 88, "PF958 as built").
+
+Found on 2026-12-04 while building PF962. Main refused this call. Instructions of the four-edge chamfer up the front
+of the stepped cove model, the cove one face (`scx-blend/tests/stepped_chamfers.rs`, `merged()`), the call alone, on
+one core; solidcore's on its body of the same shape (research 88, "PF962 as built").
+
+| Call | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| chamfer 1.0 | 306.5M | 609.6M | 1.99 | none yet |
+| chamfer 0.5 | 336.9M | 467.3M | 1.39 | none needed |
+
+- Where the time goes: not profiled. Main refused the call after 330.3M at 1.0.
+- Tried: nothing.

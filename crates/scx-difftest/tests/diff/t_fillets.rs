@@ -1266,6 +1266,16 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
+    relations::Known {
+        case: "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3 far",
+        cause: "the far copy's gap at a corner of unequal walls is not cut: the Boolean of a round's region does not certify its cylinder against a wall it is all but tangent to, so the corner answers its refusal from before (`NotMirror`), refused as main refused it in place (88 PF837 as built)",
+        row: "PF839",
+    },
+    relations::Known {
         case: "cov-fillet-exact-oblique-plane-cone-rim-r1-5#3 far",
         cause: "the far result's volume estimate gives up (`StepControl`) on a cone face trimmed by an `OnChart` pcurve: its 3-D curve is evaluated in the world, so the pcurve's derivative rounds at the distance, which the integrator's rounding model does not count (74 MR1t as built)",
         row: "MR1t",

@@ -163,7 +163,7 @@ fn path(a: f64, b: f64, d: [Option<f64>; 2], s: f64) -> (f64, f64) {
 fn weights(ends: [LoftEnd; 2]) -> [Option<f64>; 2] {
     ends.map(|e| match e {
         LoftEnd::Square { weight } => Some(weight),
-        LoftEnd::Free => None,
+        LoftEnd::Free | LoftEnd::Leave(_) => None,
     })
 }
 
