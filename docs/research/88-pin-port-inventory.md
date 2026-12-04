@@ -20138,6 +20138,66 @@ The sheet route costs one foot drop per sheet face, at the joint's middle.
 **docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## boolean port slice 2 as built (12-04): a face a hair past the seam read through its net; a curve ending at a pole
+
+Builder area-boolean, branch `area-boolean-2`. The crowned weld wrap (`scx-weld` `corners::beads_wrap_round_outside_corners_at_any_angle`, a union the pin joins) refused `Unsupported::Nurbs` for four causes in turn; this slice takes the first three.
+
+**1. A procedural face a few ulps past its seam** (`scx-surface` `read.rs` `read_as`, `past_the_seam`). A partial revolution starting on the seam has a rounded-out uv box from about -3.47e-16, past the net's first knot, so `net_over` declined and the face was not read through its net (the edge-face contact refused `NurbsIntersection`). Where a periodic direction's box spans less than the period, pokes past one end, and the net covers the period whole, the box is cut back to the period and the strip cut off is held in the gap: its width rounded up times `|S_u|` (or `|S_v|`) enclosed over the period's other end on the net (`partials_over`), where the same points lie. No constant, no ulp slack. Fixing the rounding at its source was not done: `Ivl` rounds an exact 0 outward to about 2e-300, and the seam's -3.47e-16 comes from the pcurve enclosures through it; changing that is outside this slice (coordinator, 12-04: accepted).
+
+**2. A line ending at a pole** (`scx-surface` `nurbs_hits.rs` `Search::at_pole`). A line out of the wrap's spindle apex, square to its axis, was `Undecided` there: the polar normal turns across the line's tangent over the box, so crossing and touching are not told apart. A point of the curve within `tol` of the sheet still has `|t - s| |B x C'| <= (d + tol) |B|`, so the curve is near the sheet only about the pole parameter; where that stretch holds the curve's end, the meeting is at that end and is one crossing there (certified: the bound is enclosed, and an end meeting is a crossing whichever it is); elsewhere it stays undecided. The pin answers such a line on the surface's NURB (`surface::surface::p8` `Surface::base_global_line_intersect_from`).
+
+**3. The faceface window** (`scx-boolean` `faceface.rs`). Each window handed to the general intersector is cut to one period (`one_period`), as `read_as` reads it, which removed a bogus `Unresolved` against the plane.
+
+**Left (slice 3).** The bead's crown cylinder and the wrap's crown meet tangentially along their shared arc (a side of the bead's patch), and that branch is refused `Uncertified` (`SsiPair`). Ruled 12-04: take the side branch exactly, then trace the rest, as the pin's `add_boundary_curve` does. The weld test stays ignored, naming it.
+
+**Mapping.**
+- `solidcore::surface::surface::p8::Surface::base_global_line_intersect_from` (a line ending at a pole) -> `scx-surface nurbs_hits::Search::at_pole` (whole for this case; the ledger row is already `ported`).
+- read past the seam: no pin function (the pin reads its NURB over any box); scx design, `scx-surface read::past_the_seam`.
+
+**Corpus.** No count row of booleans, fillets, blend_replay, offset_replay, step_replay or cadir_replay moves. Case-cost over every count case (main 0e2f69e0 against this tip, one host): 5210.9 -> 5210.4 Ginstr, ratio 1.000, no case over threshold.
+
+**Tests.** `scx-surface` `nurbs_hits::a_line_out_of_a_cones_apex_square_to_its_axis_crosses_at_its_end`: an exact NURBS cone (two leans, two centres), a line out of the apex square to the axis, over a range ending or starting there: one crossing at the apex (`Undecided` before). `eval_tp::a_revolution_box_a_hair_past_the_seam_is_read_through_its_net`: a revolved quarter circle with its box 3.47e-16 and 1e-12 past `u = 0` is read through its net with a positive strip bound below `2 delta 2 pi r`; 0.01 past is not. `scx-weld` `corners::beads_wrap_round_outside_corners_at_any_angle` stays ignored with its reason updated. None removed.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+## io port slice 9 as built (2026-12-04): exact seam crossings on closed-form pcurves (coordinator's ruling 12-04)
+
+The seam pass reads where a loop crosses a candidate seam line (`crossing`, `crossings`, `blocked`). For uses with a closed-form pcurve it used to read this at 16 samples of the pcurve, just as for the feet polylines. The coordinator ruled that each pcurve kind should get an exact search where its crossing has a closed form or the pcurve is monotone between known turns, and that only the rest should be tagged `SeamWinding`.
+
+- `turns_of(pc, k, lo, hi)` gives the parameters where the coordinate `k` turns. Between them the coordinate is monotone.
+  - A uv line, and an angle line (the arc parameter of an angle linear in `t`, which grows with the angle; its other coordinate is linear), have no turns. The same holds for an angle wave's `u`.
+  - A circle's or an ellipse's coordinates, and an angle wave's `v`, are `m + a cos t + b sin t`. `harmonic` reads `m`, `a` and `b` at `0`, `pi` and `pi/2`. `harmonic_zeros` solves the derivative in closed form.
+  - `chart_turns` handles an `OnChart` pcurve, meaning a 3-D line, circle or ellipse through the chart of a cylinder, cone or sphere, or the `u` of a torus.
+    - Its `u` turns where `x y' - y x'` vanishes. For a line this is a constant. For a conic it is again harmonic, `(a1 b2 - a2 b1) + (a0 b2 - b0 a2) cos t + (b0 a1 - a0 b1) sin t`.
+    - Its `v` on a cylinder or cone is `z`. On a sphere it is the latitude, which is monotone in `z`. Either way it turns where `z'` does.
+    - The roots are moved onto the pcurve's parameter by its increasing `ParamShift`.
+  - Other kinds return `None`: a NURBS pcurve on an analytic face, a parabola or hyperbola, a torus's `v`, and a 3-D curve that is not a line or a conic.
+- `exact_crossings` cuts the use's interval at those turns. It then finds each whole-period level between a piece's end values once, by bisection on the monotone coordinate (60 halvings, the file's existing count). Each point of the use on the line is listed once. With `end` false, the use's last point is left to the next use, so a vertex on the line counts once per loop.
+- `crossing` and `crossings` take the exact list where there is one. `blocked` blocks on any exact crossing inside the seam's span. It also keeps the old near-band sample check, which on a closed-form use only refuses more.
+- `Use::closed(pers)`: the use is exact and has turns in every periodic direction of the face. `seam_face` tags a seam `SeamWinding` when any use is not closed. That covers the feet polylines, as in slice 8, and analytic faces with a pcurve of no such form. The kind's doc in cert.rs now covers both.
+
+**Census** (side-channel instrumentation, removed before the commit). The runs covered `scx-step`, `scx-cadir`, `scx-iges` and `scx-make` (890 tests) and the step replay. 26 seams were added in all, and the step replay adds none.
+- Cylinder: 4, uses AL,AL.
+- Cone: 4, uses AL.
+- Sphere: 2 with no uses, 7 with AL, and 4 with OC,OC (an `OnChart` pair).
+- Torus: 2, uses AL,AL.
+- NURBS: 3, from feet.
+
+Only the 3 NURBS seams owe `SeamWinding`, as in slice 8. No analytic seam case moved to sampled. The 4 sphere `OnChart` seams would have moved, but `chart_turns` keeps them certified. The suites, the step replay and `step_replay_count.txt` are unchanged.
+
+**Cost.** Over the census, 53 `exact_crossings` calls made 1774 pcurve evaluations for the 26 seamed faces: 68 a face on average, 326 at most. The old sampled search did its own 60-step bisection per crossing found. The added work is the harmonic reads (3 or 6 point evaluations a call), two end evaluations a monotone piece, and `blocked`'s exact check of every use.
+
+Tests added (scx-step `assemble::seam::tests`):
+- `a_circle_crossing_twice_between_samples_is_crossed_twice`: a unit circle in uv whose three samples all lie on `v = 0`. The exact search finds both crossings of `v = 1/2` (`pi/6`, `5 pi/6`), while the sample read finds none.
+- `a_harmonic_has_its_closed_form_zeros`: the zeros of `1/2 + cos t` over two turns, none for `2 + cos t` or for zero, and `harmonic`'s coefficients.
+
+Removed: none.
+
+Mapping:
+- `solidcore_step::assembly::seams::Assembly::crossing` -> `scx_step::assemble::seam::exact_crossings` (partial: the pin samples 64 points; scx is exact on closed forms and sampled elsewhere).
+- `Assembly::winding` -> `Assembler::lift` (partial: exact on closed forms, sampled on feet).
+
+**Sampled.** `SeamWinding` (Owed108). The site is unchanged; the condition narrows to uses with no closed form. **Solidcore bugs.** None.
 ## Forms port slice 1 as built (12-04): one Coons net, shared by scx-make and the Forms
 
 Area port (Forms, PF858, research 92), slice 1. Before the Forms port, the Coons net that `scx_make::patch` builds is moved into scx-nurbs-surface. The Forms fill and the brep builder's Coons patch of a loop can then call it, so there is one implementation of it.
@@ -20318,6 +20378,44 @@ The pin's `a_square_bead_straight_between_planes_is_the_planar_bead` needs no po
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## Forms port slice 2 as built (12-04): parameter lines, rim gaps, cages and pipes
+
+Area port (Forms, PF858, research 92), slice 2. It adds the two NURBS helpers the Forms share, and starts the core crate `scx-forms` with the control cages and the pipes. The cage's pipe primitive turns its sections with the pipe sweep's frame transport, so the two come in together.
+
+**Crate.** `scx-forms` sits in layers.txt after scx-surface and before scx-ssi, outside `[family]`. Its dependencies are scx-num, scx-nurbs and scx-nurbs-surface. Its errors are `FormsError`:
+- `Invalid` is the pin's `InvalidInput`;
+- `TooLarge` is the pin's point, face and storage caps;
+- `Exhausted`;
+- `Surface` and `Nurbs` for spline errors;
+- `Num` for the projection's eigensystem;
+- `Interpolation` for the cubic tensor fit.
+
+**Mapping.**
+- `geom::parameter_line::{invalid, check_knots, split_basis, split_knots, basis_bezier, Surface::coefficients, project, charge, extract} -> scx_nurbs_surface::parameter_line::<same>` (whole, over `NurbsSurface<3>` and `NurbsCurve<3>`, with a `Budget` charged the pin's amounts).
+  - `Surface::domain` and `Surface::point` are replaced by the surface's knot vectors and `point`.
+  - `restrict_row` is replaced by `NurbsCurve::trimmed`.
+- `geom::rim_coincidence::{charge, spans, native_spans, insert_native_knot, split, restrict, choose, difference, distance, qualify, rational_rim_gap, rational_rim_to_native_gap, check_tolerance, prove_gap, Interval::{at, unit, square}} -> scx_nurbs_surface::rim_coincidence::<same>` (whole).
+  - The pin's `Interval::{finite, rounded, add, sub, mul, div}` are replaced by `scx_num::interval::Ivl`'s one-ulp operations.
+  - `invalid` and `missing` are replaced by `RimError` and `None`.
+- `geom::form_cage::*` (24 keys: the primitives, `extrusion::*`, `projection::*`) -> `scx_forms::cage::<same>` (whole).
+  - The projection's eigensystem is `scx_num::matrix`'s Jacobi.
+  - Lattice counts are checked conversions.
+  - The face and layer caps are `TooLarge`.
+- `geom::form_pipe::*` (17 keys, with `junction::*` and `sweep::*`) -> `scx_forms::pipe::<same>` (whole).
+  - `sweep::{transport, frames}` are not `scx_surface::frames`. That one is the exact rotation-minimising frame of lines, arcs and helices; these turn a frame between bisector tangents of a sampled polyline, with a closed-loop twist correction.
+- Ops `form_cage::{extrude, displaced, project, validate, build, radial_box, offset_controls, ruled_strip, checked_controls, checked_path, record_cage}` and ops `form_pipe::{prepare_network, outward_port, sweep, length, trim, sample, clearance, budget, path}`: not needed. They convert record coordinates, and the caps they check are checked again by the kernel functions, which are now the public API.
+- Ops `form_cage::fit_cubic_tensor -> scx_forms::cage::fit_cubic_tensor` (whole): the pin's `4..=65` grid check, then `scx_nurbs_surface::fit::interpolate`, whose averaged knots are the pin's `spline_interpolation::cubic_tensor`'s.
+- Ops `form_pipe::append_junction` is replaced: `pipe::junction::Port` carries `(id, point)` pairs, and `append_geometry` checks the ids against the cage.
+
+**Tests.** All of the pin's tests are ported.
+- parameter_line: 2 from the pin, and 2 new (a rational line across knots stays on the surface; `basis_bezier` of a hat).
+- rim_coincidence: all 4. The IEEE-neighbour test now reads `Ivl::outward_ulp`. The pin's degree-0 case cannot be built with a `KnotVector`.
+- cage: 10 from the pin.
+- `cubic_tensor_reproduces_an_affine_patch_and_keeps_axis_order`, from `spline_interpolation`.
+- pipe: 3 from the pin, and 2 new (open and closed sweeps count their caps and close their frames; a three-way junction reuses each branch rim).
+- Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
 ## blend-feet port slice 12 as built (2026-12-04): the tee of two tubes (PF118's #25586, #23874)
 
 **What.** #25586 in the pin made a foot solve that does not converge count as "no toe at the leg" wherever the face's section is proved not to reach the leg (`FootBlend::decided`, `reach_below`). Slice 1 ported both functions to `scx_weld::foot::size`. Their tests stand on a branch tube united with a main tube, and scx-weld had no such body. This slice ports those tests and the stitch test that uses the same tee. No code changes.
@@ -20394,3 +20492,29 @@ The branch's leg 45 (`ToeOffFace` room 40, where the pin gives `NoToeAtLeg`) and
 
 **Sampled.** None. **Solidcore bugs.** None.
 **Corpora, cost.** New entry points only; no route changes. **Sampled.** None. **Solidcore bugs.** None.
+
+## Forms port slice 3 as built (12-04): curves, subdivision and guide curves
+
+Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the curve-control geometry tests and their certified chord sampling, the Catmull–Clark step of an editable cage, and the exact Bézier pieces of native guide curves.
+
+**Crate.** `scx-forms` now also depends on scx-curve (guide curves take scx's `Curve` and its exact NURBS form). `FormsError` gains `Coons`, for the swept strip's net. The cage's private `unit` is now `curves::segment_direction`, with the same `1e-9` cut off.
+
+**Mapping.**
+- `geom::form_curves::*` (22 keys) -> `scx_forms::curves::<same>` (whole).
+  - `guide_frame` is a duplicate of `scx_num::affine_fit::frame` (the same `1e-9` cut off).
+  - Positions are `Point3`, the pin's `Transform` is `Affine`, a fitted station is evaluated on a `NurbsSurface`, and a swept strip trims a `NurbsCurve` into a `NurbsSurface`.
+- `geom::form_curves::sampling::{chord_samples, Span::bezier, euclidean, point, near_chord} -> scx_forms::curves::{chord_samples, sampling::<same>}` (whole). The spline is a `NurbsCurve`; the pin's outward `Interval` is `Ivl`.
+- `geom::form_subdivision::*` (14 keys) -> `scx_forms::subdivision::<same>` (whole). `bad` is replaced by the crate's `error::invalid`, and the budget refusals are `TooLarge`.
+- `eval::form_guide_curves::{source_curve, spline_record, restrict_spline, bezier_pieces} -> scx_forms::guide_curves::<same>` (whole). `spend` is replaced by a `Budget` charge (`curves::charge`), charged the pin's amounts.
+- Ops `form_curves::*` (23 keys), `form_subdivision::*` (13) and `form_guide_curves::source_curve`: not needed. They convert record types. Their guards are checked again in the kernel ports:
+  - the rim phase's 256 edges (`MAX_RIM`);
+  - the step's point and face budget;
+  - the trim wall's `2..=1_000_000` stations;
+  - the guide source's `MAX_CONTROLS`.
+  scx's `Curve` has no procedural intersection kind, so the ops refusal of one has nothing to refuse.
+
+**Tests.** All of the pin's tests are ported: curves 5, sampling 2, subdivision 6, guide curves 1. One is new: a swept strip's rows are the two translated copies. The subdivision fixture builds its cube with `cage::build`. Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
+
+**Sampled.** None. **Solidcore bugs.** None.
