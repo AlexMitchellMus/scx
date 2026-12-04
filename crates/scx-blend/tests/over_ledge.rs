@@ -432,3 +432,23 @@ fn a_ledge_round_wider_than_the_base_where_the_pin_finds_no_room() {
         }
     }
 }
+
+/// Row `PF1007`: the wall leaning out over the ledge (lean -1), its round 1 and the ledge's 3.
+/// The ledge round's rail on the front face ends at the wall's foot, a vertex where it crosses
+/// two edges of its face at once: the ledge's top and the wall's face. Which one it crosses first
+/// is not decided by the bounds, and was decided by rounding, so the pair was built upright and
+/// refused turned or mirrored (`TooLarge`). Now the rail leaves past the end face's corner,
+/// onto the wall's face, wherever the part is placed: the pin's volume and counts, in both
+/// orders.
+#[test]
+fn a_ledge_rail_through_the_leaning_walls_foot() {
+    let pin = 9_291.670_003_146_664;
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let out = both([WALL, BASE, -1.0], [1.0, 3.0], &map);
+        let out = out.unwrap_or_else(|e| panic!("{}: {e:?}", map.name));
+        sound(&out);
+        let v = vol(&out);
+        assert!((v - pin).abs() <= 1e-11 * pin, "{} {v}", map.name);
+        assert_eq!(counts(&out), [10, 24, 16], "{}", map.name);
+    }
+}

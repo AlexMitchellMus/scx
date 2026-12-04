@@ -362,6 +362,37 @@ fn a_cylinder_cut_into_lunes_merges_its_wall() {
     }
 }
 
+#[test]
+fn the_asked_edge_goes_and_the_far_twin_stays_as_the_seam() {
+    // The generated cylinder's wall in two lunes: they share two lines, one in step in the
+    // wall's uv and one a whole turn apart. Whichever of the two is asked goes, and the other
+    // stays as the merged wall's seam, as the pin takes one edge out and keeps the other edge
+    // between the two faces as the seam.
+    let shared = |d: &Draft| -> Vec<EdgeId> {
+        d.edges()
+            .filter(|e| {
+                let faces: BTreeSet<_> = e.fins().map(|f| f.face).collect();
+                faces.len() == 2
+                    && faces
+                        .iter()
+                        .all(|&f| !matches!(d.face(f).unwrap().surface(), Surface::Plane(_)))
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let lines = shared(&generate(Kind::Cylinder, 3, 2).unwrap().draft);
+    assert_eq!(lines.len(), 2);
+    for (asked, far) in [(lines[0], lines[1]), (lines[1], lines[0])] {
+        let mut d = generate(Kind::Cylinder, 3, 2).unwrap().draft;
+        let m = d.merge_faces_across(asked, &none(), &doc()).unwrap();
+        assert_eq!(m.removed, vec![asked]);
+        assert!(d.edge(asked).is_none() && d.edge(far).is_some());
+        assert_eq!(d.edge(far).unwrap().fins().len(), 2);
+        assert!(d.edge(far).unwrap().fins().all(|f| f.face == m.survivor));
+        checked(&d);
+    }
+}
+
 /// Gives all the faces at a pole one collapsed edge, as a face split at its pole has: each
 /// generated lune has its own.
 fn share_poles(d: &mut Draft) {

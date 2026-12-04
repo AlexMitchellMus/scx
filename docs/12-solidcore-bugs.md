@@ -288,7 +288,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: the boxes' overlap, from their intervals. For c9bc, a - b is 7.6e-6 mm³ and b - a is 3.333e-4 mm³, a slab 1e-5 thick on b's far x face. For dbdf, a - b is 3.346e-4 mm³, a slab 1e-5 thick, and b - a is 2.2e-8 mm³.
 - solidcore: both differences, in both cases, come back empty with no error, so the slab is lost. Its union and its common each return the first operand, the same body for both operations (c9bc: 68.943419771742 with a first, 68.943745519751 with b first). These are within the resolution times the area (1.1e-3), so they are right to the stated accuracy.
 - scx: the union and the common in either order build one box within 7.6e-6 of the truth, with a clean check. The differences are refused, `ThinnerThanResolution`: a solid thinner than the resolution would be lost (research 74 §106 `MR1q`, research 88 `BB1`).
-- Evidence: `crates/scx-boolean/tests/boxes_a_hair_apart.rs`, `blocks_a_hair_apart_unite_and_meet_within_the_resolution`; research 88, "PF941 slice 1 as built".
+- Also: `-b2a6bedeadac7d2e` (b at (1e-6, 5e-8, -1e-7); a - b is 1.647e-4 mm³, b - a is 2.0e-6 mm³) and `-fc7ea200423beafb` (b at (-1e-8, -1e-8, 0); a - b is 2.274e-4 mm³, b - a is 5.1e-7 mm³). solidcore returns empty differences there too, and the first operand for the union and the common. scx refuses all six results of each (`Trace`, a known refusal; research 88, "PF941 slice 2").
+- Evidence: `crates/scx-boolean/tests/boxes_a_hair_apart.rs`, `blocks_a_hair_apart_unite_and_meet_within_the_resolution` and `blocks_apart_by_the_resolution_itself_are_known_refusals`; research 88, "PF941 slice 1 as built" and "PF941 slice 2".
 - Seen: current pin.
 
 ### `thin-lens-intersection-empty`
@@ -1160,7 +1161,7 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 ### `oblique-g2-corner-weight`
 
-**A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°, and solidcore gives every edge the first one's weight. Volumes: solidcore 4731.954, scx 4725.954. Needed: a volume from neither. Evidence: `fillets_count.txt`. Current pin.
+**A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°. The shared weight (every edge given the first one's) was seen only in the recorder's `blend_setback_open` op, whose engine error the case file records. The `blend_ordered` path the difftest runs builds the exact sections, as scx does: since PF911 scx's three runs take off r²(cot(φ/2) − (π−φ)/2) for their own angles (to 5e-9), and its volume, 4731.954354, agrees with solidcore's to 5e-7. That the `blend_ordered` path is sound is inference from that agreement, not a truth of the corner patch, which is open (PF1011). Evidence: `fillets_count.txt`; research 88, "PF911 as built". Current pin.
 
 ### `tray-fillet-volume-low`
 

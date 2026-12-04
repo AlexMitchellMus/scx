@@ -12,7 +12,7 @@
 // The operands' geometry and the truth the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -187,6 +187,70 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
                 ),
                 "{e:?}"
             );
+        }
+    }
+}
+
+/// Two axis-aligned blocks with one pair of faces apart by the resolution itself:
+/// 9.9999999997612e-6 in x (`near-coincident-boxes-b2a6bedeadac7d2e`), and
+/// 1.0000000000126e-5 in y (`-fc7ea200423beafb`). The other pairs are 1e-7 or less apart
+/// (`PF941`). These are known refusals, and this test pins them. The pair stage takes the near
+/// faces as coincident, but a corner of one block lies 1.00025e-5 from the other block's
+/// corner and edge, just past the reach, so the merge keeps them apart. The edge from that
+/// corner then lies on the other block's face 1e-5 inside its edge, and the face is cut twice
+/// beside that edge (`Trace`). Reading that edge as the edge it lies along, because its face
+/// is coincident with that edge's other face, leaves the corner off the edge (`Piece`).
+/// Closing it needs the merge to join the two corners from the pairs' decisions, so it waits
+/// for its own row. The truths: b2a6 common 62.70198839028115, union 62.70215507700043; fc7e
+/// common 69.28123882986952, union 69.28146676592175 (the intervals' overlap). solidcore
+/// returns the first operand for the union and the common, within the resolution times the
+/// area, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
+#[test]
+fn blocks_apart_by_the_resolution_itself_are_known_refusals() {
+    let cases: [([f64; 3], [f64; 3], [f64; 3]); 2] = [
+        (
+            [
+                4.266_370_500_267_566,
+                4.757_442_155_656_715,
+                3.089_230_894_641_030_3,
+            ],
+            [1e-6, 5e-8, -1e-7],
+            [
+                4.266_359_500_267_566_5,
+                4.757_442_005_656_715,
+                3.089_230_944_641_03,
+            ],
+        ),
+        (
+            [
+                4.989_097_128_086_222,
+                3.046_264_560_839_283_3,
+                4.558_558_090_491_873,
+            ],
+            [-1e-8, -1e-8, 0.0],
+            [
+                4.989_097_148_086_222,
+                3.046_254_570_839_283,
+                4.558_558_090_491_873,
+            ],
+        ),
+    ];
+    let doc = Document::default();
+    for (sa, ob, sb) in cases {
+        let fa = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let fb = Frame::new(Point3::new(ob[0], ob[1], ob[2]), Vec3::Z, Vec3::X).unwrap();
+        let blk = |f: &Frame, s: [f64; 3]| block(f, s.map(Length::from_mm), &doc).unwrap().body;
+        let (a, b) = (blk(&fa, sa), blk(&fb, sb));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let e = boolean(x, y, op, &mut cx).map(|_| ()).unwrap_err();
+                assert!(
+                    matches!(e, BooleanError::Defect(BooleanDefect::Trace { .. })),
+                    "{op:?}: {e:?}"
+                );
+            }
         }
     }
 }
