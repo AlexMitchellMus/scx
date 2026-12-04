@@ -14,6 +14,7 @@ mod continuity;
 mod convex_along;
 mod curvature;
 mod curve_on_face;
+mod edge_chain;
 mod edge_contacts;
 mod face_chain;
 mod face_reads;

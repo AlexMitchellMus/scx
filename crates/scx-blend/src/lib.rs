@@ -98,6 +98,7 @@ mod law_split;
 mod leave;
 mod mixed;
 mod on_edge;
+mod open_corners;
 mod overflow;
 mod own_splits;
 mod plan;
@@ -133,6 +134,7 @@ pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
     mixed_vertices,
 };
+pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
