@@ -39,11 +39,13 @@
 pub mod arc_length;
 mod basis;
 pub mod bezier;
+pub mod circle_deviation;
 mod coarse;
 mod compatible;
 mod curve;
 mod curves;
 pub mod deviation;
+mod embed;
 mod error;
 mod eval_over;
 mod extend;

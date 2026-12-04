@@ -73,6 +73,7 @@ mod gordon;
 mod hermite;
 mod join;
 mod n_sided;
+mod weighted;
 
 #[cfg(test)]
 mod tests;
@@ -363,6 +364,15 @@ pub enum PatchRefusal {
     /// A Gordon curve's crossings are not in the order of the other family, either way (the
     /// u-curves counted first, then the v-curves).
     Order(usize),
+    /// A network with more than one curve collapsed to a point, or one in each family (the
+    /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
+    PointMisplaced,
+    /// A curve of a network collapsed to a point that is not the first or last of its family
+    /// (the pin's `PointInside`): the curve.
+    PointInside(usize),
+    /// A held curve of a network collapsed to a point (the pin's `PointConditioned`): a point
+    /// has no edge to hold against.
+    PointHeld(usize),
     /// [`n_sided_tangent`] given a different number of neighbours than sides.
     Neighbours {
         /// The sides.
@@ -411,6 +421,17 @@ pub enum PatchRefusal {
     CrossCurvature {
         /// The cross curve.
         curve: usize,
+    },
+    /// Where held curves of both families meet, their faces have no common tangent plane:
+    /// their normals are more than 0.0175 rad apart (the pin's `CreasedCorner`, #23840), so no
+    /// surface is tangent to both.
+    CreasedCorner {
+        /// The held u-curve.
+        u: usize,
+        /// The held v-curve.
+        v: usize,
+        /// The angle between the two tangent planes, in degrees.
+        degrees: f64,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached.
@@ -489,6 +510,18 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
+    /// Held curves of both families, where one is held G2 (the pin's `CurvatureBothWays`:
+    /// the corners of G2 on both are not built).
+    CurvatureBothWays,
+    /// With held curves of both families, the weighted residuals do not fit within the
+    /// tolerances in 512 more breaks a direction (the pin's `CornerNotFitted`): the corner
+    /// nearest the worst misfit.
+    CornerFit {
+        /// The held u-curve there.
+        u: usize,
+        /// The held v-curve there.
+        v: usize,
+    },
     /// A curve of [`coons_bicubic`] is rational (the pin's too: a derivative across a
     /// rational side is not the homogeneous derivative the blend needs).
     Rational(CoonsCurve),
@@ -556,6 +589,9 @@ impl PatchError {
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
             Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
+            Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
+            Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",
             Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
             Self::Refused(PatchRefusal::Neighbours { .. }) => "patch_neighbour_count",
             Self::Refused(PatchRefusal::Neighbour(_)) => "patch_neighbour",
@@ -566,6 +602,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::TurnsBack { .. }) => "patch_held_turns_back",
             Self::Refused(PatchRefusal::CrossNotTangent { .. }) => "patch_cross_not_tangent",
             Self::Refused(PatchRefusal::CrossCurvature { .. }) => "patch_cross_curvature",
+            Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -580,6 +617,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
+            Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
+            Self::Unsupported(PatchUnsupported::CornerFit { .. }) => "patch_held_corner_fit",
             Self::Unsupported(PatchUnsupported::Rational(_)) => "patch_coons_rational",
             Self::Unsupported(PatchUnsupported::RationalAcross) => "patch_across_rational",
             Self::Unsupported(PatchUnsupported::Kinked) => "patch_cross_kink",

@@ -120,7 +120,15 @@ pub fn offset_faces(
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. },
             )))),
-        ) => Err(crate::closes::named(body, asks, cx).unwrap_or(e)),
+        ) => {
+            let found = match &e {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+                    faces.as_slice()
+                }
+                _ => &[],
+            };
+            Err(crate::closes::named(body, asks, found, cx).unwrap_or(e))
+        }
         made => made,
     }
 }
