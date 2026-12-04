@@ -208,6 +208,7 @@ tags! {
         VanishingNet = 98, "vanishing_net";
         ConvexFill = 107, "convex_fill";
         SeamWinding = 108, "seam_winding";
+        CoonsFold = 109, "coons_fold";
         GuidedFit = 110, "guided_fit";
         FilletRibs = 121, "fillet_ribs";
     }
@@ -398,6 +399,7 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
                 Owed::TraceContraction => OwedKind::TraceContraction,
                 Owed::ProjectFit => OwedKind::ProjectFit,
                 Owed::BoundaryContinuity => OwedKind::BoundaryContinuity,
+                Owed::CoonsFold => OwedKind::CoonsFold,
                 Owed::SurfaceClosure => OwedKind::SurfaceClosure,
                 Owed::ThreeTwoRib => OwedKind::ThreeTwoRib,
                 Owed::GeodesicOffset => OwedKind::GeodesicOffset,
@@ -668,6 +670,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
                 OwedKind::TraceContraction => Owed::TraceContraction,
                 OwedKind::ProjectFit => Owed::ProjectFit,
                 OwedKind::BoundaryContinuity => Owed::BoundaryContinuity,
+                OwedKind::CoonsFold => Owed::CoonsFold,
                 OwedKind::SurfaceClosure => Owed::SurfaceClosure,
                 OwedKind::ThreeTwoRib => Owed::ThreeTwoRib,
                 OwedKind::GeodesicOffset => Owed::GeodesicOffset,

@@ -358,6 +358,13 @@ pub enum Owed {
     /// between the surface's and the face's normals (and on their normal curvatures across)
     /// along the whole edge.
     BoundaryContinuity,
+    /// The no-fold verdict of a plane face's Coons spline (the pin's kernel
+    /// `topology::brep::sheet::face_spline_sheet`, `scx_make::editable_sheet`): the patch of
+    /// the face's edges is exact and lies in the face's plane, but that it faces the face's
+    /// way everywhere is checked at a 5 by 5 grid inside its box only. Owed: a proof that its
+    /// normal faces the face's way at every point of the box (the sign of the Jacobian of the
+    /// patch in the plane, from its Bernstein coefficients).
+    CoonsFold,
     /// A profile swept along a free-form path (row `PT41c`, the pin's
     /// `nurbs::srf_adv::create_sweep_scale` under `sweep_point_path_with`): the path's
     /// rotation-minimising frame is integrated by double reflection between samples (the
@@ -601,7 +608,7 @@ pub enum Owed {
 
 impl Owed {
     /// Every kind, in order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::RibTrace,
         Self::OverflowNotLine,
         Self::SetbackNotPlanar,
@@ -626,6 +633,7 @@ impl Owed {
         Self::SurfaceCover,
         Self::HelixTilt,
         Self::BoundaryContinuity,
+        Self::CoonsFold,
         Self::PathSkin,
         Self::SurfaceClosure,
         Self::ThreeTwoRib,
@@ -683,6 +691,7 @@ impl Owed {
             Self::SurfaceCover => "SurfaceCover",
             Self::HelixTilt => "HelixTilt",
             Self::BoundaryContinuity => "BoundaryContinuity",
+            Self::CoonsFold => "CoonsFold",
             Self::PathSkin => "PathSkin",
             Self::SurfaceClosure => "SurfaceClosure",
             Self::ThreeTwoRib => "ThreeTwoRib",
@@ -770,6 +779,7 @@ impl Owed {
             }
             Self::HelixTilt => "crates/kernel/src/helix.rs::helix_profile",
             Self::BoundaryContinuity => "solidcore::nurbs::network::network_surface",
+            Self::CoonsFold => "solidcore::topology::brep::sheet::face_spline_sheet",
             Self::PathSkin => "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced",
             Self::SurfaceClosure => "solidcore::surface::surface::p7::base_is_closed",
             Self::ThreeTwoRib => {
