@@ -14461,7 +14461,11 @@ The stray vertices of the stepped boss, the part of PF740 and PF605 that is not 
 
 **Cause.** Two tops up to a resolution (1e-5) apart are joined to one. An edge of the joined top that came from the other height is then up to a resolution off its plane and has no exact pcurve. `join_edges` removes a vertex in the middle of a straight run, but `apply_join` wrote the whole face again with exact pcurves, so it was refused (`NeedsFit`) for an edge the join does not touch, and the vertex stayed.
 
-**Fix.** The rewrite starts from what the face holds: `Draft::kept_uses` (new, `scx-brep/src/pcurve.rs`) takes each curve use's pcurve, interval and recorded bound as they are, and `apply_join` resolves only the joined edge's uses. `join_edges` changes no face's surface, so a kept pcurve is always kept on the surface it was made for, and its bound is carried unchanged. A pole's use is still made from its neighbours. No limit moved.
+**Fix.** A join rewrites a face from its kept uses (`Draft::kept_uses`, new, `scx-brep/src/pcurve.rs`), seeded once per face before the kept edge takes the joined curve: every use exact, as before, where the exact writer has each one; else, for the whole face, the pcurves, intervals and recorded bounds it holds, as they are. `apply_join` then resolves only the joined edge's uses. `join_edges` changes no face's surface, so a kept pcurve is always kept on the surface it was made for, and its bound is carried unchanged. A pole's use is still made from its neighbours. No limit moved.
+
+A refused join puts the pieces' uses back (`KeptUses::take` and `put_back`): dropping them, as the first version of this did, left the next join on the face without an exact pcurve for the piece, and every later join there was refused (a flat-root coil cut on a rod, `pin_move_2b`, failed the body check).
+
+A join is also refused where the joined edge's exact pcurve turns further round its surface than the body check follows (`PcurveWriteError::ManyTurns`, Unsupported, from the check's own samples: `check::jumps`). With held pcurves a thread's crest, cut once a turn by the rod's seam, otherwise ran on across the seam into one edge of many turns, which the check refuses as a period jump. That coil cut is now 16 faces, 43 edges and 29 vertices (main: 16, 228, 214), the same volume to 4e-12, and its test asserts the counts.
 
 **The stepped boss**, two bosses side by side on a slab, one a step higher, 576 rows: steps about 0.5, 1 and 2 resolutions and 1e-12 to 1e-2 either side of each, upright and turned, high or low first, operands swapped (`zone_apart.rs`, `a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run`).
 
@@ -14471,16 +14475,24 @@ The stray vertices of the stepped boss, the part of PF740 and PF605 that is not 
 
 **Where the pin is better.** At a step of one resolution the pin keeps two tops and its volumes are exact. Ours joins them, and is off by up to 4e-5 mm^3: 1e-8 of the solid and 2 to 3e-8 of its shells. The pin's own test allows 1e-8, so ours does not meet it. `a_boss_stepped_by_the_zone_stays_solid` runs now (it was ignored), but held to the step times the area that moves, not to the pin's 1e-8. Where we join is not moved (ruled 12-04).
 
-**What else changes.** Nothing recorded: the booleans and offset count files, recorded again on this branch, are the same to the byte, and no case of the fillets, booleans or blend_replay corpora changes between built and refused.
+**What else changes.** The booleans and offset count files, recorded again on this branch, are the same to the byte. One corpus body changes topology: `booleans/21687-insert-intersect-chamfered-block-corner#7`, 8 faces, 19 edges, 13 vertices on main, 8, 18, 12 here (a vertex inside a straight run gone; its volume line is unchanged). Every other body of the booleans corpus has the same counts and the same kinds of pcurve.
 
-**Cost**, instructions of the release difftest, main 38ef27c45 against the branch on it, less the process's fixed cost:
+**Cost**, instructions of the release difftest, main 994910ffd against the branch on it (18d666fc7, the code of the tip), less the process's fixed cost:
 
 | corpus | cases | main | here | ratio |
 |---|---|---|---|---|
-| booleans | 353 | 5582.8G | 5572.9G | 0.998 |
-| fillets | 332 | 2380.0G | 2380.0G | 1.000 |
-| blend_replay | 295 | 759.8G | 759.8G | 1.000 |
+| all three | 980 | 9052.5G | 9051.6G | 1.000 |
 
-scx-boolean's own tests, the new ones aside: 23918.8G and 23918.3G. 18 cases were over +0.5% in a single run. Run again, the least of five a side, 17 are at or under main. The last is `001-coincident-face-join`, +0.9%: 0.2M instructions, where the fixed cost of the two processes differs by 0.4M.
+scx-boolean's own tests: 23920.5G and 23921.4G (+0.004%). `t_slice` and `t_slice7`: 4 of 4 pass. Five booleans cases were over +0.5% in a single run; run again, the least of five a side:
+
+| case | main | here | ratio |
+|---|---|---|---|
+| 20691-m1-thread-on-chamfered-1mm-boss | 3892.4M | 3976.7M | 1.022 |
+| 5324-sweep-square-round-closed-path-from-mid-edge | 234.4M | 236.6M | 1.009 |
+| 96-sweep-rectangle-round-a-mitred-corner | 30.7M | 31.0M | 1.009 |
+| 13462-rod-cut-by-two-counter-wound-channel-coils | 1055.8M | 1061.6M | 1.005 |
+| 010-hole-tangent-to-end-face | 36.9M | 37.0M | 1.003 |
+
+20691 is the one over 1%: its body and pcurves are unchanged, and the added work is not traced to one place (a profile shows the volume the harness measures unchanged).
 
 **Sampled.** None new. Solidcore bugs: none.
