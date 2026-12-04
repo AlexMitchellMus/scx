@@ -15910,6 +15910,68 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none added. Solidcore bugs: none.
 
+## PF940 as built (2026-12-04): a cavity's shell kept by a lump, and a strip past a turn (PF957 too)
+
+Nine cases of the conformance suite were refused `Defect(Build)`: the Boolean made a body that its own check refused. They have three causes. Two are fixed here, and the third (an area's sign left undecided) is not. The pin builds all nine, and its volumes agree with the closed forms or with the identities between the three operations.
+
+**A shell kept from the wrong side.** A set of connected faces in the result takes its two shells from its lowest face of `a`. A piece cut out of `a` beside a cavity can have faces of the cavity and none of `a`'s outside. Its void shell was then the cavity's, still in the cavity's void region, although the piece is a lump in the open. Where that was the only set, nothing placed it again, and the body was refused as not nested. Every set's void shell now starts in the outside, as the cell builder's do (`cells.rs`), and `pinch::nest` finds the cavities among several.
+
+The material side had the same fault. The skin of a lump was left in the region it had. With two hollow blocks cut from each other, one piece's shell was a cavity's wall of the operand and another's was its outside, so two skins stood in one solid region. A second skin in a region now gets a region of its own (`pinch::Goes::New`).
+
+**A strip that winds past a turn.** The check refuses a face that covers a place twice across a period. It asked whether some row of the face is wider than the period, and where one was by a hair it let the hair pass if it is within the zone in space. But it measured the hair as the loops' whole span less the period. For a wall winding round a rod, the span is as many turns as it winds, so a hair of 2e-9 to 1.5e-7 of uv at the seam was read as a third of a turn, or as several turns, and refused.
+
+- *What is measured now.* The widest stretch the face covers more than once at any one row, with places a period apart taken as one (`widest_overlap`). It is how far apart the two places are that the face takes for different and that should be one. The span is not that distance, because a strip that winds covers each place once however far it goes.
+- *The zone is the same.* It is the resolution's, in space, read at every sample, and half a period or more is a wrap whatever the points. No tolerance is raised.
+- *What is refused that was not.* The old test looked only at a row's whole width, so it passed a face that covers a place twice with no row a period wide: an arch whose feet stand a period apart. Such a face is now refused. No body of the tests or the corpora is one.
+
+**Seams put on one line.** The projection of a face's edges puts a wiggling seam on one iso line where the check would have refused the face. With the overlap measured right, a torus whose seams wiggle alike a period apart passes as it is. The old width read 8.7e-9 of a period too much there: it was carried to a row's end across a side flat to a billionth. The iso lines are the better form, so the projection now asks only whether the loops span more than a period (`check::past_a_period`), which is also less work. Over the whole workspace's tests no face is changed that was not before.
+
+**What moves.** No count file changes: no row of the booleans, fillets, blend replay or offset replay corpora had a face of this kind. The bodies whose check answers differently, over every test of the workspace, are in the table; all go from refused to accepted.
+
+| Body (`scx-boolean` `tests/algebra.rs`) | Span past a period | Covered twice |
+|---|---|---|
+| `absorption-union` and `absorption-intersection`, cone/torus; `distributivity`, cone/boxA/torus | 0.325 | 3.9e-8 |
+| `absorption-union` and `absorption-intersection`, torus/turned | 0.148 | 3.6e-9 |
+
+These were skipped as `nurbs`, the cause the Boolean names when a NURBS operand's result is refused. The absorption sweep asserts 197 cases now, 193 before, and each holds its law.
+
+| Conformance case | Before | Now | Fixed by |
+|---|---|---|---|
+| `long-chains-6e30ab4eef7a3843`, `-a0f3e2601048fa85`, `-ca61bec171d9a0a8` (common) | `Defect(Build)` | all six operations and the moved common; the identities hold to 5e-11 of 8000 | the shell |
+| `helices-981b33567805cb48` (union) | `Defect(Build)` | the same; 1e-14 | the strip |
+| `far-from-origin-0f8e2893f49dad06` (union) | `Defect(Build)` | the same; 4e-11, the moved common 3e-10 | the strip |
+| `random-chains-164b644cc93a1a1b` (an operand) | `Defect(Build)` | the same; 3e-13 | the strip |
+| `thread-runout-m12-83db98d7527e898a` (union) | `Defect(Build)` | the closed form to 8e-12; its moved common is still refused | the strip |
+| `thread-runout-m8-d45c3ab70dc055d7`, `thread-runout-m12-on-the-cone-64f96d45ab98ef64` (moved common) | `Defect(Build)` | the same | not fixed: the area's sign |
+
+The case PF957 describes is the strip's, so it is closed here.
+
+**Two entries beside them.** The suite's near-parallel boxes `73b2b6c1d7746cfd` are in `docs/12-solidcore-bugs.md` (`near-parallel-boxes-union-and-intersection-swapped`): the truth there is exact rational arithmetic on the twelve planes. The coil `e3ff`, two turns at a pitch a third of its height, is `coil-overlapping-itself`: the pin builds the union of the turns with 30 faces and 82.521678695893, which is `pi (R^2 - r^2)(height + pitch)`. We refuse it, and that is a gap of ours (PF969).
+
+**Tests.** The suite's cases are not copied; each test has its own body and truth.
+
+- `scx-boolean` `tests/cavity_pieces.rs`: a cavity in each operand, a corner of one block through the other's cavity, two hollow blocks, and a round cavity. Both orders and the three operations each, axis-parallel and turned, against counts of unit cells or the closed form, with the lumps counted. Three of the four fail without the change.
+- `scx-boolean` `tests/crossed_cylinders.rs`, `a_rod_ending_inside_another_at_a_slant`: the common against a quadrature over the rod's disc, the other three against it. Refused before.
+- `scx-make` `tests/screw_boolean.rs`, `a_rod_through_a_thread_a_hair_over_a_turn`: 1.001, 1.0058 and 1.02 turns, walls in pieces and joined, four operations against closed forms. Refused before.
+- `scx-brep` `check/geometry.rs`, real wraps: strips overlapping by 0.99 of the zone pass and by 1.01 of it are refused, wound by none to four turns; clear overlaps are refused; the arch is refused; two stretches that meet where sides cross are read as one.
+- `scx-boolean` `tests/corner_ball.rs`: the union of the box and a ball on a face's centre, its axis along the face, was left out as a face that wraps. It already passed before this change, so it is now judged with the others.
+
+**Sampled.** No site. Solidcore bugs: `near-parallel-boxes-union-and-intersection-swapped`; `coil-overlapping-itself` under the differences by choice.
+
+**Cost.** Every case of the fillets, booleans and blend replay corpora, user instructions on one host, main a74784b04 against the branch merged with it: 980 cases, 9360.3G against 9359.0G. No case is over 1.2 of its cost on main, and none refused on both sides is over 1.02.
+
+The operations newly built, one run each in wall time on the same host, the pin's beside them:
+
+| Case | Refused before | Now | Pin |
+|---|---|---|---|
+| `long-chains-6e30ab4eef7a3843`, common | 72 ms | 71 ms | 774 ms |
+| `long-chains-a0f3e2601048fa85`, common | 95 ms | 95 ms | 154 ms |
+| `long-chains-ca61bec171d9a0a8`, common | 1 ms | 1 ms | 43 ms |
+| `helices-981b33567805cb48`, union | 32 ms | 44 ms | 48 ms |
+| `far-from-origin-0f8e2893f49dad06`, union | 91 ms | 88 ms | 165 ms |
+| `thread-runout-m12-83db98d7527e898a`, union | 1119 ms | 860 ms | 1534 ms |
+
+The unions of the first two long chains take 3.2 s and 5.8 s, where the pin takes 0.27 s. They built before this change, at the same cost.
 ## PF123 slice 3 as built (12-04): connectors
 
 **What a caller has now.**
