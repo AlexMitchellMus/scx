@@ -402,7 +402,13 @@ pub enum Owed {
     /// approximation tolerance of each other and of the curve, and the span's tangent turn
     /// within 20 degrees), as no first-order solve places them. Owed: a certified bound of
     /// the branch at the tangency (the zero set's two branches enclosed through the node, or
-    /// the contact line's distance from both surfaces), where no Krawczyk box exists.
+    /// the contact line's distance from both surfaces), where no Krawczyk box exists. On a
+    /// branch proved a tangency a span end is placed by the contact solve instead of the
+    /// crossing solve (row `PF692`, `scx_ssi::general::refit`): the surface points there are
+    /// within a sixteenth of the approximation tolerance of each other as computed. The pin
+    /// places it by `SurfaceIntersector::refine_point`, a crossing solve taken at ten times
+    /// the tolerance on a tangent curve, and judges the span by the same `test_span_accuracy`.
+    /// Owed for it: an enclosure of that gap.
     TangentContact,
     /// A chord of an ellipse arc or a cubic crossing a line or arc again, taken for a touch
     /// at the chord's end (row `PT26d`, the pin's `chord_crossing_from_sampling`, sketch
