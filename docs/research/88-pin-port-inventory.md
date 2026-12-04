@@ -11826,7 +11826,7 @@ Group A of the row: the blends of a sloped basin's rim whose end walls are plane
 - `a_curved_wall_at_the_end_is_not_flattened`: the left wall bulged by 1e-4 stays NURBS.
 - `a_rim_chamfer_past_the_slab_front_is_trimmed`: the pin's `a_sloped_basin_rim_chamfer_past_the_slab_front_is_trimmed` and `a_small_sloped_basin_rim_chamfer_is_unchanged` (WR-635).
 - `rounds_on_walls_that_lean_differently_fill_the_gap_at_the_corner`: the pin's `sloped_basin_rim_rounds_fill_the_mitre_gap` (WR-644).
-- WR-644's `sloped_basin_rim_chamfers_fill_the_mitre_gap`: its 4 mm rim is the fourth case; its 1 mm rim is group B's, not ported yet. `an_equal_slope_basin_needs_no_gap` is the corpus row 1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5.
+- WR-644's `sloped_basin_rim_chamfers_fill_the_mitre_gap`: its 4 mm rim is the fourth case; its 1 mm rim is group B's, ported by PF837. `an_equal_slope_basin_needs_no_gap` is the corpus row 1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5.
 - `a_rail_resting_on_another_edge_ends_there`: the chamfer 2 and 1.01 zones under the rim's width (the strip of rim is real and kept), and 0.99 under, at, 0.99 over and 2 over; as it is, scaled, turned and mirrored; by counts and volume. The counts are exact on every copy since PF904. Built 2 past or refused `Crease`.
 - `a_rail_beside_an_edge_that_is_not_there_is_not_resting`: a block on the slab's front from x 10 to 90 (the front edge runs beside none of the rail, which is traced as on a wide rim), 10 to 50 and 30 to 60 (beside a part of it, which leaves no strip), by counts and volume.
 - `a_rail_resting_beside_a_second_blended_edge_is_refused_in_either_order`: with the next or the back rim edge the as-wide chamfer is refused `blend_corner` or `blend_unrolled`, the same both ways round.
@@ -11853,7 +11853,7 @@ None removed.
 - scx-blend's tests that main has: 4545.65 to 4543.98. The new ones added 368, read before their last assertions were put in.
 
 **Open.**
-- Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`). PF836 builds the two whose walls lean alike; the other three are PF837's.
+- Group B, five cases: two rounds that leave their faces and meet at a corner (`Interacts`, and for walls that lean differently `NotMirror`). PF836 builds the two whose walls lean alike; PF837 builds the other three.
 - The transformed corpus, which is not in the gate (PF838). The three 1 mm rim cases were reported here to hold far; measured again on main with this merged (536c5fb64), all three are refused `blend_crease` far, and what changed was not looked for. Mirrored, the as-wide chamfer keeps two pairs of collinear pieces unjoined (PF904), and so do `1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim#3` and `1080-fillet-sloped-basin-1-mm-rim-r4#3`, which main built before. PF904 joins those pieces: the three mirrored copies hold.
 - A rail 1.5 zones past the slab's front edge is refused `blend_crease`; the pin builds it, 12/28/18 and 144511.670306 (PF838).
 - The crease trim's own face replacement does not use `kept_lines`. PF838 does that.
@@ -16595,3 +16595,55 @@ A loft whose first try builds runs the code it ran before (the way is one compar
 **Tests.** `crates/scx-make/tests/loft_back.rs`, new: the dish (three ways and as runs), square ends from either end, a guided dish refused by name, be02ce1d3175b30b, the two sound hollows, 6ef578551aac7049 and the squares refused both ways. Not portable: the pin has no test of these.
 
 **Sampled.** No site. Solidcore bugs: `loft-crosses-its-own-end`, extended.
+
+## PF837 as built (2026-12-04): corners of unequal walls
+
+The other three cases of PF835's group B: blends off the 1 mm rim whose walls lean differently at the corner they share.
+
+**Was.** A round off its face is cut away as its own region, ending at a shared corner on the plane that mirrors one round onto the other. Where the walls lean differently there is none (`NotMirror`).
+
+**Now** (`crease.rs`, `uneven`, `Gap`, `with_gaps`).
+- *The truth there.* Past both walls the body loses what both blends take (the cases' own closed form; the pin's mitre gap, WR-644). Beside it each blend stops on the other's wall.
+- *Each region* ends on the neighbour's wall plane, and past it fills its part of the gap: its own section's prism, in the neighbour's section's wedge, on its own side of one plane `M`. The wedge reaches as far as the two prisms can meet. With `s` the longest foot and `a` the angle between the edges, a point of both is within `3 s / sin a` of the corner along either edge.
+- *`M` holds the crossing.*
+  - Two rounds of one radius whose axes meet: two equal cylinders cross in the two planes through the point where the axes meet, square to the axes' plane, that halve their directions. The one taken has the normal `d1 - d2`, the edges' directions away from the corner, so the edges' order and a turn of the body do not matter.
+  - Two chamfers: the plane of the two chamfer planes' crossing line and the corner. Both chamfers are planes, so the line is all of the crossing.
+- *Everything else keeps its refusal.* Two rounds of unequal radii and a round with a chamfer are refused before a plane is looked for (`ViaSetback`, `UnequalSizes` and `Section`). Axes that pass each other by more than the tolerance are `NotMirror`; with one radius and one shared flat face the axes are at one height, so no body was found that gets there.
+- *Apart.* The two regions of such a corner are apart outside the gap, since each is on the far side of the other's wall, and `M` is between them inside it. Any other two are proved apart as in PF836, with the gap's parts in their heights.
+- *A rail that runs out* (`RunsOut`) at a corner where its face turns back ends on the end face continued (`runs_into`; the pin's `make_extension_face`). Only where the plan has the rail run out, which was refused before. The first draft did so at every end on an end face, and lost ten `18823-chain-and-wall-window-*-bands-apart#3` rows: the round run on past its end face there is cut short, and the next pass no longer finds the other chain's edges.
+
+**Rows.** Three move, from refused to built, `Certified`, with the pin's counts and area; the volume is the closed form's (the opening's section swept and clipped at each corner's plane) and the integrated one's, both to 1e-9:
+
+| case | was | faces/edges/vertices | volume | area (the pin's) |
+|---|---|---|---|---|
+| `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges#3` | `setback NotPlanar` | 13/33/22 | 144461.196347891 | 23461.0358752395 |
+| `1080-fillet-sloped-basin-1-mm-rim-r4-4-edges#3` | `setback NotPlanar` | 15/37/24 | 144347.325817682 | 23405.9387292446 |
+| `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges#3` | `BL9: blend_corner Turn` | 13/33/22 | 144372.054184239 | 23423.2535640644 |
+
+No other row of fillets, blend_replay, offset or cadir moves. None of the three is among pf840's moved rows. In the transformed sweep (not in the gate) the far copies of the two r4 fillets are refused, as main refused them in place: listed known under PF839.
+
+**Tests** (`crates/scx-blend/tests/basin_walls.rs`). Each is valid and owes nothing.
+- `rounds_wider_than_the_rim_fill_the_gap_at_uneven_corners`: the three cases on both makes of the basin, in place, turned and mirrored, in both edge orders: the volume integrated from the section (1e-9), the pin's area (1e-7) and its counts. Holds the 1 mm half of the pin's `sloped_basin_rim_chamfers_fill_the_mitre_gap` (WR-644); PF835 holds the 4 mm half.
+- `rounds_that_fill_an_uneven_corner_are_tangent_along_their_contact_lines`: the pin's `sloped_basin_two_edges` and `sloped_basin_four_edges` (#2947).
+- `rounds_fill_the_gap_at_acute_and_obtuse_uneven_corners`: a basin not in the corpus, its four walls leaning differently, corners of 40 and 130 degrees, rounds and chamfers on two and three edges, the same ways round; the volume integrated from the opening clipped at each depth (1e-8). The first draft's wedge was three sizes long whatever the angle. It is now as long as the bound above.
+- `unlike_blends_at_an_uneven_corner_are_refused`, in either order.
+- `rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin`: the r0.5 rounds on all four edges, in place and a million millimetres out, on both makes.
+- `a_rail_resting_with_a_second_blended_edge_is_built` replaces `a_rail_resting_beside_a_second_blended_edge_is_refused_in_either_order`: those chamfers, as wide as the rim, were refused and are now built to their closed form.
+
+**Sampled.** No site. Solidcore bugs: none.
+
+**Open.**
+- Far out the gap's Booleans do not always finish. From about 1e5 mm the region of a round at such a corner is not certified against a plane it is all but tangent to (`SsiPair`, `Uncertified`), or a section is left loose (`LooseSection`). There the corner answers its refusal from before, `NotMirror`, so the routes that took that refusal still do. The r4 fillets far out are refused by name as on main (`NotMirror`, `NotPlanar`). `1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges`, which fits the rim and which the run-out at the end face (BL23) builds, holds at 1e6 as before (`rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin`; a draft without the fallback lost it). The chamfers and every case hold at 1e4, the volume within 1e-9 of it in place. No wrong body was seen.
+
+**Cost.** User instructions in G, release, one core, best of three, the operation alone; before is main, where these three cases were refused.
+
+| case | pin | before (refused) | here | here to the pin |
+|---|---|---|---|---|
+| fillet r4, two edges | 1.2452 | 0.1299 | 0.1829 | 0.15 |
+| fillet r4, four edges | 1.0659 | 0.3519 | 0.4716 | 0.44 |
+| 5835 chamfer 2, 1 mm rim, two edges | 1.0106 | 0.1737 | 0.2090 | 0.21 |
+| equal slope, chamfer loop 2 | 1.0391 | 0.5003 | 0.5002 | 0.48 |
+| equal slope, fillet loop 4 | 0.8912 | 0.4327 | 0.4327 | 0.49 |
+
+- The corpora, one run each, before to here: fillets 2183.09 to 2183.37, blend_replay 644.59 to 644.60, offset 20.539 to 20.539, cadir 6.8452 to 6.8451.
+- scx-blend's tests, debug, one run: the unit tests 9.942 to 9.941; `all` 5660.7 to 5690.5 (0.5%), with five tests more.
