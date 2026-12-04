@@ -435,3 +435,41 @@ fn bad_asks_by_a_distance_are_refused() {
         extend_by_distance(&plane, dom, Boundary::UMax, 0.5, ContinueAs::Natural).unwrap_err();
     assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
 }
+
+/// A quarter of the circle of radius 2 about the z axis as a rational quadratic along u,
+/// extruded along z over `[0, 1]` in v (the pin's `quarter`).
+fn quarter() -> Surface {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let points = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Ported from the pin (`a_circle_continues_on_itself_and_mirrors_tangent_and_curvature_continuous`,
+/// its Natural part; row PF1036): the rational quarter circle continued by an arc of 1 stays on
+/// the circle and ends at angle 90 degrees + 0.5 radians, the length across met to `1e-9` of
+/// the distance. The pin's Tangent and Curvature parts wait for those continuations.
+#[test]
+fn natural_by_a_distance_continues_a_rational_circle_on_itself() {
+    let s = quarter();
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let d = 1.0;
+    let e = extend_by_distance(&s, dom, Boundary::UMax, d, ContinueAs::Natural).unwrap();
+    assert!(e.bound <= 1e-9 * d, "{}", e.bound);
+    let pts = past(&e.extended.surface, 1.0, e.to.x_interval().max());
+    for p in &pts {
+        assert!((hypot(p.x, p.y) - 2.0).abs() < 1e-12, "{p:?}");
+    }
+    let end = pts.last().unwrap();
+    let want = std::f64::consts::FRAC_PI_2 + 0.5;
+    assert!((fmath::atan2(end.y, end.x) - want).abs() < 1e-7, "{end:?}");
+}

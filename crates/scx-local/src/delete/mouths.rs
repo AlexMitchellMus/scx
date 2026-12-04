@@ -1148,7 +1148,7 @@ impl<'a> TopBite<'a> {
         } else {
             ([top.junction, wall.junction], [0, 1])
         };
-        let Some(mut cuts) = cut_at(curve, ivl, &lifted, ends, runs)? else {
+        let Some(mut cuts) = cut_at(work, curve, ivl, &lifted, ends, runs)? else {
             return Ok(None);
         };
         // Past a seam the pieces are taken back by the turns `open_arc` went on, to where the
@@ -1469,6 +1469,7 @@ fn bite_top<'m>(
         } else {
             let back = curve.reversed();
             let Some(was) = span_of(
+                work,
                 &back,
                 curve.point(interval.max()),
                 curve.point(interval.min()),
