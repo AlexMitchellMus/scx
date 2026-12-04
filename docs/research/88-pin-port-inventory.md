@@ -19594,7 +19594,7 @@ Area port (ledger area `num`), slice 2: the small pin helpers outside the Forms.
 - `geom::endpoint_incidence::EndpointIncidence2::{new, cell, degree_two} -> scx_algo::geom::endpoint_incidence::<same> (whole; the grid hashes with FixedState)`
 - `geom::footprint::{path_runs_inside, run_crosses, loop_edges, in_region, in_loop} -> scx_algo::geom::footprint::<same> (whole, on Point2; a region is Vec<Vec<Point2>>)`
 - `geom::extended_levels::{extended_levels, roots, torus_roots} -> scx_surface::extended_levels::<same> (whole over datum::Analytic and a Frame)`. The pin's bounding-sphere `Carried::Torus` is `torus_span`. The torus quartic's roots come from `scx_algo::polynomial::solve_quartic`, which replaces the pin's bisecting `real_roots` and `evaluate`.
-- `geom::bore_copies::{along, across, stretch, share_a_stretch, relate} -> not needed: at the pin the file lives in the app crate feature-holes, not the kernel`
+- `geom::bore_copies::{along, across, stretch, share_a_stretch, relate}`: not ported here. At the pin they live in the app crate feature-holes, so they are feature logic for scx-prismatic (corrected in slice 4: not-ported, not not-needed).
 - `geom::datum::curve::straight -> replaced by scx_curve::Curve::line_within`. This follows the coordinator's ruling of one line test per curve. `scx_curve::datum::line_of` now calls `line_within`, which also requires the control points to run one way along the line. So a curve that doubles back on its line is refused where the pin took it.
 
 **Tests.** The pin's tests for each item are ported:
@@ -19633,7 +19633,7 @@ Area port (ledger area `num`), slice 3. These are the pin's dense helpers under 
   - Refusals are `SolveError`, the pin's `LinearSolveFailure`. An allocation that fails is `Exhausted`.
   - The ledger had the pin's `Band` as replaced by `scx_nurbs::fit::band`. That one is a Givens least-squares solve and not the fill's normal-equation Cholesky, so `Band` is ported here and those keys now read ported.
   - `scx_nurbs_surface::fair` keeps a private banded Cholesky of its own, scaled and with a different order. It is left alone; whether to fold it into this one is for its owner.
-- `geom::section_reach::*` (21) -> not needed. At the pin the file lives in the app crate feature-drawing, not the kernel.
+- `geom::section_reach::*` (21): not ported here. At the pin they live in the app crate feature-drawing, so they are feature logic for scx-drawing (corrected in slice 4: not-ported, not not-needed).
 
 **Tests.** All of the pin's tests are ported:
 - 3 for affine_fit;
@@ -19650,3 +19650,14 @@ Removed: none.
 **Cost.** No existing caller reaches any of this: it is all new code with no callers yet. The callers are the Forms, which are not ported.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## num port slice 4 as built (12-04): what is left of the num worklist
+
+Slice 4 is ledger work only; it changes no code.
+
+- `geom::bore_copies` (5) and `geom::section_reach` (21) are now not-ported, with targets in the feature families: scx-prismatic and scx-drawing. They are hole copies and section jogs, which are feature logic, so they are owed, not dropped. Slices 2 and 3 had called them not needed.
+- `geom::spline_space::{Interpolant::complete, embed, tensor_fit, contract, Monotone::with_end_factors}` (5): not ported. The only caller of each is the pin's `nurbs::network`, for the tension and condition fits (#23841) and the end strengths (#24169). In scx the network is `scx_make::patch` (`across::fit_across`, `gordon::monotone`), and its remaining 67 functions are not ported yet. These five belong with that work, so the ledger note points there.
+- `geom::datum::curve::along_by_arc_length` stays partial until the curve area gives arc length a floor (slice 1).
+- The Forms (PF858) are the rest: about 6,400 pin lines in the `form_*`, `rim_coincidence` and `parameter_line` files. They wait on Brett's ruling on scope and on which crate they go in.
+
+**Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
