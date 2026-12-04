@@ -236,6 +236,9 @@ pub enum PropertyError {
     },
     /// The range crosses more breaks than a search takes.
     Breaks,
+    /// Two directions that must span a plane are parallel
+    /// ([`PointQuery::Directed`](crate::PointQuery::Directed)'s view and direction).
+    Parallel,
     /// The search ran out of its budget.
     Exhausted(Exhausted),
     /// The caller stopped the search.
@@ -247,7 +250,9 @@ impl PropertyError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Range { .. } | Self::Tolerance { .. } | Self::Breaks => ErrorKind::Refused,
+            Self::Range { .. } | Self::Tolerance { .. } | Self::Breaks | Self::Parallel => {
+                ErrorKind::Refused
+            }
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -260,6 +265,7 @@ impl PropertyError {
             Self::Range { .. } => "property_range",
             Self::Tolerance { .. } => "property_tolerance",
             Self::Breaks => "property_breaks",
+            Self::Parallel => "property_parallel",
             Self::Exhausted(_) => "property_exhausted",
             Self::Stopped => "property_stopped",
         }
@@ -277,6 +283,7 @@ impl fmt::Display for PropertyError {
             ),
             Self::Tolerance { tol } => write!(f, "{tol} is not a positive finite tolerance"),
             Self::Breaks => write!(f, "the range crosses too many breaks of the curve"),
+            Self::Parallel => write!(f, "the two directions are parallel: they span no plane"),
             Self::Exhausted(_) => write!(f, "the property search ran out of its budget"),
             Self::Stopped => write!(f, "the property search was stopped"),
         }
