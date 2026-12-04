@@ -12939,3 +12939,55 @@ Their edge is a fitted intersection curve with thousands of knots. Main's steps 
 - PF792: certified rail spans across a spine's knots, where it is smooth enough.
 - PF891: 4143, refused after 27G.
 - PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
+
+## PF853 as built (12-04)
+
+**What was wrong.** Two places in `scx-blend` read rails at samples and recorded nothing (91 rows 5 and 13). `touch` found the meetings of two blends' rails from 32 points a rail, one meeting a pair. Where a rail ends on an edge (a run-out, a cut at an edge, a mitre's side), the crossing was the one found between two samples; that it was the only one was not shown.
+
+**What it does now.** Both are proved where a proof is at hand, and say so where not.
+
+- `Curve::proved_places` (`scx-curve` `places.rs`) lists every place where two curves come within the reach, by halving their hulls, and proves by their tangent cones that they meet at most once in each.
+- `Curve::plane_crossings` counts an arc's or a hull's crossings of a plane end face.
+- `Curve::meets_only_at` is for a touch, which has no cone that decides. The two rails come within the reach only on one stretch about the touch, and have no other point in common past the reach of it.
+- What no proof decides is owed: `Owed::RailMeetings` or `Owed::RailEnd`, on the vertex there. Rails that were found not to meet have no vertex of their own, so each rail's first vertex records it. A vertex that replaces one, or that one is merged into, takes over what it owed. The finished body's warnings carry the tag.
+
+**No count row moves.** The first version tagged 14 rows of the fillets corpus. Each has a proof now:
+
+| Why it was open | Rows | Proof |
+|---|---|---|
+| rails that join end to end: a circle piece had no tangent cone | `12060-chamfer-circular-shoulder-between-tangent-walls#0`, `1207-fillet-box-end-edge-into-unblended-round#3`, `2341-pattern-of-chamfered-bosses#3`, `2498-fillet-tiny-end-edges-rounded-rectangle#3`, `2672-chamfer-one-pick-large-plate#3`, `2903-edited-rim-chamfer#0`, `2903-edited-rim-round#0`, `2907-chamfer-two-end-outlines-rounded-top#3` | the piece's end tangents, up to 3 radians |
+| two rails that touch | `23835-boss-round-touches-floor-round-at-its-rail-middle#7`, `23835-cylinder-boss-round-touches-floor-round#7`, `23835-two-boss-rounds-touch-at-a-seam#9` | `meets_only_at` |
+| both rails lie on one circle | `854-fillet-revolved-disc-both-rims-full-round#3` | a closed-form bound on the distance between two circles |
+| the rail ends on its side edge's line past the vertex | `report-peg-front-and-concave-chamfers-together-d2#3` | the line run on |
+| the same, on a circle | `556-fillet-edge-ending-on-curved-boss#3` | the circle run on |
+
+**A side edge run on past its vertex.** The side edge is where the support meets the end face's surface, and both surfaces run on past the vertex. The round is cut by the end face's surface run on, as in the pin (`RailXExtendedEdgeuse`), so the rail ends on the same line or circle. It is run on no further than the rail was traced, and a circle no further than half of what the edge leaves of a turn. The peg's rail ends 2 mm past the vertex. In the 556 shape it ends 0.500 mm past it along the boss's circle; the vertex lies on the rail's closed-form end to the last bit.
+
+**The peg's volume.** The corpus has no truth volume for `report-peg-front-and-concave-chamfers-together-d2#3`. Integrated from its pieces (the post; the bar cut by the front bevel; the concave bevel cut by the same plane) with 40, 80 and 160 Gauss points, which agree to 1e-12 of it, it is 9374.142832688. The built body has 9374.142833.
+
+**Tests.**
+
+- `scx-curve` `tests/places.rs`: a chord and a circle; shared ends; a dip between samples is two places; a touch is the only place; an arc's end tangents are its cone at 2.999 radians and not at 3.001, at half a turn and 1e-9 to either side of it, or over it.
+- `scx-blend` `touch.rs`: a second touch elsewhere is not proved away; nor is a crossing 1.1, 2, 10 or 1000 times the reach from the vertex, and one at 0.9 is the vertex; two circles are one at 0.999 of the reach and not at 1.001, by shift, axis shift, radius, all of them, tilt and a reversed axis.
+- `tests/touching_rails.rs`: a touch too flat to prove, and one the search misses, are owed by the finished body; a vertex a blend replaces passes on what it owes.
+- `tests/run_out.rs`: a slanted end face takes the rail's end from 4 mm back to 12 mm past the vertex: volumes to 1e-9 of the closed form, nothing owed. Where the end lies beyond the trace (14 mm and more on, or 6.2 mm back) the blend is refused, `geom_run_out`. The 556 shape's volume against its integral.
+
+**Still open.** One meeting a pair is searched for, from the nearest samples. Two rails that touch can be missed (the radius-500 arcs of `a_touch_the_search_misses_is_owed_by_the_finished_body`); the body was built untagged before and owes `RailMeetings` now. PF785 is the search. No body is known that owes `RailEnd`: the rails that end beyond their trace are refused first.
+
+**Cost.** Release difftest, one core, less a run that matches no case, main against the branch before main was last merged, 980 cases of fillets and Booleans: total 1.001, none over 1.2 times, refused cases at most +0.1%. 24 of the 503 built blend cases rise by more than 2%, three by more than 5%.
+
+| Case | Main | Here | Ratio |
+|---|---|---|---|
+| `23835-boss-round-touches-floor-round-at-its-rail-middle` | 0.0611G | 0.0705G | 1.15 |
+| `23835-two-boss-rounds-touch-at-a-seam` | 0.0719G | 0.0824G | 1.15 |
+| `23835-cylinder-boss-round-touches-floor-round` | 0.0634G | 0.0705G | 1.11 |
+| `cov-junction-tee-offset-round` | 19.600G | 20.382G | 1.04 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2` | 35.629G | 36.972G | 1.04 |
+| `report-round-branch-tube-under-flange-ledge` | 43.304G | 44.348G | 1.02 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` | 26.404G | 26.937G | 1.02 |
+| `cov-fillet-exact-oblique-plane-cylinder-rim-r2` | 35.751G | 36.523G | 1.02 |
+| `every-block-cylinder-crease-top-edge-after-arc-round-r1` | 117.280G | 117.709G | 1.00 |
+
+After that run the two searches were changed to halve each piece once, and only ten of the cases that rise most were measured again: the first two fall to 0.0665G (1.09) and 0.0772G (1.07), the other eight move by at most 0.2%. The third and the last case of the table were not among them. The first case's operation is 0.058G against solidcore's 0.538G, 0.11 times. `sharing-a-ball` and `cylinder-crease` were already far over 1.5 times solidcore's (5.5G and 4.8G for its operation) and rise by 0.5G and 0.4G.
+
+**Sampled.** Two kinds new, `RailMeetings` (two sites) and `RailEnd` (four), no case. Solidcore bugs: none.
