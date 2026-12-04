@@ -11,6 +11,7 @@ use std::sync::Arc;
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -1068,7 +1069,7 @@ fn a_face_moved_again_is_the_face_placed_once() {
         run(1.2, 1.8),
         1e-7,
     );
-    let (s, c) = scx_num::fmath::sin_cos(0.01);
+    let (s, c) = fmath::sin_cos(0.01);
     let turn = Affine::from_axes(
         Vec3::new(c, s, 0.0),
         Vec3::new(-s, c, 0.0),
@@ -1156,5 +1157,91 @@ fn a_far_nets_certificate_is_its_certificate_in_place() {
             spans.push(n.spans().len());
         }
         eprintln!("MR1Z spans {section:?}: {spans:?}");
+    }
+}
+
+/// A span with a knot of the spine inside it is not proved, at any allowance: the certificate
+/// takes the sections as smooth there, and a net read back may hold such a span where one
+/// being built never does (row `PF791`).
+#[test]
+fn a_span_over_a_spines_knot_is_not_proved() {
+    let b = square(1.0, Section::Circle, knotted(3));
+    let layout = b.layout();
+    let mut memo = super::SectionMemo::new();
+    let mut span = |t0: f64, t1: f64| {
+        let [p, q] =
+            [t0, t1].map(|t| super::knot(&b, layout, t, &mut memo, super::How::Certified).unwrap());
+        let rows = super::coefs(&p, &q);
+        super::certify(&b, layout, &p, &q, &rows, 1.0, &mut memo)
+    };
+    // the knot is at 1
+    assert!(matches!(span(0.9, 1.0), super::Cert::Within(_)));
+    assert!(matches!(span(1.0, 1.1), super::Cert::Within(_)));
+    assert!(matches!(
+        span(0.95, 1.05),
+        super::Cert::Failed(Undecided::Break)
+    ));
+}
+
+/// The round at the foot of a post, whose normal planes each hold two balls, one either side
+/// of the post: rails that lead a station to the far one past `t = 0.5` give a run with two
+/// branches, and no span is proved from a section of one to a section of the other (row
+/// `PF791`).
+#[test]
+fn a_span_between_two_branches_is_not_proved() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let post = Cylinder::new(frame(Point3::ORIGIN, z), mm(10.0), Sense::Forward).unwrap();
+    let ring = Circle::new(
+        frame(Point3::new(0.0, 0.0, 1.0), z),
+        mm(11.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    // each rail's point in the spine's plane at the angle `t`, or across the post from it
+    let rail = |at: fn(f64) -> [f64; 2], jump: f64| {
+        let pi = core::f64::consts::PI;
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5 + 1e-9, 1.0, 1.0]).unwrap();
+        let points = vec![at(0.0), at(0.5), at(0.5 + jump * pi), at(1.0 + jump * pi)];
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
+    };
+    let blend = |jump: f64| {
+        Blend::new(
+            [
+                Support::new(
+                    Arc::new(plane(Point3::ORIGIN, z)),
+                    Side::Front,
+                    rail(|a| [11.0 * fmath::cos(a), 11.0 * fmath::sin(a)], jump),
+                ),
+                Support::new(
+                    Arc::new(Surface::Cylinder(post)),
+                    Side::Front,
+                    rail(|a| [10.0 * a, 1.0], jump),
+                ),
+            ],
+            Curve::Circle(ring),
+            Size::Constant(mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap()
+    };
+    let one = net(&blend(0.0), run(0.4, 0.61), 1e-4);
+    assert!(one.bound().is_some(), "{:?}", one.spans());
+    let two = blend(1.0);
+    let x = |t: f64| super::station::solve(&two, t).unwrap().feet()[1].x;
+    assert!(x(0.4) > 5.0 && x(0.61) < -5.0, "{} {}", x(0.4), x(0.61));
+    let got = two.to_nurbs(
+        run(0.4, 0.61),
+        1e-4,
+        NetFit::Exact,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    let n = got.unwrap();
+    assert!(n.bound().is_none());
+    for s in n.spans() {
+        let (lo, hi) = (s.along().min(), s.along().max());
+        let across = lo <= 0.5 && hi > 0.5;
+        let proved = matches!(s.proof(), SpanProof::Certified { .. });
+        assert!(proved != across, "{s:?}");
     }
 }

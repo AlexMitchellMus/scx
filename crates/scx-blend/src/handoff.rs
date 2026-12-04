@@ -24,6 +24,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::RailKnot;
 
@@ -174,12 +175,13 @@ impl Proof<'_> {
             // the faces cannot place the span's cell: halve it on the exact rail
             let blend = self.run.blend();
             let [c0, c1] = s.controls();
-            let knot = |t: f64, k: usize| -> Option<RailKnot> {
+            let knot = |t: f64, k: usize, side: Approach| -> Option<RailKnot> {
                 let seed = [*c0.get(k)?, *c1.get(k)?];
                 let st = blend.station_from(t, seed).ok()?;
-                blend.rail_knot(&st).ok()
+                blend.rail_knot(&st, side).ok()
             };
-            let (Some(ka), Some(kb)) = (knot(a, 0), knot(b, 3)) else {
+            let (Some(ka), Some(kb)) = (knot(a, 0, Approach::Above), knot(b, 3, Approach::Below))
+            else {
                 return Ok(false);
             };
             if !self.halve(&ka, &kb, sub, DEPTH, budget)? {
