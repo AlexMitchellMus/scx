@@ -36,6 +36,7 @@
 //! Fit certificates, deviation, enclosures and IGES 126 build on these types later (01
 //! §10.2 step 5); nothing here is a long-lived object with setters.
 
+pub mod arc_length;
 mod basis;
 pub mod bezier;
 mod coarse;

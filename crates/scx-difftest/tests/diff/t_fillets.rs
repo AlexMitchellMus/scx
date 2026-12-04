@@ -1686,3 +1686,65 @@ fn fillets_corpus_progress() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// The pin's `issue_2953_drafted_peg` (#2953; #23441, row PF1014): the drafted peg's front top
+/// edge and concave arc rounded 2 together. The top's cone is in two faces, split along the
+/// generator through the cusp V; the Roll-over takes that split out (PF999), and the one-face
+/// cone's seam then runs on from the arc's other end V3 = (40, 8 + R0, 10), R0 = 8 - 10 tan 5
+/// degrees, where the second pass's round runs out over the cone. That end is the end face's
+/// cut with the seam in it (the pin's seam side, #2843): the cone's rail ends on the seam,
+/// which re-ends there.
+///
+/// The pin compares the volume removed with the same peg built with the top's cone in one
+/// face (its rig's `measured.volume_mm3`, 8291.612193903850 - 8277.104337962608), a pin
+/// figure, not an independent truth, so it is held to the corpus's bar against the pin
+/// ([`differs`]): the two pin builds agree to 1.53e-5. On the straight peg, where research 88
+/// "PF840 as built" has an independent quadrature, scx is on it and the pin 8.5e-5 low.
+#[test]
+fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
+    const ONE_FACE_REMOVES: f64 = 14.507_855_941_242;
+    let cs = calls();
+    let c = cs
+        .iter()
+        .find(|c| {
+            c.case == "report-drafted-peg-front-and-concave-rounds-together-r2" && c.index == 5
+        })
+        .unwrap();
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused).unwrap();
+    let before = scx_volume(&o.body).unwrap();
+    let after = scx_volume(&b).unwrap();
+    let want = before - ONE_FACE_REMOVES;
+    assert!(
+        (after - want).abs() <= (1e-7 * want).max(1e-3),
+        "removed {}, the one-face cone's {ONE_FACE_REMOVES}",
+        before - after
+    );
+    // the cone's seam ends on the second round's rail, over the top on the generator
+    // through V3: no vertex is left at V3 with the seam
+    let r0 = 8.0 - 10.0 * scx_num::fmath::tan(5.0_f64.to_radians());
+    let res = b.resolution().approx().mm();
+    let seam_ends: Vec<Point3> = b
+        .edges()
+        .filter(|e| {
+            let mut fins = e.fins();
+            matches!((fins.next(), fins.next()), (Some(p), Some(q)) if p.face == q.face)
+        })
+        .flat_map(|e| e.ends().map(|v| b.vertex(v).unwrap().point()))
+        .collect();
+    assert!(
+        seam_ends
+            .iter()
+            .any(|p| (p.x - 40.0).abs() <= res && p.y < 8.0 + r0 && p.z > 10.0 && p.z < 20.0),
+        "{seam_ends:?}"
+    );
+}

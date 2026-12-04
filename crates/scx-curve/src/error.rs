@@ -37,6 +37,9 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsError;
+use scx_nurbs::arc_length::ArcLengthError;
+
+use crate::offset::OffsetError;
 
 /// Why a curve cannot be built, restricted or transformed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,6 +65,14 @@ pub enum CurveError {
     Exhausted(Exhausted),
     /// The caller stopped a search.
     Stopped,
+    /// The parameter at an arc length has no enclosure ([`Curve::parameter_at_length`]).
+    ///
+    /// [`Curve::parameter_at_length`]: crate::Curve::parameter_at_length
+    ArcLength(ArcLengthError),
+    /// A curve has no offset in a plane ([`Curve::planar_offset`]).
+    ///
+    /// [`Curve::planar_offset`]: crate::Curve::planar_offset
+    Offset(OffsetError),
 }
 
 /// A query no arm answers yet.
@@ -162,6 +173,8 @@ impl CurveError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Exhausted(e) => e.kind(),
             Self::Stopped => Stopped.kind(),
+            Self::ArcLength(e) => e.kind(),
+            Self::Offset(e) => e.kind(),
         }
     }
 
@@ -188,6 +201,8 @@ impl CurveError {
             }
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
+            Self::ArcLength(e) => e.name(),
+            Self::Offset(e) => e.name(),
         }
     }
 }
@@ -263,6 +278,8 @@ impl fmt::Display for CurveError {
             }
             Self::Exhausted(e) => e.fmt(f),
             Self::Stopped => Stopped.fmt(f),
+            Self::ArcLength(e) => e.fmt(f),
+            Self::Offset(e) => e.fmt(f),
         }
     }
 }
@@ -278,6 +295,18 @@ impl From<Exhausted> for CurveError {
 impl From<Stopped> for CurveError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
+    }
+}
+
+impl From<OffsetError> for CurveError {
+    fn from(e: OffsetError) -> Self {
+        Self::Offset(e)
+    }
+}
+
+impl From<ArcLengthError> for CurveError {
+    fn from(e: ArcLengthError) -> Self {
+        Self::ArcLength(e)
     }
 }
 
