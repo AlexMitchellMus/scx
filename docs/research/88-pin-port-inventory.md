@@ -21040,6 +21040,48 @@ Not carried, with reasons: the pin's lean rule and `LeansOffFace` belong to a fi
 **Cost** (instructions:u, one pinned core, best of 3, whole test; main 8bff8c22 vs branch): loft held G1 7.410M -> 7.469M (+0.8%), loft held G2 9.161M -> 9.240M (+0.9%), network held G1 24.498M -> 24.627M (+0.5%), network held G2 10.737M -> 10.786M (+0.5%), the bump loft 24.88M -> 12.71M (-49%); refused: held loft refusals 1.320M -> 1.322M (+0.2%), held network refusals 4.623M -> 4.656M (+0.7%: the midpoint sample of the fit before a later refusal). No corpus case reaches the held fits. The pin's op is not measured: these are unit networks with no pin record.
 
 **Sampled.** None new: the held fits stay under `Owed::BoundaryContinuity`. **Solidcore bugs:** none.
+
+## nurbs port slice 4 as built (12-04): conditions on both families
+
+Branch `area-nurbs-4` (from slice 1). PF859's "conditions on both families" piece; the pin's
+#23840/#23841.
+
+- `scx_make::gordon_across` takes `across: [[Option<AcrossFace>; 2]; 2]`, the u-curves' faces
+  first. Held both ways is G1 only: `PatchUnsupported::CurvatureBothWays` for G2 on either
+  family (the pin's refusal). `scx_surfacing::bridge::boundary_surface` passes both families
+  and no longer refuses them; `BridgeUnsupported::EdgeContinuity` is removed (nothing else
+  raised it). Held one way, the bridge still swaps the families as before, so one-family
+  results are unchanged.
+- `patch::gordon::held_parts` replaces `held_skins`. It builds `L1`, `L2` and `T` for either
+  family held (`skin`, `pi`), and both ways it adds the twists, the coarse parts and the fitted
+  weighted residuals `E` to the sum. `patch::across::creased_corner` is the pin's
+  creased-corner check (`PatchRefusal::CreasedCorner`). It runs before the cross curves are
+  checked against each face, in the pin's order. `network_holds` numbers curves for either
+  family and returns the first derivative fit's tolerance (`tol_der`).
+- New `patch::weighted` ports `Weighted`, `distance_product`, `squared`, `TermGrid`,
+  `add_breaks`, `graded`, `samples` and `fit_weighted` (complete cubic tensor interpolant,
+  split by misfit direction, corner grading by `CORNER_PEAK`, `MAX_SPANS` cap,
+  `PatchUnsupported::CornerFit`). `CORNER_PEAK = 0.171` is the pin's constant, with a comment.
+  The fit's value tolerance is the document's zone: the terms vanish on every network curve
+  and the fit holds that exactly, so the zone bounds only the interior.
+- spline_space: `Interpolant::complete` is replaced by `interpolate_on` with end derivatives;
+  `tensor_fit` by `tensor_complete`; `contract` by evaluating the fitted net as curves. These
+  are the only uses the pin's caller makes of them.
+- `embed_net` is not needed: `E` is a surface of its own, and `CompatibleSurfaces` makes it
+  compatible with the others before the sum.
+- Tests (scx-surfacing `bridge`):
+  - `conditions_on_both_ways_leave_both_faces_tangent`: the pin's test on real faces (the
+    plane and the bilinear saddle), within the pin's 0.01 degrees;
+  - `conditions_on_both_ways_with_curves_inside`: the pin's test;
+  - `a_network_held_g1_both_ways_takes_each_face_s_tangent_plane`;
+  - `a_network_held_both_ways_follows_faces_that_lean_between_the_corners`: fails with `E`
+    left out, so the weighted fit is what holds it;
+  - `a_network_held_both_ways_refuses_a_creased_corner_and_g2`;
+  - `weighted` unit tests (weights add to 1, grading).
+  The assertion in `a_boundary_surface_refuses_what_it_does_not_build_by_name` that expected
+  `EdgeContinuity` now expects `NoFace` (points held both ways have no face).
+- Left for later slices: tangent strength (#24168/#24169, with `Monotone::with_end_factors`),
+  the fold check, point sides and chain curves.
 ## Forms port slice 5 as built (12-04): matching, surface replacement, transforms and view queries
 
 Area port (Forms, PF858, research 92), slice 5, on top of slice 4. It adds the last kernel Forms files and the ops logic that was more than record conversion: one damped Form Match step, how supports qualify for replacing a planar face by a skin (with the ops `replacement_contacts`), weighted cage moves with soft-selection weights, and the viewport picking queries (with the ops `RayFrame::nearest`).
