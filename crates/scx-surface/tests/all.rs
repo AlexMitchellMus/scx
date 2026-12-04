@@ -28,6 +28,7 @@ mod nurbs_curve_hits;
 mod nurbs_feet;
 mod nurbs_hits;
 mod nurbs_invert;
+mod nurbs_stretches;
 mod offset;
 mod offset_definition;
 mod offset_nurbs_b3;
