@@ -15546,3 +15546,72 @@ Lofts without joins cost what they did ("PF949 as built"): two rectangles 478,34
 **The crease trim's lofts** have no joins and are not touched, so 18823 stays as "PF949 as built" says.
 
 **Sampled.** No site.
+
+## PF123 slice 3 as built (12-04): connectors
+
+**What a caller has now.**
+
+- `Loft::with_connectors(connectors)`: each connector is one `SectionPoint` (a segment and the fraction of its own parameter) on every section, in loft order. The walls have an edge through those points, and between them the sections are matched as they were. It works in `loft`, `loft_rails`, `loft_guided` and `loft_spirals`.
+- `loft_open(sections, connectors, cx)`: the same for the sheet through open sections.
+- `loft_connectors` and `open_connectors`: the edges a loft or a sheet has, without making it, each as the points it runs through and the connector it is, if one was given. Given back as connectors they leave the loft as it is, so a program can show them and let one be dragged.
+- One or two rails of a loft in runs now turn its circles and its smooth sections, so that the rail's points pair. They cut nothing.
+
+**Refusals**, all the pin's but the last: a point that is not on its section (`ConnectorOffSection`), connectors that meet on some sections only (`ConnectorsCoincide`), connectors or rails in another order on one section than on the first (`ConnectorsCross`, `ConnectorCrossesRail`, `RailsCross`), and a connector at the end of some open sections only (`ConnectorAtEnd`, which the pin calls a connector that coincides with itself).
+
+**One matching.** A vertex of a section is soft, kept, or pinned by a connector (`Mark`). The one alignment of `pair.rs` takes all three: a walk is held to the pinned pairs by the columns it may visit. A section is cut at its connectors by one function, whether it is open or closed.
+
+**A connector on a vertex that only divides a smooth run** (asked after slice 2). The vertex is pinned: it stays where it is and is no longer spread, the run ends there, and the loft has an edge along the connector. In both kernels this holds if the loft without the connector doesn't pair those points. If it does, the pin makes no edge but still shows one (`bug:loft-connector-no-edge-on-soft-column`). scx makes the edge in both cases. One connector on a smooth loft moves the place where its one wall starts.
+
+**A circle in a turned plane** was split at the directions of the section before it as seen in the circle's own plane, where they can fall on one line. They are now carried through the frame the sections share, as the pin does (its test is `a_circle_at_a_right_angle_splits_at_the_carried_directions`). Lofts in parallel planes don't change. A rounded square to a circle at a right angle had a volume of 92941.019222 and has 91139.312584, the pin's.
+
+**Where it differs from the pin:**
+
+- The pin's application refuses connectors beside more than two rails, and for sections whose curves are not told. scx takes both. More than two rails turn nothing.
+- `loft_to_point` takes no connectors: a loft to a point with more than one wall is refused already.
+- An open section's run is halved at the middle of its parameter with connectors or without. The pin halves at the joint nearest half the length when there are connectors.
+- Past 4,000,000 cells, where the search uses a band, connectors are refused (`PairError::TooLarge`).
+- The pin matches closed sections for a Surface Loft too. scx has no sheet through closed planar sections, only `loft_sheet` through ready curves.
+
+**Against the pin**, volume and area. The square has side 100 and the circle radius 30.
+
+| Loft | Walls | scx | Pin |
+|---|---|---|---|
+| square, circle 80 above, no connector | 4 | 485443.914023, 37121.224410 | the same |
+| the same, a corner to the circle 30 degrees on | 4 | 466234.767221, 36739.983079 | the same |
+| the same, a side's middle to the circle at -45 degrees | 5 | 443560.998897, 36300.855814 | the same |
+| square, circle drawn clockwise, two corners to -10 and 150 degrees | 4 | 235877.916243, 26406.094592 | the same |
+| squares of 100 and 60, inside a side and at a corner | 5 | 261333.333333, 27910.835055 | the same; closed form |
+| the same, every corner to the next | 4 | 181333.333333, 28776.937959 | the same; closed form |
+| circles of radius 30 and 20, a quarter turn, one or two connectors | 1, 2 | 54454.272662, 9830.793338 | the same; closed form |
+| three squares, inside a side of each | 5 | 399503.641399, 41197.010176 | the same |
+| square, circle, square, inside a side of each | 5 | 330658.981702, 39337.259640 | 332702.294479, 39329.683201 |
+| square, circle, square, no connector | 4 | 349078.348396, 39249.293767 | 350956.287032, 39257.241459 |
+| a spline and its copy, a soft vertex to 0.1 of a span on | 1 | 5363.228710, 2219.713530 | the same |
+| a spline and a square, a soft vertex to a side's middle | 5 | 10392.970084, 3146.056911 | the same |
+| open: two lines, one line, in runs | 3 | area 3879.468125 | the same |
+
+A circle between two squares differs with connectors or without, because the pin measures chords between weighted control points (`bug:loft-shape-depends-on-place`).
+
+**The check.** All are clean at `Scope::Import`. At `Scope::Full` the squares with a connector inside a side, the circles with one connector, and the splines are clean. The circles with two connectors have one undecided pair and no finding, and the others had not finished after 60 s: bent walls that share an edge (PF945). The tests use `Scope::Full` where it answers.
+
+**Costs**, instructions per loft in user space (the difference of 25 and 5 lofts, over 20).
+
+| Loft | scx | Pin |
+|---|---|---|
+| square, circle, no connector | 3.1M | 140.4M |
+| a corner turned | 6.0M | 109.0M |
+| a side's middle | 3.8M | 127.4M |
+| two corners, circle drawn clockwise | 6.3M | 164.5M |
+| squares, inside a side and at a corner | 0.6M | 89.9M |
+| squares, every corner | 1.6M | 108.5M |
+| circles, one and two connectors | 3.9M, 2.1M | 98.4M, 98.0M |
+| square, circle, square | 4.1M | 203.1M |
+| spline and copy, soft vertex, paired and not | 20.6M, 27.8M | 109.6M, 164.1M |
+| spline and square, soft vertex | 61.2M | 301.1M |
+| open sections (without runs in scx) | 0.5M | 9.6M |
+
+Lofts without connectors cost what they did. Two rectangles are 481,761 against 478,349, the other six of "PF949 as built" at most 0.4% more, and the lofts in runs at most 0.3% more.
+
+**Tests.** `scx-make/tests/loft_connectors.rs`. From the pin: the ten connector tests of `loft_sections.rs` but the one about points on the skin (slice 5), and SolidCraft's connector from the middle of a side. New: closed forms, turned circles, three sections, sections drawn the other way or facing back, a smooth run's vertex, a connector that crosses a rail, and the order and ends of open sections.
+
+**Sampled.** No site.
