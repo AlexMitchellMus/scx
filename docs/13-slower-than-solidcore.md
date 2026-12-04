@@ -467,3 +467,19 @@ main 365ed9321, before the cheaper bracket of a rail's exit (research 88, PF819)
 | Case | solidcore | scx | Ratio | Follow-up |
 |---|---|---|---|---|
 | `report-chamfer-slanted-side-into-upright-corner#5` | 53.86M | 112.5M | 2.09 | PF903 |
+
+Found on 2026-12-04 (PF123, slice 1). **The full check of twisted walls** does not finish. The body is a lofted ring
+whose neighbouring walls are bent or twisted. It is not new: the solid loft of a square of side 10 to the same square
+10 higher, turned by 0.35 rad, passes `Scope::Import` in 2.7 ms and had not finished `Scope::Full` after 40 s on main's
+loft. The case below is the sheet from a square to its diamond. Times are of the check alone, in release.
+
+| Case | solidcore | scx, `Import` | scx, `Full` | Follow-up |
+|---|---|---|---|---|
+| `a_sheet_to_a_turned_square_is_a_band` | 6.3 ms the first time, 0.5 ms after | 2 ms | over 40 s | a row is to be opened |
+
+- Where the time goes: `scx-check/src/cross.rs` asks for the whole intersection of two walls that share an edge. The
+  general surface intersection (`NurbsSurface::taylor`, interval arithmetic, `scx_algo::krawczyk::contraction`) then
+  subdivides along that edge, where the two touch everywhere.
+- Ideas left: take the shared edge out first, by proving that the walls part from it at an angle and searching only
+  what is left.
+- The tests of such sheets use `Scope::Import` (`BENT` in `scx-make/tests/loft_sheet.rs`) until then.
