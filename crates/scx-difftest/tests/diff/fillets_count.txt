@@ -96,7 +96,7 @@
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2 refused truth pin=refused plan_into_the_part fits 0.1940107
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 refused truth pin=refused plan_into_the_part fits 0.2076210
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
-22151-fillet-wing-cusps-tangent-chain-r2#5 unsupported - pin=built blend_rails_cross
+22151-fillet-wing-cusps-tangent-chain-r2#5 built truth pin=built -
 22186-free-caps-on-a-through-opening#0 built truth pin=built -
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
 22186-inside-round-in-a-hexagonal-socket#0 built truth pin=built -
@@ -205,7 +205,7 @@
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 built - pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built truth pin=built -
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#13 built - pin=built -
-chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built - pin=built -
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built truth pin=built -
 cov-chamfer-concave-edge-through-up-down-joined-squares#3 built truth pin=built -
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3 built truth pin=built -
 cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar#3 built - pin=built -
@@ -313,14 +313,14 @@ report-chamfer-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 report-drafted-peg-front-and-concave-rounds-together-r2#5 unsupported - pin=built blend_mixed_rounds
 report-drafted-peg-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-bar-top-edge-running-tangent-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
-report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 unsupported - pin=built blend_rails_cross
-report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 unsupported - pin=built blend_rails_cross
-report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 unsupported - pin=built blend_rails_cross
+report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues#5 built sampled pin=built owed=RibTangentEnd
+report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues#5 built sampled pin=built owed=RibTangentEnd differs=1e-6
+report-fillet-concave-arc-and-front-top-edge-together-solver-residues#5 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-bar-top-into-cylinder-solver-residues#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-concave-arc-bar-top-into-cylinder#3 built sampled pin=built owed=RibTangentEnd
 report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built truth pin=built -
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
-report-fillet-edge-tangent-at-one-end-into-cylinder#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+report-fillet-edge-tangent-at-one-end-into-cylinder#3 setback - pin=built NotPlanar
 report-peg-concave-chamfer-d2#3 built truth pin=built -
 report-peg-concave-round-r3-then-front-round-r1-5#3 unsupported - pin=built plan_trace trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
 report-peg-concave-round-then-front-round-r2#3 unsupported - pin=built plan_trace trace_roll_on (the rail along the edge crosses the boundary edge and rolls on onto the face: the roll-on piece is not built)
@@ -330,13 +330,13 @@ report-peg-front-and-concave-rounds-together-r5#5 built sampled pin=built owed=R
 report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out
 report-peg-front-chamfer-d2#3 built truth pin=built -
 report-peg-front-curvature-round-r2#3 built sampled pin=built owed=RibTangentEnd
-report-peg-front-round-r1-5-then-concave-round-r3#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
-report-peg-front-round-then-concave-round-r2#3 unsupported - pin=built BL10: blend_corner End(RunsOut)
+report-peg-front-round-r1-5-then-concave-round-r3#3 setback - pin=built NotPlanar
+report-peg-front-round-then-concave-round-r2#3 setback - pin=built NotPlanar
 report-peg-step-front-and-concave-rounds-together-r2#5 built sampled pin=built owed=RibTangentEnd
 report-peg-step-front-round-r2#3 built sampled pin=built owed=RibTangentEnd
 report-round-branch-tube-under-flange-ledge#20 built truth pin=built -
 report-round-inside-corner-ending-on-coves#13 built truth pin=built -
 report-round-wider-than-a-round-the-edge-ends-on#5 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
-round-slot-back-wall-across-a-rounded-groove-r0-9#25 built - pin=built -
+round-slot-back-wall-across-a-rounded-groove-r0-9#25 built truth pin=built -
 s3267-round-notched-top-loop-auto-turn#2 built truth pin=built -
