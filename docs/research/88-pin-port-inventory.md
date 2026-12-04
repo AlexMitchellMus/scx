@@ -19750,3 +19750,38 @@ Slice 4 is ledger work only; it changes no code.
 - The Forms (PF858) are the rest: about 6,400 pin lines in the `form_*`, `rim_coincidence` and `parameter_line` files. They wait on Brett's ruling on scope and on which crate they go in.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-feet port slice 7 as built (2026-12-04): each piece's foot is chained to the root (prove_chain)
+
+**What.** The pin proves more than a foot on each piece. It also proves that the foot is on the branch that leaves the root along the face (`FootBlend::prove_chain`, `prove_box`, `krawczyk_about`). From the root, the distance grows in steps: the first is `CHAIN_FIRST` (0.125) of the leg, and each later one is `CHAIN_GROWTH` (1.25) times the one before. Below the first step, the root's box is lifted (`y = (x − r(t))/ρ`, the gap enclosed to second order and taken from `ROOT_GAP` (64) times its size). Each step's box is proved with Krawczyk over the piece and the step's distances, widened one unknown at a time for at most `CHAIN_KRAWCZYK_STEPS` (16) steps. Where two boxes meet, the held point at the piece's middle is inside both regions, so their roots are one branch. The top box holds the foot's own region. Until now scx proved the feet only. Their branch was the station's Newton's (`Owed::FootNet` named it).
+
+`scx_weld::foot::proof` now has the pin's route:
+
+- `Joint::prove_chain` and `Joint::prove_box`;
+- `krawczyk_chain`, over `scx_algo::krawczyk::krawczyk_by_component` (new, the pin's `krawczyk_about`: the first radius, then widening by component only);
+- `prove_work` runs the chain on each proved piece where the leg holds over the piece; in a shaped end's zone, the feet alone are proved, as in the pin;
+- `SegmentProof::chains` counts the chained pieces.
+
+A sphere or torus support is now enclosed through its exact NURBS form (the pin's `ProofSupport`): `Surface::to_nurbs` once, held on `Support::form`; each box is cut at the knot lines, moved by whole periods across a seam, with the end pieces continued; each part goes through `NurbsSurface::partials_over_piece`, and the parts are hulled. Over a step box on a ball, this is narrower than the native enclosure (for S_u.y over ρ 3.7 to 4.7: [49.51, 54.92] against [48.51, 55.87], the true range [50.81, 53.41]). Other supports are enclosed natively, as before. The edge's enclosures are computed once per chain (`EdgeOver`), not once per box.
+
+**Result changes.** One, on purpose. A plate on an R 10 ball (`ball_leg_past_its_reach_names_the_leg_that_fits`): the fit named for a leg past the ball's reach was 19.9; it is now 4.2456 (0.42 R), and that leg builds. Main's 19.9 was not certified: it had no chain, and its branch was owed (`Owed::FootNet`). The pin, run on the same case, proves 4.0, refuses 4.25 to 10 as not certified, and names a fit of 4.23. The chain is what stops it: at 0.42 R the step box no longer proves on the sphere. This is in coord/test-gaps.md as a limit to lift later.
+
+**Tests.**
+
+- `foot::proof::tests::each_piece_s_foot_is_chained_to_the_root`: a plate and a wall at 60, 90 and 120 degrees, with legs 5 and 5, and 4 and 8. Every piece is chained (at least 6 per side). The toes at 0 and 1 chain, and with the support's side turned the chain is refused.
+- `scx_algo::krawczyk::tests::widening_by_component_alone_proves_a_coupled_root`: 16 steps prove the root of a coupled pair inside its region; 1 step does not.
+- `ball_leg_past_its_reach_names_the_leg_that_fits` is changed on purpose, as above. It asserts a fit between 0.42 and 0.43 R, and that the fit builds a solid.
+
+None were removed. The pin has no unit test of `prove_chain`; its bead tests are already ported.
+
+**Costs.** `instructions:u` on one core, from slice 6's tip (170fe0cf6) to this slice:
+
+- rod_bead_is_the_section_turned_about_the_axis 2.875G -> 4.810G (+67%)
+- rod_shaped_spans_take_less_than_square 798.3M -> 1178.3M (+48%)
+- tapered_ends_take_a_third_of_their_zone 693.2M -> 794.3M (+15%)
+- rounded_ends_take_two_thirds_of_their_zone 244.8M -> 266.4M (+9%)
+- rod_bead_takes_two_distances 10.86M -> 10.88M (0%)
+
+This is the chain's work, which the pin does as well: about 22 Krawczyk tests and one foot solve per step for each piece, against one test for the foot alone. Hoisting the edge's enclosures out of the boxes saved 2.4% of the rod case; the rest is the route's interval work (a profile shows interval products and the support's jets). It is in docs/13 as a post-parity speed item.
+
+**Sampled.** None new. `Owed::FootNet` keeps its site and kind: its net is still sampled. **Solidcore bugs.** None. The pin's chain stops near 0.42 R on a sphere: this is a limit of its method, not a wrong answer.
