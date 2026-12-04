@@ -2431,3 +2431,107 @@ fn a_ball_as_a_cap_and_the_rest_round_it_is_the_whole_ball() {
         );
     }
 }
+
+/// A ring (major radius 10, tube 2, about `z`) written as two faces on its torus sharing one
+/// loop: the patch `u0 <= u <= u0 + pi/2`, `v0 <= v <= v0 + pi/2` (angles), bounded by two
+/// arcs round the axis and two round the tube, its loop counter-clockwise about the outward
+/// normal, and the rest round it, the same loop run back. With `closed` the two make a solid;
+/// else the rest alone is a sheet.
+fn ring_patch(u0: f64, v0: f64, closed: bool) -> Exchange {
+    use core::f64::consts::FRAC_PI_2;
+    let (big, r) = (10.0, 2.0);
+    let at = |a: f64, b: f64| -> V {
+        let rho = big + r * fmath::cos(b);
+        [rho * fmath::cos(a), rho * fmath::sin(a), r * fmath::sin(b)]
+    };
+    let (u1, v1) = (u0 + FRAC_PI_2, v0 + FRAC_PI_2);
+    let mut w = W::default();
+    let [a, b, c, d] = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].map(|p| w.vertex(p));
+    let ring = |w: &mut W, v: f64| {
+        w.circle(
+            [0.0, 0.0, r * fmath::sin(v)],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            big + r * fmath::cos(v),
+        )
+    };
+    let tube = |w: &mut W, u: f64| {
+        let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+        w.circle(
+            [big * fmath::cos(u), big * fmath::sin(u), 0.0],
+            [fmath::sin(u), -fmath::cos(u), 0.0],
+            radial,
+            r,
+        )
+    };
+    let k = ring(&mut w, v0);
+    let e1 = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+    let k = tube(&mut w, u1);
+    let e2 = w.add(format!("EDGE_CURVE('',#{b},#{c},#{k},.T.)"));
+    let k = ring(&mut w, v1);
+    let e3 = w.add(format!("EDGE_CURVE('',#{d},#{c},#{k},.T.)"));
+    let k = tube(&mut w, u0);
+    let e4 = w.add(format!("EDGE_CURVE('',#{a},#{d},#{k},.T.)"));
+    let ax = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!("TOROIDAL_SURFACE('',#{ax},10.,2.)"));
+    let oes = [
+        w.oe(e4, true),
+        w.oe(e3, true),
+        w.oe(e2, false),
+        w.oe(e1, false),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let rest = w.face(&[bx], torus, true);
+    let item = if closed {
+        let oes = [
+            w.oe(e1, true),
+            w.oe(e2, true),
+            w.oe(e3, false),
+            w.oe(e4, false),
+        ];
+        let bx = w.bound(&oes, true, true);
+        let patch = w.face(&[bx], torus, true);
+        let shell = closed_shell(&mut w, &[patch, rest]);
+        w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"))
+    } else {
+        let shell = w.add(format!("OPEN_SHELL('',(#{rest}))"));
+        w.add(format!("SHELL_BASED_SURFACE_MODEL('ring',(#{shell}))"))
+    };
+    w.file(&[item])
+}
+
+/// The pin's #17930 (`complete_outsides`, `widest_free`, `torus_seams`): a ring written as a
+/// patch and the rest round it is the whole ring, wherever the patch lies. The rest's loop
+/// runs clockwise and the patch beside it, on the same torus facing the same way, settles
+/// that: it gets the torus's two seams through the middle of the widest stretches of `u` and
+/// `v` its loop leaves free, and its loop becomes a hole. Before, the rest read as the patch
+/// turned over and the solid was refused, its volume enclosure holding zero. Volume and area
+/// `2 pi^2 10 4` and `4 pi^2 20`.
+#[test]
+fn a_ring_as_a_patch_and_the_rest_round_it_is_the_whole_ring() {
+    let want_v = 2.0 * PI * PI * 10.0 * 4.0;
+    let want_a = 4.0 * PI * PI * 20.0;
+    for (u0, v0) in [(0.0, 0.0), (3.0, 1.5), (5.5, 4.0)] {
+        let s = built(&ring_patch(u0, v0, true));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{u0} {v0}");
+        assert!(
+            (vol(&s) - want_v).abs() < 1e-6 * want_v,
+            "{u0} {v0}: {}",
+            vol(&s)
+        );
+        assert!(
+            (sheet_area(&s) - want_a).abs() < 1e-6 * want_a,
+            "{u0} {v0}: {}",
+            sheet_area(&s)
+        );
+    }
+}
+
+/// With no face beside it to settle the loop's way round, the rest is left as read, as the
+/// pin leaves it: alone as a sheet it is the patch, `2 (pi/2) (10 pi/2 + 2)`.
+#[test]
+fn a_ring_rest_with_no_patch_is_left_as_read() {
+    let s = built(&ring_patch(0.0, 0.0, false));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    near(sheet_area(&s), PI * (5.0 * PI + 2.0));
+}

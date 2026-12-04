@@ -24,7 +24,10 @@ use crate::Surface;
 ///
 /// A bounded direction is cut back to the domain the same way: a NURBS surface has no
 /// points past its knots and a sphere none past its poles, and the few ulps a rounded box
-/// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
+/// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23). A
+/// direction bounded at one end is cut back at that end: a cone has no points past its
+/// apex, and a face running to the apex has a box a few ulps past it, which the cone's
+/// NURBS image refuses (PF1032).
 #[must_use]
 pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
@@ -33,6 +36,10 @@ pub fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
             Extent1d::new(base, base + period).unwrap_or(e)
         }
         ParamDomain::Bounded(b) => e.intersect(b).unwrap_or(e),
+        ParamDomain::AtLeast { from, .. } if e.min() < from => {
+            Extent1d::new(from, e.max()).unwrap_or(e)
+        }
+        ParamDomain::AtMost { to, .. } if to < e.max() => Extent1d::new(e.min(), to).unwrap_or(e),
         _ => e,
     };
     let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
