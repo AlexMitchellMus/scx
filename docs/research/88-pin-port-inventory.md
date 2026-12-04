@@ -19374,6 +19374,22 @@ Left in `api_brep` for later slices: the pipe's bend check on a free-form path (
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## io port slice 6 as built (2026-12-04): an OFFSET_SURFACE of a B-spline (PF121, #25462)
+
+The pin's `topology::swept::spline_offset` (#25462, issue #15527: a lofted sheet thickened by its writer, whose two offset faces were left out, so the part came in open) is ported into `scx_step::geom::offset`. A `B_SPLINE_SURFACE` basis is read as the spline the file writes. It is never a recognition of it, so the file's pcurves stay on its `(u, v)`. Its offset is `Surface::offset`: the procedural `Offset` over the spline's whole domain, with its net fitted within the file's accuracy (the pin's `tol`). Where `OffsetProof::is_certified` holds (the fit's bound is within the aim and the fold check is clear), the face is built on the fitted bicubic net, in the spline's `(u, v)`. It is recorded as a recognition (`Note::Recognized`) within the certified bound. This matches the pin, which builds the certified bicubic offset only when `bound <= tol`. Otherwise the face waits (`Waits::OffsetSurface`). The net is what the face is built on, not the procedural offset, because the import's gap step does not bound a procedural surface that is not exactly its net (`gap_procedural`). The pin's record holds the same bicubic. A refusal of the offset itself (a fold, the budget) is `GeomCause::Offset`, as for the analytic bases.
+
+Mapping:
+- `solidcore_step::topology::swept::spline_offset` -> `scx_step::geom::offset` (partial: the pin also offsets a sweep it reads as a rational spline; scx reads a sweep as procedural, and an offset of one still waits, since its domain has no end where the face's extent would bound the fit).
+- `solidcore_step::topology::swept::offset` -> `scx_step::geom::offset` (partial, as above).
+- The pin's other two PF121 fixes: #25372 (a cylinder wall whose windows cover every angle) was already ported as `band_through` (`pin seam_through_loops`). #25454 (a healed body's raised tolerance) is heal-data work in the kernel's heal, not in the io area.
+
+Tests added:
+- `scx-step` `geom::tests::an_offset_of_a_spline_is_its_certified_offset`: the pin's own sheet and distances (±2.5). At each of the pin's 81 parameters, the offset is within 1e-6 of the spline's point moved along its normal, with that normal. The net's certified deviation is within 1e-6.
+- `scx-step` `tests/analytic.rs` `a_face_on_an_offset_of_a_spline_is_built`: a cube whose top face lies on an offset of a flat bicubic sheet 2 below it. It builds closed with no findings, one face on the net with a `Recognized` note within the file's 1e-7 uncertainty, and volume 6000.
+
+Removed: none.
+
+**Cost.** Added work only where a file has an offset of a B-spline, which used to wait: one fold check and one certified fit over the spline's domain. No other path changes. **Sampled.** None: the fit's bound and the fold check are certified. **Solidcore bugs.** None new. As the coordinator asked, the pin was run on slice 5's nested-island record. Its `part(&[A, C])` puts C's outer shell in the infinite region and leaves A's cavity empty, and the record passes `validate`. So `part-island-under-removed-lump-placed-outside` moved from Suspected to Wrong solids in docs/12.
 ## surface port slice 3 as built (12-04)
 
 Area port of `surface`/`nurbs-surface` (brief area-port-1204), slice 3: extending one side of a B-spline surface by a parameter distance with G1, G2 or ruled (G1R) continuity (the pin's `nurbs::srf_adv::p3::extend_by_param_dist` / `extend_rec`).
