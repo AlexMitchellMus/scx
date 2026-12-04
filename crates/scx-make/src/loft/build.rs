@@ -35,35 +35,29 @@
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
 use scx_brep::op::Cx;
-use std::sync::Arc;
-
 use scx_brep::op::Raise;
-use scx_brep::{Brep, Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom};
-use scx_curve::{Curve, Curve2, Line2};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::{End as Held, Param};
-use scx_nurbs::{Approach, CompatibleCurves};
 use scx_nurbs_surface::fit::{Edge, grid_parameters};
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{Plane, Surface};
 
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
+use super::grid::{Cells, Grid, Points};
 use super::nurbs;
 use super::section::{Placed, Section, matched};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
-use crate::face_nurbs::face_surface;
 
 /// The highest degree of a skin across its sections.
-const MAX_DEGREE: usize = 3;
+pub(super) const MAX_DEGREE: usize = 3;
 
 /// How a loft leaves an end section.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -270,17 +264,18 @@ fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
 /// gets a long step in `v`, the height's interpolant is not linear, and the walls overshoot
 /// the end planes (81 §34c; TP-sctests-b 81 §48).
 ///
-/// An `apex` after the last section is a row at its own height.
-fn heights(placed: &[Placed], apex: Option<Point3>) -> Option<Vec<f64>> {
-    let first = placed.first()?;
-    let n = first.n;
-    let mut h: Vec<f64> = placed
+/// Each section is given as a point of its plane and the plane's normal; a section that is a
+/// point (an apex) has no normal, and is a row at its own height.
+pub(super) fn heights(planes: &[(Point3, Option<Vec3>)]) -> Option<Vec<f64>> {
+    let &(origin, _) = planes.first()?;
+    let n = planes.iter().find_map(|&(_, n)| n)?;
+    let h: Vec<f64> = planes
         .iter()
-        .map(|p| (p.n.cross(n).length() <= PARALLEL).then(|| (p.origin - first.origin).dot(n)))
+        .map(|&(p, m)| {
+            m.is_none_or(|m| m.cross(n).length() <= PARALLEL)
+                .then(|| (p - origin).dot(n))
+        })
         .collect::<Option<_>>()?;
-    if let Some(a) = apex {
-        h.push((a - first.origin).dot(n));
-    }
     let rise = *h.last()?;
     let ordered = h.windows(2).all(|w| matches!(w, [a, b] if b > a));
     (ordered && rise.is_finite() && rise > 0.0).then(|| h.iter().map(|x| x / rise).collect())
@@ -288,7 +283,7 @@ fn heights(placed: &[Placed], apex: Option<Point3>) -> Option<Vec<f64>> {
 
 /// The largest sine between two section normals taken as parallel: frames hold unit axes,
 /// so parallel planes given parallel normals agree to a few roundings.
-const PARALLEL: f64 = 1e-12;
+pub(super) const PARALLEL: f64 = 1e-12;
 
 /// A loft's sections matched and written as curves, with their parameters across the skin.
 pub(super) struct Plan {
@@ -355,7 +350,12 @@ impl Plan {
         let curves = nurbs::curves(&placed, apex)?;
         let cp = curves.knot_vector().point_count();
         let net = Net::new(curves.count(), cp, curves.points().to_vec())?;
-        let v = match heights(&placed, apex) {
+        let planes: Vec<(Point3, Option<Vec3>)> = placed
+            .iter()
+            .map(|p| (p.origin, Some(p.n)))
+            .chain(apex.map(|a| (a, None)))
+            .collect();
+        let v = match heights(&planes) {
             Some(v) => v,
             None => {
                 grid_parameters(&net, Param::ChordLength)
@@ -463,111 +463,26 @@ impl Plan {
         doc: Document,
         skin: &NurbsSurface<3>,
     ) -> Result<(Brep, Written), MakeError> {
-        let n = self.pieces();
         let (Some(first), Some(last)) = (self.placed.first(), self.placed.last()) else {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
         let dom = skin.domain();
-        let (v0, v1) = (dom.y_min(), dom.y_max());
-        let nurbs_err = |e| MakeError::from(LoftError::from(e));
-        let bottom = Arc::new(skin.iso(ParamAxis::V, v0).map_err(nurbs_err)?);
-        let top = match self.apex {
-            None => Some(Arc::new(skin.iso(ParamAxis::V, v1).map_err(nurbs_err)?)),
-            Some(_) => None,
-        };
+        // Piece `j` of every section is over `[j, j + 1]`.
+        let us: Vec<f64> = (0..=self.pieces()).map(|j| j as f64).collect();
         let mut asm = Assembly::new(&doc)?;
-        let tip = match self.apex {
-            Some(a) => Some(asm.vertex(a)?),
-            None => None,
-        };
-        let mut corners = Vec::with_capacity(n);
-        for j in 0..n {
-            let u = j as f64;
-            let at = |c: &scx_nurbs::NurbsCurve<3>| {
-                c.point(u, Approach::Above)
-                    .map(|p| Point3::new(p[0], p[1], p[2]))
-                    .map_err(|e| MakeError::from(LoftError::from(e)))
-            };
-            let low = asm.vertex(at(&bottom)?)?;
-            let high = match (tip, &top) {
-                (Some(v), _) => v,
-                (None, Some(t)) => asm.vertex(at(t)?)?,
-                (None, None) => return Err(bad_matching()),
-            };
-            corners.push([low, high]);
+        let Cells { faces: walls, rows } = Grid {
+            skin,
+            us: &us,
+            vs: &[dom.y_min(), dom.y_max()],
+            round: true,
+            across: false,
+            points: Points {
+                rows: [None, self.apex],
+                columns: [None, None],
+            },
+            flat: None,
         }
-        let corner = |j: usize| corners.get(j % n.max(1)).copied().ok_or(bad_matching());
-        let unit = |a: f64, b: f64| Extent1d::new(a, b).ok_or(MakeError::Defect(Defect::Interval));
-        let across = unit(v0, v1)?;
-        let mut rows: [Vec<EdgeId>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
-        let mut columns = Vec::with_capacity(n);
-        for j in 0..n {
-            let (here, next) = (corner(j)?, corner(j + 1)?);
-            let along = unit(j as f64, (j + 1) as f64)?;
-            let ([h0, h1], [n0, n1]) = (here, next);
-            let bottom_row = asm.edge(Curve::Nurbs(Arc::clone(&bottom)), along, [h0, n0])?;
-            if let Some(r) = rows.get_mut(0) {
-                r.push(bottom_row);
-            }
-            if let Some(t) = &top {
-                let e = asm.edge(Curve::Nurbs(Arc::clone(t)), along, [h1, n1])?;
-                if let Some(r) = rows.get_mut(1) {
-                    r.push(e);
-                }
-            }
-            let column = skin.iso(ParamAxis::U, j as f64).map_err(nurbs_err)?;
-            columns.push(asm.edge(Curve::Nurbs(Arc::new(column)), across, here)?);
-        }
-        let mut walls = Vec::with_capacity(n);
-        for j in 0..n {
-            let (u0, u1) = (j as f64, (j + 1) as f64);
-            let piece =
-                Extent2d::from_bounds(u0, v0, u1, v1).ok_or(MakeError::Defect(Defect::Interval))?;
-            let wall = skin.restrict(&piece).map_err(nurbs_err)?;
-            let along = unit(u0, u1)?;
-            let edge = |list: &[EdgeId], k: usize| list.get(k % n).copied().ok_or(bad_matching());
-            let line = |o: Point2, d: Vec2, interval: Extent1d| -> Result<UseGeom, MakeError> {
-                Ok(UseGeom::Pcurve {
-                    curve: Curve2::Line(Line2::new(o, d)?),
-                    interval,
-                })
-            };
-            let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
-            let high = match tip {
-                // The apex: this wall's own collapsed edge, over its unit interval from
-                // `(u1, v1)` back to `(u0, v1)` (the wall is one wide in `u`).
-                Some(v) => EdgeUse::new(
-                    asm.collapsed(v)?,
-                    Sense::Forward,
-                    line(Point2::new(u1, v1), -x, unit(0.0, 1.0)?)?,
-                ),
-                None => EdgeUse::new(
-                    edge(&rows[1], j)?,
-                    Sense::Reversed,
-                    line(Point2::new(0.0, v1), x, along)?,
-                ),
-            };
-            let uses = vec![
-                EdgeUse::new(
-                    edge(&rows[0], j)?,
-                    Sense::Forward,
-                    line(Point2::new(0.0, v0), x, along)?,
-                ),
-                EdgeUse::new(
-                    edge(&columns, j + 1)?,
-                    Sense::Forward,
-                    line(Point2::new(u1, 0.0), y, across)?,
-                ),
-                high,
-                EdgeUse::new(
-                    edge(&columns, j)?,
-                    Sense::Reversed,
-                    line(Point2::new(u0, 0.0), y, across)?,
-                ),
-            ];
-            walls
-                .push(asm.face_records(face_surface(Arc::new(wall)), vec![LoopRecord::new(uses)])?);
-        }
+        .write(&mut asm)?;
         let cap = |p: &Placed, z: Vec3| {
             Frame::new(p.origin, z, p.a)
                 .map(|f| Surface::Plane(Plane::new(f)))
@@ -580,7 +495,7 @@ impl Plan {
             .collect();
         let end_loop: Vec<(EdgeId, Sense)> = rows[1].iter().map(|&e| (e, Sense::Forward)).collect();
         let start = asm.face(cap(first, -first.n)?, &[start_loop])?;
-        let end = match tip {
+        let end = match self.apex {
             Some(_) => None,
             None => Some(asm.face(cap(last, last.n)?, &[end_loop])?),
         };
@@ -593,8 +508,4 @@ impl Plan {
             },
         ))
     }
-}
-
-const fn bad_matching() -> MakeError {
-    MakeError::Loft(LoftError::Defect(LoftDefect::Matching))
 }

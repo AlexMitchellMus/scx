@@ -16,6 +16,7 @@
 )]
 
 pub mod berns;
+pub mod boundaries;
 pub mod facade;
 pub mod harness;
 pub mod odes;

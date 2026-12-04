@@ -9,6 +9,7 @@ mod faces_cross_nurbs;
 mod faces_cross_shared;
 mod gaps;
 mod horn;
+mod loops_cross;
 mod nest;
 mod never_writes;
 mod pin_validation;

@@ -603,3 +603,59 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
         }
     }
 }
+
+/// Where a net is cut into faces: at a knot it is only C0 across, where the partials of the two
+/// sides do not run one way. A joint between collinear lines, of one length or of two, or
+/// between a circle's quarter arcs is no cut; a corner, a line turning back, and a row a net of
+/// degree 1 turns at are.
+#[test]
+fn a_net_is_cut_where_its_partials_jump() {
+    let net = |x: [P; 3], rise: [f64; 3]| {
+        let rows: Vec<Vec<P>> = x
+            .iter()
+            .map(|&[a, b, _]| rise.iter().map(|&z| [a, b, z]).collect())
+            .collect();
+        let k = kv(1, &[0.0, 0.0, 1.0, 2.0, 2.0]);
+        surface(k.clone(), k, &rows, None)
+    };
+    let cuts = |s: &NurbsSurface<3>| [s.cuts(ParamAxis::U), s.cuts(ParamAxis::V)];
+    let even = [[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+    let longer = [[0.0; 3], [4.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+    let corner = [[0.0; 3], [5.0, 0.0, 0.0], [5.0, 5.0, 0.0]];
+    let back = [[0.0; 3], [5.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+    let (level, uneven) = ([0.0, 1.0, 2.0], [0.0, 1.0, 3.0]);
+    assert_eq!(cuts(&net(even, level)), [vec![], vec![]]);
+    assert_eq!(cuts(&net(longer, level)), [vec![], vec![]]);
+    assert_eq!(cuts(&net(corner, uneven)), [vec![1.0], vec![]]);
+    assert_eq!(cuts(&net(back, level)), [vec![1.0], vec![]]);
+    assert_eq!(cuts(&cylinder(2.0)), [vec![], vec![]]);
+    // Unequal lines over equal ones: the factor between the two sides differs along the joint.
+    let k = kv(1, &[0.0, 0.0, 1.0, 2.0, 2.0]);
+    let rows: Vec<Vec<P>> = [(0.0, 0.0), (4.0, 5.0), (10.0, 10.0)]
+        .map(|(x, y)| vec![[x, 0.0, 0.0], [y, 0.0, 1.0]])
+        .to_vec();
+    let line = kv(1, &[0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(
+        cuts(&surface(k.clone(), line.clone(), &rows, None)),
+        [vec![], vec![]]
+    );
+    // The same with a corner at one end only.
+    let rows: Vec<Vec<P>> = [(0.0, 0.0), (4.0, 1.0), (10.0, 0.0)]
+        .map(|(x, y)| vec![[x, 0.0, 0.0], [x, y, 1.0]])
+        .to_vec();
+    assert_eq!(
+        cuts(&surface(k, line.clone(), &rows, None)),
+        [vec![1.0], vec![]]
+    );
+    // A line of length 5 and the quarter arc of radius 5 tangent to it: two shapes.
+    let k = kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let rows: Vec<Vec<P>> = [(-5.0, 0.0), (-2.5, 0.0), (0.0, 0.0), (5.0, 0.0), (5.0, 5.0)]
+        .map(|(x, y)| vec![[x, y, 0.0], [x, y, 1.0]])
+        .to_vec();
+    let weights = [1.0, 1.0, 1.0, w, 1.0].map(|w| vec![w; 2]).to_vec();
+    assert_eq!(
+        cuts(&surface(k, line, &rows, Some(&weights))),
+        [vec![1.0], vec![]]
+    );
+}
