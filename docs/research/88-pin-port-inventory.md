@@ -16412,3 +16412,42 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 - PF978: a wall round of 1 with a ledge round of 5. Solidcore builds it with an underside (9457.336263712055, 11/26/17); scx refuses it (`PastFace`), away from the crease path.
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF964 as built (2026-12-04): a loft whose first step goes back
+
+**The rule.** `matched` points the first section's normal toward the second section's centre, and the rest follow it (the pin's `faces_back`). Where the first step goes one way and the loft the other, a dish whose first section is at the bottom of the hollow in its end, the walls and caps come out inside out, and the body's orientation check refuses them: `Defect(Finish(Orientation(Inward)))` on main. Heights are not read. `loft` (and so `loft` through runs of one curve, `with_joins`, which is the same entry) makes the loft once more with the first normal the other way (`Way::Back`), on `Inward` only: any other refusal or defect of the first try is returned as it was. The second try's sections and skin are the first's turned round. A second `Inward` is the typed refusal `LoftRefusal::InsideOut` (`loft_inside_out`), never a defect, and so is the first one in `loft_to_point`, `loft_rails` and the guided lofts, which are made one way only. The pin turns no loft round.
+
+**A body the retry makes.** The dish of `loft_back.rs`: circles (height, shift sideways, radius) = (0, 0, 1), (−1, 0.3, 3), (1, 0.9, 7). The second step is twice the first for every control point, so the sections are at v = 0, 1/3 and 1 whatever the chords are, and through them r = 1 + 6v, the shift is 0.9v and z = 6v² − 5v. The volume is π∫r² z′ dv = π∫(1 + 6v)²(12v − 5) dv over [0, 1] = 67π = 210.48670779051604. scx has it to 1e-9 with three faces, from either end, facing up or down, drawn as whole circles or as quarters (runs or not), and the full check finds nothing. The pin has 210.48670779051608, three faces, its check clean.
+
+Moving the sections sideways alone cannot make one. With every section the same circle carried sideways, z(v) has a lowest point, and the slices just above it cut the wall in two circles of the same radius whose centres are apart by the sideways speed times the time between them: equal circles that are not the same circle cross. They miss each other only nested, so the radius must grow faster than the centre moves (|c′| < r′ at the turning point), as in the dish.
+
+**The 285.69.** be02ce1d3175b30b's `Defect` carried the volume of the orientation check's first level (2- and 4-point Gauss, `orient.rs` `LEVELS[0]`): 285.69175966796246, with the estimated error 14.4828. The quadrature stops at the first level whose |V| is over four times the summed difference of its two rules, so an accepted value can be off by up to a quarter of itself if that difference is honest (here 0.56%, against the pin's 284.10269382403214). The difference is an estimate, not a bound: the quadrature does not prove the sign. Where a planar face's plane has the whole shell on one side (`support`, by interval enclosures) or a NURBS face holds an extreme point (`extreme`), the sign is proved that way and the quadrature only fills in the reported volume. be02ce1d3175b30b has neither, so its sign is the quadrature's, with the estimate at 5% of the volume against the quarter allowed, and the true error 0.56%. The sign could be wrong only where the difference of the two rules understates the true error more than fourfold, which a smooth face panelled at its breaks does not show; it is not proved.
+
+**The conformance lofts** (`loft_back.rs`, pin run here, `CheckLevel::All` clean on all):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| be02ce1d3175b30b (second height below the first) | 284.10269382403214 | `Defect` Inward | 284.10269382403214, faces cross (as the pin's) |
+| 6ef578551aac7049 | −16.710409351422445 | +16.710409351422445, faces cross | the same |
+| 02d7c7e79581069e | 245.0679259090791 | the same, clean | the same |
+| a3310817e2a505b9 | 174.43143140125875 | the same, clean | the same |
+| 17eb9ab401c50c5b, 6fefa8cf170fae92, d25e408b3a5dad3a (pin −82.77350082159795), 2247d636ea61bbf3 | built | built, crossings or folds | the same |
+
+Only be02ce1d3175b30b moves: from a defect to the pin's body. The crossings are the pin's too, recorded in docs/12 under `loft-crosses-its-own-end`.
+
+**A second `Inward` happens.** Of 6000 random lofts (three to eight circles or squares, heights stepping either way) 5992 build, none with a negative volume, and 8 are refused `InsideOut` both ways: all squares whose heights go back past earlier ones. In each, one way round the plane of a cap has the whole shell on one side and says inside out while the volume says otherwise (474: −234.655 ± 0.008), and the other way round the volume says inside out. A shell that does not cross itself cannot disagree with itself so, so these cross themselves either way. The pin builds the one pinned in `a_loft_that_folds_back_past_its_start_is_refused_both_ways` with the volume 234.6552 and a clean check (docs/12).
+
+**Cost**, user instructions of one loft (the difference of 11 and 1, over 10), one core of one machine:
+
+| Loft | scx | Pin |
+|---|---|---|
+| be02ce1d3175b30b (made twice) | 9.80M | 192.1M |
+| the dish (made twice) | 8.74M | 152.7M |
+| 02d7c7e79581069e (once) | 5.89M | 328.4M |
+| 6ef578551aac7049 (once) | 4.83M | 161.0M |
+
+A loft whose first try builds runs the code it ran before (the way is one comparison in `matched`), so lofts that built are unchanged; only one the check turned inside out is made a second time.
+
+**Tests.** `crates/scx-make/tests/loft_back.rs`, new: the dish (three ways and as runs), square ends from either end, a guided dish refused by name, be02ce1d3175b30b, the two sound hollows, 6ef578551aac7049 and the squares refused both ways. Not portable: the pin has no test of these.
+
+**Sampled.** No site. Solidcore bugs: `loft-crosses-its-own-end`, extended.
