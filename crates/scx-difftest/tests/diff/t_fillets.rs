@@ -1515,10 +1515,11 @@ fn wide_fillets_corpus_transformed() {
     assert!(sweep.clean(), "{report}");
 }
 
-/// The peg's front top edge and its concave arc rounded one after the other, on the
-/// recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint (row
-/// PF840). The volumes are an independent quadrature's: the peg with its front rounded, and
-/// the ball's fill beside the boss integrated in columns, outside scx.
+/// The peg's front top edge and its concave arc rounded one after the other, either first,
+/// on the recorded bodies, whose first round ends in an arc fitted 2e-4 rad off at the joint
+/// (row PF840). The volumes are an independent quadrature's: the peg with its first round,
+/// and the second round's fill or cut integrated in columns, outside scx. Rounded concave
+/// arc first, the front's net is the pin's sampled fit next to its vanishing end.
 #[test]
 fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     let cs = calls();
@@ -1534,6 +1535,14 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
         (
             "report-peg-front-round-r1-5-then-concave-round-r3",
             9_432.862_229_5,
+        ),
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            9_404.789_811_5,
+        ),
+        (
+            "report-peg-concave-round-r3-then-front-round-r1-5",
+            9_440.033_708_5,
         ),
     ] {
         let c = cs.iter().find(|c| c.case == case && c.index == 3).unwrap();

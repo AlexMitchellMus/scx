@@ -1559,9 +1559,9 @@ fn ready(
             (Some(a), Some(b), ..) if on_end && a.onto() == b.onto() => EndAt::Cut(v, a.onto()),
             (Some(a), Some(b), ..) if on_end => match two() {
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
-                // a rail run past its end face onto the face beyond (row BL16-cove): the
-                // cut crosses that face too
-                Some(_) => match plan.corner(v).and_then(|c| {
+                // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
+                // the cut crosses that face too
+                _ => match plan.corner(v).and_then(|c| {
                     crate::corner::end_chain(body, c.others(), run.faces(), [a.onto(), b.onto()])
                 }) {
                     Some((faces, edges)) => {
@@ -1569,7 +1569,6 @@ fn ready(
                     }
                     None => EndAt::Corner(v),
                 },
-                None => EndAt::Corner(v),
             },
             // a leave of the end was not certified (an overflow the plan left unsettled): at an
             // end face both rails meet, the face is the one the corner's other edges share,
@@ -1581,7 +1580,9 @@ fn ready(
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
                         let reach = 4.0 * tol + run.bound();
-                        uncertified_end(body, run, v, f, [ta, tb], reach, budget, stop)?
+                        let others = plan.corner(v).map_or(&[][..], crate::Corner::others);
+                        let ends = [ta, tb];
+                        uncertified_end(body, run, (v, others), f, ends, reach, budget, stop)?
                     }
                     (None, Some((x, fg))) => EndAt::Cuts(v, Chain::two(fg, x)),
                     (None, None) => EndAt::Corner(v),
@@ -3736,13 +3737,14 @@ impl Ctx<'_> {
     }
 
     /// The blend's net over `along`, run on over the run's closing pieces (research 80
-    /// `BL52d`): built over the spans, then closed.
+    /// `BL52d`): built over the spans, then closed. With it, what it owes where it is the
+    /// pin's sampled fit ([`Self::sampled_net`], chosen before the net is built).
     fn closing_net(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<scx_surface::blend::BlendNet, NetError> {
+    ) -> Result<(scx_surface::blend::BlendNet, Option<Owed>), NetError> {
         let closes: Vec<_> = self.run.closes().into_iter().flatten().collect();
         let open = closes.iter().try_fold(along, |a, c| {
             let [t0, t1] = c.t();
@@ -3753,10 +3755,8 @@ impl Ctx<'_> {
             }
         });
         let open = open.ok_or(NetError::Refused)?;
-        // across a face's own seam (research 80 `SE1j`), on a trace its box test held under
-        // the rails' steps (row `BB1b`), or beside a mitre of two net rounds (row `BL61b`),
-        // the net is the pin's sampled fit
-        let build = if self.run.sampled().is_some() || self.net == NetBy::MitreSampled {
+        let owed = self.sampled_net();
+        let build = if owed.is_some() {
             Blend::to_nurbs_sampled
         } else {
             Blend::to_nurbs_across
@@ -3770,11 +3770,49 @@ impl Ctx<'_> {
             budget,
             stop,
         )?;
-        if closes.is_empty() {
-            Ok(net)
+        let net = if closes.is_empty() {
+            net
         } else {
-            net.closed(&closes)
+            net.closed(&closes)?
+        };
+        Ok((net, owed))
+    }
+
+    /// Where the net is the pin's sampled fit whatever its proof would give, the proof it
+    /// owes: across a face's own seam (research 80 `SE1j`, [`Owed::TraceAtSeam`]), on a
+    /// trace its box test held under the rails' steps (row `BB1b`,
+    /// [`Owed::TraceContraction`]), beside a mitre of two net rounds (row `BL61b`,
+    /// [`Owed::MitreNet`]), or up to a closing piece on a net support (row PF840,
+    /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]). Each is read from the run and
+    /// its supports, before any net is built.
+    fn sampled_net(&self) -> Option<Owed> {
+        // each kind spelled out, so the sampled ledger finds its site
+        match self.run.sampled() {
+            Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
+            Some(_) => Some(Owed::TraceAtSeam),
+            None if self.net == NetBy::MitreSampled => Some(Owed::MitreNet),
+            None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
+    }
+
+    /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,
+    /// and runs on a support with no closed form (a NURBS or procedural face): the round of a
+    /// round (row PF840). Nothing bounds such a net near its vanishing end. There the supports
+    /// turn tangent and the station system singular, so a span's series widen faster than its
+    /// length narrows and the certified net stops at the bisection floor over hundreds of
+    /// spans (383 of 4139, about 2 s, on the concave-first peg at r 2); and on a net support
+    /// no rail has a closed form to stand in for the net's bound. So the net is the pin's
+    /// sampled fit from the start ([`Owed::VanishingNet`]), read off the run and its supports
+    /// before anything is built. On analytic supports the rails' closed forms hold whatever
+    /// the net's proof gives, and the net stays the certified one.
+    fn vanishes_on_a_net(&self) -> bool {
+        self.run.closes().iter().any(Option::is_some)
+            && self.run.joints().is_empty()
+            && self
+                .blend
+                .supports()
+                .iter()
+                .any(|s| matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
     }
 
     fn on_net(
@@ -3787,7 +3825,7 @@ impl Ctx<'_> {
     ) -> Result<BlendFace, GeomError> {
         let e = self.edge();
         let orient = GeomError::Orient { edge: e };
-        let net = self
+        let (net, owed) = self
             .closing_net(along, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
@@ -3797,22 +3835,8 @@ impl Ctx<'_> {
             .or_else(|| net.backward().and_then(|_| net.bound_open()));
         // far out a net whose certificate stops at the bisection floor is kept with its
         // sampled distance, the rails' bounds then sampled (row `MR1z`, `Owed::FarNetSpan`)
-        let (net_bound, sampled) = match (net.sampled(), net_bound) {
-            (Some(s), _) => (
-                Some(s),
-                // each kind spelled out, so the sampled ledger finds its site
-                Some(match self.run.sampled() {
-                    Some(Owed::TraceContraction) => Basis::Sampled {
-                        owed: Owed::TraceContraction,
-                    },
-                    Some(_) => Basis::Sampled {
-                        owed: Owed::TraceAtSeam,
-                    },
-                    None => Basis::Sampled {
-                        owed: Owed::MitreNet,
-                    },
-                }),
-            ),
+        let (net_bound, sampled) = match (net.sampled().zip(owed), net_bound) {
+            (Some((s, owed)), _) => (Some(s), Some(Basis::Sampled { owed })),
             (None, Some(b)) => (Some(b), None),
             (None, None) => net.far_sampled().map_or((None, None), |s| {
                 (
@@ -4291,15 +4315,15 @@ fn crossed_onto(
 }
 
 /// The end of a run whose leaves were not certified at an end face `f` (an
-/// [`EndKind::OnEndFace`] vertex `v`): the face's cut, unless one rail's end lies on its
-/// support's edge with another face `g` (row `BL7n-b`). That rail runs past `f` onto `g`,
-/// which meets `f` along an edge `x`: the round is cut by both, as the material is
-/// ([`EndAt::Cuts`], row `BL14h`'s end with its corner's edge not at the vertex).
+/// [`EndKind::OnEndFace`] vertex `v`, whose other edges are `others`): the face's cut, unless
+/// one rail's end lies on its support's edge with another face `g` (row `BL7n-b`). That rail
+/// runs past `f` onto `g`: the round is cut by both, as the material is ([`EndAt::Cuts`], the
+/// end faces' chain [`crate::corner::end_chain`], as for a certified leave past `f`).
 #[allow(clippy::too_many_arguments)]
 fn uncertified_end(
     body: &Brep,
     run: &Run,
-    v: VertexId,
+    (v, others): (VertexId, &[EdgeId]),
     f: FaceId,
     ends: [f64; 2],
     reach: f64,
@@ -4318,17 +4342,19 @@ fn uncertified_end(
         *slot = crossed_onto(body, run.edge(), face, q, reach, budget, stop)?;
     }
     let past = |g: Option<FaceId>| g.filter(|&g| g != f);
-    Ok(match onto.map(past) {
-        [Some(g), None] => match crate::corner::shared_edge(body, f, g) {
-            Some(x) => EndAt::Cuts(v, Chain::two([g, f], x)),
+    let onto = match onto.map(past) {
+        [Some(g), None] => [g, f],
+        [None, Some(g)] => [f, g],
+        _ => return Ok(EndAt::Cut(v, f)),
+    };
+    Ok(
+        match crate::corner::end_chain(body, others, run.faces(), onto)
+            .and_then(|(faces, edges)| Chain::of(&faces, &edges))
+        {
+            Some(chain) => EndAt::Cuts(v, chain),
             None => EndAt::Cut(v, f),
         },
-        [None, Some(g)] => match crate::corner::shared_edge(body, f, g) {
-            Some(x) => EndAt::Cuts(v, Chain::two([f, g], x)),
-            None => EndAt::Cut(v, f),
-        },
-        _ => EndAt::Cut(v, f),
-    })
+    )
 }
 
 /// The cliff at a [`JoinKind::Cliff`] vertex `v` for the round on `supports`: the face across
