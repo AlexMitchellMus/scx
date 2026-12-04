@@ -837,7 +837,7 @@ fn needs_fit(
 /// Whether every use of `loops` lies in `s`'s domain: each pcurve's enclosure over eighths of
 /// its interval inside the domain grown by a billionth of its width (the rounding of a
 /// pcurve that ends on the domain's side).
-fn uses_within(loops: &[scx_brep::LoopRecord], s: &Surface) -> bool {
+pub(crate) fn uses_within(loops: &[scx_brep::LoopRecord], s: &Surface) -> bool {
     let d = s.domain();
     let inside = |p: ParamDomain, lo: f64, hi: f64| match p {
         ParamDomain::Bounded(e) => {
@@ -2235,6 +2235,16 @@ impl Work<'_, '_> {
     }
 
     /// Where `c` crosses `s` nearest `old`, over the work box.
+    /// The foot of `p` on `c`: a NURBS curve's by its search (kept for the plan, [`Feet`]),
+    /// any other's in closed form.
+    pub(crate) fn foot_on(
+        &mut self,
+        c: &Curve,
+        p: Point3,
+    ) -> Result<scx_num::invert::Inversion, LocalError> {
+        Ok(self.feet.invert(c, p, None, self.budget, self.stop)?)
+    }
+
     pub(crate) fn hit(
         &mut self,
         c: &Curve,
