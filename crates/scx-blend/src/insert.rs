@@ -1587,11 +1587,11 @@ fn blend_turned(
                 ),
             }
         }
-        // the pin's fit of rounds whose bands cross (`bands_meet_at`); the trial builds only
-        // where it names none
+        // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
+        // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
             Ok(Some(refused)) => refused,
-            Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+            Ok(None) => e,
             Err(stopped) => stopped,
         }),
         done => done,
