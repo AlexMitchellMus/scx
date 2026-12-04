@@ -53,6 +53,7 @@ use scx_nurbs::Approach;
 
 use crate::Curve;
 use crate::proximity::hull_breaks;
+use scx_algo::geom::line::line_line_closest_point;
 
 /// A property of a curve whose zeros [`Curve::property_zeros`] finds (the pin's
 /// `CurvePropertyType`, the zero-finding kinds). `u` is the unit tangent, `C` the point,
@@ -112,6 +113,15 @@ pub enum Property {
         at: Point3,
         /// The direction of the projection.
         normal: UnitVec3,
+    },
+    /// A circle tangent to the line through `at` along `dir` at `at` is tangent to the
+    /// curve: `f = (C - at) · (u + dir)`, a distance (the two tangent lengths equal; one of
+    /// the two branches of `TangentToCircle`, [`Curve::tangent_circles`]).
+    TangentCircle {
+        /// The point of the line.
+        at: Point3,
+        /// Its direction.
+        dir: UnitVec3,
     },
     /// The speed is `k`: `f = |C'| - k` (`FirstDerivativeLength`).
     Speed(f64),
@@ -514,6 +524,7 @@ impl Property {
             | Self::Foot(p)
             | Self::LineFoot { at: p, .. }
             | Self::TangentThrough { at: p, .. }
+            | Self::TangentCircle { at: p, .. }
             | Self::SilhouetteEye(p) => p,
             _ => Point3::new(0.0, 0.0, 0.0),
         }
@@ -555,6 +566,7 @@ impl Property {
             Self::Foot(_) => unit().dot(p),
             Self::LineFoot { dir, .. } => unit().dot(square_to(p, dir)),
             Self::TangentThrough { normal, .. } => p.cross(unit()).dot(lift(normal.as_vec())),
+            Self::TangentCircle { dir, .. } => p.dot(unit() + lift(dir.as_vec())),
             Self::Speed(k) => len(d1) - Tay::of(k),
             Self::Radius(r) => Tay::of(r) * curvature(d1, d2) - Tay::of(1.0),
             Self::SilhouetteView(v) => bent().dot(lift(v.as_vec())),
@@ -856,6 +868,48 @@ impl Curve {
                 out.extend(zeros);
             }
         }
+        Ok(joined(out))
+    }
+
+    /// Where a circle tangent to the line through `at` along `dir`, at `at`, is tangent to the
+    /// curve over `over` too (the pin's `TangentToCircle`): the zeros of
+    /// [`Property::TangentCircle`] along `dir` where the curve's tangent line and the line
+    /// meet ahead of both points or behind both, and along `-dir` where they meet ahead of one
+    /// and behind the other (parallel lines: along `-dir` where the tangents oppose). The pin
+    /// evaluates one function that flips between the two at those places, so it jumps there;
+    /// here each branch is searched whole (its zeros certified) and a zero kept only on its
+    /// own side of the flip, read at the zero's middle.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::property_zeros`].
+    pub fn tangent_circles(
+        &self,
+        over: Extent1d,
+        at: Point3,
+        dir: UnitVec3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Zero>> {
+        let mut out = Vec::new();
+        for flipped in [false, true] {
+            let dir_b = if flipped { -dir } else { dir };
+            let prop = Property::TangentCircle { at, dir: dir_b };
+            for z in self.property_zeros(over, prop, tol, budget, stop)? {
+                let t = 0.5 * z.start() + 0.5 * z.end();
+                let jet = self.jet::<1>(t, Approach::Above);
+                let [d] = jet.d;
+                let flip = match line_line_closest_point(at, dir.as_vec(), jet.point, d) {
+                    Some((s0, s1)) => s0 * s1 < 0.0,
+                    None => d.dot(dir.as_vec()) < 0.0,
+                };
+                if flip == flipped {
+                    out.push(z);
+                }
+            }
+        }
+        out.sort_by(|x, y| x.start().total_cmp(&y.start()));
         Ok(joined(out))
     }
 
