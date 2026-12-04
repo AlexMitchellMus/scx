@@ -20633,3 +20633,31 @@ Branch `area-nurbs-4` (from slice 1). PF859's "conditions on both families" piec
   `EdgeContinuity` now expects `NoFace` (points held both ways have no face).
 - Left for later slices: tangent strength (#24168/#24169, with `Monotone::with_end_factors`),
   the fold check, point sides and chain curves.
+
+## nurbs port slice 5 as built
+
+Point sides and chain curves of a Gordon network (pin `network.rs` `PointCurve`, `NetCurve`,
+and `network/sources.rs` `CurveChain`).
+
+- A side whose points all lie within the zone of its start is a point side
+  (`patch::gordon::collapsed`). Nothing on the curve marks it, unlike the pin's
+  `PointCurve` flag. The pin's rules hold:
+  - at most one point side (`PatchRefusal::PointMisplaced`);
+  - it is the first or last curve of its family (`PatchRefusal::PointInside(k)`);
+  - a point in each family is `PointMisplaced`.
+- A point side's crossings are at the other curves' ends within the zone, and the crossing
+  point is the point itself. Its strand (`Strand::collapsed`) takes the common parameters, and
+  `common()` leaves it out when averaging. A held point side is refused as
+  `PatchRefusal::PointHeld(k)`: no face runs along a point.
+- Chain curves are `patch::chain_side`: the exact forms are joined end to start within the
+  zone. The joints are knots of full multiplicity (`across::joints_of`), the pin's
+  `NetCurve::joints`. Not needed:
+  - the pin's arc-length chain parameter, because the network measures arc length itself;
+  - `MAX_CHAIN_CURVES`, because scx has no fixed budget per piece;
+  - `sharpest_joint` and `tangent`, which only name a joint in a refusal message.
+- Tests (scx-make `gordon`), both pin ports:
+  - `three_sides_collapse_one_to_a_point`: a triangle stays on its plane within 1e-9 and has
+    area 40 within 1e-3; a quarter disc has area within 2e-3; the point given as a v-curve
+    gives the same patch;
+  - `misplaced_points_are_refused`.
+- Still left: tangent strength (#24168/#24169) and the fold check.
