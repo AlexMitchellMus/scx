@@ -21140,3 +21140,21 @@ All iso lines (`NurbsSurface::iso`) are imprinted at once by `scx_boolean::impri
 - `trim_null_segment`: not needed.
 
 **Sampled.** `UpTo` only, on `Owed::SurfaceClosure` (the joins' own tag; no new one). **Solidcore bugs.** None (WR-589 is upstream's, already fixed on the pin's default path).
+
+## boolean port slice 5 as built (12-04): the rim step reads the sides at the pair's coincidence (PF1035-A)
+
+**Case.** Two weld beads' feet on a tube tee: the main tube's wall (radius 20 about z) and the branch's (radius 10 about x), each over the window the Boolean reads. At the beads' recorded accuracy 0.01 the sampled intersection refused `Unresolved`. Inside both windows the curve is a short piece, about 0.55 long, from the branch window's u-min side to `(sqrt 300, 10, 0)`, where it is tangent to the branch window's v-min side. That whole piece is within 0.01 of the side. The field stalled `AlongRim` there, and the rim step's march from the u-min start stalled at the v-min side, short of any seed.
+
+**Pin route.** `find_boundary_start_points_under` intersects each side with the other surface at the trace's tolerance and takes a long range as a boundary curve (`add_boundary_curve`). scx read the sides at the resolution's zone (1e-5) while tracing at the coincidence (0.01), so the side was one tangent point.
+
+**As built.**
+- `rims` takes the coincidence the pair is traced at (`coincident(res, acc_a, acc_b)`). The pcurve bar is the approximation tolerance widened by what the coincidence adds past the zone. At accuracy zero both are as before.
+- A range that leaves the other patch from a tangency is a stretch however uneven its ends' distances are (`leaves_tangent`). The test: the side's slope off the other patch's tangent plane at the nearer end, over the range's length, is at most half the farther end's distance. A slanting side rises the whole distance at its first slope; one leaving a tangency rises more than half of it by curvature. The pin's deviation ratio (`is_even`) still holds for every other range. The pin reads the side at its approximation tolerance, where such a range is one touch point, so this is a difference from the pin for this case only.
+- `rim_curves` works any closed form (not only a plane) as its exact NURBS image. The image's bound is the largest `Net::of` delta over its knot spans.
+- The route is unchanged: the rim step is still asked only where the certified intersection refuses, in sampled mode. Asking it first (slice 3's route B) was tried and dropped. It added the rim step's cost to every sampled general pair (`a_proved_answer_is_kept` went from 21 to 81 budget units). It also could not reach the crowned weld (3b), whose pair is a cylinder and a procedural surface: no side of a procedural surface is read as a curve yet.
+
+**Tests.** `scx-ssi` `local::a_tube_tees_bead_feet_meet_along_their_quartic_at_any_accuracy` (new): the exact PF1035-A inputs, traced at accuracy zero (both modes) and at 0.01 (sampled). Each branch is within twice the accuracy of both walls. It fails on main at 0.01. No test removed. The crowned weld (`scx-weld corners::beads_wrap_round_outside_corners_at_any_angle`) stays ignored, its reason restated.
+
+**Ledger.** `find_boundary_start_points_under`: still partial (note updated).
+
+**Sampled.** No new site. The answer is the rim step's `Owed::BoundaryCurve`. **Solidcore bugs.** None.

@@ -290,6 +290,31 @@ impl Patch<'_> {
     }
 }
 
+/// Whether the side, over a range of it within the tolerance of the other patch, leaves
+/// that patch from its nearer end by bending rather than at a slant: its slope off the
+/// patch's tangent plane at that end, over the range's length, is at most half the
+/// farther end's distance. A side that slants away rises that whole distance at its
+/// first slope; one that leaves from a tangency, as a parabola does, rises more than half
+/// of it by its curvature. Such a range is a stretch however uneven its ends' distances
+/// are: the pin's deviation ratio reads a side at its approximation tolerance, where the
+/// range of a tangency is one touch point.
+fn leaves_tangent(rim: &Rim, over: Extent1d, feet: [(Point2, f64); 2]) -> bool {
+    let [(q0, d0), (q1, d1)] = feet;
+    let (t, q) = if d0 <= d1 {
+        (over.min(), q0)
+    } else {
+        (over.max(), q1)
+    };
+    let (Some(dir), Some(n)) = (
+        rim.curve.tangent_dir(t, Approach::Above),
+        normal(rim.other.s, q),
+    ) else {
+        return false;
+    };
+    let length = (rim.curve.point(over.max()) - rim.curve.point(over.min())).length();
+    dir.as_vec().dot(n).abs() * length <= 0.5 * d0.max(d1)
+}
+
 /// `uv` with the held parameter `c` and the running one `t`.
 const fn on_side(axis: ParamAxis, c: f64, t: f64) -> Point2 {
     match axis {
@@ -577,7 +602,7 @@ impl Work<'_> {
         let mid = rim.curve.point(over.mid());
         let (q0, d0) = self.foot(rim.other, p0)?;
         let (q1, d1) = self.foot(rim.other, p1)?;
-        if !is_even(d0, d1) && !self.leaves_tangent(rim, over, [(q0, d0), (q1, d1)]) {
+        if !is_even(d0, d1) && !leaves_tangent(rim, over, [(q0, d0), (q1, d1)]) {
             return Ok(());
         }
         if on_stretch(mid, &self.out.stretches, self.tol, self.budget, self.stop)? {
@@ -622,31 +647,6 @@ impl Work<'_> {
             kind,
         });
         Ok(())
-    }
-
-    /// Whether the side, over a range of it within the tolerance of the other patch, leaves
-    /// that patch from its nearer end by bending rather than at a slant: its slope off the
-    /// patch's tangent plane at that end, over the range's length, is at most half the
-    /// farther end's distance. A side that slants away rises that whole distance at its
-    /// first slope; one that leaves from a tangency, as a parabola does, rises more than half
-    /// of it by its curvature. Such a range is a stretch however uneven its ends' distances
-    /// are: the pin's deviation ratio reads a side at its approximation tolerance, where the
-    /// range of a tangency is one touch point.
-    fn leaves_tangent(&self, rim: &Rim, over: Extent1d, feet: [(Point2, f64); 2]) -> bool {
-        let [(q0, d0), (q1, d1)] = feet;
-        let (t, q) = if d0 <= d1 {
-            (over.min(), q0)
-        } else {
-            (over.max(), q1)
-        };
-        let (Some(dir), Some(n)) = (
-            rim.curve.tangent_dir(t, Approach::Above),
-            normal(rim.other.s, q),
-        ) else {
-            return false;
-        };
-        let length = (rim.curve.point(over.max()) - rim.curve.point(over.min())).length();
-        dir.as_vec().dot(n).abs() * length <= 0.5 * d0.max(d1)
     }
 
     /// The largest distance between the side and `pc`'s image on the patch over `over`, where

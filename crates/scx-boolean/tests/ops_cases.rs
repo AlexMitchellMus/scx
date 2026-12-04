@@ -1205,9 +1205,9 @@ fn a_hole_crossing_equal_holes_a_hair_off_their_axes_cuts_a_drilled_cube() {
         );
     }
     // The new hole's section meets the O8 holes' walls in NURBS curves: their edge feet are
-    // placed as the pin places them (BO23k), and the next wall is the pair of walls' own
-    // intersection, which the Boolean does not trace yet.
-    log.expect(&["crossfire Subtract: ssi_pair"], true);
+    // placed as the pin places them (BO23k), and the pair of walls' own intersection is answered
+    // by the rim step, its sides read at the pair's coincidence (PF1035-A).
+    log.expect(&[], true);
 }
 
 // ---------------------------------------------------------------------------------------
