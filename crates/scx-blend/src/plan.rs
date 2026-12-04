@@ -1069,10 +1069,13 @@ fn plan_body(
             )
         };
         // row PF830: a trace stops at the first link whose foot starts off its face, so an open
-        // chain walked from one end can be off a face of its end link only, where walked from
-        // the other it is off a face of every link, which the plan past the face continues.
-        // The walk is the first given edge's; the answer must not be: the other walk is taken
-        // where it is off a face of every link and this one is not
+        // chain walked from one end stops at that end's link where that is off; the other
+        // end's link may be off a face of every link, which the plan past the face continues.
+        // The walk is the first given edge's; the answer must not be. The pin judges each edge
+        // on its own, so it reads both ends. Row PF987: where this walk's first link is off a
+        // face not of every link, the other end's link is read at its first station only
+        // ([`crate::trace::first_link_off`]), and where that is off a face of every link the
+        // chain is walked from that end and is off that face
         let traced = match traced {
             Err(TraceError::StartsOutside { face, .. })
                 if same.is_none()
@@ -1083,26 +1086,16 @@ fn plan_body(
                 let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
                 let other =
                     Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
-                let again = if neighbours {
-                    let (t, off) = trace_tried(
-                        body, &other, &a.size, a.section, tolerance, kept, None, &rims, budget,
-                        stop,
-                    );
-                    *tried |= off;
-                    t
-                } else {
-                    trace_kept(
-                        body, &other, &a.size, a.section, tolerance, kept, &rims, budget, stop,
-                    )
-                };
-                match again {
-                    Err(TraceError::StartsOutside { face: f, .. })
-                        if crate::insert::along_every_link(body, &other, f) =>
-                    {
+                match crate::trace::first_link_off(
+                    body, &other, &a.size, a.section, tolerance, neighbours, kept, &rims, budget,
+                    stop,
+                ) {
+                    Ok(Some((edge, f))) if crate::insert::along_every_link(body, &other, f) => {
                         chain = other;
-                        again
+                        Err(TraceError::StartsOutside { edge, face: f })
                     }
-                    _ => traced,
+                    Ok(_) => traced,
+                    Err(cause) => Err(cause),
                 }
             }
             t => t,
