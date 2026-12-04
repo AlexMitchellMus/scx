@@ -227,7 +227,6 @@ fn a_cylinder_through_a_walls_overlap_is_proved() {
 
 /// Two square rings of one axis share the band from 2 to 3.
 #[test]
-#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
 fn rings_sharing_a_wall_are_proved_to_overlap() {
     assert_eq!(
         interiors(&ring(4.0, 2.0, 0.0, 5.0), &ring(3.0, 1.0, 0.0, 5.0)),
@@ -238,7 +237,6 @@ fn rings_sharing_a_wall_are_proved_to_overlap() {
 /// Bars that cross, the second with its ends inside the first's height, either way round, and
 /// the first pair of bars the other way round.
 #[test]
-#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
 fn crossing_bars_are_proved_to_overlap_either_way_round() {
     let bar = boxed([-10.0, -2.0, 0.0], [20.0, 4.0, 5.0]);
     let low = boxed([-2.0, -10.0, 1.0], [4.0, 20.0, 2.0]);
@@ -250,7 +248,6 @@ fn crossing_bars_are_proved_to_overlap_either_way_round() {
 
 /// A tenon sunk into a slot's wall by `depth` shares `depth x 10 x 10` with the plate.
 #[test]
-#[ignore = "interiors answers Undecided where a shared point exists but no vertex of either body is in the other"]
 fn a_tenon_sunk_into_the_wall_is_proved_to_overlap() {
     let plate = slotted_plate();
     for depth in [0.5, 1e-2, 1e-3, 1e-4] {
@@ -267,7 +264,6 @@ fn a_tenon_sunk_into_the_wall_is_proved_to_overlap() {
 /// volume, but the plate is not convex, so no plane separates the two and the answer is
 /// `Undecided`.
 #[test]
-#[ignore = "interiors answers Undecided for a tenon in a slot: only a separating plane proves a disjointness"]
 fn a_tenon_the_size_of_its_slot_only_touches_the_plate() {
     let plate = slotted_plate();
     for lift in [0.0, 3e-5, 2.0] {
@@ -398,4 +394,39 @@ fn a_dowel_in_its_bore_is_apart_and_one_oversized_or_off_axis_is_not() {
         &dowel(13.0 - 1e-4, 3.0, -2.0, 14.0),
         "a dowel biting a side plate",
     );
+}
+
+/// A 100 x 100 x 12 plate from `(-40, -40, 0)` with an 18 x 18 window at the origin and two
+/// bolt holes of radius 3 at `(-20, 9)` and `(38, 9)`, well clear of the window.
+fn windowed_plate() -> Brep {
+    let p = Point2::new;
+    let square = |x0: f64, y0: f64, s: f64| {
+        vec![
+            Segment::line(p(x0, y0), p(x0 + s, y0)),
+            Segment::line(p(x0 + s, y0), p(x0 + s, y0 + s)),
+            Segment::line(p(x0 + s, y0 + s), p(x0, y0 + s)),
+            Segment::line(p(x0, y0 + s), p(x0, y0)),
+        ]
+    };
+    let holes = vec![
+        square(0.0, 0.0, 18.0),
+        vec![Segment::circle(p(-20.0, 9.0), 3.0, Sense::Forward)],
+        vec![Segment::circle(p(38.0, 9.0), 3.0, Sense::Forward)],
+    ];
+    let region = Region::new(square(-40.0, -40.0, 100.0), holes, doc().resolution()).unwrap();
+    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(12.0)), &doc())
+        .unwrap()
+        .body
+}
+
+/// The pin's `flush_tenon_in_window_of_plate_with_bolt_holes_is_certified_disjoint`: the
+/// plate's round holes are outside the overlap, so its planar proof leaves their loops out;
+/// an 18 mm tenon flush in the window shares no volume, one pushed 0.05 into a wall does.
+#[test]
+fn a_tenon_flush_in_a_window_of_a_plate_with_bolt_holes_only_touches_it() {
+    let plate = windowed_plate();
+    let tenon = boxed([0.0, 0.0, 3e-5], [18.0, 18.0, 12.0]);
+    assert_eq!(interiors(&plate, &tenon), Interiors::Disjoint);
+    let pushed = boxed([-0.05, 0.0, 0.0], [18.0, 18.0, 12.0]);
+    assert_eq!(interiors(&plate, &pushed), Interiors::Overlap);
 }
