@@ -2412,61 +2412,18 @@ fn plane_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         .is_some_and(|d| Vec3::from(d).dot(n).abs() <= APEX)
 }
 
-/// At an end vertex whose other edges are `others`, for the round on `supports`: the two
-/// end faces the rails leave onto, where the corner is a path of three edges (support 0 to
-/// its end face `F`, `F` to `G`, `G` to support 1), with the edge `F` and `G` share (row
-/// `BL14h`). `[F, G]` is in the supports' order. `None` for any other corner: one end face,
-/// more edges, or an end face that is a support.
-pub(crate) fn two_end_faces(
+/// At an end vertex whose other edges are `others`, for the round on `supports`: the faces
+/// round the vertex from support 0 to support 1, each next to the last along one of `others`
+/// and every one of `others` taken once, and the edges between them in turn (the pin's end
+/// faces between the corner's two side edges, `make_nx1_corner_topology`). One face for a
+/// corner of two other edges, two for three (row `BL14h`), more where a plane cuts the
+/// corner between them (row `PF976`). `None` for any other corner: a face met twice, an edge
+/// left over, or an end face that is a support.
+pub(crate) fn faces_round(
     body: &Brep,
     others: &[EdgeId],
     supports: [FaceId; 2],
-) -> Option<(EdgeId, [FaceId; 2])> {
-    let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
-        let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-        let pair: [FaceId; 2] = fs.try_into().ok()?;
-        (pair[0] != pair[1]).then_some(pair)
-    };
-    let [a, b, c] = others else { return None };
-    let pairs = [faces(*a)?, faces(*b)?, faces(*c)?];
-    let [s0, s1] = supports;
-    // the face across support `s` on the edge that bounds it, one such edge
-    let across = |s: FaceId| -> Option<(usize, FaceId)> {
-        let mut found = None;
-        for (i, p) in pairs.iter().enumerate() {
-            if let Some(k) = p.iter().position(|&f| f == s) {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some((i, *p.get(1 - k)?));
-            }
-        }
-        found
-    };
-    let (i0, f) = across(s0)?;
-    let (i1, g) = across(s1)?;
-    if i0 == i1 || f == g || [f, g].iter().any(|x| supports.contains(x)) {
-        return None;
-    }
-    let ix = (0..3).find(|i| *i != i0 && *i != i1)?;
-    let px = *pairs.get(ix)?;
-    let x = *others.get(ix)?;
-    (px == [f, g] || px == [g, f]).then_some((x, [f, g]))
-}
-
-/// At an end vertex whose other edges are `others`, for the round on `supports`: the end
-/// faces `[F, G]` the rails leave onto and the edges between them, where the faces round the
-/// vertex run support 0, `F`, any faces between, `G`, support 1, each next to the last
-/// along one of `others` and every one of `others` taken once (row `PF976`: a plane through
-/// the vertex cutting the corner between `F` and `G`). The edges between run from `F` to
-/// `G`, one or more ([`two_end_faces`] is the one-edge case, and the cheaper to ask). `None`
-/// for any other corner: one end face, a face met twice, an edge left over, or an end face
-/// that is a support.
-pub(crate) fn end_faces(
-    body: &Brep,
-    others: &[EdgeId],
-    supports: [FaceId; 2],
-) -> Option<(Vec<EdgeId>, [FaceId; 2])> {
+) -> Option<(Vec<FaceId>, Vec<EdgeId>)> {
     let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
         let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
         let pair: [FaceId; 2] = fs.try_into().ok()?;
@@ -2479,7 +2436,7 @@ pub(crate) fn end_faces(
     let [s0, s1] = supports;
     let mut used = vec![false; pairs.len()];
     let mut path: Vec<FaceId> = Vec::with_capacity(pairs.len());
-    let mut middle = Vec::with_capacity(pairs.len());
+    let mut between = Vec::with_capacity(pairs.len());
     let mut face = s0;
     loop {
         // the one edge not yet taken on `face`
@@ -2503,50 +2460,82 @@ pub(crate) fn end_faces(
             return None;
         }
         if !path.is_empty() {
-            middle.push(edge);
+            between.push(edge);
         }
         path.push(next);
         face = next;
     }
-    if used.contains(&false) || middle.is_empty() {
+    if used.contains(&false) || path.is_empty() {
         return None;
     }
-    Some((middle, [*path.first()?, *path.last()?]))
+    Some((path, between))
 }
 
-/// The end faces a round's cut crosses in turn at an end vertex whose two end faces `F`
-/// and `G` meet along `x` ([`two_end_faces`]), where a rail leaves past its end face onto
-/// the face beyond it (row `BL16-cove`; the pin's Nx1 end on an end face that holds neither
-/// side edge alone, `finish_nx1_end`): `onto` is the faces the rails leave onto, in the
-/// supports' order. The chain runs from rail 0's face to rail 1's: `F` and `G` with `x`
-/// between, rail 0's face beyond `F` first where it runs past `F`, and rail 1's beyond `G`
-/// last where it runs past `G`, each with the edge it shares with its end face. `None` for
-/// any other end, or none run past.
+/// The two end faces `[F, G]` of a corner of three other edges and the edge they share
+/// (row `BL14h`, [`faces_round`]'s two-face case), in the supports' order.
+pub(crate) fn two_end_faces(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<(EdgeId, [FaceId; 2])> {
+    if others.len() != 3 {
+        return None;
+    }
+    let (faces, edges) = faces_round(body, others, supports)?;
+    match (faces.as_slice(), edges.as_slice()) {
+        (&[f, g], &[x]) => Some((x, [f, g])),
+        _ => None,
+    }
+}
+
+/// The end faces `[F, G]` the rails leave onto and the edges between them, where faces stand
+/// between `F` and `G` too (row `PF976`; [`faces_round`] with two faces or more).
+pub(crate) fn end_faces(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+) -> Option<(Vec<EdgeId>, [FaceId; 2])> {
+    let (faces, edges) = faces_round(body, others, supports)?;
+    let ends = [*faces.first()?, *faces.last()?];
+    (faces.len() >= 2).then_some((edges, ends))
+}
+
+/// The end faces a round's cut crosses in turn at an end vertex, from rail 0's end to rail
+/// 1's: the faces round the vertex ([`faces_round`]; one, two or more), with the face a rail
+/// leaves onto past the first or the last of them added at that side, each with the edge it
+/// shares with its neighbour (rows `BL16-cove` and `PF953`: a rail runs past its end face onto
+/// the face beyond; the pin's Nx1 end on an end face that holds neither side edge alone,
+/// `finish_nx1_end`). `onto` is the faces the rails leave onto, in the supports' order. `None`
+/// where a rail leaves onto any other face, or where neither runs past.
 pub(crate) fn end_chain(
     body: &Brep,
     others: &[EdgeId],
     supports: [FaceId; 2],
     onto: [FaceId; 2],
 ) -> Option<(Vec<FaceId>, Vec<EdgeId>)> {
-    let (x, [f, g]) = two_end_faces(body, others, supports)?;
-    let beyond = |h: FaceId| ![f, g].contains(&h) && !supports.contains(&h);
+    let (round, between) = faces_round(body, others, supports)?;
+    let (f, g) = (*round.first()?, *round.last()?);
+    let beyond = |h: FaceId| !round.contains(&h) && !supports.contains(&h);
     let [a, b] = onto;
-    let (mut faces, mut edges) = (Vec::with_capacity(4), Vec::with_capacity(3));
+    let (mut faces, mut edges) = (
+        Vec::with_capacity(round.len() + 2),
+        Vec::with_capacity(round.len() + 1),
+    );
     if beyond(a) {
         faces.push(a);
         edges.push(shared_edge(body, a, f)?);
     } else if a != f {
         return None;
     }
-    faces.extend([f, g]);
-    edges.push(x);
+    faces.extend_from_slice(&round);
+    edges.extend_from_slice(&between);
     if beyond(b) {
         faces.push(b);
         edges.push(shared_edge(body, g, b)?);
     } else if b != g {
         return None;
     }
-    (faces.len() > 2).then_some((faces, edges))
+    (faces.len() > round.len()).then_some((faces, edges))
 }
 
 /// The one edge faces `f` and `g` share, `None` for none or more.
