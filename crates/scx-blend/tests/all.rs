@@ -61,6 +61,7 @@ mod pin_move_pm1_3cbd;
 mod pin_move_pm1_8c;
 mod plan;
 mod pole_rim;
+mod quadric_ball;
 mod query;
 mod rails_cross;
 mod relations;

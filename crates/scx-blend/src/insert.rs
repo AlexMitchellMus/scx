@@ -2871,7 +2871,9 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                extra.extend(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
+                let made =
+                    corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
+                extra.extend(made.map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
