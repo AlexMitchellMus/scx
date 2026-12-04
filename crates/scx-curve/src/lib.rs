@@ -61,6 +61,7 @@ mod offset;
 mod open_conic;
 mod places;
 pub mod plane_of;
+mod point_solve;
 mod projected;
 mod property;
 pub mod proximity;
@@ -80,6 +81,7 @@ pub use meetings::{Meeting, Meetings};
 pub use offset::{OffsetError, PlanarOffset};
 pub use open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 pub use places::Place;
+pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 
