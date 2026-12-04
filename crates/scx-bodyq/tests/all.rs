@@ -29,6 +29,7 @@ mod normal_angle;
 mod nurbs_cast;
 mod nurbs_pick;
 mod one_surface;
+mod outline_cuts;
 mod pick;
 mod pick_at;
 mod plane_height_truth;
