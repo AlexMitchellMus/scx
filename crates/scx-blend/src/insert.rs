@@ -99,7 +99,7 @@ use scx_surface::{
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, SpokeKind};
 use crate::crease::CreaseError;
-use crate::fill::{FillError, SetbackFill, corner_fill};
+use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
@@ -161,14 +161,17 @@ impl MadeFill {
     }
 
     /// The fill's faces, in the blended body: face `i` from side `i`'s middle to side
-    /// `i + 1`'s.
+    /// `i + 1`'s; of an order-2 fill of both convexities, the patch at each section, then the
+    /// part at each face.
     #[must_use]
     pub fn faces(&self) -> &[FaceId] {
         &self.faces
     }
 
     /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), the
-    /// proved bound of the distance between its curve and the fill's two edges along it.
+    /// proved bound of the distance between its curve and the fill's two edges along it. None
+    /// for an order-2 fill of both convexities: its sections are the rounds' own and its
+    /// springs are its own curves on the faces.
     #[must_use]
     pub fn sides(&self) -> &[SpanBound] {
         &self.sides
@@ -2799,7 +2802,7 @@ fn once_routed(
 /// hole's loop order.
 struct SetbackCorner {
     vertex: VertexId,
-    fill: SetbackFill,
+    fill: CornerFill,
     ends: Vec<At>,
 }
 
@@ -3130,7 +3133,7 @@ fn continued(
 fn refuse_ends(
     plan: &Plan,
     routes: &[(VertexId, CornerRoute)],
-    fills: &[(VertexId, SetbackFill)],
+    fills: &[(VertexId, CornerFill)],
     crowded: &[Crowded],
     chain: usize,
     got: &[BlendFace],
@@ -6153,9 +6156,9 @@ impl Insert<'_> {
     }
 
     /// Adds a setback corner's fill (row `BL14d`): the sheet's vertices (its corners at the
-    /// rails' ends), its edges and faces copied into the draft, each section's two edges in
-    /// place of its round's rib and each spring's in its face's gap. A fill face takes the
-    /// sides of the face across its outer side, where their normals agree.
+    /// rails' ends), its edges and faces copied into the draft, each section's edges in place
+    /// of its round's rib and each spring's in its face's gap. A fill face takes the sides of
+    /// the face across its outer side, where their normals agree.
     fn add_fill(
         &mut self,
         sc: &SetbackCorner,
@@ -6166,7 +6169,6 @@ impl Insert<'_> {
     ) -> Result<MadeFill, InsertError> {
         let v = sc.vertex;
         let sheet = &sc.fill.sheet;
-        let faces = &sc.fill.faces;
         let hole = &sc.fill.hole;
         let bad_rib = InsertError::Rib { vertex: v };
         // the sheet's vertices: its corners are the rails' ends
@@ -6231,12 +6233,11 @@ impl Insert<'_> {
             new_edges.push(id);
         }
         let edge = |id: EdgeId| emap.iter().find(|m| m.0 == id).map(|m| m.1);
-        // each side's two edges, with their pcurves on the face across
-        let mut across: Vec<(EdgeId, FaceId, Curve2)> = Vec::with_capacity(2 * faces.outer.len());
-        for (k, join) in faces.outer.iter().enumerate() {
-            let (Some(h0), Some(h1)) = (edge(join.edges[0]), edge(join.edges[1])) else {
-                return Err(bad_rib);
-            };
+        // each side's edges, with their pcurves on the face across
+        let mut across: Vec<(EdgeId, FaceId, Curve2)> = Vec::with_capacity(sheet.edges().len());
+        for (k, rim) in sc.fill.rims.iter().enumerate() {
+            let rim: Option<Vec<EdgeId>> = rim.iter().map(|&e| edge(e)).collect();
+            let rim = rim.ok_or_else(|| bad_rib.clone())?;
             let i = k / 2;
             // a section's face is its round's; a spring's is its face's, or at a seam (row
             // BL14e) each half's own
@@ -6256,7 +6257,7 @@ impl Insert<'_> {
                 None
             };
             let mut by_face: Vec<(FaceId, Vec<OnFace>)> = Vec::with_capacity(2);
-            for h in [h0, h1] {
+            for &h in &rim {
                 let shape = self.draft.edge(h).map(|x| x.geometry().shape.clone());
                 let Some(EdgeShape::Curve { curve, interval }) = shape else {
                     return Err(bad_rib);
@@ -6309,7 +6310,7 @@ impl Insert<'_> {
                     .ok_or_else(|| bad_rib.clone())?;
                 self.splice_rib(face, rib, &pieces)?;
                 self.draft.remove_edge(rib);
-                self.fit_face(face, &[h0, h1])?;
+                self.fit_face(face, &rim)?;
             } else {
                 for (face, pieces) in by_face {
                     self.close_gap_with(face, &pieces)?;
@@ -6318,8 +6319,9 @@ impl Insert<'_> {
             }
         }
         // its faces, on the sides of the face across where the normals agree
-        let mut made = Vec::with_capacity(faces.fill.faces.len());
-        for &f in &faces.fill.faces {
+        let mut made = Vec::with_capacity(sc.fill.faces.len());
+        let mut before = None;
+        for &f in &sc.fill.faces {
             budget.charge(1)?;
             let bad = InsertError::Loop { face: f };
             let rec = sheet.face(f).ok_or_else(|| bad.clone())?.record();
@@ -6356,7 +6358,9 @@ impl Insert<'_> {
                 });
                 break;
             }
-            let sides = sides.ok_or(bad)?;
+            // one inside the fill faces as those before it
+            let sides = sides.or(before).ok_or(bad)?;
+            before = Some(sides);
             let id = self
                 .draft
                 .add_face(FaceRecord::new(rec.surface.clone(), sides, loops))?;
@@ -6366,7 +6370,7 @@ impl Insert<'_> {
         Ok(MadeFill {
             vertex: v,
             faces: made,
-            sides: faces.fill.sides.clone(),
+            sides: sc.fill.sides.clone(),
         })
     }
 

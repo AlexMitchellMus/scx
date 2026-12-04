@@ -271,3 +271,26 @@ fn a_patch_past_a_plane_is_bounded_on_itself_where_its_net_passes_the_tolerance(
     assert!(matches!(stopped(0.9), Err(FillError::Patch(_))));
     assert!(stopped(2.0).is_ok());
 }
+
+/// The fill's sheet: six faces about the centre, its 3 sections and 6 spring halves free, each
+/// side's edges end to end along the hole.
+#[test]
+fn the_sheet_is_bounded_by_the_hole() {
+    let fill = filled(&step_corner());
+    let sheet = super::sheet(&fill.surfaces, scx_brep::Document::default()).unwrap();
+    let body = &sheet.body;
+    assert_eq!(sheet.faces.len(), 6);
+    assert_eq!((body.faces().len(), body.edges().len()), (6, 18));
+    assert_eq!(body.vertices().len(), 13);
+    let free = body.edges().filter(|e| e.uses().count() == 1);
+    let mut free: Vec<_> = free.map(scx_brep::Edge::id).collect();
+    let mut rims: Vec<_> = sheet.rims.iter().flatten().copied().collect();
+    let ends = |e| body.edge(e).unwrap().ends();
+    for (i, &e) in rims.iter().enumerate() {
+        let next = ends(rims[(i + 1) % rims.len()]);
+        assert!(ends(e).iter().any(|v| next.contains(v)), "{i}");
+    }
+    free.sort();
+    rims.sort();
+    assert_eq!(free, rims);
+}

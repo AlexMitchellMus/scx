@@ -97,7 +97,6 @@ mod mixed;
 mod on_edge;
 mod overflow;
 mod plan;
-#[allow(dead_code, unused_imports)] // the corner that takes it follows
 mod planar_fill;
 mod query;
 mod rib_march;

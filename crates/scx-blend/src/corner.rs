@@ -626,11 +626,35 @@ pub fn classify(
         {
             CornerRoute::ThreeTwo { edges: [a, b] }
         }
+        // curvature-continuous rounds of both convexities along every edge there, lines between
+        // planes: set back, in one pass (the pin's `blend_corner::setback::classify_setback`,
+        // its `mixed` with the fill of order 2)
+        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner) => {
+            via(CornerEvent::Setback, SetbackWhy::Section)
+        }
         // concave rounds first, then the convex ones on that body (row BL11)
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
         }
     }
+}
+
+/// Whether `corner` is of both convexities and every edge there, three or more, carries a
+/// round of one Gⁿ section along a line between planes, each of a constant radius.
+pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    let blended = corner.blended();
+    let first = blended.first().and_then(|&e| ask_of(plan, asks, e));
+    matches!(
+        corner.kind(),
+        CornerKind::Mixed | CornerKind::Meet { bend: None }
+    ) && corner.others().is_empty()
+        && blended.len() >= 3
+        && first.is_some_and(|f| matches!(f.section, Section::Smooth { .. }))
+        && blended.iter().all(|&e| {
+            ask_of(plan, asks, e).is_some_and(|a| {
+                a.size.radius().is_some() && first.is_some_and(|f| f.section == a.section)
+            }) && plane_round(body, e)
+        })
 }
 
 /// Whether `corner` is the pin's concave N x N corner (`SmFilletCorner::Create`, its

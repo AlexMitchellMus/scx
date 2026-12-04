@@ -51,8 +51,10 @@ use scx_make::PatchError;
 use crate::fill::{FillError, defect};
 
 mod saddle;
+mod sheet;
 
 pub(crate) use saddle::clear_of_faces;
+pub(crate) use sheet::{FillSheet, sheet};
 
 /// The setback patches' degree from their round to the interior: twice the order and one.
 const ACROSS: usize = 5;
