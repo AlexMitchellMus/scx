@@ -916,16 +916,7 @@ pub(crate) fn chain_faces(
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
         out.push(face(
-            body,
-            plan,
-            &piece,
-            leaves,
-            seams,
-            tol,
-            fit,
-            res,
-            budget,
-            stop,
+            body, plan, &piece, leaves, seams, tol, fit, res, budget, stop,
         )?);
         blends.push(piece.blend().clone());
     }

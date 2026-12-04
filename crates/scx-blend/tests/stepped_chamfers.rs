@@ -359,7 +359,10 @@ fn the_split_is_trimmed_back_to_the_rail_and_keeps_its_id() {
         assert!(!changes.edges.removed.contains(&old.id()));
         assert!(changes.edges.created.iter().all(|(e, _)| *e != old.id()));
         for f in faces(&old) {
-            assert!(changes.faces.replaced.contains(&(f, Touch::Boundary)), "{f:?}");
+            assert!(
+                changes.faces.replaced.contains(&(f, Touch::Boundary)),
+                "{f:?}"
+            );
             assert!(!changes.faces.removed.contains(&f));
         }
         assert!(changes.faces.merged.is_empty() && changes.faces.split.is_empty());
@@ -659,30 +662,66 @@ fn a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both() {
 #[test]
 fn zz_probe953b() {
     let near = |b: &Brep, at: Point3| {
-        let v = b.vertices().min_by(|x, y| (x.point() - at).length().total_cmp(&(y.point() - at).length())).unwrap();
+        let v = b
+            .vertices()
+            .min_by(|x, y| {
+                (x.point() - at)
+                    .length()
+                    .total_cmp(&(y.point() - at).length())
+            })
+            .unwrap();
         eprintln!("VERT {:?} {:?}", v.id(), v.point());
         for e in v.edges() {
             let fs: Vec<_> = e.fins().map(|f| f.face).collect();
             let (a, z) = (e.start().point(), e.end().point());
-            let k = match e.shape() { EdgeShape::Curve { curve, .. } => format!("{curve:?}").split('(').next().unwrap().to_string(), _ => "-".into() };
+            let k = match e.shape() {
+                EdgeShape::Curve { curve, .. } => {
+                    format!("{curve:?}").split('(').next().unwrap().to_string()
+                }
+                _ => "-".into(),
+            };
             eprintln!("  E {:?} {k} {:?} -> {:?} faces {:?}", e.id(), a, z, fs);
         }
-        for f in b.faces() { eprintln!("  F {:?} {}", f.id(), format!("{:?}", f.surface()).chars().take(110).collect::<String>()); }
+        for f in b.faces() {
+            eprintln!(
+                "  F {:?} {}",
+                f.id(),
+                format!("{:?}", f.surface())
+                    .chars()
+                    .take(110)
+                    .collect::<String>()
+            );
+        }
         eprintln!("  asked {:?}", end_ask(b, chamfer(1.0))[0].edges);
     };
     let b = part();
     near(&b, TURN);
-    let sizes: Vec<f64> = std::env::var("ZZD").map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or(vec![0.5, 1.0]);
+    let sizes: Vec<f64> = std::env::var("ZZD")
+        .map(|s| s.split(',').map(|x| x.parse().unwrap()).collect())
+        .unwrap_or(vec![0.5, 1.0]);
     for d in sizes {
         for (k, size) in [("chamfer", chamfer(d)), ("round", round(d))] {
             let asks = end_ask(&b, size);
-            let p = scx_blend::plan(&b, &asks, Document::default().resolution().approx(), &mut Budget::unlimited(), &Stop::new());
-            if std::env::var("ZZP").is_ok() { eprintln!("PLAN {k} {d}: {p:#?}"); }
+            let p = scx_blend::plan(
+                &b,
+                &asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            if std::env::var("ZZP").is_ok() {
+                eprintln!("PLAN {k} {d}: {p:#?}");
+            }
             match with_cx(|cx| blend(&b, &asks, cx)) {
-                Ok(o) => eprintln!("B {k} {d} built {} {} {} {}", vol(&o.done.body), o.done.body.faces().count(), o.done.body.edges().count(), o.done.body.vertices().count()),
+                Ok(o) => eprintln!(
+                    "B {k} {d} built {} {} {} {}",
+                    vol(&o.done.body),
+                    o.done.body.faces().count(),
+                    o.done.body.edges().count(),
+                    o.done.body.vertices().count()
+                ),
                 Err(e) => eprintln!("B {k} {d}: {e:?}"),
             }
         }
     }
 }
-

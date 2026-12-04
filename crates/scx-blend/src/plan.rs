@@ -473,7 +473,7 @@ fn roll_on(
     scale: f64,
     tol: f64,
     chain_on: bool,
-    to: Toward,
+    to_end: Option<Run>,
     tried: &mut bool,
     rolled: &mut Vec<Run>,
     budget: &mut Budget,
@@ -492,6 +492,11 @@ fn roll_on(
     let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
     let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
     let [a, b] = l.t();
+    let to = if to_end.is_some() {
+        Toward::End
+    } else {
+        Toward::Join
+    };
     let at = Crossing {
         t: 0.5 * (a + b),
         end: l.end(),
@@ -500,12 +505,8 @@ fn roll_on(
         rail: l.rail(),
         to,
     };
-    // a piece to the run's own end is traced with the plan, its cap being cut on it
-    if to == Toward::End {
-        let run = t.runs().get(k).ok_or(TraceError::EmptyChain)?;
-        let traced =
-            crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)?
-                .ok_or_else(|| refused(edge))?;
+    // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
+    if let Some(traced) = to_end {
         rolled.push(traced);
         return Ok(vec![Seam {
             run: k,
@@ -569,8 +570,9 @@ fn roll_on(
 /// no crossing left its face across a seam it rolls on over before the end's cap (the pin's
 /// `ProcessRollOver` past a tangent edge, traced again to the End), or across a split of its
 /// support at a free end the pin merges ([`free_end`], row `PF953`). One smooth crossing for
-/// each rail with none, else nothing; the others' ends are not read. `end` is the round's
-/// bend and size, and `at` the asked edges at each vertex.
+/// each rail with none, with its piece traced to the end ([`Toward::End`]), else nothing:
+/// where a piece is not built the run is left unsettled as before. The others' ends are not
+/// read. `(mine, at)` are the round's bend and the asked edges at each vertex.
 #[allow(clippy::too_many_arguments)]
 fn onto_ends(
     body: &Brep,
@@ -580,11 +582,11 @@ fn onto_ends(
     bridged: [bool; 2],
     open: [bool; 2],
     read: &[Leave],
-    end: (Option<Bend>, f64),
-    at: &BTreeMap<VertexId, Vec<EdgeId>>,
+    (tol, scale): (f64, f64),
+    (mine, at): (Option<Bend>, &BTreeMap<VertexId, Vec<EdgeId>>),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Leave>, PlanError> {
+) -> Result<Vec<(Leave, Run)>, PlanError> {
     let Some(run) = t.runs().get(k) else {
         return Ok(Vec::new());
     };
@@ -619,7 +621,7 @@ fn onto_ends(
             continue;
         };
         if before_cap(body, run.edge(), v, &l).map_err(|cause| PlanError::trace(ask, cause))?
-            || free_end(body, run, v, &l, end, at, budget, stop)?
+            || free_end(body, run, v, &l, (mine, scale), at, budget, stop)?
         {
             more.push(l);
         }
@@ -640,7 +642,31 @@ fn onto_ends(
         && (0..2).all(|end| {
             open.get(end) != Some(&true) || (0..2).all(|r| !left(end, r) || crossed(end, r))
         });
-    Ok(if whole { more } else { Vec::new() })
+    if !whole {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(more.len());
+    for l in more {
+        let Some(&vertex) = vertices.get(l.end()) else {
+            return Ok(Vec::new());
+        };
+        let [a, b] = l.t();
+        let at = Crossing {
+            t: 0.5 * (a + b),
+            end: l.end(),
+            vertex,
+            onto: l.onto(),
+            rail: l.rail(),
+            to: Toward::End,
+        };
+        match crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop) {
+            Ok(Some(piece)) => out.push((l, piece)),
+            Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+            Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+            Ok(None) | Err(_) => return Ok(Vec::new()),
+        }
+    }
+    Ok(out)
 }
 
 /// Row `PF953`: whether the smooth crossing `l` of a rail of `run` is its roll-on to the
@@ -1337,7 +1363,7 @@ fn plan_body(
                 let mut left = Vec::with_capacity(t.runs().len());
                 let mut rolls = Vec::new();
                 let mut ran_out = Vec::new();
-                let mut ends_to: Vec<(usize, Leave)> = Vec::new();
+                let mut ends_to: Vec<(usize, Leave, Run)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
                     let ev = ends(body, run.edge())?;
                     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
@@ -1358,9 +1384,10 @@ fn plan_body(
                     // over a smooth seam before it, settles there with those crossings
                     let to_ends = match (&rolled, &unsettled) {
                         (None, Some(TraceError::NoCrossing { .. })) if !neighbours => {
-                            let end = (bend_of.get(&run.edge()).copied(), a.size.scale().mm());
+                            let tols = (tolerance.mm(), a.size.scale().mm());
+                            let mine = (bend_of.get(&run.edge()).copied(), &at);
                             onto_ends(
-                                body, ask, &t, k, bridged, open, &ls, end, &at, budget, stop,
+                                body, ask, &t, k, bridged, open, &ls, tols, mine, budget, stop,
                             )?
                         }
                         _ => Vec::new(),
@@ -1368,8 +1395,8 @@ fn plan_body(
                     let unsettled = if to_ends.is_empty() {
                         unsettled
                     } else {
-                        ends_to.extend(to_ends.iter().map(|l| (k, *l)));
-                        ls.extend(to_ends);
+                        ls.extend(to_ends.iter().map(|(l, _)| *l));
+                        ends_to.extend(to_ends.into_iter().map(|(l, p)| (k, l, p)));
                         None
                     };
                     if let Some(on) = rolled {
@@ -1454,11 +1481,10 @@ fn plan_body(
                 let scale = a.size.scale().mm();
                 for (k, l) in rolls {
                     let piece = t.runs().len() + seams.len();
-                    let to = if ends_to.contains(&(k, l)) {
-                        Toward::End
-                    } else {
-                        Toward::Join
-                    };
+                    let to_end = ends_to
+                        .iter()
+                        .find(|(j, m, _)| *j == k && *m == l)
+                        .map(|(.., p)| p.clone());
                     seams.extend(
                         roll_on(
                             body,
@@ -1469,7 +1495,7 @@ fn plan_body(
                             scale,
                             tolerance.mm(),
                             neighbours,
-                            to,
+                            to_end,
                             tried,
                             &mut rolled,
                             budget,
@@ -1493,7 +1519,9 @@ fn plan_body(
         // a piece to a free end (row PF953) left its faces where the end's cut takes it
         let mut rolled_leaves = Vec::with_capacity(rolled.len());
         for (i, piece) in rolled.iter().enumerate() {
-            let free = seams.iter().any(|s| s.next.is_none() && s.traced == Some(i))
+            let free = seams
+                .iter()
+                .any(|s| s.next.is_none() && s.traced == Some(i))
                 && piece
                     .ends()
                     .iter()
@@ -1683,8 +1711,9 @@ fn corner_at(
     };
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
-            Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?
-                .map(|s| s.sides),
+            Some(mine) => {
+                same_sides(body, v, *e, &others, mine, size, budget, stop)?.map(|s| s.sides)
+            }
             None => None,
         },
         _ => None,
