@@ -30,8 +30,6 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 # A result plane face's loops read as a region (no crossing; OF3a).
 scx-planar = { path = "../scx-planar" }
-# A blend's support read as the same surface as a face on another frame (a turned seam).
-scx-ssi = { path = "../scx-ssi" }
 # offset_sheets' stitch of the offset faces (OF7).
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
