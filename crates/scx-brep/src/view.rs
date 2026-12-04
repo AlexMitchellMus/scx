@@ -526,7 +526,8 @@ impl<'a, S: Stage> Use<'a, S> {
         &self.rec.geom
     }
 
-    /// The pcurve's recorded bound; `None` within the body's resolution.
+    /// The pcurve's recorded bound, inside the body's resolution too; `None` for one exact on
+    /// the surface, up to rounding (01 §2.1).
     #[must_use]
     pub fn bound(self) -> Option<&'a Recorded> {
         self.rec.bound.as_deref()

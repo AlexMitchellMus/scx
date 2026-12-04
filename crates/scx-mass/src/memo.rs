@@ -138,12 +138,12 @@ fn write(
                     w.f64(p.y)?;
                 }
             }
-            let Some(bound) = u.bound() else {
+            let Some(tol) = face::closing(u) else {
                 w.u8(0);
                 continue;
             };
             w.u8(1);
-            w.f64(bound.acc.length().mm())?;
+            w.f64(tol)?;
             // What the gap closure reads (`face::strip`).
             match u.edge().shape() {
                 EdgeShape::Curve { curve, .. } => {
@@ -169,7 +169,7 @@ mod tests {
     use scx_brep::Document;
     use scx_num::frame::Sense;
     use scx_surface::{Cylinder, Surface};
-    use scx_testkit::bodies::{Kind, generate};
+    use scx_testkit::bodies::{Kind, generate, loose};
 
     use super::bits;
     use crate::integrand::Set;
@@ -205,5 +205,39 @@ mod tests {
         // The next accuracy up by one bit is another key too.
         let up = f64::from_bits(1e-9f64.to_bits() + 1);
         assert_ne!(own, bits(wall, wall.surface(), Set::Volume, up).unwrap());
+    }
+
+    /// A face closes onto an edge its neighbour's use records, so that record is in its key
+    /// though none of its own uses changed.
+    #[test]
+    fn a_neighbours_record_is_another_key() {
+        let body = |record: bool| {
+            let mut d = loose(Kind::Block, 0, 1, 1e-6).unwrap();
+            let faces: Vec<_> = d.faces().map(scx_brep::Face::id).collect();
+            for (i, f) in faces.into_iter().enumerate() {
+                for u in d
+                    .face_mut(f)
+                    .unwrap()
+                    .loops
+                    .iter_mut()
+                    .flat_map(|l| &mut l.uses)
+                {
+                    if i == 0 || !record {
+                        u.bound = None;
+                    }
+                }
+            }
+            d.finish(&Document::default())
+                .map_err(|u| u.cause)
+                .unwrap()
+                .0
+        };
+        let (with, without) = (body(true), body(false));
+        let key = |b: &scx_brep::Brep| {
+            let f = b.faces().next().unwrap();
+            assert!(f.uses().all(|u| u.bound().is_none()));
+            bits(f, f.surface(), Set::Volume, 1e-9).unwrap()
+        };
+        assert_ne!(key(&with), key(&without));
     }
 }

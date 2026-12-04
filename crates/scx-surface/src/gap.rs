@@ -1605,19 +1605,45 @@ fn edge_gap(
                 return Ok(b);
             }
         }
+        let closed_form = closed && compose::composes(pcurve, curve);
         let field = nurbs::PcurveOnNurbs {
             n,
             pcurve,
             curve,
             net: pad,
             kept: nurbs::kept_in(n, pcurve),
-            closed: closed && compose::composes(pcurve, curve),
+            closed: closed_form,
+            steep: Default::default(),
         };
-        let cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+        let mut cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+        if closed_form {
+            // The closed form takes one polynomial piece of everything: the edge cut at every
+            // knot of its own and where the pcurve crosses the surface's, each part whole.
+            // That starts the search where it is no more parts than the cuts above; on a
+            // surface of many knots (a fitted ramp) a smooth run over several cells is one
+            // piece to the jets, and it is cut only where the surface is not C1.
+            let mut whole = knots3(curve);
+            whole.extend(&breaks);
+            whole.extend(compose::crossings(
+                n,
+                pcurve,
+                &whole,
+                (lo, hi),
+                compose::Lines::All,
+            ));
+            let whole = cuts_in(lo, hi, &whole, |_, _| 1);
+            if whole.len() <= cuts.len() {
+                cuts = whole;
+            } else {
+                let at = compose::crossings(n, pcurve, &breaks, (lo, hi), compose::Lines::Creased);
+                breaks.extend(at);
+                cuts = cuts_at_breaks(lo, hi, &breaks, curve, aim.reach());
+            }
+        }
         return distance(search(&field, &cuts, aim, budget, stop));
     }
-    // A first pass for a pcurve that is the edge's curve through the surface's own plane or
-    // cylinder chart: a Bernstein bound per span, no search (74 §109).
+    // A first pass for a pcurve that is the edge's curve through the surface's own chart:
+    // a Bernstein bound per span, no search (74 §109).
     if budget.remaining() >= chart::spans_in(curve, (lo, hi))
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
     {
