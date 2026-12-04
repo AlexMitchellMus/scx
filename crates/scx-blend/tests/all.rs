@@ -92,6 +92,7 @@ mod short_end;
 mod side_edge_turn;
 mod size;
 mod slant_rim;
+mod sphere_rim_seam;
 mod spindle_round;
 mod stepped_chamfers;
 mod still_ball;

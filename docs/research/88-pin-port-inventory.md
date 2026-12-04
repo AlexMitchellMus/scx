@@ -20222,3 +20222,46 @@ The branch's leg 45 (`ToeOffFace` room 40, where the pin gives `NoToeAtLeg`) and
 | `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone` | 1552.65M | 1552.65M |
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+### blend-feet port slice 14 as built
+
+Row `PF39`, the #23810 half (case `19679-fillet-sphere-rim-notched-at-its-seam-r0-22`): an
+R0.22 round on the rim of a sphere R2 cut flat at z = 1.2, after a notch R0.19 cut down from
+the cap at the sphere's seam. scx refused it (`InsertError::Trim`): the seam's meridian
+cuts the notch wall's edge with the sphere 0.0024 of its parameter from the rim's end, so
+the rail's end on that edge lay past a short piece whose far vertex is the seam's end, and
+the band crossed the seam. The pin's band runs across the seam, its round class reading the
+base at the uv the offset wraps across it (`fillet_exact.rs`, `OffsetSurface::evaluated_uv`).
+
+scx turns the seam off instead, decided before the blend (no retry): `seam_pieces::off_near_ends`
+takes each closed face round an end of the chain (the edge's own faces and its end faces)
+whose own seam ends within the ask's reach of that end, not at an asked edge's end, and
+turns its seam into the widest gap of the face's features (`Region::Features`). The lift
+off a feature (#24728, `scx_brep::seam::lift`) now takes a sphere's meridian as well as a
+cylinder's or cone's ruling: the meridian's parameter at the rim's height is the root of
+`centre + A cos(t - phi) = h` on the half turn between the poles that holds the seam. A
+seam that lands on an asked arc splits it, and the arc's ask takes both pieces
+(`Turned::split_arc`). The seam stays turned, as `off_crowded_ends` leaves it.
+
+The same rule takes the notch wall's own seam: with the notch turned 2 radians about the
+axis, the cylinder's seam stood 0.09 from the rim's end, and the round was refused as an
+unrolled end overflow (`RollWhy::NotPlane`); it now builds.
+
+| pin | scx | as |
+|---|---|---|
+| `blend::fillet_exact::classify_exact_blend` (#23810 station uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::fillet_exact::class::BlendQuadric::offset` (#23810 foot uv) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `surface::offset_surface::OffsetSurface::evaluated_uv` (its #23810 use) | `scx_blend::seam_pieces::off_near_ends` | replaced by |
+| `blend::foot_blend::krawczyk_about` | `scx_weld::foot::proof::krawczyk_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_chain` | `scx_weld::foot::proof::Joint::prove_chain` | whole (ledger caught up) |
+| `blend::foot_blend::FootBlend::prove_box` | `scx_weld::foot::proof::Joint::prove_box` | whole (ledger caught up) |
+
+Tests (`scx-blend/tests/sphere_rim_seam.rs`): the pin's case to its analytic 29.8314709
+(scx 6.7e-9 under it, the case's tolerance 1e-4), and the notch turned 0.5, 1, 2, 3 and -1
+radians about the axis, each to the same volume, a solid, the same bytes twice. The
+#23818 chamfer half of `PF39` (`19691`, chain_seams spline seam rows) is not in this slice.
+
+Costs (instructions:u, slice 13's tip against this): seam band 36.559G / 36.570G, open
+round seam 121.126G / 121.148G, seam neighbour 347.2M / 347.2M, closing on a seam 182.127G /
+182.124G, pole rim dome 155.17M / 155.18M, notched loop chamfer 1.6209G / 1.6212G: the
+rule's look at the faces round each end costs nothing measurable.
