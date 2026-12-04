@@ -20102,6 +20102,42 @@ At small legs, the pairs near the joint's ends halve down to the margin. Each le
 
 **Sampled.** None new. `Owed::FacesJoint` still owes the rise between the stations and the net; the strip is now proved. **Solidcore bugs.** None.
 
+## blend-feet port slice 10 as built (2026-12-04): weld beads on sheet bodies (PF42, #24127)
+
+**What.** On a sheet, both sides of a face are the void's. The pin (#24127, `bead_pair`) reads each face from its side whose normal points toward the other face. The bead then lies in the angle under 180 degrees between them, whichever way the sheet's faces run and whichever face comes first. Until now scx refused a sheet's edge as `NotTwoFaces`.
+
+The code:
+
+- `scx_weld::bead::Material` reads where a face's material is: the front, the back, neither (a sheet's face) or both.
+- `bead::sheet_side` picks a sheet face's side toward the other face. It returns `None` where the face's plane holds the other face's direction within the angle zero (a tangent edge, refused as `NotInsideCorner`).
+- The closed-form bead (`bead_cut`) and the toes along the joint (`foot::Joint::of_edge`, through `foot::sheet_sides` at the joint's middle) both read sheet faces this way. A solid's face is read as before.
+
+Differences from the pin:
+
+- The pin's ordered face pair per joint (`Option<[FaceId; 2]>`, in place of `along`) is not ported. Its new refusals are not ported either: no pair on an edge of more than two faces, a pair not two faces of the edge, another face standing in the corner. An edge of more than two faces stays `NotTwoFaces`. scx keeps `along`, which names the first face of the edge's two.
+- The pin's read-only edge-use reads (`read_edge_use`, no trimmed-surface cache written into the part) need no port. scx's reads take `&Brep`.
+
+**Result changes.** Beads on a sheet's edges between two faces now build, where they were refused. Nothing changes on solids.
+
+**Tests.** In `crates/scx-weld/tests/bead.rs`:
+
+- `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`, from the pin's test of that name. The L is the corner's floor and wall, the rest of the part taken away (`scx_local::remove_faces`), as made and turned over (`Draft::reverse_sheet`). It runs flat and convex, `along` none or either face, built whole (the closed form) and on half the edge (the toes), checking each volume exactly and that every vertex is in the corner.
+- `a_sheet_s_bead_lies_in_the_angle_under_180_degrees`: the part's outside edge, as a sheet of its two faces, takes its bead where the material was.
+- `a_flat_sheet_joint_is_refused`.
+
+None were removed. The pin's T-of-sheets tests (an edge of three faces) are not ported; see coord/test-gaps.md.
+
+**Costs.** `instructions:u` on one core, slice 8 -> slice 10, on solids:
+
+- square_flat_bead_is_the_right_triangle 4.737M -> 4.744M
+- rod_bead_takes_two_distances 10.897M -> 10.917M
+- square_spans_are_the_prism_over_their_lengths 163.90M -> 163.92M
+
+The sheet route costs one foot drop per sheet face, at the joint's middle.
+
+**docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
+
+**Sampled.** None new. **Solidcore bugs.** None.
 ## Forms port slice 1 as built (12-04): one Coons net, shared by scx-make and the Forms
 
 Area port (Forms, PF858, research 92), slice 1. Before the Forms port, the Coons net that `scx_make::patch` builds is moved into scx-nurbs-surface. The Forms fill and the brep builder's Coons patch of a loop can then call it, so there is one implementation of it.
@@ -20169,22 +20205,45 @@ Differences from the pin:
 
 **Tests.** In `crates/scx-weld/tests/bead.rs`:
 
-- `a_bead_on_an_l_of_sheets_builds_in_its_corner_with_either_face_first`, from the pin's test of that name. The L is the corner's floor and wall, the rest of the part taken away (`scx_local::remove_faces`), as made and turned over (`Draft::reverse_sheet`). It runs flat and convex, `along` none or either face, built whole (the closed form) and on half the edge (the toes), checking each volume exactly and that every vertex is in the corner.
-- `a_sheet_s_bead_lies_in_the_angle_under_180_degrees`: the part's outside edge, as a sheet of its two faces, takes its bead where the material was.
-- `a_flat_sheet_joint_is_refused`.
+## ops port slice 4 as built (2026-12-04): the sheet split, the axis reads (PF53), the trim, split and datum rows decided
 
-None were removed. The pin's T-of-sheets tests (an edge of three faces) are not ported; see coord/test-gaps.md.
+**What.**
+- `scx_boolean::split_sheet` (ops `trim::split_sheet`): a target cut by a sheet into every region of the cut, each its own body, in the order of its lowest face. The cut and the regions are `trim`'s steps 1 and 2, now one private `cut_regions` that both use (the pin's `sheet_regions`). Each piece is the cut less every other region (`without`), its changes the cut's composed with that removal. A target may be closed (a solid): its regions are open sheets. A tool that is not a sheet, a target with no face and a tool that cuts nothing are refused as the trim refuses them. The pin refused the same operand twice by pointer; scx bodies are values, and a sheet split by its own copy is `DoesNotCut`, which the tests check.
+- `scx-surface/src/about_axis.rs` (PF53, #23832; ops `axial_section::turns_about`, `spread_about_axis`, `points_round_axis`, with the kernel functions they forward to):
+  - `turns_about`: whether a surface's own axis is a given line. The own axis is the one its parametrisation turns about: a cylinder's, cone's, sphere's or torus's frame z, a revolution's axis. It must lie within `tol` of the line at the line's origin and at `reach` either side of it, and the line within `tol` of it the same way (the pin's `Axis2Placement::are_coaxial`). A sphere answers for its frame z only, as the pin does: the app asks where a whole-turn revolve's seam turns, and a sphere's seam turns about that axis alone. A plane and the other kinds turn about nothing.
+  - `spread_about_axis`: the least and greatest distance of points from a line, the widest turn with no point in it, and the most a unit normal leans along the line. A point within `1e-12` of its scale counts for the distances only (the pin's constant).
+  - `points_round_axis`: points evenly round a line at a level and radius.
+  - The axis is a `UnitVec3`, so the pin's "direction of no length" cases are gone.
 
-**Costs.** `instructions:u` on one core, slice 8 -> slice 10, on solids:
+**Mapped, not ported.**
+- trim.rs:
+  - `trim_sheet` is `scx_boolean::trim` (BO16), now marked ported.
+  - `keep_picked` is `trim::picked_regions` with `regions` and `without`, shared with `trim_by_dropped_curves`.
+  - `cut_dropped` is the cut inside `trim_by_dropped_curves`.
+  - `merge_on` and `cut` are `imprint_curves`: a hanging curve is `CutRefusal::Dangles`, and one that splits nothing is `Misses`.
+  - `validate_face_indices` checked record indices; scx takes `FaceId`s, so it is not needed.
+  - The groove removals stay partial (PT14).
+- split.rs:
+  - `both_sides` is `split`'s one pass.
+  - `split_body_by_sheet` is `split` with `Tool::Sheet`, now marked ported. A sheet that only nicks the body is `DoesNotDivide`, where the pin gave `None`.
+  - `split_body`, `split_faces` and `cut_face` stay partial: a tool surface other than a plane for `split`, or a torus or NURBS tool for `split_faces`, is `SplitUnsupported::Surface`.
+  - `by_closed_tool` (a sphere or whole torus as the tool) is not ported. It waits on `split` taking those surfaces; that is boolean area.
+- datum.rs: the 17 rows were forwarders to the kernel datum constructions, which are ported. They are now marked replaced by:
+  - `scx_algo::geom::datum` (the planes, lines and points);
+  - `scx_surface::datum::facing_point`;
+  - `scx_curve::datum::point_at_fraction` and `point_at_fraction_of_chain`.
+  
+  The model tolerances the pin read from the session are the caller's `Tolerances::of_model`.
 
-- square_flat_bead_is_the_right_triangle 4.737M -> 4.744M
-- rod_bead_takes_two_distances 10.897M -> 10.917M
-- square_spans_are_the_prism_over_their_lengths 163.90M -> 163.92M
+**Tests.**
+- `scx-boolean/tests/trim.rs`, three new tests, ported from the pin's `tests/trim.rs:256`, `:322` and `:348` against closed forms:
+  - `a_sheet_splits_into_every_region`: the bent cutter gives 35 and 65; two walls cut at z = 4 give 40, 40, 60 and 60.
+  - `a_closed_body_splits_into_open_sheets`: the box gives 260 and 340, five faces each. Each piece is a sheet, and its rim is the four cut lines, which name the tool's face.
+  - `a_split_refuses_non_cuts_and_solid_tools`, which also covers the same sheet twice.
+- New `scx-surface/tests/about_axis.rs`, seven tests ported from the pin's `solidcore-ops/tests/turns_about.rs` and `solidcore/tests/axial_common_axis.rs:233-299`: each kind's axis, a line moved or tilted off it, a sphere's frame z only, a plane none, the spread's distances, gap and lean, the non-finite inputs, and the probe points.
+- None removed.
 
-The sheet route costs one foot drop per sheet face, at the joint's middle.
-
-**docs/13.** This slice also adds slice 8's entry, "A faces joint's strips proved again for each leg the room search tries".
-
+**Corpora, cost.** `trim` does the same work: its steps moved into `cut_regions` unchanged. `split_sheet` and the axis reads are new entry points. **Sampled.** None. **Solidcore bugs.** None.
 **Sampled.** None new. **Solidcore bugs.** None.
 
 ## blend-feet port slice 11 as built (2026-12-04): one entry picks the build per bead (PF86, #25102)
