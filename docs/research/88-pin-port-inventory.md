@@ -17902,6 +17902,30 @@ Block (10, 5) now refuses after the section is built, at the trim, rather than i
 
 **Sampled.** The march where the tee does not hold to the bit: `turn::exact_mitre` and `turn::exact_side_turn`, `Owed::RibTangentEnd` (existing; pin `fillet_geom/p4.rs` `calc_nx2_vert_fillet_x_fillet`, `srf_srf_intersection`). It is taken by turned placements and radii that are no doubles (0.1). The proof owed is the tee section with its class certified within rounding, not to the bit. **Solidcore bugs.** None.
 
+## PF907 group 2 as built (2026-12-04): a NURBS side lying in a plane
+
+**Cause.** In `fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6`, three face pairs set a curvature fillet's NURBS face (a rational patch of degree 3 x 7) against a plane that one of its sides lies in. The general intersector refuses each pair (`Unresolved` at the tangent rim). PF693's rim step, the pin's `find_boundary_start_points_under` with `add_boundary_curve`, answers such refusals, but `rims` took two NURBS patches only, so the plane pair kept its refusal (`unsupported ssi_pair`). The pin runs the step on any surface. A plane's boundary curves are exact lines (`Plane::create_iso_parametric_curve` through `SurfaceCache::iso_boundary_curves`), and the pin takes the fillet's side as the curve.
+
+**Change.**
+1. `rim_curves::trace` works a plane operand as its exact image over its extent (`Plane::to_nurbs`, degree 1, same uv). The image's sides are the pin's lines. It then adds the image's rounding, the `delta` of `Net::of`, to each branch's curve bound and to its pcurve's bound on the plane. Other analytic kinds are unchanged. A plane against a plane never reaches the step: the closed forms answer it.
+2. Once the stretch was found, `branch` still dropped it: `shared::slope` encloses the patch's partials over the whole box, and on this patch the weights' enclosure is not positive there (`WeightsNotPositive`, -1.52 to 2.91). `slope` now halves such a box, as `derivative_bounds` does, with the same split (`zeros::weight_halves`, shared now) and the same depth (`WEIGHT_SPLITS`). Where the whole box encloses, the bits are as before.
+
+No new constant. The route is decided by the kinds before any work: no retry, and no defect is turned into a refusal.
+
+**Result.** The case builds: V = 9526.705048154 and A = 3204.005928117. The pin has V = 9526.705048154 and A = 3204.005927588. The rig lands it `built sampled owed=NurbsEdgeFoot` (the worst owed of the body). The rim step's answer owes `Owed::BoundaryCurve`, recorded on the face pairs.
+
+**Census.** All eight count suites were blessed (booleans, fillets, blend, step, offset, cadir, defeature, sketch), and all pass. Only the target row moves. The two `ssi_pair` rows left, `booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6` and `sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6`, are refused on NURBS/NURBS pairs, so they are not on this ground. Both are PF693's.
+
+**Tests.**
+- `scx-ssi` `general::tests::rim_curves::a_side_lying_in_a_plane_is_one_curve`: a plane and a leaning sheet whose side lies in it, in place and turned, in both orders. The answer is one crossing curve from corner to corner, and its bounds on both surfaces are positive and within 1e-2 of the tolerance.
+- `general::tests::shared::a_slope_is_bounded_where_the_whole_box_cannot_prove_the_weights`: a degree 1 x 7 rational patch with inner weights 1e-3. The whole box is `WeightsNotPositive`, and the halved bound holds the partials on a 17 x 17 grid.
+
+Both fail on main. The pin's own tests of the step are plane/plane (`two_planes`), which scx answers in closed form, so they cannot be ported here. A synthetic plane/NURBS pair that the proved method refuses was not found (test-gaps.md).
+
+**Cost.** The op alone, through `pin-cost.sh`: pin 3.814G, scx 17.394G, 4.56 times. Main's refusal already costs 11.88G for the whole case (3.33 times the pin, in docs/13 under PF800). The entry is in docs/13, "A NURBS side lying in a plane". `case-cost.sh` f5dd8a5eb against ff86ce5cb, 980 cases: total 6803.7G to 6809.3G (1.001). The only case over 0.5% is this one (11.88G refused to 17.48G built).
+
+**Sampled.** `crates/scx-ssi/src/general/rim_curves.rs` `trace`: the plane pairs of the case land on the existing `Owed::BoundaryCurve` (PF693's, the pin's `add_boundary_curve`). No new kind. The image's own rounding is bounded, not sampled. **Solidcore bugs.** None.
+
 ## PF984 as built (2026-12-04): a round that runs out is capped on its end face's plane, as the pin caps it
 
 **The case.** 12342 with a wall 4.5 wide on a base 7.5 wide, the wall's round 5 and the ledge's 7.2139. The ledge's round runs out at the ledge's top, under the wall (`EndKind::RunsOut`), beside the wall's round, which is wider than the wall and is trimmed at its creases. Solidcore builds 10223.163781246292, 10/24/16, its check clean. That is the closed form of the body less the two regions, each capped on z = -40. scx refused it (`Corner`): PF899b capped the ledge's round only where an interval proof (`covers`) showed the wall's round takes all of the ledge's section that stands over the cap, and from a ledge round of about 7.21385 it does not.
