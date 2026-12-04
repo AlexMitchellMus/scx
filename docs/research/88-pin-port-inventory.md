@@ -17168,3 +17168,21 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 - `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF943 as built (2026-12-04): an oblique cut stops at the span's end
+
+**Cause.** `near-steinmetz-e1b24bcd75f17656` (brep-conformance) takes two equal cylinders of radius 3.663962852026617, one along x and one along y, with the second's axis raised 1.243810145078653e-5. Their section is one closed curve, which is traced as two. Each cylinder's seam crosses it: a's at (r, r, 0) and b's at (r, r, eps), a little over one zone apart. In `faceface::sections`, the merged point at a's crossing found no foot on the curve that ends at b's crossing, so it went to `oblique_cut`. There, the curve's nearest point over the span is the span's end, at b's crossing. The oblique bound (distance within `d / s`, where `s` is the sine of half the angle between the walls) is about a foot, and it accepted that end. That curve was cut at its end for both crossings. The section on b's wall then missed b's seam vertex, the wall stayed one face round the cut, and `classify` seeded its two sides in and out (`BooleanDefect::Seeds`). All seven results were refused.
+
+**Change.** `oblique_cut` takes a point that its nearest place on the curve is an end of the span only when the point is no further past that end than `d`, measured along the curve's outward tangent there (`Cuts::past_end`). This is the same `d` that `Cuts::at` already gives an end. A point further along lies on the part of the section past the end, which is another traced curve or a part the span leaves, and that part takes the cut. No new constant. The route is scx's own, not a port of the pin's section cutting. The pin builds these results its own way, but its check fails on five of seven (below).
+
+**Result.** e1b2 builds all seven. The volumes are within 1.7e-10 of the integrated 262.332388443124, and its own runner's moved common matches. The check finds nothing wrong on any of them. Two radial-order pieces per result are left undecided, at the two near-tangent places where the walls meet at a very small angle, because the 4096-piece limit (`radial::MAX_PIECES`) runs out. The budget is unlimited there. The intersection's area is 214.793974435 against 214.793980492 by integrating each wall's width inside the other cylinder (6.1e-6 low). The pin's is 3.7e-6 high.
+
+**Pin.** It builds all seven with the right volumes (2.4e-10). Its check fails on the common both ways, the moved common and both differences: `SmFace::Test` #36, "Face Near missing Seam" (`bug:crossed-cylinders-near-miss-seam-check-fails`).
+
+**Corpus.** A side-channel log wherever the new rule refuses a cut. It never fires in the booleans corpus (393 rows), the fillets corpus, or the blend, step, offset, cadir, defeature, sketch and p21 replays. No count file moves. In the tests of scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (1927, all pass), it fires 21 times. 6 are in the new test. 6 are in `turned_cubes::the_pair_holds_its_closed_forms_a_million_out`. 6 are in the two `ops_cases` tests of a block edge grazing a tiny sphere across its seam, and 3 in `a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`. Each still meets its closed form. The 12 near-coincident-boxes cases give the same results as on main (c645 is still `LooseSection`, PF942). The moved common of thread-runout m12 83db is still -3.07e-6.
+
+**Tests.** `crossed_cylinders::equal_cylinders_whose_axes_just_miss`: the six operations on e1b2's inputs against the integrated volume (Simpson, 4096 steps, `z = lo + (hi - lo)(1 - cos t)/2`), each with the contract check. It fails on main (a refusal). `faceface::past_end_tests`: a point past either end, beside an end, and at an inside parameter.
+
+**Cost.** `case-cost.sh` main 6ee724238 against 9d17e8251, 980 cases: 6560.4e9 instructions on both sides, no case over threshold. The added work is one tangent and one dot product, and only where an oblique cut has already found a span's end.
+
+**Sampled.** None. **Solidcore bugs.** `crossed-cylinders-near-miss-seam-check-fails` (new).
