@@ -16,7 +16,7 @@
 //!
 //! The pin makes no cap at such a vertex (`make_nx1_corner_topology`: more than three edges
 //! meet there) and cuts the blend with the whole body, so the split is one more edge its cut
-//! meets. The shape, the counts and the split's place are the same.
+//! meets. The shape and the split's place at this end are the same.
 //!
 //! **Lineage.** The result is told from the body given, not from the merged copy: each of the
 //! two faces is told as itself, the merge is not told, and the edge put back comes from the
@@ -138,7 +138,7 @@ fn splits_at(body: &Brep, v: VertexId) -> impl Iterator<Item = (Edge<'_>, [Fin; 
 ///
 /// The blend's own, a spent budget and a stop.
 pub(crate) fn blend_merged(
-    on: Merged,
+    on: &Merged,
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -158,12 +158,12 @@ pub(crate) fn blend_merged(
         Err(_) => return Ok(None),
     };
     let work = budget.used();
-    let Some(pieces) = put_back(&on, &back.body, &back.changes) else {
+    let Some(pieces) = put_back(on, &back.body, &back.changes) else {
         return Ok(None);
     };
     let first = on.changes.clone().then(done.changes, &done.body, |o| o);
     let mut changes = first.then(back.changes, &back.body, |o| o);
-    told(&mut changes, &on, &pieces);
+    told(&mut changes, on, &pieces);
     let report = reported(&back.body, work);
     Ok(Some(Blended {
         done: Done::new(back.body, changes, report),

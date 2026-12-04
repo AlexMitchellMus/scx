@@ -24,6 +24,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -354,7 +355,7 @@ fn the_split_is_put_back_on_its_own_line_and_told_as_itself() {
             .edges()
             .filter(|e| e.id() != new.id())
             .map(|e| match e.shape() {
-                EdgeShape::Curve { curve, .. } => (curve.clone(), e.accuracy().cloned()),
+                EdgeShape::Curve { curve, .. } => (curve.clone(), e.accuracy().copied()),
                 EdgeShape::Collapsed => panic!("{e:?}"),
             })
             .collect();
@@ -440,7 +441,7 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     let d = Point2::new(TURN.x, TURN.y) - CENTRE;
     let wider = Point2::new(TURN.x - 1.2 * d.x, TURN.y - 1.2 * d.y);
     let a = -0.39_f64;
-    let low = Point2::new(wider.x + 6.0 * a.cos(), wider.y + 6.0 * a.sin());
+    let low = Point2::new(wider.x + 6.0 * fmath::cos(a), wider.y + 6.0 * fmath::sin(a));
     let smooth = blocks(low, |low, mid| {
         Segment::arc(wider, low, mid, Sense::Forward)
     });

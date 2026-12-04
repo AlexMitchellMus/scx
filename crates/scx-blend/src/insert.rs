@@ -940,7 +940,7 @@ fn blend_clean(
         };
         let mut budget = cx.budget();
         budget.charge(cx.scratch.charged().saturating_sub(before))?;
-        return match crate::split_support::blend_merged(on, opts, &mut budget, cx) {
+        return match crate::split_support::blend_merged(&on, opts, &mut budget, cx) {
             Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
             Ok(Some(made)) => Ok(made),
             _ => first,
