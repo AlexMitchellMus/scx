@@ -23456,3 +23456,40 @@ This is not a pin port. The pin passes the same pieces by holding each to the wh
 No tests were removed.
 
 Sampled: none. Solidcore bugs: none.
+
+
+## blend-solver port slice 4 as built
+
+**Scope.** Carried faces (row `PT204`, pin #3252): `blend/carried_face.rs`, 6 kernel rows decided here. The ops forwarders (`solidcore_ops::blend::carried_faces*`, `CarriedFace::past_edge`, `carried_face_indices`) are the ops area's rows. They can now forward to `scx_blend::carried_faces`.
+
+**Built.** A new module, `scx_blend::carried`, holds the pin's query for an application that builds a round wider than the flat face beside a concave straight edge:
+- `carried_faces(body, edge, radius, budget, stop)` returns the flat faces of the edge the round can be carried on past, each with its slab (`CarriedFace`).
+- `slab_outline` and `past_edge_outline` are the pure outlines; `CarriedFace::past_edge` is the second on the type. `SQUARE` and `LEAN` are the pin's constants.
+- The checks follow the pin's order and meaning:
+  - the edge runs between two distinct vertices and two faces;
+  - it is straight (`Curve::line_within`, so a NURBS line counts, as in the pin);
+  - it is concave (`plan::character`, the convexity the blends use);
+  - the faces' outward normals are read at its middle. This is `query::outward`, the pin's `chamfer_side::outward`, now shared with `edge_faces_along`.
+- `end_trace` reads the faces at each vertex through the vertex's edges' fins.
+- Planes are `fill::plane_normal`: an exact `Surface::Plane`, where the pin tests planarity within a tolerance.
+
+**Departures from the pin.**
+- Errors are typed: `CarryError::Argument` for a radius, room or measure that is not finite (or not positive), and `CarryError::Read` for the edge's reads, the budget and the stop.
+- An edge whose faces have no convexity (`PlanError::NoBend`) carries nothing, as the pin's `is_concave_edge` false does.
+- `reach` uses the body's box (`Brep::bounding_box`), grown by the resolution like the pin's padded box.
+
+**Tests.** New `scx-blend/tests/carried.rs`:
+- The pin's four tests, ported:
+  - `an_inner_edge_of_an_l_carries_both_its_faces_on`;
+  - `the_slabs_outline_follows_its_ends_traces`;
+  - `the_region_past_the_edge_lies_between_the_slabs_ends`;
+  - `convex_edges_and_unsquare_ends_carry_nothing`. Its tapered-L case is made here with a sloped cut across both faces (normal (0.3, 0.3, 1)), whose plane holds neither face's normal. scx has no tapered extrude in the test kit.
+- New: `a_sloped_end_carries_on_the_face_whose_normal_it_holds`. The cut leans 30 degrees along x = 20 only. Only that face is carried. Its bottom trace is 0 exactly, its top trace is tan 30°, and the outline is `slab_outline`'s.
+
+- `scx-blend/tests/law.rs`, slice 3's constant rolling-ball law (asked for at the slice 3 review): the exact cylinder's geometry is now checked, not only its mass. Its axis runs along the edge through the ball's centre (r, 10 - r). Every edge of its face is on it to 1e-9: one foot on the top at y = r, one on the front at z = 10 - r, and the two ends in the block's sides.
+
+**Cost.** Nothing existing changes: `edge_faces_along` does the same two foot inversions through `outward`. A call costs one convexity read, two inversions and the vertex faces' planes.
+
+**Sampled.** None.
+
+**Solidcore bugs.** None.
