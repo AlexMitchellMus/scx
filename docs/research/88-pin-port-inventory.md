@@ -11205,7 +11205,7 @@ The two kernels agree to 1.2e-7 mm^3 and share a difference of 7.3e-6 mm^3 from 
 
 **Corpus.** Main d78d83b80 against the branch: 393 booleans calls and `t_slice`. 2891 goes from `unsupported ssi_pair` to `built truth+pin`. No other row changes its outcome, reason, volume or area in the printed digits. Over booleans, fillets, blend replay and offset the 987 bodies main builds have the same content hash on the branch, and no body newly owes `TangentContact`. 2891 is the 988th; no record of its body owes anything.
 
-**Cost.** Being measured on c6068ff1c against main d1e0b6ff6, both from before PF800.
+**Cost.** Instruction counts at c6068ff1c against main d1e0b6ff6, both from before PF800. Over the 980 cases of the fillets, booleans and blend_replay corpora the total is 8792.5G against 8788.7G (ratio 1.000), and no case that main builds costs over 1.005 times main. `2891-twisted-sweep-cut-through-a-tube` goes from 4.71G to 8.49G (1.80): main refuses it in its sixth call, and this branch builds it. That operation costs 8.474G, the pin's 16.341G (0.52).
 
 **Tests.** `scx-ssi/tests/tangent.rs`, `a_contact_line_is_refitted`. No test is removed.
 
@@ -13008,6 +13008,21 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
 
+## PF872 as built (2026-12-04)
+
+Two traced curves of the 1140 cases are specks. Two walls' corners lie on one plane, 1e-10 apart, and the trace gives the arc between them. `Found::traced` calls a curve closed when its ends are on a box's rim and within the approximation tolerance of each other. That holds for any arc shorter than the tolerance, so a speck was taken for a loop, and no place on it could be put in or out of a face: `UndecidedSpan`.
+
+**Built** (`scx_boolean::faceface::speck`, asked first in `sections`).
+- A NURBS curve called closed is a speck where its whole length is proved within that same tolerance of its start (`Curve::stays_within`, PF854: on the control points, not on samples). A larger closed curve is a loop as before. An open curve and a conic are not asked.
+- A speck whose whole length is proved within the coincidence of one merged point is dropped. The point stands for it. Nothing is added to the coincidence.
+- A speck at no merged point is one open piece with no cuts, and the operation is refused if it would be kept.
+
+**Against the pin's rule** (`ProtoTopologyManager::collapsed_beside_sibling`, `speck_on_vertex`; read, not run). Both prove the speck on its control points, at one vertex. The pin asks two things more: the two ends are one final vertex in each body, and another definition of the same proto edge is imprinted between two distinct vertices, so that the proto edge is not lost. scx has no sibling test, because it has no proto edge to lose. A section's pieces are made after the points are merged, and an edge the faces share comes from its own curve. A piece within the coincidence of one merged point is nothing but that point. The pin's intersector makes no speck on sweeps/1140 (64 face pairs, no curve shorter than 12 mm), so its rule is not reached there.
+
+**Answers.** Main d78d83b80 against the branch over the 393 booleans calls and `t_slice`: no outcome, reason, volume or area changes. Three rows do slightly less work (17167 r10, 23450 to 23408; 17167 r2-5, 23952 to 23914; ladder 018, 381440 to 381124). On main the 1140 cases stop before this, at their face pairs (PF693). With the probes of PF693 in use both specks are dropped, and the cases go on to `Defect(Loops)`: the seam of a closed net is taken out of two faces merged across it. That is row PF872b.
+
+**Tests.** `scx-boolean/src/tests/face_face.rs`, `a_speck_is_not_a_loop`: loops of four tolerances and of 1 mm stay loops; a speck of 2.5e-11 at a merged point, and at 0.99 of the coincidence from one, is dropped; at 1.01 of it, or with no point, it is loose; an open curve is not asked; a curve with both ends within reach and its middle not is loose. No test is removed.
+
 ## PF889 as built (12-03)
 
 Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-running-into-post-foot#5` fillets rows, built 2.1e-4 too big.
@@ -14106,6 +14121,22 @@ scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 
 
 **Sampled.** No new site and no new tag; these rounds record none. Solidcore bugs: none. Its refusals of both edges are gaps, not wrong answers.
 
+## PF912 as built (12-04), with PF913
+
+A test and two records; no kernel code changed.
+
+**PF912: the chord round on half a pipe with a branch.** The tee of #25171 (pipe 20, branch 8) cut through the branch's axis and along the pipe's, with a round 3 wide where the two meet. It was built before PF791, and refused `Insert Unbounded { edge 7, face 0 }` after it. PF892 fixed it (its `geom::leaves_at`, above), before this branch was done.
+
+- *What was wrong.* The run of the round started 7.0e-16 before its spine's end knot, so the net had a span that short. PF791 shows that the branch proved inside a span is the one at its ends: the end's box of the root has to lie in the region where the span's root is the only one. On a span that short the region's radius is its least, 1.2e-12, at every depth of halving, and the end's box was 1.7e-11 wide. So the net was never certified.
+- *Why it builds now.* The run ends on the knot where its window holds it. The short span is gone, and PF791's proof is as it was.
+- *What was tried and left out.* The proof in the other direction: the span's root at the end is in the span's box of the root, so where that box lies in the end's region, it is the end's root. That is sound, and builds the half tee without PF892. With PF892 no case of the fillets and blend_replay corpora needs it.
+- *Who is right.* The pin refuses the round (`BlendFailed`, status 1001), and builds the cut tee alone.
+
+**PF913: a refused closed saddle.** `wr697_end_and_join.rs::a_tee_s_closed_saddle_is_a_closed_join` went from 2.02G to 57.4G instructions with PF791, refused as before (`blend_corner_End(AtSmooth)`). Its spine has 6990 knots inside the run, and a span now ends at each: its two marches have 4242 and 5167 spans where they had 154 and 98, in 21229 and 23462 tries where there were 630 and 420. That is PF792's work, so it is filed there and in docs/13. The refusal was not moved ahead of the march, where it would cost nothing: whether a run vanishes at an end is read from its rails, and some ends of this kind are turned into more edges to round.
+
+**Tests.** `scx-offset` `pin_move_pm1_8c.rs` `half_a_pipe_with_a_branch_takes_a_chord_round`: a solid, its volume within 1e-6 of half the whole tee's, which is symmetric about the cut. The whole tee's is integrated over the exact round and the cylinders, from no body. It gives 156386.531717021.
+
+**Sampled.** None. Solidcore bugs: none.
 ## PF901 group 16 as built (12-04)
 
 **What was wrong.** Three curvature-continuous rounds at a step's corner, two convex and one concave (`cov-fillet-g2-mixed-corner#0`), were planned as rounds that meet, and the trace of one against another is refused as procedural: `BL9: plan_trace trace_procedural`. scx had no fill for a corner of both convexities.
@@ -14294,7 +14325,7 @@ The 33 larger ones are two cases, ruled on and accepted. Both come from **one kn
 - **Tests changed:** two of PF800's unit counts fell from 2 to 1. The smooth sheet of many knots is now held to one unit a cell (64) at both aims, where it was held to fewer at the loose one. `a_pcurve_across_a_crease_is_cut_there` no longer asserts the crossings, which nothing computes now.
 - **Test removed on purpose:** `the_steepest_slope_holds_the_sampled_one`, which tested the slack's slope bound, removed with it.
 - The table of recorded bounds above, and the cost table below, were taken before PF800 was merged.
-- **Against main with PF800** (main 536c5fb64 and the branch with it merged, one run each, the two on different kinds of core of one processor): booleans 5708.78G to 5611.97G (0.983), fillets 2181.84G to 2156.91G (0.989). No row changed its outcome. Work counts changed in 20 rows, and a measured value in three of them, where a pcurve has other knots: the areas of the two `793` coil cuts by 6.6e-8 in 2.6e3 mm2, and the volume of `12034-round-loft-square-to-circle-circular-rim` by 4e-6 in 1.7e4 mm3. The pin gives 8.5e-5 mm2 and 1.1e-4 mm3 from both.
+- **Against main with PF800** (main 536c5fb64 and the branch with it merged, one run each, the two on different kinds of core of one processor): booleans 5708.78G to 5611.97G (0.983), fillets 2181.84G to 2156.91G (0.989). No row changed its outcome. Work counts changed in 20 rows, and a measured value in three of them, where a pcurve has other knots: the areas of the two `793` coil cuts by 6.6e-8 in 2.6e3 mm2, and the volume of `12034-round-loft-square-to-circle-circular-rim` by 4e-6 in 1.7e4 mm3. From the pin's values they stand about 8.5e-5 (first area), 6.9e-5 (second) and 1.1e-4 (volume), as before to within 4%.
 
 **The pin's tests.**
 
