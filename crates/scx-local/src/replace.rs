@@ -17,10 +17,10 @@
 //!    far the faces move): closed form ([`scx_ssi::analytic::intersect`]) for two analytic
 //!    surfaces where one holds, else traced ([`scx_ssi::general::intersect`]) and held to
 //!    the boolean's bar, every branch certified within the resolution's approximation
-//!    tolerance. A seam becomes the new surface's iso line at its `u` start: a cylinder's or
-//!    cone's ruling, a sphere's
-//!    meridian, a ring torus's meridian or, for the seam that runs along `u`, its parallel
-//!    at the `v` start. A pole (a collapsed edge) stays collapsed at its vertex.
+//!    tolerance. A seam becomes the new surface's iso line at its `u` start (or where the old
+//!    seam stood on the old surface, if that had the same axis and zero angle): a cylinder's
+//!    or cone's ruling, a sphere's meridian, a ring torus's meridian or, for the seam that
+//!    runs along `u`, its parallel. A pole (a collapsed edge) stays collapsed at its vertex.
 //! 3. Every vertex of an edge so changed is put where one of its edges' curves meets a
 //!    surface of one of its faces that the curve is not on ([`intersect_curve`]): an
 //!    unchanged edge first, then a seam, then a new edge; the hit nearest the old point. It
@@ -68,6 +68,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
+use scx_brep::seam::seam_frame;
 use scx_brep::{
     Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause,
     PcurveWriteError, VertexId,
@@ -1464,7 +1465,7 @@ impl Work<'_, '_> {
 
     /// Where the lone vertex `v` of face `g` goes on its new surface: the sphere's pole on
     /// the old one's side (south at `v = 0`, north at `v = 1`), the cone's apex, or the ring
-    /// torus's point at its `u` and `v` starts, where its seams cross.
+    /// torus's point where [`Self::seam_start`] puts its seams.
     fn lone_point(&mut self, v: VertexId, g: FaceId) -> Result<Point3, LocalError> {
         let old_p = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
         let old = self
@@ -1482,14 +1483,7 @@ impl Work<'_, '_> {
             }
             (Surface::Cone(_), Surface::Cone(c)) => c.pole().point,
             (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
-                let d = new.domain();
-                match (d.u, d.v) {
-                    (
-                        ParamDomain::Periodic { base: u0, .. },
-                        ParamDomain::Periodic { base: v0, .. },
-                    ) => new.point(Point2::new(u0, v0)),
-                    _ => return Err(ReplaceUnsupported::Seam { face: g }.into()),
-                }
+                new.point(self.seam_start(g, old_p)?)
             }
             _ => return Err(ReplaceUnsupported::Seam { face: g }.into()),
         };
@@ -1775,16 +1769,64 @@ impl Work<'_, '_> {
         Ok(Trace::Pieces { pieces, touches })
     }
 
-    /// The new iso line of seam `e` of face `f`, at the new surface's period start: a
-    /// cylinder's or cone's `u` start ruling, a sphere's `u` start meridian, and a torus's
-    /// meridian at its `u` start or parallel at its `v` start, as the old seam ran along `v`
-    /// or `u`.
+    /// The parameters of face `f`'s new surface that its seams through the old point `p` take:
+    /// the periods' starts, or `p`'s own on the old surface where `p` is not at a start of it
+    /// and the new surface has the old one's axis and zero angle. A blend's torus keeps the
+    /// frame it was made in, and its seam stands where its rail's does: moved to the start, it
+    /// would leave the seam of the face beyond the rim behind.
+    fn seam_start(&mut self, f: FaceId, p: Point3) -> Result<Point2, LocalError> {
+        let start = |d: ParamDomain| match d {
+            ParamDomain::Periodic { base, .. } => base,
+            _ => 0.0,
+        };
+        let new = self.surface_of(f)?.clone();
+        let d = new.domain();
+        let at = Point2::new(start(d.u), start(d.v));
+        let old = self
+            .body
+            .face(f)
+            .ok_or_else(|| absent(f.into()))?
+            .surface()
+            .clone();
+        let same = std::mem::discriminant(&old) == std::mem::discriminant(&new)
+            && match (seam_frame(&old, f), seam_frame(&new, f)) {
+                (Ok(a), Ok(b)) => a.x() == b.x() && a.z() == b.z(),
+                _ => false,
+            };
+        if !same {
+            return Ok(at);
+        }
+        let (uv, _) = self.foot(&old, p)?;
+        let off = |q: Point2| (old.point(q) - p).length() > self.tol;
+        Ok(Point2::new(
+            if off(Point2::new(at.x, uv.y)) {
+                uv.x
+            } else {
+                at.x
+            },
+            if d.v.period().is_some() && off(Point2::new(uv.x, at.y)) {
+                uv.y
+            } else {
+                at.y
+            },
+        ))
+    }
+
+    /// The new iso line of seam `e` of face `f`, where [`Self::seam_start`] puts it: a
+    /// cylinder's or cone's ruling, a sphere's meridian, and a torus's meridian or parallel,
+    /// as the old seam ran along `v` or `u`.
     fn seam(&mut self, f: FaceId, e: EdgeId) -> Result<Curve, LocalError> {
         let s = self.surface_of(f)?.clone();
         let d = s.domain();
-        let ParamDomain::Periodic { base: u0, .. } = d.u else {
+        if d.u.period().is_none() {
             return Err(ReplaceRefusal::SeamOpens { face: f }.into());
+        }
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
+        let mid = curve.point(interval.mid());
+        let Point2 { x: u0, y: v0 } = self.seam_start(f, mid)?;
         let circle = |origin: Point3, z: Vec3, x: Vec3, r: f64| -> Result<Curve, LocalError> {
             let frame = Frame::new(origin, z, x)
                 .ok_or(LocalDefect::Curve(CurveError::NotFinite(Part::Origin)))?;
@@ -1822,9 +1864,6 @@ impl Work<'_, '_> {
                     let c = o + radial * (big / radial.length());
                     circle(c, radial.cross(z), radial, small)
                 } else {
-                    let ParamDomain::Periodic { base: v0, .. } = d.v else {
-                        return Err(ReplaceRefusal::SeamOpens { face: f }.into());
-                    };
                     // The parallel at `v0`, about the axis.
                     let at = s.point(Point2::new(u0, v0)) - o;
                     let h = at.dot(z);
@@ -1916,8 +1955,12 @@ impl Work<'_, '_> {
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // Two hits as far from the old point as each other (a line cutting a circle either
         // side of its old tangent point) go to the round's side: the one nearer the vertices
-        // of the curved faces around the vertex.
-        let prefer = self.centroid(&faces);
+        // of the curved faces around the vertex. Those may lie evenly about the point (a half
+        // cylinder's four corners, #25032): then the middles of their edges tell.
+        let prefer: Vec<Point3> = [false, true]
+            .into_iter()
+            .filter_map(|middles| self.centroid(&faces, middles))
+            .collect();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
@@ -1930,7 +1973,7 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                match self.hit_contact(c, &s, old, prefer, corners) {
+                match self.hit_contact(c, &s, old, &prefer, corners) {
                     Ok(Some((p, HitContact::Crossing))) => {
                         found = Some(p);
                         break 'cands;
@@ -1997,12 +2040,19 @@ impl Work<'_, '_> {
     /// Where a tie between hits is broken toward: the mean of the old corners of the curved
     /// analytic faces among `faces` that keep their surface, else of all the curved ones (a
     /// round's side of a tangent point), else of the replaced ones.
-    fn centroid(&self, faces: &BTreeSet<FaceId>) -> Option<Point3> {
+    /// With `middles`, the mean of the middles of those faces' edges instead.
+    fn centroid(&self, faces: &BTreeSet<FaceId>, middles: bool) -> Option<Point3> {
         let mean = |keep: &dyn Fn(&FaceId) -> bool| -> Option<Point3> {
             let (mut sum, mut n) = (Vec3::ZERO, 0.0_f64);
             for f in faces.iter().filter(|f| keep(f)) {
                 for u in self.body.face(*f)?.uses() {
-                    sum += u.start().point().to_vec();
+                    let at = match u.edge().shape() {
+                        EdgeShape::Curve { curve, interval } if middles => {
+                            curve.point(interval.mid())
+                        }
+                        _ => u.start().point(),
+                    };
+                    sum += at.to_vec();
                     n += 1.0;
                 }
             }
@@ -2043,17 +2093,18 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, old, prefer, corners)?
+            .hit_contact(c, s, old, prefer.as_slice(), corners)?
             .map(|(p, _)| p))
     }
 
-    /// [`hit_toward`](Self::hit_toward), with how the curve meets the surface there.
+    /// [`hit_toward`](Self::hit_toward), with how the curve meets the surface there. Hits as
+    /// near the first of `prefer` as each other too are told apart by the next.
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
         old: Point3,
-        prefer: Option<Point3>,
+        prefer: &[Point3],
         corners: &[Point3; 8],
     ) -> Result<Option<(Point3, HitContact)>, LocalError> {
         let se = self.extent(s, corners)?;
@@ -2088,25 +2139,25 @@ impl Work<'_, '_> {
                 CurveSurfaceHit::Overlap { .. } => None,
             })
             .collect();
-        let near = points
-            .iter()
-            .map(|(p, _)| p.distance(old))
-            .min_by(f64::total_cmp);
-        let Some(near) = near else {
-            return Ok(None);
-        };
-        let tied = points
-            .iter()
-            .filter(|(p, _)| p.distance(old) <= near + self.tol);
-        Ok(match prefer {
-            Some(q) => tied
+        // The hits nearest `old`, then of those the nearest to each of `prefer` in turn.
+        let mut tied = points;
+        let nearest = |tied: &[(Point3, HitContact)], q: Point3| {
+            tied.iter()
                 .min_by(|a, b| a.0.distance(q).total_cmp(&b.0.distance(q)))
-                .copied(),
-            None => points
-                .iter()
-                .min_by(|a, b| a.0.distance(old).total_cmp(&b.0.distance(old)))
-                .copied(),
-        })
+                .copied()
+        };
+        let mut best = nearest(&tied, old);
+        let mut by = old;
+        for &q in prefer {
+            let Some((b, _)) = best else {
+                break;
+            };
+            let near = b.distance(by);
+            tied.retain(|(p, _)| p.distance(by) <= near + self.tol);
+            best = nearest(&tied, q);
+            by = q;
+        }
+        Ok(best)
     }
 
     /// The new curve and interval of edge `e`.

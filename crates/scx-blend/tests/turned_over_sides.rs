@@ -12,7 +12,9 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, SetBack, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, SetBack, SetbackWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -387,7 +389,9 @@ fn chamfers_asked_with_a_round_or_a_setback_are_refused_at_the_cusp() {
 }
 
 /// Where a turn is refused (here the post's seam comes down to the cusp, a fourth edge there),
-/// its refusal is the answer: the chamfers are not built together instead.
+/// its refusal is the answer: the chamfers are not built together instead, which is the wrong
+/// solid (`bug:turned-over-chamfers-at-a-seam-built-together`). It is the first turn that is
+/// refused: the rims and the arc alone are refused the same way (row PF915).
 #[test]
 fn a_refused_turn_is_refused() {
     let (q, c) = (Point2::new, Point2::new(25.0, 0.0));
@@ -397,8 +401,19 @@ fn a_refused_turn_is_refused() {
     ]);
     let at = Map::IDENTITY;
     for size in [sides(1.0, 1.0)(top(&body, &at)), Chamfer::Equal(mm(1.0))] {
-        let asks = [ask(&body, &at, &MIDDLES, |_| size)];
-        let err = run(&body, &asks, &BlendOptions::default()).unwrap_err();
-        assert!(matches!(err, InsertError::ViaSetback { .. }), "{err:?}");
+        for middles in [&MIDDLES[..], &MIDDLES[..3]] {
+            let asks = [ask(&body, &at, middles, |_| size)];
+            let err = run(&body, &asks, &BlendOptions::default()).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    InsertError::ViaSetback {
+                        why: SetbackWhy::Crowded,
+                        ..
+                    }
+                ),
+                "{err:?}"
+            );
+        }
     }
 }
