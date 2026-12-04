@@ -13023,6 +13023,55 @@ Two traced curves of the 1140 cases are specks. Two walls' corners lie on one pl
 
 **Tests.** `scx-boolean/src/tests/face_face.rs`, `a_speck_is_not_a_loop`: loops of four tolerances and of 1 mm stay loops; a speck of 2.5e-11 at a merged point, and at 0.99 of the coincidence from one, is dropped; at 1.01 of it, or with no point, it is loose; an open curve is not asked; a curve with both ends within reach and its middle not is loose. No test is removed.
 
+## PF872b as built (2026-12-04): a closed net's seam is no edge inside a merged face
+
+This removes one of the two causes that stop the 1140 cases. It does not build them. The other cause is their face pairs (PF693) and the edges lying on the other body's nets (the edge stage, shared with PF935).
+
+**The fault.** A closed net (a pipe's wall as one B-spline surface) comes back to its seam at the other end of a parameter that records no period. A union joined the two faces beside the seam, or a face to itself there, as across any other edge, and took the seam away. What was left was loops that jump the whole parameter range: `Defect(Loops)`.
+
+**Built** (`scx_boolean::build::on_seam`, asked by `merge` and by `spliced`). An edge is such a seam where its two uses lie on a B-spline or procedural surface at places further apart than `SAME_UV` (unchanged) in a direction without a period. A direction with a period behaves as before. It replaces BO23c's condition, which asked whether the surface had any period at all, and only within one operand face.
+- `merge` does not join two faces through such an edge. Faces that also meet along other edges are joined by those.
+- `spliced` keeps such an edge in the joined face, once each way. The faces may now be several operand faces, if all are on one equal B-spline surface and turned alike. Their use records are copied, because an edge alone does not tell its two uv places apart.
+
+**Answers.** A pipe of radius 5 and height 10 with a one-net wall, united with a block standing in its top, with the seam at two places and the operands in both orders. Main d78d83b80 refuses all eight with `Defect(Loops)`.
+
+| | scx faces | Pin faces | Pin volume | Closed form |
+|---|---|---|---|---|
+| the half about the seam | 10 | 10 | 396.6990816987241 | 125π + 4 = 396.69908169872 |
+| the whole pipe, its wall split into a ring of five pieces | 8 | 12 | 789.3981633974482, 789.3981633974481 | 250π + 4 = 789.39816339745 |
+
+scx gives the closed form within 1e-8 of itself in all eight, the bound the test holds.
+
+The ring's face counts differ on purpose. scx joins the five pieces, which lie on one net, into one wall with its seam as a slit. The pin makes the split pieces after the first cylinders, not pieces of one net, and keeps all five. Both are the same solid.
+
+**PF935.** A pipe cut by a box into two bodies and united again is still refused, `Unsupported(Nurbs { operand: 0, at: Edge })`, on main and here: an edge lies on the other body's net. The pin, on a pipe lofted through circles of radius 5, 4 and 5, gives 5 faces, 9 edges, 6 vertices and 592.7138139772742 in both orders. It answers the edge by `coincident_drop` (`drop_and_trim_curve_in_context`, else `surface_drop_curve`), after `simple_coincidence_checker`. That is at least part of what N1c still lacks; whether it is all of it has not been measured.
+
+**`one_loop`'s split.** A piece of a closed net crossed by its seam used to be joined through the seam and then split again into its two ends (`one_loop`, 75 §13.85d). `merge` now leaves the two ends apart. The split ran in none of `scx-boolean`'s tests, the four corpora named below or the 92 thread and block cases. It stays: a loop that touches the seam at one vertex could still reach it, and no test shows that it can't.
+
+**What moves.** Nothing recorded. The counts, hash and owed proofs of the 987 bodies built by the booleans, fillets, blend_replay and offset_replay corpora are the same with and without the rule. So are the 184 answers of the thread and block cases (92, both orders).
+
+**1140**, with the probes of PF693 and N1c in use, which are not part of this branch. Without them both cases stop before this.
+
+| | Faces, edges, vertices (scx and pin) | Owed | Import check |
+|---|---|---|---|
+| sweeps/1140 | 12, 28, 18 | `NurbsEdgeFoot` x4 | solid, no findings |
+| booleans/1140 | 36, 88, 54 | `NurbsEdgeFoot` x4 | solid, no findings |
+
+| | scx volume | Pin volume | Relative difference |
+|---|---|---|---|
+| sweeps/1140 | 142126.538518359 ± 5.1e-7 | 142126.53895555259 | 3.1e-9 |
+| booleans/1140 | 8157562.2160777 ± 1.2e-3 | 8157562.325651352 | 1.3e-8 |
+
+Both bodies pass the Boolean's output contract. Neither difference is explained by scx's own error figure, and neither has been traced.
+
+**Not tested.** A procedural wall closed without a period: no operand of that kind was made for the test.
+
+**Tests.** `scx-boolean/tests/nurbs.rs`, `a_closed_nets_seam_stays_where_its_faces_are_joined`: the eight runs above, with the wall's faces and slits, the face count, the closed-form volume, the full check with no findings, and the contract. BO23c's cases keep their answers. No test is removed.
+
+**Sampled.** No new site. Solidcore bugs: none.
+
+**Cost.** Instructions over the 980 cases of the booleans, fillets and blend_replay corpora, 8aa7f3961 (PF872) against 7c06814fd (this rule on it): 8772.9 and 8772.8 thousand million in all. No case is over 1.2 times, and none refused on both sides is over 2%.
+
 ## PF889 as built (12-03)
 
 Builder PF889, branch `pf889`. A wrong solid: the two `24691-chamfer-*-slot-rim-running-into-post-foot#5` fillets rows, built 2.1e-4 too big.
@@ -14550,6 +14599,74 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 Nothing else asks for it: the `contract` tests cost 10260.15M on main and 10260.14M here, the `since` tests 178.86M on both.
 
+## PF936 as built (2026-12-04)
+
+Branch `pf936`. One rim of PF915's slot and post, or of the bar alone, asked on its own was refused `Corner { End(RunsOut) }` at (-25, 10, 10), where the side runs tangentially into the half round end. The pin builds it.
+
+**Cause.** Two stops, one after the other.
+
+- *The plan.* The wall rail ends on the tangent side edge at the vertex, where it touches and does not cross, so the plain plan is `Overflow::Unsettled`. The plan with seams certifies the crossing onto the cylinder, but then took it as a place to roll on, never as the blend's end.
+- *The run-on of the other rail.* Its crossing with the round end's rim lies far past the vertex: `sqrt(19) = 4.3589` for a size of 1. The secant that chose how far to trace put it farther still, over the limit.
+
+**What was built.**
+
+- `plan.rs` `ends_past_bend`: a certified smooth crossing ends the blend where the pin's rule says the blend leaves the part. An edge that is not asked continues the run's edge at the open end, tangent and of the same convexity, shares one face with it and turns into that face (`bend_runs_on`, `run_on_leaves`). The vertex's other edges must lie between a support and the one face crossed onto. Anywhere else the ball rolls on as before. Nothing is built without the crossing's proof.
+- `runout.rs` `run_on`: where the support's next edge is that tangent continuation, a parabola through the rail's offset from it estimates how far to trace. It only chooses the length. The crossing is still found and certified on the traced rail. At a slight bend that is not a tangent continuation the secant stays: with the parabola there too, `blend.rs::a_window_rim_round_runs_through_its_near_tangent_joins#d0.2` was refused. That row is the test of this condition.
+
+**How far.** The pin runs on by 0.5 of the edge's length and, if that fails, once more by 1.0 (`fillet_geom/p2.rs`). Run on bars of several lengths with a size of 1, it builds down to 4.5 (from 8.8 up at the first try) and refuses 4.3 and less. scx takes the whole length at once: it builds 4.37 and refuses 4.35. Past the limit the refusal is now `Geom { RunOut { edge, face } }`, not `Corner { End(RunsOut) }` at the vertex. Two retries look for the old one, and neither could have helped such a body. PF915's needs a closed face's own seam at the vertex, and #2864's needs the edge's own curve to go on across a seam there. At both, `ends_past_bend` does not hold, so the old refusal is still given. This was read in the code. PF915's is also tested, with the post's seam at either cusp.
+
+**Beside the pin**, for a size of 1. Chamfer and round volumes, then faces, edges and vertices. scx meets every volume below to 1e-10 relative.
+
+| Body | Rim | Chamfer | Round | Pin | scx |
+|---|---|---|---|---|---|
+| bar alone (11570.796326795) | either | 11544.616624914 | 11559.660201210 | 7, 15, 10 | the same |
+| slot, seam far (16283.185307180) | either | 16258.185307180 | 16272.455215350 | 8, 18, 12 | the same |
+| slot, seam down y = -10 | y = 10 | the same | the same | 8, 17, 11 | the same |
+| | y = -10 | 16258.185307180 | 16272.455215350 | refused `NoRoom` | 8, 18, 12 |
+| slot, seam down y = +10 | y = -10 | the same | the same | 8, 17, 11 | the same |
+| | y = 10 | the same | the same | 8, 17, 11 | 8, 18, 12 |
+| post in two halves | either | the same | the same | 10, 21, 13 from 8, 16, 10 | 10, 20, 12 from 9, 17, 10 |
+
+- *8, 18, 12 against 8, 17, 11* is not the seam's vertex staying. The asked rim's cusp has the post's seam in it, and PF915's turn moves that seam away to x = 15, y = 0. There it has an edge and a vertex of its own on the foot. The pin leaves it in the cusp. The solid is the same.
+- *The two halves* are made differently: scx's body is cut through by an imprint, which cuts the post's cap too. The pin also leaves a small extra face on the post's wall above the blend, and scx makes none.
+- *The pin's refusal* is `bug:rim-refused-where-seam-is-at-its-cusp` (12).
+
+The wall of `tests/run_on.rs`, a line into a tangent arc of radius 5, was refused as well and builds now. What the pin takes off it (7, 15, 10): chamfers of 0.5, 1 and 2 take 1.397462735, 5.824944560 and 24.559762658, and rounds 0.587258811, 2.430845275 and 10.169016143. scx's test holds the rounds to their closed form, with the wall as a cylinder and as NURBS.
+
+**Corpora.** Four rows of `blend_replay` move, all `round_runs_out_past_its_side_edge.rs::the_upright_round_runs_on_until_it_leaves_the_material` from `End(RunsOut)`: 0.5 is built to truth, 0.45 and 0.48 are built Sampled, and 0.42 is refused later, as `Unrolled` at a `Cap` (as `RibTrace` before the merge with PF901 group 8). No row of `fillets` moves because of this. Two of its groove rows were behind in the count file; PF901 group 8 corrected them on main.
+
+**PF947.** At 0.42 and 0.418 the round's first end rib is 0.0034 mm long, from a tangent end. The march stalls 0.00115 mm short of that end, where the normals are under 1e-3 rad apart, and the closing chord is tried only within an eighth of the rib. With that widened to half in an experiment the rib closes, and the round is refused further on, `Unrolled` at a `Cap`. The pin builds both: 47605.603623754 at 0.42 (0.600700334 off) and 47605.609407661 at 0.418 (0.594916426 off), each 9, 23, 16, and its check passes. So it is a parity gap. Since PF901 group 8 the rib closes at 0.42, and that round is refused at the `Cap` as in the experiment; 0.418 is still `RibTrace`.
+
+**Sampled.** Only `RibTangentEnd`, a tag already in use: one rib on the bar and two on the slots for a round of 0.1, and the upright rounds of 0.45 and 0.48. Rounds of 0.5, 1 and 3 and all chamfers owe nothing.
+
+**Cost** (release, `instructions:u`, one pinned core, best of 3, op only, 1e6 instructions). scx is the mean of ten blends, the pin one blend less its set-up. Before is main at 77e55c3ac, now is this branch merged with it. Before refuses every one of these.
+
+| Body | Section | Pin | Before | Now | Now / pin |
+|---|---|---|---|---|---|
+| bar 50 long | chamfer of 1 | 34.8 | 48.3 | 98.7 | 2.8 |
+| | round of 1 | 655.9 | 48.4 | 104.0 | 0.16 |
+| bar 4.5 long | chamfer of 1 | 36.9 | 47.0 | 96.1 | 2.6 |
+| | round of 1 | 598.3 | 47.2 | 101.3 | 0.17 |
+| upright | round of 0.45 | 3711.1 | 47.6 | 136.0 | 0.04 |
+| | round of 0.48 | 3681.6 | 47.6 | 140.1 | 0.04 |
+| | round of 0.5 | 3746.0 | 47.5 | 118.0 | 0.03 |
+
+Refused still:
+
+| Body | Section | Pin | Before | Now | Now / before |
+|---|---|---|---|---|---|
+| bar 4.35 long | chamfer of 1 | 358.2 (refused) | 47.0 | 70.7 | 1.50 |
+| | round of 1 | 1473.7 (refused) | 47.1 | 70.9 | 1.51 |
+| bar 4.3 long | chamfer of 1 | 358.2 (refused) | 46.5 | 70.8 | 1.52 |
+| | round of 1 | 1469.2 (refused) | 46.6 | 71.0 | 1.52 |
+| upright | round of 0.42 | 3108.8 (built) | 48.1 | 144.8 | 3.01 |
+
+The chamfer is in 13. The corpora were counted before the merge with PF901 group 8, main at 536c5fb64 against this branch, and nothing else moved: all of `blend_replay` goes from 656.94e9 to 658.59e9, which is the four uprights with their harness (1.68e9, to the noise), and all of `fillets` from 2176.61e9 to 2176.49e9.
+
+**Tests.** `tests/bend_ends.rs`: the bar, the slot with the seam in three places and the post in two halves, at four sizes by both sections, each a solid under the contract with its closed form's volume; the reach, just inside and just outside; and one body for each condition failing, with the answer it had before. Those are a rim that turns at the vertex, one that runs on into a concave edge, one that runs on between other faces, and one whose part widens past the vertex. The upright at 0.45 and 0.5 is held to the pin's volumes, and 0.418 and 0.42 to their refusal. Three older tests held a refusal that is gone, and were changed: the wall of `run_on.rs`, the line onto a NURBS round in `plan.rs` (now two tests, one for a hollow round that is still refused), and the end with no seam in `turned_over_sides.rs`, which asks the arc alone now (PF939).
+
+Of the pin's tests, `round_runs_out_past_its_side_edge.rs` (#3063) is in `blend_replay` already. Its `the_edges_at_the_grazing_crossing_lie_on_their_faces` is not ported as a test of its own: scx's contract holds the edges of each body it builds to their faces. `round_ending_at_a_slight_bend.rs` (#16908), an end a few degrees off tangent, is not ported.
+
 ## PF742 as built (12-04)
 
 #25171: a pipe of radius 20 with a branch of radius 8, a chord-width round of 3 where they meet, shelled 2 inward and open at its three ends. The pin builds it; scx refused it with `BlendWhy::NotExact`. It is built.
@@ -14656,3 +14773,37 @@ The boundary check that PF776 added finds nothing here and leaves 2 undecided, b
 **Cost** (before group 8 was merged; `instructions:u`, release, one thread, one host). The call takes 11.45G with its contract check and volume, against the pin's 14.62G (0.78 times). Of the 980 cases of fillets, blend_replay and booleans, the total goes from 8767.8G to 8774.4G, nearly all of it this case (5.64G refused, 11.46G built). No case refused on both sides rises by over 2%. A few built ones move with no retry in them, the most the 16654 tee r2 (+1.1%) and `cov-junction-tee-equal-round` (+1.2%); the reason was not looked for.
 
 **Sampled.** 14283 is `sampled`, with `owed=TraceContraction`. That is the standing rule for a first knot box over 480 times shorter than the rails' own, and no new sampled site. Solidcore bugs: none.
+## PF694 as built, first part (2026-12-04): a curve that lies on a NURBS patch
+
+`13462-rod-cut-by-two-counter-wound-channel-coils#16`: the pin builds it (V 105810.28873471674, A 14815.578874873368), scx refuses it as `unsupported nurbs`. Four things stop it. This part is the first: an edge of one coil that lies on the other coil's floor.
+
+**Cause, measured.** The row said the 21 sampled steps of a coincident edge step over the short stretches (about 0.12 of a turn of 2 pi). They were never reached. `intersect_curve_ranged` walked its stations only for an analytic curve on a rational patch; a NURBS curve, or any curve on a polynomial patch, was left `Undecided`. The stations would have stepped over the stretches too: they were spread over the whole curve from one foot, its middle's.
+
+**The pin.** `coincident_drop` breaks the curve before it looks (`boundary_start_points`): where it meets the patch's sides and the creases inside it, and at its own corners. Each piece is then judged from its own middle.
+
+**Built.**
+
+- `scx_surface` `nurbs_hits/stretches.rs` (`Search::stretches`), one method for every curve kind on every patch, in place of `coincident_ranges`. It finds the breaks, then walks each piece both ways from the foot of its middle, searched for over the whole clip. A short piece is seen however long the curve is.
+- The walk also places where a piece parts from the surface between two breaks, by halving. The pin does not look there.
+- `scx_curve` `Curve::meetings`: the points and stretches where two curves come within a reach, one search for any two kinds. The breaks use it against each side and crease.
+- A station is on the patch when its distance is at most the tolerance plus the rounding of that distance (32 units in the last place of the point's largest coordinate). Without it, a curve exactly at the tolerance is in and out of it by its last bits. The tolerance itself is unchanged.
+- 80 `BO23m` says a NURBS curve, or a polynomial patch, is left `Undecided`. That no longer holds.
+
+**Tests.** `scx-surface` `tests/nurbs_stretches.rs`: one stretch, two short ones, one across the seam, a stretch that ends at a patch's corner, a crease inside one, a whole turn, just under and just over the tolerance, and a curved patch. `scx-curve` `tests/meetings.rs`. `scx-boolean` `tests/nurbs.rs`, `a_rim_lying_on_part_of_a_nurbs_wall`: a frustum standing with its rim in the wall of a flat-sided rod, every operation both ways round, in place and turned, against the closed forms.
+
+**Rows.** All 393 of the Boolean corpus compared by name, before and after. No volume or area moves and no refused call is built. `sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6` is refused one stage later (`nurbs` to `ssi_pair`). 13462 is still refused as `nurbs`.
+
+**Cost** (`instructions:u`, whole case, 980 cases of the fillet, blend replay and Boolean corpora, 8899.5 G to 9094.7 G, +2.2%):
+
+| Case | Before | After | Status |
+|---|---|---|---|
+| `1140-loft-hollow-tube-bands-halved-and-joined` | 0.54 G | 66.05 G | refused both times |
+| `1140-hollow-lofted-tube-cut-in-half-and-joined` | 5.68 G | 136.04 G | refused both times |
+| `3936-loft-join-circle-to-rectangle-on-a-cylinder` | 0.189 G | 0.300 G | built both times |
+| `4829-cut-from-flat-top-bounded-by-fillet-edge` | 1.571 G | 1.602 G | built both times |
+
+No other case passes 1.2 times, or 2% where it is refused. The two 1140 cases spend nearly all of it in interval enclosures of surfaces, so in the certified searches that were there before, not in the walk. Which searches they now reach was not traced. Each run alone, the two take 10.3 s and 23.4 s in the difftest, where they took 0.3 s and 1.2 s, and they run in every full run. PF693 builds 1140 and decides the final figure.
+
+**Sampled.** `Owed::CoincidentRange`, at `nurbs_hits/stretches.rs`: its doc now names the breaks, what can be missed (a parting between two stations, a meeting with a side that was not found) and the proof owed. Solidcore bugs: none.
+
+**Open.** 13462 still refuses. Left: two patches that share part of a side, two patches that are one surface within the pin's 5e-6, and a vertex on an edge where a NURBS face is involved.

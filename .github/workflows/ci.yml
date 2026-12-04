@@ -18,8 +18,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Line tables keep panic backtraces; full debug info only slows the compile and link.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   lint:
     runs-on: ubuntu-24.04

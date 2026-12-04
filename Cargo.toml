@@ -161,7 +161,9 @@ assert_is_empty = "allow"
 # incremental builds stay on; Rust never reassociates floats, so no result changes.
 [profile.dev]
 opt-level = 2
-debug = "line-tables-only"
+# No debug info (TB4, 12-04, docs/02-testing.md 8.8): the same tests pass, a clean test build takes
+# 14% less CPU and the target directory a fifth of the size. A panic still names its file and line.
+debug = 0
 
 # Third-party dependencies: built once, so fully optimised.
 [profile.dev.package."*"]
