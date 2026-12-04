@@ -106,15 +106,18 @@ fn ends_at(b: &Branch, p: Point3, q: Point3, tol: f64) {
 /// How far in `x` the sheets beside a floor lean for each unit of `y`.
 const LEAN: f64 = 0.25;
 
-/// A floor and a patch over `y` in `0..4` whose section `z` has the control values `c`, on the
-/// floor's side `y = 0`. The floor is wider, and the patch leans by `LEAN`, so no side of it
+/// A floor and a patch over four units of `y` whose section `z` has the control values `c`, which
+/// share the side `y = x (10 - x) / 50`, `z = 0`. The patch leans by `LEAN`, so no side of it
 /// runs along a side or a parameter line of the floor.
 fn beside(f: &Frame, c: [f64; 3]) -> [Patch; 2] {
+    let bow = [0.0, 1.0, 0.0];
     [
-        floor(f, [-1.0, 11.0], [-4.0, 0.0], 0.0),
+        patch(f, [0.0, 10.0], [-4.0, 0.0], |i, j| {
+            [line([0.0, 10.0], i), line([-4.0, 0.0], j) + bow[i], 0.0]
+        }),
         patch(f, [0.0, 10.0], [0.0, 4.0], |i, j| {
             let y = line([0.0, 4.0], j);
-            [line([0.0, 10.0], i) + LEAN * y, y, c[j]]
+            [line([0.0, 10.0], i) + LEAN * y, y + bow[i], c[j]]
         }),
     ]
 }
@@ -247,7 +250,7 @@ fn a_crossing_beside_a_side_is_found() {
             |f| {
                 [
                     floor(f, [-1.0, 12.0], [-4.0, 6.0], 0.0),
-                    sheet(f, [0.0, 4.0], c),
+                    sheet(f, [0.0, 10.0], [0.0, 4.0], LEAN, c),
                 ]
             },
             |f, t| {
@@ -275,26 +278,27 @@ fn a_crossing_beside_a_side_is_found() {
     }
 }
 
-/// The patch over `x` in `0..10`, leaning by [`LEAN`], and `y` whose height has the Bezier values `c` along `y`.
-fn sheet(f: &Frame, y: [f64; 2], c: &[f64]) -> Patch {
+/// The patch over `x`, which leans by `lean` for each unit of `y`, and `y`, whose height has the
+/// Bézier values `c` along `y`. Of degree 1 in `x`.
+pub(super) fn sheet(f: &Frame, x: [f64; 2], y: [f64; 2], lean: f64, c: &[f64]) -> Patch {
     let d = c.len() - 1;
     let kv = |n: usize, [a, b]: [f64; 2]| {
         KnotVector::new(n, [vec![a; n + 1], vec![b; n + 1]].concat()).unwrap()
     };
-    let points = [0.0, 10.0]
+    let points = x
         .iter()
         .flat_map(|&x| c.iter().enumerate().map(move |(j, &z)| (x, j, z)))
         .map(|(x, j, z)| {
             let y = y[0] + (y[1] - y[0]) * j as f64 / d as f64;
-            let p = place(f, [x + LEAN * y, y, z]);
+            let p = place(f, [x + lean * y, y, z]);
             [p.x, p.y, p.z]
         })
         .collect();
     let net = Net::new(2, d + 1, points).unwrap();
-    let n = NurbsSurface::new(kv(1, [0.0, 10.0]), kv(d, y), net, None).unwrap();
+    let n = NurbsSurface::new(kv(1, x), kv(d, y), net, None).unwrap();
     (
         Surface::Nurbs(Arc::new(n)),
-        Extent2d::from_bounds(0.0, y[0], 10.0, y[1]).unwrap(),
+        Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
     )
 }
 
