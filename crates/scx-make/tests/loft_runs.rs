@@ -316,7 +316,13 @@ fn smooth_sections_beside_a_cornered_one_are_matched_at_its_corners() {
         })
         .collect();
     for degree in [1, 2] {
-        let m = loft_sheet(&sides, degree, &mut PlainCx::new().cx(&Document::default())).unwrap();
+        let m = loft_sheet(
+            &sides,
+            degree,
+            [scx_make::loft::Leave::default(); 2],
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
         clean(&m.body, Scope::Import);
         let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
         // Ruled, a column is two faces, one above the other.
