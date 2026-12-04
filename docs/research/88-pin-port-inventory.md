@@ -15434,7 +15434,7 @@ The corpus totals are main 536c5fb64 against the branch on it; the test programs
 | A control point of the chord-length skin is outside the slab between the end planes | the zone, 1e-5 | `heights_are_tried_only_past_the_zone_outside_the_slab` |
 | The second skin can be made | | `heights_that_make_no_skin_leave_the_chord_lengths` |
 | Its control points reach less far out of the slab or the sections' box, axis by axis. A tie keeps the chord lengths | none, strict | `heights_are_kept_only_where_they_reach_less_far` |
-| Not the pin's: or the chord-length skin is proved to come back through an end section, and the second is not | the zone | `lofts_that_would_cross_their_own_ends_take_the_heights`, `a_point_is_inside_only_farther_than_the_zone_from_the_curve` |
+| Not the pin's (local-make slice 15, which replaced slice PF949's exception): where the second reaches as far or farther and the chord-length skin is proved to come back through an end section, the loft is refused (`LoftRefusal::BackThroughEnd`) | the zone | `lofts_that_would_cross_their_own_ends_are_refused`, `a_point_is_inside_only_farther_than_the_zone_from_the_curve` |
 
 Sections on planes that are not parallel keep their chord lengths (`sections_on_turned_planes_are_at_their_chord_lengths`). Square ends go on the skin that is kept (`square_ends_are_on_the_chord_length_skin`). A section that is a point is on a plane of any angle at its own height; the pin has no such section here.
 
@@ -23455,4 +23455,36 @@ This is not a pin port. The pin passes the same pieces by holding each to the wh
 
 No tests were removed.
 
-Sampled: none. Solidcore bugs: none.
+## local-make port slice 15 as built (12-05): PF54, a loft never past its sections
+
+**#24030 (#15863).** Six ovals on parallel planes, the first a small one 0.5 before the next. Moved 3 off centre, scx built the wrong body the pin built before #24030. PF949's exception took the skin at the planes' heights wherever the chord-length skin is proved to come back through an end section. Here that skin swings past every section: its control points reach y 37.9 and z 63.6 against a box of 20 and 32, and the volume is 13113.69 against 15992.76 centred. On the control points, the heights reach 31.55 out of the slab or box against the chord lengths' 2.12. At 4 off, 39.77 against 2.06. At 5 off, 47.99 against 2.03.
+
+**The rule now** (`slab.rs`, `skinned`). The heights are kept only where they reach less far, which is the pin's test. Otherwise, a chord-length skin proved to come back through an end section refuses the loft (`LoftRefusal::BackThroughEnd`, `loft_back_through_end`). Any other skin is kept as the pin keeps it. Neither skin is then a loft of the sections: one crosses the solid's end face and the other swings past the sections.
+
+**What changes**, against main:
+
+| Loft | Main | Now | Pin |
+|---|---|---|---|
+| ovals, 3 off (centre 17) | heights, 13113.69, past the box | refused | chord lengths, refused at its check |
+| ovals, 4 off (centre 16) | heights, past the box | refused | chord lengths, built |
+| ovals, 5 off (centre 15) | 16045.08, within the box | the same | built within the box |
+| the three squares, and upside down | heights, 635.4167 | refused | 754.2556, crosses itself |
+| the four squares | heights, 848.1536 | refused | −864.1528, crosses itself |
+
+At 4 off, the pin's chord-length body crosses its first end face (scx proves the crossing). The pin's check misses it there and finds it at 3 off. The three squares' skin at the heights also leaves their box: its corners reach x 21.5 where the squares end at 18.
+
+Kept as the pin skins them, the ovals at 3, 4 and 5 off would be 16026.37, 16039.19 and 16045.08, all within the box. Those at 3 and 4 off cross their first end face.
+
+**#22457.** The pin's extrusion-zone test is ported as `an_extrusion_keeps_edges_and_gaps_between_one_and_two_zones_wide` (`tests/extrude.rs`): a step, a gap, a sliver and a sliver hole at 1.1, 1.3169768 and 1.9 zones. scx passes it unchanged.
+
+**#24053**, the horn drafted outward from its touching tip, is not built here. scx-taper refuses it: `CornerParts` at a wrong corner at −15°, and `Defect(SeamMissing)` at −1° and for Tangent and Round. The cause is in `scx_planar`'s offset. A cusp joint is taken as not smooth, but its events miss the parting at height 0+. That is the planar area's work.
+
+**Costs.** Nothing new runs. Where the heights reach farther, `crosses` runs on the chord-length skin only; it used to run on both skins.
+
+**Sampled.** No site.
+
+**Tests added.** `an_extrusion_keeps_edges_and_gaps_between_one_and_two_zones_wide` (#22457), `a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections` (#24030) and `lofts_that_would_cross_their_own_ends_are_refused`.
+
+**Tests removed, on purpose.** `lofts_that_would_cross_their_own_ends_take_the_heights` proved that the three squares, the same upside down, and the four squares were made at the planes' heights. It is replaced by the refusal test. **Tests changed.** `a_closed_sheet_is_the_solid_loft_s_walls` now holds the sheet and the solid of those squares to the same refusal. `an_angle_into_the_sections_plane_is_refused` takes squares shifted 6 and 9, because those shifted 7 and 8 are refused before their angle is read.
+
+**Solidcore bugs.** `loft-crosses-its-own-end`: the scx line is updated.
