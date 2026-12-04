@@ -100,6 +100,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rim-refused-where-seam-is-at-its-cusp`](#rim-refused-where-seam-is-at-its-cusp): a slot's rim is refused where the post's seam is at its end, though its mirror image is blended.
 - [`round-refused-just-past-a-crease`](#round-refused-just-past-a-crease): a round is refused at radii from 0.41745 to 0.4175, and built just below and just above.
 - [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
+- [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
+- [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 
 **Solver, boxes and queries**
 
@@ -763,6 +765,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Seen: current pin.
 
 ## Curves and surfaces
+
+### `deform-kept-tangent-turns-end-over`
+
+**Moving a spline's end while asking for the tangent it already has turns the end over.**
+
+- Input: `BSplineCurve::deform_to_end_point_targets` with a specified tangent parallel to the curve's own at that end, in the same sense.
+- Truth: the end region needs no turn; the least rotation taking a direction to itself is the identity, so the region is only translated.
+- solidcore: builds the "from" and "to" frames with the same arbitrary second axis and negates the "to" one, a half-turn about the tangent. The end region is turned over: its curvature points the other way, though the tangent is the one asked.
+- scx: the least rotation, none here (`crates/scx-curve/src/deform.rs`).
+- Evidence: by reading `nurbs/b_spline_curve_n_lib.rs` (`make_unit_ortho_into`, `start_to_y = -start_to_y`); `crates/scx-curve/tests/blend_deform.rs`, `the_tangent_it_has_keeps_the_end_region`.
+- Seen: current pin, by reading.
+
+### `deform-rational-end-tangent-weighted`
+
+**Moving a rational spline's end with a tangent asked gives another tangent.**
+
+- Input: `BSplineCurve::deform_to_end_point_targets` on a rational curve whose first two (or last two) weights differ, with a specified tangent.
+- Truth: the end tangent of a rational curve is along `P1 - P0` of the points themselves (its derivative is `w1/w0 p (P1 - P0)`).
+- solidcore: reads the current tangent from the homogeneous points (`drop_w`, `w1 P1 - w0 P0`), so the rotation it makes starts from the wrong direction and the end's new tangent is not the one asked.
+- scx: reads it from the points (`crates/scx-curve/src/deform.rs`).
+- Evidence: by reading `nurbs/b_spline_curve_n_lib.rs`; `crates/scx-curve/tests/blend_deform.rs`, `a_rational_curve_gets_the_tangent_asked`.
+- Seen: current pin, by reading.
 
 ### `spline-tangent-backwards-at-cusp`
 

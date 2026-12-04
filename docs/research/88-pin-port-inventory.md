@@ -21790,3 +21790,16 @@ Most of them are probably `Vec3` or `Extent` operations in `scx_num` under other
 The error table test also lists the new causes. No tests were removed.
 
 Sampled: none. Solidcore bugs: `extend-sliver-names-parameter` (Suspected, new).
+
+
+## curve port slice 6 as built (12-04): blend curves and end deformation
+
+This is the curve area port of the pin's `curve::blend` and its `DeformToEndPointTargets` family (`BSplineCurve::deform_to_end_point_targets`, `Line::deform_to_end_point_targets` and the `Curve` dispatch), built as `scx_curve::blend` (`Curve::blend_to`) and `scx_curve::deform` (`Curve::deformed_to_ends`). It covers 10 ledger rows, 799 pin lines: 6 `ported` (549), 1 `replaced` (23, the forwarder), 1 `partial` (194) and 2 `not-needed` (33).
+
+- **Blend.** One Bezier curve on `[0, 1]` of the least degree carrying both contacts, as the pin's. A `BlendEnd` names the extent whose end it meets, since a line or a conic has no interval of its own; a NURBS curve is restricted to it first. The pin's after-measure of each end's continuity (`measure`, `reached`, a `PortInvariant` refusal) is not kept: the Bezier end derivatives are the curve's under a change of parameter by construction, so it re-reads what the formula set. The tests measure each contact independently (positions, unit tangents and Frenet curvature vectors to 1e-9). Refusals are typed (`BlendError`: shape, not finite, coincident ends, no tangent), each naming the end.
+- **Deformation.** The pin's construction: an odd degree of at least 3, two knots in each end region (15% of the domain, the pin's constants), a displacement curve of the end regions' rigid motions refined to the curve's knots and added to its points, weights kept. `EndTangent` (`Keep`, `Free`, `Along`) replaces `SmInValueType` with its optional vector, so a specified tangent without a vector cannot be asked. Nothing is edited in place: the deformed curve and its extent come back. A line freed at both ends stays a line over `[0, 1]`; one whose ends meet is refused, where the pin built the X axis over `[0, 0]`. Conics and other kinds go through `Curve::nurbs_form` over the extent asked. Knot insertion and elevation statuses are passed on, not ignored; an unclamped form is refused.
+- **Differences from the pin, both catalogued.** The end rotation is the least one: none for the tangent the curve already has (`bug:deform-kept-tangent-turns-end-over`; the pin half-turns the region), a half-turn about the pin's own axis for the opposite one. The current tangent of a rational curve is read from its points, not its weighted points (`bug:deform-rational-end-tangent-weighted`).
+- **Not ported.** The curve-on-surface branch of `deform_to_end_point_targets_on_surface` (its parameter curve deformed to the targets dropped on the surface): the row is `partial`.
+- **Tests.** `crates/scx-curve/tests/blend_deform.rs`, 12: the pin's four blend tests (on an exact circle where the pin made a rational arc), a G2 blend from a spline's start, the pin's `deform_and_backedges` (its `StartTangentNotGiven` arm is unrepresentable), both ends moved and turned with degree 4 raised to 5, the kept tangent, the rational tangent, the line, a circle's arc through its form, and the refusals.
+
+**Sampled.** None. **Solidcore bugs.** `deform-kept-tangent-turns-end-over`, `deform-rational-end-tangent-weighted` (new).
