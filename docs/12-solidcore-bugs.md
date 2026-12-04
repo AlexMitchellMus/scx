@@ -132,8 +132,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a cylinder with a rounded rim and a radial hole of radius 0.5 at z 59, through the round. The side is drafted by 0.5°.
 - Truth: volume 73,333.642, from drafting the plain cylinder and drilling it afterwards.
-- solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error.
-- scx: refuses (`MixedLoops`).
+- solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error. Drafted by 3° it gives 64,086.644 where the truth is 64,081.411.
+- scx: refuses (`AtSeam`, when the round is made again).
 - Evidence: `crates/scx-offset/tests/draft_rounded_rim.rs`, `a_radial_hole_in_the_round_is_never_lost`; research 88, "PF678 as built".
 - Seen: current pin.
 
