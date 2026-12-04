@@ -17,7 +17,7 @@
 //! at their neighbour's directions, so that segment `j` of every section bounds wall `j`.
 //!
 //! - **The shared normal.** The first section's normal is its plane's, turned toward the
-//!   second section's centre. Each next one is its plane's, flipped when the step from the
+//!   second section's centre, or away from it ([`Way::Back`]). Each next one is its plane's, flipped when the step from the
 //!   centre before to its own has the two normals on opposite sides (the pin's `faces_back`).
 //! - **The carried frame.** The first plane's x axis, carried from each normal to the next by
 //!   the least rotation between them, then projected onto the plane: each section is read in
@@ -651,6 +651,17 @@ fn is_circle(segments: &[Segment]) -> bool {
     matches!(segments, [Segment::Circle { .. }])
 }
 
+/// Which way a loft's first normal points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Way {
+    /// Toward the second section's centre.
+    #[default]
+    Step,
+    /// Away from it: a loft whose first step runs against the rest of it, its first section at the
+    /// bottom of a hollow in its end, encloses its volume this way round.
+    Back,
+}
+
 /// What a loft's sections are held to besides each other.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Holds<'a> {
@@ -660,6 +671,8 @@ pub(super) struct Holds<'a> {
     pub(super) connectors: &'a [Vec<SectionPoint>],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
+    /// Which way the first normal points.
+    pub(super) way: Way,
 }
 
 /// A loft's sections matched.
@@ -706,7 +719,7 @@ impl Matched {
 
 /// The sections matched one to one (the [module](self)'s rules), each with the same number of
 /// pieces, piece `j` of each bounding wall `j`, or with runs the wall of its run. With one section
-/// and an apex, the first normal is turned toward the apex.
+/// and an apex, the first normal is turned toward the apex; `to.way` turns it round.
 pub(super) fn matched(
     sections: &[Section],
     to: Holds<'_>,
@@ -719,7 +732,7 @@ pub(super) fn matched(
             count: sections.len(),
         }));
     }
-    let (loops, turned) = Loops::new(sections, to.apex, res)?;
+    let (loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
     let crossings = crossings(&loops.placed, to.rails, res)?;
     let runs = sections.iter().any(|s| s.joins.is_some());
     // One or two rails turn the smooth sections and circles of a loft in runs (the pin's app asks
@@ -768,6 +781,7 @@ impl Loops {
     fn new(
         sections: &[Section],
         apex: Option<Point3>,
+        way: Way,
         res: f64,
     ) -> Result<(Self, Vec<bool>), LoftError> {
         let mut middles = Vec::with_capacity(sections.len());
@@ -792,7 +806,11 @@ impl Loops {
         if side.is_nan() || side.abs() <= res {
             return Err(LoftError::Refused(LoftRefusal::StepInPlane));
         }
-        let mut normal = if side > 0.0 { z0 } else { -z0 };
+        let mut normal = if (side > 0.0) == (way == Way::Step) {
+            z0
+        } else {
+            -z0
+        };
         let mut axis = *first.frame.x();
         let mut placed: Vec<Placed> = Vec::with_capacity(sections.len());
         let mut marks: Vec<Vec<Mark>> = Vec::with_capacity(sections.len());

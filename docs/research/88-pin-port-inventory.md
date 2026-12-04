@@ -16470,3 +16470,81 @@ A leave costs a second skin and the regularity proof, 1.9 to 5 times the free lo
 **Open.** PF980 (the crease). Starts on turned planes and polar patches (coord test-gaps).
 
 Sampled: none new. Solidcore bugs: one new, `loft-leave-creases-circles`.
+## PF965 as built (2026-12-04): walls that leave a straight edge together
+
+**The case.** The full check of a loft of rounded rectangles (`lofts-equal-sections` of the conformance suite, first 6b173964a691320b: three equal sections, each turned on by one segment) did not finish: `FacesCross` `Exhausted` for the pairs of neighbouring walls, a flat one and a quarter-round one that meet tangentially along a straight edge, at budgets 1e4, 1e5 and 1e6 (8 pairs undecided at each, up to 13 s), and unlimited not done in 8 minutes.
+
+**The cause.** All the work is in `Survey::plans`. Pieces of the two walls beside their shared edge are apart, a strip's width from it, by little more than the coincidence, and only along the one direction square to the edge in the tangent plane there. The normal cones overlap, so the pair goes to the 256-box trial solve, which finds no isolated critical point (the walls are tangent along a line) and runs out; then it is halved 64 times, and each part's apart test (`Candidates::apart`) takes its direction between the parts' box middles, which leans along the edge, and `range_along` there overshoots by the square of the part's size. Next to the edge the gap is then about 1.2e-5 against the coincidence 1e-5, never proved, and the critical solve sweeps the edge box by box.
+
+**What scx does now.** Before the trial solve, after the normal-cone proofs, `Candidates::apart_square` tries the four directions square to the pieces' sides at their middles, in the tangent plane there, with the ranges of the pieces' own control points: the Bézier patch cut to the piece by `BezierPatch::clipped`, the cut widened by 16 eps of the patch's parameters to carry the cut's rounding (under 6 eps), the ranges and the coincidence compared in interval arithmetic. Along that direction a straight side of a net is one point and the net lies to one side of it, so the range ends at the side to within rounding. A pair proved so has no intersection and is dropped. Only pieces of NURBS surfaces with whole-patch hulls are tried; the rest go on as before. Walls that leave a bent edge have no one such direction and are not helped: strong tapers (0.6 of the first section at the last) and bent rims stay undecided, row PF945.
+
+**The proof's margin** (`survey.rs`, `walls_beside_a_straight_side_are_apart_by_more_than_the_coincidence`): two walls leaving a straight side 8 long, a flat one and a parabolic one, in a frame turned off every axis, with the coincidence 1e-9 mm. Apart by 1.0001 times it (1e-13 mm more, some fifty roundings of their coordinates), they are proved apart at once (4 units); 1.00003 times also, 1.00001 not. Nearer by a ten-thousandth they are never proved apart. Main proved them apart only from twice the coincidence (at 1.1 times it ran out of 1e7 units).
+
+**Crossings beside the edge are still found** (`faces_cross_shared.rs`, `walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found`): two NURBS walls share a straight edge and leave it smoothly, and the second turns back over it and comes down through the first, `back` from the edge. Main and this branch answer the same: crossing found at 1e-4 (ten times the zone of 1e-5), 1e-3, 1e-2 and 0.1 from the edge, the depth past the zone and the witness on the line; undecided (never clean) at 1.5e-5 and 3e-5; clean when the wall turns back without reaching (−1e-4).
+
+**The lofts**, `check` at `Scope::Full`, budget 2e5 (main: 8 pairs undecided in each, about 93,000 to 105,000 units):
+
+| Loft (corner radius r, half sides a, b) | Sections | Now | Units |
+|---|---|---|---|
+| 6b173964a691320b (r 2.1605, a 1.6026, b 1.3499, turned by one segment each) | 3 | clean | 5,326 (about 83 ms) |
+| the same, first and last | 2 | clean | 5,302 |
+| r 0.5, a 8, b 3, equal | 2 / 3 | clean | 7,525 / 7,549 |
+| r 0.1, a 5, b 5, equal | 2 / 3 | clean | 13,852 / 13,876 |
+| r 4, a 0.5, b 2, equal | 2 / 3 | clean | 5,874 / 5,898 |
+| r 4, a 0.5, b 2, the last 0.9 times the first | 2 | clean | — |
+| r 0.5, a 8, b 3 and r 0.1, a 5, b 5, the same | 2 | 8 undecided (PF945) | — |
+| any of them tapering to 0.6, or three uneven sections | 2 / 3 | undecided (PF945) | — |
+
+**The pin** checks 6b173964a691320b at `CheckLevel::All` with no failure in 57 ms and 936M user instructions (its loft: volume 384.8169, 10 faces).
+
+**Cost** of the corpora, user instructions per case, main against this branch on one machine (`case-cost` with the offset corpus added, every case its own process):
+
+| Corpus | Cases | Main | Branch | Ratio |
+|---|---|---|---|---|
+| booleans | 353 | 6135.99 G | 6133.16 G | 0.9995 |
+| offset | 109 | 21.80 G | 21.80 G | 1.0000 |
+| scx-make loft tests | 120 | 256.36 G | 256.51 G | 1.0006 |
+
+No verdict moves in booleans or offset. Of the 189 boolean cases over 0.1 G, all are within 1% but two lofts of elbows (968-loft-hollow-elbow-60deg-5sections 0.897, -90deg-10sections 0.920), which are cheaper. 13 cases of 20 to 50 M instructions showed 2 to 6% more once; three runs of four of them each give −2.4% to +0.9%, the same either way: the noise of the process at that size, not the change. The loft tests are all within 0.5%. The lofts of the table move from undecided to clean, and nothing else moves.
+
+**Tests.** New: the two above. Not portable: the pin has no test of these walls. The 12 conformance lofts are rerun by the suite's owner.
+
+**Sampled.** No site. Solidcore bugs: none.
+## PF964 as built (2026-12-04): a loft whose first step goes back
+
+**The rule.** `matched` points the first section's normal toward the second section's centre, and the rest follow it (the pin's `faces_back`). Where the first step goes one way and the loft the other, a dish whose first section is at the bottom of the hollow in its end, the walls and caps come out inside out, and the body's orientation check refuses them: `Defect(Finish(Orientation(Inward)))` on main. Heights are not read. `loft` (and so `loft` through runs of one curve, `with_joins`, which is the same entry) makes the loft once more with the first normal the other way (`Way::Back`), on `Inward` only: any other refusal or defect of the first try is returned as it was. The second try's sections and skin are the first's turned round. A second `Inward` is the typed refusal `LoftRefusal::InsideOut` (`loft_inside_out`), never a defect, and so is the first one in `loft_to_point`, `loft_rails` and the guided lofts, which are made one way only. The pin turns no loft round.
+
+**A body the retry makes.** The dish of `loft_back.rs`: circles (height, shift sideways, radius) = (0, 0, 1), (−1, 0.3, 3), (1, 0.9, 7). The second step is twice the first for every control point, so the sections are at v = 0, 1/3 and 1 whatever the chords are, and through them r = 1 + 6v, the shift is 0.9v and z = 6v² − 5v. The volume is π∫r² z′ dv = π∫(1 + 6v)²(12v − 5) dv over [0, 1] = 67π = 210.48670779051604. scx has it to 1e-9 with three faces, from either end, facing up or down, drawn as whole circles or as quarters (runs or not), and the full check finds nothing. The pin has 210.48670779051608, three faces, its check clean.
+
+Moving the sections sideways alone cannot make one. With every section the same circle carried sideways, z(v) has a lowest point, and the slices just above it cut the wall in two circles of the same radius whose centres are apart by the sideways speed times the time between them: equal circles that are not the same circle cross. They miss each other only nested, so the radius must grow faster than the centre moves (|c′| < r′ at the turning point), as in the dish.
+
+**The 285.69.** be02ce1d3175b30b's `Defect` carried the volume of the orientation check's first level (2- and 4-point Gauss, `orient.rs` `LEVELS[0]`): 285.69175966796246, with the estimated error 14.4828. The quadrature stops at the first level whose |V| is over four times the summed difference of its two rules, so an accepted value can be off by up to a quarter of itself if that difference is honest (here 0.56%, against the pin's 284.10269382403214). The difference is an estimate, not a bound: the quadrature does not prove the sign. Where a planar face's plane has the whole shell on one side (`support`, by interval enclosures) or a NURBS face holds an extreme point (`extreme`), the sign is proved that way and the quadrature only fills in the reported volume. be02ce1d3175b30b has neither, so its sign is the quadrature's, with the estimate at 5% of the volume against the quarter allowed, and the true error 0.56%. The sign could be wrong only where the difference of the two rules understates the true error more than fourfold, which a smooth face panelled at its breaks does not show; it is not proved.
+
+**The conformance lofts** (`loft_back.rs`, pin run here, `CheckLevel::All` clean on all):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| be02ce1d3175b30b (second height below the first) | 284.10269382403214 | `Defect` Inward | 284.10269382403214, faces cross (as the pin's) |
+| 6ef578551aac7049 | −16.710409351422445 | +16.710409351422445, faces cross | the same |
+| 02d7c7e79581069e | 245.0679259090791 | the same, clean | the same |
+| a3310817e2a505b9 | 174.43143140125875 | the same, clean | the same |
+| 17eb9ab401c50c5b, 6fefa8cf170fae92, d25e408b3a5dad3a (pin −82.77350082159795), 2247d636ea61bbf3 | built | built, crossings or folds | the same |
+
+Only be02ce1d3175b30b moves: from a defect to the pin's body. The crossings are the pin's too, recorded in docs/12 under `loft-crosses-its-own-end`.
+
+**A second `Inward` happens.** Of 6000 random lofts (three to eight circles or squares, heights stepping either way) 5992 build, none with a negative volume, and 8 are refused `InsideOut` both ways: all squares whose heights go back past earlier ones. In each, one way round the plane of a cap has the whole shell on one side and says inside out while the volume says otherwise (474: −234.655 ± 0.008), and the other way round the volume says inside out. A shell that does not cross itself cannot disagree with itself so, so these cross themselves either way. The pin builds the one pinned in `a_loft_that_folds_back_past_its_start_is_refused_both_ways` with the volume 234.6552 and a clean check (docs/12).
+
+**Cost**, user instructions of one loft (the difference of 11 and 1, over 10), one core of one machine:
+
+| Loft | scx | Pin |
+|---|---|---|
+| be02ce1d3175b30b (made twice) | 9.80M | 192.1M |
+| the dish (made twice) | 8.74M | 152.7M |
+| 02d7c7e79581069e (once) | 5.89M | 328.4M |
+| 6ef578551aac7049 (once) | 4.83M | 161.0M |
+
+A loft whose first try builds runs the code it ran before (the way is one comparison in `matched`), so lofts that built are unchanged; only one the check turned inside out is made a second time.
+
+**Tests.** `crates/scx-make/tests/loft_back.rs`, new: the dish (three ways and as runs), square ends from either end, a guided dish refused by name, be02ce1d3175b30b, the two sound hollows, 6ef578551aac7049 and the squares refused both ways. Not portable: the pin has no test of these.
+
+**Sampled.** No site. Solidcore bugs: `loft-crosses-its-own-end`, extended.

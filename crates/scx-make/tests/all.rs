@@ -17,6 +17,7 @@ mod gordon;
 mod gordon_truth;
 mod inward_finish;
 mod loft;
+mod loft_back;
 mod loft_bulge_box;
 mod loft_connectors;
 mod loft_ends;
