@@ -274,11 +274,11 @@ fn spline_sheet(
             .uses()
             .next()
             .map(|u| u.start().point().to_array())
-            .ok_or(defect("a first edge"))?;
+            .ok_or_else(|| defect("a first edge"))?;
         let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
             .map_err(|_| defect("a point side's knots"))?;
         let at = NurbsCurve::new(knots, vec![p, p], None).map_err(|_| defect("a point side"))?;
-        let unit = Extent1d::new(0.0, 1.0).ok_or(defect("the unit interval"))?;
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| defect("the unit interval"))?;
         sides.push(PatchSide::new(Curve::Nurbs(Arc::new(at)), unit));
     }
     let sides: [PatchSide; 4] = sides
@@ -378,7 +378,7 @@ fn net_faces_front(net: &NurbsSurface<3>, frame: &Frame, front: Vec3) -> Option<
         for j in 0..cols {
             let p = Point3::from_array(*points.get(i, j)?);
             let w = weights.map_or(Some(1.0), |n| n.get(i, j).copied())?;
-            if !(w > 0.0) {
+            if w.partial_cmp(&0.0) != Some(Ordering::Greater) {
                 return None;
             }
             let d = p - o;

@@ -3,6 +3,13 @@
 //! `face_editable_sheet.rs` and `face_spline_sheet.rs`): an analytic face is its surface's
 //! exact rational form over its box, a plane face the Coons patch of its edges.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
 use core::f64::consts::PI;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -103,7 +110,7 @@ fn is_sheet(body: &Brep) {
 }
 
 fn hypot(a: f64, b: f64) -> f64 {
-    a.hypot(b)
+    scx_num::fmath::hypot(a, b)
 }
 
 #[test]
@@ -239,7 +246,7 @@ fn on_the_plane(m: &Made<Editable>, corners: &[[f64; 2]], basis: Option<Basis>) 
         .normal(Point2::new(0.5, 0.5), [Approach::Above; 2])
         .unwrap();
     assert!(n.z > 0.0, "{n:?}");
-    let vertices: Vec<Point3> = m.body.vertices().map(|v| v.point()).collect();
+    let vertices: Vec<Point3> = m.body.vertices().map(scx_brep::Vertex::point).collect();
     for c in corners {
         assert!(
             vertices
