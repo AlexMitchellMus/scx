@@ -397,7 +397,8 @@ fn is_line(g: scx_brep::Edge<'_>, tol: f64) -> bool {
 /// a face reaches, or one not proved either way, refuses it, as the pin's unproven
 /// corridor is not a separated end.
 ///
-/// The later round's cap records the wall it is built into ([`later_wall`], row `PF993`).
+/// Each cap records the wall it is built into, where it has one ([`wall_across`], rows
+/// `PF993` and `PF1018`).
 pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]> {
     let (edges, mut caps) = turn_caps(body, plan, v)?;
     if !(apart(body, plan, edges, &caps)
@@ -409,31 +410,35 @@ pub(crate) fn two_caps(body: &Brep, plan: &Plan, v: VertexId) -> Option<[Cap; 2]
         return None;
     }
     let later = usize::from(edges[1] > edges[0]);
-    let wall = later_wall(body, &caps, later);
-    if let Some(cap) = caps.get_mut(later) {
+    let walls = [0, 1].map(|i| wall_across(body, &caps, i, i == later));
+    for (cap, wall) in caps.iter_mut().zip(walls) {
         cap.wall = wall;
     }
     Some(caps)
 }
 
-/// The face the cap `caps[later]` of two rounds ending apart is built into (row `PF993`):
-/// the face across its spoke the other cap does not share, where that spoke runs along its
-/// edge and the face is a plane flush with the cap. `None` otherwise: the cap stays a face of
-/// its own.
+/// The face the cap `caps[i]` of two rounds ending apart is built into (rows `PF993`,
+/// `PF1018`): the face across its spoke the other cap does not share, where that spoke runs
+/// along its edge and the face is a plane flush with the cap; for the earlier round's cap
+/// (`later` false) only where that spoke is a split one. `None` otherwise: the cap stays a
+/// face of its own.
 ///
 /// The pin (`blend_corner::separate_ends`, `SeparateEndGroups::build`) blends the two edges
 /// in two passes, the one earlier in the body's edge list first, each by the ordinary
-/// single-edge end. The first round's cap is closed on the face across the shared edge (the
-/// other round's support, `finish_nx1_end`'s first of two cliffs), and the second pass cuts
-/// that face back along the shared spoke, so the first cap is left a face of its own beside
-/// its flush wall. At the second round's end the shared side is then flat (the first cap,
-/// in the support's plane) and the other side a cliff, so the second cap is closed on the
-/// extended surface of the face across the cliff: its wall. scx builds both ends in one pass
-/// ([`two_caps`]); the later round (the larger edge id, as the pin's edge list orders its
-/// passes, whatever order the edges were asked in) takes the wall.
-fn later_wall(body: &Brep, caps: &[Cap; 2], later: usize) -> Option<FaceId> {
-    let cap = caps.get(later)?;
-    let other = caps.get(1 - later)?;
+/// single-edge end. The second round's end has one cliff, so its cap is closed on the
+/// extended surface of the face across it (`finish_nx1_end`): its wall. Where the first
+/// round's free spoke splits its edge, the pin builds that cap into its wall as well: the
+/// triangular opening (`post_foot_blends_at_a_triangular_opening`) and the square one, each
+/// read from its record, at every size short of the rim (2, 3, 4.2, 4.99): both caps in
+/// their walls, the vertex between the walls gone. Where the spoke is the whole rim (5), the
+/// first cap stays a face of its own (16/39/24). (The square opening as the pin's Booleans
+/// leave it, not read back, keeps the first cap apart at 2 and 4.2 too: the same shape, the
+/// other answer, research 88 "PF1018 as built".) scx builds both ends in one pass
+/// ([`two_caps`]); the later round is the larger edge id, as the pin's edge list orders its
+/// passes, whatever order the edges were asked in.
+fn wall_across(body: &Brep, caps: &[Cap; 2], i: usize, later: bool) -> Option<FaceId> {
+    let cap = caps.get(i)?;
+    let other = caps.get(1 - i)?;
     let Surface::Plane(p) = &cap.plane else {
         return None;
     };
@@ -443,7 +448,7 @@ fn later_wall(body: &Brep, caps: &[Cap; 2], later: usize) -> Option<FaceId> {
         .iter()
         .filter(|s| !other.spokes.iter().any(|t| t.next == s.next));
     let s = free.next()?;
-    if free.next().is_some() || !s.along() {
+    if free.next().is_some() || !s.along() || !(later || s.kind == SpokeKind::Split) {
         return None;
     }
     let across = body

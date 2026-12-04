@@ -18691,3 +18691,66 @@ Considered and left:
 The added work is the certified gap the defect path used to skip; it decides the answer, so there is no cheaper exact test in front of it. Paths that build are unchanged. `case-cost.sh` main d48d2f59 against bbc653a9, 980 cases: 4324.5 Ginstr on both sides, no case over threshold.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## PF1018 as built (2026-12-04): both caps of two separate ends in their walls
+
+**The case.** The pin's `post_foot_blends_at_a_triangular_opening`: the post-foot plate with the opening a right triangle, its right angle at the post's corner (10, 10) and its legs along the opening's two walls there, the two foot edges chamfered by 4.2 as one ask. Each floor spoke ends short of the rim (it splits the rim edge), so each cap has a wall across its spoke flush with it. PF993 built only the later round's cap into its wall, so main left the earlier cap a coplanar face of its own beside its wall, where the pin builds both into their walls (14/36/23).
+
+**What the pin does.** `SeparateEndGroups::build` blends the two edges in two passes, the one earlier in the body's edge list first, each by the single-edge end (`finish_nx1_end`). Probed against the pin's own build (counts F/E/V, volumes the closed form in every case):
+
+| Body | Size | Pin |
+|---|---|---|
+| triangle, read from its record (the pin's test) | 2, 3, 4.2, 4.99 | 14/36/23, both caps in their walls, no vertex at (10, 10, 4) |
+| triangle, as its Booleans leave it | 4.2 | refused (`CornerUnsupported`, the same bug) |
+| square, read from its record | 2, 3, 4.2, 4.99 | 15/39/25, both caps in their walls |
+| square, read from its record | 5 (whole rim) | 16/39/24, the first cap apart |
+| square, as its Booleans leave it | 2, 4.2 | 16/41/26, the first cap apart |
+
+Where the spoke is the whole rim the pin always keeps the first cap apart (PF993). Where it splits the rim, the answer for the same shape depends on whether the body was read back, a representation artefact (`bug:blend-split-spoke-caps-by-body-history`). The rule taken is the one the pin's own test and every read-back body give: both caps walled.
+
+**What scx does now.** `free_cap::wall_across` (PF993's `later_wall`, extended, one route): the later round's cap takes its flush wall as before; the earlier round's cap takes its flush wall too where its free spoke is a split one (`SpokeKind::Split`). Where both caps at a vertex are walled, `Insert::add_cap` builds their shared spoke on the line of the edge the two walls meet along below the vertex (`walls_run_on`), and after the caps are in, `join_walled_pairs` removes the vertex (`Draft::join_edges_at_anew`), so the walls meet along one edge from the plate's bottom to the caps' tops. A twin spoke that is not on that line (the walls share no line edge, or the point is off it by more than the approximation tolerance) is its own line, as before; a join that fails other than as not-a-candidate is an `InsertError::Rib`, not retried. No new constant.
+
+Mapping: pin `SeparateEndGroups::build` + `finish_nx1_end` (split-spoke case) -> scx `free_cap::wall_across`, `insert::walls_run_on`, `insert::join_walled_pairs`.
+
+**Results.** Triangle, chamfer 4.2: 14/36/23, volume 13126.4 (closed form). Round 4.2: 14/36/23, 13025.71152795338 (truth 13025.711527953381). Round 2: 14/36/23. Square read-back shape (scx has one representation) at 2 and 4.2: 15/39/25.
+
+**Census.** Every corpus blessed (blend, booleans, cadir, defeature, fillets, offset, sketch, step), one test at a time, counts per body against main. One case moves: blend replay `post_foot_blends_stop_at_a_through_cut_corner#round_rev0`, `#round_rev1` (round 2): 16/41/26 -> 15/39/25, the pin's read-back answer; the pin's Boolean-built body gives 16/41/26. Volumes do not move. No count file changes.
+
+**Tests.** New: `separate_ends::caps_on_split_spokes_are_both_built_into_their_walls`: square round 2 and chamfer 4.2, triangle chamfer 4.2, round 4.2 and round 2, both orders: the closed-form volume, the pin's counts, each wall one face from the plate's bottom to the caps' tops, no vertex at (10, 10, 4). Changed: `separate_ends::the_later_rounds_cap_is_built_into_its_wall` drops its round 2 row (16/41/26, one cap apart at a split spoke, the pin's Boolean-built answer); that size now expects both caps walled and is in the new test. Round 5 and chamfer 5 (whole rim) stay. The pin's `classify_point` check at (11, 11, 2) is not ported; the volume covers it.
+
+**Cost.** Op only (`blend_with` alone, body built in both runs), instructions:u, one pinned core, best of three. Triangle chamfer 4.2: main 84.945M, branch 84.962M, pin 75.13M (1.13x). Triangle round 4.2: main 4.048M, branch 4.044M, pin 131.01M. Square round 2: main 3.976M, branch 3.965M. Square chamfer 5: main 104.410M, branch 104.409M. `walls_run_on` scans the draft's edges once per twin spoke; `join_walled_pairs` scans the caps once.
+
+**Sampled.** None. **Solidcore bugs.** `blend-split-spoke-caps-by-body-history` (new).
+
+## io port slice 1 as built (2026-12-04): sweep faces, blend offsets, plane supports, STEP validation properties
+
+**Record (scx-import-sc).**
+- A face of kind `sweep` (pin `brep::sweep`, #23522) reads into `record::sweep::SweepDefinition`: a 3D profile, a screw motion with an optional radial law, stations, half angles, a map and a bound. It was refused as an unknown kind before. It is checked as the pin's `SweepDefinition::validate` is, in the same order and against the pin's own `MAX_STATIONS`, `MAX_LAW` and `MAX_HALF_ANGLE`, with a typed `SweepWhy` for each refusal (`StructureCause::Sweep`). It is built as the pin builds it: on its net (`Kept::Form(Why::Sweep)`), with the definition kept as `Stored` data. The pin attaches it as a label that no evaluation reads.
+- A blend definition of kind `blend_offset` (PF110's other half) reads into `BlendOffsetRecord` and is checked: the blend nested at depth 1, the distance finite and not zero, the net bound finite and not negative. It is built on its form. The `unread` path and `RecordCause::Unread` are gone, since nothing is left unread.
+- A NURBS support's optional `plane` (#24772) reads into `PlaneSupportRecord` and is checked for finite numbers and non-zero scales (`BlendWhy::PlaneSupport`).
+- Schema 4 never holds an offset. A body at schema 4 that has one is refused by name at its face's surface (`Inconsistent`, with the pin's two texts), as the pin's `Brep::validate` does. Before, scx read the version and then dropped it.
+
+**STEP (scx-step).** A new `validation` module ports the pin's `solidcore_step::validation` whole (PF94, #24943, #24955).
+- `read` takes every figure the six item names give, on a part's own shape. It reads complex items and case-insensitive names, and gives volumes and areas in any derived unit of length units.
+- `covered` names the bodies to measure; assemblies are skipped.
+- `check` gives a typed `Mismatch` (`Finding::Differs`, `Moved`, `Unchecked(NotImported | Unmeasured | Opened)`). Its `Display` is the pin's warning text.
+- The pin's `RELATIVE` (1e-3) is ported with its name.
+- One difference, on purpose: a centre whose context names no single length unit is not read. The pin takes millimetres, and in scx nothing defaults to millimetres.
+- The old reader `write::validation_properties` (SI units with no prefix only) is removed, so one reader remains.
+- The writer now spells its measures as the recommended practice does: a `DERIVED_UNIT` of the context's millimetre (`VOLUME_UNIT`, `AREA_UNIT`), the numbers in mm³ and mm². Before, it wrote `SI_UNIT($,.CUBIC_METRE.)`, a name that `si_unit_name` does not have, and no reader of the practice reads it.
+- Nothing calls `check` on the import path yet. It needs a caller to measure the covered bodies (the pin does this in its app import, `step_in`).
+
+**Tests.**
+- New `scx-step/tests/validation.rs`: the pin's six `validation_tests.rs` tests, plus `a_mismatch_names_its_part_figure_and_finding` and `a_centre_without_a_length_unit_is_not_read`.
+- `write.rs`: the two validation tests read through `validation::read`.
+- `validate.rs`: `sweep_definitions_are_checked_for_structure_in_the_pins_order` (every `SweepWhy`, the pin's ten faults among them), `a_blend_offset_is_checked_with_its_blend_and_numbers` (the pin's `a_malformed_offset_is_refused_typed` blend cases) and `a_plane_support_needs_finite_numbers_and_scales`.
+- `build.rs`: a sweep face is built on its form and stored.
+- `record.rs`: `schema_5_reads_as_4_and_names_its_offset_definitions` also checks the version gate (the pin's `a_version_4_record_with_an_offset_is_refused`). Its blend_offset case now expects a refusal of a malformed entry, where before it expected `Unread`.
+- The samples carry a sweep, a blend offset and a plane support, and round-trip.
+- The test writer writes schema 5 for a body with an offset.
+- `record_fuzz`: `law` is optional, as the pin's `Option` makes it.
+- Removed: none.
+
+**Cost.** No corpus case reaches these paths: fillets, booleans and the replays build no record and do not write STEP validation. The added work is one match per face, made only when reading a schema-4 record, plus two shared unit instances in a written STEP file.
+
+**Sampled.** None. **Solidcore bugs.** None.

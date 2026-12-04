@@ -137,7 +137,7 @@ pub struct FormFace {
 pub struct Stored {
     /// The face's position in the record.
     pub face: u32,
-    /// Its record surface: a ball patch, a placed revolution or a blend.
+    /// Its record surface: a ball patch, a placed revolution, a blend or a sweep.
     pub surface: record::Surface,
 }
 
@@ -389,6 +389,7 @@ pub fn build_as(
                 record::Surface::BallPatch { .. }
                     | record::Surface::PlacedRevolution { .. }
                     | record::Surface::Blend { .. }
+                    | record::Surface::Sweep { .. }
             ) {
                 stored.push(Stored {
                     face: fi as u32,

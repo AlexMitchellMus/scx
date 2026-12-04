@@ -31,9 +31,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
+use scx_step::validation::{self, Quantity};
 use scx_step::write::{
-    Body, Child, ContextUncertainty, Part, WriteError, WriteOptions, Written,
-    validation_properties, write, write_bodies,
+    Body, Child, ContextUncertainty, Part, WriteError, WriteOptions, Written, write, write_bodies,
 };
 use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
 
@@ -563,20 +563,28 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
     let w = written(&b, "Box");
     assert_eq!(w.validation.len(), 1);
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
-    let props = validation_properties(&parse(&w.text).unwrap().exchange);
-    assert_eq!(props.len(), 1);
-    let p = props[0];
-    close(p.volume.unwrap(), 30.0, 1e-9);
-    close(p.area.unwrap(), 62.0, 1e-9);
-    let c = p.centroid.unwrap();
+    let ex = parse(&w.text).unwrap().exchange;
+    let props = validation::read(&ex);
+    let figures: Vec<Quantity> = props.iter().map(|s| s.quantity).collect();
+    let [
+        Quantity::Volume(volume),
+        Quantity::Area(area),
+        Quantity::Centre(c),
+    ] = figures[..]
+    else {
+        panic!("{figures:?}")
+    };
+    assert!(props.iter().all(|s| s.definition == props[0].definition));
+    close(volume, 30.0, 1e-9);
+    close(area, 62.0, 1e-9);
     for (got, want) in c.iter().zip([2.0, -0.5, 6.5]) {
         close(*got, want, 1e-9);
     }
     // And they agree with the mass integrals of the body read back.
     let (_, built) = round_trip(&b, "Box");
     let (v, a, _) = measure(&built);
-    close(p.volume.unwrap(), v, 1e-7);
-    close(p.area.unwrap(), a, 1e-7);
+    close(volume, v, 1e-7);
+    close(area, a, 1e-7);
     // Off, none is written.
     let w = run(|cx| {
         write_bodies(
@@ -590,7 +598,7 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
         )
     })
     .unwrap();
-    assert!(validation_properties(&w.exchange).is_empty());
+    assert!(validation::read(&w.exchange).is_empty());
 }
 
 #[test]
@@ -601,11 +609,21 @@ fn a_cavity_body_has_the_volume_of_its_material_in_its_validation_properties() {
         .unwrap()
         .body;
     let w = written(&body, "Hollow");
-    let p = validation_properties(&w.exchange)[0];
-    close(p.volume.unwrap(), 973.0, 1e-9);
-    close(p.area.unwrap(), 600.0 + 54.0, 1e-9);
+    let figures: Vec<Quantity> = validation::read(&w.exchange)
+        .iter()
+        .map(|s| s.quantity)
+        .collect();
+    let [
+        Quantity::Volume(volume),
+        Quantity::Area(area),
+        Quantity::Centre(c),
+    ] = figures[..]
+    else {
+        panic!("{figures:?}")
+    };
+    close(volume, 973.0, 1e-9);
+    close(area, 600.0 + 54.0, 1e-9);
     // The cavity is off centre, so the centroid moves away from it: (5*1000 - 4.5*27)/973.
-    let c = p.centroid.unwrap();
     close(c[0], (5.0 * 1000.0 - 4.5 * 27.0) / 973.0, 1e-9);
 }
 
