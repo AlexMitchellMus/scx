@@ -13829,10 +13829,10 @@ User instructions of the shell alone, one pinned core, least of 3 or more, relea
 | row | pin PR | what is missing |
 |---|---|---|
 | PF770 | #24797 | The chamfer of the hole's rim builds at both places, to the pin's volumes ("PF770 as built"). The shell is still refused at both, where the tangency of the chamfer's net with its neighbours is asked (`Tangency Unsupported Nurbs`). The pin's split of a four-face corner with curved faces (`curved_corner_split`, `move_curved_edge_end`) is not reached yet |
-| PF771 | #25032 | A dome split by a plane down to its base is refused in three of the four shells tried at each seam (and is 124π in the fourth), and so is a dome in two true half spheres. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
+| PF771 | #25032 | A dome split down to its base now builds (PF771 as built). A dome in two true half spheres, each with its own stored sphere, is refused. A concave round beside a flat open face is refused on main and here: the pin ends that wall flat too, but its offset does come back through the plane, which the rule for the bridge leaves out |
 | PF772 | #24967 | The offsets of two walls of the loft cross at a node 0.031 above the floor. scx intersects certified fits of the offsets, in which the node is two branches that pass each other, and the trace stalls there. The pin ends the edge where the neighbour's offset meets it (`grazing_end`, 71 lines), which is not what is missing here. Three things are: the two branches' march needs its own seeds at the node (written, unmerged), their certificate needs to allow for the gap between them (written, unmerged), and the smooth seam between two walls that continue each other was refused past it. The last waited for PF742, which is built now; whether its seam answers this one is not measured yet |
 | PF773 | #24407 | The ball's octant and the cylinder's NURBS dome are offset and shelled ("PF773 as built"). A tight corner's net has a pole and is no revolution, and is still refused. It needs a normal at the pole in the general offset's fit and certificate. The pin divides the factor out of the Bernstein forms, about 1,500 lines (`bernstein.rs`, `sheets.rs`, `offset_surface.rs`); scx's side is `scx-surface` `procedural/offset.rs` |
-| PF774 | #25120 | The cavity's cut leaves a cylinder and a torus unresolved (size 5.3e-6) near the notch's corner. The pin puts the torus's chart elsewhere first (`torus_chart_in_use`) |
+| PF774 | #25120 | Built since, below ("PF774 as built"): the half torus notched on its seam shells at the pin's volume. The torus's chart did not have to move |
 
 None of the refusals is a wrong answer.
 
@@ -15789,3 +15789,56 @@ The fillet's closed form as the case gives it is 1.7e-6 mm3 (1.2e-11 of it) abov
 
 - The corpora, one run each, main to here: fillets 2274.15 to 2274.28, blend_replay 659.23 to 659.19, offset 21.217 to 21.218, cadir 7.0333 to 7.0328.
 - scx-blend's tests, debug, one run: 5860.8 (612 tests) to 5876.5 (617), the five new ones 15.6.
+
+## PF771 as built (2026-12-04)
+
+#25032's capsule with its open dome split down to its base. Main refused three of the four shells tried at each seam; each now builds and is the whole dome's shell: 124π at 1 mm, 662π/3 at 2 mm, with the same numbers of faces, edges and vertices.
+
+**Cause, measured.** `one_dome` merges the open faces on one stored sphere before the shell, and three things kept it from giving back the dome as it was before the split:
+
+1. *The rim's vertices.* Every edge between the dome and the wall was protected, so the vertices the split left on the rim stayed, and the wall's new rim had to pass them. A rim edge that ends where the split ends is now free to join its neighbour.
+2. *Which edge stays.* A closed sphere face has to keep one edge as its seam. `Draft::heal` went in the order of the ids and could merge across the sphere's own seam and keep the split's arc, which does not run along a meridian. At 2 mm the wall's new rim then passed through the end of that arc. `one_dome` merges across the edges that are no seam first.
+3. *A split through the top.* Both halves use the pole's collapsed edge, so the merged loop used it twice and the body was refused (`RepeatedUse`), in `Draft::heal` for any such pair. Two uses of one pole that follow each other and run on in uv are now one use over both, with one fin.
+
+Where nothing merges, the shell goes on as before. No tolerance is new.
+
+**Tests.** `scx-offset` `tests/shell_open_smooth.rs`: `a_dome_split_down_to_its_base_opens_as_one_does` (four planes, two thicknesses, each seam) replaces `a_dome_split_down_to_its_base_is_the_whole_domes_or_refused`, which allowed a refusal; `a_dome_in_four_faces_about_its_top_opens_as_one_does`. `scx-brep` `tests/heal.rs`: `lunes_that_share_their_poles_merge_to_one_face`.
+
+**Costs.** User instructions of the shell alone, one pinned core, best of three.
+
+| Body | Before | After | solidcore |
+|---|---|---|---|
+| the whole dome, 1 and 2 mm | 0.0037G | 0.0037G | 9.887G (1 mm) |
+| the split dome, 1 mm | 0.0020G, refused | 0.0059G | not measured: its answer is the wrong 106π |
+| the split dome, 2 mm | 0.0020G, refused | 0.0058G | not measured |
+
+The corpora with PF774's change in as well (fillets, blend_replay and booleans, 980 cases): 9388.0G before and 9387.9G after. No case is over 1.2, and no refused case is over by 2%.
+
+**Rows.** No row moves in fillets, booleans, blend_replay or offset_replay, with both changes in.
+
+**Open.** A dome in two half spheres stored apart, with one centre and radius and two frames, is refused: merging them needs one half's loops, with their pole and seam, written again on the other's chart. Sampled: none. The pin's 106π for a split dome stays `bug:capsule-shell-bridges-split-dome`.
+
+## PF774 as built (2026-12-04)
+
+#25120's half torus (radii 500 and 0.5) with a notch of radius 0.06 on its seam, shelled 0.05 inward and open at its flat face. Main refused the cavity's cut: the notch's cylinder against the cavity's torus (500 and 0.45) was left unresolved. It is built, with the notch on the seam and 0.0125 degrees beside it.
+
+**Cause, measured.** The square the trace stopped at had the field at -0.00207 with an error of 3.6e-8: no zero in it, and about 0.01 mm of room to the cylinder. The screen still could not drop it. It drops a square when the field is signed past the gradient bound times the apart distance, and the bound was taken over the whole piece. That piece is a quarter of the ring, about 800 long, so its gradient is thousands of times the one beside the cylinder.
+
+**What it does now.** `FieldRules::drops` (`scx-ssi` `general/field.rs`) judges by the piece's bound first, as before, and where that is not enough and the field has one sign, by the bound over the square's own box. The proof and its distances are the same; only the box the gradient is taken over is smaller. No tolerance is new.
+
+**The pin's way** is to turn the torus's chart so that its seam is clear of the notch (`torus_chart_in_use`). It is not needed for this body: with the bound above, both places of the notch build with the seam left where it is. Its unit test `a_notched_torus_band_leaves_another_bands_seam_in_place` has no counterpart, as scx puts a seam back by the face's id and not by comparing charts.
+
+**Volume.** 234.40342078866186 at the pin; scx is within 1e-8 of it in both places.
+
+**Tests.** `scx-offset` `pf87_shells.rs`, `a_half_torus_notched_at_its_seam_shells`, no longer ignored. `scx-ssi` `general/tests/field.rs`, `a_small_hole_is_traced_on_a_long_thin_ring`: the two surfaces alone over the extents the body's cut asks for, the notch on the seam and beside it, each branch on both surfaces. Without the change it is refused at the same point as the body. `scx-boolean` `ops_cases.rs`: two bores whose axes pass 1.5e-5 and 2e-5 apart were refused in `a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`, and are cut now, proved and at the closed form's volume.
+
+**Costs.** User instructions of the shell alone, one pinned core, best of three. The corpora are with PF771's, above.
+
+| Notch | Before | After | solidcore | After / solidcore |
+|---|---|---|---|---|
+| on the seam | 15.82G, refused | 22.96G | 51.84G | 0.44 |
+| 0.0125 degrees beside it | 7.86G, refused | 11.76G | 31.35G | 0.38 |
+
+**Rows.** With PF771's, above.
+
+Sampled: none. Solidcore bugs: none.
