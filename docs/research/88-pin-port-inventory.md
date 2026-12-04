@@ -12599,3 +12599,109 @@ The op of each of the 109 replay cases, main against now: at most +0.29% where i
 **Open.**
 - A step of exactly one zone is joined by the union here; where that boundary belongs is PF740.
 - PF783: `volume` of a solid with a joined top reads differently by how the solid is turned. Its corners stand off the top's plane by up to a zone and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. With a step of half a zone the same solid (volume 4016) read from -2.2e-5 to 2.5e-5 off; a shift changes nothing.
+
+## PF791 as built (12-03)
+
+A traced blend's rails could be certified closer to their blend than they are. A span was proved over places where what it reads is not smooth: knots of the spine, and the lines where a cylinder's, cone's, sphere's or torus's parameter changes formula. Rails now end at the first and are proved across the second. The surface's net takes its breaks from the same function.
+
+**Cause.**
+
+| fault on main | spans: fillets / blend_replay | worst, sampled against its bound |
+|---|---|---|
+| a spine knot inside a rail span: the `h^4` remainder was used across a jump of the derivatives | 895 / 93 | 2.86e-2 against 5.2e-8 |
+| a quarter-turn line of a support inside a rail span, where `u` is only `C1` | 184 / 195 | 1.12e-4 against 2.1e-6, on a cylinder of radius 50 |
+
+The distances are in the surface's parameters. Two more faults came to light: a station past a rail's own end was seeded by extrapolating that rail, and the net's `certify` never asked whether a span's two end sections are on the branch its box proves. The second was never hit on main.
+
+**Built.**
+
+- **One source of breaks**, scx-surface `blend/breaks.rs`: the spine's knots and the supports' formula lines. The net, the rail, the stations and the march all use it.
+- **Spine knots.** A rail's knot has a side, `rail_knot(s, side)`. `rail_span` refuses a spine knot inside (`SpineKnot`), and an end read from the wrong side. The march stops at each knot, in even steps where it comes near one, and starts again from the other side's series. Where the feet's derivative is the same on both sides, the solved knot is used again.
+- **Formula lines.** An end on another quarter arc is carried to the arc of the span's middle with an exact term for the difference (`HomeArc`, scx-curve `arcs.rs`). So a span that runs past a line has a true bound. The march also aims its steps at the lines, which keeps that term at rounding. No proof rests on the aim.
+- **Kinked spines.** Where the spine turns at a knot, the rail would jump. A jump over the trace's tolerance is refused, `rail_spine_kink`, with its size.
+- **The net** (`blend/net.rs`). A span with a spine knot strictly inside is not proved. Both end sections' proved root boxes have to lie within the box in which the root is unique.
+- **Both rails are stored over the whole run**, so a section within it is seeded from a certified span of each rail.
+- **Steps.** A step cut short at a break no longer lets the next one double. A step over the tolerance is shortened by its measured bound, where it was at least halved. Main could fall into a cycle of doubling and halving: on a made rail it took 15 steps and 30 tries for what is 8 even steps.
+- **A refusal says more.** `blend_rails_cross` and the mixed-rounds refusal carry the reason the roll-over was refused. The codes are unchanged.
+
+**Moved.** One record row. The 342 outcomes of fillets are the same, and their volumes agree to the digits printed.
+
+| row | volume before | volume now | reference | what it means |
+|---|---|---|---|---|
+| bulge47 | 75102.220030429860 | 75102.220030442899 | 75102.220027091622 | a move of 1.3e-8, inside our stated error of 3.25e-7 but not inside the reference's own (about 2e-10 to 7e-10). The relative difference recorded goes from 4.4e-11 to 4.5e-11 |
+
+The reference is the one to believe. It integrates the exact round, with no body involved. Main's volume is 3.338e-6 off it and the one here 3.351e-6. So the move, which is outside the reference's own error, is away from it, by 0.4% of a gap that both have. Our stated error covers the integration alone; what else the gap holds, such as how far the net may stand off the round (5e-6), was not split up. Of our two values the integration can't tell which is better, as they differ by a 25th of its stated error. The one here is recorded because its rails' bounds are proved, and main's are not.
+
+**Proofs checked by sampling, on the final code.**
+
+| check | fillets | blend_replay |
+|---|---|---|
+| rail spans whose sampled distance is over their bound | 0 | 0 |
+| net spans whose two ends are on different branches | 0 of 29383 | 0 of 6830 |
+| blends written and read back (PF729): different, refused | 0, 0 of 373 | 6, 0 of 285 |
+
+The six that differ are faces 8 and 9 of the window `#d0`, plain, moved and as one of many. They are the same six as in PF729's own run.
+
+**The spines that kink.** 594 blends were looked at. Three have a rail jump over the tolerance at a spine knot, by 1.06e-3, 2.24e-3 and 3.08e-3: the concave-arc-and-front solver-residue cases, whose edge is a chord polyline of 1583 to 3089 knots. Main refuses them too, later.
+
+**Tests.** None removed. No pin test is involved: the pin certifies no rail.
+
+| test | what it holds |
+|---|---|
+| `a_rail_ends_at_a_spines_knot`, `the_feet_jump_where_the_spine_turns` | scx-surface rail: a span across a knot is refused, one from each side is under its bound when sampled, and the jump at a kink is measured |
+| `a_bound_holds_past_a_quarter_turns_line` | a span that runs past the line is under its bound when sampled |
+| `a_joint_beside_a_spines_knot_is_at_it` | a spine knot within a NURBS line's crossing: the joint is at the knot |
+| `a_span_over_a_spines_knot_is_not_proved`, `a_span_between_two_branches_is_not_proved` | scx-surface net |
+| `an_arc_read_past_its_end_is_the_next_at_another_parameter` | scx-curve: the exact term |
+| the march's unit test in scx-blend `trace.rs`, extended | the aim at a line, even steps to a spine knot, the kink's refusal, and at most 10 steps and 18 tries for the 8 even steps (fails on main) |
+| `a_refused_cusp_says_why_its_roll_over_was` | scx-blend `rails_cross.rs` |
+| `close/tests.rs`, one tee more | two that close across the cylinders' quarter lines |
+
+**Cost.** User instructions, main 6c01f1025 against the branch. Whole process, the sum case by case:
+
+| | main | here | | cases over +0.5% / under -0.5% |
+|---|---|---|---|---|
+| fillets | 2308.9G | 2231.5G | -3.35% | 18 / 36 |
+| blend_replay | 693.6G | 677.3G | -2.36% | 2 / 21 |
+
+The largest falls are `every-block-cylinder-crease-top-edge-after-arc-round-r1` (116.9G to 73.8G), `every-hole-top-rim-r1` and `-r10` (-8G each), `chamfer-10` (-7G), the window of two cubics at d0 (142.1G to 135.2G) and 4143 (30.9G to 27.0G). The three solver-residue cases go from 3.6G, 3.3G and 2.0G to 1.7G, 1.5G and 0.3G. The largest rises, with the operation alone against the pin's:
+
+| case | pin | main | here | over the pin, main / here |
+|---|---|---|---|---|
+| report-round-branch-tube-under-flange-ledge | 46.882G | 23.470G | 23.957G | 0.50 / 0.51 |
+| cov-fillet-tee-pipe-r8-into-pipe-r20-r3 | 10.787G | 12.388G | 12.737G | 1.15 / 1.18 |
+| cov-junction-tee-unequal-round | 11.592G | 12.316G | 12.650G | 1.06 / 1.09 |
+| cov-junction-tee-offset-round | 35.109G | 12.068G | 12.383G | 0.34 / 0.35 |
+| cov-junction-tee-oblique-unequal-round | 43.116G | 17.521G | 17.812G | 0.41 / 0.41 |
+| cov-junction-tee-oblique-round | 29.180G | 17.823G | 18.114G | 0.61 / 0.62 |
+| 16654-fillet-tube-joint-across-a-chamfer-crease-r1 | 22.032G | 5.909G | 6.082G | 0.27 / 0.28 |
+| report-fillet-concave-arc-bar-top-into-cylinder | 9.403G | 2.412G | 2.425G | 0.26 / 0.26 |
+| cov-fillet-g2-oblique-three-edge-corner | 32.912G | 6.403G | 6.402G | 0.19 / 0.19 |
+| 14755-round-between-cone-and-plane-chamfers | 2.262G | 1.550G | 1.553G | 0.69 / 0.69 |
+| 851-fillet-arc-and-upright | 2.843G | 0.615G | 0.618G | 0.22 / 0.22 |
+| 12060-round-circular-shoulder-between-tangent-walls | 3.425G | 0.733G | 0.735G | 0.21 / 0.21 |
+| report-peg-front-and-concave-rounds-together-r5 | 14.546G | 10.444G | 10.430G | 0.72 / 0.72 |
+| 18823 window, s1p75-top5p15-d0p376 | 1.027G | 3.741G | 3.724G | 3.64 / 3.63 |
+| 18823 window, s1p75-top5p2-d0p3557 | 1.057G | 3.978G | 3.943G | 3.76 / 3.73 |
+
+No built case of either corpus crosses 1.5 times the pin's. About 69% of the rise in fillets is the spans that now stop at spine knots. The 18823 windows are up by 0.2G in the whole process and down in the operation, so their rise is in the harness's volume and checks. So is bulge47's: 4.546G to 4.903G in the whole process, 1.520G to 1.518G in the operation (pin 3.852G). The refused cases that rise are in docs/13. 4143 is refused at 1.89 times the pin's cost of building it, from 2.17 (PF891).
+
+Test binaries of scx-curve, scx-surface, scx-blend and scx-record: 5794.3G to 6013.3G. `rails_cross` has 20.5G more, all in its new test; `ellipse_rim` falls by 30.1G; `seam_band` rises by 229.2G (645.0G to 874.2G). No corpus has its bodies, so they were measured alone, the operation against the pin's on the pin's own test body:
+
+| body | pin | main | here | over the pin, main / here | march steps |
+|---|---|---|---|---|---|
+| round r0.6, hole 0.5 off the axis | 57.856G | 58.312G | 83.486G | 1.01 / 1.44 | 962 to 9566, over both bodies of the test |
+| round r0.5, hole on the axis | 64.417G | 56.525G | 92.595G | 0.88 / 1.44 | |
+| chamfer 0.3, hole 1 off the axis | 6.453G | 82.102G | 117.283G | 12.7 / 18.2 | 662 to 9795, over both |
+
+Their edge is a fitted intersection curve with thousands of knots. Main's steps run over about ten at a time; a step now ends at each, and is nearly always the whole interval. The chamfer is in docs/13.
+
+**Sampled.** None: every new bound is proved.
+
+**Checks.** The full run on the branch before main was last merged: lint passes, 6595 of 6596 tests pass, and the 558 difftests pass. The one failure, `rounds_that_all_run_to_zero_at_a_vertex_meet_there`, was main's own and was fixed there by PF728f.
+
+**Open.**
+
+- PF792: certified rail spans across a spine's knots, where it is smooth enough.
+- PF891: 4143, refused after 27G.
+- PF818: `cov-junction-tee-equal-round#3`, edge 12, between face 5 (the blend) and face 3 (a cylinder), is 6.797e-10 off where 3.0e-13 is recorded, and edge 13 is 3.7e-12 off. Main has the same.
