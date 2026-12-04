@@ -18853,6 +18853,44 @@ Rounds of 1 (pin, scx): 4: 8.784388745056, ...100; -4: 4.780936023537, ...547; 0
 
 **Cost.** No corpus case reaches these paths: fillets, booleans and the replays build no record and do not write STEP validation. The added work is one match per face, made only when reading a schema-4 record, plus two shared unit instances in a written STEP file.
 
+## brep port slice 1 as built (2026-12-04): edges on different curve kinds join as the pin joins them (PF1025), and the brep ledger's residue classified
+
+Area builder `brep`, branch `area-brep-1`.
+
+**Built.**
+- *A curve's exact NURBS form over an extent* (`scx-curve` `nurbs_form.rs`, `Curve::nurbs_over`). Every kind is covered. A line is one degree-1 span. A circle or ellipse arc is cut into arcs of at most a quarter turn, and a hyperbola's into arcs of at most 2 of its parameter. Each of those is a rational quadratic piece with middle weight `cos` (`cosh`) of its half sweep. A parabola's arc is one polynomial quadratic piece. A NURBS curve is restricted. This is the pin's `exact_bspline_of_edge`. `scx-make`'s private `exact_form` (used by ruled, patch and loft) now delegates to it with the same arithmetic. A parabola stays unsupported there, as before.
+- *The pin's route for joining two edges on different curves* (`scx-brep` `draft/curve_join.rs`, used by `Draft::join_curves_at` through `splice`). This is `prepare_vertex_join` with `join_copied_curves`.
+  - The longer edge is kept, by the pin's five-step polygon length (`approximate_length(.., 5, ..)`), and its kind picks the route.
+  - *A line* takes another curve only when that curve is exactly straight (`Curve::as_line`) and collinear within the gap: the common point within the gap of the chord between the far ends (`Line::join_with`). The line runs on to the foot of the far end.
+  - *A circle or ellipse* takes an arc of the same conic: radii, centre, plane and (for an ellipse) axes within the gap (`Ellipse::join_with`). The angle runs on to the far end, at most a whole turn.
+  - *Any other kind* joins both exact forms end to start (`NurbsCurve::joined`) as before. The joint knot is now taken out where every copy comes out within the pin's `1e-3 * gap` (`remove_join_knot`, `merge_bezier_spans`; `NurbsCurve::remove_knot`). A straight result reads back as a line.
+  - Two edges on one curve value run on as `join_edges_at` does (the pin's coincidence branch).
+  - A line kept beside a curved curve, and a conic kept beside another kind, are refused with the new `Why::Curves`, as the pin refuses them.
+  - Each route bounds how far the kept curve may lie from the curves it replaces. That bound grows the joined edge's recorded accuracy. A join that moves anything is refused where no accuracy is recorded.
+- *Departure.* The pin's line route also takes a curved kind that five samples find straight. Here only an exactly straight curve is taken, so no sampled bound is needed. The circle read-back of a joined B-spline (`create_analytic_curve`) is the curve row PT902 and is not done here.
+
+**Corpus.** A side-channel probe at the blend's corner joins (`Insert::continued`, fillets and blend replay) found 8 kept corners.
+- 3 are NURBS pairs, joined as before.
+- The 5 left are vertices where three edges end (a line or circle, a circle, and a NURBS edge). They are not candidates for any two-edge join, in the pin as well. So PF1025's premise, "5 corners unjoined because their edges are not two NURBS edges", does not hold, and no count row moves. Why those corners keep a third edge is a different cause.
+
+**Ledger.** 217 brep rows were moved under rule `AP-brep`.
+- The SMLib `.smb` reader and writer (`brep_data.rs`, `brep_data_write.rs`, `geometry_write.rs`, p7's `read_from_*`) are replaced by `scx_record::body`, or not needed.
+- The face seam rows (face p1 `MoveSeam`, `SplitAtSeam`, imported-seam completion; face p4 `HasSeamProblem`'s seam classification) are replaced by `turn_seam` and scx-step's assembler seams, or not needed. scx pcurves are unwrapped, so a trim crossing the base period line is valid.
+- The p5 join rows now point at `curve_join`, `Curve::nurbs_over` and `Draft::join_curves_at`.
+- `trimming_tools` (`TrimSurfaceWithModelSpaceCurves`, `OrderCurvesIntoLoops`, `FindOuterLoops`, the uv trim repairs, and `curve_loops`) is replaced. Its only kernel caller is the blend's fillet face build (`fillet_geom` p4 `make_face_brep`), and scx-blend builds those faces from traced loops with exact pcurves. The app's entry, `create_planar_faces`, is the planar path: scx-planar `join` and `Region::new`, then `scx_make` prism. Row PT301 therefore has no scx caller to serve.
+- `TurnToNURBS` (p3) is replaced by `Draft::transform`. Its kernel caller is the non-uniform-scale transform, which scx refits by kind in the same uv. The API entry belongs to the file-format row PT302.
+
+**Tests.**
+- `scx-curve` `nurbs_form`: a line is its segment; circle arcs are quarter pieces in both senses, including a whole turn; ellipse, hyperbola and parabola arcs lie on their implicit equations to 1e-13; an empty extent is refused.
+- `scx-brep` `heal`:
+  - a split edge on another line record joins back as a line;
+  - a line running into a longer spline joins into one edge;
+  - a longer circle does not take a line (`Why::Curves`, the draft unchanged);
+  - an arc split onto another circle record joins back as the circle, its accuracy grown only by rounding.
+- The pin's `wr598_*` tests (a line joined with a straight iso curve, and a B-spline survivor taking a line) are covered by the line and spline cases.
+
+**Cost.** Only the blend's corner joins call this. The NURBS pairs add the five-step lengths (12 point evaluations) and one knot-removal attempt per join.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
 ## PF1008 as built (2026-12-04): the trace run on past every cut end before the net
