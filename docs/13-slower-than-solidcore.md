@@ -286,6 +286,29 @@ It is the slot and the path of the chamfer above, and the same ideas apply.
 
 **Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
+### Hollow elbows lofted through five and ten sections (PF524, 2026-12-04)
+
+Instructions of the operation alone, user mode, one pinned core. solidcore is 08ddd4cd09. "Before" is the
+figure of research 88, "N1e as built", against solidcore's 1.621G and 1.970G there; "now" is branch `pf524` at
+9eb661127, against the figures in the table. To measure again: the booleans difftest
+(`t_booleans::booleans_corpus_progress`) with `SCX_BOOLEANS_ONLY` set to the case, less a run that matches no case;
+for solidcore, the recorder with and without the row.
+
+| Case | solidcore | Before | Now | Over solidcore, before / now |
+|---|---|---|---|---|
+| `968-loft-hollow-elbow-60deg-5sections#6` | 1.584G | 24.45G | 11.46G | 15.1 / 7.2 |
+| `968-loft-hollow-elbow-90deg-10sections#6` | 1.928G | 23.47G | 11.62G | 11.9 / 6.03 |
+
+**Where the time goes.** At 60 degrees, by self time at an earlier tip of the branch: interval arithmetic 26%,
+evaluating and enclosing NURBS surfaces about 28%, `scx-mass` about 16%.
+
+**What was tried.** The bound of a pcurve is now composed once per piece instead of searched for, which is what
+halved these.
+
+**Ideas left.** None has been tried: they start from a new profile.
+
+**Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
