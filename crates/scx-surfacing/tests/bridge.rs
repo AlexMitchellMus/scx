@@ -595,10 +595,10 @@ fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
         surface(&[g1.clone(), other()], &[line(), other()]).unwrap_err(),
         BridgeError::NoFace { curve: 0 }
     );
-    // Held curves both ways: the pin's network holds one direction only.
+    // Held curves both ways are built (#23840): the points still have no face.
     assert_eq!(
         surface(&[g1.clone(), other()], &[g1, other()]).unwrap_err(),
-        BridgeError::Unsupported(BridgeUnsupported::EdgeContinuity { curve: 2 })
+        BridgeError::NoFace { curve: 0 }
     );
     assert!(matches!(
         surface(&[pts(&[(0.0, 0.0, 0.0)]), other()], &[line(), other()]),
@@ -1192,4 +1192,350 @@ fn a_held_network_refuses_what_the_pin_refuses() {
         ),
         BridgeError::InnerHeld { curve: 1 }
     );
+}
+
+/// The S-curve's sheet from `y = y0` to `y1` along the S-curve at `y = edge`: `z` five times
+/// the smoothstep along `x` from 10 to 20, plus `lean (y - edge)` on the inner control points
+/// (on all of them with `ends`): leaning across the S-curve, level at its ends unless `ends`.
+fn s_sheet(y0: f64, y1: f64, edge: f64, lean: f64, ends: bool) -> Brep {
+    use scx_make::{Bound, face};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let cubic = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let linear = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let third = 10.0 / 3.0;
+    let mut points = Vec::new();
+    for (i, (x, z)) in [
+        (10.0, 0.0),
+        (10.0 + third, 0.0),
+        (20.0 - third, 5.0),
+        (20.0, 5.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let k = if ends || (i == 1 || i == 2) {
+            lean
+        } else {
+            0.0
+        };
+        for y in [y0, y1] {
+            points.push([x, y, z + k * (y - edge)]);
+        }
+    }
+    let s = NurbsSurface::new(
+        cubic.unwrap(),
+        linear.unwrap(),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let bound = Bound::Box(Extent2d::from_intervals(
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    ));
+    face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bound,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn a_network_held_g1_both_ways_takes_each_face_s_tangent_plane() {
+    // The flat sheets of the loft test hold the lines at x = 10 and x = 20; the S-curves'
+    // own sheets beside y = 0 and y = 6 hold the S-curves (#23840). The faces meet the
+    // corners level, so the patch is the S-curves' sheet continued: its normal on every held
+    // edge is the face's.
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 5.0));
+    let (c, d) = (
+        s_sheet(-6.0, 0.0, 0.0, 0.0, false),
+        s_sheet(6.0, 12.0, 6.0, 0.0, false),
+    );
+    let line = |x: f64, z: f64, body: &Brep| held(body, p(x, 3.0, z), EndOrder::G1);
+    let side = |y: f64, body: &Brep| held(body, p(15.0, y, 2.5), EndOrder::G1);
+    let made = held_network(
+        &[line(10.0, 0.0, &a), line(20.0, 5.0, &b)],
+        &[side(0.0, &c), side(6.0, &d)],
+    );
+    let f = made.body.face(made.faces).unwrap();
+    let s = f.surface();
+    let side2 = [Approach::Above; 2];
+    for i in 0..=8 {
+        let t = f64::from(i) / 8.0;
+        for (uv, want) in [
+            // u runs along the lines (y), v across them (x)
+            ((t, 0.0), Some(v(0.0, 0.0, 1.0))),
+            ((t, 1.0), Some(v(0.0, 0.0, 1.0))),
+            ((0.0, t), None),
+            ((1.0, t), None),
+        ] {
+            let uv = scx_num::vector2d::Point2::new(uv.0, uv.1);
+            let n = s.normal(uv, side2).unwrap().as_vec();
+            // On the S-curves' edges the sheet's normal is (-z'(x), 0, 1) normalised.
+            let want = want.unwrap_or_else(|| {
+                let q = s.point(uv);
+                let x = (q.x - 10.0) / 10.0;
+                let slope = 5.0 * 6.0 * x * (1.0 - x) / 10.0;
+                v(-slope, 0.0, 1.0).normalized().unwrap().as_vec()
+            });
+            assert!(n.cross(want).length() <= 1e-5, "normal {n:?} at {uv:?}");
+        }
+        for j in 0..=8 {
+            let w = f64::from(j) / 8.0;
+            let q = s.point(scx_num::vector2d::Point2::new(t, w));
+            let x = (q.x - 10.0) / 10.0;
+            let z = 5.0 * x * x * (3.0 - 2.0 * x);
+            assert!(
+                (q.z - z).abs() <= 1e-4,
+                "{} off the sheet at ({t}, {w})",
+                q.z - z
+            );
+        }
+    }
+}
+
+#[test]
+fn a_network_held_both_ways_refuses_a_creased_corner_and_g2() {
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 5.0));
+    let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
+        boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap_err()
+    };
+    let line = |x: f64, z: f64, body: &Brep, o| held(body, p(x, 3.0, z), o);
+    // The sheet beside y = 0 leans 45 degrees across the S-curve: at the corner with the flat
+    // sheet A the two tangent planes are 45 degrees apart.
+    let (c, d) = (
+        s_sheet(-6.0, 0.0, 0.0, 1.0, true),
+        s_sheet(6.0, 12.0, 6.0, 0.0, false),
+    );
+    let side = |y: f64, body: &Brep, o| held(body, p(15.0, y, 2.5), o);
+    let err = run(
+        &[
+            line(10.0, 0.0, &a, EndOrder::G1),
+            line(20.0, 5.0, &b, EndOrder::G1),
+        ],
+        &[side(0.0, &c, EndOrder::G1), side(6.0, &d, EndOrder::G1)],
+    );
+    let BridgeError::Patch(scx_make::PatchError::Refused(scx_make::PatchRefusal::CreasedCorner {
+        u,
+        v: vv,
+        degrees,
+    })) = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!((u, vv), (0, 2));
+    assert!((degrees - 45.0).abs() < 1e-6, "{degrees}");
+    // G2 on a curve of either family, held both ways: not built (the pin's too).
+    let level = s_sheet(-6.0, 0.0, 0.0, 0.0, false);
+    assert_eq!(
+        run(
+            &[
+                line(10.0, 0.0, &a, EndOrder::G2),
+                line(20.0, 5.0, &b, EndOrder::G1)
+            ],
+            &[side(0.0, &level, EndOrder::G1), side(6.0, &d, EndOrder::G1)],
+        ),
+        BridgeError::Patch(scx_make::PatchError::Unsupported(
+            scx_make::PatchUnsupported::CurvatureBothWays
+        ))
+    );
+}
+
+#[test]
+fn a_network_held_both_ways_follows_faces_that_lean_between_the_corners() {
+    // As above, but the S-curves' sheets lean across them between the corners (level at
+    // them): the fields' residuals over their coarse parts are not zero, and the weighted fit
+    // carries them. The patch's normal on each S-curve is its sheet's, `(-z', -10 L, 10)` at
+    // `s = (x - 10) / 10` with `z' = 30 s (1 - s)`, `L = 3 lean s (1 - s)`; on the lines +z.
+    let lean = 0.4;
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 5.0));
+    let (c, d) = (
+        s_sheet(-6.0, 0.0, 0.0, lean, false),
+        s_sheet(6.0, 12.0, 6.0, lean, false),
+    );
+    let made = held_network(
+        &[
+            held(&a, p(10.0, 3.0, 0.0), EndOrder::G1),
+            held(&b, p(20.0, 3.0, 5.0), EndOrder::G1),
+        ],
+        &[
+            held(&c, p(15.0, 0.0, 2.5), EndOrder::G1),
+            held(&d, p(15.0, 6.0, 2.5), EndOrder::G1),
+        ],
+    );
+    let f = made.body.face(made.faces).unwrap();
+    let s = f.surface();
+    let side = [Approach::Above; 2];
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        for (uv, line) in [
+            ((t, 0.0), true),
+            ((t, 1.0), true),
+            ((0.0, t), false),
+            ((1.0, t), false),
+        ] {
+            let uv = scx_num::vector2d::Point2::new(uv.0, uv.1);
+            let n = s.normal(uv, side).unwrap().as_vec();
+            let want = if line {
+                v(0.0, 0.0, 1.0)
+            } else {
+                let x = (s.point(uv).x - 10.0) / 10.0;
+                let (dz, l) = (30.0 * x * (1.0 - x), 3.0 * lean * x * (1.0 - x));
+                v(-dz, -10.0 * l, 10.0).normalized().unwrap().as_vec()
+            };
+            assert!(
+                n.cross(want).length() <= 1e-4,
+                "normal {n:?} want {want:?} at {uv:?}"
+            );
+        }
+    }
+}
+
+/// The bilinear sheet through the corners `p00`, `p01` (along v), `p10` (along u) and `p11`.
+fn bilinear(p00: [f64; 3], p01: [f64; 3], p10: [f64; 3], p11: [f64; 3]) -> Brep {
+    use scx_make::{Bound, face};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let linear = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(
+        linear(),
+        linear(),
+        Net::new(2, 2, vec![p00, p01, p10, p11]).unwrap(),
+        None,
+    )
+    .unwrap();
+    let bound = Bound::Box(Extent2d::from_intervals(
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    ));
+    face(
+        &Surface::Nurbs(std::sync::Arc::new(s)),
+        &bound,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The polynomial quadratic through the control points `a`, `b`, `c`.
+fn quadratic(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> BoundaryCurve {
+    let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let q = scx_nurbs::NurbsCurve::new(knots, vec![a, b, c], None).unwrap();
+    curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(q)), 0.0, 1.0)
+}
+
+/// The pin's `conditions_on_both_ways_leave_both_faces_tangent` (#23840) on real faces: the
+/// first u-curve (y = 0) and the first v-curve (x = 0) of the square [0, 10]^2 held G1, the
+/// far curves `z = 2 t^2` rising from the plane z = 0. With `c` = 0 both faces are that plane;
+/// with `c` = 0.01 the face beside the first v-curve is the saddle `z = c x y` over x < 0,
+/// tangent to the plane at the corner but bending differently there, and the last u-curve
+/// starts along its slope, `dz/dx = 10 c` at (0, 10). The patch leaves both faces tangent all
+/// along both edges, within 0.01 degrees (the pin's bound).
+#[test]
+fn conditions_on_both_ways_leave_both_faces_tangent() {
+    for c in [0.0, 0.01] {
+        let plane = bilinear(
+            [0.0, -10.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, -10.0, 0.0],
+            [10.0, 0.0, 0.0],
+        );
+        let z = |x: f64, y: f64| c * x * y;
+        let saddle = bilinear(
+            [-10.0, 0.0, z(-10.0, 0.0)],
+            [-10.0, 10.0, z(-10.0, 10.0)],
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+        );
+        let made = held_network(
+            &[
+                held(&plane, p(5.0, 0.0, 0.0), EndOrder::G1),
+                quadratic(
+                    [0.0, 10.0, 0.0],
+                    [5.0, 10.0, 50.0 * c],
+                    [10.0, 10.0, 100.0 * c + 2.0],
+                ),
+            ],
+            &[
+                held(&saddle, p(0.0, 5.0, 0.0), EndOrder::G1),
+                quadratic(
+                    [10.0, 0.0, 0.0],
+                    [10.0, 5.0, 0.0],
+                    [10.0, 10.0, 2.0 + 100.0 * c],
+                ),
+            ],
+        );
+        let f = made.body.face(made.faces).unwrap();
+        let s = f.surface();
+        let side = [Approach::Above; 2];
+        let mut seen = [0, 0];
+        for k in 0..=40 {
+            let t = f64::from(k) / 40.0;
+            for uv in [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)] {
+                let uv = scx_num::vector2d::Point2::new(uv.0, uv.1);
+                let q = s.point(uv);
+                let n = s.normal(uv, side).unwrap().as_vec();
+                let off = |want: Vec3| {
+                    let want = want.normalized().unwrap().as_vec();
+                    n.cross(want).length().asin().to_degrees()
+                };
+                if q.y.abs() < 1e-9 {
+                    seen[0] += 1;
+                    let o = off(v(0.0, 0.0, 1.0));
+                    assert!(o < 0.01, "c = {c}: {o} degrees off the plane at {q:?}");
+                }
+                if q.x.abs() < 1e-9 {
+                    seen[1] += 1;
+                    let o = off(v(-c * q.y, 0.0, 1.0));
+                    assert!(o < 0.01, "c = {c}: {o} degrees off the saddle at {q:?}");
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n >= 41), "{seen:?}");
+    }
+}
+
+/// The pin's `conditions_on_both_ways_with_curves_inside` (#23840): five u-curves and two
+/// v-curves of the flat square [0, 10]^2, the first of each held G1 against the plane z = 0.
+/// The u-curves put breaks inside the v-direction's interpolation, which the weighted fit
+/// takes with its other breaks. The surface is the plane.
+#[test]
+fn conditions_on_both_ways_with_curves_inside() {
+    let below = bilinear(
+        [0.0, -10.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [10.0, -10.0, 0.0],
+        [10.0, 0.0, 0.0],
+    );
+    let left = bilinear(
+        [-10.0, 0.0, 0.0],
+        [-10.0, 10.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+    );
+    let mut us = vec![held(&below, p(5.0, 0.0, 0.0), EndOrder::G1)];
+    for y in [2.5, 5.0, 7.5, 10.0] {
+        us.push(pts(&[(0.0, y, 0.0), (10.0, y, 0.0)]));
+    }
+    let vs = [
+        held(&left, p(0.0, 5.0, 0.0), EndOrder::G1),
+        pts(&[(10.0, 0.0, 0.0), (10.0, 10.0, 0.0)]),
+    ];
+    let made = held_network(&us, &vs);
+    let f = made.body.face(made.faces).unwrap();
+    let s = f.surface();
+    for i in 0..=10 {
+        for j in 0..=10 {
+            let q = s.point(scx_num::vector2d::Point2::new(
+                f64::from(i) / 10.0,
+                f64::from(j) / 10.0,
+            ));
+            assert!(q.z.abs() < 1e-9, "{q:?} off the plane");
+        }
+    }
 }

@@ -63,8 +63,8 @@ pub use delete::{
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
-    AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, PLANE_ACROSS_PULL,
-    PULL_ACROSS_PLANE, draft_faces,
+    AXIS_ALONG_PULL, DraftRefusal, DraftUnsupported, Drafted, HINGE_CONDITION, MissedWall,
+    PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, draft_faces, missed_wall,
 };
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,

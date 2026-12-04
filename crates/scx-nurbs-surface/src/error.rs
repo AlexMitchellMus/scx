@@ -356,8 +356,35 @@ pub enum ExtendCause {
     /// The rational G2 correction's least squares system has dependent columns.
     Correction,
     /// The long extension's two-step split went past
-    /// [`MAX_EXTEND_DEPTH`](crate::MAX_EXTEND_DEPTH).
+    /// [`MAX_EXTEND_DEPTH`](crate::MAX_EXTEND_DEPTH), or a mirror extension needs more steps
+    /// than [`MAX_MIRROR_STEPS`](crate::MAX_MIRROR_STEPS).
     TooDeep,
+    /// The net is of degree 0 along the extended direction, or its rows have no more points
+    /// than the degree ([`SideRows::of`](crate::SideRows::of)).
+    NetTooSmall,
+    /// The side's end knot is not `p + 1` times.
+    NotClamped,
+    /// The step past the side is not finite and positive.
+    NotPositive {
+        /// The step asked for.
+        step: f64,
+    },
+    /// The step is shorter than the side's end knot can carry
+    /// ([`SideRows::least_step`](crate::SideRows::least_step)).
+    BelowLeastStep {
+        /// The step asked for.
+        step: f64,
+        /// The least step.
+        least: f64,
+    },
+    /// A mirror step would leave a remainder shorter than a least step, and the ask cannot
+    /// be split around it.
+    Sliver {
+        /// The step reached before it, which can be asked for.
+        reached: f64,
+    },
+    /// The Ruled product form needs knots clamped across the side.
+    AcrossNotClamped,
 }
 
 impl ExtendCause {
@@ -366,7 +393,14 @@ impl ExtendCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NotPast { .. } | Self::FlatLeg { .. } => ErrorKind::Refused,
+            Self::NotPast { .. }
+            | Self::FlatLeg { .. }
+            | Self::NetTooSmall
+            | Self::NotClamped
+            | Self::NotPositive { .. }
+            | Self::BelowLeastStep { .. }
+            | Self::Sliver { .. }
+            | Self::AcrossNotClamped => ErrorKind::Refused,
             Self::Correction | Self::TooDeep => ErrorKind::Unsupported,
         }
     }
@@ -379,6 +413,12 @@ impl ExtendCause {
             Self::FlatLeg { .. } => "extension_flat_leg",
             Self::Correction => "extension_correction_unsolved",
             Self::TooDeep => "extension_too_deep",
+            Self::NetTooSmall => "extension_net_too_small",
+            Self::NotClamped => "extension_side_not_clamped",
+            Self::NotPositive { .. } => "extension_step_not_positive",
+            Self::BelowLeastStep { .. } => "extension_below_least_step",
+            Self::Sliver { .. } => "extension_sliver",
+            Self::AcrossNotClamped => "extension_across_not_clamped",
         }
     }
 }
@@ -390,6 +430,20 @@ impl fmt::Display for ExtendCause {
             Self::FlatLeg { line } => write!(f, "line {line} has a first leg of no length"),
             Self::Correction => f.write_str("the rational G2 correction cannot be solved"),
             Self::TooDeep => f.write_str("the extension needs too many steps"),
+            Self::NetTooSmall => f.write_str("the net is too small to extend"),
+            Self::NotClamped => f.write_str("the side's end knot is not clamped"),
+            Self::NotPositive { step } => write!(f, "the step {step} is not finite and positive"),
+            Self::BelowLeastStep { step, least } => {
+                write!(
+                    f,
+                    "the step {step} is shorter than the side's least step {least}"
+                )
+            }
+            Self::Sliver { reached } => write!(
+                f,
+                "the extension would end in a sliver span; a step of {reached} is reached"
+            ),
+            Self::AcrossNotClamped => f.write_str("the knots across the side are not clamped"),
         }
     }
 }
@@ -995,6 +1049,33 @@ mod tests {
             NurbsSurfaceError::Extension {
                 side: Boundary::VMax,
                 cause: ExtendCause::TooDeep,
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::NetTooSmall,
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::NotClamped,
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::NotPositive { step: -1.0 },
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::BelowLeastStep {
+                    step: 1e-12,
+                    least: 1e-11,
+                },
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::Sliver { reached: 0.5 },
+            },
+            NurbsSurfaceError::Extension {
+                side: Boundary::UMax,
+                cause: ExtendCause::AcrossNotClamped,
             },
         ]
     }

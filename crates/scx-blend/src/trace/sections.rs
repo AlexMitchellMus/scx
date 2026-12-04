@@ -141,7 +141,7 @@ pub(crate) fn chords_at(
 }
 
 /// The share of the tolerance that may be left of an unproved section's system.
-const SETTLED: f64 = 1e-3;
+pub(crate) const SETTLED: f64 = 1e-3;
 
 impl Rolling<'_> {
     /// The unproved section at `t`; `None` where it does not settle or a foot of it is off
