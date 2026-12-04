@@ -12778,7 +12778,7 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows; 28 since group 12.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows; 28 since group 12; one fewer with group 14.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12797,14 +12797,14 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 | 11. A station on a tiny ellipse | chamfer slot 0-4 #25 | built since 12-04 ("PF901 group 11 as built"). It was `Station`, e23 at t=-0.2527, residual 0.069 | `fillet_exact/rational.rs:53, 1808` | `trace/centre.rs` | M | PF901 |
 | 12. A tangent bore's chamfer | 14283 #3 | built since 12-04 ("PF901 group 12 as built"). It was `RunOut`, e17 on f1 | `fillet_corner/topology/end_corners.rs:430 make_degenerate_corner_topology`, from `fillet_executive/session.rs:10244` (traced; `tangent_end_rib` is not reached) | trace.rs `march`, `closing` | M | PF901 |
 | 13. Chamfers that turn | 851 chamfer arc and top front 2 #3; 23831 chamfer #9 | `Turn` at v1; `Turn` at v2 | the traced mitre (inf); `fillet_geom/p5.rs:872, 906` | `turn.rs closes` | M each | 851: built, "PF901 group 13, 851 as built"; 23831: PF528 |
-| 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2439 c3_trace_start` | trace.rs `starts` | M to L | |
+| 14. Where a trace starts | 4365 #3 | `EndFaces` at v17, then `Unrolled Chain` | `fillet_solver/p4.rs:2290 c3_exact_by_class`, then `fillet_exact.rs:1852 calc_exact_fillet_geom` (traced; `c3_trace_start` is not reached) | trace.rs `starts`, closed.rs | built | PF901 group 14 as built |
 | 15. Loft rim | 12034 #0 | `Join(Cliff)`, v2 | a Turn at four corners (run) | plan.rs | built | PF901 group 15 as built |
 | 16. Mixed corner of order 2 | g2 mixed corner #0 | `Trace Procedural`, f8 | `blend_corner/setback.rs`, `blend_setback.rs` (run) | planar_fill.rs, corner.rs | built | PF901 group 16 as built |
 | Owned already | 4143 #3; 25210 #2 | `RibTrace`, e6 on f10, size 3.9; record refused at a surface's offset | the past-end trace; `two_offsets.rs:425` | trace/past_end.rs | | PF891 (4143 built 12-04); PF110 |
 
 PF822, PF823, PF824, PF830, PF857 and PF872 describe none of these refusals.
 
-**Solidcore's answers.** Five had no independent volume: 12034, 16654, 22151 (it has one since 12-04, "PF901 group 8 as built"), 4143 (likewise, "PF892 as built") and the g2 mixed corner. 4365 agrees only with an earlier trial build of ours. The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
+**Solidcore's answers.** Five had no independent volume: 12034, 16654, 22151 (it has one since 12-04, "PF901 group 8 as built"), 4143 (likewise, "PF892 as built") and the g2 mixed corner. 4365 agreed only with an earlier trial build of ours, and has one since 12-04 ("PF901 group 14 as built"). The other 20 agree with an independent volume, or lie in its bracket. The largest difference is the 14283 chamfer's 0.0027 mm³, 1e-5 of what it removes. The 23831 chamfer needed a closer look, and is settled below.
 
 ### The 23831 chamfer over the cove
 
@@ -14685,7 +14685,7 @@ Builder PF776, branch `pf776`. A check, no op changes: a face whose own edges cr
 
 **Sampled.** No site. Solidcore bugs: none.
 
-**Cost** (user instructions, the same binary but for the call; main 02a8c547a, whose kernel the loops pass does not touch).
+**Cost** (user instructions, the same binary but for the call; main 02a8c547a, whose kernel the loops pass does not touch). The overlap rule was changed after these figures were taken (from within the sum of the two allowances to within the wider one), and they were not taken again.
 
 | | Main | Branch, no call | One ask per body | The suites' call, reordered asks in |
 |---|---|---|---|---|
@@ -14973,3 +14973,42 @@ The circles move none of them. PF838's three mirrored basin copies, broken on ma
 | refused: `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges` | 195.388M | 195.387M |
 
 The corpus totals are main 536c5fb64 against the branch on it; the test programs and the single cases (one thread, the case's bodies read and its result checked included) are main 994910ffd against the branch merged with it. No case is newly built, so there is no new ratio to the pin's operation.
+
+## PF901 group 14 as built (2026-12-04)
+
+`4365-fillet-top-outline-chain-ending-at-boss#3` goes from refused (`Unrolled Chain`) to built.
+
+**Cause.** The plate's top outline is rounded 2, and a boss stands over one corner of it. On that corner's arc (edge 24) the ball's foot on the top is clear of the boss only over the first 12.8% of the arc from the join. A link's trace started at its middle, or a quarter in from a joined end, and all of those are under the boss.
+
+**The pin.** All 8 links go through `c3_exact_by_class` (`fillet_solver/p4.rs:2290`) to `calc_exact_fillet_geom` (`fillet_exact.rs:1852`), which reads the exact round at the chain's end sections. The inventory named `c3_trace_start`; a trace of the case shows it never runs.
+
+**Built, closed form only.**
+
+- `trace.rs` `starts`: after the middle and both quarter starts have failed, each joined end is a start. Every link that started before starts where it did.
+- `closed.rs` `on_join_edge`: at such a start a ball's foot is on its face's boundary, on the edge the chain runs on over. The foot is accepted there only if that edge leaves the join's vertex, is not the run's own, and passes within the zone, or its own recorded bound where that is larger. A foot on the boundary anywhere else, a free end included, is refused as before.
+- Where the closed form does not answer from a joined end, the run is refused as it was: there is no march from a join.
+
+**Why no march from the join.** A trial that marched from there built 4365 too. But it also gave a start to the links of 15 chamfer calls of `18823` (the window cases), which then ended in `trace_station` (t = 2.1419814, not proved). The pin builds 11 of the 15 and refuses 4 (`s1p75-top5p1`, `s1p8-top5p05`, `s1p9-top4p98`, `s1p95-top4p95`). scx builds those 11 by the crease trim, which needs the `StartsOutside` the trial took away.
+
+**Result.**
+
+| | scx | Pin | Independent |
+|---|---|---|---|
+| Volume | 26142.508375946 | 26142.508376 | 26142.508375946 |
+| Faces, edges, vertices | 21, @EV@ | 21, 50, 31 | |
+
+The independent volume uses no kernel output. The round ends on the boss's cylinder carried on below the top, so what it takes is its depth over the strip outside the boss's circle, integrated by Gauss and Legendre: 140.676931234 with 10, 20 and 40 nodes. `check` under `Scope::Full` finds nothing.
+
+**Reach.** In the fillets and blend_replay corpora 69 starts at a join are tried, all in fillets. One builds, edge 24 of this case, for 82 units of work. The other 68 end at once at 4 units each: 64 on edge 35 of the `18823` window cases, and 4 on edges 1, 23 (both ends) and 29 of other cases.
+
+@COST@
+
+**Tests.** `scx-blend/tests/chain_end_at_boss.rs`: both pick orders to the volume at 1e-8, with a clean full check and 8 new faces; the part turned and mirrored; and every sampled part on the boss's cylinder. `closed.rs` `a_first_foot_on_the_boundary_is_taken_at_a_join_only`: a foot 0.9 of the zone either side of the edge is accepted, 1.1 refused, and a free end or the other vertex in the same place refused. `t_fillets` `TRUTHS` has the volume. None removed.
+
+**Sampled.** 4365 is `sampled`, `owed=RibTrace`, and the new link is not why: its torus and both rails are closed forms. The records are where the rounds end on the boss's cylinder carried on below the top, which the code for such ends writes for 4369 too (PT15g, TB16):
+
+- The rib of edge 24's torus on that cylinder, and the rib of the last line's round on it. `geom.rs` marches a rib whose rail crossed past its end face, on the extended face.
+- The two continuation edges, where a side wall meets that cylinder. `insert.rs` `continuation` marches every pair but two planes. Both are straight lines here, and a closed form would do. Open, a row for it.
+- The vertices of the two ends owe `RailEnd`.
+
+Solidcore bugs: none.
