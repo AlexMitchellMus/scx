@@ -7,6 +7,7 @@ use scx_num::budget::Exhausted;
 use scx_num::error::{ErrorKind, NumError};
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
+use scx_nurbs_surface::coons::CoonsError;
 use scx_nurbs_surface::fit::SurfaceFitError;
 
 /// Why a Forms operation cannot answer.
@@ -29,6 +30,8 @@ pub enum FormsError {
     },
     /// The work budget ran out.
     Exhausted(Exhausted),
+    /// The shared Coons blend refused.
+    Coons(CoonsError),
     /// A NURBS surface could not be built or evaluated.
     Surface(NurbsSurfaceError),
     /// A NURBS curve or knot vector could not be built or evaluated.
@@ -47,6 +50,7 @@ impl FormsError {
             Self::Invalid { .. } => ErrorKind::Refused,
             Self::TooLarge { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Coons(e) => e.kind(),
             Self::Surface(e) => e.kind(),
             Self::Nurbs(e) => e.kind(),
             Self::Num(e) => e.kind(),
@@ -61,6 +65,7 @@ impl FormsError {
             Self::Invalid { .. } => "forms_invalid",
             Self::TooLarge { .. } => "forms_too_large",
             Self::Exhausted(_) => "forms_exhausted",
+            Self::Coons(_) => "forms_coons",
             Self::Surface(_) => "forms_surface",
             Self::Nurbs(_) => "forms_nurbs",
             Self::Num(_) => "forms_num",
@@ -75,6 +80,7 @@ impl fmt::Display for FormsError {
             Self::Invalid { op, why } => write!(f, "{op}: {why}"),
             Self::TooLarge { op } => write!(f, "{op}: the answer exceeds its size limit"),
             Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Coons(e) => write!(f, "{e}"),
             Self::Surface(e) => write!(f, "{e}"),
             Self::Nurbs(e) => write!(f, "{e}"),
             Self::Num(e) => write!(f, "{e}"),
@@ -86,6 +92,7 @@ impl fmt::Display for FormsError {
 impl std::error::Error for FormsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Coons(e) => Some(e),
             Self::Surface(e) => Some(e),
             Self::Nurbs(e) => Some(e),
             Self::Num(e) => Some(e),
@@ -98,6 +105,12 @@ impl std::error::Error for FormsError {
 impl From<Exhausted> for FormsError {
     fn from(e: Exhausted) -> Self {
         Self::Exhausted(e)
+    }
+}
+
+impl From<CoonsError> for FormsError {
+    fn from(e: CoonsError) -> Self {
+        Self::Coons(e)
     }
 }
 

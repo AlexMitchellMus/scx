@@ -20187,3 +20187,29 @@ Area port (Forms, PF858, research 92), slice 2. It adds the two NURBS helpers th
 **Cost.** Everything is new code; no existing caller reaches it.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## Forms port slice 3 as built (12-04): curves, subdivision and guide curves
+
+Area port (Forms, PF858, research 92), slice 3, on top of slice 2. It adds the curve-control geometry tests and their certified chord sampling, the Catmull–Clark step of an editable cage, and the exact Bézier pieces of native guide curves.
+
+**Crate.** `scx-forms` now also depends on scx-curve (guide curves take scx's `Curve` and its exact NURBS form). `FormsError` gains `Coons`, for the swept strip's net. The cage's private `unit` is now `curves::segment_direction`, with the same `1e-9` cut off.
+
+**Mapping.**
+- `geom::form_curves::*` (22 keys) -> `scx_forms::curves::<same>` (whole).
+  - `guide_frame` is a duplicate of `scx_num::affine_fit::frame` (the same `1e-9` cut off).
+  - Positions are `Point3`, the pin's `Transform` is `Affine`, a fitted station is evaluated on a `NurbsSurface`, and a swept strip trims a `NurbsCurve` into a `NurbsSurface`.
+- `geom::form_curves::sampling::{chord_samples, Span::bezier, euclidean, point, near_chord} -> scx_forms::curves::{chord_samples, sampling::<same>}` (whole). The spline is a `NurbsCurve`; the pin's outward `Interval` is `Ivl`.
+- `geom::form_subdivision::*` (14 keys) -> `scx_forms::subdivision::<same>` (whole). `bad` is replaced by the crate's `error::invalid`, and the budget refusals are `TooLarge`.
+- `eval::form_guide_curves::{source_curve, spline_record, restrict_spline, bezier_pieces} -> scx_forms::guide_curves::<same>` (whole). `spend` is replaced by a `Budget` charge (`curves::charge`), charged the pin's amounts.
+- Ops `form_curves::*` (23 keys), `form_subdivision::*` (13) and `form_guide_curves::source_curve`: not needed. They convert record types. Their guards are checked again in the kernel ports:
+  - the rim phase's 256 edges (`MAX_RIM`);
+  - the step's point and face budget;
+  - the trim wall's `2..=1_000_000` stations;
+  - the guide source's `MAX_CONTROLS`.
+  scx's `Curve` has no procedural intersection kind, so the ops refusal of one has nothing to refuse.
+
+**Tests.** All of the pin's tests are ported: curves 5, sampling 2, subdivision 6, guide curves 1. One is new: a swept strip's rows are the two translated copies. The subdivision fixture builds its cube with `cage::build`. Removed: none.
+
+**Cost.** Everything is new code; no existing caller reaches it.
+
+**Sampled.** None. **Solidcore bugs.** None.
