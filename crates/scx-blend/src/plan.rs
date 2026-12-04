@@ -578,7 +578,11 @@ fn joins_read(
     if !unlinked || !linked.iter().any(|&l| l) {
         return Ok(Vec::new());
     }
-    let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
+    // only the linked ends are read: the others take nothing
+    let skip = [0, 1].map(|end| {
+        bridged.get(end).copied().unwrap_or(false) || !linked.get(end).copied().unwrap_or(false)
+    });
+    let ls = match crate::leave::leaves_in(body, run, true, skip, budget, stop) {
         Ok(ls) => ls,
         Err(TraceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => return Err(PlanError::Stopped),
