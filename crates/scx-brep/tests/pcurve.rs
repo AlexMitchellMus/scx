@@ -1391,7 +1391,7 @@ fn a_fitted_spline_near_its_surface_is_proved_there() {
     let Between::Within(d) = got else {
         panic!("{got:?}")
     };
-    assert!((off..off + zone.mm() / 32.0).contains(&d.mm()), "{d:?}");
+    assert!((off..=zone.mm()).contains(&d.mm()), "{d:?}");
 }
 
 /// A spline that neither proof decides owes [`Owed::CurveOnSurface`]: a rosette of 400 waves

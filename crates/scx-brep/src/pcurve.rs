@@ -1190,7 +1190,11 @@ pub fn between_samples(
     });
     // a search that finds it past the fine distance ends there, its upper end anywhere
     if gap.is_some_and(|g| g.lower() > fine && g.lower() <= reach && g.upper() > reach) {
-        gap = search(Aim::Width(width)).or(gap);
+        gap = search(Aim::Decide {
+            allowance: reach,
+            width,
+        })
+        .or(gap);
     }
     match gap {
         Some(gap) => match judge(gap.upper()) {
