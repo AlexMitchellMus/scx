@@ -23525,3 +23525,20 @@ Sampled: none. Solidcore bugs: none.
   - Conic round (scx-blend): rails G1, G2 refuted.
 - **Removed test.** `tangent_edge::continuity_still_waits_for_a_nurbs_face` proved continuity refused a NURBS face; it no longer does.
 - **Ledger.** 10 worklist keys moved. Slice 11's targets were renamed: `normal_at`/`normal_over` became `read_at`/`read_over` + `normal`.
+
+## brep port slice 14 as built (2026-12-05): radial sectors, blend edge uses and the straight search, checked against scx (ledger only)
+
+This slice changes no code. It checks 44 `partial` brep keys against the scx code that took over their behaviour, and marks each `ported` or `replaced` with the function that now does it. The coordinator ruled the two ledger fixes below OK.
+
+- **Straight direction search (22 keys, `prism::measure`).** `straight_candidates`, `inside`, `lean`, `accepted`, `canonical` and the rest of the search were ported one for one in `scx_bodyq::straight::search` (PF14, #22066). `face_run` and `straying_scale` were ported in `scx_bodyq::straight`. The ledger pointed them at `recognize::prism::prism_section` by mistake. `face_straying` is not dead code: the pin's blend `run_out` calls it. It moves from `not-needed` to `ported`. scx also proves an extrusion straight along its direction, where the pin returns `None`.
+- **Radial sectors (10 keys, `topology::edge`).** These are `find_radial_sector` (and its `_between` and `_of_curve` forms), the linked-list edits `insert_after`, `on_a_list`, `add_oriented_eu_pair`, `reset_primary_edgeuse` and `insert_manifold_edge_end`, `number_face_occurances` and `orient_edge_sequence`. The pin finds the sector for one new edge use at a time, by binormals and then step-offs, and splices it into a linked list that has a primary use. scx writes an edge's radial order whole, as a list of fins (`Draft::adjacency_mut`). `scx_boolean::pinch::order_fins` orders the fins by their leaving directions `σ N × T`; tangent faces are ordered by their bends (BO22). `scx_brep::check::radial::order` then checks the order. A chain is not oriented by reversing edges: each `Link` records the direction it runs.
+- **Blend edge use (4 keys).** `blend_edgeuse` and its `_unless` and `_or_why` forms, and `shell_step_off_status`, are replaced by `scx_blend::chain::sides` (the knife-edge rule, which the pin calls `sector_sides`). It refuses `NotTwoFaces`, `Smooth` and `Osculating` by name. Two differences from the pin:
+  - scx reads the faces at the edge's middle, not at 0.34.
+  - scx treats faces as tangent only when they are tangent to rounding. The pin also refuses a crease under the 89.5° `CREASE_ANGLE` as tangent. scx rounds such a crease. A crease under half a degree is a real edge (truth over pin), and its round is checked like any other.
+- **Edge-use binormals and step-offs (10 keys, `topology::edgeuse::p2`, `p3`).** These are `evaluate_binormal`, `evaluate_binormal_uv`, the step-off family, `is_convex_radial_sector`, `is_tangent_sector` and `calc_sector_angle`. scx reads the leaving direction and normal at the edge (`scx_blend::chain::read`). Where faces are tangent it reads their normal curvatures, so it needs no point stepped off into the face. Tangent and sharp sectors in the checker are `scx_check::radial`'s.
+
+Left in these files: `whole_turn_seam` (PF80). In `edgeuse::p2`: `surface_global_point_solve`, `is_edgeuse_side_in_surface` and `has_dog_leg_near_pole`. In `edgeuse::p3`: the normalized-evaluate family and the drop-curve helpers. Those last two groups go with vertex uses and pcurves, the next slice.
+
+No tests were added or removed.
+
+Sampled: none. Solidcore bugs: none.
