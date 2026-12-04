@@ -217,6 +217,17 @@ fn an_edge_tube_is_asked_outside_full_only() {
     let f = found(&b, Scope::Full);
     assert!(tubes(&f).is_empty());
     assert!(f.list.iter().any(|x| matches!(x, Finding::WideEdge { .. })));
+    // Faces that far off are undecided at once, not cut until the pieces run out (PF87).
+    let cut = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::FacesCross {
+                why: Why::Exhausted,
+                ..
+            }
+        )
+    };
+    assert!(!f.undecided.iter().any(cut), "{:?}", f.undecided);
 }
 
 /// A search whose share of the budget runs out is undecided with why, never passed or

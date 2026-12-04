@@ -66,7 +66,7 @@ use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
     LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
 };
-use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
+use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -154,10 +154,11 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///
 /// Before the faces are offset, the seam of each face that wraps about its axis is turned
 /// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
-/// research 80 `SE1b`). Where a seam's end is then passed by its rim's next vertex (a notch
-/// beside the seam, grown over it), the shell is tried once more with the seams turned clear
-/// of the features of their rims too; the first refusal stands if that one is refused as
-/// well.
+/// research 80 `SE1b`). Where that is refused and a seam's end may be the cause (the rim's
+/// next vertex passes it, or the faces of its wrapping face no longer close or have no
+/// section: a notch beside the seam, or under it), the shell is tried once more with the
+/// seams turned clear of the features of their rims too; the first refusal stands if that one
+/// is refused as well. A face kept whose seam ended on a feature keeps its turned seam.
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -180,20 +181,39 @@ pub fn shell(
         }
     };
     let refusal = match on(crate::seams::clear(body, cx), cx) {
-        Err(
-            e @ OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::SeamPassed { .. },
-            ))),
-        ) => e,
+        Err(e) if seam_may_cause(body, &e, |_| true) => e,
         done => return done,
     };
-    let Some(cleared) = crate::seams::clear_features(body, cx) else {
+    let Some(cleared) = crate::seams::clear_features(body, cx)
+        .filter(|c| seam_may_cause(body, &refusal, |f| c.moved_end(f)))
+    else {
         return Err(refusal);
     };
     match on(Some(cleared), cx) {
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
         Err(_) => Err(refusal),
         done => done,
+    }
+}
+
+/// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its
+/// rim, or faces that no longer close or an edge with no section, where a wrapping face
+/// that `turns` is named or bounds the edge.
+fn seam_may_cause(body: &Brep, refusal: &OffsetError, turns: impl Fn(FaceId) -> bool) -> bool {
+    let wraps = |f: FaceId| turns(f) && body.face(f).is_some_and(crate::seams::wraps);
+    match refusal {
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::SeamPassed { .. },
+        ))) => true,
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) => {
+            faces.iter().any(|&f| wraps(f))
+        }
+        OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
+            ReplaceUnsupported::Section { edge, .. },
+        ))) => body
+            .edge(*edge)
+            .is_some_and(|e| e.fins().any(|fin| wraps(fin.face))),
+        _ => false,
     }
 }
 
