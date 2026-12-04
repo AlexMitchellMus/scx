@@ -1228,16 +1228,26 @@ impl<'a> Search<'a> {
     }
 
     /// A tight box about the foot in `y` of the point at `t`, from `hint`.
+    ///
+    /// Where the curve's feet run along a parameter line, `y` is as narrow there as its
+    /// rounding, and no proof closes inside it. The last try is over `y` and the box about
+    /// Newton's foot together: the one foot in that is the one in `y`.
     fn foot_at(&self, job: &Job, y: [Ivl; 2], t: f64, hint: [f64; 2]) -> Option<[Ivl; 2]> {
         let ts = Ivl::from(t);
-        let tight = self.newton_foot(job, t, hint).and_then(|r| {
-            let b = r.map(|x| {
+        let about = self.newton_foot(job, t, hint).map(|r| {
+            r.map(|x| {
                 let pad = 1e-9 * (1.0 + x.abs());
                 Ivl::new(x - pad, x + pad)
-            });
-            within(&b, &y).then(|| self.foot_over(job, b, ts)).flatten()
+            })
         });
-        tight.or_else(|| self.foot_tight(job, y, ts))
+        about
+            .filter(|b| within(b, &y))
+            .and_then(|b| self.foot_over(job, b, ts))
+            .or_else(|| self.foot_tight(job, y, ts))
+            .or_else(|| {
+                let ([bu, bv], [yu, yv]) = (about?, y);
+                self.foot_over(job, [bu.hull(yu), bv.hull(yv)], ts)
+            })
     }
 
     /// Newton's foot of the curve's point at `t` on the patch's polynomial, from `hint`.

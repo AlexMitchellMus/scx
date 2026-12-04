@@ -16,6 +16,7 @@ mod pair;
 mod rails;
 mod section;
 mod sheet;
+mod slab;
 mod space;
 mod spiral;
 mod two_rails;

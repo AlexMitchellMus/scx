@@ -164,6 +164,9 @@ use super::zeros::{
 use crate::analytic::Overlap;
 use crate::error::SsiError;
 
+/// The Newton steps that put a clip point on the intersection ([`Out::on_rim`]).
+const RIM_STEPS: usize = 6;
+
 /// The steps of the bisection that places a clip point on a chord.
 const CLIP_STEPS: usize = 40;
 
@@ -1108,6 +1111,11 @@ impl Out<'_> {
     /// within the ends' bound plus the sag, as the chord was. Its bound as the ends' plus the
     /// sag counted the sag twice once its span added the sag again (as the seam cut's did),
     /// which passed the bar by a rounding once the arcs were spaced to it (`QK3a`).
+    ///
+    /// It is then moved onto the intersection where Newton settles within the sag of the
+    /// chord (`PF770`). Left on the chord it is off the curve by up to the sag, and where the
+    /// cut falls just past a vertex that error over the short span turns the curve's slope
+    /// there: a blend along the edge read the bent span as a fold.
     fn clip(
         &self,
         a: &Placed,
@@ -1132,15 +1140,89 @@ impl Out<'_> {
         }
         let d = b.p - a.p;
         let dd = d.dot(d);
-        let t = if dd > 0.0 {
-            ((best.p - a.p).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
+        let off = |p: Point3| {
+            let t = if dd > 0.0 {
+                ((p - a.p).dot(d) / dd).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (p - (a.p + d * t)).length()
         };
-        let off = (best.p - (a.p + d * t)).length();
+        if let Some(on) = self.on_rim(&best)
+            && off(on.p) <= sag
+        {
+            best = on;
+        }
         let reach = a.p.max_dimension().max(b.p.max_dimension());
-        best.err = up(a.err.max(b.err) + up(off + gamma(16) * reach)).min(err);
+        best.err = up(a.err.max(b.err) + up(off(best.p) + gamma(16) * reach)).min(err);
         Ok(best)
+    }
+
+    /// The point of the intersection by `from`, a point of the net side, on the side of the
+    /// field side's extent that its foot is nearest: Newton on `S_net(uv) = S_field(q)`, that
+    /// side's coordinate of `q` kept. `None` where Newton does not settle to rounding inside
+    /// both extents.
+    ///
+    /// The side is read from `from`'s own foot: an outside point's foot on a closed surface
+    /// may be clamped to the far side of the extent.
+    fn on_rim(&self, from: &Placed) -> Option<Placed> {
+        let e = self.fe;
+        let (fixed, at) = [
+            (0, e.x_min(), from.q.x),
+            (0, e.x_max(), from.q.x),
+            (1, e.y_min(), from.q.y),
+            (1, e.y_max(), from.q.y),
+        ]
+        .into_iter()
+        .min_by(|l, r| (l.1 - l.2).abs().total_cmp(&(r.1 - r.2).abs()))
+        .map(|(fixed, at, _)| (fixed, at))?;
+        let mut uv = from.uv;
+        let mut q = from.q;
+        if fixed == 0 {
+            q.x = at;
+        } else {
+            q.y = at;
+        }
+        for _ in 0..RIM_STEPS {
+            let (n, f) = (
+                self.ns.jet::<1>(uv, [Approach::Above; 2]),
+                self.fs.jet::<1>(q, [Approach::Above; 2]),
+            );
+            let (p, r) = (self.ns.point(uv), self.fs.point(q));
+            let gap = r - p;
+            if gap.length() <= SLIVER * f64::EPSILON * p.max_dimension().max(1.0) {
+                return (self.ne.contains_point(uv, 0.0) && e.contains_point(q, 0.0)).then_some(
+                    Placed {
+                        uv,
+                        p,
+                        q,
+                        residual: gap.length(),
+                        ..*from
+                    },
+                );
+            }
+            let (su, sv) = (n.get(1, 0)?, n.get(0, 1)?);
+            let w = if fixed == 0 {
+                f.get(0, 1)?
+            } else {
+                f.get(1, 0)?
+            };
+            // su du + sv dv - w dq = gap, by Cramer's rule.
+            let det = su.dot(sv.cross(-w));
+            let du = gap.dot(sv.cross(-w)) / det;
+            let dv = su.dot(gap.cross(-w)) / det;
+            let dq = su.dot(sv.cross(gap)) / det;
+            if !(du.is_finite() && dv.is_finite() && dq.is_finite()) {
+                return None;
+            }
+            uv = Point2::new(uv.x + du, uv.y + dv);
+            if fixed == 0 {
+                q.y += dq;
+            } else {
+                q.x += dq;
+            }
+        }
+        None
     }
 }
 

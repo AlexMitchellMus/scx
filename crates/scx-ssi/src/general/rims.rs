@@ -371,10 +371,11 @@ impl Work<'_> {
         let mut decided = true;
         for hit in hits {
             let found = match hit {
-                CurveSurfaceHit::Point { t, uv, contact, .. } => {
-                    self.point(&rim, t, uv, contact);
-                    Ok(())
+                CurveSurfaceHit::Point { t, uv, contact, .. } => match contact {
+                    Contact::Crossing => Ok((t, uv)),
+                    Contact::Tangent => self.settled(&rim, t, uv),
                 }
+                .map(|(t, uv)| self.point(&rim, t, uv, contact)),
                 CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => self.stretch(&rim, t),
                 CurveSurfaceHit::Overlap { t } => self.short(&rim, t),
             };
@@ -426,6 +427,36 @@ impl Work<'_> {
         if !self.out.points.iter().any(same) {
             self.out.points.push(p);
         }
+    }
+
+    /// A touching point moved to where the side runs along the other patch. The search gives
+    /// any point of the range within the tolerance, so one as far off as the tolerance's root
+    /// times the radius the two part with, where the side is not yet tangent. Newton on the
+    /// side's slope over the other patch, kept as long as it stays within the tolerance.
+    fn settled(&mut self, rim: &Rim, t: f64, uv: Point2) -> Result<(f64, Point2), Cut> {
+        let (mut t, mut uv) = (t, uv);
+        for _ in 0..REFINE {
+            let c = rim.curve.jet::<2>(t, Approach::Above);
+            let [along, bend] = c.d;
+            let sides = [Approach::Above; 2];
+            let (Some(n), Some(k)) = (
+                normal(rim.other.s, uv),
+                rim.other.s.normal_curvature(uv, sides, along),
+            ) else {
+                break;
+            };
+            let step = along.dot(n) / (bend.dot(n) - k.along * along.dot(along));
+            let next = rim.ivl.clamp_value(t - step);
+            if !next.is_finite() || (next - t).abs() <= EFF_ZERO * rim.ivl.length() {
+                break;
+            }
+            let (at, gap) = self.foot(rim.other, rim.curve.point(next))?;
+            if gap > self.tol {
+                break;
+            }
+            (t, uv) = (next, at);
+        }
+        Ok((t, uv))
     }
 
     /// A range too short for a stretch, as the point of it nearest the other patch: from the

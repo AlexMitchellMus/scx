@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::math::UnitVec3;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -296,7 +297,7 @@ fn one_shape(s: [&Surface; 2], uv: [Point2; 2], tol: f64, angle: f64) -> bool {
     }
     let flip = if na.dot(nb) > 0.0 { 1.0 } else { -1.0 };
     let jet = a.jet::<1>(ua, [Approach::Above; 2]);
-    let unit = |d: Option<&Vec3>| d.and_then(|d| d.normalized()).map(|d| d.as_vec());
+    let unit = |d: Option<&Vec3>| d.and_then(|d| d.normalized()).map(UnitVec3::as_vec);
     let (Some(du), Some(dv)) = (unit(jet.get(1, 0).as_ref()), unit(jet.get(0, 1).as_ref())) else {
         return false;
     };

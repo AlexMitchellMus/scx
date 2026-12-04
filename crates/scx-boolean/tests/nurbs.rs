@@ -14,10 +14,11 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -567,9 +568,20 @@ fn curved_walls_that_coincide_over_part_of_each() {
                 let got = run(p, q, op, doc)
                     .map_err(|e| format!("{e:?}"))
                     .and_then(|x| {
+                        // nothing to check, and nothing that could owe
+                        if x.faces().next().is_none() {
+                            return Ok(0.0);
+                        }
                         let (settings, stop) = (Settings::new(), Stop::new());
                         let mut scratch = Scratch::new();
                         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let owed = scx_brep::op::sampled_warnings(&x);
+                        let region = WarningKind::Sampled {
+                            owed: Owed::CoincidentPatches,
+                        };
+                        if !owed.iter().any(|w| w.kind == region) {
+                            return Err(format!("owes {owed:?}"));
+                        }
                         scx_check::contract(&x, &mut cx, scx_check::Contacts::Refused)
                             .map_err(|e| format!("contract: {e:?}"))?;
                         if name == "within the height" && !same && op == BooleanOp::Union {
@@ -591,4 +603,45 @@ fn curved_walls_that_coincide_over_part_of_each() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet
+/// along two whole sides and run on into each other there. No proof answers that pair, the
+/// pin's boundary-curve step does, and the union owes that step's proof where it can be seen,
+/// though no section of the pair is left to carry it.
+#[test]
+fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve() {
+    let doc = Document::default();
+    for turn in [0.0_f64, 0.6131] {
+        let (s, c) = fmath::sin_cos(turn);
+        let drum = cyl([0.0; 3], Z, [-s, c, 0.0], 5.0, 10.0, doc);
+        let half = |sign: f64| {
+            let x = [sign * c, sign * s, 0.0];
+            let o = [8.0 * sign * s, -8.0 * sign * c, -1.0];
+            let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
+                .unwrap()
+                .body;
+            curved(&run(&drum, &block, BooleanOp::Intersect, doc).unwrap())
+        };
+        let (p, q) = (half(1.0), half(-1.0));
+        for (a, b) in [(&p, &q), (&q, &p)] {
+            let got = run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+            let v = volume(&got).unwrap();
+            let want = 250.0 * PI;
+            assert!((v - want).abs() <= 1e-8 * want, "{turn}: {v} want {want}");
+            let owed: Vec<_> = scx_brep::op::sampled_warnings(&got)
+                .iter()
+                .map(|w| w.kind)
+                .collect();
+            let boundary = WarningKind::Sampled {
+                owed: Owed::BoundaryCurve,
+            };
+            assert!(owed.contains(&boundary), "{turn}: {owed:?}");
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{turn}: {:?}", found.list);
+        }
+    }
 }

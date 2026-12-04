@@ -310,6 +310,39 @@ It is the slot and the path of the chamfer above, and the same ideas apply.
 
 **Follow-up:** PF929, as above. The measurements are in research 88, "PF900 as built".
 
+### A chamfer on a hole's rim that runs over a rounded edge (PF770, 2026-12-04)
+
+A block with a rounded edge, a hole from above, and the hole's rim chamfered where it runs over the round
+(solidcore's #24797). The hole stands 40 or 45 from the side. Instructions of the one blend call, user mode, one
+core. To measure again: `a_holes_rim_40_from_a_rounded_edges_side_is_chamfered` and its neighbour for 45, in
+`scx-offset`'s tests (`--ignored`), less the same test without the chamfer.
+
+| Case | solidcore | scx | Ratio | Before |
+|---|---|---|---|---|
+| the hole 40 from the side | 8.18G | 318.1G | 38.9 | the same on main |
+| the hole 45 from the side | 6.64G | 218.1G | 32.8 | refused (`Trace Folds`) |
+
+**Where the time goes.** Measured with the hole at 45 only (3,073 samples of the test with their call stacks), as
+parts of the blend call:
+
+| Stage | Share |
+|---|---|
+| the two rails' pcurves on their cylinders, proved to lie on the rails (`geom::within`, `fitted_pcurve_gap`) | 50% |
+| the net, built | 12% |
+| the net's certificate | 11% |
+| the march | 22% |
+| the rest | 5% |
+
+Each rail is proved once, against 5e-6. The test's full check then proves the same gaps again, which the table
+leaves out.
+
+**Ideas left.** On a NURBS support the proof bounds a fit's gap in closed form first (`compose`). On a cylinder it
+goes straight to the search over interval jets. A closed form there, for a cubic pcurve on a cylinder, cone or
+sphere, would close on the fit's own error as it does on a net (an estimate: not tried). PF755 is a cheaper
+certificate for the net, which is a ninth of the call here.
+
+**Follow-up:** PF927 for the pcurves' proof. The measurements are in research 88, "PF770 as built".
+
 ### Hollow elbows lofted through five and ten sections (PF524, 2026-12-04)
 
 Instructions of the operation alone, user mode, one pinned core. solidcore is 08ddd4cd09. "Before" is the
@@ -332,6 +365,22 @@ halved these.
 **Ideas left.** None has been tried: they start from a new profile.
 
 **Follow-up:** PF700. The measurements are in research 88, "PF524 as built".
+
+### A round on a tube joint with its cylinders' own splits (PF898, 2026-12-04)
+
+User instructions of one blend, one thread, release, as the difference of 21 blends and 1 in one process.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#20` | 0.64G | 1.43G, refused | 12.40G, built | 19.3 |
+
+**Where the time goes.** A profile of the whole call, with its checks and volume, is mostly interval arithmetic and the
+series of the round's net (`scx_surface::blend::net`): the net's interval proof is the cause.
+Taking the splits out is not seen in the profile. It has not been split by stage.
+
+**Ideas left:** none tried.
+
+**Follow-up:** no row yet. The measurements are in research 88, "PF898 step 1 as built".
 
 ### A bar's rim chamfered alone, out at its round end (PF936, 2026-12-04)
 

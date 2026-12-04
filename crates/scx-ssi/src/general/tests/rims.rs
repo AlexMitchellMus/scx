@@ -26,27 +26,32 @@ use super::super::rims::{
 use super::{frame, mm, tpipe};
 use crate::SsiError;
 
-const TOL: f64 = 1e-6;
+pub(super) const TOL: f64 = 1e-6;
 
-type Patch = (Surface, Extent2d);
+pub(super) type Patch = (Surface, Extent2d);
 
-fn res() -> Resolution {
+pub(super) fn res() -> Resolution {
     Resolution::new(mm(TOL)).unwrap()
 }
 
-fn frames() -> [Frame; 2] {
+pub(super) fn frames() -> [Frame; 2] {
     [
         frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         frame([7.0, -3.0, 11.0], [1.0, 2.0, 3.0], [2.0, -1.0, 0.3]),
     ]
 }
 
-fn place(f: &Frame, p: [f64; 3]) -> Point3 {
+pub(super) fn place(f: &Frame, p: [f64; 3]) -> Point3 {
     f.origin() + *f.x() * p[0] + *f.y() * p[1] + *f.z() * p[2]
 }
 
 /// The biquadratic Bézier patch over `u` and `v` with control point `at(i, j)`.
-fn patch(f: &Frame, u: [f64; 2], v: [f64; 2], at: impl Fn(usize, usize) -> [f64; 3]) -> Patch {
+pub(super) fn patch(
+    f: &Frame,
+    u: [f64; 2],
+    v: [f64; 2],
+    at: impl Fn(usize, usize) -> [f64; 3],
+) -> Patch {
     let kv = |[a, b]: [f64; 2]| KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
     let points = (0..9)
         .map(|k| {
@@ -62,17 +67,17 @@ fn patch(f: &Frame, u: [f64; 2], v: [f64; 2], at: impl Fn(usize, usize) -> [f64;
 }
 
 /// The control value `i` of the line from `a` to `b`.
-fn line([a, b]: [f64; 2], i: usize) -> f64 {
+pub(super) fn line([a, b]: [f64; 2], i: usize) -> f64 {
     [a, 0.5 * (a + b), b][i]
 }
 
 /// The flat patch over `x` and `y` at height `z`, its parameters the coordinates.
-fn floor(f: &Frame, x: [f64; 2], y: [f64; 2], z: f64) -> Patch {
+pub(super) fn floor(f: &Frame, x: [f64; 2], y: [f64; 2], z: f64) -> Patch {
     patch(f, x, y, |i, j| [line(x, i), line(y, j), z])
 }
 
 /// The upright patch over `x` and `z` at `y = 0`, its parameters the coordinates.
-fn wall(f: &Frame, x: [f64; 2], z: [f64; 2]) -> Patch {
+pub(super) fn wall(f: &Frame, x: [f64; 2], z: [f64; 2]) -> Patch {
     patch(f, x, z, |i, j| [line(x, i), 0.0, line(z, j)])
 }
 
@@ -142,7 +147,7 @@ fn holds(pair: [&Patch; 2], s: &Stretch) {
     }
 }
 
-fn near(p: Point3, q: Point3, tol: f64) -> bool {
+pub(super) fn near(p: Point3, q: Point3, tol: f64) -> bool {
     (p - q).length() <= tol
 }
 
