@@ -326,7 +326,7 @@ fn a_ledge_rounded_concave_first_refuses_its_convex_chain() {
             Err(InsertError::Corner {
                 kind: scx_blend::CornerKind::End(_),
                 ..
-            })
+            } | InsertError::EndFaces { .. })
         ),
         "{got:?}"
     );

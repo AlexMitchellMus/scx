@@ -524,27 +524,6 @@ pub(crate) fn rolls_on(
     continues(body, prev, next, Turns::of(body, size))
 }
 
-/// Whether edge `b` runs on from edge `a` at `v` ([`runs_on`]) only as a fitted edge's faces
-/// say ([`fitted_joint`]): their curves alone part there (row PF840).
-pub(crate) fn runs_on_by_fit(
-    body: &Brep,
-    a: EdgeId,
-    b: EdgeId,
-    v: VertexId,
-) -> Result<bool, TraceError> {
-    let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
-    let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
-    let prev = Link {
-        edge: a,
-        forward: ea.end().id() == v,
-    };
-    let next = Link {
-        edge: b,
-        forward: eb.start().id() == v,
-    };
-    Ok(joint(body, prev, next, Turns::of(body, None))? == Some(true))
-}
-
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
 /// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back.
 pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {

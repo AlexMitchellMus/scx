@@ -86,8 +86,7 @@ use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
-    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan,
-    PlanError, Rib,
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
 };
 use crate::{TraceEnd, TraceError};
 
@@ -505,18 +504,12 @@ pub fn classify(
                 via(event, SetbackWhy::Crowded)
             }
         }
-        CornerKind::End(kind @ EndKind::AtSmooth { edge }) => {
+        CornerKind::End(kind @ EndKind::AtSmooth { .. }) => {
             let event = CornerEvent::End(kind);
-            // where the edge runs on between two other faces, both supports end at `v`: the pin
-            // asks for no cap there (its `continuing_edges`) and ends the blend past the vertex.
-            // Those ends keep the cap of a plane round, and no more take one (row PF939)
-            let along = |e: EdgeId| match (faces_on(body, e), faces_on(body, edge)) {
-                (Some(a), Some(b)) => a.iter().any(|f| b.contains(f)),
-                _ => false,
-            };
+            // the edge run on into shares a face with the round's (the plan's, row PF982):
+            // the cap at the vertex
             match blended {
-                [e] if (along(*e) || (ball_round(plan, asks, *e) && plane_round(body, *e)))
-                    && cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
+                [e] if cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
                     && join_read(body, plan, v, *e) =>
                 {
                     CornerRoute::Built(event)
@@ -865,7 +858,7 @@ pub(crate) fn smooth_at(
 }
 
 /// Whether edge `e`'s two faces meet tangentially at its end `v`, to the pin's tangency.
-fn tangent_at(
+pub(crate) fn tangent_at(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
@@ -1969,42 +1962,28 @@ fn flush_with(body: &Brep, face: FaceId, n: Vec3) -> bool {
 /// vertex's edges; here that end is the cut of both faces, or the plane of the squarer one
 /// where neither side edge leaves the vertex in the other's end face
 /// ([`crate::free_cap::end_plane`], row `PF922`).
-pub(crate) fn caps_on_cliff_face(
-    body: &Brep,
-    plan: &Plan,
-    cap: &Cap,
-    size: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, TraceError> {
-    let (v, e) = (cap.vertex, cap.edge);
-    let (Some(corner), Some(bend)) = (plan.corner(v), bend_of(plan, e)) else {
-        return Ok(false);
+pub(crate) fn caps_on_cliff_face(body: &Brep, plan: &Plan, cap: &Cap) -> bool {
+    let Some(corner) = plan.corner(cap.vertex) else {
+        return false;
     };
     let supports = cap.spokes.map(|s| s.face);
     let Some((_, ends)) = two_end_faces(body, corner.others(), supports) else {
-        return Ok(false);
+        return false;
     };
-    let mut along = [false; 2];
-    for (slot, s) in along.iter_mut().zip(&cap.spokes) {
-        *slot = tangent_at(body, s.next, v, budget, stop)?
-            || match crate::plan::character(body, s.next, size, budget, stop) {
-                Ok(c) => c == crate::plan::Character::Sharp(bend),
-                Err(PlanError::Exhausted(x)) => return Err(x.into()),
-                Err(PlanError::Stopped) => return Err(TraceError::Stopped),
-                Err(_) => return Ok(false),
-            };
-    }
+    // the plan's reading of each side ([`crate::Corner::same_side`])
+    let [Some(a), Some(b)] = supports.map(|s| corner.same_side(s)) else {
+        return false;
+    };
     let Surface::Plane(p) = &cap.plane else {
-        return Ok(false);
+        return false;
     };
     let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
     let [f, g] = ends;
-    Ok(match along {
+    match [a, b] {
         [true, false] => flush_with(body, g, n),
         [false, true] => flush_with(body, f, n),
         _ => false,
-    })
+    }
 }
 
 /// How a cap's spoke finds its support's next edge at the vertex.

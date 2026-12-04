@@ -1316,18 +1316,7 @@ fn ready(
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923)
                     Some(cap) if cap.on.is_none() && chained(v, end) => {
-                        crate::corner::caps_on_cliff_face(
-                            body,
-                            plan,
-                            &cap,
-                            blend.size().length().mm(),
-                            budget,
-                            stop,
-                        )
-                        .map_err(|cause| match cause {
-                            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-                            _ => GeomError::Stopped,
-                        })?
+                        crate::corner::caps_on_cliff_face(body, plan, &cap)
                     }
                     cap => cap.is_some(),
                 }
@@ -3112,14 +3101,14 @@ impl Ctx<'_> {
                 .min(0.5 * (period - interval.length()).max(0.0)),
             _ => interval.length(),
         };
-        // where `x` runs on from the round's edge as a fitted edge's faces say (row PF840),
-        // the round touches both end faces' surfaces along the corner and crosses `x`'s line
-        // on both its sides. The faces are past the corner, so the cuts meet there: never
-        // behind it
+        // where `x` runs on smoothly from the round's edge (row PF982, as the pin's End cut by
+        // both end faces), the round touches both end faces' surfaces along the corner and
+        // crosses `x`'s line on both sides of the vertex. The faces lie past the corner, so the
+        // cuts meet there, never behind it
         let [s, t] = shared.ends();
         let smooth = |v: VertexId| {
             self.body.edge(e).is_some_and(|y| y.ends().contains(&v))
-                && matches!(crate::chain::runs_on_by_fit(self.body, e, x, v), Ok(true))
+                && matches!(crate::chain::runs_on(self.body, e, x, v), Ok(true))
         };
         let back = if smooth(s) { 0.0 } else { reach };
         let on = if smooth(t) { 0.0 } else { reach };
