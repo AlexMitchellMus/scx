@@ -633,9 +633,7 @@ fn judge(
             // no longer than the coincidence near a corner is within it of the edge across
             // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
             // line's end and the arc it meets there).
-            let both = |e: EdgeId| {
-                matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e))
-            };
+            let both = |e: EdgeId| matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e));
             let nearest = held
                 .iter()
                 .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
@@ -2720,9 +2718,10 @@ fn sections(
         // that reach of the one, and the piece is that point (`PF983`: a point a zone off a
         // wall cuts a section across it where the point beside it does).
         if let [Some(_), Some(_)] = ends
-            && at.into_iter().flatten().any(|p| {
-                curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
-            })
+            && at
+                .into_iter()
+                .flatten()
+                .any(|p| curve.stays_within(t.min(), t.max(), p.at, reach + p.gap))
         {
             continue;
         }

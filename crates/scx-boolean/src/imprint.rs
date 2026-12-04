@@ -1071,19 +1071,25 @@ impl Build<'_> {
         let mut loops: Vec<Vec<(Piece, Sense, &EdgeUse)>> = Vec::with_capacity(rec.loops.len());
         let mut changed = side == Side::B;
         let mut shared = false;
-        // Each draft vertex a use starts at, and whether it starts one inside an operand edge
-        // (a cut point): two uses starting at a cut point make a loop that passes it twice.
-        let mut starts: BTreeMap<VertexId, (usize, bool)> = BTreeMap::new();
+        // With no cut, each draft vertex a use's piece starts at, the operand edge, and
+        // whether the piece starts inside its edge (a cut point). Pieces of two edges starting
+        // at a cut point make a loop that passes it twice: a pinch. A seam's two uses pass
+        // their cut points twice by the one edge, and are no pinch.
+        let mut starts: Vec<(VertexId, EdgeId, bool)> = Vec::new();
         for l in &rec.loops {
             let mut out = Vec::with_capacity(l.uses.len());
             for u in &l.uses {
                 let ps = self.uses_of(side, u.edge, u.sense)?;
-                for (k, (p, _)) in ps.iter().enumerate() {
-                    if p.t.is_some() {
-                        let from = if u.sense == Sense::Forward { p.ends[0] } else { p.ends[1] };
-                        let e = starts.entry(from).or_default();
-                        e.0 += 1;
-                        e.1 |= k > 0;
+                if cuts.is_empty() {
+                    for (k, (p, _)) in ps.iter().enumerate() {
+                        if p.t.is_some() {
+                            let from = if u.sense == Sense::Forward {
+                                p.ends[0]
+                            } else {
+                                p.ends[1]
+                            };
+                            starts.push((from, u.edge, k > 0));
+                        }
                     }
                 }
                 changed |= ps.len() > 1 || ps.iter().any(|(p, _)| p.edge != u.edge);
@@ -1122,10 +1128,16 @@ impl Build<'_> {
                 }
             }
         }
-        let pinches: BTreeSet<VertexId> = starts
-            .into_iter()
-            .filter_map(|(v, (n, cut))| (n > 1 && cut).then_some(v))
-            .collect();
+        let mut pinches: BTreeSet<VertexId> = BTreeSet::new();
+        if starts.iter().any(|s| s.2) {
+            starts.sort_unstable();
+            for run in starts.chunk_by(|p, q| p.0 == q.0) {
+                let cut = run.iter().any(|s| s.2);
+                if cut && run.windows(2).any(|w| matches!(w, [p, q] if p.1 != q.1)) {
+                    pinches.extend(run.first().map(|s| s.0));
+                }
+            }
+        }
         let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
             let lr = if shared {
                 let seq: Vec<Vec<(EdgeId, Sense)>> = loops
