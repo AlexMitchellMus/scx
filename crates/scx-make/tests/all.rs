@@ -23,6 +23,7 @@ mod loft_connectors;
 mod loft_ends;
 mod loft_facing;
 mod loft_flat;
+mod loft_handles;
 mod loft_hull;
 mod loft_leave;
 mod loft_rails;

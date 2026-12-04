@@ -415,13 +415,7 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let (curves, walls) = match &joins {
-            Some(joins) => nurbs::runs(&placed, joins, apex, res)?,
-            None => (
-                nurbs::curves(&placed, apex)?,
-                placed.first().map_or(0, |p| p.pieces.len()),
-            ),
-        };
+        let (curves, walls) = nurbs::walled(&placed, joins.as_deref(), apex, res)?;
         let planes: Vec<SectionPlane> = placed
             .iter()
             .map(|p| (p.origin, Some(p.n)))
