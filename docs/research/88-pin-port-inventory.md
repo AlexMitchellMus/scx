@@ -21572,3 +21572,52 @@ face, S8075), `cut_at_crossings_refusing_touch` (partial), `crossed_again_apart`
 Tests added: `a_rib_thinner_than_two_walls_stays_solid`. Removed: none.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## offset port slice 5 as built (12-04): a face that closes on the way, on a curved body (PF875)
+
+The pin's `move_faces` moves the planes in passes. Where a face beside a moved plane closes
+short of the distance (`first_closing`, `closes_at`: a plane bounded by lines, between the
+moved plane and a parallel one, with its far edges beside no moved face), it moves the planes
+that far, the local operation squeezes the face out, and it moves the rest of the way on the
+body without it. scx built this only for all-plane bodies, through the winding-number offset
+(`planar::planar_offset`); on a body with a curved face it refused `TopologyChanges`.
+
+scx decides the same events up front (`scx_offset::passes`). A face closing at height `h`
+closes to the edge where the moved plane at `h` meets the face across its far edges. That is
+where the two meet once the closing face is deleted and its neighbours extended to close the
+gap (`scx_local::delete_faces`, a four-run collapse). So the body less the closing faces,
+moved by the whole distance, is the pin's last pass. Heights are read on the body as given:
+a deletion moves no plane, so a later event's height from the unmoved plane is the pin's
+height on the moved body plus what it has moved already. The route is taken in
+`extend_resolved` before the join, only where every asked face is a plane moved by one
+distance and the body is outside the winding route's domain (`planar::takes`), so all-plane
+bodies keep their route. One difference from the pin: a closing at the distance itself
+(within the tolerances) is taken out too. The pin's single pass squeezes it out of the same
+body there, which scx's join refuses as a change of topology. A gap the deletion does not
+close is refused as `TopologyChanges` naming the closing face and the moved faces, with no
+retry.
+
+Cost: on joins where every ask is a plane at one distance and the body has a curved face,
+one walk of the faces beside the moved planes (their edges and vertices, closed form). Each
+closing face found costs one `delete_faces`. Other joins only check whether each asked face
+is a plane.
+
+Mapping (pin `solidcore-offset/src/offset/offset_faces.rs`):
+
+- `first_closing` -> `scx_offset::passes::first_closing` (whole: events on the body as given,
+  a closing at the distance counts)
+- `closes_at`, `Closing` -> `scx_offset::passes::closes_at`, `Closing` (whole)
+- `height` -> `scx_offset::passes::height` (whole: a vertex's tolerance is the zone or its
+  recorded accuracy)
+- `marked_moved` -> replaced by `scx_offset::passes::squeezed` (the moved faces are the asks)
+- `OffsetFacesExecutive::move_faces`, `move_by` (passes) -> replaced by
+  `scx_offset::passes::squeezed` then one join
+
+Tests added (`tests/offset_passes.rs`, a step 30 x 10 x 20 with a 2 chamfer between the floor
+and the wall, and a hole of radius 3 through the high part):
+`a_floor_raised_past_its_chamfer_closes_it_and_meets_the_wall` (raised 2, 3.5 and 5: solid,
+volume to 1e-9 of the closed form, the chamfer gone; before this, 2 and 5 were refused
+`TopologyChanges`), `a_floor_raised_short_of_its_chamfers_height_keeps_the_chamfer` (1, the
+join as before), `a_floor_lowered_leaves_its_chamfer_to_grow` (-1). Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
