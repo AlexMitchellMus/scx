@@ -118,6 +118,7 @@ mod size;
 mod split_support;
 mod tangent_roll;
 mod tight;
+mod too_small;
 mod touch;
 mod trace;
 mod turn;

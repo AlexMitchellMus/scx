@@ -20039,6 +20039,27 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 6 as built (12-05): a round too small, collapsed ends covered, refit gone
+
+Area builder blend-exec, branch `area-blend-exec-6`. Slice 5 left `insert::refit` on two causes the pin's fits did not name. Both now take the pin's route, and `refit` (scx's trial-build bisection of the asked sizes, with no pin twin) is deleted with its kept-choice state (`Choice::given`, the `BB1b` noted runs; `plan_kept` is now always asked with none).
+
+**A round too small** (`too_small.rs`, the pin's `round_too_small` and `refuse_rounds_too_small`). Before the blend is planned, each constant circular round is refused as `TooSmall` where it lies within the edge's accuracy of the sharp edge (`r (sec(turn/2) - 1)`, the least turn at the pin's five stations) or spans fewer than eight zones across its faces (`2 r sin(turn/2)`, raised by one part in a million), naming the least radius that is neither. Faces turning by half a degree or less are left to the blend. `too_large::a_round_within_the_tolerance_of_a_crease_names_the_least_that_changes_the_part` checks that radius against the closed form from the crease's slope to 1e-9.
+
+**Collapsed ends covered** (`Insert::cover_ends`). Where a blend consumes a face narrower than the reach (row `BL33`) and no ridge takes the pair (two rounds meeting tangent, or a round using up a face), the merged vertex lies up to the sliver's width from the ends it joins, past the two zones the finished body allows. Each such vertex records the widest certified gap to an edge end there (`vertex_curve_gap`, `Claim::EndsAtVertex`, `Method::Interval`), where that is past the zone and what it records. This is the pin's tolerance rule for a merged vertex (`topology::vertex::cover_merged_ends` with `certified_end_distance`, #21340: after a point merge, the vertex covers the certified reach of every end it bounds). scx's check sums the edge's and the vertex's reaches, so the gap is recorded as it is, where the pin's half-tolerance test doubles it. Where a ridge takes the pair (chamfers, `BL59`), the ends sit on the vertex and nothing is recorded.
+
+**Results.** Each case slice 5 left to `refit` now answers as the pin does. The sub-reach rounds and the L-bracket bend two zones short of using both faces build, with volumes to 1e-12 of the closed forms. A round within the tolerance of a crease is refused with the closed-form least radius. `short_end`'s rounds of a few hundredths of a micron are refused as too small before their end is reached. In the fillets corpus `cov-junction-y-junction-120-round#3` moves from `setback` (scx refused `NotPlanar`, by the trial builds) to `refused`, as the pin refuses it (`blend_too_small`).
+
+**Tests changed** (on purpose):
+- `sub_reach::rounds_at_the_reach_are_refused_with_the_fit` became `rounds_at_the_reach_build_with_the_sliver_consumed`: it builds, a sound solid of 7 faces at the closed-form volume, repeatable. The pin names no fit there.
+- `basin_walls::a_round_that_uses_both_faces_up_takes_them_whole`: at 35 less two zones it builds like the two sizes above it (counts and volume), where it was named too large.
+- `too_large::a_round_within_the_tolerance_of_a_crease_names_the_least_that_builds` became `..._names_the_least_that_changes_the_part`, with the closed form checked.
+- `short_end::either_side_of_the_flattest_short_rail`: a round too small is refused as `TooSmall`, with a fit above the size asked.
+
+**Mapping.**
+- `blend_refusal::round_too_small -> scx_blend::too_small::smallest_radius` (ported)
+- `session::edge_refusals::refuse_rounds_too_small -> scx_blend::too_small::rounds_too_small` (ported)
+- `session::law_corners::build_law_corners -> scx_blend::law_corner::solve` (replaced: the insert's `Join(Plain)` corner arm, blend-solver slice 3)
+
 ## blend-exec port slice 5 as built (12-05): a band crossing with no fit is refused as it is
 
 Area builder blend-exec, branch `area-blend-exec-5`. Coordinator ruling 12-04: a `BandsCross` refusal asks `bands_fit` (the pin's `creation_bands_meet`) and, where it names no fit, stands; `insert::refit` no longer runs on it.
