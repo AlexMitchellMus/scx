@@ -13652,5 +13652,40 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 **Open.**
 
-- Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
+- Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. Done as PF920, below.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF920 as built, with PF928 measured (2026-12-04)
+
+A round that closes to a point at a vertex on a pipe's seam was refused, or not, by which way its edge met the seam.
+
+**Cause.** The closing piece runs from the march's last station to the vertex's feet on the two supports. A foot comes from an inversion, which answers in the surface domain's own window. The station's knot is on whatever turn the march reached. With the vertex on the seam, the foot can be a whole period from the knot beside it. The piece then ran once round the pipe, its proof failed, and the march went on to the vertex, where no box certifies (`NoBox`).
+
+**The change.** `trace.rs` `same_turn` moves the foot by whole periods to the turn nearest its knot, along each direction the surface is periodic in. Nothing else of the close changes: the piece is certified and proved on its faces as before. No helper for one foot existed: `geom::same_turn` moves a whole rail pcurve.
+
+**The body.** A pipe of radius 8 along z, 40 long, joined with one of the same radius from its middle, 20 along x. Their two edges are half ellipses, tangent to each other at (0, +-8, 0). One of them is rounded, with the seams put in six ways. Truth is the pipes' closed form and the ball's canal, integrated on its own by two Gauss rules: 10700.529988909 at radius 1 and 10706.909673490 at radius 2.
+
+| Seams | Before | Now, r=1 and r=2 | The pin |
+|---|---|---|---|
+| neither at a vertex | built | built | not run |
+| main at +y | `NoBox` | built | not run |
+| main at -y | built | built | not run |
+| branch at +y | built | built | built |
+| branch at -y | `NoBox` | built | built |
+| both at +y | `NoBox` | built | built |
+
+scx gives 10700.529988912 and 10706.909673497 in every placement; the pin gives 10700.529988913 and 10706.909673498 in the three run.
+
+**Tests.** `tests/closing_on_a_seam.rs`: the six placements at both radii, under the full contract and against the truth; and each closing piece starts at its rail's last station and takes a short step from there to the vertex, with no jump along either rail. `trace.rs` `a_foot_goes_to_its_knots_turn`: feet either side of half a period, several periods off, and along a direction without one.
+
+**Count rows.** None moves.
+
+**PF928, left open: both edges in one blend.** The two rounds then meet at each vertex where they close. After this change scx refuses all the placements run with `ViaSetback { End(Vanishes), SizeNotRadius }`. The truth is 10702.677521366 at radius 1 and 10715.436890528 at radius 2, the same integral taken twice.
+
+| Seams | The pin, r=1 | The pin, r=2 |
+|---|---|---|
+| branch at +y | refused | refused |
+| branch at -y | refused | 10715.436890544 |
+| both at +y | refused | refused |
+
+**Sampled.** No new site and no new tag; these rounds record none. Solidcore bugs: none. Its refusals of both edges are gaps, not wrong answers.
