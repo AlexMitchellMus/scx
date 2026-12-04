@@ -420,6 +420,25 @@ form, which would need no search (an estimate, not measured).
 
 **Follow-up:** PF755, a cheaper certificate for the rails. The measurements are in research 88, "PF936 as built".
 
+### A blend capped at a smooth vertex (PF939, 2026-12-04)
+
+Instructions of the operation alone, main 4828884d6 against branch `pf939`. scx refused these before.
+
+| Case | solidcore | Before | Now | Over solidcore |
+|---|---|---|---|---|
+| a bar's arc rim alone, chamfer of 1 | 199.5M | 742.5M, refused | 746.1M, built | 3.7 |
+| the same, round of 1 | 232.6M | 741.2M, refused | 745.1M, built | 3.2 |
+| a 10-cube edge's split part, chamfer of 1 | 27.1M | 57.5M, refused | 58.5M, built | 2.2 |
+| a line rim widening past the vertex, chamfer of 1 | 28.9M | 47.0M, refused | 48.6M, built | 1.7 |
+
+**Where the time goes.** The cap adds under 2%. The rest was spent before the refusal: a chamfer of a whole cube
+edge, with no cap, costs 41.9M and its round 1.5M. The chamfer's rail certificate is the cost, as in PF936. No
+profile was taken of the arc rim.
+
+**Ideas left:** as PF936's.
+
+**Follow-up:** PF755. The measurements are in research 88, "PF939 as built".
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
