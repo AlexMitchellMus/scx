@@ -193,7 +193,11 @@ pub fn shell(
     // A refusal where a flat open face is smooth to a wall that stays: the wall is bridged
     // to the open plane (`bridge`).
     let hollowed = |body: &Brep, cx: &mut Cx<'_>| match hollow(body, open, thickness, join, cx) {
-        Err(e) if t < 0.0 && join == Join::Extend && e.kind() == ErrorKind::Unsupported => {
+        Err(e)
+            if t < 0.0
+                && join == Join::Extend
+                && (e.kind() == ErrorKind::Unsupported || e.changes_topology()) =>
+        {
             crate::bridge::shell_bridged(body, open, thickness, cx)?.ok_or(e)
         }
         done => done,
@@ -431,9 +435,7 @@ pub(crate) fn hollow(
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
-        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
-            by_boolean(body, &other, &opened, t, work, cx)
-        }
+        Err(e) if e.changes_topology() => by_boolean(body, &other, &opened, t, work, cx),
         Err(e) => Err(e),
     }
 }
@@ -772,6 +774,7 @@ fn reshapes(e: &OffsetError) -> bool {
     matches!(
         e,
         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+            | OffsetError::WallsTouch { .. }
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. }
             )))
