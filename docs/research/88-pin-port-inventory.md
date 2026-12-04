@@ -12778,7 +12778,7 @@ None removed.
 
 ## The fillet cases solidcore builds and scx refuses (2026-12-04)
 
-Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14, and one with PF899a.
+Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (`fillets_count.txt`), and refuses 36 since 4143, with PF892, the two rings of group 1, with PF894, and six more rows on main were built; 34 since groups 11 and 16 (PF901); 33 since group 7 (PF900), and 29 since group 8, which builds 22151 and three of PF840's rows. 22 with PF895, which builds two of group 2 and one of group 5, with group 9, with PF528 (23831 #9), and with the rows merged beside them; one fewer with group 14, and one with PF899a; 18 with the rows merged since, and 16 with PF896 B, which builds two of group 3.
 
 **How it was read.** Each case was run at f91acf12a with its refusal printed. Two, 25210 and "851 arc then top front", refuse when the input body is read. The solidcore source was read at 08ddd4cd09, but not traced. **(inf)** marks a function inferred from notes or comments. The function must be confirmed before a port. A case may have another stop behind the one shown. Paths are under solidcore's `crates`, and sizes are estimates: S is under half a day, M about a day, L several days.
 
@@ -12786,7 +12786,7 @@ Of the 324 fillet cases solidcore builds, scx refused 45 when this was written (
 |---|---|---|---|---|---|---|
 | 1. Cone ring ends | 20531 10 degrees #3, 30 degrees #3 | `RibTrace`, e10 on f4: a region of size 0 at (-3.999, 103.982, 1.921), on the cylinder of radius 104 | `fillet_geom/p3.rs:610`, its FilletXSideFace arm (inf) | geom.rs `cut_pieces` | S to M | PF894, built 12-04 ("PF894 as built"): the cause was in `end_box`, not in the intersection |
 | 2. A torus sheet touching a plane | 851 arc top edge 9-5 #3, full wall height #3 | `Crease`, the Boolean's torus and plane: `Unresolved`, size 0.029, at (62.162, 0, 0.507) and (62.162, 0, 0.007) | `fillet_geom/p1.rs:2854 two_pnts_intersection` (9-5 profiled, the other not) | scx-ssi `analytic/nodal.rs` | M | PF895, built 12-04 ("PF895 as built") |
-| 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896 |
+| 3. The 851 R2 corner, one solid by three routes | three edges at the knife-edge corner #3; top front then upright #3; arc then top front #3 | `ViaSetback{Ball, NotPlanar}` at v2; `Station` at t=1.5702, no Newton root; input body, `finish: Unfinished` | `blend_corner/ball.rs:1236, 1269`; `fillet_exact/class.rs:1282`; `fillet_solver/p2.rs:2313` | corner.rs; `scx_surface::blend::exact::analyse` | M to L | PF896: B built 12-04 ("PF896 B as built", top front then upright and arc then top front); A, the knife-edge case, on `pf898b` |
 | 4. A body's own splits taken out before blending | 16654 through its cylinders' own splits r4 #20; 23831 round #8; perhaps 15934 | `End(AtSmooth e13)` at v12; `Trace Undecided`, e32 across e34 on a NURBS face | ops `blend.rs:3566 without_splits_at_picks`, `:3646 splits_out_at`; `topology/brep/p5.rs:2762` | none (`seam_pieces.rs` ports another function) | M | PF898 |
 | 5. The ball's contact past an edge of its face (listed as a concave crease trim; the pin trims at no crease here) | 15934 #5; exact cylinders touching at a point r1 #3; every-block tangent concave arc r2 partial chain #3 | `Unrolled Concave`. 15934 is built since 12-04 ("PF899a as built"). The last stopped first at `End(AtSmooth e11)`, v8, and is built since 12-04 ("PF895 as built") | 15934: `fillet_tangent_rollover.rs:760 cylinder_rollover_supports` (traced). Touching cylinders: `fillet_solver/p5/rails_fit.rs leaves_past_an_end` (reached 4 times, its answer only read). `blend_corner/end.rs:281` | `split_support.rs`; trace.rs | S; S to M | PF899 |
 | 6. Two chains trimmed on one face | 12342 #0 | `Unrolled Interacts` | `trim_at_creases.rs:2047, 2212, 2792` | crease.rs | M | PF899 |
@@ -16154,3 +16154,77 @@ Sampled: none new. Solidcore bugs: one new, above.
 - Two such rounds flush at their rims that overlap along the axis only in part (0 to 6 and 2 to 8) are refused `nurbs` by stage 2's edge and face test, which this branch does not change. The same rounds turned against each other are built. The cause was not traced, and no corpus row is known to need it.
 - In a union where each wall goes on past the other, the full check leaves the two walls undecided, a net beside its own cylinder. The contract's checks and the volume hold.
 - The curvature fillet (PF907 group 2).
+
+## PF896 B as built (12-04): a ball that stands still along its edge
+
+Group 3 of "The fillet cases solidcore builds and scx refuses": `851-fillet-top-front-then-upright#3` and `851-fillet-arc-then-top-front#3`, which solidcore builds and scx refused with `Station` (no Newton root). The third, `three-edges-at-knife-edge#3`, is part A (`pf898b`, `corner/quadric_ball.rs`).
+
+**Cause.** After one edge of the R2 corner is rounded, the next chain of the same radius crosses that round's end. Along the link over the earlier round, one face is that round itself, a cylinder or torus as wide as the ball, on the ball's side. Every ball touching both faces is then the same ball: its centre stands still where the round's axis or core circle crosses the other face's offset. scx asked a station along the edge for a centre that moves, and found no Newton root.
+
+**Solidcore's functions.** `fillet_exact/class.rs:1282 classify_ball_on_collapsed_offset` (with `curve_crosses_quadric` 1194 and `classify_faces` 1326) decides the class. `fillet_solver/p2.rs:2313, 2345 calc_ball_triangle_fillet_geom` builds the sphere's triangle. The neighbours end where "the Join places that round's section through the fixed centre" (`fillet_exact.rs` about 541, `ball_zone_open_at_an_end`; `fillet_executive/p3.rs creation_ball_zone_closed_point`). Read, not traced.
+
+**The pin's conditions, each with its test.** `scx_surface::blend::exact` `Blend::still` is the one function with all the pin's pairs. The tests are in `scx-surface/tests/blend_exact.rs`, `a_ball_that_is_not_held_is_not_still` (each condition alone, which fails without that condition) and `the_still_ball_is_at_the_crossing_nearest_the_rails`.
+
+- Exactly one offset is a line or circle (a cylinder's axis or a torus's core circle as wide as the ball), and the other a plane, sphere, cylinder or cone. Both as wide as the ball, and a torus as the other face, are refused.
+- The crossing found by Newton in at most 50 steps, none on zero slope or no convergence.
+- |unit tangent . unit normal| > tol / reach, with reach the largest of tol, the radius and the centre's distance from each non-plane offset's point. An axis that runs along the offset, in it or beside it, is refused, and so is a core circle that touches the offset plane.
+- The crossing within tol of the centre and of both offsets. An axis that passes a sphere's offset is refused.
+- Constant radius and a circular section only. A chord is refused.
+- A NURBS face: exactly one face of no natural quadric, the other a quadric (below).
+
+Building (`calc_ball_triangle_fillet_geom`), in `scx-blend` `closed/still.rs`: exactly one collapsed face; the end feet on the ball; the arc under half a turn; the pole off the circle. Here both ends must also be joined.
+
+- *Half a turn* cannot be reached by a body: the arc is pi less the corner's angle (pi/2 plus or minus the slant on a curved wall), always under pi. The guard is kept and named.
+- *The pole on the circle* means a sine of 0, which the sine test already refuses.
+- *Both faces collapsed* is refused in `Blend::still` (tested).
+- *An end not on the face's edge*: `on_rim` returns no still ball, and the trace refuses as before (`a_still_ball_whose_circle_leaves_its_face_is_refused`).
+- *An open end at the ball*, at one end or both, stays refused as in the pin (`an_open_end_at_the_still_ball_is_refused`, the pin run on one such case under PF952).
+
+**The collapse test** is the zone `fixed_centre` already used, with no new tolerance. `a_second_radius_off_the_first_is_no_still_ball`: a second radius 1e-12 off the first builds; 1e-10, 1e-7 and 1e-3 off are refused as before (`Station`). Rounds `fixed_centre` already answered stay bit for bit.
+
+**Condition 3: the spine.** `centre::conic` keeps the edge's own parameter on an ellipse the centre moves along. A still ball's centre has no path, so the spine is the ball's great circle with its own angles, and the swap is made inside the closed run (`still::turned`). The links beside it are run a second time to the section through the centre (`trace.rs`, `Run::joined_at`), where the pin places that section in its Join.
+
+**A NURBS face.** The corpus cases' earlier round is the pin's NURBS, which is read once per face (`recognize`) as the cylinder or torus it is, only after the cheap conditions hold (joined at both ends, constant radius, the other face one of the four kinds). The proved deviation and the radius difference count in the closed run's bound, a share (1e-3) of the tolerance: 5e-9 at 5e-6, so a sum up to 2.5e-9. `a_nurbs_round_is_read_to_a_share_of_the_tolerance`: 2.4e-9 builds to the closed form, 2.6e-9 (either sign) and a lifted control point with 2.4e-9 are refused by today's path. A still ball's circle inside a NURBS round's domain takes its pcurve from `pcurve_through` (`scx-surface`, tested in `pcurve_nurbs_iso.rs`).
+
+**A fault on main, mended here.** `closed.rs` `pole_sphere` framed a reversed sphere with its z toward the pole, so by D14 its pole at v = 1 stood on the far side, and every reversed pole sphere was refused with `Orient`. The frame's z now carries the sense.
+
+**The truth.** 9524.343805690 for all three cases: the plate's 9591.394099417253 less the front strip 33.69574015834643, the wall's 23.90365282688886, the ball's sector 1.9783064592633348 and the whole height over the 0.747259428 mm² between that sector and the sharp corner, 7.4725942828336755: 9524.343805689921. The derivation is in `t_fillets.rs` `TRUTHS`. Part A's own quadrature gives 9524.34380568992.
+
+| case | scx | pin | scx f/e/v | pin f/e/v |
+|---|---|---|---|---|
+| top front then upright | 9524.343806081 (+3.9e-7) | 9524.343805690 | 10/22/13 | 10/21/13 |
+| arc then top front | 9524.343805690 | 9524.343805690 | 10/22/13 | 10/21/13 |
+| three edges at the knife-edge (part A) | to 1e-10 relative | 9524.343805690 | 10/21/13 | 10/21/13 |
+
+- The 22nd edge is the sphere's pole edge, collapsed. The pin writes the triangle without it.
+- The three are one solid. The two here agree with each other to 3.9e-7 and with part A to 1e-10 relative but for that.
+- *The full check* finds no fault and reads each as a solid. Undecided: in the first, `RadialOrder` at e24 (precision); in the second, `SsiRefused` for f2/f6 and f4/f6 and `RadialOrder` at e13.
+
+**Rows that moved.** Only the two cases, in `fillets_count.txt`, not yet blessed:
+
+- `851-fillet-top-front-then-upright#3`: refused (`plan_trace trace_station`, t = 1.5702) to built, sampled (`RibTangentEnd`); the pin builds it.
+- `851-fillet-arc-then-top-front#3`: refused (`plan_trace trace_station`, t = 0.5) to built, truth; the pin builds it.
+
+No row of `booleans_count.txt` or `blend_replay_count.txt` moves; the `pole_sphere` mend moves none. (`sweeps/1140` changes its cause from `nurbs` to `ssi_pair` on main itself, refused before and after.) Of the 324 fillet cases solidcore builds, scx now refuses 16.
+
+**Costs.** Instructions per op (release, one pinned core, the case read taken off), main 9924c83c9 to here, and the pin:
+
+| | main | here | pin |
+|---|---|---|---|
+| top front then upright | 0.21M (refused) | 710.4M | 1617.6M (0.44) |
+| arc then top front | 30.3M (refused) | 118.4M | 2625.3M (0.045) |
+| 851 arc top edge 9-5 | 52.43M | 52.44M | |
+| 1207 straight edge ending on boss | 195.41M | 195.58M (+0.09%) | |
+| every pocket rim edges r2 | 11.50M | 11.50M | |
+| report peg front and concave r2 | 9757.50M | 9757.38M | |
+
+- The corpora, one run each: fillets 2271.22G to 2272.14G (+0.04%, of it 0.79G the two cases now built), booleans 6092.54G to 6092.44G, blend_replay 659.33G to 659.40G (+0.01%).
+
+**Tests.** `scx-blend` `tests/still_ball.rs`: three walls (hollow, crowned, planar at two slants), each edge first, radii 1 and 2, against the closed form (`three_edges_rounded_in_any_order_are_one_solid`); turned, mirrored and scaled; a second radius off the first; the NURBS share; an open end; a circle that leaves its face. `scx-surface` `tests/blend_exact.rs` (three), `tests/pcurve_nurbs_iso.rs` `a_circle_through_a_point_is_its_iso_line`.
+
+**Sampled.** No new site. The first case has one edge tagged `RibTangentEnd` (1.1839e-6 mm) at the arc round's far end, where it runs tangent into the back plane, not on the ball: the input's cylinder carries rounding noise, so the torus and plane do not touch exactly, and the blends take only PF895's exact nodal curves. Solidcore bugs: none.
+
+**Open.**
+
+- PF979: scx's own front round on a curved wall ends in a fitted NURBS rib whose end tangents are off by 1.3e-4 and 7.6e-4 rad. `chain.rs` `continues` joins only to rounding, so the next chain is refused on scx's own body; the corpus case builds because its input is the pin's. The pin joins with its own tangency tolerance.
+- The pin reads any B-spline face as wide as the ball along the whole edge through its focal curve (#2652, `issue_2652_ball_on_a_bspline_round.rs`), refusing a partial match (`OffsetCollapses`). scx reads only a face recognised as a cylinder or torus.
