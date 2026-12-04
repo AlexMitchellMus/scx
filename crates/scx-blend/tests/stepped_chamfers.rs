@@ -473,9 +473,12 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
                 out.vertices().count(),
             ];
             assert_eq!(counts, [16 + 1 + 1, 38 + 3 + 2, 24 + 2 + 1], "{shown}");
-            // the round within 3e-7 as before; the chamfer within what the kernel claims
+            // the round within what its faces claim (the resolution times the area the blend
+            // made: row PF968's marched curves moved the round of 1 by 4.5e-7 from the pin's,
+            // row PF1009); the chamfer within what the kernel claims of its faces and edges
             let (v, off) = if rounded {
-                (vol(&out), 3e-7)
+                let zone = out.resolution().zone().mm();
+                (vol(&out), zone * super::roll_on::new_area(&body, &out))
             } else {
                 vol_within_claim(&out, &body, map.affine.apply(TURN))
             };
