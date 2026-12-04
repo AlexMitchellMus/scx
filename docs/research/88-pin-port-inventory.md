@@ -22359,6 +22359,7 @@ Degenerate runs (pin `crv_nurb::Curve::degen_segs`; `crv_tool::p2` `Curve::remov
   (its run `[0, 0.25]` not at a knot is accepted here, so that case is dropped); new
   `an_interior_run_collapses_to_its_middle`,
   `runs_over_the_whole_domain_remove_the_interior_knots`, `a_bad_tolerance_is_refused`.
+
 ## surface port slice 6 as built (12-04)
 
 The pin's `surface/extend.rs` constructions (`Local`), which are Tangent, Curvature and Ruled past one side, are now ported into `scx_nurbs_surface::extend_exact`. This reverses 78 LO1 under parity first (ruled 12-04). The distance solve stays with local-make's `scx_surface::extend_by_distance`.
@@ -23057,6 +23058,34 @@ Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, a
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
+## nurbs port slice 11 as built
+
+Branch `area-nurbs-11`, on slice 10. Scope: what shape a space curve is (row PT902 in part): the pin's `crv_basic` predicates `is_degen_tol`, `is_line` and `is_planar`, and `crv_nurb`'s `get_type` and `linear_segs`.
+
+- `scx-nurbs` `shape.rs`:
+  - `NurbsCurve::is_degenerate`, `is_line` and `planarity` (`Planarity::{Flat, NotFlat, NoPlane}`) test the control points. A curve lies in the convex hull of its control points, so a curve they accept is within the tolerance of the point, segment or plane.
+  - `NurbsCurve::shape` (`CurveShape::{Line, Circle, FreeForm}`) is the pin's sampled `get_type`: `2p` samples per span on the segment between the end points, then the osculating circles at `2p` samples per span agreeing in radius and the samples on their mean circle. At a knot the samples take the span that starts there; that is the pin's `Side::Left` (`U[i] <= u < U[i+1]`), here `Approach::Above`. It decides the pin's answer where the derivatives jump at a knot (the golden `arc_with_shifted_last_quarter` reads the shifted quarter's centre five times, not four). A sampled answer carries the new `Owed::ShapeSamples` (tag 115): a `Line` of more than two control points and every `Circle`. A curve of two control points is a segment and owes nothing.
+  - `NurbsCurve::linear_runs` (`LinearRun { range, linear }`) is `linear_segs`. A span is straight where its control polygon turns by less than the pin's `0.99985` cosine at every vertex and `is_line` holds. Neighbouring straight spans are one run while their union is a line, and neighbouring curved spans are one run. Degree 1 is answered; the pin refuses degrees below 2.
+- Deviations:
+  - `is_line` counts a collapsed segment as a point only when its ends are equal. The pin takes any segment shorter than `NL_MTOL` as its midpoint.
+  - Where the pin's `get_type` errors (a zero-length x axis or an angle that cannot be formed), the curve is `FreeForm`, as the pin answers wherever a sample cannot be read.
+- Tests (`scx-nurbs` `tests/shape.rs`):
+  - Pin ports: `predicates`, `type_recognition` (plus a two-point segment that owes nothing), `linear_segments` (plus a degree 1 curve) and `degenerate_runs_need_the_length` (slice 10's `degenerate_runs`).
+  - `the_pins_goldens` takes 83 inline cases of the pin's `nlib.crv_nurb` goldens (SMLib's answers recorded at the pin; `tests/data/crv_nurb_shapes.txt`): 33 `get_type`, 24 `linear_segs` and 26 `degen_segs`. Shapes and geometry agree within `1e-7`, runs exactly, and degenerate runs once runs that touch are merged. The 6 `linear_segs` cases of degree 1 that the pin refuses are answered over the domain. Fuzz curves with weights that are not positive are not curves here and are skipped. The pin's `NOW` weight (`-f64::MAX`) reads as polynomial and `NOZ` z (`f64::MAX`) as a plane curve.
+- Ledger: 5 keys. `is_line` and `is_degen_tol` had been mapped to `NurbsCurve` (validity) and are now ported.
+
+## nurbs port slice 12 as built
+
+Branch `area-nurbs-12`, on slice 11. Scope: row PF55 (#23969, a trim whose last span is shorter than the knot zero saves to a record).
+
+- At the pin, the kernel's knot fix-up merges knots closer than the scaled zero of the end knots. That can empty a span and leave a knot more than degree + 1 times, with control points whose basis functions have no support. The record refused such a curve; #23969 drops those points when the record is written (`drop_empty_basis`).
+- Here nothing merges knots: a `KnotVector` is kept as given, and one with a knot more than degree + 1 times is refused when it is built (`NurbsError::Multiplicity`). So no control point loses its support, and a trim cut a hair past a knot keeps its short span. `drop_empty_basis` is not needed (ledger).
+- Test (`scx-record` `tests/geometry.rs`): `a_span_shorter_than_the_pins_knot_zero_is_kept`. It takes the pin's two cases: the NIST `nist_ftc_09_asme1_rd.stp` #5384 trim (degree 2, rational, knots `[e, e, e, 1, 1, 2, 2, d, d, d]`) and the degree 1 trim `[0, 0, 1, 1 + d, 1 + d]`. Both keep every knot and point and round-trip to the bit. The knots the pin's fix-up made of the second are refused.
+- Pin tests not ported: `a_span_the_fixup_empties_loses_its_control_points`, `runs_at_the_start_and_inside_lose_their_dead_points` and the record tests of a fixed-up curve (`a_record_leaves_out_a_control_point_of_an_emptied_span`, `a_pcurve_span_shorter_than_the_kernels_knot_zero_goes_round`). All of them test the fix-up and its repair, and neither exists here. The test above takes their inputs.
+- PF57 (#24203) and PF74 (#24482) were read against scx's network (`scx-make` `patch::gordon`). Neither input is built here, so neither fix has anything to change:
+  - #24203 refuses one cross curve that meets the sections at opposite ends. Here a family of one curve is refused already (`MIN_CURVES`, `PatchRefusal::Curves`).
+  - #24482 reads the tangent of a cross curve that runs on past a G1 edge from the piece inside. Here a curve that runs past an outer curve of the other family is refused (`PatchRefusal::Overhang`, research 75's network refusals). Every strand runs from its first crossing to its last, with exact derivatives taken from inside it.
+  - Both are parity gaps: the pin builds networks with a family of one curve, and with curves that overhang. Filling them is a change to `scx-make` (trim each strand to its outer crossings; a one-curve family's parameters as the pin's `network_params`). It is left for that crate, not this slice.
 ## record-small port slice 1 as built (12-04): pole forms, scaled Krawczyk norm, G3, and the record classification
 
 Area `record-small`: ledger rows of `record`, `planar`, `algo`, `mesh`, `hlr`, `taper` and `frames` that are `partial` or `not-ported`. This slice: `algo` (all 20 rows) and the 88 `record` rows classified.
