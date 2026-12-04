@@ -13654,3 +13654,28 @@ Instructions of the whole case, release difftest, one core, main ce8dc93ac again
 
 - Where a pipe's seam passes through the vertex the round closes at, the close is refused (`NoBox`): its inversion gives the foot on the other side of the period. Main refuses it too. What the pin does there was not tried.
 - 4143 at 10.0 times the pin, with the ideas in docs/13.
+
+## PF924 as built (2026-12-04)
+
+**What was missing.** `t_fillets` judged a call with a truth by the case's own tolerance, often 1e-3 relative, and never against the pin. 3369 turned 5.4e-5 wrong and stayed `truth` (PF923).
+
+**Built.**
+
+- The count line ends in `differs=<bucket>` where both sides build and the volumes differ by more than `max(1e-7 |V|, 1e-3 mm³)`, whatever the verdict. Ranks do not change.
+- The test fails on a difference the count does not record, and on any difference, blessed or not, with no entry in `DIFFERS` or `KNOWN`. Both messages print the two volumes. A recorded difference that goes away does not fail.
+- The case's volume is also the truth of a last step that makes the case's one result, whatever blends came before it. Four calls gain one and meet it: `report-chamfer-slanted-side-front-upright-corner#17`, `report-chamfer-slanted-side-into-upright-corner#17`, `7770-hole-rim-chamfer-meets-disc-rim-chamfer#8` and `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25`.
+- `TRUTHS` comes before the case's volume, and holds the two every-pocket rows to the rolling ball.
+
+**The calls that differ.**
+
+| Call | scx | Pin | Reason |
+|---|---|---|---|
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 4725.954034 | 4731.954354 | `KNOWN`: the pin's volume is off |
+| `3369-fillet-edge-ends-on-tangent-seam#3` | 9763.134418 | 9763.665663 | PF923, the pin is right |
+| `every-pocket-rim-edges-r2#3` | 20911.749781 | 20911.091414 | `bug:mitred-round-turn` |
+| `every-pocket-floor-and-rim-edges-r2#3` | 20994.522665 | 20993.864298 | `bug:mitred-round-turn` |
+| `report-chamfer-slanted-side-front-upright-corner#17` | 32608.286364 | 32608.370273 | PF922, the pin is right |
+| `1207-fillet-bar-top-edge-and-boss-arc-together#3` | 49710.847773 | 49710.962890 | PF926 |
+| `15858-chamfer-spline-loft-larger-end-rim#4` | 57865.410067 | 57865.422104 | PF925 |
+
+**Not done.** The default 1e-3 tolerance stays. At 1e-6 relative six calls would fail: 3369 (5.4e-5), 1207 together (3.6e-6) and front-upright #17 (2.6e-6) above, and three where the pin has scx's volume: `1008-fillet-tray-floor-and-three-of-four-corners#3` (1.4e-4), `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip#3` (2.2e-5) and `4702-chamfer-slot-wall-edge-on-outer-cylinder#3` (2.6e-6). `t_booleans` needs no marker: without a truth a difference of 1e-6 is `differs pin`, and with one the loss of `truth+pin` drops the rank.
