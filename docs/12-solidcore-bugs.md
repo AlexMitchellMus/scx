@@ -28,6 +28,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
+- [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -265,6 +266,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: the union comes back as 117.598002851733 with 12 faces and the intersection as 117.600611878148 with 28, in both orders, and its own check passes both. One difference holds 0.001304513217, which is right, and the other is refused (status 1001).
 - scx: refuses all of them (`LooseSection`).
 - Evidence: research 88, "PF940 as built".
+- Seen: current pin.
+
+### `crossed-cylinders-near-miss-seam-check-fails`
+
+**Two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.**
+
+- Input: two capped cylinders of radius 3.663962852026617 and length four times that, one along x centred at the origin, the other along y centred at (0, 0, 1.243810145078653e-5). This is `near-steinmetz-e1b24bcd75f17656` in the brep-conformance suite.
+- Truth: the intersection's volume, 262.332388443124, by integrating its square sections, and its area, 214.793980491802, by integrating each wall's width inside the other cylinder. Both are independent of either kernel.
+- solidcore: all seven results have the right volume to 2.5e-10, and the areas are within 4e-6. The union is valid both ways. The intersection both ways, the moved intersection and both differences fail its check: `SmFace::Test` #36, "Face Near missing Seam".
+- scx: builds all seven with the right volume to 1.7e-10, and the areas are within 6.1e-6. Its check finds nothing wrong. Two radial-order pieces at the near-tangent places are left undecided because the piece limit runs out.
+- Evidence: `crates/scx-boolean/tests/crossed_cylinders.rs`, `equal_cylinders_whose_axes_just_miss`; research 88, "PF943 as built".
 - Seen: current pin.
 
 ### `thin-lens-intersection-empty`

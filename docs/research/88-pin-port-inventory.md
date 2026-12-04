@@ -16538,6 +16538,46 @@ The cap adds under 2% to what the refusal cost. A chamfer of a whole cube edge c
 
 Sampled: none. Solidcore bugs: none new.
 
+## Owed 99 as built (2026-12-04): a spline edge between the samples of its pcurve
+
+**What was open** (research 91, row 1). `pcurve_of` calls a pcurve exact when it meets the edge's curve at 9 points. For a line or a conic that is enough. A spline can leave a plane, cylinder, cone, sphere or torus between them, and its use was recorded as exact. Solidcore samples too: `check_uv_trim_curve_at` looks at the two ends only.
+
+**What is there now.** `scx_brep::between_samples` bounds the gap over the whole edge:
+
+| Surface | Bound |
+|---|---|
+| a plane, the pcurve the curve's own projection | the furthest control point of the spans in range from the plane (`scx_surface::spline_off_plane`) |
+| any other, or where that leaves it open | `pcurve_edge_gap` to a thousandth of the zone; where that ends on a point further off, again to the reach |
+
+| Answer | The pcurve writer | The blends (`owe_between`) |
+|---|---|---|
+| within a thousandth of the zone | no record | no record |
+| proved within the reach | the distance, certified | no record, as for their other bounds inside the tolerance (`PF818`) |
+| proved past the reach | refused, `PastReach` | refused, `Unbounded` |
+| neither | `CurveOnSurface`, sampled | `CurveOnSurface`, sampled |
+
+The writer's reach is the edge's, the blends' is the zone. An edge that already has an accuracy record is left as it is. The blends look only at `pcurve_of`'s forms: a traced rail, a traced end rib or a fitted pcurve came with its own proof, or with its own tag. The first version looked at those too, and tagged five built corpus rows whose proof had been made and then not recorded. Other crates that write their uses themselves are not changed (`PF818`).
+
+**Found.** No corpus row moved, and none has the tag: fillets, blend_replay, Booleans, cadir, defeature, offset, sketch and STEP, against main a74784b04. The tag is met in a test alone, a rosette of 400 waves whose pcurve is one rounding off its projection.
+
+**Tests** (`scx-brep/tests/pcurve.rs`): `a_spline_off_its_surface_between_samples_is_recorded_or_refused`, `a_fitted_spline_near_its_surface_is_proved_there`, `a_spline_no_proof_decides_between_the_samples_is_sampled`.
+
+**Costs**, instructions in user space, one thread on one core, main a74784b04 against the branch on it. The whole case or corpus, its reading and checks included:
+
+| | Main | Now |
+|---|---|---|
+| `10876-fillet-…` | 4857.65M | 4858.02M |
+| `1207-fillet-concave-…` | 5414.51M | 5416.32M |
+| `22821-round-…` | 1573.74M | 1573.76M |
+| `4141-fillet-…` | 595.14M | 594.84M |
+| `485-fillet-d-prism-top-outline-arc-and-flat` | 314.19M | 392.18M |
+| step_replay | 556,532M | 556,532M |
+| cadir_replay | 7051.06M | 7051.13M |
+| offset_replay | 21,036.60M | 21,037.91M |
+
+The D-shaped prism pays for the second search: its two mitres are cubic fits 1.2e-6 off both rounds. The call alone, with its check and volume: 0.308G before, 0.386G now, 1.81G at the pin.
+
+**NURBS and procedural faces (second pass).** The first version answered `Exact` for a spline on a NURBS or procedural face without a check. The writer's own iso line there is certified to the approximation tolerance by `nurbs_iso`, but recorded as exact; an iso on a procedural face's net is certified against the net only; and a given trim curve kept on a NURBS face (the pin's glue keeps them) was checked at the 9 samples alone. `pcurve_edge_gap` reads both kinds of surface, so they are searched as an analytic face is. A line or a conic is not looked at here: its form is bounded where it is made (the sinusoidal rule above, `conic_iso`'s certificate on a NURBS face), and the answer is `Between::NotHere`, which proves nothing, not `Exact`. Test: `a_spline_on_a_nurbs_face_is_searched_between_the_samples` (exact, within 3e-6, off, and a circle not looked at). No row of the eight corpora moves. Cost, the same way, before and after: 485 390.69M and 390.69M; step_replay 556,107M and 556,108M; cadir_replay 6863.37M and 6863.39M; offset_replay 20,344.56M and 20,344.59M; Booleans 3,268,534M and 3,376,519M (3.3% more, the lofts' and sweeps' spline edges on NURBS faces, now searched).
 ## PF962 as built (12-04)
 
 Builder PF962, branch `pf962`. A cove's chamfer and a slope's that share the cove, and whose side rails reach the step's sharp edge apart, now end at the step. They were refused `Corner { Turn }` (row `BL22b`). The pin's end there is the `FilletXSideFace` one: one face cut by the other's side face.
@@ -17025,6 +17065,61 @@ Within 1 zone scx ends the rail on the front edge (PF835, `trace/rest.rs`) and g
 
 **Open.** PF983 (the 1 to 2 zone refusals). PF985 (decide the crease route up front, not by mapping a Defect to a refusal).
 
+## PF897 as built (2026-12-04): a single open round turns a cylinder's seam out of the way first
+
+Builder PF897, branch `pf897`. Fillets `cov-junction-boss-tilt-40-root-round#3`: the pin builds it (38598.7184688199, its closed form, 10 faces, 21 edges, 14 vertices) and main refused it with `PastFace`.
+
+**What was wrong.** The boss's wall has its own seam. The seam comes down to the cap's rim at a vertex between the root edge's end and the wall rail's end, so the rim near the root's end is two edges. The round's End takes the rim up to the rail's end, 0.067 rad past the seam's vertex. `geom.rs` `reaches_past` saw that the first rim edge would have no length left and refused before the cut.
+
+**The pin's path** (traced in gdb on the recorder): `blend_on_body` -> `pass` -> `seam_turns_for_open_round` (#24782) returns one turn -> `pass_turning_seams` -> `turn_seams` -> `pass_on` -> `seams_back`. The across-seam-vertex chaining of the side edge (`side_edge_chain_to`, `calc_edge_on_edge_at_corner`'s branch) is not reached. The pin moves the seam before the round; it does not run the End across the seam's vertex.
+
+**What changed** (`scx-blend` `seam_pieces.rs` `off_open_round` and `seams_back`, `insert.rs` `blend_clean` and `blend_turned_back`). This is decided up front, with no retry.
+- *When.* One ask of one open edge, a circle section of constant radius, no setback (the pin's single open round: `Round`, no overflow, no roll-over, no setbacks, not closed).
+- *Which faces.* Each cylinder of the edge that has a seam edge, where no seam edge is the round's edge or meets its ends (`chain_seam_turns` with `include_end_boundaries`).
+- *Where.* Into the widest gap the round's edge leaves on the face: `seam_room` with `Region::Band` of the edge. A seam already in that gap's middle third (`SeamRoom::Clear`) is not turned. The pin's test is an angular tolerance of the gap's middle.
+- *After.* The blend runs on the turned body. A refusal there stands, as the pin's turned pass gives its own refusal. The seam is then put back by `scx_brep::seam::turn_back`'s rule (below).
+- Before the turn, the split-seam pieces (#24554, `off_split_seams`) are still taken first, as in the pin's `blend_on_body`.
+- Not ported: the pin's `cylinder_placed` check that no other face lies on the turned surface. The pin needs it because its `seams_back` finds the turned faces by their surface. scx turns back by face id.
+
+**Differences by choice.** The pin's `seams_back` always puts the seam back: every face on the turned cylinder gets its old surface, and if that fails the whole turned pass is rolled back and refused. scx uses `turn_back`'s rule, decided from what the blend changed, not by trying. The seam goes back where the turn's moved edges and vertices are as the turn left them and the input seam crosses no other edge of the face; otherwise the turned seam stays. The precedent is PF915 and #24554 (`off_crowded_ends`, `off_split_seams`), which leave the seam turned. Putting it back across the round's rail, as the pin does, would need `turn_seam` to carry a seam whose end moves onto a non-circle edge. Ruled (a) by the coordinator, 12-04. Not a solidcore bug: the pin's answer is not wrong.
+
+On this case the End takes part of the rim the seam slid along, so the seam stays turned. Volume and counts are the pin's. The seam's foot is on the rim at 170 degrees about the axis, where the pin's is on the wall rail.
+
+**Corpus calls that now take the turn** (their count-file rows unchanged):
+
+| Call | Turn put back | Result against main |
+|---|---|---|
+| fillets `cov-junction-boss-tilt-40-root-round#3` | no | built truth (was `PastFace`) |
+| fillets `16654-fillet-tube-joint-across-a-chamfer-crease-r1#16` | no | same volume (to 4e-16 rel), 7 faces; 17 edges / 12 vertices, was 16 / 11: the kept seam's foot is a vertex on a rim edge. The pin gives 7 / 14 / 9 (run 12-04 on the recorder at 08ddd4cd09), so main was already 2 edges and 2 vertices over the pin, and the kept seam adds one of each: row PF994 |
+| fillets `every-block-cylinder-crease-concave-arc-r2#3` | yes | the same body |
+| blend_replay `tangent_rollover.rs::a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds` | yes | the same body |
+
+**Row PF975 built too.** `past_split.rs`: the plate 8 high and the cylinder 11, with the wall's seam where the split was, was refused as too large. It is now built, sound, at the pin's 1817.4003720048652 to 1e-11. Its test `a_contact_past_the_cylinders_own_seam_is_refused` is renamed `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` and asserts the build at both seams.
+
+`16654...#4` does not take the turn. The pin was not run again on these: none changed volume or row.
+
+**Tests.** New `scx-blend/tests/open_round_seam.rs`:
+- `a_root_round_ends_flush_with_a_cap_whose_rim_the_seam_splits`: the part built in scx with the seam at 125, -125 and 115 degrees (between the root's end and the rail's end on either side, and beside the root's end; all three refused `PastFace` before) and at 180 (the gap's middle, no turn). Each is valid, has the closed form's volume to 1e-9 rel, has 10/21/14, and has the seam's foot where the turn put it: 170, -170, 160, and 180 untouched.
+- `the_round_is_the_same_on_the_part_placed_every_way`: turned, mirrored, scaled x3 and x0.3, each equivariant with the seam at 125.
+- The pin's #24782 test `a_swept_cut_rounds_at_the_cylinder_seam` (`seam_band.rs`, ported by LP1-NG1b) still fails the same way, `RunOut` at the cut's corner at every seam placement, so it stays ignored: the gap is the run-out, not the seam. "Both pick orders" is one edge here; the seam on either side of the edge's ends stands in for it.
+
+**Cost** (instructions:u, one pinned core, best of 3; op-only = (11 ops - 1 op) - (11 loads - 1 load), over 10; main b9735dea5, branch 53c4286f0, pin 08ddd4cd09):
+
+| Call | pin | main | branch |
+|---|---|---|---|
+| `cov-junction-boss-tilt-40-root-round#3` | 2.903e9 | 7.154e9, refused | 8.283e9, built (2.85x the pin) |
+| `16654-...-crease-r1` (both calls) | | 6.083e9 | 6.105e9 (+0.37%) |
+| `every-block-cylinder-crease-concave-arc-r2` | | 95.20e6 | 97.01e6 (+1.9%) |
+| blend_replay `a_fin_top_round_on_a_tube_...` (whole case) | | 14.226e9 | 14.260e9 (+0.24%) |
+
+The built case is 2.85x the pin: docs/13 entry. Main's refusal already cost 2.5x the pin's whole op, and the profile puts about 70% in the round's net span enclosures (`scx_surface::blend::net::ser` products, interval products, `Jet2`, `scx_curve::hull::blossoms`), not in the turn. The three calls whose result is unchanged pay for the turn, the blend on the turned body and the turn back.
+
+**Corpora** (`case-cost.sh b9735dea5 53c4286f0`, 980 cases each side, whole case with checks and volume): 6396.9G to 6409.3G (+0.2%). One case flagged, the moved one: 7.164G refused to 19.410G built. Every refused case is within the 2% gate, and no other case is above 1.2x.
+
+**Sampled.** None. Solidcore bugs: none.
+
+**Open.** The built case at 2.85x the pin (docs/13, the net's enclosures). The pin's `cylinder_placed` check is not ported (not needed by scx's turn back).
+
 ## PF976 as built (2026-12-04)
 
 **Cause.** `corner::two_end_faces` takes exactly three other edges, so an end whose two plane walls have faces between them (the corner cut by planes through the vertex) fell through to `classify`'s `Crowded`. The pin closes such an end on one wall (shape "five" in the probe: total 5, two cliffs, rule 2 picks face 13, x = 10, rule 4 runs the other rail on to its plane).
@@ -17168,6 +17263,24 @@ The fillet and blend-replay corpora cost the same before and after, within noise
 - `PF984`: cap a `RunsOut` end on its plane in general, as the pin does (the PF899b near miss at 7.2139 is one such case).
 
 Sampled: none. Solidcore bugs: none new.
+
+## PF943 as built (2026-12-04): an oblique cut stops at the span's end
+
+**Cause.** `near-steinmetz-e1b24bcd75f17656` (brep-conformance) takes two equal cylinders of radius 3.663962852026617, one along x and one along y, with the second's axis raised 1.243810145078653e-5. Their section is one closed curve, which is traced as two. Each cylinder's seam crosses it: a's at (r, r, 0) and b's at (r, r, eps), a little over one zone apart. In `faceface::sections`, the merged point at a's crossing found no foot on the curve that ends at b's crossing, so it went to `oblique_cut`. There, the curve's nearest point over the span is the span's end, at b's crossing. The oblique bound (distance within `d / s`, where `s` is the sine of half the angle between the walls) is about a foot, and it accepted that end. That curve was cut at its end for both crossings. The section on b's wall then missed b's seam vertex, the wall stayed one face round the cut, and `classify` seeded its two sides in and out (`BooleanDefect::Seeds`). All seven results were refused.
+
+**Change.** `oblique_cut` takes a point that its nearest place on the curve is an end of the span only when the point is no further past that end than `d`, measured along the curve's outward tangent there (`Cuts::past_end`). This is the same `d` that `Cuts::at` already gives an end. A point further along lies on the part of the section past the end, which is another traced curve or a part the span leaves, and that part takes the cut. No new constant. The route is scx's own, not a port of the pin's section cutting. The pin builds these results its own way, but its check fails on five of seven (below).
+
+**Result.** e1b2 builds all seven. The volumes are within 1.7e-10 of the integrated 262.332388443124, and its own runner's moved common matches. The check finds nothing wrong on any of them. Two radial-order pieces per result are left undecided, at the two near-tangent places where the walls meet at a very small angle, because the 4096-piece limit (`radial::MAX_PIECES`) runs out. The budget is unlimited there. The intersection's area is 214.793974435 against 214.793980492 by integrating each wall's width inside the other cylinder (6.1e-6 low). The pin's is 3.7e-6 high.
+
+**Pin.** It builds all seven with the right volumes (2.4e-10). Its check fails on the common both ways, the moved common and both differences: `SmFace::Test` #36, "Face Near missing Seam" (`bug:crossed-cylinders-near-miss-seam-check-fails`).
+
+**Corpus.** A side-channel log wherever the new rule refuses a cut. It never fires in the booleans corpus (393 rows), the fillets corpus, or the blend, step, offset, cadir, defeature, sketch and p21 replays. No count file moves. In the tests of scx-boolean, scx-local, scx-make, scx-prismatic and scx-offset (1927, all pass), it fires 21 times. 6 are in the new test. 6 are in `turned_cubes::the_pair_holds_its_closed_forms_a_million_out`. 6 are in the two `ops_cases` tests of a block edge grazing a tiny sphere across its seam, and 3 in `a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused`. Each still meets its closed form. The 12 near-coincident-boxes cases give the same results as on main (c645 is still `LooseSection`, PF942). The moved common of thread-runout m12 83db is still -3.07e-6.
+
+**Tests.** `crossed_cylinders::equal_cylinders_whose_axes_just_miss`: the six operations on e1b2's inputs against the integrated volume (Simpson, 4096 steps, `z = lo + (hi - lo)(1 - cos t)/2`), each with the contract check. It fails on main (a refusal). `faceface::past_end_tests`: a point past either end, beside an end, and at an inside parameter.
+
+**Cost.** `case-cost.sh` main 6ee724238 against 9d17e8251, 980 cases: 6560.4e9 instructions on both sides, no case over threshold. The added work is one tangent and one dot product, and only where an oblique cut has already found a span's end.
+
+**Sampled.** None. **Solidcore bugs.** `crossed-cylinders-near-miss-seam-check-fails` (new).
 
 ## PF982 as built (2026-12-04): a line rim between two other faces
 
