@@ -474,6 +474,7 @@ fn an_empty_trace_is_the_proof_of_no_meeting() {
 mod apart;
 mod field;
 mod leave_found;
+mod region;
 mod rim_curves;
 mod rim_point;
 mod rims;

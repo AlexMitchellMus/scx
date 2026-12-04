@@ -31,12 +31,39 @@ pub struct Traced {
     pub touches: Vec<Touch>,
     /// Where the surfaces are one surface within the coincidence: the same pieces as the
     /// closed forms' [`Intersection::Coincident`](crate::analytic::Intersection::Coincident)
-    /// (convex polygons in both surfaces' uv, vertex for vertex), so a reader that takes
-    /// one takes the other. A region lies here and not in `branches` when the surfaces
+    /// (convex polygons in both surfaces' uv, vertex for vertex), or a region bounded by what
+    /// the caller cut the patches from ([`SharedRegion`]). A region lies here and not in `branches` when the surfaces
     /// agree over it: a curve is only where they cross or touch alone. The method that proves
     /// it (a field with every coefficient zero within its bound, row `SM6a`) puts it here;
     /// none does before that.
-    pub coincident: Vec<Overlap>,
+    pub coincident: Vec<SharedRegion>,
+}
+
+/// A region where two surfaces are one, by what bounds it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SharedRegion {
+    /// This polygon.
+    Polygon(Overlap),
+    /// The edges of the faces on the two patches: every place inside both faces beside these
+    /// points, each given on the first surface and on the second (row PF694). The points are on
+    /// the region's outline, one on each side of a patch that bounds it, and none is inside it.
+    InBothFaces(Vec<[Point2; 2]>),
+}
+
+impl SharedRegion {
+    /// The same region, the two surfaces the other way about.
+    #[must_use]
+    pub(super) fn turned(self) -> Self {
+        match self {
+            Self::Polygon(Overlap { on_a, on_b }) => Self::Polygon(Overlap {
+                on_a: on_b,
+                on_b: on_a,
+            }),
+            Self::InBothFaces(at) => {
+                Self::InBothFaces(at.into_iter().map(|[a, b]| [b, a]).collect())
+            }
+        }
+    }
 }
 
 impl Traced {

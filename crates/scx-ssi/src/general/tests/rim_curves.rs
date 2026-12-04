@@ -28,7 +28,9 @@ const ACC: [Accuracy; 2] = [Accuracy::ZERO; 2];
 
 fn ask(a: &Patch, b: &Patch) -> Option<Traced> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    trace([&a.0, &b.0], [&a.1, &b.1], ACC, res(), &mut budget, &stop).unwrap()
+    trace([&a.0, &b.0], [&a.1, &b.1], ACC, res(), &mut budget, &stop)
+        .unwrap()
+        .map(|(t, _)| t)
 }
 
 /// `check` of the step's answer, in place and turned and in both orders. The two orders have
