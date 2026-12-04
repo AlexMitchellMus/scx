@@ -70,7 +70,7 @@ use scx_surface::{Closed, Surface, SurfaceKind, one_period, read_as};
 use crate::boolean::Interference;
 use crate::contact::{On, Span, Touched};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::points::Point;
 use crate::split_faces::distance_range;
 
@@ -760,6 +760,21 @@ fn left_at_rim(
                 && on_face(t, budget)?,
         )
     };
+    ends_beside(curve, t, end, one, budget, beside, on_face)
+}
+
+/// [`left_at_rim`] on its two tests: `beside`, whether the curve's point is within the distance
+/// read of the edge and the face, and `on_face`, of the face alone. `one` is the length two
+/// places are one within.
+pub(crate) fn ends_beside<E>(
+    curve: &Curve,
+    t: Extent1d,
+    end: f64,
+    one: f64,
+    budget: &mut Budget,
+    beside: impl Fn(f64, &mut Budget) -> Result<bool, E>,
+    on_face: impl Fn(f64, &mut Budget) -> Result<bool, E>,
+) -> Result<bool, E> {
     if beside(end, budget)? {
         return Ok(true);
     }
@@ -783,11 +798,7 @@ fn left_at_rim(
 
 /// The last parameter from `from`, where `holds` does, towards `end`, where it does not, by
 /// bisection: one where it holds.
-fn last(
-    from: f64,
-    end: f64,
-    mut holds: impl FnMut(f64) -> Result<bool, BooleanError>,
-) -> Result<f64, BooleanError> {
+fn last<E>(from: f64, end: f64, mut holds: impl FnMut(f64) -> Result<bool, E>) -> Result<f64, E> {
     let (mut on, mut off) = (from, end);
     for _ in 0..f64::MANTISSA_DIGITS {
         let mid = 0.5 * (on + off);
