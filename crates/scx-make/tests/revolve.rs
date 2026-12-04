@@ -183,6 +183,7 @@ fn assert_closed_solid(b: &Brep, genus: i64) {
 /// and the BR8 oracle at `tol`. Every face's front is in a non-solid region, its back in
 /// the solid.
 fn assert_closed_with(b: &Brep, chi: i64, [regions, shells]: [usize; 2], tol: Tolerance) {
+    let snapped = tol.space > Tolerance::default().space;
     assert_eq!(b.regions().len(), regions);
     assert_eq!(b.shells().len(), shells);
     for e in b.edges() {
@@ -200,7 +201,13 @@ fn assert_closed_with(b: &Brep, chi: i64, [regions, shells]: [usize; 2], tol: To
         assert!(face.shell(FaceSide::Back).region().is_solid());
         loops += face.loops().len();
         for u in face.uses() {
-            assert!(u.bound().is_none(), "{:?}", face.id());
+            // a wall snapped to its plane or cylinder records its step, inside the tolerance
+            let bound = u.bound().map_or(0.0, |r| r.acc.length().mm());
+            assert!(
+                bound == 0.0 || (snapped && bound <= tol.space),
+                "{:?}: {bound}",
+                face.id()
+            );
         }
     }
     let (f, e, v) = (b.faces().len(), b.edges().len(), b.vertices().len());

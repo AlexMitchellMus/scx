@@ -260,9 +260,25 @@ impl Bounds {
         })
     }
 
-    /// `rec`'s image: `None` where it is within the resolution (never for a Sampled record); `Overflow` naming `entity`
-    /// where the scaled bound is not finite.
+    /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s, `None` where the map
+    /// took it within the resolution (never for a Sampled record: dropping it would read as a
+    /// bound).
     fn map(&self, rec: Option<&Arc<Recorded>>, entity: Entity) -> Result<Option<Arc<Recorded>>> {
+        let changed =
+            rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
+        let image = self.map_use(rec, entity)?;
+        Ok(image.filter(|r| {
+            !changed || r.acc.length().mm() > self.zone.mm() || r.basis.owed().is_some()
+        }))
+    }
+
+    /// A use's bound after the map, kept at any size: a use's `None` says its pcurve is exact
+    /// (01 §2.1). `Overflow` naming `entity` where the scaled bound is not finite.
+    fn map_use(
+        &self,
+        rec: Option<&Arc<Recorded>>,
+        entity: Entity,
+    ) -> Result<Option<Arc<Recorded>>> {
         let Some(rec) = rec else {
             return Ok(self.widened_zone.clone());
         };
@@ -271,10 +287,6 @@ impl Bounds {
             return Ok(Some(Arc::clone(rec)));
         }
         let acc = rec.acc.length() * self.grow;
-        // a Sampled record stays at any size: dropping it would read as a bound
-        if acc.mm() <= self.zone.mm() && rec.basis.owed().is_none() {
-            return Ok(None);
-        }
         let scaled = |mut c: Cert| {
             c.bound = c.bound * self.grow;
             c
@@ -287,9 +299,9 @@ impl Bounds {
         Ok(Some(Arc::new(Recorded { acc, basis })))
     }
 
-    /// The length a bound reaches: the recorded one, or the resolution.
+    /// The length a bound reaches: the recorded one, at least the resolution.
     fn reach(&self, rec: Option<&Arc<Recorded>>) -> Length {
-        rec.map_or(self.zone, |r| r.acc.length())
+        rec.map_or(self.zone, |r| r.acc.length().max(self.zone))
     }
 }
 
@@ -408,15 +420,15 @@ impl Draft {
                                         face: id,
                                         edge: u.edge,
                                     })?;
-                                let bound = bounds.map(u.bound.as_ref(), u.edge.into())?;
+                                let bound = bounds.map_use(u.bound.as_ref(), u.edge.into())?;
                                 // The pcurve is made to the larger of the use's and
                                 // the edge's bounds: either can part it from the surface.
                                 let reach = bounds
                                     .reach(bound.as_ref())
                                     .max(bounds.reach(image.accuracy.as_ref()));
                                 // `pcurve_of` reads the approximation tolerance, half the zone.
-                                // A recorded bound is above the zone, so the fallback to the
-                                // document's resolution never fires.
+                                // A reach is at least the zone, so the fallback to the document's
+                                // resolution never fires.
                                 let res = Resolution::new(reach * 2.0)
                                     .unwrap_or_else(|| doc.resolution());
                                 let geom = if refit {

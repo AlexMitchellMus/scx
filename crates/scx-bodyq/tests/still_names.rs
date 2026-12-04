@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use scx_bodyq::{BodyqError, BodyqRefusal, Standing, Step, Stored, still_names};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, IdMap, Merge, Origin, RegionId, VertexId};

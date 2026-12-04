@@ -465,7 +465,7 @@ impl Read {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
-            let image = spline_rim::image_of(e).map_err(|()| bad())?;
+            let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {

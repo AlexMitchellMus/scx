@@ -11,7 +11,7 @@
     clippy::float_cmp
 )]
 
-mod along_common;
+use crate::along_common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
