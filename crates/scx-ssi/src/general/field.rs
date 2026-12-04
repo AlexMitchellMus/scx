@@ -171,7 +171,8 @@ use super::lens::{Around, Lenses, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Touch, Traced,
 };
 use super::valley::{self, Margins};
 use super::zeros::{
@@ -2964,14 +2965,8 @@ pub(crate) fn trace(
     traced.coincident = overlaps
         .into_iter()
         .map(|o| {
-            if nside == 0 {
-                o
-            } else {
-                Overlap {
-                    on_a: o.on_b,
-                    on_b: o.on_a,
-                }
-            }
+            let o = SharedRegion::Polygon(o);
+            if nside == 0 { o } else { o.turned() }
         })
         .collect();
     Ok(Some(traced))

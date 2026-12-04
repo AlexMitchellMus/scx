@@ -37,6 +37,7 @@ use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -48,6 +49,12 @@ use scx_surface::{BezierPatch, Hull, Hulls, Surface};
 use super::field;
 use super::implicit::Implicit;
 use crate::error::SsiError;
+
+/// Where [`Candidates::leave_found`] cuts a piece, as a fraction of its side. Not the middle: a
+/// curve that runs along a cut is on a side of the pieces each way, and the survey refuses it
+/// where rounding puts it outside both. Curves along a patch's middle or quarters are common,
+/// along this fraction and its products they are not.
+const OFF_MIDDLE: f64 = 0.4846;
 
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
 /// certified box of the surface over it.
@@ -457,6 +464,17 @@ impl<'s> Candidates<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<PiecePair>, SsiError> {
+        self.divide(pair, |side, p| self.split(side, p, pair.axis), budget, stop)
+    }
+
+    /// [`Self::halve`] with `split` for a side's piece in two.
+    fn divide(
+        &self,
+        pair: &PiecePair,
+        split: impl Fn(usize, &Piece) -> Option<[Piece; 2]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PiecePair>, SsiError> {
         // The hinted piece first; the other when it cannot be split.
         let order = if pair.next == 0 { [0, 1] } else { [1, 0] };
         for which in order {
@@ -464,7 +482,7 @@ impl<'s> Candidates<'s> {
             if piece.bbox.max_length() <= self.floor {
                 continue;
             }
-            let Some(halves) = self.split(which, piece, pair.axis) else {
+            let Some(halves) = split(which, piece) else {
                 continue;
             };
             let mut out = Vec::with_capacity(2);
@@ -523,6 +541,98 @@ impl<'s> Candidates<'s> {
             now = next;
         }
         Ok(None)
+    }
+}
+
+impl Candidates<'_> {
+    /// Keeps the pairs, or the parts of them, that could hold a curve not found yet (row
+    /// PF693): `met` says whether a pair is near something already found, told
+    /// whether both its pieces are flat.
+    ///
+    /// The rule is the pin's (`find_interior_curves_from_node_pairs`), on its flat leaves: a
+    /// pair near what is found is dropped once both its pieces are flat ([`Self::is_flat`]) or
+    /// no larger than the resolution, and cut until then ([`Self::split_longer`]); a pair away
+    /// from it is kept whole. A second curve within a flat pair's width of one already found is
+    /// therefore not seen: an answer that rests on this is sampled, never a proof.
+    ///
+    /// Charges one unit per pair looked at and one per part.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(super) fn leave_found(
+        &mut self,
+        met: &dyn Fn(&PiecePair, bool) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), SsiError> {
+        let mut kept = Vec::new();
+        for pair in core::mem::take(&mut self.pairs) {
+            let mut stack = vec![pair];
+            while let Some(pair) = stack.pop() {
+                budget.charge(1)?;
+                stop.check()?;
+                let flat = [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)];
+                if !met(&pair, flat == [true; 2]) {
+                    kept.push(pair);
+                    continue;
+                }
+                let next = match flat {
+                    [true, true] => continue,
+                    [true, false] => 1,
+                    [false, true] => 0,
+                    [false, false] => pair.next,
+                };
+                let pair = PiecePair { next, ..pair };
+                let split = |side, p: &Piece| self.split_longer(side, p);
+                match self.divide(&pair, split, budget, stop) {
+                    Ok(parts) => stack.extend(parts.into_iter().rev()),
+                    Err(SsiError::Unresolved { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        self.pairs = kept;
+        Ok(())
+    }
+
+    /// Whether a piece is as flat as a leaf of the pin's surface cache (`cache_tolerances`):
+    /// its width across its middle normal at most 1/40 of its size, and its corners' normals
+    /// within 20 degrees of the middle's (1/15 and 40 degrees on a surface of degree at most 2
+    /// both ways). A rule of effort, not of proof.
+    fn is_flat(&self, side: usize, p: &Piece) -> bool {
+        let Some(&s) = self.surfaces.get(side) else {
+            return false;
+        };
+        let low = match s {
+            Surface::Nurbs(n) => [ParamAxis::U, ParamAxis::V]
+                .iter()
+                .all(|&axis| n.knot_vector(axis).degree() <= 2),
+            _ => true,
+        };
+        let (flat, turn) = if low { (15.0, 40.0_f64) } else { (40.0, 20.0) };
+        let at = |x: f64, y: f64| {
+            Point2::new(p.uv.x_interval().evaluate(x), p.uv.y_interval().evaluate(y))
+        };
+        let normal = |uv: Point2| s.normal(uv, [Approach::Above; 2]);
+        let Some(n) = normal(p.uv.mid()) else {
+            return false;
+        };
+        let mid = s.point(p.uv.mid());
+        let size = 0.5
+            * [(0.0, 0.0), (1.0, 1.0), (0.9, 0.1), (0.1, 0.9)]
+                .iter()
+                .map(|&(x, y)| (s.point(at(x, y)) - mid).length())
+                .sum::<f64>();
+        // A corner with no normal (a pole) turns nothing.
+        let turns = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .iter()
+            .filter_map(|&(x, y)| normal(at(x, y)))
+            .any(|c| c.as_vec().dot(n.as_vec()) < fmath::cos(turn.to_radians()));
+        !turns
+            && self
+                .range(side, p, n.as_vec())
+                .is_some_and(|r| r.hi - r.lo <= size / flat)
     }
 }
 
@@ -635,26 +745,6 @@ impl Candidates<'_> {
     /// (a middle equal to an end) or a box cannot be enclosed. The first half is the lower.
     fn split(&self, side: usize, p: &Piece, axis: Option<Vec3>) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
-        let (lo, hi) = (p.uv.min(), p.uv.max());
-        let halves = |across_u: bool| -> Option<[(Extent2d, Extent3d); 2]> {
-            let (a, b) = if across_u { (lo.x, hi.x) } else { (lo.y, hi.y) };
-            let m = 0.5 * (a + b);
-            if !(m > a && m < b) {
-                return None;
-            }
-            let (e0, e1) = if across_u {
-                (
-                    Extent2d::from_bounds(lo.x, lo.y, m, hi.y)?,
-                    Extent2d::from_bounds(m, lo.y, hi.x, hi.y)?,
-                )
-            } else {
-                (
-                    Extent2d::from_bounds(lo.x, lo.y, hi.x, m)?,
-                    Extent2d::from_bounds(lo.x, m, hi.x, hi.y)?,
-                )
-            };
-            Some([(e0, s.box_over(e0)?), (e1, s.box_over(e1)?)])
-        };
         let worst = |h: &[(Extent2d, Extent3d); 2]| {
             let width = |&(uv, bbox): &(Extent2d, Extent3d)| {
                 axis.and_then(|n| s.range_along(n, uv))
@@ -662,14 +752,77 @@ impl Candidates<'_> {
             };
             width(&h[0]).max(width(&h[1]))
         };
-        let chosen = match (halves(true), halves(false)) {
+        let middle = |a: f64, b: f64| 0.5 * (a + b);
+        let chosen = match (parts(s, p, true, middle), parts(s, p, false, middle)) {
             (Some(u), Some(v)) => Some(if worst(&v) < worst(&u) { v } else { u }),
             (Some(h), None) | (None, Some(h)) => Some(h),
             (None, None) => None,
         }?;
-        let make = |(uv, bbox): (Extent2d, Extent3d)| self.piece_in(side, uv, bbox, None);
-        Some([make(chosen[0])?, make(chosen[1])?])
+        self.pieces_in(side, chosen)
     }
+
+    /// A piece cut across the uv side it is longer along in space, at [`OFF_MIDDLE`] of it.
+    /// [`Self::split`] narrows what a proof looks at, and where neither cut narrows that it
+    /// may cut one side for ever. Here the longer side goes down by about half each time, so
+    /// both do: the piece becomes flat, or its box no larger than the resolution, after about
+    /// `log2(size / resolution)` cuts of each side. [`Self::divide`] stops there.
+    fn split_longer(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
+        let s = *self.surfaces.get(side)?;
+        let mid = p.uv.mid();
+        let length = |along_u: bool| -> f64 {
+            let at = |i: u8| {
+                let f = 0.25 * f64::from(i);
+                s.point(if along_u {
+                    Point2::new(p.uv.x_interval().evaluate(f), mid.y)
+                } else {
+                    Point2::new(mid.x, p.uv.y_interval().evaluate(f))
+                })
+            };
+            (0..4).map(|i| (at(i + 1) - at(i)).length()).sum()
+        };
+        let u = length(true) >= length(false);
+        let at = |a: f64, b: f64| (1.0 - OFF_MIDDLE) * a + OFF_MIDDLE * b;
+        let chosen = parts(s, p, u, at).or_else(|| parts(s, p, !u, at))?;
+        self.pieces_in(side, chosen)
+    }
+
+    /// The two parts of a piece as pieces.
+    fn pieces_in(&self, side: usize, parts: [(Extent2d, Extent3d); 2]) -> Option<[Piece; 2]> {
+        let [a, b] = parts;
+        Some([
+            self.piece_in(side, a.0, a.1, None)?,
+            self.piece_in(side, b.0, b.1, None)?,
+        ])
+    }
+}
+
+/// The two parts of a piece cut across `u` (else `v`) at `at(low, high)` of that side, the
+/// lower first, each with its certified box. `None` when the side does not split (the cut equal
+/// to an end) or a box cannot be enclosed.
+fn parts(
+    s: &Surface,
+    p: &Piece,
+    across_u: bool,
+    at: fn(f64, f64) -> f64,
+) -> Option<[(Extent2d, Extent3d); 2]> {
+    let (lo, hi) = (p.uv.min(), p.uv.max());
+    let (a, b) = if across_u { (lo.x, hi.x) } else { (lo.y, hi.y) };
+    let m = at(a, b);
+    if !(m > a && m < b) {
+        return None;
+    }
+    let (e0, e1) = if across_u {
+        (
+            Extent2d::from_bounds(lo.x, lo.y, m, hi.y)?,
+            Extent2d::from_bounds(m, lo.y, hi.x, hi.y)?,
+        )
+    } else {
+        (
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, m)?,
+            Extent2d::from_bounds(lo.x, m, hi.x, hi.y)?,
+        )
+    };
+    Some([(e0, s.box_over(e0)?), (e1, s.box_over(e1)?)])
 }
 
 /// The distinct knots of a direction within `[lo, hi]`, with `lo` and `hi` themselves as the

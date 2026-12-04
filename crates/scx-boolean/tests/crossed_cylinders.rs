@@ -277,3 +277,51 @@ fn a_rod_ending_inside_another_at_a_slant() {
         near(volume(&run(x, y, op)), want, what);
     }
 }
+
+/// Two equal cylinders of radius `r` and length `4 r`, centred on the origin, along `x` and
+/// along `y`, `b`'s axis raised by `eps` (PF943). Their section is one closed curve, traced
+/// as two, and each seam crosses it: `a`'s at `(r, r, 0)` and `b`'s at `(r, r, eps)`, a little
+/// more than the zone apart. The end of one traced curve, at `b`'s crossing, was also given
+/// `a`'s crossing past it (the oblique cut took the curve's end for a point beyond it), so the
+/// section on `b`'s wall missed `b`'s seam vertex, the wall stayed one face round the cut,
+/// and its two sides were seeded in and out. The common volume: the slice at height `z` is
+/// a rectangle of sides `2 sqrt(r^2 - z^2)` and `2 sqrt(r^2 - (z - eps)^2)` over
+/// `eps - r <= z <= r`; with `z` running as `1 - cos t` over `[0, pi]` both roots vanish
+/// smoothly at the ends, and Simpson's rule on 4096 steps holds it far below the bound.
+/// solidcore gets these volumes but fails its own check on the common and the differences
+/// (`bug:crossed-cylinders-near-miss-seam-check-fails`).
+#[test]
+fn equal_cylinders_whose_axes_just_miss() {
+    let r = 3.663_962_852_026_617;
+    let eps = 1.243_810_145_078_653e-5;
+    let long = 4.0 * r;
+    let (doc, mm) = (Document::default(), Length::from_mm);
+    let fa = frame([-long / 2.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let fb = frame([0.0, -long / 2.0, eps], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let a = cylinder(&fa, mm(r), mm(long), &doc).unwrap().body;
+    let b = cylinder(&fb, mm(r), mm(long), &doc).unwrap().body;
+    let (lo, hi) = (eps - r, r);
+    let n = 4096;
+    let h = PI / f64::from(n);
+    let f = |t: f64| {
+        let z = lo + (hi - lo) * (1.0 - scx_num::fmath::cos(t)) / 2.0;
+        let wa = (r * r - z * z).max(0.0).sqrt();
+        let wb = (r * r - (z - eps) * (z - eps)).max(0.0).sqrt();
+        4.0 * wa * wb * (hi - lo) / 2.0 * scx_num::fmath::sin(t)
+    };
+    let inner: f64 = (1..n)
+        .map(|k| if k % 2 == 1 { 4.0 } else { 2.0 } * f(h * f64::from(k)))
+        .sum();
+    let both = (f(0.0) + f(PI) + inner) * h / 3.0;
+    let can = PI * r * r * long;
+    for (what, x, y, op, want) in [
+        ("a & b", &a, &b, BooleanOp::Intersect, both),
+        ("b & a", &b, &a, BooleanOp::Intersect, both),
+        ("a | b", &a, &b, BooleanOp::Union, 2.0 * can - both),
+        ("b | a", &b, &a, BooleanOp::Union, 2.0 * can - both),
+        ("a - b", &a, &b, BooleanOp::Subtract, can - both),
+        ("b - a", &b, &a, BooleanOp::Subtract, can - both),
+    ] {
+        near(volume(&run(x, y, op)), want, what);
+    }
+}

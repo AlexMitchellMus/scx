@@ -142,6 +142,92 @@ fn the_peg_s_front_edge_and_concave_arc_rounded_together_at_r5_roll_over_at_the_
     rolls_over_at_the_cusp(5.0, 9305.429136);
 }
 
+/// The peg's front edge rounded, then its concave arc with the first round's end arc, each
+/// step its own ask: the second round's tangent chain runs on down the first round's end.
+/// The pin's `fork_9bebf34_tangent_end_cases`, its two front-first cases.
+///
+/// The volumes are those of the shape itself, integrated apart from any kernel: the peg less
+/// the front round's cut outside the cylinder, with the fill under the ball rolled along
+/// the arc summed in columns (steady to 3e-7 between 60 and 160 nodes a side).
+///
+/// The round down the end arc is two faces of one canal surface, cut where the arc's edge
+/// hands over to the end arc's: the roll-on's piece is a face of its own (research 80
+/// `BL47b`; row PF842 joins them). The first is about as wide as the size and no sliver.
+#[test]
+fn the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_round_s_end() {
+    for (front, concave, end, want) in [
+        (1.5, 3.0, Point3::new(37.6, 0.4, 9.47), 9_432.862_229_5),
+        (2.0, 2.0, Point3::new(37.3, 0.5, 9.3), 9_399.383_265_9),
+    ] {
+        let body = peg();
+        let round = |x: &Brep, edges: Vec<EdgeId>, r: f64| {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            run(x, &[ask])
+                .map(|o| o.done.body)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let edge = edge_at(&body, Point3::new(20.0, 0.0, 10.0));
+        let one = round(&body, vec![edge], front).unwrap();
+        let chain = [Point3::new(32.3, 10.0, 10.0), end].map(|p| edge_near(&one, p));
+        let b = &round(&one, chain.to_vec(), concave).unwrap();
+        let v = vol(b);
+        assert!((v - want).abs() < 1e-5, "r{front}, r{concave}: {v}");
+        let here = measure(b).unwrap_or_else(|e| panic!("r{front}, r{concave}: {e}"));
+        for map in maps() {
+            let there = round(
+                &moved(&one, &map).unwrap(),
+                chain.to_vec(),
+                map.length(concave),
+            )
+            .and_then(|b| measure(&b))
+            .and_then(|m| agree(&here.mapped(&map), &m, map.rounding(&here), true));
+            assert_eq!(there, Ok(()), "r{front}, r{concave} {}", map.name);
+        }
+        let net: Vec<f64> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(area)
+            .collect();
+        assert_eq!((b.faces().len(), b.edges().len(), net.len()), (11, 26, 2));
+        assert!(net.iter().all(|a| *a > front * concave), "{net:?}");
+        // the end arc is exact here, so is the rib (a recorded body's, fitted, owes
+        // `RibTangentEnd`)
+        let owed = sampled_warnings(b);
+        assert!(owed.is_empty(), "r{front}, r{concave}: {owed:?}");
+    }
+}
+
+fn area(f: scx_brep::Face<'_>) -> f64 {
+    scx_mass::face_area(
+        f,
+        RelAccuracy::new(1e-8).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The edge whose curve passes nearest `at` at its middle, within a millimetre.
+fn edge_near(body: &Brep, at: Point3) -> EdgeId {
+    body.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some(((curve.point(interval.mid()) - at).length(), e.id()))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .filter(|(d, _)| *d < 1.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
+}
+
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
