@@ -44,7 +44,7 @@
 //! - [`NurbsSurface::remove_knot`], [`NurbsSurface::remove_knots`], [`NurbsSurface::joined`]:
 //!   knots removed within a certified bound ([`SurfaceRemoval`]), two surfaces joined along a
 //!   side, and [`NurbsSurface::distance_along`], a certified bound on how far apart two
-//!   surfaces with paired lines are;
+//!   surfaces with paired lines are, and [`NurbsSurface::distance`] for any two;
 //! - [`NurbsSurface::extended_side`]: a side extended by a G1, G2 or ruled continuation.
 //!
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
@@ -57,6 +57,7 @@ mod compatible;
 #[cfg(test)]
 mod construct_tests;
 pub mod coons;
+mod deviation;
 mod edit;
 mod enclose;
 mod error;
