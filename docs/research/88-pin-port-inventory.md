@@ -15481,3 +15481,68 @@ Five corpus calls the pin builds were refused with `ssi_pair`. This is the first
 **Sampled.** No new site. 5037 is built under `Owed::NurbsEdgeFoot`, as its NURBS edges' feet already are. Solidcore bugs: none.
 
 **Open.** 4305 (PF907b). The curvature fillet (group 2), on the side function of PF693. Cones, spheres and tori written as nets are not read.
+
+## PF123 slice 2 as built: runs of one drawn curve (2026-12-04)
+
+**What is new** (`scx-make`, `loft/`):
+
+- `Section::with_joins(joins)`: `joins[i]` says that segment `i` goes on the curve of the one before it, as the spans of one fitted spline do. With it on any section, the segments of one curve make one wall as smooth as the curve, up to where another section has a corner, and the walls meet tangentially where the sections do. It works in `loft`, `loft_to_point`, `loft_rails`, `loft_rails_to_point` and `loft_open`.
+- `section_runs(sections, closed, gap)`, `joined_pieces` and `unify_columns`: the same on curves in space, for a caller that has its own matching (the pin's `loft_runs`, `join_profile_pieces` and `unify_loft_curves`).
+
+**One matching.** The matching of PF19 now knows which vertices are to be kept. Without joins all are, and every loft is the same to the bit. A vertex that only divides a smooth run pairs with nothing, lands alone and is spread evenly between the kept ones. The pairing starts at the first section with a vertex to keep and goes on and back from it, so a smooth section starts by its neighbour and not where it was drawn from.
+
+**One curve a run** (`runs.rs`). Pieces are joined at the speed they meet with. A joint's knot is removed as often as that is proved to move the curve by at most 131,072 roundings of its largest coordinate, about 3e-9 mm at 100 mm. The pin allows 128 by an estimate. The proved bound counts its own roundings, up to 30,000 of them for rational curves of degree 6, so the pin's number would keep smooth knots here.
+
+**Tangent joints** (`tangent.rs`). Where two runs meet without a corner in two sections or more, each is given a new parameter, exactly, so that the speeds either side have one ratio and the weights stand still. A joint where that cannot be done stays as it was. Nothing is refused for it, as in the pin.
+
+**Where it differs from the pin:**
+
+- A section is one loop and a hole is a call of its own, so the pin's `a_holes_joints_are_its_own_loops` has no counterpart.
+- Sections whose weights differ (a circle, a spline, a square) have another skin: 15526.540463 against 15526.523695. The pin measures the chords between weighted control points (`bug:loft-shape-depends-on-place`). Those chords put into a separate quadrature give the pin's volume, and the distances between the points themselves give scx's. The other volumes are unaffected.
+- SolidCraft's `a_piece_in_halves_stays_in_halves_at_a_matched_tangent_joint` is about SMLib's limit on a control polygon that turns back, and scx has no such limit.
+
+**Against the pin**, volume and area. `eggs` and the others are sections over a Catmull-Rom spline of six points.
+
+| Loft | Walls | scx | Pin |
+|---|---|---|---|
+| the spline and its copy at half size, from any start | 1 | 5371.406250, 2220.256712 | the same; also a frustum's closed form |
+| three of them | 1 | 14719.563574, 4254.280858 | the same |
+| the spline, a circle | 1 | 6735.992795, 2412.922039 | the same |
+| the spline, a square | 4 | 12933.250941, 3254.108995 | the same |
+| the same without joins | 6 | 12832.280651, 3246.252727 | the same |
+| the spline, a triangle | 3 | 11655.223909, 3126.414214 | 11655.223908, 3126.414214 |
+| a square, the spline twice | 4 | 21851.132351, 4149.196967 | the same |
+| a rectangle, a spline of five points | 4 | 82351.631931, 11719.994293 | 82351.631904, 11719.994292 |
+| a circle, the spline, a square | 4 | 15526.540463, 3261.920438 | 15526.523695, 3261.920115 |
+| two rounded rectangles | 8 | 11648.167896, 3226.550939 | the same |
+| the same, each drawn as one curve | 1 | 11616.185391, 3221.796666 | 11616.185379, 3221.796638 |
+| a rounded rectangle, the spline | 8 | 14100.517276, 3615.237574 | 14100.517277, 3615.237574 |
+| two circles | 1 | 2293.362637, 1026.855627 | the same; also a frustum's closed form |
+
+Differences in the last places shown are up to 1.1e-9 of the volume and 8.5e-9 of the area. They come with cuts placed by arc length, which the two kernels sum differently.
+
+**The check.** All are clean at `Scope::Import`. At `Scope::Full` both kinds of one-wall lofts are clean (the splines, the circles, the rounded rectangles drawn as one), and so are a square with the spline twice (19 s) and the circle, spline and square (39 s). Beside a cornered section two neighbouring walls touch along their shared edge, and the search there (PF945) leaves pairs undecided for the spline with a square, the spline with a triangle and the rectangle (no finding in any), and had not finished after 60 s for the two lofts of rounded rectangles with eight walls. The tests use `Scope::Full` where it answers at once.
+
+**Costs**, instructions per loft in user space (the difference of 25 and 5 lofts, over 20). All are under 1.5 times the pin.
+
+| Loft | scx | Pin |
+|---|---|---|
+| the spline and its copy | 21.5M | 109.1M |
+| three of them | 23.0M | 212.7M |
+| the spline, a circle | 197.6M | 149.5M |
+| the spline, a square | 13.1M | 161.4M |
+| a square, the spline twice | 14.8M | 265.3M |
+| a rectangle, a spline of five points | 16.2M | 151.6M |
+| a circle, the spline, a square | 103.5M | 483.9M |
+| two rounded rectangles | 22.2M | 225.6M |
+| the same, each drawn as one curve | 185.0M | 165.8M |
+| a rounded rectangle, the spline | 149.2M | 392.0M |
+| the spline, a triangle | 12.7M | 192.9M |
+
+Lofts without joins cost what they did ("PF949 as built"): two rectangles 478,349 against 474,519, the others within 1.1%.
+
+**Tests.** `scx-make/tests/loft_runs.rs`. From the pin: the sections beside a cornered one, the first part of the connectors' test (the rest is slice 3), and SolidCraft's tests of the spline circle and ellipse from any start, a square against a spline, an ellipse between two splines, joined spans and the hull sheet (its rails are not ported: `loft_rails` takes closed sections, and the space sheet takes curves). New: the closed forms, the starts, one shape wherever it stands, a corner inside one drawn curve, a point, rails and open sections.
+
+**The crease trim's lofts** have no joins and are not touched, so 18823 stays as "PF949 as built" says.
+
+**Sampled.** No site.
