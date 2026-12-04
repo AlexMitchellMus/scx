@@ -20039,6 +20039,16 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 5 as built (12-05): a band crossing with no fit is refused as it is
+
+Area builder blend-exec, branch `area-blend-exec-5`. Coordinator ruling 12-04: a `BandsCross` refusal asks `bands_fit` (the pin's `creation_bands_meet`) and, where it names no fit, stands; `insert::refit` no longer runs on it.
+
+**Why.** A probe of every `refit` call over scx-blend's tests and both corpora (after slice 4): 21 calls. The 13 on a band crossing that ended where they began (laws, pairs within a few reaches of touching, `issue_1073`'s posts) only cost trial builds. The four that changed it were `pm1_3cbd`'s neighbouring rounds past their crossing, named too large at 1.8503; the pin builds those mitred (`bug:crossing-rounds-mitred`), and names no fit for neighbours (they share a vertex). They are now refused at the crossing, `x = 30 - r`, `y = ±(20 - r)` on the top face.
+
+**Left in `refit`** (each a row to fix, then `refit` goes): a draft that is not a body at a sliver narrower than the reach (`sub_reach::rounds_at_the_reach_are_refused_with_the_fit`, `basin_walls::a_round_that_uses_both_faces_up_takes_them_whole`, a boss foot within a reach of touching), and a rib that ends at no rail's end, named too small (`too_large::a_round_within_the_tolerance_of_a_crease_names_the_least_that_builds`, one fillets-corpus case).
+
+**Tests.** `pin_move_pm1_3cbd::neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing` now asserts the crossing refused at its point, not a too-large fit (on purpose, per the ruling).
+
 ## curve port slice 3 as built (12-04): the pin's length bracket
 
 Area port, curve. 31 ledger rows (1218 pin lines): 17 `ported` (819), 4 `replaced` (87), 10 `duplicate` (312). The ten `length_bound` rows that slice 2 set back to `partial` are now ported (coordinator 12-04).
