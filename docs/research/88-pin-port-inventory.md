@@ -37424,3 +37424,15 @@ Branch `area-offset-exec2-2` (on slice 1). Pin: `shell_seams::placement_with`, i
 Checks: test and ledger only; `cargo clippy -p scx-offset --all-targets -- -D warnings` and `cargo fmt --check` pass; CI not run (no kernel code changed).
 retries: none. slow-downs: none; not measured: test-only, no kernel code changed.
 sampled: none. solidcore bugs: none.
+
+## sweep-surf2 port slice 1 as built (12-05): a rational span that is no circle reads as its ellipse arc
+
+- Pin: `prism::read::read_pieces` tries `proved` (the circle), then `free_form`, then `span_by_span` with `each_span`. `free_form` reads one rational span of three control points as `Seg2::Conic` (middle weight over the geometric mean of the end weights); `span_by_span` reads each span by `free_form`.
+- Built: `scx_planar::sketch_projection::conic_segment` reads one rational quadratic Bezier span as the arc of the ellipse it is, from `scx_planar::conic_ellipse`'s exact construction (which certifies its own rounding) on the span's own control points. `edge_segment` uses it for a one-span rational curve that is no circle. `edge_segments` uses it per span for a rational quadratic curve of several spans. Segment ends stay the given vertex images, as for arcs.
+- Reach: `scx_make::sweep_solid::face_region` (via `edge_segments`) and `scx_boolean::planar` face reading (via `edge_segment`, which already keeps ellipses out where it reads cubics only).
+- Left (no scx `Segment` kind): a rational conic of middle weight at or past 1 (a parabola or hyperbola as a rational span; the pin's `Seg2::Conic`) and polynomial spans of degree past 3 (the pin's `Seg2::Bezier`). These stay unread, and their callers refuse by name.
+- Differs from the pin: none in results. A rational span within the zone of its chord is still its line (`line_within`), as before.
+- Mapping: `solidcore::prism::read::read_pieces -> scx_planar::sketch_projection::edge_segment + edge_segments (partial: weight >= 1 conics, degree > 3 spans)`; `solidcore::prism::read::free_form -> edge_segment + conic_segment (partial: same)`; `solidcore::prism::read::span_by_span -> edge_segments (whole)`.
+- Tests: the pin's `a_piece_made_a_curve_reads_back_as_itself` conic case (weight 0.4) is ported as `edge_segment::the_pin_s_conic_made_a_curve_reads_back_as_its_ellipse_arc`. Added: `a_rational_quadratic_that_is_no_circle_reads_as_its_ellipse_arc` (either way along, weights unnormalised) and `rational_quadratic_spans_read_as_ellipse_arcs` (scx-planar), and `planar_free_form_edges::a_cap_whose_edge_is_a_rational_ellipse_arc_slides_to_its_prism` (scx-make, volume 6 pi in closed form, refused on main).
+- Changed on purpose: `what_is_not_one_segment_is_not_read` and `what_spans_do_not_read_is_not_read` used an ellipse quarter (and half) as the example of what is not read. They now use a hyperbola's arc (weight 2) and a rational cubic, which are still not read.
+- sampled: none. retries: none added (RD3's existing fallback from `edge_segment` to the span reading is unchanged). solidcore bugs: none.

@@ -1197,11 +1197,14 @@ pub fn read_in_plane(
 /// - else, for a rational curve only, a circular arc: the circle through three of its points
 ///   proposed, the image proved within `zone` of it ([`on_circle`]) and its sweep proved
 ///   ([`arc_sweep`]), as [`read_in_plane`]'s arcs; a whole turn is the [`Segment::circle`];
+/// - else, for one rational quadratic span, the arc of the ellipse it is ([`conic_segment`],
+///   the pin's `free_form` reading it as its `Seg2::Conic`);
 /// - else one polynomial span of degree at most 3 is the cubic it is (a lower degree raised
 ///   exactly), its end points `ends`.
 ///
 /// `None` for anything else: several free-form spans, a degree past 3, a rational curve that
-/// is no circle (scx's [`Segment`] carries no conic or spline), a `zone` not finite and
+/// is no circle and no one-span ellipse arc (scx's [`Segment`] carries no parabola or
+/// hyperbola conic, nor a rational spline), a `zone` not finite and
 /// positive, or a form not finite. The pin's reading tolerance scales with the body; here it
 /// is the caller's `zone`, which also bounds the bend (the pin's `bend_tol`), so a rational
 /// span within `zone` of its chord is that line, as the pin's `arc_before_line` reads it.
@@ -1249,7 +1252,12 @@ pub fn edge_segment(
                 Segment::arc(centre, s, e, sense)
             });
         }
-        return None;
+        // the pin's `free_form` after `proved`: one rational quadratic span is the conic it is
+        let spans = scx_nurbs::bezier::bezier_spans(&flat)?;
+        let [span] = spans.as_slice() else {
+            return None;
+        };
+        return conic_segment(span, s, e);
     }
     let one_span = flat.knot_vector().breakpoints().count() == 2;
     if !one_span || flat.degree() > 3 {
@@ -1260,10 +1268,45 @@ pub fn edge_segment(
     Some(Segment::cubic(s, p(1)?, p(2)?, e))
 }
 
+/// One rational quadratic Bezier span (homogeneous control points `(w P, w)`) as the arc of
+/// the ellipse it is, from `start` to `end` (within the reading zone of the span's own end
+/// points): the pin's `prism::read::free_form` for a rational span of three control points,
+/// its `Seg2::Conic` with the middle weight over the end weights' geometric mean. The ellipse
+/// is [`crate::conic_ellipse`]'s exact construction from the span's control points, which
+/// certifies its own rounding.
+///
+/// `None` for any other span, and for a conic that is no ellipse (a middle weight at or past
+/// 1 within [`crate::conic_ellipse`]'s margin: a parabola or a hyperbola, which scx's
+/// [`Segment`] does not carry; the pin reads it as its `Seg2::Conic`).
+fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option<Segment> {
+    let [(h0, w0), (h1, w1), (h2, w2)] = *span else {
+        return None;
+    };
+    if !(w0 > 0.0 && w1 > 0.0 && w2 > 0.0) {
+        return None;
+    }
+    let at = |h: [f64; 3], w: f64| Point2::new(h[0] / w, h[1] / w);
+    let w = w1 / (w0 * w2).sqrt();
+    let arc = crate::conic_ellipse(at(h0, w0), at(h1, w1), at(h2, w2), w)?;
+    let sense = if arc.end > arc.start {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some(Segment::ellipse(
+        arc.centre,
+        arc.major,
+        arc.ratio,
+        [start, end],
+        sense,
+    ))
+}
+
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from
 /// `ends[0]` to `ends[1]`: the one [`edge_segment`] reads, or else, for a polynomial curve of
-/// several spans and degree at most 3, one segment per Bezier span (the pin's
-/// `prism::read::read_pieces` with `each_span`, its `span_by_span`). Each span is the line
+/// several spans and degree at most 3, or a rational quadratic one, one segment per Bezier
+/// span (the pin's `prism::read::read_pieces` with `each_span`, its `span_by_span`). A
+/// rational span is the ellipse arc it is ([`conic_segment`]); a polynomial span is the line
 /// along its chord where its control points are within `zone` of it and run along it one
 /// way ([`Curve::line_within`]), else the cubic it is (a lower degree raised exactly); each
 /// segment starts where the one before ended, an inner span's end its last control point.
@@ -1271,7 +1314,8 @@ pub fn edge_segment(
 /// leaves out a span whose ends meet; one whose ends meet but whose hull reaches farther (a
 /// loop) is not read (the pin drops it on its ends alone).
 ///
-/// `None` where [`edge_segment`] reads nothing and the curve is rational, of degree past 3,
+/// `None` where [`edge_segment`] reads nothing and the curve is rational of a degree other
+/// than 2 or has a span that is no ellipse arc, is of degree past 3,
 /// not in a plane parallel to `frame` within `zone`, or its ends past `zone` from `ends`.
 #[must_use]
 pub fn edge_segments(
@@ -1301,13 +1345,17 @@ pub fn edge_segments(
         return None;
     }
     let l = local_form(curve, extent, frame)?;
-    if is_rational(&l) || l.degree() > 3 {
+    let rational = is_rational(&l);
+    if l.degree() > 3 || (rational && l.degree() != 2) {
         return None;
     }
     let degree = l.degree();
     let mut spans = Vec::new();
     for span in scx_nurbs::bezier::bezier_spans(&l)? {
-        let pts: Vec<Point2> = span.iter().map(|(q, _)| Point2::new(q[0], q[1])).collect();
+        let pts: Vec<Point2> = span
+            .iter()
+            .map(|&(q, w)| Point2::new(q[0] / w, q[1] / w))
+            .collect();
         let first = *pts.first()?;
         if pts.iter().all(|q| q.distance(first) <= zone) {
             continue;
@@ -1315,7 +1363,7 @@ pub fn edge_segments(
         if pts.last()?.distance(first) <= zone {
             return None;
         }
-        spans.push(pts);
+        spans.push((pts, span));
     }
     if spans.len() < 2 {
         return None;
@@ -1328,8 +1376,15 @@ pub fn edge_segments(
     let count = spans.len();
     let mut out = Vec::with_capacity(count);
     let mut start = s;
-    for (i, pts) in spans.into_iter().enumerate() {
+    for (i, (pts, homogeneous)) in spans.into_iter().enumerate() {
         let end = if i + 1 == count { e } else { *pts.last()? };
+        // a rational span is read as the conic it is, as the pin's `free_form` reads it in
+        // `span_by_span`; one that is no ellipse's arc is not read
+        if rational {
+            out.push(conic_segment(&homogeneous, start, end)?);
+            start = end;
+            continue;
+        }
         let points = pts.iter().map(|q| [q.x, q.y, 0.0]).collect();
         let span = NurbsCurve::new(bezier.clone(), points, None).ok()?;
         let image = Curve::Nurbs(std::sync::Arc::new(span.clone()));
