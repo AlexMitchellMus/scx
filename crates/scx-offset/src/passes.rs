@@ -204,6 +204,12 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                 let at = closing.height * distance > 0.0
                     && (closing.height.abs() - distance.abs()).abs() <= closing.tolerance;
                 if at {
+                    // A face that stays facing the moved plane (a block's top lowered onto
+                    // its bottom) is no landing: the solid between closes, the winding
+                    // route's collapse.
+                    if closing.meets_staying && !closing.merges {
+                        return None;
+                    }
                     meets |= closing.meets_staying;
                     if !closing_here.contains(&c) {
                         closing_here.push(c);
@@ -265,6 +271,7 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<
                     height,
                     tolerance,
                     meets_staying,
+                    ..
                 }) = closes_at(body, c, p, moved, tol)
                 else {
                     continue;
@@ -321,11 +328,13 @@ fn outward_plane(body: &Brep, f: FaceId) -> Option<Plane> {
 
 /// A face beside a moved plane that closes to nothing as the plane moves ([`closes_at`]):
 /// the height along the plane's normal where it closes, the largest of its vertices' slacks,
-/// and whether the moved plane meets a face that stays there.
+/// whether the moved plane meets a face that stays there, and whether every such face faces
+/// the way the moved plane does (the two merge; one facing it closes the solid between).
 struct Closing {
     height: f64,
     tolerance: f64,
     meets_staying: bool,
+    merges: bool,
 }
 
 /// Vertex point `x`'s height above `p` along its normal, and how far it may be from a plane
@@ -395,6 +404,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
         return None;
     }
     let mut meets_staying = false;
+    let mut merges = true;
     for e in far_edges {
         for g in body.edge(e)?.fins().map(|x| x.face) {
             let Some(gf) = body.face(g) else { continue };
@@ -407,12 +417,16 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
                     .into_iter()
                     .all(|v| at_top(height(p, v.point(), acc(v))))
             });
-            meets_staying |= in_moved_plane;
+            if in_moved_plane {
+                meets_staying = true;
+                merges &= outward_plane(body, g).is_some_and(|q| q.normal.dot(p.normal) > 0.0);
+            }
         }
     }
     Some(Closing {
         height: top,
         tolerance,
         meets_staying,
+        merges,
     })
 }

@@ -55,6 +55,7 @@ mod relations;
 mod shell_cut_ball;
 mod shell_open_smooth;
 mod shell_periodic_seam;
+mod shell_round_to_hole;
 mod shell_seam;
 mod shell_smooth_vertex;
 mod shell_spurs;

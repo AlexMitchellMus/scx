@@ -272,3 +272,17 @@ fn a_pocket_floor_raised_short_of_its_chamfers_keeps_them_shorter() {
     let v = 400.0 * 300.0 * 150.0 - 340.0 * 240.0 * 114.0 + ring;
     moved_to(&b, &[[200.0, 150.0, 30.0]], 6.0, v, [15, 32, 20]);
 }
+
+/// A block's top lowered by the block's whole height lands on the bottom, which faces it:
+/// the solid between closes, so the move collapses (the pin refuses it, `NoRoom`), and no
+/// landing deletes the walls.
+#[test]
+fn a_block_top_lowered_onto_its_bottom_collapses() {
+    let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let top = flat_through(&b, [15.0, 10.0, 10.0]);
+    let got = with_cx(|cx| offset_faces(&b, &[(top, mm(-10.0))], Join::Extend, cx));
+    assert!(
+        matches!(got, Err(scx_offset::OffsetError::Collapses { .. })),
+        "{got:?}"
+    );
+}
