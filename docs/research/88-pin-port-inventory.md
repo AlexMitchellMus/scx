@@ -31607,3 +31607,44 @@ The spline circles become circles, so their pcurves and checks are closed forms.
 - None removed.
 
 sampled: none. solidcore bugs: none.
+
+## blend-setback port slice 4c-3a as built (12-05): spring curves kept on their faces
+
+#2343 (d), condition 1: the pin's `springs_on_faces`, `springs_refusal` and
+`largest_clear_scale`.
+
+- **The check** (`fill::spring_off_face`). Each spring curve of a corner beside curved faces
+  is proved clear of every edge of its face except those at the vertex. "Clear" means by
+  more than the corner's tolerance plus the edge's recorded accuracy.
+  - The proof is `Curve::proved_apart`, on boxes of both curves as defined. The pin bounds
+    Bezier hulls of the edge's pieces instead.
+  - An edge with no curve counts as not clear.
+  - Planar corners do not run the check, as in the pin.
+- **The refusal** (`fill::springs_refusal`). It runs before the fill.
+  - Where a spring is not clear, the corner is refused, typed
+    `CurvedFillWhy::SpringLeaves { face, clear }`.
+  - `clear` is the largest common scale of the setbacks, at or above their least, at which
+    every spring is clear (`largest_clear_scale`). It is found by the pin's search: the
+    first thousandth at or above the least, then bisection below 1, then the last cell
+    halved (`REFINE` 30) to the tolerance along the longest setback.
+  - Each trial places the setbacks afresh. A trial whose hole is not made counts as
+    leaving.
+  - Asked setbacks are named by the scale, not as the pin's typed `SetbackTooLong`.
+- **After growth.** The grown setbacks must also keep every spring on its face. Where they
+  do not, the refusal is `GrownSpringLeaves { face, grown }`.
+- **The growth's cap.** Beside curved faces, the cap uses the edge's own room: the arc's
+  certified length, not its chord (`CurvedEnd::room`).
+- **`CurvedFillWhy` drops `Eq`.** It now carries scales; `FillError` was `PartialEq`
+  already. The coordinator approved this.
+- **Not yet ported: condition 2** (`pieces_hold`, the corner's piece of a face holding
+  another loop). A hole inside the piece, clear of the spring, is not refused yet.
+- **Tests.** `a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears` uses
+  the wall into a quarter cylinder with a 0.06 square hole on the top's spring. It checks
+  three things:
+  - the corner is refused naming the top, with a clear scale in (0.5, 1);
+  - at that scale the springs are clear, and twice the tolerance past it they are not;
+  - with the hole moved off the spring, the corner builds.
+
+  No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.

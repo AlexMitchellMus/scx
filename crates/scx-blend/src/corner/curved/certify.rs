@@ -16,6 +16,7 @@
 //! (the pin's division by `v^2`).
 
 use scx_algo::bernstein::{Bernstein2, Nonneg};
+use scx_brep::FaceId;
 use scx_num::vector3d::Vec3;
 
 use crate::corner::quadric_ball::Quadric;
@@ -28,7 +29,7 @@ const DEPTH: usize = 6;
 const DROPPED: f64 = 1.0e-11;
 
 /// Why a fill beside curved faces is not certified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum CurvedFillWhy {
     /// The faces' normals at the vertex sum to no axis.
@@ -89,6 +90,24 @@ pub enum CurvedFillWhy {
         /// The round, in the fill's order.
         round: usize,
     },
+    /// A spring curve on `face` is not proved clear of the face's other edges at the
+    /// corner's setbacks (#2343 (d), condition 1): it may leave its face.
+    SpringLeaves {
+        /// The face.
+        face: FaceId,
+        /// The largest common scale of the setbacks, at or above their least, at which every
+        /// spring curve is proved clear (to the corner's tolerance); `None` where there is
+        /// none.
+        clear: Option<f64>,
+    },
+    /// The setbacks grown until the fill certifies (`grown` times the rule's) take a spring
+    /// curve on `face` off its face, as above: no setback builds.
+    GrownSpringLeaves {
+        /// The face.
+        face: FaceId,
+        /// The scale the growth reached.
+        grown: f64,
+    },
 }
 
 impl CurvedFillWhy {
@@ -108,6 +127,8 @@ impl CurvedFillWhy {
             Self::NoSpring { .. } => "curved_fill_no_spring",
             Self::ConeApex { .. } => "curved_fill_cone_apex",
             Self::SpineNotSymmetric { .. } => "curved_fill_spine_not_symmetric",
+            Self::SpringLeaves { .. } => "curved_fill_spring_leaves",
+            Self::GrownSpringLeaves { .. } => "curved_fill_grown_spring_leaves",
         }
     }
 }
@@ -145,6 +166,21 @@ impl core::fmt::Display for CurvedFillWhy {
             Self::ConeApex { face } => {
                 write!(f, "face {face}'s cone apex lies within the fill's reach")
             }
+            Self::SpringLeaves { clear, .. } => match clear {
+                Some(k) => write!(
+                    f,
+                    "a spring curve may leave its face; setbacks up to {k} times these keep it on"
+                ),
+                None => write!(
+                    f,
+                    "a spring curve may leave its face at every setback at or above the least"
+                ),
+            },
+            Self::GrownSpringLeaves { grown, .. } => write!(
+                f,
+                "the fill certifies only from {grown} times the setbacks, where a spring curve \
+                 may leave its face"
+            ),
             Self::SpineNotSymmetric { round } => {
                 write!(
                     f,
