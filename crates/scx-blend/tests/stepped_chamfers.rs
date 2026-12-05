@@ -84,6 +84,17 @@ const CENTRE: Point2 = Point2::new(-9.9, 29.962_912_017_836_1);
 /// wide one goes down from the step by `front`, which ends at `low`.
 fn blocks(low: Point2, front: impl FnOnce(Point2, Point2) -> Segment) -> Brep {
     let p = Point2::new;
+    blocks_sloped(low, front, Segment::line(p(14.0, 29.0), p(10.0, 33.0)))
+}
+
+/// [`blocks`] with the step's slope, from `(14, 29)` to `(10, 33)` in the upper block's
+/// section across (its height `y` against `z`), as `slope`.
+fn blocks_sloped(
+    low: Point2,
+    front: impl FnOnce(Point2, Point2) -> Segment,
+    slope: Segment,
+) -> Brep {
+    let p = Point2::new;
     let (mid, high) = (p(TURN.x, TURN.y), p(-4.9, 29.962_912_017_836_1));
     let round = |ps: &[Point2]| -> Vec<Segment> {
         ps.windows(2).map(|w| Segment::line(w[0], w[1])).collect()
@@ -94,14 +105,14 @@ fn blocks(low: Point2, front: impl FnOnce(Point2, Point2) -> Segment) -> Brep {
     narrow.push(Segment::arc(CENTRE, mid, high, Sense::Forward));
     let (low, high) = (extruded(wide, 14.0), extruded(narrow, 14.0));
     // the upper block's faces across, its step at 45 degrees up from the lower one's side
-    let across = round(&[
-        p(14.0, 29.0),
+    let mut across = vec![slope];
+    across.extend(round(&[
         p(10.0, 33.0),
         p(10.0, 65.0),
         p(-10.0, 65.0),
         p(-10.0, 29.0),
         p(14.0, 29.0),
-    ]);
+    ]));
     let side = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(-1.0, 0.0, 0.0),
@@ -711,6 +722,99 @@ fn a_step_whose_rail_runs_past_the_cove_onto_the_front_beyond_is_cut_by_both() {
             // mirrored round of 3.9 by 1.5e-6 from the pin's; row `PF1009` restores 1e-6.
             let bound = out.resolution().zone().mm() * super::roll_on::new_area(&body, &out);
             for truth in [pin, integral] {
+                assert!(
+                    (v - truth).abs() <= bound,
+                    "{shown}: {v} against {truth}, {bound}"
+                );
+            }
+        }
+    }
+}
+
+/// [`part`] with the step's slope a concave arc of radius 6 (its centre outside the upper
+/// block, so the arc meets the step's top and the narrow block's top across, not tangent).
+fn curved_part() -> Brep {
+    let p = Point2::new;
+    let low = Point2::new(-5.257_616_545_573_7, 28.105_958_636_065_74);
+    // the arc's centre on the chord's bisector, sqrt(36 - 8) from its middle (12, 31)
+    let h = 28.0_f64.sqrt() * std::f64::consts::FRAC_1_SQRT_2;
+    let slope = Segment::arc(
+        p(12.0 + h, 31.0 + h),
+        p(14.0, 29.0),
+        p(10.0, 33.0),
+        Sense::Reversed,
+    );
+    let part = blocks_sloped(
+        low,
+        |low, mid| Segment::arc(CENTRE, low, mid, Sense::Forward),
+        slope,
+    );
+    let cove = part
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 5.5))
+        .unwrap()
+        .id();
+    let step = Surface::Plane(Plane::new(
+        Frame::new(TURN, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    with_cx(|cx| {
+        split_faces(&part, &[cove], &[Tool::Surface(&step)], cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// Row `PF1192` (b): the four edges up the front chamfered over a curved slope. At the step
+/// the slope's chamfer is a net beside the slope's cylinder, so the cove's chamfer is cut by
+/// that face's own surface (the pin's `curved_split_end_support`, #23831), marched, both ends
+/// on the face; the seam the two share is marched as on the flat slope. At 0.25 the volume is
+/// the pin's, on its own build of the same part (extrusions, intersection and union, the
+/// coves kept apart at the step, its volume 33162.099681139 as here), within what the faces
+/// the blend made claim (1.7e-8 apart unmoved, 5.9e-7 turned). At 0.5
+/// the pin refuses (`CalcFilletIntSideFace`: its section of the chamfer with the side face
+/// fails) and scx builds a sound solid. Faces, edges and vertices: 19, 46 and 29, one face
+/// more than the pin's raw 18, 43 and 27, a link face where the slope's net meets the cone of
+/// the wall's chamfer above it, away from the step.
+#[test]
+fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
+    // the size and the pin's volume, where it builds
+    let rows = [(0.25, Some(33_161.266_819_699_7)), (0.5, None)];
+    let part = curved_part();
+    assert!(
+        (vol(&part) - 33_162.099_681_139_1).abs() <= 1e-6,
+        "{}",
+        vol(&part)
+    );
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        for (d, pin) in rows {
+            let asks = [BlendAsk {
+                edges: [DOWN, COVE, SLOPE, UP]
+                    .iter()
+                    .map(|p| edge_at(&part, *p))
+                    .collect(),
+                size: chamfer(d),
+                section: Section::Chord,
+            }];
+            let out = with_cx(|cx| blend(&body, &asks, cx)).unwrap().done.body;
+            sound(&out);
+            let shown = format!("{} {d}", map.name);
+            let counts = [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count(),
+            ];
+            assert_eq!(counts, [19, 46, 29], "{shown}");
+            // the seam and the cut by the slope, both marched
+            let marched = out
+                .edges()
+                .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::RibTrace))
+                .count();
+            assert_eq!(marched, 2, "{shown}");
+            if let Some(truth) = pin {
+                // within what the faces claim: each is within the zone of its surface
+                let v = vol(&out);
+                let bound = out.resolution().zone().mm() * super::roll_on::new_area(&body, &out);
                 assert!(
                     (v - truth).abs() <= bound,
                     "{shown}: {v} against {truth}, {bound}"

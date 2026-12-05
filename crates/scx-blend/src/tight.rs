@@ -379,7 +379,13 @@ fn plane(
 /// (`strict`), or inside or on its boundary (the pin's `contact_in_face`, which classifies the
 /// point against the trimmed face). The face's own surface is read, so the foot's uv is the
 /// face's.
-fn on_face(body: &Brep, f: FaceId, point: Point3, tol: f64, strict: bool) -> Option<bool> {
+pub(crate) fn on_face(
+    body: &Brep,
+    f: FaceId,
+    point: Point3,
+    tol: f64,
+    strict: bool,
+) -> Option<bool> {
     let face = body.face(f)?;
     let at = face
         .surface()
