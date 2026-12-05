@@ -602,8 +602,24 @@ fn judge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
-    if let Some(v) = line_on_line(ops, faces, curve, ends) {
-        return Ok(v);
+    if let Some((i, side, e)) = line_on_line(ops, faces, curve, ends) {
+        // Along `e` against its own face; the others judge the piece as before (inside or
+        // along one of theirs: along `e`; outside one: dropped).
+        let others: Vec<Of<'_>> = faces
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .map(|(_, of)| *of)
+            .collect();
+        if others.is_empty() {
+            return Ok(Verdict::Along(side, e));
+        }
+        return Ok(
+            match judge(ops, ix, &others, curve, t, ends, read, acc, budget, stop)? {
+                Verdict::Drop => Verdict::Drop,
+                Verdict::Keep | Verdict::Along(..) => Verdict::Along(side, e),
+            },
+        );
     }
     // The edges every boundary sample so far was within coincidence of, of the first
     // boundary sample's side, each with its largest distance; and that sample's first edge.
@@ -735,42 +751,44 @@ fn judge(
     }
 }
 
-/// A straight piece judged against one face, with both ends at points the merge holds on one
-/// straight boundary edge `e` of that face, runs along `e` (`PF990`), with no sampling. This is
-/// exact, not a wider test: the distance from a point moving along one segment to the line
-/// of another is the absolute value of an affine function of its parameter, so it is convex
-/// and greatest at one of the segment's ends; and so is the distance between the two
-/// segments' points taken at the same fraction. At both ends the merge has put the piece and
-/// `e` on the same point, so the two are one segment at the merge's own resolution, whatever
-/// their middles' distance reads after rounding. (The 1e-5 basin: a front edge and a crease
-/// whose middles stand 1.0000000000065e-5 apart, read one unit in the last place past
-/// coincidence, cut the face twice between one pair of vertices.) Line against line only: a
-/// curve may bow away between its ends and is judged by its samples. One face only: against
-/// a pair of faces the piece must also lie inside the other, which its samples decide.
+/// A straight piece with both ends at points the merge holds on one straight boundary edge `e`
+/// of one of its faces runs along `e` (`PF990`), with no sampling: the index of that face in
+/// `faces`, its side and `e`. This is exact, not a wider test: the distance from a point
+/// moving along one segment to the line of another is the absolute value of an affine
+/// function of its parameter, so it is convex and greatest at one of the segment's ends; and
+/// so is the distance between the two segments' points taken at the same fraction. At both
+/// ends the merge has put the piece and `e` on the same point, so the two are one segment at
+/// the merge's own resolution, whatever their middles' distance reads after rounding. (The
+/// 1e-5 basin: a front edge and a crease whose middles stand 1.0000000000065e-5 apart, read
+/// one unit in the last place past coincidence, cut the face twice between one pair of
+/// vertices. `PF1159`: the strip cubes at offset 9.99e-6, where the line on which B's side
+/// face crosses A's face y = 20 stands 1.004e-5 from B's corner edge, which lies on A's face,
+/// between that edge's two vertices: the crossing is that edge, not a second cut of A's
+/// face.) Line against line only (a line or a degree-1 NURBS curve, `Curve::as_line`, as
+/// recorded bodies write straight edges): a curve may bow away between its ends and is
+/// judged by its samples. Against a pair of faces the piece must also lie inside the other, which the
+/// caller's samples decide.
 fn line_on_line(
     ops: Operands<'_>,
     faces: &[Of<'_>],
     curve: &Curve,
     ends: [Option<&Point>; 2],
-) -> Option<Verdict> {
-    let (Curve::Line(_), [of], [Some(p), Some(q)]) = (curve, faces, ends) else {
+) -> Option<(usize, Side, EdgeId)> {
+    let (Some(_), [Some(p), Some(q)]) = (curve.as_line(), ends) else {
         return None;
     };
-    of.face
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .map(Use::edge)
-        .find(|e| {
-            matches!(
-                e.shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
-            ) && held_on(ops, p, of.side, e.id())
-                && held_on(ops, q, of.side, e.id())
-        })
-        .map(|e| Verdict::Along(of.side, e.id()))
+    faces.iter().enumerate().find_map(|(i, of)| {
+        of.face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(Use::edge)
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve, .. } if curve.as_line().is_some())
+                    && held_on(ops, p, of.side, e.id())
+                    && held_on(ops, q, of.side, e.id())
+            })
+            .map(|e| (i, of.side, e.id()))
+    })
 }
 
 /// Whether the piece of `curve` over `t` is proved to run along `side`'s boundary edge `e`

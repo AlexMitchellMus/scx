@@ -48,7 +48,7 @@ use scx_surface::Surface;
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, arc, edge_middle,
-    enclose, gap_face, nth, span_of,
+    gap_face, nth, span_of,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent, is_analytic};
@@ -410,7 +410,7 @@ fn build(
                         let near = edge_middle(body, r.edge)?;
                         let (c, ivl) = arc(work, &c, p0, p1, near)?
                             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
-                        cover.push(enclose(&c, ivl.min(), ivl.max())?);
+                        cover.push(work.held.curve(&c, ivl.min(), ivl.max())?);
                         (c, ivl)
                     };
                     let mut ends = [first, first];
@@ -476,11 +476,11 @@ fn build(
         let at = |v: VertexId| moved.get(&v).copied().map_or_else(|| point(v), Ok);
         let ivl =
             span_of(work, curve, at(v0)?, at(v1)?)?.ok_or_else(|| refuse(NoClosure::NoMeet))?;
-        cover.push(enclose(curve, ivl.min(), ivl.max())?);
+        cover.push(work.held.curve(curve, ivl.min(), ivl.max())?);
         plan.spokes.insert(s, (curve.clone(), ivl));
     }
     let points = fresh.values().map(|v| v.0).chain(moved.values().copied());
-    let mut patch = Extent3d::hull(points).ok_or(LocalDefect::Boundary)?;
+    let mut patch = work.held.hull(points).ok_or(LocalDefect::Boundary)?;
     for c in cover {
         patch = patch.union(c);
     }
