@@ -4,6 +4,7 @@
 //! `u` and `v`, and a curve's Taylor coefficients at a point or over a box.
 
 use scx_curve::{Curve, Curve2};
+use scx_num::domain::ParamDomain;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
@@ -53,13 +54,44 @@ pub(crate) fn eval<const L: usize>(
         Surface::Cone(c) => c.eval(u, v, near),
         Surface::Sphere(c) => c.eval(u, v, near),
         Surface::Torus(c) => c.eval(u, v, near),
-        Surface::Nurbs(n) => return nurbs(n, &u, &v, near),
+        Surface::Nurbs(n) => {
+            let d = s.domain();
+            let (u, nu) = own_copy(d.u, u, near.x);
+            let (v, nv) = own_copy(d.v, v, near.y);
+            return nurbs(n, &u, &v, Point2::new(nu, nv));
+        }
         // The net: the series are the net's, and the gap to the definition is added by
         // the caller ([`crate::enclose`]'s allowance), not read here.
         Surface::Procedural(p) => return nurbs(p.net(), &u, &v, near),
         _ => return Err(PatchFail::Kind),
     };
     Ok([p.x, p.y, p.z])
+}
+
+/// A closed net's parameter series moved by whole periods onto the net's own knots, with
+/// `near`, where its range lies on another copy (PF826). The net's tables hold one period:
+/// read there, the end span's formula continued a period past the cut is no longer the
+/// surface, and an enclosure of a face put on the copy below its net's own is only as
+/// narrow as its strips to the 3D edges. A range that straddles a cut, and a direction with
+/// no period, are as given; so is a range a rounding past the cut ([`ParamDomain::up_to_cut`]).
+fn own_copy<const L: usize>(d: ParamDomain, x: Ser<L>, near: f64) -> (Ser<L>, f64) {
+    let ParamDomain::Periodic { period, base, .. } = d else {
+        return (x, near);
+    };
+    let m = ((near - base) / period).floor();
+    if m == 0.0 || !m.is_finite() {
+        return (x, near);
+    }
+    let shift = Ivl::from(m) * Ivl::from(period);
+    let moved = x - Ser::constant(shift, Ser::<L>::TOP);
+    let c = moved.at(0, 0);
+    let (lo, hi) = d.up_to_cut(c.lo, c.hi);
+    let end = base + period;
+    if base <= lo && hi <= end {
+        (moved, (near - m * period).clamp(base, end))
+    } else {
+        (x, near)
+    }
 }
 
 /// A polynomial in `d = x - m`: its coefficients, lowest first.
@@ -726,5 +758,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A closed cylinder net of radius 2, height 1, with its period in `u` (one turn over
+    /// `[0, 1]`, four quarter arcs).
+    fn round_net() -> NurbsSurface<3> {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let xy = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let mut pts = Vec::new();
+        let mut ws = Vec::new();
+        for (i, &(x, y)) in xy.iter().enumerate() {
+            let w = if i % 2 == 1 { h } else { 1.0 };
+            for z in [0.0, 1.0] {
+                pts.push([2.0 * x, 2.0 * y, z]);
+                ws.push(w);
+            }
+        }
+        let ku = KnotVector::new(
+            2,
+            vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(
+            ku,
+            kv,
+            Net::new(9, 2, pts).unwrap(),
+            Some(Net::new(9, 2, ws).unwrap()),
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap()
+    }
+
+    /// A box on the copy below a closed net's own, or a period above, is read on the net's
+    /// own knots: its series holds the surface there, as narrow as the same box on the net's
+    /// own copy (PF826). The end span's formula continued a period on is not the circle.
+    #[test]
+    fn a_box_on_another_copy_of_a_closed_net_is_read_on_its_own() {
+        let s = Surface::Nurbs(Arc::new(round_net()));
+        let (bv, mv) = (Ivl::new(0.2, 0.3), 0.25);
+        let width = |p: &P3<LEN>| p.iter().map(|c| c.at(0, 0).hi - c.at(0, 0).lo).sum::<f64>();
+        let own = {
+            let u = Ser::<LEN>::var_t(Ivl::new(0.625, 0.6875), 3);
+            let v = Ser::var_s(bv, 3);
+            eval(&s, &u, &v, Point2::new(0.65625, mv)).unwrap()
+        };
+        for at in [-1.0, 1.0, -2.0] {
+            let (lo, hi) = (0.625 + at, 0.6875 + at);
+            let u = Ser::<LEN>::var_t(Ivl::new(lo, hi), 3);
+            let v = Ser::var_s(bv, 3);
+            let p = eval(&s, &u, &v, Point2::new(0.5 * (lo + hi), mv)).unwrap();
+            assert!(width(&p) <= 2.0 * width(&own) + 1e-12, "{at}");
+            for k in 0..=4 {
+                let uv = Point2::new(lo + (hi - lo) * f64::from(k) / 4.0, mv);
+                let q = s.point(uv);
+                for (c, w) in p.iter().zip([q.x, q.y, q.z]) {
+                    assert!(holds(c.at(0, 0), w, 1e-12), "{at} {uv:?}");
+                }
+            }
+        }
+        // The other copies' inner knots are lines, as the net's own are.
+        assert_eq!(
+            crate::enclose::rough_lines(&s, -0.9, -0.1),
+            vec![-0.75, -0.5, -0.25]
+        );
     }
 }

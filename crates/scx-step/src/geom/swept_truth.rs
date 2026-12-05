@@ -192,6 +192,16 @@ fn made_within(
     procedural: Option<&Extent3d>,
     acc: f64,
 ) -> Result<(Surface, Option<Length>), NotMade> {
+    made_at(s, procedural, &[], acc)
+}
+
+/// [`made_within`] for a face whose points include `corners` (a revolution's side reads them).
+fn made_at(
+    s: &geom::Surface,
+    procedural: Option<&Extent3d>,
+    corners: &[Point3],
+    acc: f64,
+) -> Result<(Surface, Option<Length>), NotMade> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut rec = Recognize {
         accuracy: Accuracy::new(Length::from_mm(acc)).unwrap(),
@@ -200,7 +210,7 @@ fn made_within(
     };
     match s {
         geom::Surface::Revolution { profile, axis } => {
-            revolution(profile, axis, &mut rec, procedural)
+            revolution(profile, axis, &mut rec, procedural, corners)
         }
         geom::Surface::Extrusion { profile, vector } => {
             extrusion(profile, vector, &mut rec, procedural)
@@ -941,4 +951,257 @@ fn an_offset_of_a_revolved_spline_is_the_revolution_of_its_offset_meridian() {
             }
         }
     }
+}
+
+/// The parabola `f t^2 x + 2 f t y` and the hyperbola `a cosh t x + b sinh t y` placed at `o`
+/// in the frame of `x` and `y`, with their derivatives.
+fn open_g(
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    parabola: bool,
+    (a, b): (f64, f64),
+) -> impl Fn(f64) -> (Point3, Vec3) {
+    move |t| {
+        if parabola {
+            (
+                o + x * (a * t * t) + y * (2.0 * a * t),
+                x * (2.0 * a * t) + y * (2.0 * a),
+            )
+        } else {
+            let (sh, ch) = fmath::sinh_cosh(t);
+            (o + x * (a * ch) + y * (b * sh), x * (a * sh) + y * (b * ch))
+        }
+    }
+}
+
+/// The pin's `swept_and_offset_surfaces_are_the_files_own` parabola (focal 0.5) and hyperbola
+/// (3 by 2) extruded along z: each the exact NURBS extrusion of its exact form (the pin's
+/// `parabola_spline`, `hyperbola_spline`, `extruded`) over the piece the box needs, with no
+/// box waiting. Every standard point the pin samples (`t` over its range, `v` 0 to 4) lies on
+/// it with STEP's normal `G' x A`, and every point of it slides along z onto the conic. The
+/// piece is the parameters of the box's points slid onto the plane: no wider than the box.
+#[test]
+fn a_parabola_or_hyperbola_extruded_is_its_exact_extrusion_over_the_box() {
+    for (conic, parabola, sizes, ts) in [
+        ("PARABOLA('',#{p},0.5)", true, (0.5, 0.0), (-2.0, 3.0)),
+        ("HYPERBOLA('',#{p},3.,2.)", false, (3.0, 2.0), (-2.0, 1.5)),
+    ] {
+        let mut w = W::default();
+        let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let k = w.add(conic.replace("{p}", &place.to_string()));
+        let id = w.extruded(k, Vec3::Z, 1.0);
+        let read = w.read(id, MM);
+        assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Extrusion)));
+        let g = open_g(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+            parabola,
+            sizes,
+        );
+        // The box of the pin's samples.
+        let (lo, hi) = (g(ts.0).0, g(ts.1).0);
+        let x1 = lo.x.max(hi.x);
+        let bx = Extent3d::from_corners(
+            Point3::new(if parabola { 0.0 } else { 3.0 }, lo.y, 0.0),
+            Point3::new(x1, hi.y, 4.0),
+        )
+        .unwrap();
+        let (s, dev) = made(&read, Some(&bx)).unwrap();
+        assert_eq!((kind(&s), dev), ("nurbs", None), "{conic}");
+        for i in 0..=8 {
+            let t = ts.0 + (ts.1 - ts.0) * f64::from(i) / 8.0;
+            let (q, d) = g(t);
+            for v in [0.0, 1.5, 4.0] {
+                on(&s, q + Vec3::Z * v, d.cross(Vec3::Z), 1e-9);
+            }
+        }
+        let off = |q: Point3| {
+            if parabola {
+                (q.x - q.y * q.y / 2.0).abs()
+            } else {
+                (q.x * q.x / 9.0 - q.y * q.y / 4.0 - 1.0).abs() + q.x.min(0.0).abs()
+            }
+        };
+        all_on(&s, off, 1e-9);
+        // The surface ends where the conic leaves the box's y range.
+        let dom = s.domain();
+        let us = dom.u.working(Clamp::Sample);
+        let ends = [us.min(), us.max()].map(|u| s.point(Point2::new(u, 0.0)).y);
+        assert!(
+            (ends[0] - lo.y).abs() < 1e-9 && (ends[1] - hi.y).abs() < 1e-9,
+            "{conic}: {ends:?}"
+        );
+    }
+}
+
+/// A trimmed parabola extruded is swept over the file's piece of it exactly (the pin's
+/// `trimmed_range`), whatever the box.
+#[test]
+fn a_trimmed_parabola_extruded_is_swept_over_its_piece() {
+    for sense in [true, false] {
+        let mut w = W::default();
+        let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let k = w.add(format!("PARABOLA('',#{place},0.5)"));
+        let k = w.trimmed(k, [-1.0, 2.0], sense);
+        let id = w.extruded(k, Vec3::Z, 1.0);
+        let (s, _) = made(
+            &w.read(id, MM),
+            Some(&box_around(Point3::new(0.0, 0.0, 0.0), 50.0)),
+        )
+        .unwrap();
+        let us = s.domain().u.working(Clamp::Sample);
+        let mut ys = [us.min(), us.max()].map(|u| s.point(Point2::new(u, 0.0)).y);
+        ys.sort_by(f64::total_cmp);
+        assert!(
+            (ys[0] + 1.0).abs() < 1e-12 && (ys[1] - 2.0).abs() < 1e-12,
+            "{sense}: {ys:?}"
+        );
+        // Against the basis, the normal turns: G'(-t) x A.
+        let g = open_g(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::X,
+            Vec3::Y,
+            true,
+            (0.5, 0.0),
+        );
+        let (q, d) = g(0.5);
+        let d = if sense { d } else { -d };
+        on(&s, q + Vec3::Z, d.cross(Vec3::Z), 1e-12);
+    }
+}
+
+/// An extrusion along its parabola's plane is refused as flat.
+#[test]
+fn a_parabola_extruded_in_its_plane_is_refused() {
+    let mut w = W::default();
+    let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+    let k = w.add(format!("PARABOLA('',#{place},0.5)"));
+    let id = w.extruded(k, Vec3::Y, 1.0);
+    let e = made(
+        &w.read(id, MM),
+        Some(&box_around(Point3::new(0.0, 0.0, 0.0), 5.0)),
+    );
+    assert_eq!(e, Err(refused(ProceduralError::Flat)));
+}
+
+/// A parabola revolved about its own axis is its paraboloid, one sheet of it: the
+/// procedural revolution of the parabola's exact form from the vertex (where it crosses the
+/// axis, the pin's `crossing`) out to the box's reach, on the side the pin's probes pick
+/// (the farthest of its fixed parameters, `t = 5`: `t >= 0`), with STEP's normal there. A
+/// hyperbola about its transverse axis (two sheets) is cut at its vertex the same way; about
+/// its conjugate axis (one sheet) it never crosses, and runs both ways.
+#[test]
+fn a_parabola_or_hyperbola_revolved_is_one_sheet_of_its_quadric() {
+    let a = ax();
+    // (parabola, sizes, the conic's x and y in the axis frame, one-sided)
+    let cases = [
+        (true, (0.5, 0.0), a.v, a.x, true),
+        (false, (2.0, 1.5), a.v, a.x, true),
+        (false, (2.0, 1.5), a.x, a.v, false),
+    ];
+    for (parabola, (p, q), x, y, one_sided) in cases {
+        let mut w = W::default();
+        let place = w.place(a.c, x.cross(y), x);
+        let k = if parabola {
+            w.add(format!("PARABOLA('',#{place},{})", real(p)))
+        } else {
+            w.add(format!("HYPERBOLA('',#{place},{},{})", real(p), real(q)))
+        };
+        let id = w.revolved(k, &a);
+        let read = w.read(id, MM);
+        assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
+        let (s, dev) = made(&read, Some(&box_around(a.c, 6.0))).unwrap();
+        assert_eq!((kind(&s), dev), ("procedural", None));
+        let g = open_g(a.c, x, y, parabola, (p, q));
+        revolution_on(&s, &a, &g, &[0.1, 0.5, 1.0, 1.5], 1e-9);
+        let vs = s.domain().v.working(Clamp::Sample);
+        if one_sided {
+            // From the vertex on: its end on the axis (within rounding).
+            assert!(vs.min().abs() < 1e-12 && vs.max() > 1.5, "{vs:?}");
+        } else {
+            revolution_on(&s, &a, &g, &[-1.5, -0.5], 1e-9);
+            assert!(vs.min() < -1.5 && vs.max() > 1.5, "{vs:?}");
+        }
+        // Every point of it turned back into the conic's half-plane lies on the conic.
+        let off = |pt: Point3| {
+            let w = pt - a.c;
+            let h = w.dot(a.v);
+            let r = (w - a.v * h).length();
+            // (along x, along y) in the conic's frame: x and y are the axis and the radial
+            // direction in either order.
+            let (cx, cy) = if x.dot(a.v).abs() > 0.5 {
+                (h, r)
+            } else {
+                (r, h)
+            };
+            if parabola {
+                (cx - cy * cy / (4.0 * p)).abs()
+            } else {
+                (cx * cx / (p * p) - cy * cy / (q * q) - 1.0).abs()
+            }
+        };
+        all_on(&s, off, 1e-9);
+    }
+}
+
+/// A parabola crossing an axis askew twice (at `t = -1` and `t = 2`) is cut at both
+/// crossings around the piece the face is on (the pin's `crossing`, from the face's points):
+/// the face's corner picks the piece.
+#[test]
+fn a_parabola_crossing_its_axis_twice_is_cut_to_the_faces_piece() {
+    // The parabola (t^2 / 2, t) in the xy-plane; the axis through (1/2, -1) and (2, 2), the
+    // points at t = -1 and t = 2, so the piece between lies on one side of it.
+    let (pa, pb) = (Point3::new(0.5, -1.0, 0.0), Point3::new(2.0, 2.0, 0.0));
+    let v = (pb - pa).normalized().unwrap().as_vec();
+    let g = open_g(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::X,
+        Vec3::Y,
+        true,
+        (0.5, 0.0),
+    );
+    for (corner_t, want) in [(0.5, (-1.0, 2.0)), (3.0, (2.0, f64::INFINITY))] {
+        let mut w = W::default();
+        let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let k = w.add(format!("PARABOLA('',#{place},0.5)"));
+        let (o, d) = (w.pt(pa), w.dir(v));
+        let ax1 = w.add(format!("AXIS1_PLACEMENT('',#{o},#{d})"));
+        let id = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{ax1})"));
+        let corner = g(corner_t).0;
+        let (s, _) = made_at(&w.read(id, MM), Some(&box_around(pa, 10.0)), &[corner], ACC).unwrap();
+        let vs = s.domain().v.working(Clamp::Sample);
+        // The ends' points are the parabola's at the crossings (the form's knots there).
+        let end = |t: f64| g(t).0;
+        let lo = s.point(Point2::new(0.0, vs.min()));
+        assert!(lo.distance(end(want.0)) < 1e-9, "{corner_t}: {lo:?}");
+        if want.1.is_finite() {
+            let hi = s.point(Point2::new(0.0, vs.max()));
+            assert!(hi.distance(end(want.1)) < 1e-9, "{corner_t}: {hi:?}");
+        } else {
+            assert!(vs.max() > 3.0, "{corner_t}: {vs:?}");
+        }
+    }
+}
+
+/// A hyperbola profile longer than the pin's 64 pieces is refused, as the pin's is.
+#[test]
+fn a_hyperbola_profile_past_its_pieces_is_refused() {
+    let mut w = W::default();
+    let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+    let k = w.add(format!("HYPERBOLA('',#{place},1.,1.)"));
+    let k = w.trimmed(k, [-40.0, 40.0], true);
+    let id = w.extruded(k, Vec3::Z, 1.0);
+    let e = made(
+        &w.read(id, MM),
+        Some(&box_around(Point3::new(0.0, 0.0, 0.0), 5.0)),
+    );
+    assert_eq!(
+        e,
+        Err(refused(ProceduralError::Range {
+            min: -40.0,
+            max: 40.0
+        }))
+    );
 }

@@ -2598,15 +2598,34 @@ fn stage(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
-    let (mut added, mut spreads) = (Vec::new(), Vec::new());
-    let mut out = pairs(
-        ops,
-        found,
-        (&mut added, &mut spreads),
-        sampled,
-        budget,
-        stop,
-    )?;
+    // The points made at sections' open ends (`edge_end`, `PF1124`) are seeds of a second
+    // pass, where every pair sees them from the start: in one pass a pair read before the
+    // point was made would miss it, and the answer would hang on the pairs' order. A pass
+    // that makes no point is the answer; only cases that reach `edge_end` pay the second.
+    let mut seeds: Vec<EdgeEnd> = Vec::new();
+    let (mut out, added, spreads) = loop {
+        let (mut added, mut spreads) = (Vec::new(), Vec::new());
+        let (out, made) = pairs(
+            ops,
+            found,
+            (&mut added, &mut spreads),
+            &seeds,
+            sampled,
+            budget,
+            stop,
+        )?;
+        let Some(first) = made.first() else {
+            break (out, added, spreads);
+        };
+        // A seeded pass cuts every open end the first pass saw at its seed: one that makes
+        // another point found an end the first did not, which no order explains.
+        if !seeds.is_empty() {
+            return Err(BooleanError::Defect(BooleanDefect::LooseSection {
+                faces: first.faces,
+            }));
+        }
+        seeds.extend(made);
+    };
     found.points.extend(added);
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
@@ -2663,16 +2682,25 @@ fn pairs(
     ops: Operands<'_>,
     found: &Interference,
     (added, spreads): (&mut Vec<Point>, &mut Vec<(usize, f64)>),
+    seeds: &[EdgeEnd],
     sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<FaceFace, BooleanError> {
+) -> Result<(FaceFace, Vec<EdgeEnd>), BooleanError> {
     let touched = &found.touched;
     let mut ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
     let mut out = FaceFace::default();
     let mut beside = Vec::new();
     let mut fresh = Vec::new();
+    let mut made = Vec::new();
+    // The seeds first: merged points from the start, their stretches lying spans.
+    for seed in seeds {
+        let i = found.points.len() + added.len();
+        ix.add(i, &seed.point);
+        added.push(seed.point.clone());
+        beside.push(seed.span);
+    }
     let mut readings = Readings::default();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
@@ -2871,12 +2899,13 @@ fn pairs(
                 &mut fresh,
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
-            // pair's later curves and the pairs after it, and for `lying`.
-            for point in fresh.drain(..) {
+            // pair's later curves, and the next pass's seeds.
+            for end in fresh.drain(..) {
                 let i = found.points.len() + added.len();
-                ix.add(i, &point);
+                ix.add(i, &end.point);
                 near.push(i);
-                added.push(point);
+                added.push(end.point.clone());
+                made.push(end);
             }
         }
         crossing_runs(
@@ -2944,7 +2973,7 @@ fn pairs(
     out.lying.dedup();
     out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
-    Ok(out)
+    Ok((out, made))
 }
 
 /// The merged point `i`: stage 3's, then the branch points stage 4 adds.
@@ -3226,7 +3255,7 @@ fn sections(
     stop: &Stop,
     out: &mut Vec<Section>,
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
-    fresh: &mut Vec<Point>,
+    fresh: &mut Vec<EdgeEnd>,
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
@@ -3411,7 +3440,7 @@ fn sections(
                                     continue;
                                 }
                                 let p = curve.point(at);
-                                let Some(EdgeEnd { point, span }) =
+                                let Some(end) =
                                     edge_end(ops, ix, points, of, p, acc, budget, stop)?
                                 else {
                                     return Err(BooleanError::Defect(
@@ -3420,8 +3449,8 @@ fn sections(
                                 };
                                 let [found, added] = points;
                                 *slot = Some(found.len() + added.len() + fresh.len());
-                                fresh.push(point);
-                                beside.push(span);
+                                beside.push(end.span);
+                                fresh.push(end);
                             }
                             match got {
                                 [Some(i), Some(j)] => Some([i, j]),
@@ -3812,12 +3841,15 @@ fn spread_end(
 }
 
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).
+#[derive(Debug, Clone)]
 struct EdgeEnd {
     /// The new merged point.
     point: Point,
     /// The edge's stretch from the point next to it on the edge to the new one, lying on the
     /// other face.
     span: Span,
+    /// The pair of faces whose section ended there.
+    faces: [FaceId; 2],
 }
 
 /// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`
@@ -3920,7 +3952,13 @@ fn edge_end(
                         uv: at.uv,
                     });
                 }
+                let faces = if side == Side::A {
+                    [mine.face.id(), other.face.id()]
+                } else {
+                    [other.face.id(), mine.face.id()]
+                };
                 return Ok(Some(EdgeEnd {
+                    faces,
                     point: Point {
                         at: p,
                         anchor: None,
