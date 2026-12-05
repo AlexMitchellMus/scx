@@ -33669,6 +33669,23 @@ sampled: none. solidcore bugs: none.
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
 
 
+### surface leftovers port slice 1 as built (12-05): the morph's directional identity; surface leftover re-maps
+
+**What the pin does.** `SurfaceToSurfaceMap::exact_rigid_matrix` returns the identity for an identical base and control under a directional projection when `enclose_box` encloses the map over the whole body box (every point of the box projects onto the base). The body then comes back as an exact copy, with its analytic kinds kept.
+
+**What scx does now.** `scx_deform::SurfaceMorph::rigid` takes that identity where `enclose_point` over the body box (lifted to intervals) is `Some`, the same proof the morph's cell certificates use. Otherwise it falls through to the plane-to-plane motions and the general refit, unchanged. `rigid` now takes the budget and stop and returns `Result`; its only caller is `morph`. Under the nearest point, scx takes the identity without the pin's enclosure of the base normal over its domain: with base and control the same, every image is the point itself wherever the map is defined.
+
+**Re-maps (ledger only).**
+- `boundary_start_points`: replaced. Its breaks are `Search::breaks` (PF694); an interval on an iso line is `pcurve::nurbs_iso`; the march start points, seam jumps and singular step-offs feed the pin's march, which scx replaces with the closed-form drop and `fit_pcurve`.
+- `cone::p3::section_touching_a_rim`: replaced. scx builds every inside-rim cut of the pin's #24264 sweeps without the one-hyperbola section (the scx-make `revolve_sheet_tp` rim tests, boolean slice 6). The outside-rim slivers refuse `ThinnerThanResolution` under PF506.
+- `resolves_its_vertex`: not needed (it checks only that hyperbola).
+- `ray_meets_triangle_bounds`: not needed (no caller but its own unit test).
+- `points_along_segment`: stays not-ported, deferred as app-level (its one caller is the app's emboss `join_touching`).
+
+**Tests.**
+- scx-deform `directional_identity_keeps_the_cylinder`: a cylinder (radius 2, on `[3, 7]^2` of the `[0, 10]^2` sheet) over two copies of a flat sheet along +z keeps its exact wall, vertices and volume. Before this slice it was refit. A box over `[2, 8]^2` of the same sheet is not proved: the Krawczyk foot does not close over that wide a box, so such a body is refit as before. Widening it belongs to the morph's enclosure, not this row.
+- scx-deform `directional_identity_needs_the_body_over_the_base`: a cylinder reaching past the sheet's side refuses `Miss`.
+- Defeature replay `an_extension_by_whole_mirrors_has_no_sliver_span` stays unsupported. The converted `defeature_extrusion` record does not keep the pin's surface-of-extrusion kind. Four of its nets are straight along one axis, but the pin counts two extrusions, so the replay cannot pick the pin's faces. It needs the record to carry the kind (pf2's records).
 ## boolean port slice 4 as built (12-05): PF1074, a small-angle crossing within reach on both sides
 
 The pin's WR-614 hole/notch case (`wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, #15718): a wider box A with a hole or a notch in its face y = 20, and a box B turned 0.1 rad whose face crosses y = 20 5e-5 before the hole's edge. On main, all three operations were `Defect(Trace)`.
