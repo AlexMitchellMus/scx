@@ -88,7 +88,7 @@ const APPROACH_SHARE: f64 = 0.25;
 /// How far below zero `1 - r k` may read before a face is taken as curving tighter than the
 /// offset `r` ([`TraceError::TooTight`]): the pin's focal margin, so a face exactly as wide as
 /// the offset (a chamfer across a whole top, to a cone's apex) is not refused.
-const FOCAL: f64 = 1e-6;
+pub(crate) const FOCAL: f64 = 1e-6;
 
 /// The share of the tolerance the step rule aims the Hermite remainder at.
 const AIM: f64 = 0.5;
@@ -1305,8 +1305,50 @@ pub(crate) fn contact(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Contact>, TraceError> {
+    let mut out = None;
+    contacts_at(
+        body,
+        e,
+        size,
+        section,
+        tolerance,
+        &[None],
+        budget,
+        stop,
+        |c| {
+            out = c;
+            false
+        },
+    )?;
+    Ok(out)
+}
+
+/// [`contact`] at each station of `at` in turn (the edge's middle where `None`, else the
+/// edge parameter given), each handed to `each` until it answers `false`. The pin solves its
+/// ball's section along the edge the same way before its trace (`sides_wholly_off`).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `contact`'s reads, and the stations
+pub(crate) fn contacts_at(
+    body: &Brep,
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    at: &[Option<f64>],
+    budget: &mut Budget,
+    stop: &Stop,
+    mut each: impl FnMut(Option<Contact>) -> bool,
+) -> Result<(), TraceError> {
     let Ok(chain) = Chain::new(body, &[e]) else {
-        return Ok(None);
+        for _ in at {
+            if !each(None) {
+                break;
+            }
+        }
+        return Ok(());
     };
     let rims = closed::Rims::new(body);
     let first = FirstAsk {
@@ -1319,14 +1361,25 @@ pub(crate) fn contact(
         rims: &rims,
         stop,
     };
-    let read = first
-        .ask(budget)
-        .and_then(|ask| ask.map_or(Ok(None), |ask| ask.run::<AtFirst>(None, [None; 2], budget)));
-    match read {
-        Ok(c) => Ok(c),
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
-        Err(_) => Ok(None),
+    let ask = match first.ask(budget) {
+        Ok(ask) => ask,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Err(_) => None,
+    };
+    for &t in at {
+        let read = ask
+            .as_ref()
+            .map_or(Ok(None), |ask| ask.run::<AtFirst>(t, [None; 2], budget));
+        let c = match read {
+            Ok(c) => c,
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => None,
+        };
+        if !each(c) {
+            break;
+        }
     }
+    Ok(())
 }
 
 /// The ball's first station on the surfaces of an edge's two faces ([`contact`]).
@@ -3311,7 +3364,7 @@ fn round_of(surface: &Surface, p: Point3, tol: f64) -> Option<(Point3, f64)> {
 /// surface bends towards that side): the largest root `k` of `det(II - k I) = 0` with the
 /// normal turned to `to` (the pin's `sm_LargestCurvatureTowardBall`). Zero where the surface
 /// has no normal or degenerate partials there: nothing is refused on a reading that fails.
-fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
+pub(crate) fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
     let Some(n) = surface.normal(uv, ABOVE) else {
         return 0.0;
     };
