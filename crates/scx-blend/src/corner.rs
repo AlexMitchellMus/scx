@@ -2383,15 +2383,17 @@ pub(crate) fn cap_by(
 /// The curve of a cap's spoke from its rail's end `at` to the vertex `point`, and its
 /// interval: a line, or on a cylinder that the cap's `plane` cuts, the arc it cuts square to
 /// the axis, the ellipse it cuts at a slant (row `PF973`), and a line along a ruling where it
-/// holds the axis's direction; on a sphere, the arc of the circle it cuts (row `PF974`).
-/// Where the plane cuts another curved `support` the line is off it, which [`spokes_hold`]
-/// refuses.
+/// holds the axis's direction; on a sphere, the arc of the circle it cuts (row `PF974`); on
+/// any other curved `support` (a cone, a torus), the piece of the plane's section of it
+/// ([`section_spoke`]). Where that has no piece through both ends the line is off the
+/// support, which [`spokes_hold`] refuses.
 pub(crate) fn spoke_curve(
     plane: &Surface,
     point: Point3,
     kind: SpokeKind,
     support: &Surface,
     at: Point3,
+    res: Resolution,
 ) -> Option<(Curve, Extent1d)> {
     if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
         let axis = Vec3::from(c.frame().z());
@@ -2429,8 +2431,153 @@ pub(crate) fn spoke_curve(
         let rho = (r * r - d * d).max(0.0).sqrt();
         return arc(o + n * d, n, rho, at, point).ok();
     }
+    // another curved support (a cone, a torus): the plane's section of it
+    if let (SpokeKind::Lean, Surface::Plane(p)) = (kind, plane)
+        && !matches!(
+            support,
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+        )
+        && let Some(found) = section_spoke(p, plane, point, support, at, res)
+    {
+        return Some(found);
+    }
     let line = Line::through(at, point).ok()?;
     Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?))
+}
+
+/// The most work the general intersector may take for one spoke ([`section_spoke`]).
+const SECTION_WORK: u64 = 4_000_000;
+
+/// The spoke where the cap's plane `ps` (`plane`) cuts a curved `support` that has no closed
+/// form of [`spoke_curve`]'s own (a cone off its rulings, a torus): the piece of the plane's
+/// section of the support from the rail's end `at` to the vertex `point`, as the pin's
+/// `calc_end_cap_edges` cuts every side face by the cap's plane. It is the analytic section's
+/// closed form where it has one, else the general intersector's branch, certified to the
+/// approximation tolerance on both surfaces as the rib's cut is
+/// ([`crate::geom`]'s `cut_pieces`). On a closed curve the span is the short one, under a
+/// half turn: the arc that leaves the vertex into the face (the pin's `cap_edge_heading`
+/// picks it by the face's normal across the plane's). The span is run from `at` to `point`.
+/// `None` where no piece runs through both points within the approximation tolerance, or
+/// the piece is a line (the chord, which [`spoke_curve`] builds as before).
+fn section_spoke(
+    plane: &Plane,
+    ps: &Surface,
+    point: Point3,
+    support: &Surface,
+    at: Point3,
+    res: Resolution,
+) -> Option<(Curve, Extent1d)> {
+    let (mut budget, stop) = (Budget::new(SECTION_WORK), Stop::new());
+    let near = res.approx().mm();
+    let mut foot = |p: Point3| -> Option<(Point2, Point2)> {
+        let s = support
+            .invert(p, None, None, &mut budget, &stop)
+            .ok()?
+            .into_foot();
+        let q = ps
+            .invert(p, None, None, &mut budget, &stop)
+            .ok()?
+            .into_foot();
+        (s.distance <= near && q.distance <= near).then_some((s.at, q.at))
+    };
+    let (s0, p0) = foot(at)?;
+    let (s1, p1) = foot(point)?;
+    let mut uv_s = [s0, s1];
+    let uv_p = [p0, p1];
+    // the second end's uv brought within half a period of the first's, so that the box
+    // between them holds the short way across a seam
+    let domain = support.domain();
+    for (period, pick) in [(domain.u.period(), 0_usize), (domain.v.period(), 1_usize)] {
+        if let Some(period) = period {
+            let (a, b) = if pick == 0 {
+                (uv_s[0].x, &mut uv_s[1].x)
+            } else {
+                (uv_s[0].y, &mut uv_s[1].y)
+            };
+            *b += period * ((a - *b) / period).round();
+        }
+    }
+    let boxed = |[a, b]: [Point2; 2], grow: f64| {
+        let (lo, hi) = (
+            Point2::new(a.x.min(b.x), a.y.min(b.y)),
+            Point2::new(a.x.max(b.x), a.y.max(b.y)),
+        );
+        let pad =
+            scx_num::vector2d::Vec2::new(grow * (hi.x - lo.x) + 1e-6, grow * (hi.y - lo.y) + 1e-6);
+        scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
+    };
+    let se = boxed(uv_s, 0.25)?;
+    let pe = boxed(uv_p, 1.0)?;
+    let fine = Resolution::new(res.approx()).unwrap_or(res);
+    let curves: Vec<Curve> =
+        match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
+            scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces {
+                curves, ..
+            }) => curves
+                .into_iter()
+                .filter(|c| c.near == Length::ZERO)
+                .map(|c| c.curve)
+                .collect(),
+            scx_surface::Closed::Solved(_) => return None,
+            _ => {
+                let traced = scx_ssi::general::intersect(
+                    support,
+                    &se,
+                    ps,
+                    &pe,
+                    [Accuracy::ZERO; 2],
+                    res,
+                    res.approx(),
+                    &mut budget,
+                    &stop,
+                )
+                .ok()?;
+                let within = res.approx();
+                traced
+                    .branches
+                    .into_iter()
+                    .filter(|b| {
+                        let c = &b.certificate;
+                        c.curve.to_surfaces() <= within
+                        && c.on_surface.iter().all(|o| {
+                            !matches!(o, scx_ssi::general::OnSurface::Within(w) if !(*w <= within))
+                        })
+                    })
+                    .map(|b| Curve::Nurbs(b.curve))
+                    .collect()
+            }
+        };
+    for curve in curves {
+        if matches!(curve, Curve::Line(_)) {
+            return None;
+        }
+        let ends = [at, point];
+        let mut t = [0.0; 2];
+        let mut on = true;
+        for (slot, p) in t.iter_mut().zip(ends) {
+            match curve.invert_within(p, None, &mut budget, &stop) {
+                Ok(i) if i.foot().distance <= near => *slot = i.foot().at,
+                _ => on = false,
+            }
+        }
+        if !on {
+            continue;
+        }
+        let [ta, mut tp] = t;
+        if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+            let tau = core::f64::consts::TAU;
+            tp += tau * ((ta - tp) / tau).round();
+        }
+        let (curve, over) = if tp >= ta {
+            (curve, Extent1d::new(ta, tp))
+        } else {
+            (curve.reversed(), Extent1d::new(-ta, -tp))
+        };
+        if let Some(over) = over.filter(|o| o.length() > 0.0) {
+            return Some((curve, over));
+        }
+    }
+    None
 }
 
 /// The most points [`spoke_holds`] evaluates to prove one spoke on its support: a line or an
@@ -2465,7 +2612,7 @@ fn spoke_holds(
     res: Resolution,
 ) -> bool {
     let near = res.approx().mm();
-    spoke_curve(plane, point, kind, support, foot).is_some_and(|(curve, over)| {
+    spoke_curve(plane, point, kind, support, foot, res).is_some_and(|(curve, over)| {
         curve.point(over.min()).distance(foot) <= near
             && curve.point(over.max()).distance(point) <= near
             && curve_surface_gap(
@@ -5267,5 +5414,99 @@ mod spokes {
             assert!(holds(&cut, &s, on(1.0, 0.0), on(-0.5, 0.0)), "{h}");
             assert!(!holds(&cut, &s, on(0.0, 0.0), on(0.3, off)), "{h}");
         }
+    }
+
+    fn cut(o: Point3, n: Vec3) -> Surface {
+        let x = if n.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        Surface::Plane(Plane::new(Frame::new(o, n, x).unwrap()))
+    }
+
+    fn torus() -> Surface {
+        let t = scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(10.0),
+            Length::from_mm(3.0),
+            Sense::Forward,
+        );
+        Surface::Torus(t.unwrap())
+    }
+
+    /// The spoke on a torus from `foot` to `point` by the plane `plane`, held on it, with its
+    /// ends where they belong and every point of it on the plane.
+    fn spoke_on(plane: &Surface, support: &Surface, point: Point3, foot: Point3) -> Curve {
+        assert!(holds(plane, support, point, foot));
+        let (curve, over) =
+            spoke_curve(plane, point, SpokeKind::Lean, support, foot, res()).unwrap();
+        let near = res().approx().mm();
+        assert!(curve.point(over.min()).distance(foot) <= near);
+        assert!(curve.point(over.max()).distance(point) <= near);
+        let Surface::Plane(p) = plane else { panic!() };
+        let n = Vec3::from(p.frame().z());
+        for i in 0..=16 {
+            let q = curve.point(over.min() + over.length() * f64::from(i) / 16.0);
+            assert!((q - p.frame().origin()).dot(n).abs() <= near, "{i}");
+        }
+        curve
+    }
+
+    /// A plane through a torus's axis cuts it in a meridian: the spoke is the short arc of the
+    /// tube's circle from the foot to the vertex (the pin's `calc_end_cap_edges` cuts every side
+    /// face by the cap's plane), where the chord was refused.
+    #[test]
+    fn a_plane_through_a_torus_s_axis_gives_the_tube_s_arc() {
+        let support = torus();
+        let plane = cut(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0));
+        let point = Point3::new(10.0, 0.0, 3.0);
+        let a = 0.7_f64;
+        let foot = Point3::new(10.0 + 3.0 * fmath::sin(a), 0.0, 3.0 * fmath::cos(a));
+        let curve = spoke_on(&plane, &support, point, foot);
+        assert!(matches!(curve, Curve::Circle(_)), "{curve:?}");
+        let chord = Line::through(foot, point).unwrap();
+        let gap = curve_surface_gap(
+            &Curve::Line(chord),
+            &Extent1d::new(0.0, 1.0).unwrap(),
+            &support,
+            Aim::Against(res().approx().mm()),
+            &mut Budget::new(SPOKE_WORK),
+            &Stop::new(),
+        );
+        assert!(gap.is_ok_and(|g| !(g.upper() <= res().approx().mm())));
+    }
+
+    /// A plane along the axis but off it (`x = 8`, between the tube's inner and outer
+    /// equators) cuts a torus in a spiric section, which has no closed form: the spoke is the
+    /// general intersector's branch, certified on both surfaces, from the foot to the vertex.
+    #[test]
+    fn a_plane_off_a_torus_s_axis_gives_the_traced_spiric_piece() {
+        let support = torus();
+        let plane = cut(Point3::new(8.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let point = Point3::new(8.0, 6.0, 3.0);
+        let rho = (64.0_f64 + 49.0).sqrt();
+        let foot = Point3::new(8.0, 7.0, (9.0 - (rho - 10.0) * (rho - 10.0)).sqrt());
+        let curve = spoke_on(&plane, &support, point, foot);
+        assert!(matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+    }
+
+    /// A slanted plane cuts a cone in an ellipse: the spoke is its short arc.
+    #[test]
+    fn a_slanted_plane_gives_the_cone_s_ellipse_arc() {
+        let half = 0.5_f64;
+        let t = fmath::tan(half);
+        let cone = scx_surface::Cone::new(Frame::WORLD, Length::from_mm(5.0), half, Sense::Forward);
+        let support = Surface::Cone(cone.unwrap());
+        let n = Vec3::new(-0.2, 0.0, 1.0);
+        let plane = cut(Point3::new(0.0, 0.0, 1.0), n);
+        // the point of the cut at azimuth `a`: radius `5 + z t` with `z = 0.2 x + 1`
+        let on = |a: f64| {
+            let (c, s) = (fmath::cos(a), fmath::sin(a));
+            let rho = (5.0 + t) / (1.0 - 0.2 * t * c);
+            Point3::new(rho * c, rho * s, 0.2 * rho * c + 1.0)
+        };
+        let curve = spoke_on(&plane, &support, on(0.3), on(1.1));
+        assert!(matches!(curve, Curve::Ellipse(_)), "{curve:?}");
     }
 }
