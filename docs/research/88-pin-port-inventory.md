@@ -25004,6 +25004,50 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 
 No tests were removed.
 
+## brep port slice 18 as built (2026-12-05): a lone sheet face moved onto a parallel plane; open edges carried by a rigid move
+
+The pin's `local_operation` gives a lone lamina face its new surface directly (`a_lone_lamina_face`). When that surface is a plane parallel to the face's own, the same way round, the face keeps its own plane moved along the normal onto it (`moved_surface_on_own_frame`, `own_plane_moved_origin`). scx refused such a face: `replace_faces` met every changed edge again from its two faces, and an open edge has one face (`ReplaceUnsupported::NonManifold`).
+
+**Built** (`scx_local::replace`).
+- **The lone sheet carry.** `replace_faces` given one plane face moves it by the translation along the normal onto the given plane, using the rigid carry that `move_faces` already uses (LO3s). The conditions:
+  - every edge of the face is its alone;
+  - no other face meets it at a vertex;
+  - the given plane's normal is the old one's, to the bit.
+- Nothing is met again: the report's work is 0.
+- **Carried edges are not met.** The plan no longer asks for two faces on an edge the carry moves whole. So `move_faces` can now move a sheet face rigidly: its open edges are carried, and its neighbours' edges run on to it.
+
+**Tests** (scx-local).
+- New: `replace::a_lone_sheet_face_moves_onto_a_parallel_plane`. A 4 x 3 sheet moved up 2.5 and down 1: the corners are exactly the old ones at the new height, the area is 12, and the work is 0.
+- New: `replace::a_lone_sheet_face_given_another_plane_is_refused`. A plane turned the other way, or a tilted plane, is still `NonManifold`, as before.
+- Changed on purpose: `move_faces::a_sheet_has_no_outward_normal_to_offset_along`. Its offset refusal is kept. Its second half asserted that a rigid move of a side of an open box is refused (`NonManifold`). The move now builds, so the test holds it to truth instead: the open box is one deeper, its area is 530 (500 + 3 x 10), and four corners lie at y = -1.
+
+**Ledger.**
+- `local_operation` (18 keys):
+  - Ported at `scx_local::replace::lone_sheet_carry`:
+    - `a_lone_lamina_face`
+    - `moved_surface_on_own_frame`
+    - `own_plane_moved_origin`
+  - Replaced by `scx_local::replace::replace_faces`:
+    - Seam keeping: `keeps_seams`, `seam_gap`, `cone_seam_gap`, `line_extent`, `seam_end`, `uv_line` and `coordinate`. scx makes a seam the new surface's iso line, and refuses a seam on a surface that opens.
+    - A face's own surface: `is_own_surface`, `spans` and `same_axis`. scx treats such a pair as no change.
+    - The engine: `local_operation`, `local_operation_on`, `move_faces`, `broken` and `refuse_unsound`.
+- `brep::p4`: the nine `stitch_faces*` keys and `do_stitching` are ported at `scx_stitch::stitch::stitch`.
+  - The pin's settings are `remove_laminar_slivers` on (slice 16), `squeeze_small_edges` off (so `making_manifold_solid` does nothing), and `ignore_problems`.
+  - Its `fast_edge_compare` is a quick reject; scx's box prefilters do that job.
+- `brep::p6` (23 keys). This is the region split once a new shell closes (`TestClosureSplitRegion` and its helpers).
+  - Replaced by `scx_boolean::build::shells`: `test_closure_split_region` and its attempt forms, `split_region_into`, `split_closed`, `split_vertex_joined_pieces`, `SplitShells::move_shell`, `distribute_faceuses`, `distribute_wires`, `nest_shells`, `fire_at_inner_shell` and the others. The Boolean builds each set of kept faces as one solid region with a shell on each side, and sends each shell to its region by its volume's sign and the shells holding it.
+  - Replaced by `scx_stitch::orient::label`: `every_shell_closed`. The stitch's units are solid at even nesting depth.
+  - Replaced by `Draft::remove_shell` and `remove_region`: `delete_shell`, `delete_region` and `brep_remove_region`.
+  - Not-needed: `split_link`, an arena-link check.
+  - `nest_closed_shells_as_cavities` (the sweeps' cavities) stays partial.
+- `shell` (4 keys): `ShellRayWorld::solve_shape_ray`, `shell_ray_shape`, `shell_ray_sector` and `ray_brep_solve`, the rays of `IsInnerShellOf`. Replaced by `scx_bodyq::shell_side::shell_side`, whose rays the nesting test (`scx_check::nest`) asks.
+- Still partial in `local_operation`:
+  - `contract_complete_cone`, `coaxial_slab`, `complete_cylinder_boundary`, `fixed_rim_plane`, `radial_sweep`, `rims_by_end`. This is the pin's contraction of a complete cylinder or cone wall by subtracting its radial sweep with the Boolean, so walls in between are cut. scx has no such route.
+  - `net_moved_translation`: a NURBS net proved planar, moved like a plane.
+  - `moved_cone_past_its_apex`.
+  - `continued_planes`.
+
+No tests were removed.
 ## surface port slice 14 as built (12-05)
 
 This slice ports the rest of the pin's `cover_coincident_surface_inner` (PT64b Open): the domain growth and the fold rule. It also corrects stale rows of `exact_pieces`.
