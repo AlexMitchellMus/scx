@@ -13,6 +13,10 @@
 //!   STEP form: its uses are left out, and a loop of nothing else is a `VERTEX_LOOP`.
 //! - **Pcurves** are not written: the edge's 3-D curve and the surface say everything, and a
 //!   reader that wants a pcurve fits one.
+//! - **Edges of more than two uses.** Where a solid touches itself along a line, or two solids
+//!   meet along one, the edge has more than two solid uses. Each sector of material round it is
+//!   written as an `EDGE_CURVE` of its own (the same curve and vertices), bounded by the two
+//!   faces that meet across that sector, so every `EDGE_CURVE` has two uses.
 //! - **Nothing is shared between solids.** A face between two solids is written once for each.
 
 use std::collections::BTreeMap;
@@ -21,7 +25,7 @@ use std::sync::Arc;
 use scx_brep::op::Scratch;
 
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, Shell, UseGeom,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId, Shell, UseGeom,
     VertexId,
 };
 use scx_mass::{Sign, volume_sign};
@@ -94,7 +98,8 @@ struct Item<'a> {
     b: &'a Brep,
     face_name: &'a dyn Fn(FaceId) -> String,
     vertices: BTreeMap<VertexId, u64>,
-    edges: BTreeMap<EdgeId, u64>,
+    /// Each `EDGE_CURVE` by its edge and the radial sector it bounds ([`sector`]).
+    edges: BTreeMap<(EdgeId, usize), u64>,
     out: &'a mut Out,
 }
 
@@ -161,18 +166,6 @@ pub(crate) fn body(
 ) -> Result<Out> {
     let mut out = Out::default();
     let item_name = Param::Str(name.to_owned());
-    // A solid's edge of more than two uses has no `MANIFOLD_SOLID_BREP` form: one pass over the
-    // edges, before anything is written.
-    let solid_use = |fin: scx_brep::Fin| b.face(fin.face).is_some_and(|f| !sheet(f));
-    if let Some(e) = b
-        .edges()
-        .find(|e| e.fins().len() > 2 && e.fins().all(solid_use))
-    {
-        return Err(BodyCause::NonManifold {
-            at: Entity::Edge(e.id()),
-        }
-        .into());
-    }
     let items = layout(b, budget, stop)?;
     for (outer, voids) in items.solids {
         let mut item = Item::new(w, b, face_name, &mut out);
@@ -210,6 +203,30 @@ pub(crate) fn body(
         out.sheets = Some(id);
     }
     Ok(out)
+}
+
+/// The sector of `edge`'s radial order that the face use `fin` bounds on its `side`: the
+/// material between it and its neighbour among the solid uses, counted from the solid use that
+/// opens it. An edge of two solid uses, or of fewer, has one sector, 0. Where a solid touches
+/// itself along a line, or two solids meet along one, the edge has more uses: each sector of
+/// material is a manifold edge of its own on the same curve and the same two vertices, as the
+/// pin's record has it.
+fn sector(b: &Brep, edge: Edge<'_>, fin: Fin, side: FaceSide) -> usize {
+    if edge.fins().len() <= 2 {
+        return 0;
+    }
+    let solid = |f: &Fin| b.face(f.face).is_some_and(|f| !sheet(f));
+    let fins: Vec<Fin> = edge.fins().filter(solid).collect();
+    let n = fins.len();
+    let Some(i) = fins.iter().position(|f| *f == fin).filter(|_| n > 2) else {
+        return 0;
+    };
+    // The sector counter-clockwise after a fin is on the face side the fin's sense faces.
+    let after = match fin.sense {
+        Sense::Forward => FaceSide::Front,
+        Sense::Reversed => FaceSide::Back,
+    };
+    if after == side { i } else { (i + n - 1) % n }
 }
 
 /// A face with the same shell on both sides: a sheet.
@@ -271,7 +288,7 @@ impl<'a> Item<'a> {
         for (face, side) in shell.faces().filter(|(f, _)| !sheet(*f)) {
             // The natural normal points into the front side's region: out of the material
             // when the material is behind.
-            faces.push(self.face(face, side == FaceSide::Back)?);
+            faces.push(self.face(face, side)?);
         }
         let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
         Ok(self
@@ -287,7 +304,7 @@ impl<'a> Item<'a> {
         for (face, _) in shell.faces().filter(|(f, _)| sheet(*f)) {
             // A sheet face comes twice, once per side, in face id order.
             if last.replace(face.id()) != Some(face.id()) {
-                faces.push(self.face(face, true)?);
+                faces.push(self.face(face, FaceSide::Back)?);
             }
         }
         Ok(self
@@ -313,8 +330,11 @@ impl<'a> Item<'a> {
         Ok(id)
     }
 
-    fn edge(&mut self, edge: Edge<'_>) -> Result<u64> {
-        if let Some(&id) = self.edges.get(&edge.id()) {
+    /// The `EDGE_CURVE` of `edge` for the sector `at` of its radial order. An edge of more than
+    /// two solid uses is written once for each sector of material round it, so that every
+    /// `EDGE_CURVE` has two uses.
+    fn edge(&mut self, edge: Edge<'_>, at: usize) -> Result<u64> {
+        if let Some(&id) = self.edges.get(&(edge.id(), at)) {
             return Ok(id);
         }
         let EdgeShape::Curve { curve, .. } = edge.geometry().shape.clone() else {
@@ -335,15 +355,17 @@ impl<'a> Item<'a> {
             "EDGE_CURVE",
             vec![s(), r(start), r(end), r(c), boolean(true)],
         ))?;
-        self.edges.insert(edge.id(), id);
+        self.edges.insert((edge.id(), at), id);
         self.out
             .edges
             .push((edge.id(), id, edge.accuracy().map(|a| a.acc.length().mm())));
         Ok(id)
     }
 
-    /// The `ADVANCED_FACE` whose normal is the natural one (`natural_out`) or its opposite.
-    fn face(&mut self, face: Face<'_>, natural_out: bool) -> Result<u64> {
+    /// The `ADVANCED_FACE` of `face` as the shell on its `side` has it: its normal out of the
+    /// material, which is the natural one where the shell is on the back.
+    fn face(&mut self, face: Face<'_>, side: FaceSide) -> Result<u64> {
+        let natural_out = side == FaceSide::Back;
         let unwritable = |what| BodyCause::Unwritable {
             at: Entity::Face(face.id()),
             what,
@@ -393,7 +415,8 @@ impl<'a> Item<'a> {
                     lone = lone.or_else(|| Some(edge.ends()[0]));
                     continue;
                 }
-                let e = self.edge(edge)?;
+                let at = sector(self.b, edge, u.fin(), side);
+                let e = self.edge(edge, at)?;
                 let along = (u.sense() == Sense::Forward) == natural_out;
                 oriented.push(self.w.add_distinct(Instance::simple(
                     "ORIENTED_EDGE",

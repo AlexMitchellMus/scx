@@ -272,3 +272,62 @@ fn a_pocket_floor_raised_to_the_top_fills_the_pocket() {
     assert_eq!(planes_at(&m, Vec3::new(0.0, 0.0, 1.0), 10.0), 1);
     assert_eq!(m.faces().count(), 7);
 }
+
+/// The face of `b` on the plane normal to the unit axis `n` at `at` along it.
+fn face_at(b: &Brep, n: Vec3, at: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let o = p.frame().origin();
+                p.frame().z().as_vec().cross(n).length() < 1e-12
+                    && (o.x * n.x + o.y * n.y + o.z * n.z - at).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn a_floor_landing_on_the_top_while_the_far_side_moves_on() {
+    // The floor raised 6 lands on the top, the side x = 30 moves out 6 with it: one face on
+    // y = 10, the profile a 36 x 10 rectangle along 20.
+    for c in [1.0, 2.0] {
+        let b = step(c);
+        let end = face_at(&b, Vec3::new(1.0, 0.0, 0.0), 30.0);
+        let asks = [(floor(&b), mm(6.0)), (end, mm(6.0))];
+        let m = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{c}: {e:?}"))
+            .body;
+        let want = 36.0 * 10.0 * 20.0 - PI * 9.0 * 10.0;
+        assert!(
+            (vol(&m) - want).abs() <= 1e-9 * want,
+            "{c}: {} != {want}",
+            vol(&m)
+        );
+        assert_eq!(class(&m), Class::Solid, "{c}");
+        assert_eq!(planes_at(&m, Vec3::new(0.0, 1.0, 0.0), 10.0), 1, "{c}");
+        assert_eq!(m.faces().count(), 7, "{c}");
+    }
+}
+
+#[test]
+fn a_pocket_filled_while_the_bottom_moves_down() {
+    // The pocket's floor raised 4 lands on the top; the bottom moves down 4 with it.
+    let b = pocketed();
+    let floor = face_at(&b, Vec3::new(0.0, 0.0, 1.0), 6.0);
+    let bottom = face_at(&b, Vec3::new(0.0, 0.0, 1.0), 0.0);
+    let asks = [(floor, mm(4.0)), (bottom, mm(4.0))];
+    let m = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let want = 40.0 * 30.0 * 14.0 - PI * 9.0 * 14.0;
+    assert!(
+        (vol(&m) - want).abs() <= 1e-9 * want,
+        "{} != {want}",
+        vol(&m)
+    );
+    assert_eq!(class(&m), Class::Solid);
+    assert_eq!(planes_at(&m, Vec3::new(0.0, 0.0, 1.0), 10.0), 1);
+    assert_eq!(m.faces().count(), 7);
+}

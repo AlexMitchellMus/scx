@@ -14,7 +14,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{Flaw, NET_TOL};
 use crate::Surface;
-use scx_nurbs_surface::closure::{Tol, closes};
+use scx_nurbs_surface::closure::{Tol, closes, join_lines};
 
 /// `SM_ANG_TOL_DEG`: the angle under which `Su` and `Sv` at a corner are parallel (test 1).
 const FLAT_CORNER_DEG: f64 = 0.5;
@@ -139,28 +139,11 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
         .collect()
 }
 
-/// The pin's samples of the other direction for test 4: its breakpoints, the middle added to
-/// a single span, cut to five (`first`, 0.345, 0.5, 0.845 and `last` of the way) when more.
-fn crease_samples(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
-    let mut k: Vec<f64> = s.knot_vector(axis).breakpoints().map(|(t, _)| t).collect();
-    if let [a, b] = k[..] {
-        k.push(0.5 * (a + b));
-    }
-    if k.len() > 5
-        && let (Some(&a), Some(&b)) = (k.first(), k.last())
-    {
-        k = [0.0, 0.345, 0.5, 0.845, 1.0]
-            .iter()
-            .map(|f| a + f * (b - a))
-            .collect();
-    }
-    k
-}
-
 /// Test 4, `CalculateContinuities` of both directions at least G1: at each interior knot
 /// of `axis` repeated at least the degree (a lower multiplicity keeps the iso lines C1, so
 /// their tangents turn only where they vanish, which tests 3 and the B-spline tests read),
-/// at the pin's samples of the other direction, the iso line's one-sided tangents turn by
+/// at the lines [`join_lines`] reads (the pin's samples of the other direction, an iso line
+/// that is a point skipped, PF1069), the iso line's one-sided tangents turn by
 /// more than half a degree and the one-sided normals by more than one degree. U knots
 /// first; the first crease found.
 pub(super) fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
@@ -176,7 +159,7 @@ pub(super) fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
         if knots.is_empty() {
             return None;
         }
-        let across = crease_samples(s, other(axis));
+        let across = join_lines(s, axis);
         let (_, w1) = ends(s, other(axis));
         knots.into_iter().find_map(|knot| {
             let creased = across.iter().any(|&w| {

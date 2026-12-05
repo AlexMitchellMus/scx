@@ -129,6 +129,13 @@ pub enum SurfaceError {
         /// The kind.
         kind: &'static str,
     },
+    /// A seam move (`Surface::seam_moved`) of a kind whose seam is not moved here: an
+    /// analytic kind (turned about its axis by its own rules) or a procedural kind other
+    /// than an extrusion.
+    SeamNotMovable {
+        /// The kind.
+        kind: &'static str,
+    },
     /// Building, splitting or editing a NURBS surface failed (`to_nurbs`, `restrict`): a
     /// context frame over the `scx-nurbs-surface` error, whose kind it has. From finite
     /// sizes and extents `to_nurbs` reaches it only on overflow (sizes near the largest
@@ -225,6 +232,7 @@ impl SurfaceError {
             Self::SelfIntersecting { .. }
             | Self::NotSimilar
             | Self::NotExtendable { .. }
+            | Self::SeamNotMovable { .. }
             | Self::NurbsIntersection
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::EmptyExtent { .. }
@@ -265,6 +273,7 @@ impl SurfaceError {
             Self::MapFlattens => "map_flattens",
             Self::NotSimilar => "map_not_similar",
             Self::NotExtendable { .. } => "extension_unbuilt",
+            Self::SeamNotMovable { .. } => "seam_move_unbuilt",
             Self::SideNotAtFormEnd { .. } => "extension_side_not_net_end",
             Self::BelowLeastStep { .. } => "extension_below_least_step",
             Self::WeightVanishes { .. } => "extension_weight_vanishes",
@@ -329,6 +338,7 @@ impl fmt::Display for SurfaceError {
             Self::NotExtendable { axis, kind } => {
                 write!(f, "extending a {kind} along {axis} is not built yet")
             }
+            Self::SeamNotMovable { kind } => write!(f, "moving a {kind}'s seam is not built"),
             Self::Nurbs(_) => f.write_str("the NURBS surface could not be built or edited"),
             Self::Collapse(c) => write!(f, "the pole test refused: {c}"),
             Self::Procedural(_) => f.write_str("the procedural surface could not be built"),

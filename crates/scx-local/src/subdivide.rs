@@ -51,7 +51,7 @@ use scx_brep::{Brep, Changes, FaceId};
 use scx_curve::Curve;
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
-use scx_nurbs_surface::closure::{Join, Order, knot_joins};
+use scx_nurbs_surface::closure::{Join, knot_joins};
 use scx_nurbs_surface::{NurbsSurfaceError, ParamAxis};
 use scx_surface::{Surface, SurfaceError};
 
@@ -243,12 +243,7 @@ pub fn subdivide_face(
             KnotLines::UpTo(most) => {
                 let joins = knot_joins(&net, axis);
                 basis = Some(joins.basis);
-                joins
-                    .at
-                    .into_iter()
-                    .filter(|&(_, j)| j.is_none_or(|j| rank(j) <= rank(*most)))
-                    .map(|(t, _)| t)
-                    .collect()
+                joins.knots_up_to(*most, false)
             }
             KnotLines::At { u, v } => {
                 let given = if axis == ParamAxis::U { u } else { v };
@@ -303,9 +298,4 @@ fn unchanged(body: &Brep, face: FaceId) -> Subdivided {
         cut: [Vec::new(), Vec::new()],
         basis: None,
     }
-}
-
-/// A join's place on the pin's ladder: by parametric order, then geometric.
-const fn rank(j: Join) -> (Order, Order) {
-    (j.parametric, j.geometric)
 }
