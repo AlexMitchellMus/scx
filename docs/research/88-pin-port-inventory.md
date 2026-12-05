@@ -24900,3 +24900,17 @@ No tests were removed.
 **Sampled.** None: the planes, the cylinder and the certified Boolean.
 
 **Solidcore bugs.** None.
+
+## ssi PF1062 as built (2026-12-05): a turn run past by its ends' rounding is the turn
+
+A cone drafted 3 degrees and a boss cylinder r 2.4 on a parallel axis (offset's PF737, about 1.7 mm apart) were refused: `Unresolved` over the boss's whole box. The boss's `u` range, a face's, is `[-5.3e-15, 15.07964473723103]`, 2.84e-14 (8.5 ulps of the turn) longer than `2 pi r`. `Arcs::fits` let a range past a turn by `4 eps (max |end| + turn)` only (2.68e-14 here), so `Cylinder::to_nurbs` refused it (`OutsideDomain`); the survey kept the whole cylinder as one cell, and the field path refused it at `Net::of`.
+
+The fix is where the range is converted, in scx-curve's `Arcs` (`fits` and `bezier`, one helper `slack`): a range may run past a turn, or past a break, by `TURN_ULPS` (64) ulps of the larger of its ends' magnitude and the turn, the same allowance as scx-ssi's rim reading (`RIM_ULPS`), which already takes an extent that near a period for the whole turn. Past the turn by that much it is the turn: `bezier` runs the last arc on to the end by its own affine formula (no sliver span), so the image is as exact. Every caller of the closed-form surfaces' `to_nurbs` gets it.
+
+**Tests added.** scx-ssi `coaxial::a_drafted_cone_and_a_boss_beside_it_whose_turn_runs_past_by_rounding_do_not_meet` (both floors of the repro: no branches, no touches); scx-curve `arcs::tests::a_turn_run_past_by_its_ends_rounding_is_the_turn_in_four_spans`. None removed.
+
+**Cost.** None: the same arithmetic with a wider bound.
+
+**S8075** (`a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls`) still stops at its recorded reason on main (`NoClosedForm` in the draft, before any trace); the trace that refused it is on offset's branch.
+
+**Sampled.** None. **Solidcore bugs.** None.
