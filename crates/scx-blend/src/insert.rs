@@ -3058,6 +3058,14 @@ fn passes(
             // row BL23: a rail leaving past its planar end face whose roll or crease is
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
+            // retry: PF1204. A home retry, not the pin's: the pin decides the end face's trim
+            // from the corner up front. On a refused roll or crease of a leave past the end
+            // face this re-plans with that leave run out and runs the pass again (a second
+            // plan and pass). Running every such leave out up front breaks seven blend tests
+            // whose overflow builds (the #19502 full round, a pocket rim's mitres), so the
+            // up-front rule needs a test of when the overflow builds (research 88,
+            // area-blend-roll4 slice 3).
+            // perf: the second plan and pass are paid by every blend that reaches here (PF1204)
             Err(e) if past_end_face(plan, &e) => {
                 replanned = true;
                 let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
