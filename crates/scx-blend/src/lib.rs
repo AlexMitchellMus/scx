@@ -118,6 +118,7 @@ mod seam_pieces;
 mod setback;
 mod size;
 mod split_support;
+mod taken_whole;
 mod tangent_roll;
 mod tight;
 mod too_small;
@@ -132,6 +133,7 @@ pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
 };
 pub use chain::{Chain, Link, sides};
+pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
     SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify, setbacks,

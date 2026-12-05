@@ -538,3 +538,41 @@ fn segments_turned_together_about_an_axis() {
     let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
     pairs_are(&a, &b, &r, &[[(2.0, 0.0), (0.0, 2.0)]]);
 }
+
+#[test]
+fn points_whose_rays_part_parallel_to_the_picture_do_not_meet() {
+    // seen from the origin onto a plane square to z, the segment at x = 1 on the plane
+    // z = 0 lies on the plane through the eye parallel to the picture, as does the other
+    // segment's point (0, 2, 0): every pair of them solves the equations, and their rays
+    // part, so they meet only at infinity
+    let a = segment(p(1.0, -1.0, 0.0), p(1.0, 1.0, 0.0));
+    let b = segment(p(0.0, 2.0, -1.0), p(0.0, 2.0, 1.0));
+    let e = PairEquations::Sighted {
+        eye: p(0.0, 0.0, 0.0),
+        normal: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    assert!(r.is_empty(), "{r:?}");
+}
+
+#[test]
+fn rays_that_may_meet_parallel_to_the_picture_are_refused_by_name() {
+    // as above, but the other segment's point (2, 0, 0) is on the ray through (1, 0, 0):
+    // the line of answers holds a pair whose rays agree, at infinity in the picture
+    let a = segment(p(1.0, -1.0, 0.0), p(1.0, 1.0, 0.0));
+    let b = segment(p(2.0, 0.0, -1.0), p(2.0, 0.0, 1.0));
+    let e = PairEquations::Sighted {
+        eye: p(0.0, 0.0, 0.0),
+        normal: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = a.pair_zeros(
+        ext(0.0, 1.0),
+        &b,
+        ext(0.0, 1.0),
+        e,
+        1e-9,
+        &mut Budget::new(1 << 20),
+        &Stop::new(),
+    );
+    assert_eq!(r, Err(PropertyError::Horizon));
+}

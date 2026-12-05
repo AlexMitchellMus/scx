@@ -260,17 +260,16 @@ fn a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body() {
     }
 }
 
-/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z - x = 29`: a
-/// lens face of a line on the top and an ellipse arc on the cylinder.
-fn rim_cut() -> Brep {
+/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z ∓ x = 29`
+/// (`side` the sign of `x` at the cut): a lens face of a line on the top and an ellipse arc
+/// on the cylinder, which at `+x` the cylinder's seam splits.
+fn rim_cut_at(side: f64) -> Brep {
     let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    // Across the rim away from the cylinder's seam (at `+x`), which the lens then does not
-    // cut.
-    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let corner = Point3::new(-14.5, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
+    let n = Vec3::new(side, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, -side) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(14.5 * side, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
     let cutter = scx_make::block(
         &Frame::new(corner, n, u).unwrap(),
         [mm(100.0), mm(100.0), mm(50.0)],
@@ -281,6 +280,11 @@ fn rim_cut() -> Brep {
     with_cx(|cx| scx_boolean::boolean(&cylinder, &cutter, scx_boolean::BooleanOp::Subtract, cx))
         .unwrap()
         .body
+}
+
+/// [`rim_cut_at`] away from the cylinder's seam.
+fn rim_cut() -> Brep {
+    rim_cut_at(-1.0)
 }
 
 /// The rim-cut cylinder moved in by `d` past `1 / (2 - √2)`: the lens's offset plane
@@ -295,6 +299,20 @@ fn a_rim_cut_lens_moved_in_past_its_offset_goes() {
     // At `1 / (2 - √2)` the lens's offset is a point, gone too (the pin's
     // `empty::collapsed`).
     for d in [1.0 / (2.0 - core::f64::consts::SQRT_2), 1.8, 2.0, 3.0] {
+        let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+}
+
+/// The lens across the cylinder's seam (three edges, the seam's vertex inside its run on
+/// the cylinder) goes the same way.
+#[test]
+fn a_rim_cut_lens_across_the_seam_moved_in_past_its_offset_goes() {
+    let b = rim_cut_at(1.0);
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [1.8, 2.0, 3.0] {
         let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
         let done = offset(&b, &all(&faces, -d), want);
         assert_eq!(done.faces().len(), 3);
@@ -377,4 +395,105 @@ fn a_chamfer_moved_in_short_of_its_offset_stays() {
     let done = off(&b, &all(&faces, -1.0)).unwrap();
     assert_eq!(done.body.faces().len(), 8);
     assert_eq!(class(&done.body), Class::Solid);
+}
+
+fn subtract(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// A block whose bottom face lies in the plane through `p` with normal `n`, beyond which it
+/// takes everything within 50 of `p`.
+fn beyond(p: Point3, n: Vec3, u: Vec3) -> Brep {
+    let v = n.cross(u);
+    scx_make::block(
+        &Frame::new(p - u * 50.0 - v * 50.0, n, u).unwrap(),
+        [mm(100.0), mm(100.0), mm(50.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// A frustum from radius 10 at `z = 0` to 6 at `z = 20` whose top rim is cut by the plane
+/// `z - x = 25`: a lens of a line on the top and an arc on the cone.
+fn frustum_cut() -> Brep {
+    let frustum = scx_make::cone(
+        &plain(),
+        [mm(10.0), mm(6.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    subtract(&frustum, &beyond(Point3::new(-12.5, 0.0, 12.5), n, u))
+}
+
+/// The frustum moved in by `d`: its side, slope `k = -1/5`, moves in by `d √(1 + k²)` in
+/// radius, so the moved top rim at `z = 20 - d` has radius `ρ = 6 + d/5 - d √1.04`. The lens's
+/// moved plane `z - x = 25 - √2 d` lies above that rim's top `20 - d + ρ` from
+/// `d = 1 / (2 + √2 - 1/5 - √1.04 - 1) ≈ 2.47` on, the lens goes, and the offset is the
+/// frustum from `10 - d/5 - d √1.04` at `z = d` to `ρ` at `z = 20 - d`, three faces.
+#[test]
+fn a_frustum_rim_cut_lens_moved_in_past_its_offset_goes() {
+    let b = frustum_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [3.0, 4.0] {
+        let grow = d * 1.04_f64.sqrt();
+        let (r0, r1) = (10.0 - d / 5.0 - grow, 6.0 + d / 5.0 - grow);
+        let h = 20.0 - 2.0 * d;
+        let want = core::f64::consts::PI * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+    // Short of it the lens's offset stays a face.
+    let done = off(&b, &all(&faces, -1.0)).unwrap();
+    assert_eq!(done.body.faces().len(), 4);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// A dome, the half ball of radius 10 above `z = 0`, its rim cut by the plane `z - 2x = 19`:
+/// a lens from `x = -9.5` on the base, clear of the ball's seam (on `y = 0, x > 0`).
+fn dome_cut() -> (Brep, FaceId) {
+    let ball = scx_make::sphere(&plain(), mm(10.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let dome = subtract(&ball, &beyond(Point3::ORIGIN, -Vec3::Z, Vec3::X));
+    let n = Vec3::new(-2.0, 0.0, 1.0) * (1.0 / 5.0_f64.sqrt());
+    let u = Vec3::new(1.0, 0.0, 2.0) * (1.0 / 5.0_f64.sqrt());
+    let b = subtract(&dome, &beyond(Point3::new(-7.6, 0.0, 3.8), n, u));
+    // The lens: the plane face off the base.
+    let lens = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), scx_surface::Surface::Plane(_))
+                && f.bounding_box().unwrap().max().z > 1.0
+        })
+        .unwrap()
+        .id();
+    (b, lens)
+}
+
+/// The dome with its ball and base moved in by `d` and the lens kept: the moved ball (radius
+/// `10 - d`) meets the moved base `z = d` in the circle of radius `√(100 - 20d)`, whose top
+/// along the lens's normal, `(d + 2√(100 - 20d)) / √5`, is below the lens's `19 / √5` from
+/// `d ≈ 0.95` on. The lens goes and the offset is the cap of the ball of radius `10 - d`
+/// above `z = d`, of height `h = 10 - 2d`: `π h² (3(10 - d) - h) / 3`, two faces. (The
+/// moved ball reaches `10 - d` along the normal, below `19 / √5` too.)
+#[test]
+fn a_dome_rim_cut_lens_its_neighbours_move_past_goes() {
+    let (b, lens) = dome_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 3);
+    let others: Vec<FaceId> = faces.iter().copied().filter(|&f| f != lens).collect();
+    for d in [2.0, 4.0] {
+        let h = 10.0 - 2.0 * d;
+        let want = core::f64::consts::PI * h * h * (3.0 * (10.0 - d) - h) / 3.0;
+        let done = offset(&b, &all(&others, -d), want);
+        assert_eq!(done.faces().len(), 2);
+    }
 }
