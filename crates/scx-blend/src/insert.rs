@@ -95,7 +95,7 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
-    curve_curve_gap, is_projection, pcurve_of, spline_pcurve,
+    curve_curve_gap, is_projection, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind};
@@ -105,7 +105,6 @@ use crate::geom::chain_faces;
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
-use crate::trace::Kept;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
@@ -912,6 +911,13 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     crate::law_split::zero_ends(body, asks)?;
+    // the pin's refusal of a round too small to change the part or to build, before the
+    // edges are prepared (`refuse_rounds_too_small`)
+    if let Some(refused) =
+        crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
+    {
+        return Err(refused);
+    }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
     let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
         return blend_clean(body, asks, opts, cx);
@@ -1581,7 +1587,7 @@ fn blend_turned(
                         None => faces_fit(body, asks, cx),
                     }) {
                         Ok(Some(refused)) => refused,
-                        Ok(None) => refit(body, asks, opts, cx, &choice.clone().given(), e),
+                        Ok(None) => e,
                         Err(stopped) => stopped,
                     },
                 ),
@@ -2034,160 +2040,6 @@ fn chamfer_bands_fit(
     Ok(least)
 }
 
-/// The failure `first` of the blend of `asks`, named by size where the size is the cause
-/// (row `BL42`): the asks scaled together (their ratios held) build smaller, or larger, and
-/// the least or largest scale that builds is bisected, the blend built at it. The failure
-/// of a size too large is [`InsertError::TooLarge`], of one within the part's tolerance
-/// [`InsertError::TooSmall`], each naming the fit; where no scale builds, or a size is not a
-/// scalable one (a law), `first` is answered as it was. A stop or a spent budget in a trial
-/// is answered as it is. Runs on a failure only, never on a blend that builds.
-///
-/// The pin has no such search: it names its fits from the geometry (`fit_size`,
-/// `planar_bands`). It is kept only for a `Trim`, `Rib` or `Finish` failure the pin's fits
-/// leave unnamed: a draft that is not a body at a sliver narrower than the reach, and a rib
-/// that ends at no rail's end (named too small). Each is a row to fix, and this goes with
-/// the last of them; a band crossing no longer comes here (coordinator 12-04).
-fn refit(
-    body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
-    cx: &mut Cx<'_>,
-    choice: &Choice,
-    first: InsertError,
-) -> InsertError {
-    refit_search(body, asks, opts, cx, choice, first).unwrap_or_else(|stopped| stopped)
-}
-
-/// [`refit`]: `Err` is a stop or a spent budget in a trial.
-fn refit_search(
-    body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
-    cx: &mut Cx<'_>,
-    choice: &Choice,
-    first: InsertError,
-) -> Result<InsertError, InsertError> {
-    /// How many tolerances a fit stands off the boundary.
-    const MARGIN: f64 = 4.0;
-    /// The scales tried below the ask: a fit under an eighth of it is not a fit worth naming,
-    /// and each trial of a failing blend costs as much as the failure did.
-    const HALVINGS: i32 = 3;
-    /// A size within this many tolerances is tried upward; one above is not a size too small.
-    const SMALL: f64 = 64.0;
-    // the asks at scale `k`
-    let scaled = |k: f64| -> Option<Vec<BlendAsk>> {
-        asks.iter()
-            .map(|a| {
-                Some(BlendAsk {
-                    edges: a.edges.clone(),
-                    size: corner::scaled_size(&a.size, k)?,
-                    section: a.section,
-                })
-            })
-            .collect()
-    };
-    let mut builds = |k: f64| -> Result<bool, InsertError> {
-        let Some(moved) = scaled(k) else {
-            return Ok(false);
-        };
-        // each trial traces each run as the first attempt did (row `BB1b`)
-        match blend_once(body, &moved, opts, cx, &mut choice.clone()) {
-            Ok(_) => Ok(true),
-            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-            Err(_) => Ok(false),
-        }
-    };
-    if scaled(1.0).is_none() {
-        return Ok(first);
-    }
-    // too large: halve until it builds, then bisect between that and the last that failed
-    let mut fit = None;
-    let mut hi = 1.0;
-    for _ in 1..=HALVINGS {
-        let lo = 0.5 * hi;
-        if builds(lo)? {
-            fit = Some((bisect(&mut builds, lo, hi)?, true));
-            break;
-        }
-        hi = lo;
-    }
-    // too small: double until it builds, the least that does
-    let least = SMALL * body.resolution().approx().mm();
-    let small = asks.iter().all(|a| a.size.scale().mm() < least);
-    if fit.is_none() && small {
-        let mut lo = 1.0;
-        for _ in 1..=8 {
-            let hi = 2.0 * lo;
-            if builds(hi)? {
-                // the least scale that builds: `builds` is true above, false below
-                fit = Some((bisect_up(&mut builds, lo, hi)?, false));
-                break;
-            }
-            lo = hi;
-        }
-    }
-    // the ask that limits: the one of the largest size
-    let Some((at, a)) = asks
-        .iter()
-        .enumerate()
-        .max_by(|(_, x), (_, y)| x.size.scale().mm().total_cmp(&y.size.scale().mm()))
-    else {
-        return Ok(first);
-    };
-    let (Some((k, large)), Some(&edge)) = (fit, a.edges.first()) else {
-        return Ok(first);
-    };
-    let Some(mut size) = scaled(k).and_then(|m| m.get(at).map(|m| m.size.scale().mm())) else {
-        return Ok(first);
-    };
-    if large {
-        // the least that builds is within the part's tolerance of the boundary, where a
-        // strip too narrow to see is consumed and a ridge has no length: back off from it,
-        // keeping the margin only where the blend builds at it too
-        let back = MARGIN * body.resolution().approx().mm();
-        if size > back && builds(k * (1.0 - back / size))? {
-            size -= back;
-        }
-        Ok(InsertError::TooLarge { edge, fits: size })
-    } else {
-        Ok(InsertError::TooSmall { edge, fits: size })
-    }
-}
-
-/// The largest scale in `[lo, hi]` that builds, where `lo` does and `hi` does not.
-fn bisect(
-    builds: &mut impl FnMut(f64) -> Result<bool, InsertError>,
-    mut lo: f64,
-    mut hi: f64,
-) -> Result<f64, InsertError> {
-    for _ in 0..16 {
-        let mid = 0.5 * (lo + hi);
-        if builds(mid)? {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(lo)
-}
-
-/// The least scale in `[lo, hi]` that builds, where `hi` does and `lo` does not.
-fn bisect_up(
-    builds: &mut impl FnMut(f64) -> Result<bool, InsertError>,
-    mut lo: f64,
-    mut hi: f64,
-) -> Result<f64, InsertError> {
-    for _ in 0..16 {
-        let mid = 0.5 * (lo + hi);
-        if builds(mid)? {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    Ok(hi)
-}
-
 /// One blend of `asks` ([`blend_with`] without the size search).
 /// Row `BL23`: whether `e` refuses the roll or crease of a leave of `plan` past its planar
 /// end face ([`Plan::beyond`]).
@@ -2446,7 +2298,6 @@ fn across_seams(
     asks: &[BlendAsk],
     plan: Plan,
     tolerance: Length,
-    choice: &Choice,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, InsertError> {
@@ -2458,15 +2309,7 @@ fn across_seams(
     if !unsettled(&plan) {
         return Ok(plan);
     }
-    let again = crate::plan::plan_across_seams_after(
-        body,
-        asks,
-        tolerance,
-        choice.kept(),
-        &plan,
-        budget,
-        stop,
-    );
+    let again = crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) => Ok(p),
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
@@ -2474,54 +2317,19 @@ fn across_seams(
     }
 }
 
-/// Row `BB1b`: which runs a blend's first attempt traced by the pin's sampled trace because
-/// the certified march's box test held its steps far under the rails' own
-/// ([`Owed::TraceContraction`]). The first attempt chooses at each run's first knot and
-/// notes its choice; a refit's trials at other sizes are [`Choice::given`] it, so each run is
-/// traced as the first attempt traced it: one choice per blend, not one per size.
+/// What a blend's attempt noted for the attempts after it: whether a turn was routed swept
+/// ([`TurnKind::Swept`]), which [`TurnChoice::Auto`] mitres again where its blend fails.
 #[derive(Debug, Clone, Default)]
 struct Choice {
-    given: bool,
-    edges: BTreeSet<EdgeId>,
-    /// Whether a turn was routed swept ([`TurnKind::Swept`]), which [`TurnChoice::Auto`]
-    /// mitres again where its blend fails.
     swept: bool,
 }
 
 impl Choice {
-    /// This choice, given to later attempts.
-    fn given(self) -> Self {
-        Self {
-            given: true,
-            ..self
-        }
-    }
-
     /// Notes whether `routes` sweep a turn.
     fn note_routes(&mut self, routes: &[(VertexId, CornerRoute)]) {
         self.swept |= routes
             .iter()
             .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)));
-    }
-
-    /// What the trace is told: nothing while choosing, the noted runs once given.
-    fn kept(&self) -> Kept<'_> {
-        self.given.then_some(&self.edges)
-    }
-
-    /// Notes the runs of `plan` traced so, while choosing.
-    fn note(&mut self, plan: &Plan) {
-        if self.given {
-            return;
-        }
-        self.edges.extend(
-            plan.chains()
-                .iter()
-                .filter_map(crate::Planned::trace)
-                .flat_map(crate::Trace::runs)
-                .filter(|r| r.sampled() == Some(Owed::TraceContraction))
-                .map(crate::Run::edge),
-        );
     }
 }
 
@@ -2592,11 +2400,9 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan = crate::plan::plan_kept(body, asks, tolerance, choice.kept(), budget, cx.stop)
-        .map_err(InsertError::Plan)?;
-    choice.note(&plan);
-    let plan = across_seams(body, asks, plan, tolerance, choice, budget, cx.stop)?;
-    choice.note(&plan);
+    let plan =
+        crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
+    let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
     let routes = route(body, &plan, asks, opts);
     choice.note_routes(&routes);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
@@ -2702,17 +2508,8 @@ fn passes(
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
             Err(e) if past_end_face(plan, &e) => {
-                let plan = crate::plan::plan_run_out(
-                    body,
-                    asks,
-                    tolerance,
-                    choice.kept(),
-                    plan,
-                    budget,
-                    cx.stop,
-                )
-                .map_err(InsertError::Plan)?;
-                choice.note(&plan);
+                let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
+                    .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
                 choice.note_routes(&routes);
                 if routes
@@ -2801,8 +2598,8 @@ fn passes(
             continue;
         }
         let mut part = part;
-        let mut p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), budget, cx.stop)
-            .map_err(InsertError::Plan)?;
+        let mut p =
+            crate::plan::plan(&at, &part, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -2829,10 +2626,9 @@ fn passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan_kept(&at, &part, tolerance, choice.kept(), budget, cx.stop)
+            p = crate::plan::plan(&at, &part, tolerance, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
         }
-        choice.note(&p);
         let r = route(&at, &p, &part, opts);
         choice.note_routes(&r);
         if let Some((vertex, _)) = r
@@ -3352,8 +3148,9 @@ fn once_routed(
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
     for chain in 0..plan.chains().len() {
-        let (got, blends) = match rolls.roll(chain) {
-            Some(roll) => (vec![roll.face().clone()], vec![roll.blend().clone()]),
+        let closed = rolls.roll(chain).and_then(|r| r.face().zip(r.blend()));
+        let (got, blends) = match closed {
+            Some((face, blend)) => (vec![face.clone()], vec![blend.clone()]),
             None => chain_faces(
                 body, plan, chain, tolerance, opts.fit, &mitred, budget, cx.stop,
             )
@@ -8340,7 +8137,70 @@ impl Insert<'_> {
             self.gone.push(face);
             self.one_edge(face, pair, touched, new_edges, budget)?;
         }
+        // each vertex a collapse made one covers the ends of its edges: two rails that met
+        // tangent, a sliver's width apart, with no ridge to drop to, end that far from it
+        turns.sort_unstable();
+        turns.dedup();
+        for v in turns {
+            budget.charge(1)?;
+            self.cover_ends(v);
+        }
         Ok(())
+    }
+
+    /// Raises vertex `v`'s recorded accuracy to the widest certified gap between it and an
+    /// end of an edge there ([`vertex_curve_gap`]), where that is past the zone and past what
+    /// it records: a collapse ([`Insert::consume`]) makes the ends of a face narrower than
+    /// the reach one vertex, as a stitch raises a vertex's tolerance to the ends it joins.
+    fn cover_ends(&mut self, v: VertexId) {
+        use scx_num::cert::EdgeEnd;
+        let zone = self.res.zone().mm();
+        let Some(vx) = self.draft.vertex(v) else {
+            return;
+        };
+        let p = vx.point();
+        let mut worst: Option<(f64, EdgeEnd)> = None;
+        for e in vx.edges() {
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                continue;
+            };
+            let [a, z] = e.ends();
+            for (at, end, t) in [
+                (a, EdgeEnd::Start, interval.min()),
+                (z, EdgeEnd::End, interval.max()),
+            ] {
+                if at != v {
+                    continue;
+                }
+                let Ok(g) = vertex_curve_gap(p, curve, t) else {
+                    continue;
+                };
+                if g.upper() > zone && worst.is_none_or(|(w, _)| g.upper() > w) {
+                    worst = Some((g.upper(), end));
+                }
+            }
+        }
+        let Some((upper, end)) = worst else {
+            return;
+        };
+        let bound = Length::from_mm(upper);
+        let Some(acc) = Accuracy::new(bound) else {
+            return;
+        };
+        let cert = Basis::Certified(Cert {
+            claim: Claim::EndsAtVertex(end),
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        let had = vx.accuracy().copied();
+        if had.as_ref().is_some_and(|r| r.acc.length().mm() >= upper) {
+            return;
+        }
+        let basis = had.map_or(cert, |r| r.basis.join(cert));
+        if let Some(rec) = self.draft.vertex_mut(v) {
+            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+        }
     }
 
     /// The edges of `pair`, on one curve with the same ends and no longer `face`'s, made one:

@@ -158,7 +158,7 @@ pub use axial::{
 };
 pub use closed::Closed;
 pub use cone::Cone;
-pub use cover::{COVER_SAMPLES, Cover};
+pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
@@ -209,7 +209,7 @@ pub use sphere::Sphere;
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
-pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image};
+pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
     BSplineVolume, Bend, CurveImage, CurveNot, CurveParam, Fit, HelixImage, Image, MapError,

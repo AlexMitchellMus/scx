@@ -35,7 +35,7 @@ use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
-use scx_local::LocalError;
+use scx_local::{Feature, LocalError, Rebuild};
 use scx_make::{Span, Turn, Wall};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -275,6 +275,76 @@ fn delete(b: &Brep, faces: &[FaceId]) -> Result<Brep, LocalError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     scx_local::delete_faces(b, faces, &mut cx).map(|d| d.body)
+}
+
+/// The pin's feature executive (`FeatureExecutive::do_defeature`) on `features`, each its
+/// faces by the pin's indices into `f` and its rebuild: scx's [`scx_local::defeature`], with the
+/// body and the kept features' indices.
+fn defeat(
+    b: &Brep,
+    f: &[FaceId],
+    features: &[(&[usize], Rebuild)],
+    stop: &Stop,
+) -> R<Result<(Brep, Vec<usize>), LocalError>> {
+    let mut fs = Vec::with_capacity(features.len());
+    for &(ix, rebuild) in features {
+        let faces = ix.iter().map(|&i| picked_face(f, i)).collect::<R<_>>()?;
+        fs.push(match rebuild {
+            Rebuild::PlanarCap => Feature::capped(faces),
+            _ => Feature::extended(faces),
+        });
+    }
+    Ok(defeat_features(b, &fs, stop))
+}
+
+/// [`scx_local::defeature`] of `fs`: the body and the kept features' indices.
+fn defeat_features(
+    b: &Brep,
+    fs: &[Feature],
+    stop: &Stop,
+) -> Result<(Brep, Vec<usize>), LocalError> {
+    let doc = Document::default();
+    let (settings, mut scratch) = (Settings::new(), Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    scx_local::defeature(b, fs, &mut cx)
+        .map(|d| (d.body, d.report.skipped.iter().map(|k| k.item).collect()))
+}
+
+/// The pin's `remove_two`: the blocked and the free groove as two features of one call, in
+/// either order; the blocked one is kept and the free one comes off.
+fn two_grooves(
+    cs: &mut Vec<Case>,
+    test: &'static str,
+    build: impl Fn() -> R<(Brep, Vec<FaceId>, Vec<FaceId>)> + Send + Sync + Copy + 'static,
+    want: Want,
+) {
+    for blocked_first in [true, false] {
+        let step = if blocked_first {
+            "both_blocked_first"
+        } else {
+            "both_free_first"
+        };
+        let want = want.clone();
+        case(cs, id(T, test, step), move || {
+            let (b, blocked, free) = build()?;
+            let (blocked, free) = (Feature::extended(blocked), Feature::extended(free));
+            let (fs, kept) = if blocked_first {
+                ([blocked, free], 0)
+            } else {
+                ([free, blocked], 1)
+            };
+            let r = defeat_features(&b, &fs, &Stop::new());
+            Ok(judge_kept(r, &[kept], &want))
+        });
+    }
+}
+
+/// [`judge`] of a defeature that keeps the features `kept` (by index) and builds `want`.
+fn judge_kept(r: Result<(Brep, Vec<usize>), LocalError>, kept: &[usize], want: &Want) -> Out {
+    match r {
+        Ok((_, k)) if k != kept => Out::Differs(format!("kept_{k:?}").replace(' ', "")),
+        r => judge(r.map(|(b, _)| b), want),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -585,6 +655,54 @@ fn executive(
             scx.replace(' ', "_")
         )))
     });
+}
+
+/// `fillet1019`'s volume with its top round taken off, from the pin's model of it
+/// (`issue_3218_defeature_limits.rs`, `Model`, `expected`): the frustum of the four walls
+/// drafted in by `t` from the `2W` square at `z = 0` to height `H`, less the bottom round's gap
+/// (`v3`) and the corner round's (`v6`), with their overlap (`v36`) put back. Each gap is
+/// integrated across the x- wall by the midpoint rule.
+fn fillet1019_without_top() -> f64 {
+    let (w, h, top, r) = (25.4_f64, 25.4_f64, 23.177_787_946_441_534_f64, 5.08_f64);
+    let t = (w - top) / h;
+    let s2 = 1.0 + t * t;
+    let s = s2.sqrt();
+    let d2 = 1.0 + 2.0 * t * t;
+    let cx3 = -w + t * r + r * s;
+    let ax = -w + r * s;
+    let g = t * t / s2;
+    // the bottom gap's height along x = c + t z
+    let h3 = |c: f64| {
+        let e = (c - cx3).min(0.0);
+        let b = r - t * e;
+        let disc = b * b - s2 * e * e;
+        e * e / (b + disc.max(0.0).sqrt())
+    };
+    // the corner gap's length along y at x = c
+    let lambda = |c: f64| {
+        let x = c - ax;
+        let a = (-(r * s)).max(x / g);
+        let b = g * x;
+        let q2 = 1.0 - t * t / d2;
+        let q1 = -(2.0 * t * t * x / d2);
+        let q0 = x * x * q2 - r * r;
+        let root = (q1 * q1 - 4.0 * q2 * q0).max(0.0).sqrt();
+        let (y_minus, y_plus) = ((-q1 - root) / (2.0 * q2), (-q1 + root) / (2.0 * q2));
+        (b.min(y_minus) - a).max(0.0) + (b - a.max(y_plus)).max(0.0)
+    };
+    let integral = |hi: f64, f: &dyn Fn(f64) -> f64| {
+        let n = 20_000;
+        let step = (hi + w) / f64::from(n);
+        (0..n)
+            .map(|i| f(-w + (f64::from(i) + 0.5) * step))
+            .sum::<f64>()
+            * step
+    };
+    let frustum = 4.0 * (w.powi(3) - (w - t * h).powi(3)) / (3.0 * t);
+    let v3 = integral(cx3, &|c| 2.0 * w * h3(c) - t * h3(c).powi(2));
+    let v6 = h * integral(ax, &lambda);
+    let v36 = integral(cx3, &|c| lambda(c) * h3(c));
+    frustum - v3 - v6 + v36
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1581,6 +1699,17 @@ fn limits_cases(cs: &mut Vec<Case>) {
             Ok((b, g))
         },
     );
+    two_grooves(
+        cs,
+        "a_refused_step_groove_still_allows_the_independent_square_groove_in_either_order",
+        move || {
+            let (b, _) = turned(poly(&stepped))?;
+            let blocked = faces_where(&b, |lo, hi| lo[2] > 7.5 && hi[2] < 12.5);
+            let free = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
+            Ok((b, blocked, free))
+        },
+        Want::vol(PI * (8.0 * 25.0 + 4.0 * 16.0 + 8.0 * 36.0)).faces(7),
+    );
     // The sleeve with its inward lip.
     let sleeve = [
         (0.0, 0.0),
@@ -1635,6 +1764,22 @@ fn limits_cases(cs: &mut Vec<Case>) {
             let g = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
             Ok((b, g))
         },
+    );
+    two_grooves(
+        cs,
+        "a_sleeve_blocks_one_groove_and_the_other_still_comes_off",
+        move || {
+            let (b, _) = turned(poly(&sleeve))?;
+            let blocked = faces_where(&b, |lo, hi| {
+                lo[2] > 7.5 && hi[2] < 12.5 && lo[0] > -5.1 && hi[0] < 5.1
+            })
+            .into_iter()
+            .filter(|f| extent(&b, *f).1[0] < 5.1)
+            .collect();
+            let free = faces_where(&b, |lo, hi| lo[2] > 14.5 && hi[2] < 17.5);
+            Ok((b, blocked, free))
+        },
+        Want::vol(PI * (500.0 - 4.0 * 9.0 + 39.0 + 9.0 * 15.0 + (64.0 - 4.5 * 4.5))).faces(13),
     );
     // A ball inside the missing material.
     run(
@@ -1720,22 +1865,33 @@ fn limits_cases(cs: &mut Vec<Case>) {
         let (b, f) = converted("box_with_large_fillet")?;
         Ok(judge(delete(&b, &[picked_face(&f, 0)?]), &Want::refuses()))
     });
+    // a planar cap on the large fillet's loop: its cycle runs round the fillet's ends, off every
+    // plane, and the one feature kept refuses the call with its limit (the pin keeps the
+    // construction's error as the refusal's cause; scx's refusal names the piece)
+    for name in [
+        "a_planar_cap_on_a_cylinder_fillet_s_loop_is_refused_as_not_planar",
+        "a_not_planar_refusal_keeps_its_construction_failure",
+    ] {
+        case(cs, t(name), || {
+            let (b, f) = converted("box_with_large_fillet")?;
+            let r = defeat(&b, &f, &[(&[6], Rebuild::PlanarCap)], &Stop::new())?;
+            Ok(judge_kept(r, &[], &Want::refuses()))
+        });
+    }
+    // an extension by nothing: the fillet's neighbours may not grow, so the gap stays (the pin
+    // refuses it as the extension's, `ExtensionRefused`)
+    case(
+        cs,
+        t("an_extension_by_nothing_is_refused_as_the_extension_s"),
+        || {
+            let (b, f) = converted("box_with_large_fillet")?;
+            let fs = [Feature::extended(vec![picked_face(&f, 6)?]).within(Length::from_mm(0.0))];
+            let r = defeat_features(&b, &fs, &Stop::new());
+            Ok(judge_kept(r, &[], &Want::refuses()))
+        },
+    );
+    // the identity radius is SMLib's vertex tolerance: no scx counterpart
     for (name, why, pin) in [
-        (
-            "a_planar_cap_on_a_cylinder_fillet_s_loop_is_refused_as_not_planar",
-            "planar_cap_option",
-            "refuses_LoopNotPlanar",
-        ),
-        (
-            "a_not_planar_refusal_keeps_its_construction_failure",
-            "planar_cap_option",
-            "refuses_LoopNotPlanar_with_cause",
-        ),
-        (
-            "an_extension_by_nothing_is_refused_as_the_extension_s",
-            "base_extension_distance_option",
-            "refuses_ExtensionRefused",
-        ),
         (
             "an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius",
             "base_extension_distance_option",
@@ -1749,14 +1905,21 @@ fn limits_cases(cs: &mut Vec<Case>) {
     ] {
         executive(cs, t(name), "box_with_large_fillet", &[6], why, pin);
     }
-    executive(
-        cs,
-        t("a_kept_feature_names_its_limit"),
-        "cyl_on_box_w_fillet",
-        &[3, 8],
-        "kept_feature_report",
-        "one_feature_kept_with_its_limit",
-    );
+    // two fillets as two features: one comes off, the other is kept with its refusal
+    case(cs, t("a_kept_feature_names_its_limit"), || {
+        let (b, f) = converted("cyl_on_box_w_fillet")?;
+        let extend = Rebuild::Extend;
+        let r = defeat(&b, &f, &[(&[3], extend), (&[8], extend)], &Stop::new())?;
+        let kept = match &r {
+            Ok((_, k)) if k.len() == 1 => k.clone(),
+            _ => vec![0],
+        };
+        Ok(judge_kept(
+            r,
+            &kept,
+            &Want::default().note("one_feature_kept"),
+        ))
+    });
     executive(
         cs,
         t("a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
@@ -1765,13 +1928,17 @@ fn limits_cases(cs: &mut Vec<Case>) {
         "base_and_feature_certificates",
         "builds_the_rolling_ball_body",
     );
-    executive(
+    // the top round off: the base the pin's test certifies, held to its model's volume
+    // (`expected(..).without_top`); the pin's feature B-rep has no scx counterpart
+    case(
         cs,
         t("a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
-        "fillet1019",
-        &[8],
-        "base_and_feature_certificates",
-        "builds_the_rolling_ball_body",
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone = [picked_face(&f, 8)?];
+            let want = Want::vol(fillet1019_without_top()).faces(8);
+            Ok(judge(delete(&b, &gone), &want))
+        },
     );
     executive(
         cs,
@@ -2015,40 +2182,64 @@ fn extrusion_cases(cs: &mut Vec<Case>) {
         x("an_extension_by_whole_mirrors_has_no_sliver_span"),
         "surface_extension_by_mirrors_no_scx_entry",
     );
-    // The three features off (faces 10, 9 and 4, the pin's loops): one closed solid of 13 faces
-    // whose volume the pin certifies to `[757.499497550496, 757.499497564175]`, at any reach.
+    // The three features off (the pin's sets: the hole, face 10; the square pocket, faces 6 to 9;
+    // the corner notch, face 4): the pin's `do_defeature` builds one closed solid whose volume
+    // it encloses in `[788.915423604000, 788.915424579396]`, each feature filled to its
+    // neighbours (hole 40 pi, pocket 40, notch 10 pi, on the base's 591.8358). The pin leaves
+    // each patch as faces of its own (13); scx gives the extended neighbours the filled ground,
+    // so the same solid has 5 faces (the ends and the three walls).
     case(
         cs,
         x("the_extrusion_defeatures_to_the_same_solid_at_any_reach"),
         || {
             let (b, f) = converted("defeature_extrusion")?;
-            let gone: Vec<FaceId> = [10, 9, 4]
+            let gone: Vec<FaceId> = [10, 6, 7, 8, 9, 4]
                 .iter()
                 .map(|&i| picked_face(&f, i))
                 .collect::<R<_>>()?;
-            let mid = 0.5 * (757.499_497_550_496_5 + 757.499_497_564_175);
-            Ok(judge(delete(&b, &gone), &Want::vol(mid).faces(13)))
+            let mid = 0.5 * (788.915_423_604_000_2 + 788.915_424_579_396);
+            Ok(judge(delete(&b, &gone), &Want::vol(mid).faces(5)))
         },
     );
-    for (name, why, pin) in [
-        (
-            "a_feature_whose_cap_cannot_be_built_is_kept_and_named",
-            "kept_feature_report",
-            "one_feature_kept_open_loop",
-        ),
-        (
-            "a_feature_that_cannot_be_partitioned_refuses_the_call_and_leaves_the_base",
-            "feature_partition_check",
-            "refuses_the_call_base_unchanged",
-        ),
-        (
-            "a_cancelled_defeature_leaves_the_base",
-            "pin_cancel_hook",
-            "cancelled_base_unchanged",
-        ),
-    ] {
-        executive(cs, x(name), "defeature_extrusion", &[10, 9, 4], why, pin);
-    }
+    // Planar caps: the hole's and the pocket's rims are hole loops of the ends, capped by their
+    // planes; the notch's cycle runs over both ends and the two walls, off every plane, so the
+    // notch is kept. The pin encloses the body's volume in `[757.499_497_550_496_5,
+    // 757.499_497_564_175]`: the extrusion's 788.915424 less the notch's 10 pi.
+    case(
+        cs,
+        x("a_feature_whose_cap_cannot_be_built_is_kept_and_named"),
+        || {
+            let (b, f) = converted("defeature_extrusion")?;
+            let cap = Rebuild::PlanarCap;
+            let features: [(&[usize], Rebuild); 3] =
+                [(&[10], cap), (&[6, 7, 8, 9], cap), (&[4], cap)];
+            let r = defeat(&b, &f, &features, &Stop::new())?;
+            let mid = 0.5 * (757.499_497_550_496_5 + 757.499_497_564_175);
+            Ok(judge_kept(r, &[2], &Want::vol(mid)))
+        },
+    );
+    // the stop flag set before the call: it stops, and the input is read only
+    case(cs, x("a_cancelled_defeature_leaves_the_base"), || {
+        let (b, f) = converted("defeature_extrusion")?;
+        let stop = Stop::new();
+        stop.set();
+        let extend = Rebuild::Extend;
+        let features: [(&[usize], Rebuild); 3] =
+            [(&[10], extend), (&[6, 7, 8, 9], extend), (&[4], extend)];
+        Ok(match defeat(&b, &f, &features, &stop)? {
+            Err(LocalError::Stopped) => Out::MatchPin("stopped".to_owned()),
+            Err(e) => Out::Differs(format!("error_{}", err_name(&e))),
+            Ok(_) => Out::Differs("built_where_the_pin_stops".to_owned()),
+        })
+    });
+    executive(
+        cs,
+        x("a_feature_that_cannot_be_partitioned_refuses_the_call_and_leaves_the_base"),
+        "defeature_extrusion",
+        &[10, 6, 7, 8, 9, 4],
+        "feature_partition_check",
+        "refuses_the_call_base_unchanged",
+    );
 }
 
 /// The ring fillets of `fork_52bfef0_ring_fillet_removal.rs`: one round on a closed rim,
