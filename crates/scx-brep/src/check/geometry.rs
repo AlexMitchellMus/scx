@@ -464,6 +464,10 @@ fn followed(
 ) -> Result<bool, GeometryCause> {
     let far = |d: &ParamDomain, delta: f64| !d.period().is_none_or(|p| delta.abs() < JUMP * p);
     let apart = |p: Point2, q: Point2| far(&domain.u, q.x - p.x) || far(&domain.v, q.y - p.y);
+    // Most steps are not flagged: decided before anything is allocated.
+    if !apart(pa, pb) {
+        return Ok(false);
+    }
     let mut stack = vec![(a, pa, b, pb, 0_u32)];
     let mut samples = 0_usize;
     while let Some((lo, plo, hi, phi, depth)) = stack.pop() {
