@@ -32203,3 +32203,9 @@ The pin's #25022 (#24777): a sweep whose path comes back onto the profile's plan
   - `ends_back_to_back_share_area_only_where_the_section_overlaps_itself` (solidcore-ops), by the unit test.
 
 sampled: none. solidcore bugs: none (the pin fixed its own).
+
+**Cost** (instructions:u, one pinned core, scx-make test binary, main vs this slice):
+- the ends in one plane but apart (the check runs, then one-piece walls): 164.62M -> 164.90M (+0.29M);
+- every other sweep test of scx-make (180 tests): 358.186G -> 358.206G (+0.006%);
+- the back-to-back sweep and the cut: main builds the wrong body and fails the tests, so there is no before. With the union the sweep test (four sweeps) takes 408M and the cut test 615M;
+- case-cost over the fillets, booleans and blend_replay corpora: ratio 1.000, no case over the threshold.
