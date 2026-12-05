@@ -35373,6 +35373,25 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
 
+## surf4 port slice 2 as built (12-05): free-form edges of planar faces in the planar reading
+
+**Row.** The pin's `prism::read::read_pieces` reads a planar face's NURBS edge as the line, arc or free-form segment it is wherever a planar face is read; scx's `face_region_edges` (scx-boolean `planar.rs`) refused every edge but a line, a circle or an ellipse as `BooleanUnsupported::PlanarEdge`. The reader already exists: `scx_planar::sketch_projection::edge_segment` (line by `line_within`, a rational arc proved by `on_circle` and `arc_sweep`, one polynomial span of degree at most 3 as the cubic it is). The rows themselves (`line_span`, `circle_span`, `read_pieces`, `arc`) are mapped by area-pf9 slice 1; this slice is the wiring only and touches no ledger key.
+
+**Built.** A `Curve::Nurbs` edge is read by `edge_segment` along the edge's curve (its ends the use's ends, swapped for a reversed use, the segment then reversed), at the resolution's zone. `planar_faces_on` and `plane_section_regions` (which read ellipses) take every segment it gives; the planar Boolean and the imprint (`Reads::LinesAndCircles`, which build their edges back from lines and circles only) take a line or an arc and refuse a cubic by name, as before. An edge `edge_segment` cannot read (several free-form spans, a degree past 3, a rational curve that is no circle) stays `PlanarEdge`. Docs of `PlanarEdge`, `planar`, `planar_faces_on` and `plane_section_regions` say so.
+
+**Tests** (scx-make `tests/planar_free_form_edges.rs`, new): a 10 mm square with a cubic top side (bulge exactly 153/10, Green's theorem on the Bernstein form), extruded: both caps are found by `planar_faces_on` with their outward normals and area `100 + 15.3` to 1e-12, the cubic kept as one cubic segment; the section at mid height has the same area; the planar Boolean of the section sheet with a coplanar square sheet is still `PlanarEdge`. None removed.
+
+sampled: none. solidcore bugs: none.
+
+## surf4 port slice 3 as built (12-05): certified normal enclosure for procedural extrusions
+
+**Row.** surf3's follow-up (handoff 12-05): `Surface::normal_over` enclosed a procedural revolution's normal from its definition (SURF3-3) but gave `None` for every other procedural kind without an exact net, so a radial-order check, a prismatic side or a flat test on a `SURFACE_OF_LINEAR_EXTRUSION` (STEP) or a curve sweep's extrusion read nothing. The pin evaluates such a surface's partials at points (`SurfOfExtrusion` derivatives); scx encloses them over a box, as for a revolution.
+
+**Built** (`scx_surface::enclose::procedural_normal`). An extrusion `S(u, v) = G(u) + v along` takes the same two routes as a revolution: a line or conic generator its closed form in `Grad` (the closed form already existed; the revolution-only guard sat in front of it), cut at the generator's arcs; a NURBS generator the curve's interval jet over each `u` part, lifted with `G_u = G'`, `G_v = 0`, and moved along the direction (`Extrusion::at`, now `pub(crate)`): `S_u = G'(u)`, `S_v = along`. Sweeps, draft walls, offsets and in-volume surfaces still give `None` (their partials have no enclosure yet).
+
+**Tests** (`enclose::tests::procedural_extrusion_normal_boxes_hold_the_normal`, new): a line, a circle arc and a two-span non-planar cubic, each extruded along a slanted direction over `v` in [-1, 2]; over boxes inside, across the whole range and at a point, the box holds the point enclosures' normals and each is along `Surface::normal` (the definition's sign). None removed.
+
+sampled: none. solidcore bugs: none.
 
 ## ops port slice 20 as built (2026-12-05, area-ops3-2): a face refitted, and the sweep rows re-checked
 
