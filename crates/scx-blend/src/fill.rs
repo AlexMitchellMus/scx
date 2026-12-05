@@ -84,7 +84,7 @@ use crate::corner::curved::{
     CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
 };
 use crate::corner::quadric_ball::Quadric;
-use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
+use crate::corner::{BlendOptions, ask_of, room_and_cut, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
 use crate::planar_fill::{
@@ -228,6 +228,14 @@ pub enum FillError {
         /// Which certificate refused them.
         why: TooShortWhy,
     },
+    /// The setbacks grown beside a curved face were held by a far corner's cut on a round's
+    /// rail below twice them, and no fill up to there is certified (the pin's
+    /// `SetbackUncertifiedWithinRails`, #13647).
+    SetbackUncertifiedWithinRails {
+        /// The rail reach that held them: how far along its edge from the vertex the far
+        /// corner cuts the round, less the fit margin.
+        reach: Length,
+    },
 }
 
 /// Which fill certificate refused asked setbacks as too short
@@ -252,7 +260,10 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::Planar(_) | Self::Curved(_) | Self::SetbackTooShort { .. } => ErrorKind::Refused,
+            Self::Planar(_)
+            | Self::Curved(_)
+            | Self::SetbackTooShort { .. }
+            | Self::SetbackUncertifiedWithinRails { .. } => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
@@ -270,6 +281,9 @@ impl FillError {
             Self::Planar(why) => why.name(),
             Self::Curved(why) => why.name(),
             Self::SetbackTooShort { .. } => "setback_fill_setback_too_short",
+            Self::SetbackUncertifiedWithinRails { .. } => {
+                "setback_fill_setback_uncertified_within_rails"
+            }
         }
     }
 }
@@ -311,6 +325,12 @@ impl core::fmt::Display for FillError {
                     ),
                 }
             }
+            Self::SetbackUncertifiedWithinRails { reach } => write!(
+                f,
+                "setback fill: no setbacks within the rounds' rail reach of {} mm (where a far \
+                 corner cuts a round) keep the corner's fill no more concave than its faces",
+                reach.mm()
+            ),
         }
     }
 }
@@ -732,29 +752,68 @@ fn grown_fill(
     } else {
         TooShortWhy::ConvexFill
     };
-    // each round's most: its room less a quarter of its radius, or its own setback
+    // each round's most: its room less a quarter of its radius, and its rail reach where a
+    // far corner cuts its round (the pin's `grow_curved` growth bounds, #13647), or its own
+    // setback where that is longer
     let hole = setback_hole(body, plan, asks, corner, opts)?;
     let mut most = Vec::with_capacity(hole.sections.len());
     let mut rooms = Vec::with_capacity(hole.sections.len());
+    // the least rail reach that holds a setback below twice it, where one does
+    let mut rail_bound: Option<f64> = None;
+    // asked: the scale of them at which the first reaches its rail reach
+    let mut reach_scale = f64::INFINITY;
     for (section, set) in hole.sections.iter().zip(&hole.setbacks) {
         let SectionForm::Arc { radius, .. } = section.form else {
             return Err(not_certified);
         };
         // beside curved faces the room along the edge's own length (an arc's, not its chord)
-        let room = match curved.and_then(|c| c.ends.iter().find(|e| e.set.edge == set.edge)) {
-            Some(end) => end.room,
-            None => room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?,
+        let (room, cut) = match curved.and_then(|c| c.ends.iter().find(|e| e.set.edge == set.edge))
+        {
+            Some(end) => (end.room, end.cut),
+            None => {
+                room_and_cut(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?
+            }
         };
-        rooms.push((set.chosen.mm(), room));
+        let chosen = set.chosen.mm();
+        // where the far corner's rails cut the round, the room is the rail reach: the cut
+        // less the fit margin (the pin's `gather_ends`)
+        let reach = (cut > 0.0).then_some(room);
+        rooms.push((chosen, room, reach.is_some()));
         let held = if asked {
+            if let Some(reach) = reach.filter(|_| chosen > 0.0) {
+                reach_scale = reach_scale.min((reach / chosen).max(1.0));
+            }
             f64::INFINITY
         } else {
-            set.chosen.mm().max(room - 0.25 * radius.mm())
+            // the room the pin's rule holds a setback in leaves out the far corner's cut
+            let fit = chosen.max(room + cut - 0.25 * radius.mm());
+            match reach {
+                Some(reach) => {
+                    let limit = chosen.max(reach);
+                    if limit < 2.0 * chosen && limit <= fit {
+                        rail_bound = Some(rail_bound.map_or(limit, |b: f64| b.min(limit)));
+                    }
+                    fit.min(limit)
+                }
+                None => fit,
+            }
         };
         most.push((set.edge, held));
     }
+    if asked && reach_scale < 2.0 {
+        rail_bound = rooms
+            .iter()
+            .filter(|&&(_, _, cut)| cut)
+            .map(|&(_, room, _)| room)
+            .reduce(f64::min);
+    }
+    let rails_refusal = |reach: f64| FillError::SetbackUncertifiedWithinRails {
+        reach: Length::from_mm(reach),
+    };
+    // asked setbacks grown past their rail reach are held there, all at one scale
+    let held_scale = |k: f64| if asked { k.min(reach_scale) } else { k };
     let at = |k: f64| -> Result<BlendOptions, FillError> {
-        let mut at = scaled_options(body, plan, asks, corner, opts, k)?;
+        let mut at = scaled_options(body, plan, asks, corner, opts, held_scale(k))?;
         for s in &mut at.setbacks {
             if let Some(&(_, m)) = most.iter().find(|(e, _)| *e == s.edge) {
                 s.distance = Length::from_mm(s.distance.mm().min(m));
@@ -763,17 +822,30 @@ fn grown_fill(
         Ok(at)
     };
     // asked setbacks are searched only up to the scale at which each still fits on its edge
-    // (strictly inside its room): past that the hole is not placed, so no fill is tried there
+    // (strictly inside its room): past that the hole is not placed, so no fill is tried
+    // there; one held at its rail reach is tried there, as the pin's growth holds it
     let grid = if asked {
         let mut hi = 2000.0f64;
-        for &(chosen, room) in &rooms {
-            if chosen > 0.0 {
+        for &(chosen, room, cut) in &rooms {
+            if chosen > 0.0 && !cut {
                 hi = hi.min((room / chosen * 1000.0).ceil() - 1.0);
+            }
+        }
+        if rail_bound.is_some() {
+            let top = (reach_scale * 1000.0).ceil();
+            if top <= hi {
+                hi = top;
+            } else {
+                // a room not cut by a far corner binds first
+                rail_bound = None;
             }
         }
         // thousandths in (1000, 2000]: exact in f64, so the cast is exact
         let top = ScaleGrid::new(1000, hi.max(1000.0) as u32, 1000);
         let Some(top) = top else {
+            if let Some(reach) = rail_bound {
+                return Err(rails_refusal(reach));
+            }
             return Err(FillError::SetbackTooShort {
                 builds: None,
                 why: too_short_why,
@@ -807,9 +879,11 @@ fn grown_fill(
     })?;
     match search.found {
         ScaleFound::At { scale, .. } => {
+            let found = scale;
+            let scale = held_scale(found);
             let (grown, fill) = built
                 .into_iter()
-                .find(|(k, ..)| *k == scale)
+                .find(|(k, ..)| *k == found)
                 .map(|(_, opts, fill)| (opts, fill))
                 .ok_or(defect("the grown fill"))?;
             // the grown setbacks keep every spring curve on its face and take no piece of a
@@ -840,13 +914,21 @@ fn grown_fill(
             // setbacks asked: refused, naming the scale of them that builds where those fit
             // on their edges (the pin's `SetbackTooShort`)
             if asked {
-                let fits = rooms.iter().all(|&(chosen, room)| scale * chosen < room);
+                // one held at its rail reach fits there: the reach keeps the fit margin
+                let fits = rooms.iter().all(|&(chosen, room, cut)| {
+                    scale * chosen < room || (cut && scale * chosen <= room)
+                });
                 return Err(FillError::SetbackTooShort {
                     builds: fits.then_some(scale),
                     why: too_short_why,
                 });
             }
             Ok(fill)
+        }
+        // none certified up to where a far corner's cut on a round's rail held the growth
+        // (the pin's `SetbackUncertifiedWithinRails`, #13647)
+        ScaleFound::Nowhere { .. } if rail_bound.is_some() => {
+            Err(rails_refusal(rail_bound.unwrap_or(0.0)))
         }
         // asked, with no fitting scale certified: none named (the pin's either names none or
         // finds none up to twice them; scx does not build past the rooms to tell which)
