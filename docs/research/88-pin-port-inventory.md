@@ -31800,6 +31800,27 @@ The spline circles become circles, so their pcurves and checks are closed forms.
 
 sampled: none. solidcore bugs: none.
 
+## offset-gaps port slice 8 as built (2026-12-05): edge curves on a procedural offset (PF1107)
+
+**Scope.** `offset_sheets` refused every face whose offset is procedural (`Route::Defined`, the offset definition over a NURBS base, and `Route::Identity`, a round's offset as a round) with `NeedsEdgeCurves`: such a surface has no closed-form image of an edge. The pin's `offset_surface_rail` (`offset_geometry_creation.rs`) makes one: `SmCrvOnSurf::ApproximateCurve` of the edge's uv curve on a temporary offset surface, the uv curve kept as the trim.
+
+**Built.**
+- `scx-offset/src/sheets/rail.rs` (new): `image` fits `t -> S(map(p(t)))` (the source pcurve under the surface step's `UvMap`, read on the procedural offset) by `scx_nurbs::fit::fit_within`, cubic, the pcurve's knots as breaks. The fit's bound is certified at the same parameter, so the use's gap is the fit's bound: it is recorded on the use as `Certified` (`Claim::PcurveOnSurface`, `Method::Interval`) and the writer does not measure it again. The pcurve is the source's under the map, exact. A search that ends past the aim is refused by name, `Rail::Unproven { bound, ended }`; the fitter's own refusals are `Rail::Fit`; a pcurve the map cannot carry, `Rail::Unmapped`. All are `EdgeImage::Rail` under `OffsetSheetsError::Edge`.
+- The uv enclosure is clipped to the surface's bounded domain where it meets it. A pcurve ending on the pole's side (the tight-corner patch's edge `u = 1` runs into its pole at `v = 1`) rounds a hair past `v = 1` in interval arithmetic; past the band's end the pole factor (slice 7) does not hold, the normal is 0/0 and the fit ended at its floor with a 1.3 mm bound. Clipped, it certifies at the aim.
+- `sheets.rs`: Defined and Identity are no longer refused; `NeedsEdgeCurves` is now the revolved route's only. A sheet on those routes makes each first use's edge from the rail and hands its loops to `Draft::fitted_loops` with the uses given (`Given`, bound set). A second use of a made edge (a seam's other side) is given with its own mapped pcurve and no bound, so the writer finds that use's gap (`Sheet::again`).
+- Changed against the pin: the pin's approximation is to the trim curve with SMLib's tolerance; scx's is a certified fit within the sheet's aim (the document's approx, clamped), its bound recorded. No SMLib tolerance cap is taken.
+
+**Rows moved.** Ledger: `offset_geometry_creation::offset_surface_rail` ported at `scx_offset::sheets::rail::image` (was wrongly mapped to `surface::offset_surface`). No corpus row: `offset_sheets`' only kernel caller is the bridge, at distance 0 (`Route::Unmoved`, untouched).
+
+**Tests.**
+- `shell_tight_corner::tight_corner_face_offsets_in_both_directions`: the pin's test, now whole. At -0.5 and 0.5 the route is Defined, each sheet checks clean, its area is over 0.5, it reads back from its record (the offset sheet's record, on main since this slice began) clean and with its area within 1e-6, the two areas bracket the copy's, and concave at -0.5 matches convex at 0.5 (and the other way round) within 1e-6.
+- `offset_sheets::a_defined_offset_fits_its_edges` (new, replaces `a_defined_offset_is_refused_by_name`): a NURBS quarter of a radius-5 cylinder offset by 1 and -1 is on the Defined route, its four edges are fitted NURBS curves whose every sampled point is within twice the aim of radius 6 or 4, its area is the source's times `r / 5` within 1e-6, and it checks clean.
+- Removed on purpose: `offset_sheets::a_defined_offset_is_refused_by_name`, which proved the old `NeedsEdgeCurves { route: Defined }` refusal this slice removes.
+- Untested (`coord/test-gaps.md`): the Identity route on a sheet (no test body has a procedural circular round, and `scx_make::face` makes no face on a procedural surface), a seam through `Sheet::again`, `Rail::Unmapped`.
+
+**Cost** (instructions:u, one pinned core, best of 3). Each tight-corner offset: `offset_sheets` 52.5G, of which `offset_surfaces` (the certified net, what main paid before refusing) 29.4 to 30.2G and the rails, written loops and stitch about 22.5G. Each rail: 16 spans, about 19.2k evaluations, bound 3 to 5e-6 at the aim 5e-6; three per patch. The whole test: solidcore 49.9G (release), scx 634.0G (test profile, opt 2), 12.7x; the four `offset_sheets` are 210G of it (4.2x the pin's whole test), the rest is the test reading the four sheets back (check and area on the procedural offsets). The tight-corner shells do not use `offset_sheets`: unchanged. No case-cost: no corpus case reaches a moved offset sheet. Recorded in docs/13 under PF1116.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## io3 port slice 3 as built (12-05)
 
 This slice reads replicas: `CURVE_REPLICA` and `SURFACE_REPLICA`. That overrides the "replicas, not kinds here" ruling in 58 §6 and 81 (D). The coordinator ruled 12-05 that the most correct reading is the moved parent. The ledger rows `read::replicate_surface`, `topology::replicate`, `read::Reader::transform` and `geom::Transform::*` said ported, but no replica was read before this slice.
