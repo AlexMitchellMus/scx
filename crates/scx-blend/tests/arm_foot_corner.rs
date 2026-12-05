@@ -129,6 +129,12 @@ const CORNER_ROUND_REACHES_W: f64 = 25.0 - 14.317_821_063_276_353;
 /// The arm and the boss standing 20 tall over it, no foot round (the pin's
 /// `arm_and_tall_boss`).
 fn arm_tall_boss() -> Brep {
+    arm_boss_seam_at(0.0)
+}
+
+/// [`arm_tall_boss`] with the boss cylinder's seam at `deg` degrees about its axis from +x
+/// (the pin's `arm_and_tall_boss(Some(seam))`, its circle swept from that angle).
+fn arm_boss_seam_at(deg: f64) -> Brep {
     let doc = Document::default();
     let p = |x: f64, y: f64| Point2::new(x, y);
     let segs = vec![
@@ -148,10 +154,11 @@ fn arm_tall_boss() -> Brep {
     let arm = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
         .unwrap()
         .body;
+    let (sin, cos) = fmath::sin_cos(deg.to_radians());
     let axis = Frame::new(
         Point3::new(-54.0, -90.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(cos, sin, 0.0),
     )
     .unwrap();
     let boss = with_cx(|cx| scx_make::cylinder(&axis, mm(18.0), mm(20.0), cx))
@@ -307,22 +314,101 @@ fn boss_round_area(r: f64) -> f64 {
 /// where the arm's top plane z = 5 meets the boss, inside the boss's face. The volume is
 /// `5 (section + the round's area) + pi 18^2 15` (the boss above the arm). PF1118 (fixed):
 /// the boss's whole cylinder was read as folding under the ball. The rail's end on the top's
-/// plane, inside the boss face (the pin's `rolled_rail_turns_back`), is not ported: the plan
-/// traces the rolled rail up the boss to its top rim and refuses it there.
+/// plane, inside the boss face (the pin's `rolled_rail_turns_back`): the boss's foot `N`
+/// turns back at the side's far vertex, and the roll re-ends it at the rail's end, its circle
+/// run on back past that vertex. Before, the plan traced the rolled rail up the boss to its
+/// top rim and refused it there.
 #[test]
-#[ignore = "fillet-corner: the rolled rail's end on the end face inside the face rolled onto (the pin's rolled_rail_turns_back) is not ported"]
 fn a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face() {
     let profile = 72.0 * 25.0 + 36.0 * 25.0 + PI * 18.0 * 18.0 / 2.0;
-    for r in [25.5, 26.0, 27.0, 28.0, 30.0] {
-        let b = arm_tall_boss();
-        let case = format!("r {r}");
-        let got = round(&case, &b, edge_at(&b, [-36.0, -65.0, 2.5]), r);
-        assert_eq!(class(&got), Class::Solid, "{case}");
-        let want = 5.0 * (profile + boss_round_area(r)) + PI * 18.0 * 18.0 * 15.0;
-        let after = vol(&got);
-        assert!(
-            (after - want).abs() < 1e-6,
-            "{case}: the volume {after}, not {want}"
-        );
+    // the boss's seam at the tangent edge's line (`make::cylinder`'s), a quarter turn on, at
+    // the foot edge's far end (-72, -90), and inside the strip the round removes (the pin's
+    // 359 and 357 degrees: theta2 < seam < 0 for r >= 26 and r >= 28)
+    for seam in [None, Some(90.0), Some(180.0), Some(359.0), Some(357.0)] {
+        for r in [25.5, 26.0, 27.0, 28.0, 30.0] {
+            let b = arm_boss_seam_at(seam.unwrap_or(0.0));
+            let case = format!("seam {seam:?} r {r}");
+            // the boss's seam edge where it was put, through the boolean
+            let deg = seam.unwrap_or(0.0);
+            let seam_at = b.edges().any(|e| {
+                let mut fs = e.fins().map(|f| f.face);
+                let one = fs.next().is_some_and(|f| fs.all(|g| g == f));
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let p = curve.point(interval.mid());
+                let at = fmath::atan2(p.y + 90.0, p.x + 54.0).to_degrees();
+                one && (at - deg + 180.0).rem_euclid(360.0) - 180.0 < 1e-9
+                    && (at - deg + 180.0).rem_euclid(360.0) - 180.0 > -1e-9
+            });
+            assert!(seam_at, "{case}: no seam edge at {deg} degrees");
+            let got = round(&case, &b, edge_at(&b, [-36.0, -65.0, 2.5]), r);
+            assert_eq!(class(&got), Class::Solid, "{case}");
+            let want = 5.0 * (profile + boss_round_area(r)) + PI * 18.0 * 18.0 * 15.0;
+            let after = vol(&got);
+            assert!(
+                (after - want).abs() < 1e-6,
+                "{case}: the volume {after}, not {want}"
+            );
+            // the ball's contact on the boss at theta2: a rail through it, and the boss face
+            // loses the strip from theta2 to 0 below z = 5
+            let cy = -65.0 - r;
+            let cx = -54.0 + ((18.0 + r) * (18.0 + r) - (cy + 90.0) * (cy + 90.0)).sqrt();
+            let theta2 = fmath::atan2(cy + 90.0, cx + 54.0);
+            assert!(theta2 < 0.0, "{case}: theta2 {theta2}");
+            let t2 = [
+                -54.0 + 18.0 * fmath::cos(theta2),
+                -90.0 + 18.0 * fmath::sin(theta2),
+            ];
+            for z in [0.5, 2.5, 4.5] {
+                assert!(
+                    on_edge(&got, [t2[0], t2[1], z], 1e-7),
+                    "{case}: no rail through {t2:?} at z {z}"
+                );
+            }
+            let boss = boss_area(&got);
+            let want = 2.0 * PI * 18.0 * 15.0 + PI * 18.0 * 5.0 - 18.0 * theta2.abs() * 5.0;
+            assert!(
+                (boss - want).abs() < 1e-6,
+                "{case}: the boss area {boss}, not {want}"
+            );
+        }
     }
+}
+
+/// Whether an edge of `b` passes within `within` of `p`.
+fn on_edge(b: &Brep, p: [f64; 3], within: f64) -> bool {
+    let q = Point3::new(p[0], p[1], p[2]);
+    b.edges().any(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => curve
+            .invert_within(q, Some(interval), &mut Budget::unlimited(), &Stop::new())
+            .is_ok_and(|inv| inv.foot().distance < within),
+        EdgeShape::Collapsed => false,
+    })
+}
+
+/// The area of `b`'s faces on the boss's cylinder (radius 18 about (-54, -90)).
+fn boss_area(b: &Brep) -> f64 {
+    b.faces()
+        .filter(|f| match f.surface() {
+            scx_surface::Surface::Cylinder(c) => {
+                let o = c.frame().origin();
+                (c.radius().mm() - 18.0).abs() < 1e-9
+                    && (o.x + 54.0).abs() < 1e-9
+                    && (o.y + 90.0).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .sum()
 }

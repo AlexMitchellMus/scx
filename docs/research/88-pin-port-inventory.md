@@ -31470,6 +31470,32 @@ The two pin answers that lose material are `bug:kept-hole-in-rim-band-loses-void
 **Tests** (`scx-blend/tests/keep_features.rs`, new, each a sound solid, the same twice, its volume against the closed form to 1e-9 and its face count): `a_hole_in_a_rim_round_s_band_is_kept`, `bosses_in_a_rim_round_s_band_are_kept` (cylinder, cone, box), `a_boss_in_a_concave_round_s_band_stands_through_it`, and `a_hole_in_a_concave_round_s_band_is_refused`. The pin has no tests for these kinds; none removed.
 
 sampled: none.
+## fillet-corner port slice 4 as built (12-05): a rolled rail's end inside the face rolled onto (#15767 case 1)
+
+**Scope.** The pin's `nx1_end::rolled_rail_turns_back`, with `turns_back` and the rolled use of `turned_back_vertex` and `fillet_geom::p5::turned_back_arc`. A corner round rolled over the smooth edge T from its side face S onto a face X standing taller than the end face P ends where its rail crosses P's surface, inside X, when P's foot edge N on X turns back along the side edge E at T's vertex W (within 45 degrees of antiparallel). The cap edge runs from the rail's end along N's curve continued back to W.
+
+**Before.** The plan traced the rolled rail on X up to X's far rim and refused it there (`Leaves`).
+
+**Built.**
+- `turned_back::rolled_turns_back` (the decision: the rolled side, E, N, X and P at W) and `turned_back::rolled_turned_back` (the rail's crossing with P's surface on X, through the new `runout::end_surface_crossing`, which `meets_end_surface` now wraps). `TurnedBack` gains `along: Option<EdgeId>`, N for a rolled rail.
+- `turned_back::turns_back`: the pin's test, `OFF_E_COS` of 45 degrees.
+- `plan_body` keeps the rolled rail's leave past the crossing (`plan::rolled_back`); `geom::ready` ends the face's rail there.
+- `overflow`: the roll keeps W and N at a turned end (`Roll::turned`, `StripAt::turned`). W keeps X's own seam edge, so it is counted without the seams of the face rolled onto. The closed-form roll refuses a turned end as crowded; the traced roll builds it.
+- `Insert::cap_rolled_back`: the cap edge on N's own curve over the cap's interval (a NURBS N continued past W, an analytic N's parameter taken away from N on its period), then the gaps of X and P closed.
+
+**Mapping.**
+- `nx1_end::rolled_rail_turns_back -> scx_blend::turned_back::rolled_turns_back + rolled_turned_back (whole)`
+- `nx1_end::turns_back -> scx_blend::turned_back::turns_back (whole)`
+- `nx1_end::turned_back_vertex -> scx_blend::insert::Insert::cap_rolled_back (whole for the rolled use; the side-edge use was FC2's cap_turned_back)`
+- `fillet_geom::p5::turned_back_arc -> scx_blend::insert::Insert::cap_rolled_back (whole)`
+
+**Tests.**
+- `arm_foot_corner::a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face` (pin, same name; un-ignored): the pin's five seam placements (none, 90, 180, 359, 357 degrees, set by the cylinder's frame, checked by the seam edge's position) times r 25.5, 26, 27, 28, 30. Each is a solid of the closed-form volume, its rails pass through the contact at z 0.5, 2.5 and 4.5, and the boss face's area is 2 pi 18 15 + pi 18 5 - 18 |theta2| 5.
+- `turned_back` units (pin, same names): `turning_back_needs_to_be_nearer_antiparallel_than_square`, `a_t_tangent_only_within_tolerance_still_turns_back`.
+- Not ported: the pin's `a_rolled_rail_turns_back_only_within_45_degrees_of_antiparallel` sets an artificial 1.45 rad tangency tolerance to roll over a non-smooth edge; scx's roll-over decision takes no such tolerance. The 45-degree bound itself is covered by the units.
+- No tests removed. The fillets and blend_replay corpora move no rows.
+
+Sampled: none. Solidcore bugs: none.
 ## ops port slice 13 as built (2026-12-05): the region Boolean names the sources of every answer segment (the pin's `planar_regions_boolean_with_history`)
 
 **Slice 12 owed figures.**
