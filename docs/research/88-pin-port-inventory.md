@@ -33659,3 +33659,29 @@ sampled: none. solidcore bugs: none.
 **Tests** (`chamfer_band_scale.rs`): `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`, `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip` (pin tests), `equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet`, `equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet`. None removed.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
+
+## io4 port slice 3 as built (12-05): a shell's volume sign through a certified procedural net, padded
+
+- **The sign** (`scx_mass::volume_sign`, ruled 12-05 (c)). A procedural face whose net is not exact used to make the sign refuse (`ProceduralGap`). The sign now reads the face's net when its `proof()` is `Certified`, and widens the enclosure both ways by a pad (`net_pad`, `padded`). The pad is the sum over such faces of weight x a bound on the net's area x `Procedural::bound`. The area bound is the net domain's area x max |S_u| x max |S_v|, enclosed piece by piece (`partials_over`). The net is within the bound of the definition everywhere, so the region between the two holds at most that volume.
+  - A padded enclosure that holds zero is refused as `SignUndecided`, never decided from the net alone.
+  - An unproven net is still `ProceduralGap`.
+  - `enclose_shell`/`enclose_volume` (also `Nets::Refused`) get the same padded rule.
+  - The `Nets::Read` entry points (`net_volume_*`) are unchanged.
+- **One rule.** A new `scx_mass::volume_signed` (the sign with its enclosure) replaces `net_volume_signed` in the boolean's no-volume guard, so the guard and the STEP read share the padded sign.
+  - Under this rule, a guard shell with an Unproven procedural net is skipped (`Err(_) => Ok(())`); before, its net was read unpadded.
+  - Counted with a side-channel counter (not committed): 0 such shells in the scx-boolean tests and in the scx-difftest suite, whose fillets, blend_replay and booleans corpora are included.
+- **What it reaches.** The STEP reader's shell orientation. Both revolution solids now build at their closed-form volumes, with brepmake slice 5's meridian pcurve:
+  - `a_skew_line_revolved_builds_its_hyperboloid_solid`: 95 pi;
+  - `a_spline_revolved_builds_its_solid_of_revolution`: its Gauss-Legendre exact volume.
+  Each keeps three `RadialOrder` undecided findings: `scx_check`'s radial-order check encloses a face's normal by `Surface::normal_over`, which reads only an exact net. A procedural revolution's normal enclosure is the next gap.
+- **Also reached** (the same padded rule in `enclose_volume` and in the boolean's shell placement):
+  - scx-blend `law` tests (`a_law_zero_at_an_end_removes_its_closed_form`, `the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused`, `the_net_bodys_enclosure_is_tight_on_a_many_span_net`): the definition's enclosure is no longer refused by name. It is given, and asserted to hold the closed form.
+  - scx-make `the_coil_unites_with_a_leaning_rod`: the coil-and-rod intersection, refused before at the screw wall's sign, now builds valid with its screw walls. Its enclosure is asserted within (0, 7 pi^2].
+- **Tests.**
+  - The two revolution tests above now build.
+  - `a_net_sign_within_the_pad_is_undecided`: a net sign nearer zero than the pad is undecided.
+  - `no_procedural_face_has_no_pad`.
+  - The scx-mass, scx-boolean and difftest suites are unchanged.
+- **Cost.** A shell with no non-exact procedural face pays one scan of its faces per sign-memo miss (a match per face). A non-exact procedural face pays one first-partials enclosure of its net per miss.
+- Mapping: revolution_of and revolved: the build reaches the volume. Left: the radial-order normal enclosure on a procedural revolution.
+- Sampled: none. Solidcore bugs: none.
