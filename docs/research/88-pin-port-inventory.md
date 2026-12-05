@@ -26494,6 +26494,18 @@ Changed: `still_ball::an_open_end_at_the_still_ball_is_refused` (above). Tests (
 
 **Sampled.** None: the refusal is certified by interval enclosure. The closed-form quick test and the bisection are float arithmetic, as the pin's are, and they only decide which ends are judged and which size is named. **Solidcore bugs.** None.
 
+### blend-feet port slice 24 as built (12-05): a round on a slot cut by a wide slab, read back (PF118's #24818)
+
+The last of PF118's tests: #24818's `fillet_on_slot_cut_by_wide_planar_sheet_reimports_and_certifies`, ported as `scx-blend` `slot_by_wide_sheet::a_round_on_a_slot_cut_by_a_wide_slab_reads_back_valid`. A ring (radius 18 to 25, z −30 to −15) less a slot: a stepped profile turned half way round the axis, intersected with a slab 6 thick tilted 60° about z whose sides reach 2000 from the axis (symmetric, and −200 to 2000). The slot's four edges at its floor and step are taken as the pin takes them (the edge nearest each of its four points) and rounded 0.5. The body is written with `scx_record::encode` and read back. It must check as a solid at import scope and keep the pin's volume 14112.683576307 to 1e-9. It passes as built: scx records each support's own surface and reads it back to the bit (nurbs port slice 20's reading of #24818), so no code changes. The pin's frames are reproduced exactly: the ring's and the slot's profiles lie in the planes of the slab's in-plane direction and of its normal, each turned about the frame's y axis, which is world z here.
+
+Ledger: PF952's `ball_zone_open_at_an_end` note no longer lists the past-an-end size as not read. It is named since slice 23 (`closed::past_end::fit`). The row stays partial for a sphere's point offset and a B-spline face's focal curve (#2652). No other rows move, because the slice adds a test only.
+
+Tests: `slot_by_wide_sheet::a_round_on_a_slot_cut_by_a_wide_slab_reads_back_valid` added. None removed. With it, all of PF118's pin tests are ported (#25594 in `carry_on`, #25238 at slice 17, #25652 by blend-exec).
+
+**Corpus.** No change (test only; no case-cost run).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
