@@ -713,3 +713,42 @@ fn a_partial_roll_between_two_planes_is_their_exact_cylinder() {
         assert_eq!(cylinders, 1, "{w0}->{w1}: the round between the planes");
     }
 }
+
+/// Row `PF1157`'s test gap, a chamfer rolling part way: the slanted step's foot chamfered
+/// equal `d` (a chord section) instead of rounded. At `d = 2` the chord's foot is past the
+/// strip's flat toward `z = 0` and on it toward `z = L`, so the chamfer rolls onto the rim
+/// round over part of the edge. The pin builds `d = 2` (2->4 and 2.5->3.5), and scx matches its
+/// volumes to 1e-9 (pin probe, area-blend-roll4 slice 3: 1665.8303429669259 and
+/// 1666.9155656923324). At `d = 1.5` the pin refuses `TooLarge { RailLeavesFace }` naming
+/// 0.0368, between sizes it builds, as it does the round at 1.5 (docs/12
+/// `partial-roll-over-refused-between-built-sizes`); scx builds it sound, adding less
+/// material than at 2 and more than none.
+#[test]
+fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
+    let chamfer = |rim: &Brep, d: f64| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(rim, 0.0, 0.0)],
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }];
+        let got = blend(rim, &asks, &mut cx).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        sound(&got.done.body);
+        vol(&got.done.body)
+    };
+    for (w0, w1, pin) in [
+        (2.0, 4.0, 1_665.830_342_966_926),
+        (2.5, 3.5, 1_666.915_565_692_332),
+    ] {
+        let v = chamfer(&slanted_step(w0, w1), 2.0);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{w0}->{w1}: {v} vs the pin's {pin}"
+        );
+    }
+    let rim = slanted_step(2.0, 4.0);
+    let (before, v) = (vol(&rim), chamfer(&rim, 1.5));
+    assert!(before < v && v < 1665.83, "d 1.5: {before} < {v} < 1665.83");
+}
