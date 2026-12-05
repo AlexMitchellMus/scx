@@ -52,6 +52,7 @@ use scx_surface::{MARGIN_ANGLE, MARGIN_STATIONS, Surface};
 use super::{SIDES, Work, absent};
 
 mod bound;
+mod net;
 use crate::error::LocalError;
 
 /// Newton steps a meeting is given before it is taken as not found.
@@ -258,6 +259,24 @@ impl Work<'_, '_> {
                         near: None,
                     },
                 ];
+                // a new plane or axial quadric's meeting with the kept net, certified over
+                // the edge's normal sections, from the edge's start on the net
+                let certified = match (bound::Class::of(&new), net::Net::of(&own)) {
+                    (Some(c), Some(n)) => {
+                        self.foot_normal(&mut on[0], curve.point(lo))?;
+                        on[0].near.and_then(|uv| {
+                            let mut guess = net::Guess::from([uv.x, uv.y]);
+                            bound::edge_reach(&c, &n, curve, lo, hi, self.tol, &mut guess)
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(r) = certified {
+                    found.reach = found.reach.max(r);
+                    if shift.is_some() {
+                        continue;
+                    }
+                }
                 for i in 0..=MARGIN_STATIONS {
                     let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
                     let p = curve.point(t);
@@ -269,7 +288,9 @@ impl Work<'_, '_> {
                     {
                         found.shift = found.shift.max(q.distance(p));
                     }
-                    if let Some(x) = self.meeting(&mut on, p, Some(across.as_vec()))? {
+                    if certified.is_none()
+                        && let Some(x) = self.meeting(&mut on, p, Some(across.as_vec()))?
+                    {
                         found.reach = found.reach.max(x.distance(p));
                     }
                 }

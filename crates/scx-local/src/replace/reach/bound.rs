@@ -31,6 +31,8 @@ use scx_ssi::general::Implicit;
 use scx_ssi::general::axial::{Axial, fixed, mean_value};
 use scx_surface::Surface;
 
+use super::net;
+
 /// The most halvings of an edge's parameter interval (the pin's `MAX_INTERVAL_HALVINGS`).
 const MAX_HALVINGS: usize = 40;
 
@@ -145,7 +147,7 @@ fn second_order(over: Jet2, mid: Jet2, dt: Ivl) -> Ivl {
 /// A piece's bound ([`edge_maximum`]): an upper bound over the piece and a value taken at its
 /// middle (which steers the halving only), or not decided there.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Piece {
+pub(super) enum Piece {
     Value { upper: f64, lower: f64 },
     Unknown,
 }
@@ -269,17 +271,30 @@ impl Ord for Bounded {
 }
 
 /// A certified upper bound on the farthest the surface of `c` lies from `curve` over
-/// `[lo, hi]` (module docs; the pin's `edge_interval_maximum` at `Slack::Tolerance`).
-/// `None` where a piece is still undecided past [`MAX_HALVINGS`] or [`MAX_PIECES`].
+/// `[lo, hi]` (module docs; the pin's `edge_interval_maximum` at `Slack::Tolerance` with
+/// its `plane_distance` and `quadric_distance_piece`). `None` where a piece is still
+/// undecided past [`MAX_HALVINGS`] or [`MAX_PIECES`].
 pub(super) fn edge_maximum(c: &Class, curve: &Curve, lo: f64, hi: f64, tol: f64) -> Option<f64> {
-    let bound_of = |t0: f64, t1: f64| {
-        let tm = 0.5 * (t0 + t1);
-        let over = point_over(curve, Ivl::new(t0, t1));
-        let mid = point_over(curve, Ivl::from(tm));
-        match distance_piece(c, over, mid, Ivl::new(t0, t1) - Ivl::from(tm)) {
-            Piece::Value { upper, .. } if !upper.is_finite() => Piece::Unknown,
-            b => b,
-        }
+    edge_maximum_by(curve, lo, hi, tol, |t, tm| {
+        let (over, mid) = (point_over(curve, t), point_over(curve, Ivl::from(tm)));
+        distance_piece(c, over, mid, t - Ivl::from(tm))
+    })
+}
+
+/// A certified upper bound on a quantity over `curve`'s `[lo, hi]`, `piece` bounding it
+/// over a parameter piece `t` about its middle `tm` (module docs; the pin's
+/// `edge_interval_maximum` at `Slack::Tolerance`). `None` where a piece is still undecided
+/// past [`MAX_HALVINGS`] or [`MAX_PIECES`].
+pub(super) fn edge_maximum_by(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    tol: f64,
+    mut piece: impl FnMut(Ivl, f64) -> Piece,
+) -> Option<f64> {
+    let mut bound_of = |t0: f64, t1: f64| match piece(Ivl::new(t0, t1), 0.5 * (t0 + t1)) {
+        Piece::Value { upper, .. } if !upper.is_finite() => Piece::Unknown,
+        b => b,
     };
     let halves = |t0: f64, t1: f64, depth: usize| {
         let tm = 0.5 * (t0 + t1);
@@ -345,6 +360,180 @@ pub(super) fn edge_maximum(c: &Class, curve: &Curve, lo: f64, hi: f64, tol: f64)
     }
     // an edge with no piece (an empty interval)
     Some(0.0)
+}
+
+/// The point of `curve` over `t` and its tangent (the point's rate), each with its rate,
+/// enclosed (the pin's `point_and_tangent`).
+fn moving_over(curve: &Curve, t: Ivl) -> (Vec3<Jet2>, Vec3<Jet2>) {
+    let j = curve.enclose_derivs_over::<3>(t);
+    let (p, d1, d2, d3) = (j.point.to_vec(), j.d[0], j.d[1], j.d[2]);
+    let jet = |a: Vec3<Ivl>, b: Vec3<Ivl>, c: Vec3<Ivl>| {
+        Vec3::new(
+            Jet2::new(a.x, b.x, c.x),
+            Jet2::new(a.y, b.y, c.y),
+            Jet2::new(a.z, b.z, c.z),
+        )
+    };
+    (jet(p, d1, d2), jet(d1, d2, d3))
+}
+
+/// The trace of a plane in an edge's normal section (the pin's `Trace`): the foot `x0` of
+/// the edge point on it, its squared distance `foot2` from the point, and its direction
+/// `u`, unit only within rounding (a point `x0 + tau u` is `|tau| |u|` from the foot), each
+/// with its rate along the edge.
+#[derive(Clone, Copy, Debug)]
+struct Trace {
+    x0: Vec3<Jet2>,
+    foot2: Jet2,
+    u: Vec3<Jet2>,
+}
+
+/// The trace of the plane `a` in the normal section of the edge at `p` across its tangent
+/// `t` (the pin's `plane_trace`).
+fn plane_trace(p: Vec3<Jet2>, t: Vec3<Jet2>, a: Tangent) -> Option<Trace> {
+    let nu = fixed(a.normal);
+    let h = (fixed(a.point) - p).dot(nu);
+    section_trace(p, t, nu, h)
+}
+
+/// The trace of the plane `nu.(x - p) = h` in the normal section at `p` across `t` (the
+/// pin's `section_trace`): the line along `d = nu x t` whose point nearest `p` is
+/// `x0 = p + h (s nu - c t) / |d|^2` (`c = nu.t`, `s = t.t`), at
+/// `|x0 - p|^2 = h^2 s / |d|^2`.
+/// `None` where `|d|^2` is not certified apart from zero (the section within rounding of
+/// parallel to the plane).
+fn section_trace(p: Vec3<Jet2>, t: Vec3<Jet2>, nu: Vec3<Jet2>, h: Jet2) -> Option<Trace> {
+    let c = nu.dot(t);
+    let s = t.dot(t);
+    let d = nu.cross(t);
+    let dd = d.dot(d);
+    if !dd.f.is_positive() {
+        return None;
+    }
+    let x0 = p + (nu * s - t * c) * (h / dd);
+    let length = dd.sqrt();
+    Some(Trace {
+        x0,
+        foot2: h * h * s / dd,
+        u: d * (Jet2::lift(1.0) / length),
+    })
+}
+
+fn values(a: Vec3<Jet2>) -> Vec3<Ivl> {
+    a.map(|x| x.f)
+}
+
+fn rates(a: Vec3<Jet2>) -> Vec3<Ivl> {
+    a.map(|x| x.d1)
+}
+
+fn numbers(a: Vec3<Ivl>) -> Vec3 {
+    a.map(Ivl::mid)
+}
+
+/// The reach over a piece where the plane `a` and the net meet in the edge's normal
+/// sections (the pin's `plane_net_piece`): the plane's trace `x0(t) + tau u(t)` meets the
+/// net at a `tau` proved for every section ([`net::line_meets_piece`]),
+/// `sqrt(|x0 - p|^2 + tau^2 |u|^2)` from the edge point; the same at the middle steers the
+/// halving.
+///
+/// The pin takes the linear predictor on a closed net and its plain box form
+/// (`line_meets`) on an open one; the predictor proves the same root with a residual box of
+/// the order of the piece's square, so it serves both here.
+fn plane_net_piece(
+    over: &(Vec3<Jet2>, Vec3<Jet2>),
+    mid: &(Vec3<Jet2>, Vec3<Jet2>),
+    dt: Ivl,
+    a: Tangent,
+    n: &net::Net<'_>,
+    guess: &mut net::Guess,
+) -> Piece {
+    let (Some(line), Some(mline)) = (plane_trace(over.0, over.1, a), plane_trace(mid.0, mid.1, a))
+    else {
+        return Piece::Unknown;
+    };
+    let centred = |a: Vec3<Jet2>, m: Vec3<Jet2>| {
+        Vec3::new(
+            mean_value(a.x, m.x, dt),
+            mean_value(a.y, m.y, dt),
+            mean_value(a.z, m.z, dt),
+        )
+    };
+    let u_over = centred(line.u, mline.u);
+    let piece = net::LinePiece {
+        x0_mid: values(mline.x0),
+        u_mid: values(mline.u),
+        x0_over: centred(line.x0, mline.x0),
+        dx0_over: rates(line.x0),
+        u_over,
+        du_over: rates(line.u),
+        mid_x0: numbers(values(mline.x0)),
+        mid_u: numbers(values(mline.u)),
+        mid_dx0: numbers(rates(mline.x0)),
+        mid_du: numbers(rates(mline.u)),
+        dt,
+    };
+    let Some((tau, tau_mid)) = net::line_meets_piece(n, &piece, guess) else {
+        return Piece::Unknown;
+    };
+    // `|x0 + tau u - p|^2 = |x0 - p|^2 + tau^2 |u|^2` (`u` across the foot)
+    let foot2 = mean_value(line.foot2, mline.foot2, dt).hi.max(0.0);
+    let along = Ivl::from(tau.mag()) * Ivl::from(net::length_bound(u_over));
+    let upper = (Ivl::from(foot2) + along * along).sqrt().hi;
+    let lower = tau_mid.map_or(0.0, |t| {
+        (mline.foot2.f.lo.max(0.0) + t.mig() * t.mig()).sqrt()
+    });
+    if upper.is_finite() {
+        Piece::Value { upper, lower }
+    } else {
+        Piece::Unknown
+    }
+}
+
+/// The reach over a piece where the quadric `q` and the net meet in the edge's normal
+/// sections (the pin's `quadric_net_piece`, [`net::section_quadric_meets`]), the meeting on
+/// the quadric's equation as the pin takes it.
+fn quadric_net_piece(
+    over: &(Vec3<Jet2>, Vec3<Jet2>),
+    mid: &(Vec3<Jet2>, Vec3<Jet2>),
+    dt: Ivl,
+    q: &Axial,
+    n: &net::Net<'_>,
+    guess: &mut net::Guess,
+) -> Piece {
+    let moving = |&(p, t): &(Vec3<Jet2>, Vec3<Jet2>)| net::Moving {
+        p: values(p),
+        p_rate: rates(p),
+        t: values(t),
+        t_rate: rates(t),
+    };
+    match net::section_quadric_meets(n, q, &moving(over), &moving(mid), dt, guess) {
+        Some((upper, lower)) => Piece::Value { upper, lower },
+        None => Piece::Unknown,
+    }
+}
+
+/// A certified upper bound on how far from `curve`'s `[lo, hi]` the new surface of class
+/// `c` meets the kept net `n` in the edge's normal sections (the pin's reach for a plane
+/// and a net, or a quadric and a net, by `edge_interval_maximum`); `guess` starts Newton
+/// from the edge's start on the net. `None` where a piece is still undecided past the caps.
+pub(super) fn edge_reach(
+    c: &Class,
+    n: &net::Net<'_>,
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    tol: f64,
+    guess: &mut net::Guess,
+) -> Option<f64> {
+    edge_maximum_by(curve, lo, hi, tol, |t, tm| {
+        let (over, mid) = (moving_over(curve, t), moving_over(curve, Ivl::from(tm)));
+        let dt = t - Ivl::from(tm);
+        match c {
+            Class::Plane(a) => plane_net_piece(&over, &mid, dt, *a, n, guess),
+            Class::Quadric(q, _) => quadric_net_piece(&over, &mid, dt, q, n, guess),
+        }
+    })
 }
 
 #[cfg(test)]
