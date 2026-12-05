@@ -155,12 +155,17 @@ fn ask(edges: &[EdgeId], round: bool) -> BlendAsk {
 
 /// The blend, checked against the contract and for crossing faces when built.
 fn run(p: &Plate, round: bool, turn: TurnChoice) -> Result<Brep, InsertError> {
+    checked(&p.body, ask(&p.edges, round), turn)
+}
+
+/// `ask` on `body`, checked against the contract and for crossing faces when built.
+fn checked(body: &Brep, ask: BlendAsk, turn: TurnChoice) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let out = blend_with(
-        &p.body,
-        &[ask(&p.edges, round)],
+        body,
+        &[ask],
         &BlendOptions {
             turn,
             ..BlendOptions::default()
@@ -301,5 +306,61 @@ fn a_turn_too_near_straight_to_place_is_refused_by_name() {
         let p = plate(1e-3, convex, 1e5);
         run(&p, true, TurnChoice::default())
             .unwrap_or_else(|e| panic!("1e-3 at 1e5 (convex {convex}): {e}"));
+    }
+}
+
+/// A crease the pin refuses as tangent (its `CREASE_ANGLE`: faces within 89.5 degrees of
+/// binormal to normal, so turning under half a degree) is rounded here, against truth. The
+/// prism's upright edge at `(10, 0)` joins two side planes turning `turn` degrees (convex);
+/// it is rounded `r = 1000`. Truth: the round is the cylinder tangent to both planes, so its
+/// rails are the upright lines `r tan(turn / 2)` from the edge along each plane (their ends
+/// to 1e-9), and it takes off `h r^2 (tan(turn / 2) - turn / 2)`, the section between the
+/// two tangents and the arc, times the height.
+#[test]
+fn rounds_a_crease_the_pin_refuses_as_tangent() {
+    let (r, h) = (1000.0, 1.0);
+    for turn in [0.3_f64, 0.1] {
+        let t = turn.to_radians();
+        let (c, s) = (cos(t), sin(t));
+        let p2 = (10.0 + 10.0 * c, 10.0 * s);
+        let pts = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            p2,
+            (p2.0 - 5.0 * s, p2.1 + 5.0 * c),
+            (0.0, 5.0),
+        ];
+        let area: f64 = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                a.0 * b.1 - b.0 * a.1
+            })
+            .sum::<f64>()
+            / 2.0;
+        let body = prism(&pts, h);
+        let edge = edge_at(&body, Point3::new(10.0, 0.0, h / 2.0));
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let b = checked(&body, ask, TurnChoice::default())
+            .unwrap_or_else(|e| panic!("turn {turn}: {e}"));
+        let d = r * tan(t / 2.0);
+        for z in [0.0, h] {
+            for q in [
+                Point3::new(10.0 - d, 0.0, z),
+                Point3::new(10.0 + d * c, d * s, z),
+            ] {
+                let off = nearest_vertex(&b, q);
+                assert!(off <= 1e-9, "turn {turn}: no rail end at {q:?} ({off})");
+            }
+        }
+        let want = h * r * r * (tan(t / 2.0) - t / 2.0);
+        let off = area * h - vol(&b);
+        assert!(
+            (off - want).abs() <= 1e-6 * want,
+            "turn {turn}: off {off}, want {want}"
+        );
     }
 }

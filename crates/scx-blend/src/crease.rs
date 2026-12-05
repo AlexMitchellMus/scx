@@ -571,7 +571,11 @@ fn prepare(
         if let Overflow::Off { edge, face, .. } = o
             && let Some(x) = smooth_edge(body, *face, *edge, budget, cx)?
         {
-            return Err(refuse(RollWhy::Rollover { edge: x }));
+            // a face beyond that does not carry the ball (row `PF80`): no ball of the size
+            return Err(refuse(match plan.folded_onto(*edge, *face) {
+                Some(beyond) => RollWhy::Folds { face: beyond },
+                None => RollWhy::Rollover { edge: x },
+            }));
         }
     }
     // a face a round is off whose other edge another chain rounds: the two rounds may meet
