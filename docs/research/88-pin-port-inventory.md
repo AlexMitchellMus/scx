@@ -29858,6 +29858,74 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - At r120 + 1e-4 and at 1.5 it is refused as `OverflowsSideEdge`, fits 0.58394273377778 (within 1.3e-12 of the pin's 0.583942733779).
 - No tests removed.
 
+## blend-corner-ends port slice 3 as built (2026-12-05): the 3x2 corner is the pin's three-sided patch (PF1104)
+
+**Before.** `mixed::three_two` made the 3x2 corner a plane `P` through `Eu`'s line and `fv1`, bounded by the rounds' sections by `P`. The plane is exact, but it creases against both rounds: 90 to 135 degrees on the stair (`stair_twin`, both rounds at r1 in one call). The pin's face is a three-sided patch (`create_corner_patch_3x2`, then `create_corner_patch_default` with a degenerate vertex at `fv0`). It meets the rounds to 0.03 and 0.05 degrees, with volume 3000.001720614087.
+
+**Why this route.** Every exact fill was tried first and fails here:
+- With the plane-section ribs, the corner region is a gap between three mutually tangent curves, with cusps at all three corners.
+  - scx-make's `n_sided_tangent` is not tangent at the cusps: 180 and 88.7 degrees on the stair, Unproven, proof width 0.904 rad. Its line side reads 0 degrees but is Unproven too.
+  - The exact Coons of `concave_nxn`'s `mixed::algebra`, with a point side at `fv0`, gives `TwistsIncompatible`.
+- With the pin's ribs the corners are regular. The exact Coons still fails at the point side: `first_order` gives `SideLeavesTangentPlane` at `fv0`, and `twists` gives `TwistsIncompatible`.
+- The exact fill is therefore PF1111 (a reparametrisation at the cusps, post-parity).
+- Ruling (PF1104 (b)): the pin's ribs and bare `pin_fill`, chosen up front for the 3x2 kind, Sampled under `Owed::MixedCorner`.
+
+**Built.**
+- **The ribs are the pin's.** On a cylinder or torus round, a rib is the image of the straight line between its two ends on `round::round_patch`:
+  - On a cylinder that is the pin's control-linear rational quadratic: the section arc's control points, each carried along the axis to its share of the line. On the stair it passes through the pin's stations exactly (rib c: (0,0,1), (0.5,0,0) w=1/sqrt 2, (1,-1,0)).
+  - On a torus it is `algebra::compose` of the patch with the line, which is exact and quartic. The pin's torus rib itself was not compared station by station. Its one corpus case (1207, below) builds valid, within 2.3e-7 of the pin's volume.
+  - A round on any other surface keeps its section by `P`, chosen by surface kind (closed form, else marched under `Owed::ThreeTwoRib`).
+- **The face is `concave_nxn::pin_fill`.** Its sides:
+  - the extended round's rib at `v = 0`;
+  - the point `fv0` at `v = 1`;
+  - the cross round's rib at `u = 0`;
+  - the line `fv2`-`fv0` at `u = 1`, on the extended round's side face.
+- `pin_fill` now takes a side without support. It must be a point (`MixedStep::FreeSideNotPoint`, the pin's `FreeBoundaryNotDegenerate`), and its cross tangent is the cubic `[t1, t1, t2, t2]` between its neighbours' end tangents, as in `corner_blend_4`.
+- The ribs are Sampled (`Owed::MixedCorner`); a marched rib keeps `ThreeTwoRib`.
+- `insert`'s `add_pole` now finds the one consecutive pair of loop uses whose ends lie apart in uv, instead of the pair that are both ribs. So the point side is a collapsed edge between a rib and the contact. The PT8b horn-torus pole is unchanged.
+
+**Results on the stair.**
+
+| | scx | pin |
+|---|---|---|
+| volume | 3000.002895873683 | 3000.001720614087 |
+| counts (faces / edges / vertices) | 11 / 26 / 16 | 11 / 26 / 17 |
+| check | Solid | valid |
+
+Seam angles at the 9 stations, in degrees:
+- convex rib: 0, 6.4, 11.5, 14.7, 15.4, 14.9, 12.5, 8.3, 0
+- concave rib: 0, 6.3, 9.7, 10.5, 9.0, 6.8, 4.1, 0.9, (fv0)
+- wall: 0, 11.3, 18.2, 23.0, 26.6, 29.6, 32.6, 35.4, (fv0)
+
+The pin reads 0.03 / 0.05 / 0 degrees. The cause is measured: at `fv1` the two field ribbons' cross derivatives disagree (z = -1.0 against +1.0). The mean twist cancels that at the corner and leaks it along both seams through the H~ blends. The pin's bare `corner_blend_4` has the same twists.
+
+The pin's shipped face is a 99x99 non-rational spline: WR-547 (`make_coons_patch_tangent_to_sides`) refines its patch and projects the side rows onto the rounds. That port is PF1119. The ledger's WR-547 row moves from replaced to partial.
+
+**Corpus.** Only one corpus call is a 3x2 corner: `1207-fillet-bar-top-edge-and-boss-arc-together#3`. Its boss-arc round is a torus, so this is the torus rib's case.
+- Volume: 49710.974164, against the pin's 49710.962890 (2.3e-7). It was 49710.847773 with the plane (2.3e-6), so it is ten times closer.
+- It builds Sampled under `MixedCorner`, with a clean contract.
+- Its count line becomes `owed=MixedCorner differs=1e-6`, and its `DIFFERS` reason moves from PF926 to PF1119.
+- No other case of the 980 changes status or cost (case-cost: no other ratio outside 0.98-1.02).
+- Cost: 1207 goes from 0.540 to 0.986 Ginstr (1.82x), with total corpus cost unchanged (4663.4 against 4663.9 Ginstr). The added work is the patch's three tangent fields (four Hermite pieces each), one Coons patch, and the ribs' pcurves fitted on the torus, where the plane needed none.
+
+**Mapping.**
+- `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_3x2(_with) -> scx_blend::mixed::three_two::corner (partial: PF1119)`
+- `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default_with -> scx_blend::mixed::concave_nxn::pin_fill (partial: the degenerate-vertex path; WR-547/613 not run)`
+- `solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology -> scx_blend::mixed::three_two::corner (ported; note: the pin's ribs)`
+- `solidcore::nurbs::b_spline_surface_n_lib::p2::make_coons_patch_tangent_to_sides (replaced -> partial, PF1119)`
+
+**Tests.**
+- `corner.rs` `a_three_two_mixed_corner_is_one_plane_through_the_unblended_edge` is rewritten as `a_three_two_mixed_corner_is_the_pin_s_three_sided_patch` (the L notch at r 0.5, 1 and 2):
+  - The plane's closed-form volume and its plane-face assertion are removed on purpose; the corner is no longer that plane.
+  - It now asserts a clean check, one NURBS corner face, and volume = plane + 0.0134941700815 r section(r) at every radius (the patch scales with r).
+  - The vertex and made-face assertions are kept.
+- `pin_move_pm1_8c.rs` `the_stair_3x2_corner_is_the_pin_s_three_sided_patch` asserts:
+  - Solid, with 11 / 26 / 16 counts;
+  - volume within 2e-3 of the pin's;
+  - the concave rib through the pin's rational quadratic at 9 stations to 1e-9;
+  - seam angles held under 15.5 / 10.6 / 35.5 degrees until PF1119.
+- `fillets_count.txt` and `t_fillets.rs`'s `DIFFERS`: the 1207 lines above.
+
 ## blend-corners2 port slice 1 as built (12-05): the roll-over rows scx's design already covers
 
 **Before.** 46 rows of `blend/blend_corner/rollover.rs`, `rollover/geometry.rs` and `rollover/crease.rs` were partial, all with the target `rollover::concave` (about 1,500 pin lines). The pin's roll-over corner (#10876, #22151, #17584, #19505) classifies the corner, checks the concave chain, then trims the torus that the ball sweeps about `B1`'s axis at its creases with the cliff faces. Those creases are explicit graphs certified in closed form (`torus_creases`, `crease.rs` `fit_certified`), and only `trim_at_creases` calls them.
