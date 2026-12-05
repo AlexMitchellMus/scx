@@ -2331,6 +2331,10 @@ fn ready(
                         })
                     || (matches!(at, EndAt::Join(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain)))
+                    // a turn's mitre (row PF712) meets the exact cone as an analytic round
+                    || (matches!(at, EndAt::Corner(..))
+                        && kind == Some(CornerKind::Turn)
+                        && run.exact().is_some())
             }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });

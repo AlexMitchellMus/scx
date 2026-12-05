@@ -2501,6 +2501,8 @@ fn in_run(rail: &FaceRail, t: f64) -> f64 {
 fn tube_direction(round: &ExactRound, p: Point3) -> Option<Vec2> {
     let (f, spine) = match round {
         ExactRound::Cylinder(c) => (c.frame(), None),
+        // a linear rolling-ball law's cone (row PF712): the section across its axis
+        ExactRound::Cone(c) => (c.frame(), None),
         ExactRound::Torus(t) => (t.frame(), Some(t.major().mm())),
         _ => return None,
     };
@@ -2535,12 +2537,17 @@ fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
 }
 
 /// The cut of the round `deep` by the shallower one's side face `plane`, beside `at`: a
-/// cylinder's circle or ellipse, or a torus's meridian circle where the plane holds its axis
+/// cylinder's circle or ellipse, a cone's ellipse or circle ([`crate::law_turn::cone_cut`],
+/// row `PF712`), or a torus's meridian circle where the plane holds its axis
 /// (within `tol` over the tube, as [`scx_ssi::analytic`] reads it). `None` for any other
 /// plane: a torus's cut there has no closed form.
 fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Curve> {
     let torus = match deep {
         ExactRound::Cylinder(c) => return crate::corner::cylinder_cut(c, plane),
+        // a linear rolling-ball law's cone (row PF712)
+        ExactRound::Cone(c) => {
+            return crate::law_turn::cone_cut(c, plane, at, Resolution::new(Length::from_mm(tol))?);
+        }
         ExactRound::Torus(t) => t,
         _ => return None,
     };
@@ -2635,7 +2642,8 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `fd` from its end `k`, where it left its support: on a cylinder by
-/// [`rail_on_cylinder`]; on a torus where the rail, a line of the plane the torus is cut by,
+/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] (row `PF712`); on
+/// a torus where the rail, a line of the plane the torus is cut by,
 /// meets the cut circle; on a torus cut off its axis, where the rail meets the torus
 /// ([`first_meeting`], every meeting isolated). With it, whether that is proved and not read
 /// at samples: the torus's line has both its meetings in closed form, and the meetings with
@@ -2663,6 +2671,8 @@ fn rail_stops(
             };
             crate::corner::rail_meets(rail, k, &Surface::Cylinder(through)).map(|t| (t, true))
         }
+        // a linear rolling-ball law's cone (row PF712): the line's roots on the quadric
+        (ExactRound::Cone(c), _) => crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true)),
         (ExactRound::Torus(_), Cut::Marched) => {
             let Some(domain) = face_box(fd) else {
                 return Ok(None);

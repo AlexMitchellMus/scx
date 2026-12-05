@@ -708,7 +708,11 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
             Ok(Some(x)) if x <= approx => continue,
             Ok(_) => {}
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(_) => {
+                // not proved a prism: the pin's next slab (RD5, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(false);
+            }
         }
         // a cap: a plane square to the normal over its size, every vertex at one level
         let Some(face) = b.face(f) else {
@@ -721,7 +725,11 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         let bounds = match tight_box(b, Entity::Face(f), cx) {
             Ok(x) => x,
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(false),
+            Err(_) => {
+                // no box: not a prism, the pin's next slab (RD5, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(false);
+            }
         };
         let tilt = n.cross(normal).length() * bounds.size().length();
         if tilt.is_nan() || tilt > zone {
@@ -757,7 +765,11 @@ fn op(
     match boolean(a, b, how, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
+        Err(_) => {
+            // the pin's next slab, or the moved faces' fill (RD6, PF1205)
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 
@@ -781,7 +793,11 @@ fn prism(
     match scx_make::extrude(&region, &frame, span, cx) {
         Ok(made) => Ok(Some(made.body)),
         Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
-        Err(_) => Ok(None),
+        Err(_) => {
+            // the pin's next slab, or the moved faces' fill (RD7, PF1205)
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 
@@ -1025,7 +1041,11 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
         ) {
             Ok(done) => done.body,
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => continue,
+            Err(_) => {
+                // the pin's next face (RD8, PF1205)
+                cx.scratch.owe(Owed::PinRetry, None);
+                continue;
+            }
         };
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);

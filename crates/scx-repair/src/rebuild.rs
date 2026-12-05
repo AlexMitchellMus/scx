@@ -464,8 +464,7 @@ fn reframed(a: Analytic, mid: Point3, normal: Option<Vec3>, poles: &[Point3]) ->
             let f = if let Some(&p) = poles.first() {
                 let z = p - c;
                 let zu = z.normalized()?.as_vec();
-                Frame::new(c, z, (w - zu * w.dot(zu)) * -1.0)
-                    .or_else(|| Frame::new(c, z, k.frame().x().as_vec()))?
+                Frame::toward_first(c, z, &[(w - zu * w.dot(zu)) * -1.0, k.frame().x().as_vec()])?
             } else {
                 let x = w * -1.0;
                 let z = x.cross(k.frame().z().as_vec());

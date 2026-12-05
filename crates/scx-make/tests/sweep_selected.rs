@@ -420,18 +420,28 @@ fn a_face_turned_about_an_axis_off_its_plane_fills_its_sweep() {
     assert_eq!(out.faces().len(), 11);
     assert_eq!(solid_regions(&out), 2);
     close(volume(&out), 1000.0 + FRAC_PI_4 * 10.0 * 100.0);
-    // About a line leaning out of the plane the sides along x turn to hyperboloids: the
-    // piece is built, but the merge does not yet decide a hyperboloid against the box's
-    // face it leaves along their edge (an unresolved pair, typed).
+    // About a line leaning out of the plane the sides along x turn to hyperboloids, which
+    // the box's faces cut in closed form (each along the edge it leaves them by, a ruling
+    // of the hyperboloid). The flux of the turn through the face is still linear in the
+    // point: `|angle| A (a x (c - o)) . n` for the unit axis `a`, `20 / sqrt(5)` here.
     let leaning = Motion::Turn {
         origin: Point3::new(0.0, -5.0, 0.0),
         axis: Vec3::new(1.0, 0.0, 0.5),
         angle: FRAC_PI_4,
     };
-    assert!(matches!(
-        run(&b, &faces(&top), &leaning),
-        Err(SweepSolidError::Boolean(_))
-    ));
+    let out = run(&b, &faces(&top), &leaning).unwrap();
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(out.edges().len(), 20);
+    assert_eq!(solid_regions(&out), 2);
+    close(
+        volume(&out),
+        1000.0 + FRAC_PI_4 * 100.0 * 20.0 / 5.0_f64.sqrt(),
+    );
 }
 
 /// Not built yet, by name: a face turned about an axis off its plane that carries part of
@@ -880,6 +890,63 @@ fn an_ellipse_turned_about_a_line_through_its_end_sweeps_a_revolution_with_a_pol
         );
     close(face_areas(&out), before + swept);
     close(volume(&out), volume(&b));
+}
+
+/// The pin's `edge_sweep_higher` turns any curve the axis meets at most at its ends
+/// (`check_curve_sweep`): the top rim's half ellipse `(3 cos t, 2 sin t)` turned a quarter turn
+/// about the line `x / 3 + y / 2 = 1.7` of its plane, which passes inside the control polygon
+/// (its corner `(3, 2)` lies past it) but clear of the curve (`cos t + sin t <= sqrt 2 < 1.7`).
+/// The curve's Bezier pieces, halved, prove it clear, so it sweeps its revolution. The point
+/// at `t` lies `(1.7 - cos t - sin t) / |n|` from the axis, `|n| = sqrt(1/9 + 1/4)`; the area
+/// is the angle times the integral of that times `|c'(t)|` (Pappus, by quadrature).
+#[test]
+fn an_ellipse_whose_control_polygon_reaches_the_axis_turns_where_the_curve_keeps_clear() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let n = (1.0_f64 / 9.0 + 0.25).sqrt();
+    let turn = Motion::Turn {
+        origin: Point3::new(5.1, 0.0, 4.0),
+        axis: Vec3::new(-3.0, 2.0, 0.0) * (1.0 / 13.0_f64.sqrt()),
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let speed = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        (9.0 * s * s + 4.0 * c * c).sqrt()
+    };
+    let swept = FRAC_PI_2
+        * simpson(
+            |t| {
+                let (s, c) = scx_num::fmath::sin_cos(t);
+                (1.7 - c - s) / n * speed(t)
+            },
+            0.0,
+            PI,
+            20_000,
+        );
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+}
+
+/// The same edge turned about `x / 3 + y / 2 = 1.2`, which crosses the arc inside (near
+/// `t = pi / 4`, where `cos t + sin t = sqrt 2 > 1.2`) while its ends and middle lie on the
+/// arc's side: the pin's `RotOnCurve`, refused (it was named not built while only the hull
+/// was read).
+#[test]
+fn an_ellipse_the_axis_crosses_inside_is_refused() {
+    let b = half_ellipse_prism();
+    let e = [top_arc(&b)];
+    let turn = Motion::Turn {
+        origin: Point3::new(3.6, 0.0, 4.0),
+        axis: Vec3::new(-3.0, 2.0, 0.0) * (1.0 / 13.0_f64.sqrt()),
+        angle: FRAC_PI_2,
+    };
+    assert!(matches!(
+        refusal(run(&b, &edges(&e), &turn)),
+        SweepSolidRefusal::MeetsAxis { .. }
+    ));
 }
 
 /// The same edge turned about the line x = 3 of its plane, which it leaves tangent at its

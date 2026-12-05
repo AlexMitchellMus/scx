@@ -73,7 +73,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
+use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
@@ -1037,6 +1037,10 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
+    // before anything reads it (row `PF1211`)
+    let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
+    let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
@@ -1373,6 +1377,7 @@ fn full_round_in_turns(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
     let Some((radius, shorts)) = full_round_shorts(body, asks, opts, cx)? else {
         return Ok(None);
     };
@@ -1460,9 +1465,16 @@ fn full_round_in_turns(
         .done
         .changes
         .then(done.done.changes, &done.done.body, |o| o);
-    let report = reported(&done.done.body, work);
+    // the pin's full round in turns, tried after the blend's refusal (RD10, PF1205)
+    let mut body = done.done.body;
+    for m in &made {
+        cx.scratch
+            .owe(Owed::PinRetry, Some(scx_brep::Entity::Face(m.face)));
+    }
+    let _ = record_owed(&mut body, cx.scratch, mark);
+    let report = reported(&body, work);
     Ok(Some(Blended {
-        done: Done::new(done.done.body, changes, report),
+        done: Done::new(body, changes, report),
         made,
         fills,
     }))

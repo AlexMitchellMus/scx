@@ -57,6 +57,7 @@ mod geom;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_brep::op::Raise;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FittedUse, Given,
     LoopRecord, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
@@ -72,6 +73,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Aim, GapError, Short, Surface, SurfaceError, pcurve_edge_gap};
 
+use crate::open::{Trust, measured};
 use crate::record::{self, Brep, Loop, Shell, Site, StructureCause};
 
 pub use error::{BuildCause, BuildError};
@@ -154,6 +156,10 @@ pub struct Built {
     pub stored: Vec<Stored>,
     /// Each use the fitter wrote a pcurve for, with its face's position in the record.
     pub fitted: Vec<(u32, FittedUse)>,
+    /// Under [`Trust::Heal`], each face one of whose record pcurves stands off its edge past
+    /// the edge's reach, with that use's bound raised to the gap measured ([`Basis::Measured`];
+    /// see [`build_as`]); empty under [`Trust::Exact`].
+    pub raised: Vec<Raise>,
 }
 
 /// A tolerance's half within this much (relative) of the document's zone is the zone: the
@@ -221,8 +227,8 @@ pub enum Layout {
     Sheets,
 }
 
-/// The body as a draft, its regions and shells as the record has them
-/// ([`build_as`] with [`Layout::Record`]).
+/// The body as a draft, its regions and shells as the record has them, every pcurve as
+/// written ([`build_as`] with [`Layout::Record`] and [`Trust::Exact`]).
 ///
 /// # Errors
 ///
@@ -233,12 +239,20 @@ pub fn build(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BuildError> {
-    build_as(body, Layout::Record, doc, budget, stop)
+    build_as(body, Layout::Record, Trust::Exact, doc, budget, stop)
 }
 
 /// The body as a draft, its regions and shells laid out as `layout` says.
 ///
 /// Fitting a pcurve is work: it is charged to `budget` and polled against `stop`.
+///
+/// A record pcurve (a spline face's own trim, kept as the pin's glue keeps it) whose image
+/// stands off its edge's curve past the edge's reach is refused under [`Trust::Exact`]
+/// ([`PcurveWriteError::PastReach`]). Under [`Trust::Heal`] it is decided once, as the heal
+/// decides a pcurve the checks find off its edge (86 R22): that use's bound is the gap
+/// measured, the certified bracket's upper end, [`Basis::Measured`], and the raise is
+/// reported on its face ([`Built::raised`]). The pin holds such a trim to its edge's stored
+/// tolerance; the record states none past the zone.
 ///
 /// # Errors
 ///
@@ -249,6 +263,7 @@ pub fn build(
 pub fn build_as(
     body: &Brep,
     layout: Layout,
+    trust: Trust,
     doc: &Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -366,6 +381,7 @@ pub fn build_as(
     let mut forms = Vec::new();
     let mut stored = Vec::new();
     let mut fitted = Vec::new();
+    let mut raised = Vec::new();
     for (fi, f) in body.faces.iter().enumerate() {
         let site = Site::Face(fi as u32);
         let sides = match uses.get(fi).map(Vec::as_slice) {
@@ -439,12 +455,13 @@ pub fn build_as(
             )?;
         }
         let pc = |c| BuildError::at(site, BuildCause::Pcurve(c));
+        let mut heals = Vec::new();
         let (written, used) = write_loops(
             &mut draft,
             &ends,
             &surf,
             &mut edge_loops,
-            &given,
+            (&mut given, trust, &mut heals),
             *doc,
             budget,
             stop,
@@ -474,6 +491,11 @@ pub fn build_as(
             .add_face(FaceRecord::new(surf, sides, records))
             .map_err(full(site))?;
         index.faces.push(id);
+        raised.extend(heals.into_iter().map(|after| Raise {
+            entity: id.into(),
+            before: Accuracy::ZERO,
+            after,
+        }));
     }
     Ok(Built {
         draft,
@@ -481,6 +503,7 @@ pub fn build_as(
         forms,
         stored,
         fitted,
+        raised,
     })
 }
 
@@ -820,14 +843,17 @@ enum Written {
 
 /// The face's loops written as the exact writer gives them; where it has no closed form, as the
 /// fitter does, handed `given`. Where the writer asks for a collapsed edge at a pole joint, one
-/// is inserted there (at most once per joint: a joint asked for again is refused).
+/// is inserted there (at most once per joint: a joint asked for again is refused). Under
+/// [`Trust::Heal`], a given pcurve proved past its edge's reach takes the gap measured as its
+/// bound (once per given: a given with a bound is written as it is, so this ends), its
+/// accuracy pushed to `heals` ([`build_as`]).
 #[allow(clippy::too_many_arguments)]
 fn write_loops(
     draft: &mut Draft,
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     surface: &Surface,
     loops: &mut [Vec<(EdgeId, Sense)>],
-    given: &[Given],
+    (given, trust, heals): (&mut [Given], Trust, &mut Vec<Accuracy>),
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -872,6 +898,17 @@ fn write_loops(
                     .map_err(Written::Full)?;
                 l.insert(at % n, (c, Sense::Forward));
                 inserted += 1;
+            }
+            Err(e @ PcurveWriteError::PastReach { edge, gap }) if trust == Trust::Heal => {
+                // The heal's raise (86 R22): the given is taken with the gap the writer
+                // measured as its use's bound, and the face written once more with it.
+                let g = given
+                    .iter_mut()
+                    .find(|g| g.edge == edge && g.bound.is_none())
+                    .ok_or(Written::Pcurve(e))?;
+                let after = measured(gap.upper()).ok_or(Written::Pcurve(e))?;
+                heals.push(after.acc);
+                g.bound = Some(after);
             }
             Err(e) => return Err(Written::Pcurve(e)),
         }

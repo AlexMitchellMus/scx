@@ -297,14 +297,13 @@ impl Thread {
                 return Ok((least, most));
             }
         }
-        let minor = self
-            .dimensions_mm()?
-            .minor_internal
-            .or_else(|| {
-                self.groove(Side::Internal)
-                    .ok()
-                    .map(|g| Length::from_mm(2.0 * g.crest_r.mm()))
-            })
+        // The table's basic minor diameter, else the internal groove's crest; a refused groove
+        // refuses the range, as the doc says (PF1227: it was read as no minor).
+        let minor = match self.dimensions_mm()?.minor_internal {
+            Some(m) => m,
+            None => Length::from_mm(2.0 * self.groove(Side::Internal)?.crest_r.mm()),
+        };
+        let minor = Some(minor)
             .filter(|m| m.mm().is_finite() && m.mm() > 0.0)
             .unwrap_or(drill);
         Ok(ordered(minor, drill))
