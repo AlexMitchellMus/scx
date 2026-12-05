@@ -158,7 +158,7 @@ pub use axial::{
 };
 pub use closed::Closed;
 pub use cone::Cone;
-pub use cover::{COVER_SAMPLES, Cover};
+pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;

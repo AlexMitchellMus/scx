@@ -298,13 +298,21 @@ pub(crate) fn extend_resolved(
     kinds(body, asks, rounds)?;
     // A face beside a moved plane that closes on the way is taken out first, and the move made
     // on the body without it (row `PF875`, `crate::passes`).
-    if let Some(pre) = crate::passes::squeezed(body, asks, cx)? {
-        let done = gated(&pre.body, asks, cx)?;
-        let work = pre.report.work.saturating_add(done.report.work);
-        let changes = pre.changes.then(done.changes, &done.body, |o| o);
-        return Ok(Done::new(done.body, changes, Report::empty(work)));
+    // Where every moved plane lands on a face that stays, the move is made there, the faces
+    // joined (`crate::passes::landing`).
+    match crate::passes::squeezed(body, asks, cx)? {
+        Some(crate::passes::Squeezed::Landed(done)) => {
+            gate(&done.body, cx)?;
+            Ok(done)
+        }
+        Some(crate::passes::Squeezed::Closed(pre)) => {
+            let done = gated(&pre.body, asks, cx)?;
+            let work = pre.report.work.saturating_add(done.report.work);
+            let changes = pre.changes.then(done.changes, &done.body, |o| o);
+            Ok(Done::new(done.body, changes, Report::empty(work)))
+        }
+        None => gated(body, asks, cx),
     }
-    gated(body, asks, cx)
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
