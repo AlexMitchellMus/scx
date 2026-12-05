@@ -198,3 +198,94 @@ fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The wider A less a pocket [2, 3] x [19, 21] x `cut` beside the crossing, and B cut to z in
+/// [`z0`, `z0` + `h`]: what failed of `ops` among the union (one solid of
+/// `|A| + 16 h - overlap`), the intersection (empty) and A less B (one solid of
+/// `|A| - overlap`), each volume to 1e-6.
+fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -> Vec<String> {
+    let mut failed = Vec::new();
+    let at = format!("pocket z {cut:?}, d {d}");
+    let pocket = Frame::new(
+        Point3::new(2.0, 19.0, cut.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let a = run(
+        &a_box(12.0),
+        &blk(&pocket, [1.0, 2.0, cut.1 - cut.0]),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let va = 12.0 * SIDE * SIDE - (cut.1 - cut.0).min(SIDE - cut.0);
+    let turn = fmath::atan(SLOPE);
+    let half = d / SLOPE;
+    let f = Frame::new(
+        Point3::new(2.0 - 2.0 * half, 20.0 - d, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+    )
+    .unwrap();
+    let b = blk(&f, [SIDE, SIDE, h]);
+    let overlap = overlap(d) / SIDE * h;
+    for (op, want) in [
+        (BooleanOp::Union, Some(va + SIDE * SIDE * h - overlap)),
+        (BooleanOp::Intersect, None),
+        (BooleanOp::Subtract, Some(va - overlap)),
+    ] {
+        if !ops.contains(&op) {
+            continue;
+        }
+        match (run(&a, &b, op), want) {
+            (Err(e), _) => failed.push(format!("{at}: {e}")),
+            (Ok(r), None) if r.faces().len() != 0 => {
+                failed.push(format!("{at}: intersection {:?}", counts(&r)));
+            }
+            (Ok(r), Some(want)) => {
+                let v = volume(&r);
+                if solids(&r) != 1 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "{at}: {op:?} {:?}, {} solids, volume {v} (want {want})",
+                        counts(&r),
+                        solids(&r)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    failed
+}
+
+/// A real exit beside an edge that looks like a bound: a hole in A's face y = 20 (an inner
+/// loop) and a reentrant notch (its outer loop) each put a straight edge within the reach of
+/// B's face's plane, spanning B's height and facing the crossing, while A's face goes on
+/// past it: the crossing stays (the pin's
+/// `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, at 5e-6 where the pin's is
+/// at its 1e-5, scx's reach itself). The intersection is empty and A less B is one solid
+/// (PF1074: the edge's end beside the crossing on the line where the planes cross is that
+/// crossing, `faceface::on_edge_of`); all three were `Defect(Trace)`.
+#[test]
+fn a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing() {
+    let ops = [BooleanOp::Intersect, BooleanOp::Subtract];
+    let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
+        .into_iter()
+        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &ops))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The union of the same: one solid (PF1074 part 2). B's bottom (or top) edge crosses A's
+/// face y = 20 at 0.1 rad, within reach of it on both sides of the crossing: from B's corner
+/// to the crossing (the wedge side, where a dropped section gives the stretch) and from the
+/// crossing to the hole's edge 5e-5 on (the gap side, `faceface::crossing_runs`). Without
+/// the gap side's lying piece A's gap strip never formed (`Defect(Build)`).
+#[test]
+fn a_wider_box_with_a_hole_or_notch_unions_to_one_solid() {
+    let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
+        .into_iter()
+        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &[BooleanOp::Union]))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

@@ -1928,14 +1928,23 @@ fn a_spline_extruded_builds_its_prism() {
 /// spline (ruled 12-05), so the volume is `pi int x(t)^2 z'(t) dt` of the profile. Its edges'
 /// gaps to the side read the revolution's certified net (io4 slice 2) and its seam, the profile
 /// at `u = 0`, is the generator's meridian pcurve (brepmake slice 5); the shell's volume sign
-/// then refuses the procedural face, typed, until the padded net sign lands (io4 slice 3).
+/// reads the certified net, padded by its bound (io4 slice 3).
 #[test]
 fn a_spline_revolved_builds_its_solid_of_revolution() {
-    let Err(e) = try_built(&revolved(false)) else {
-        panic!("waits for the procedural volume sign");
-    };
-    assert_eq!(e.name(), "procedural_gap", "{e}");
-    let _ = spline_revolved_volume();
+    let s = try_built(&revolved(false)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    // As the hyperboloid: the radial-order check reads no procedural normal yet.
+    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    assert!(
+        s.findings
+            .undecided
+            .iter()
+            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        "{:?}",
+        s.findings.undecided
+    );
+    let (v, want) = (vol(&s), spline_revolved_volume());
+    assert!((v - want).abs() <= 1e-6 * want, "{v} vs {want}");
 }
 
 /// A skew line revolved, with the rims and seam of
@@ -1947,10 +1956,24 @@ fn a_spline_revolved_builds_its_solid_of_revolution() {
 /// that is ruled. Built, the volume is `pi int_0^5 16 + 9 z^2 / 25 dz = 95 pi`.
 #[test]
 fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
-    let Err(e) = try_built(&revolved(true)) else {
-        panic!("waits at the shell's volume sign");
-    };
-    assert_eq!(e.name(), "procedural_gap", "{e}");
+    // The side is a hyperboloid of one sheet, r(z)^2 = 16 + 9 (z / 5)^2: the volume is
+    // pi (16 * 5 + 9 * 5 / 3) = 95 pi. Its shell's sign is read through the side's net, the
+    // enclosure padded by the net's bound (scx_mass::volume_sign).
+    // The radial-order check cannot yet enclose a procedural revolution's normal
+    // (Surface::normal_over reads only an exact net), so its three edges stay undecided.
+    let s = try_built(&revolved(true)).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    assert!(
+        s.findings
+            .undecided
+            .iter()
+            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        "{:?}",
+        s.findings.undecided
+    );
+    let v = vol(&s);
+    assert!((v - 95.0 * PI).abs() <= 1e-6 * 95.0 * PI, "{v}");
 }
 
 /// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
