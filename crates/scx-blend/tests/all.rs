@@ -125,6 +125,7 @@ mod slant_rim;
 mod slot_by_wide_sheet;
 mod sphere_rim_seam;
 mod spindle_round;
+mod spring_on_face;
 mod stepped_chamfers;
 mod still_ball;
 mod sub_reach;

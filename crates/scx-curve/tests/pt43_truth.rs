@@ -260,6 +260,26 @@ fn curves_are_proved_a_gap_apart_up_to_their_distance() {
     assert!(!apart(7.999, 0.0));
 }
 
+/// Two concentric circles of radii 10 and 10.0002 over the same part of a turn, away from the
+/// axes: 2e-4 apart everywhere, side by side. Proved 1e-4 apart along the direction between
+/// their hull points (the pin's `on_face::apart`, solidcore#2343 (d)), where axis boxes of
+/// pieces short enough to part need more pieces than the search takes; not proved 3e-4 apart.
+#[test]
+fn concentric_arcs_side_by_side_are_proved_apart_along_their_hulls() {
+    let over = ext(0.2, 1.3);
+    let a = circle([0.0; 3], 10.0);
+    let b = circle([0.0; 3], 10.0002);
+    let apart = |gap: f64| {
+        let gap = Length::from_mm(gap);
+        let there = a.proved_apart(over, &b, over, gap, &Stop::new()).unwrap();
+        let back = b.proved_apart(over, &a, over, gap, &Stop::new()).unwrap();
+        assert_eq!(there, back);
+        there
+    };
+    assert!(apart(1e-4));
+    assert!(!apart(3e-4));
+}
+
 /// A line's tangents are its direction; a quarter circle's turn through a right angle, so
 /// its cone's half angle is at least 45 degrees about the chord.
 #[test]
