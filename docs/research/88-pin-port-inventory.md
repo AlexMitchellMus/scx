@@ -34399,6 +34399,20 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 **Cost.** Tests only; no op or case cost.
 
 Sampled: none. Solidcore bugs: none.
+## boolean5 port slice 4 as built (12-05): edge_end points independent of the pairs' order
+
+- The points `faceface::edge_end` makes at sections' open ends (PF1124) were numbered and
+  indexed as `pairs` went, so a pair read before the point was made could not see it. Now
+  `faceface::stage` loops: a pass returns the `EdgeEnd`s it made, and when there are any, a
+  second pass seeds them (merged points and lying spans) before any pair is read. A seeded pass
+  that makes another point refuses `LooseSection` (no order explains it). Only cases that reach
+  `edge_end` pay the second pass.
+- Pin: no counterpart (the pin's stage 4 builds its points in one sweep over its own list);
+  scx design.
+- Test: `tests::face_face::points_made_at_open_ends_do_not_hang_on_the_pairs_order`, WR-580
+  under every rotation of the pairs, forwards and reversed: same sections, lying pieces and two
+  added points. It passes on the one-pass code too (no WR-580 pair before needs the point);
+  it guards the property.
 
 ### io topology port slice 1 as built (12-05): parabola and hyperbola profiles swept
 
