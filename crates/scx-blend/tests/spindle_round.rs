@@ -27,6 +27,7 @@
 )]
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -148,6 +149,40 @@ fn rounds_past_half_the_earlier_radius() {
 #[test]
 fn past_the_earlier_radius_bridges_the_corner() {
     let (b, chain) = rounded();
+    let before = 24_000.0 - 40.0 * corner(3.0);
+    for big in [3.5, 5.0] {
+        let built = round(&b, &chain, big).unwrap_or_else(|e| panic!("R {big}: {e:?}"));
+        let removed = (50.0 - 2.0 * big) * corner(big) + big / 3.0 * (big * big - corner(3.0));
+        let want = before - removed;
+        let got = vol(&built);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "R {big}: {got} want {want}"
+        );
+    }
+}
+
+/// The same bridge where the r3 corner cylinder is a NURBS face (its exact image over the
+/// face's box): the plan reads it as the cylinder it stands for (the pin's
+/// `classify_base_quadric`, `BlendQuadric::from_surface`), so the corner is bridged as on the
+/// analytic cylinder, to the same closed-form volume.
+#[test]
+fn past_the_earlier_radius_bridges_a_nurbs_corner_cylinder() {
+    let (b, chain) = rounded();
+    let cylinder = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let mut draft = b.clone().into_draft();
+    let face = b.face(cylinder).unwrap();
+    let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    draft.face_mut(cylinder).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    let b = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
     let before = 24_000.0 - 40.0 * corner(3.0);
     for big in [3.5, 5.0] {
         let built = round(&b, &chain, big).unwrap_or_else(|e| panic!("R {big}: {e:?}"));

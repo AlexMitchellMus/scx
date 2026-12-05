@@ -36260,6 +36260,12 @@ None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP s
 
 Sampled: none. Solidcore bugs: none.
 
+## blend reach 3 slice 2 as built (12-05): the tight corner reads faces as the quadrics they stand for (#17346)
+- **What.** `scx_blend::tight::bridge_at` used to take only an analytic plane base and cylinder corner. It now reads each face through `crate::stand_in`: a NURBS or offset face proved a plane or a cylinder is taken as one, as the pin's `classify_base_quadric` takes `BlendQuadric::from_surface`. The stand-in map is built once in the plan, before the bridges, instead of after them. On a NURBS cylinder the arc's contact pcurve has no closed form, so `tight::solve` fits it, certified within the approximation tolerance (`fit_pcurve`; a closed form is still taken where one exists).
+- **contact_in_face.** All three of the pin's room proofs are checked now, where only the pole was checked before: each rail end `U_i` on its wall (inside or on its bounds), the pole `P` strictly inside the base, and the arc's middle at height `R` on the corner cylinder (inside or on its bounds). A point is on a face when its foot is within the tolerance and inside the face's bounds.
+- **Mapping.** `blend_corner::tight_corner::classify_base_quadric -> scx_blend::tight::bridge_at` (whole); `contact_in_face -> scx_blend::tight::on_face` (whole).
+- **Tests.** New: `spindle_round::past_the_earlier_radius_bridges_a_nurbs_corner_cylinder` (the r3 corner cylinder as its exact NURBS image, R 3.5 and 5, closed-form volume to 1e-9, as on the analytic cylinder). The pin has no test of its own for either function. The case where only the new `U_i` or arc-middle proofs fail (a wall or cylinder face bounded short of the round while its upright is longer than R) is not built: test-gaps line added.
+- sampled: none. solidcore bugs: none. retries: none.
 
 ## blend-misc9 port slice 2 as built (12-05): feature executive rows, golden-fixture replay
 
