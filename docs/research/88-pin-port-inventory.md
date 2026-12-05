@@ -24427,6 +24427,39 @@ former `TouchSpread` placements to build with the volume (the ball's lifts withi
 **Sampled.** No new site (the midpoint read stays a prefilter; acceptance is the certified
 gap). **Solidcore bugs:** none.
 
+## boolean port slice 13 as built (12-05): #18235's wall strips run past the tolerance; the seam straddle rows follow slice 12
+
+**Mapping.** `solidcore::boolean::wall_strips` (`cylinder`, `boundary`, `vertex_heights`,
+`strip_witness`, `Cylinder::off_axis`, `Cylinder::height`) and `boolean::merge::p4::strip_region`
+-> `scx_boolean::classify::strips`. `topology::proto_topology` seam straddles
+(`note_seam_straddle`, `seam_straddles`, `params_across_seam`, `note_if_across_seam`),
+`boolean::topology_intersector::p2::edge_within` and `seam_straddle` (`define_proto_vertices_on_seams`,
+`define_on_seam`, `seam_edges`) -> `scx_boolean::faceface::spread_end`.
+
+**Pin route.** Two parallel cylinder walls overlapping past touching by more than the contact
+tolerance and up to twice it cross in two lines with a thin strip of each wall between them;
+the pin proves each strip within the tolerance of the other wall from the cylinders' closed
+forms and merges them (solidcraft#18235). An edge a hair across a closed face's seam gets a
+vertex defined on the seam (#25328).
+
+**As built.** No code change. `classify::strips` already proves a strip within coincidence of
+the other wall (any surfaces, by `strip_gap`) and reads the two as one place; the rows were
+left partial for want of the pin's cases past the tolerance. They now run: both #18235 tests,
+in either order and (for the cylinders) with the seam on +x or where SolidCraft puts it. The
+#25328 ball lifted past the touch builds since slice 12 by the proved dip and the recorded
+spread, without a vertex on the seam.
+
+**Tests.** Added: `scx-boolean ops_cases::two_cylinders_overlapping_a_hair_past_the_contact_tolerance_join_as_one_solid`
+(radius 5, z -30..30, eps 1.01e-5 to 1.99e-5: one valid solid of `60 (50 pi - L)` to 1e-9)
+and `two_pins_overlapping_a_hair_past_the_tolerance_join_under_a_half_torus` (two pins
+under a half torus, joined in either order: one valid solid of the closed form to 1e-10).
+None removed.
+
+**Ledger.** The seven `wall_strips`/`strip_region` rows move partial -> replaced; the eight
+seam straddle rows move not-ported -> replaced.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
