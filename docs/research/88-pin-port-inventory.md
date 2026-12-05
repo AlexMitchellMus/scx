@@ -35362,6 +35362,31 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+## ops-blend port slice 1 as built (2026-12-05, area-ops-blend-1): split by quadric and closed tools
+
+The pin's `split_body` takes any record surface as its tool; a sphere or a whole torus goes `by_closed_tool` (the body's intersection with the solid the surface bounds behind, their difference in front, #14214), any other surface is a one-face sheet that slices the body. scx's `split` took only a plane.
+
+- **Route.** `scx_boolean::split` now takes a cylinder, cone, sphere or ring torus as the solid the surface bounds, cut down past the body's box as the plane's block is (`quadric::solid`: the curved face with its normal outward, closed by a flat disc at each rim for a cylinder and a cone; a sphere's ball, a torus's ring). One build with that solid's face as walls (`by_block`, shared with the plane): the body's cells in the solid are behind the surface where its normal points out of it (`Sense::Forward`), in front where it points in. A closed and an open tool go the one way, so the pin's two routes are one. A tool that misses leaves the body whole on the side it lies on, as a plane does (the pin: both parts whole for an open tool, nothing for a closed one).
+- **split_faces** takes a ring torus tool too (`quadric::sheet` writes the whole torus as scx-make's torus does).
+- **Left.** A NURBS or procedural tool and a horn torus stay `SplitUnsupported::Surface`; the pin's tool is a surface over a box of its parameters, so a plane strip that ends inside the body is a pin tool and here a `Tool::Sheet`.
+- **Mapping.** `split::by_closed_tool -> scx_boolean::split::by_quadric (whole)`; `split::split_body -> scx_boolean::split (partial: NURBS/procedural tools, horn torus)`; `split::split_faces`, `split::cut_face -> scx_boolean::split_faces (partial: NURBS/procedural tools, horn torus)`.
+- **Tests** (tests/split.rs, tests/split_faces.rs), each side against its closed form: `a_rod_through_a_sphere_splits_into_core_and_ends` (the kernel's #14214 test, on the axis and across it, both senses: core 4pi/3 (15^3 - 200^1.5)); `a_sheet_is_not_split_by_a_whole_sphere` (the pin's); `a_closed_tool_wholly_inside_or_outside_the_body`; `a_box_by_a_cylinder_and_a_cone`; `a_box_by_a_ring_torus` (inside: 2 pi^2 R r^2; cut at its equator: half); `a_top_face_by_a_ring_torus` (16pi, 20pi, 400 - 36pi). The `refusals` cases that read a sphere (split) and a ring torus (split_faces) as unsupported now read a horn torus: the sphere and the ring torus build, on purpose.
+- **Cost.** The plane route is the same code moved into `by_block`; no corpus case has a quadric or torus tool, so no corpus case is reached by new code (case-cost not run).
+
+sampled: none. solidcore bugs: none.
+
+## ops-blend port slice 2 as built (2026-12-05, area-ops-blend-2): blend room, roll-over and result rows mapped
+
+Ledger only; no code changes.
+
+- `blend::room::room`, `room::end_room` -> not needed: they only convert the kernel's band room for ops `band_room`, which has no non-test caller (already not-needed).
+- `blend::room::refusal` -> replaced by `scx_blend::InsertError::BandsCross`: its one live arm is `RoundsCross`, from the pass's `rounds_cross`; `TaperEndUnsupported`, `FacesCloseAtBothEnds` and `RoomRunsOut` come only from the kernel `band_room`, reached only through the dead ops `band_room`.
+- `blend::room::runs_back` -> replaced by `scx_blend::size::EdgeLaw::on`: which end of the edge a law starts from is that function's match of `from` against the edge's ends (`LawNotOnEdge` where it is neither).
+- `blend::roll_over` -> ported, `scx_blend::rollover::cusp::roll` (and `rollover::ledge`): the lead pass of every asked edge but B2, the cusp's one-surface splits taken out first (`cusp::splits_out`, #23441, the note's missing piece, since built), B2's concave remnants grown into the chain (`cusp::concave_chain`), one size or the refusal stands, the ledge's cliff end. The pin's dropped flags are not reported: scx refuses rather than drops (`spread_dropped` row).
+- `blend::done` -> replaced by `scx_blend::insert::blend_with`: `done` is `finish_under` on the body in place; scx's insert finishes its draft once under the document, a body that does not finish refused as `InsertError::Finish`.
+- Left partial, with notes unchanged: `blend_on_body` (its overflow-first and chain-alone routes), `overflow_first` (no scx route for the general case: blends that overflow alone built first on the input, the rest handed their faces in a second pass; no corpus or pin test case shows it building where scx refuses, the scx crease/ran_out/meet routes cover the #12342 family), `chain_alone` (scx `rollover::concave` covers a plane and a square cylinder only), `turned_over_in_turns` (PF889: a refused turn is refused).
+
+sampled: none. solidcore bugs: none.
 
 ## PF fixes 9 slice 2 as built (12-05): the lofts held to the structure check, rechecked at `Scope::Full` after PF945's bands
 
