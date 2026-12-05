@@ -35627,3 +35627,37 @@ Ledger only. Each open row's callers were checked at the pin, to see whether ker
 Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate, extent, face_loops). Only the feature-holes app crate calls it, so it is app-level and deferred.
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
+
+## STEP assembly port slice 10 as built (12-05): PF1152, the torus gap through the axis; horn torus slits
+
+Branch `area-step-asm3-2` (step-asm3).
+
+**The cost (PF1152).** The gaps step's certified curve-to-torus search takes the torus's distance through `rho = sqrt(x^2 + y^2)`. A horn torus's meridian runs through the pinch pole on the axis, where `x^2 + y^2` has a double zero: its interval enclosure there holds zero, so `rho` has no bounded derivatives and the chord bound fails, and the direct enclosure of `sqrt` over a piece is only as narrow as the square root of the piece. The pieces beside the pole were cut to a few picometres (`Series::jet` and interval `sin_cos`, about 90% of the samples). The full horn torus cases built at 64x and 115x the pin, and the parallel near the pinch never settled.
+
+**The change (`scx_surface::gap`).**
+- A line, circle or ellipse in a kind's frame also carries `Plane { along, off }`: its coordinates along a direction `e` across the axis and along `e`'s turn, as trigonometric or polynomial series. `e` is the widest of the curve's coefficient vectors across the axis, divided by its enclosed length, so `along^2 + off^2` encloses `x^2 + y^2` and any `e` is sound (a poor one only loose). For a curve in a plane through the axis, such as a meridian, `off` is zero to rounding.
+- `Kind::planar` (torus only): `g = sqrt((s along - R)^2 + z^2) - r` with `s` the side of the axis the piece is mostly on. It is smooth across the axis. Its pad is `|off| + 2 max(0, -s along)`, because the distance is 1-Lipschitz in `rho` and `|along| <= rho <= |along| + |off|`.
+- Each point's bracket is the intersection of the two enclosures (`narrowed`). Each piece's bound is the smaller of the two, with the side fixed over the whole piece, so the pad over the piece holds at its ends too. Certified, not sampled. One rule, with no caller switch and no new constant.
+
+**Horn torus slits (`scx_step::assemble::seam::slit`).** The pin's `torus_slit` takes every torus. scx took only ring tori (`pole().is_none()`), so a horn torus bounded by its meridian slit alone went through the seam pass and was left `sign_undecided`. Now `torus_slit` takes a horn torus too, as the pin does: the slit is closed round the tube and the circle round the axis through its start is the second seam. The exception is a slit that starts at the pinch, where that circle has no radius. It stays with the seam pass, pole to pole, which is how scx's writer writes a horn torus (`write.rs` `a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area`).
+
+**Tests.**
+- New (`scx-surface` gap tests): `a_horn_torus_meridian_through_its_pinch_closes_in_its_plane` (the whole meridian, the 0.14 rad beside the pole, and 1e-3 past it, each under 5000 units, `Against(1e-5)`) and `a_circle_crossing_a_horn_torus_axis_in_its_plane_is_bracketed` (soundness where the curve crosses the axis: the bracket holds a 20001-sample truth over both tube circles).
+- Un-ignored (`tp_step`): `a_full_horn_torus_with_its_parallel_near_the_pinch_is_its_closed_form`; the slit test, split in two: `a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form` (equator and off-grid starts, no findings) and `a_full_horn_torus_with_its_meridian_slit_alone_from_the_pinch_is_its_closed_form` (the pinch start, through the seam pass; its one finding the pinch, `VertexNotManifold` of 2 pieces, as a made horn torus has; the pin counts that solid differently too, [2, 1, 1, 1, 1] against [2, 1, 1, 2, 2]). No horn torus test is ignored now.
+- Removed: none.
+- Pin tests: `a_full_horn_torus_with_meridian_and_equator_imports_as_a_valid_solid` ("parallel near pinch pole") and `a_full_horn_torus_with_meridian_slit_only_imports_as_a_valid_solid` (all three starts) are now covered by the un-ignored tp_step tests.
+
+**Costs** (tp_step test binary, instructions:u, one pinned core, one host; main 8050e8b99 one run, branch best of 3; the pin from docs/13):
+
+| Case | pin | main | branch |
+|---|---|---|---|
+| full horn torus, meridian and parallel (4 frames) | 25.9G | 1621G | 1.27G |
+| full horn torus as a void in a cube | 3.6G | 407G | 0.20G |
+| horn spike under its quarter arc | | 646G | 0.39G |
+| full horn torus written plain | | 814G | 0.39G |
+| parallel near the pinch | | ran to the budget (ignored) | 0.25G |
+| meridian slit alone, equator and off grid | | sign_undecided (ignored) | 0.90G |
+| meridian slit alone from the pinch | | (ignored) | 0.29G |
+
+The docs/13 entry for the horn torus cases is closed by this slice. Sampled: none. Solidcore bugs: none.
+Ledger: `torus_slit` note (horn tori taken; a slit from the pinch goes to the seam pass).

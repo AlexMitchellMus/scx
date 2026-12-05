@@ -11,9 +11,9 @@
 //!   with its pole at the slit's start, as any frame about its centre is the same sphere;
 //! - on a procedural revolution closed at both ends of its generator (two poles), the same
 //!   along the meridian the slit lies on, its edges' exact pcurves a line along `v` at one `u`;
-//! - on a ring torus, the circle the slit lies along (round the tube or round the axis) is
-//!   closed from the slit's end round to its start, and the other circle through the start is
-//!   the second seam.
+//! - on a torus (a ring or a horn), the circle the slit lies along (round the tube or round
+//!   the axis) is closed from the slit's end round to its start, and the other circle through
+//!   the start is the second seam.
 //!
 //! The slit is read from its edges' closed forms: each must be a circle that is the seam line
 //! within the allowance, its centre, plane and radius compared in closed form (the pin reads
@@ -84,7 +84,7 @@ impl Ring {
 }
 
 impl Assembler<'_> {
-    /// Completes face `fi` where its one loop is a slit alone on a sphere, a ring torus or a
+    /// Completes face `fi` where its one loop is a slit alone on a sphere, a torus or a
     /// revolution with two poles:
     /// `Ok(true)` when done, `Ok(false)` when the face is not such a face, and
     /// [`Waits::Seamless`] when the slit is off its surface's seam lines.
@@ -100,7 +100,18 @@ impl Assembler<'_> {
         };
         let (entity, surface) = (f.entity, f.surface.clone());
         let (merged, seated) = match &surface {
-            Surface::Torus(t) if t.pole().is_none() => {
+            Surface::Torus(t) => {
+                // A horn torus's slit from its pinch has no circle round the axis through its
+                // start: the seam pass takes it, pole to pole.
+                let from_pole = t.pole().is_some_and(|pole| {
+                    path.first()
+                        .and_then(|&f| self.start_of(f))
+                        .and_then(|v| self.point_of(v))
+                        .is_some_and(|p| (p - pole.point).length() <= self.allowance())
+                });
+                if from_pole {
+                    return Ok(false);
+                }
                 (self.torus_slit(entity, &path, &surface)?, None)
             }
             Surface::Sphere(s) => match self.meridian_slit(entity, &path, s)? {
@@ -222,9 +233,9 @@ impl Assembler<'_> {
         Some(end - e.curve.point(t))
     }
 
-    /// A slit along a circle of a ring torus (the pin's `torus_slit`): that circle closed
-    /// from the slit's end round to its start, the way the slit runs, and the other circle
-    /// through the start; the loop runs round the first, the second, the first back and the
+    /// A slit along a circle of a torus, ring or horn (the pin's `torus_slit`): that circle
+    /// closed from the slit's end round to its start, the way the slit runs, and the other
+    /// circle through the start; the loop runs round the first, the second, the first back and the
     /// second back, turned to run counter-clockwise about the natural normal (the certified
     /// sign of its exact pcurves). `None` when the slit is off both circles.
     fn torus_slit(
