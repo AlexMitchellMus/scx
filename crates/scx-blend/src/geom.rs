@@ -628,6 +628,19 @@ pub enum GeomError {
         /// The radius below which the rail reaches the side edge, mm.
         fits: f64,
     },
+    /// A concave round's run-out rail crosses no point of its support's side edge on end
+    /// face `face`, an edge of the other convexity: the rail passes over it and the round
+    /// would run on past the end face, adding material over it. Only a radius below `fits`
+    /// still ends on that edge (the pin's `refuse_end_overflowing_side_edge`,
+    /// [`crate::runout`]).
+    OverflowsSideEdge {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The end face.
+        face: FaceId,
+        /// The radius below which the rail ends on the side edge, mm.
+        fits: f64,
+    },
     /// A run-out rail does not reach end face `face`'s surface: the face falls away under
     /// the round, which would run on past it, and only a radius below `fits` ends on it
     /// (the pin's `largest_ball_ending_on_end_face`, SolidCraft #19454).
@@ -739,6 +752,7 @@ impl GeomError {
             | Self::Empty { .. }
             | Self::Grazes { .. }
             | Self::PastSideEdge { .. }
+            | Self::OverflowsSideEdge { .. }
             | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
             Self::NeedsFitter { .. }
             | Self::RibNeedsGeneral { .. }
@@ -783,6 +797,7 @@ impl GeomError {
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
+            Self::OverflowsSideEdge { .. } => "geom_overflows_side_edge",
             Self::PassesOverEndFace { .. } => "geom_passes_over_end_face",
             Self::PoleEnd { .. } => "geom_pole_end",
             Self::HandOff { .. } => "geom_hand_off",
@@ -865,6 +880,12 @@ impl fmt::Display for GeomError {
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
                  onto the faces beyond: a radius below {fits:e} mm fits"
+            ),
+            Self::OverflowsSideEdge { fits, .. } => write!(
+                f,
+                "the rail along the edge passes over its side edge on the end face, an edge \
+                 of the other convexity, and the round would run on past that face: a radius \
+                 below {fits:e} mm fits"
             ),
             Self::PassesOverEndFace { fits, .. } => write!(
                 f,
@@ -4787,7 +4808,9 @@ fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
 
 /// The pin's refusal of a run-out end that failed (`end_passing_over_end_face`, asked only
 /// after the end failed, so it never refuses an end that builds): of rail `k` of `run` (on
-/// blended edge `e`, end face `f`, vertex `v` at spine parameter `t_v`). Where `meets`
+/// blended edge `e`, end face `f`, vertex `v` at spine parameter `t_v`). A concave round
+/// whose side edge is convex is refused first, naming the radius whose rail still ends on
+/// that edge ([`GeomError::OverflowsSideEdge`], the pin's End of mixed convexity). Where `meets`
 /// finds the rail does not meet the end face's surface at all (the pin's vertices failing),
 /// the largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); where it does
 /// (the pin's edges failing), the radius whose rail reaches the side edge's far end
@@ -4805,6 +4828,15 @@ fn end_fit(
         || body.resolution().zone().mm(),
         |x| crate::chain::accuracy(body, x),
     );
+    // a concave round over a convex side edge first (the pin's End of mixed convexity,
+    // refused before the rest of its edges are computed)
+    if let Some(fits) = crate::runout::overflow_fit(body, run, k, f, v, t_v, budget, stop)? {
+        return Ok(Some(GeomError::OverflowsSideEdge {
+            edge: e,
+            face: f,
+            fits,
+        }));
+    }
     // the side-edge radius first: the search for the rail's crossing with the end face's
     // surface (the pin's vertices) is asked only where that radius is named, as it decides
     // only whether the radius stands

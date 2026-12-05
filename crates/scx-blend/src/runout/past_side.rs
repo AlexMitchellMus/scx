@@ -22,7 +22,9 @@ use scx_surface::Surface;
 use scx_surface::blend::Support;
 
 use super::Missed;
-use crate::Run;
+use crate::PlanError;
+use crate::plan::Character;
+use crate::{Bend, Run};
 
 /// Samples along a side edge whose far end lies back on `G` in the search for the largest
 /// ball over it (the pin's `SIDE_EDGE_BALL_SAMPLES`).
@@ -216,6 +218,156 @@ pub(crate) fn fit(
             .map(|most| most.map(|m| (m - FIT_MARGIN * margin_tol).max(0.0)));
     }
     Ok(ball.within.then_some(ball.rho))
+}
+
+/// The pin's `refuse_end_overflowing_side_edge` (with `ball_touching_at`): where the round
+/// of `run` is concave and rail `k` at run-out vertex `v` misses its support's edge `e_k`
+/// on end face `f`, an edge of the other convexity (convex), the rail passes over `e_k`
+/// and the round would run on past the end face, adding material over it. The radius
+/// whose rail still ends on `e_k` is the largest ball touching `F` on `e_k` and the other
+/// support `G` ([`Pair::ball`], the round's radius where a ball reaches it), the most over
+/// `e_k` and the edges continuing it across seams' vertices
+/// ([`crate::chain::across_seam_vertex`]), each by golden section over its interval
+/// ([`most_along`]), less the
+/// part's own resolution (the pin's `target.tolerance()`: the bound is open). `None` where
+/// the End is not that one (a convex round, a side edge of the same convexity), or the
+/// edge, its convexity or a ball cannot be read (the End then refuses as before).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn overflow(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    f: FaceId,
+    v: VertexId,
+    tv: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    budget.charge(1).map_err(Missed::Exhausted)?;
+    let (Some(&support), Some(&g)) = (run.faces().get(k), run.faces().get(1 - k)) else {
+        return Ok(None);
+    };
+    let supports = run.blend().supports();
+    let (Some(sf), Some(sg)) = (supports.get(k), supports.get(1 - k)) else {
+        return Ok(None);
+    };
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let Some(ek) = vertex.edges().find(|x| {
+        let fs: Vec<FaceId> = x.fins().map(|u| u.face).collect();
+        fs.contains(&support) && fs.contains(&f)
+    }) else {
+        return Ok(None);
+    };
+    let Ok(st) = run
+        .blend()
+        .station_from(tv, [sf.rail().point(tv), sg.rail().point(tv)])
+    else {
+        return Ok(None);
+    };
+    let radius = st.radius();
+    // a concave round's End whose side edge is convex: the pin's `same_convexity_edges`
+    // false for a concave blended edge
+    let bend = |x: scx_brep::EdgeId, budget: &mut Budget| -> Result<Option<Bend>, Missed> {
+        match crate::plan::character(body, x, radius, budget, stop) {
+            Ok(Character::Sharp(b)) => Ok(Some(b)),
+            Ok(Character::Smooth) => Ok(None),
+            Err(PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+            Err(PlanError::Stopped) => Err(Missed::Stopped),
+            Err(_) => Ok(None),
+        }
+    };
+    if bend(run.edge(), budget)? != Some(Bend::Concave)
+        || bend(ek.id(), budget)? != Some(Bend::Convex)
+    {
+        return Ok(None);
+    }
+    let zone = body.resolution().zone().mm();
+    let pair = Pair {
+        f: sf,
+        g: sg.surface(),
+        radius,
+        on_g_tol: body
+            .face(g)
+            .and_then(scx_brep::Face::accuracy)
+            .map_or(zone, |a| a.length().mm().max(zone)),
+    };
+    // `e_k` from the vertex on, continued across seams' vertices (the pin's
+    // `side_edge_chain_to`)
+    let mut chain = vec![ek.id()];
+    let mut at = if ek.start().id() == v {
+        ek.end().id()
+    } else {
+        ek.start().id()
+    };
+    for _ in 0..crate::chain::SEAM_STEPS {
+        let Some(&cur) = chain.last() else { break };
+        let Ok(Some(n)) = crate::chain::across_seam_vertex(body, cur, at) else {
+            break;
+        };
+        let Some(en) = body.edge(n) else { break };
+        if chain.contains(&n) {
+            break;
+        }
+        chain.push(n);
+        at = if en.start().id() == at {
+            en.end().id()
+        } else {
+            en.start().id()
+        };
+    }
+    let mut most: f64 = 0.0;
+    for x in chain {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(|y| y.shape()) else {
+            return Ok(None);
+        };
+        let rho = |t: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {
+            Ok(pair.ball(curve.point(t), budget, stop)?.map(|b| b.rho))
+        };
+        let Some(piece) = most_along(rho, [interval.min(), interval.max()], budget)? else {
+            return Ok(None);
+        };
+        most = most.max(piece);
+    }
+    Ok(Some((most - zone).max(0.0)))
+}
+
+/// The pin's search in `refuse_end_overflowing_side_edge`: the largest `ball(t)` over
+/// `[lo, hi]` by golden section from the whole interval (at most [`BALL_STEPS`] steps), read
+/// at the last bracket's middle; `None` where a ball cannot be read.
+fn most_along(
+    mut ball: impl FnMut(f64, &mut Budget) -> Result<Option<f64>, Missed>,
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<f64>, Missed> {
+    let gold = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut a, mut b) = (lo, hi);
+    let (mut c, mut d) = (b - gold * (b - a), a + gold * (b - a));
+    let (Some(mut at_c), Some(mut at_d)) = (ball(c, budget)?, ball(d, budget)?) else {
+        return Ok(None);
+    };
+    for _ in 0..BALL_STEPS {
+        if b - a <= EFF_ZERO * (1.0 + (hi - lo)) {
+            break;
+        }
+        if at_c >= at_d {
+            (b, d, at_d) = (d, c, at_c);
+            c = b - gold * (b - a);
+            let Some(x) = ball(c, budget)? else {
+                return Ok(None);
+            };
+            at_c = x;
+        } else {
+            (a, c, at_c) = (c, d, at_d);
+            d = a + gold * (b - a);
+            let Some(x) = ball(d, budget)? else {
+                return Ok(None);
+            };
+            at_d = x;
+        }
+    }
+    ball(0.5 * (a + b), budget)
 }
 
 /// The pin's `max_ball_over_side_edge` search: the largest `ball(t)` over `[a, b]`, from
