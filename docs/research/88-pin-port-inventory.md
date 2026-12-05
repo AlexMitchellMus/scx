@@ -34092,3 +34092,14 @@ sampled: none. solidcore bugs: none.
 - Pin tests: the pin has no test of `edge_is_curved` alone (it is reached through the roll-over tests already ported in `overflow.rs`); `ProofSupport::of` is reached through the pin's root-box test, already covered by scx's own proof tests. Removed: none.
 
 sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 6 as built (12-05): slit arcs, ledger notes
+
+Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledger only: no code changes.
+
+- **Slits written as rational arcs.** The pin's `meridian_slit` and `torus_slit` read any curve kind from 16 samples. scx reads a slit's edges in closed form (`slit::Ring::holds`), which takes only `Curve::Circle`. A slit edge written as a rational quadratic B-spline arc still builds. The edge read turns a rational spline that is exactly a circle into that circle's arc (`build.rs` edge, `geom::circle::circle_edge`, PF1123), before assembly. So the "non-circle edges wait Seamless" notes were stale for rational arcs. A spline slit that is no circle still waits Seamless.
+- **Ledger.**
+  - `crossing`, `seat_on_ruling` and `through_pole` -> replaced (`seam::crossing`/`crossings`, `band`, `Lifted::turns`).
+  - `spline_axis_in` -> ported: a spline closed in v alone is swapped to closed in u in `seam_face` (io slice 21), so its poles are v poles. Covered by the pin tests `a_spline_closed_in_v_without_a_seam_is_the_prism` and `a_spline_cone_closed_in_v_is_the_cone_to_its_apex`.
+  - `seam_edge`, `band_seam` and `add_seams` notes: partial only for the Revolved kind (slice 7). `complete_slits`, `meridian_slit` and `torus_slit` notes updated for rational arcs.
+- **Tests.** New in tp_step: `a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface`. It covers an arc round a ring torus's tube, one round its top, and part of a sphere's meridian, each with both senses. Volume within 1e-9, no findings. Removed: none.
+- Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none.
