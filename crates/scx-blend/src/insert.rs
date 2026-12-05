@@ -978,6 +978,10 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// `PF898`): the result's changes tell the faces merged and the edges joined by it, and a
 /// joined edge's faces name the ask its surviving edge was in.
 ///
+/// A read on the way whose refusal is taken as the pin takes it ([`crate::retried`]: RD13,
+/// RD14, RD15) is noted on the operation, and the result records it owing
+/// [`Owed::PinRetry`] (`scx_brep::op::record_owed`), its warnings joined to the report's.
+///
 /// Where rounds of both convexities meet ([`CornerEvent::Mixed`], row `BL11`) the blend is
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
 /// pass's corners of one convexity; the changes are the two passes' composed
@@ -1016,6 +1020,7 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let mark = cx.scratch.owed_mark();
     match blend_asked(body, asks, opts, cx) {
         // a corner refused at a vertex where a face beside an asked edge closes to a point:
         // that face is why (row `NG8`, the pin's `narrowed`)
@@ -1026,7 +1031,18 @@ pub fn blend_with(
             &mut cx.budget(),
             cx.stop,
         )?),
-        done => done,
+        // the retries the blend took on the way, as the pin takes them (`crate::retried`),
+        // recorded on its result
+        Ok(mut done) => {
+            if let Some(more) = record_owed(&mut done.done.body, cx.scratch, mark) {
+                let warnings = &mut done.done.report.warnings;
+                warnings.extend(more);
+                warnings.sort();
+                warnings.dedup();
+            }
+            Ok(done)
+        }
+        refused => refused,
     }
 }
 
@@ -1071,7 +1087,12 @@ fn blend_asked(
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
-    if let Some(kept) = crate::keep_features::ahead(body, asks, cx)? {
+    let kept = crate::keep_features::ahead(body, asks, cx)?;
+    if kept.retried.is_some() {
+        // a contact read took a refusal as none, as the pin takes it (RD11)
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    if let Some(kept) = kept.value {
         return crate::keep_features::blend_kept(body, asks, &kept, opts, cx);
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
@@ -1126,7 +1147,12 @@ fn blend_clean(
     // a contact past its support's split, read before the blend: blended with the split out
     // (rows `PF899`, `PF996`)
     let mut budget = cx.budget();
-    if let Some(on) = crate::split_support::ahead(body, asks, opts, &mut budget, cx)? {
+    let merged = crate::split_support::ahead(body, asks, opts, &mut budget, cx)?;
+    if merged.retried.is_some() {
+        // a contact read took a refusal as none, as the pin takes it (RD11)
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    if let Some(on) = merged.value {
         return crate::split_support::blend_merged(on, opts, &mut budget, cx);
     }
     // a closed face's own seam that ends at an asked edge's end where the end would be refused
@@ -1507,7 +1533,12 @@ fn turned_over_in_turns(
     let mut budget = cx.budget();
     let turns = crate::mixed::turned_over(body, asks, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
-    let Some(turns) = turns.map_err(InsertError::Plan)? else {
+    let turns = turns.map_err(InsertError::Plan)?;
+    if turns.retried.is_some() {
+        // a convexity read refused, taken as not sharp as the pin takes it (RD13)
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    let Some(turns) = turns.value else {
         return Ok(None);
     };
     in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
@@ -2981,6 +3012,10 @@ fn blend_metered(
     let plan =
         crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
     let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
+    if plan.retried().is_some() {
+        // a read of the plan took a refusal as the pin takes it (RD14, RD15)
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
     let routes = route(body, &plan, asks, opts);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put

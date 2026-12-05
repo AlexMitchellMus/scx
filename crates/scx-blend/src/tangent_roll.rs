@@ -66,6 +66,7 @@ use scx_surface::patch::Patch;
 
 use crate::chain::curve_of;
 use crate::plan::{Character, character};
+use crate::retried::Retried;
 use crate::{PlanError, Size, TraceError};
 
 /// A side of an asked edge that rolls over: the face it rolls off, the face beyond it rolls
@@ -111,6 +112,11 @@ pub(crate) struct Decided {
     /// rest were proved off their face all along in closed form ([`prismatic_off`],
     /// [`revolved_off`]).
     pub(crate) sampled: Vec<RolledOver>,
+    /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where a candidate far edge whose
+    /// foot distance does not invert was passed over and the nearest of the rest taken, as the
+    /// pin's `sharp_far_edge` skips a candidate whose test fails (`let Some(..) = probe(..)?
+    /// else { continue }`, RD15); `None` where none was.
+    pub(crate) retried: Option<Owed>,
 }
 
 /// The sides of edge `e`, rounded at `size`, that roll over (module docs); none where neither
@@ -178,9 +184,10 @@ pub(crate) fn decide(
         TraceError::Stopped => PlanError::Stopped,
         cause => PlanError::Read { edge: e, cause },
     };
-    let Some(contact) =
-        crate::trace::contact(body, e, size, section, tolerance, budget, stop).map_err(read_err)?
-    else {
+    let read =
+        crate::trace::contact(body, e, size, section, tolerance, budget, stop).map_err(read_err)?;
+    out.retried = out.retried.or(read.retried);
+    let Some(contact) = read.value else {
         return Ok(out);
     };
     for (k, f) in contact.faces.iter().enumerate() {
@@ -212,7 +219,11 @@ pub(crate) fn decide(
                 Ok(inv) => inv.foot().distance,
                 Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
                 Err(CurveError::Stopped) => return Err(PlanError::Stopped),
-                Err(_) => continue,
+                // the pin's own skip of a candidate whose test fails (RD15)
+                Err(_) => {
+                    out.retried = Some(Owed::PinRetry);
+                    continue;
+                }
             };
             if best.is_none_or(|(m, ..)| d < m) {
                 best = Some((d, x, b));
@@ -269,12 +280,12 @@ pub(crate) fn decide(
             Some(off) => Some(off),
             None => revolved_off(body, e, &contact, k, face, tolerance, budget, stop)?,
         };
-        let (off, sampled) = match proved {
-            Some(off) => (off, false),
-            None => (
-                off_all_along(body, e, size, section, tolerance, *f, budget, stop)?,
-                true,
-            ),
+        let (off, sampled) = if let Some(off) = proved {
+            (off, false)
+        } else {
+            let along = off_all_along(body, e, size, section, tolerance, *f, budget, stop)?;
+            out.retried = out.retried.or(along.retried);
+            (along.value, true)
         };
         if off {
             out.rolled.push(side);
@@ -319,14 +330,14 @@ fn off_all_along(
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
+) -> Result<Retried<bool>, PlanError> {
     let read_err = |cause: TraceError| match cause {
         TraceError::Exhausted(x) => PlanError::Exhausted(x),
         TraceError::Stopped => PlanError::Stopped,
         cause => PlanError::Read { edge: e, cause },
     };
     let (Some(face), Ok((_, [a, z]))) = (body.face(f), curve_of(body, e)) else {
-        return Ok(false);
+        return Ok(Retried::clean(false));
     };
     let at: Vec<Option<f64>> = (0..=SAMPLES)
         .filter(|&i| 2 * i != SAMPLES)
@@ -334,26 +345,30 @@ fn off_all_along(
         .collect();
     let mut off = true;
     let mut failed = None;
-    crate::trace::contacts_at(body, e, size, section, tolerance, &at, budget, stop, |c| {
-        let uv = c.and_then(|c| {
-            let k = c.faces.iter().position(|g| *g == f)?;
-            c.station.uv().get(k).copied()
-        });
-        off = match uv.map(|uv| crate::trace::side_on(face, uv, None)) {
-            Some(Ok(side)) => side == UvSide::Outside,
-            Some(Err(cause)) => {
-                failed = Some(cause);
-                false
-            }
-            None => false,
-        };
-        off
-    })
-    .map_err(read_err)?;
+    let retried =
+        crate::trace::contacts_at(body, e, size, section, tolerance, &at, budget, stop, |c| {
+            let uv = c.and_then(|c| {
+                let k = c.faces.iter().position(|g| *g == f)?;
+                c.station.uv().get(k).copied()
+            });
+            off = match uv.map(|uv| crate::trace::side_on(face, uv, None)) {
+                Some(Ok(side)) => side == UvSide::Outside,
+                Some(Err(cause)) => {
+                    failed = Some(cause);
+                    false
+                }
+                None => false,
+            };
+            off
+        })
+        .map_err(read_err)?;
     if let Some(cause) = failed {
         return Err(read_err(cause));
     }
-    Ok(off)
+    Ok(Retried {
+        value: off,
+        retried,
+    })
 }
 
 /// Whether the ball's contact on face `face`'s surface (foot `k` of `contact`, the section
@@ -1065,8 +1080,10 @@ mod tests {
                 &mut budget,
                 &stop,
             )
-            .unwrap()
             .unwrap();
+            // a rounded strip's contact reads with no refusal swallowed
+            assert_eq!(contact.retried, None);
+            let contact = contact.value.unwrap();
             // the strip: the plane y = 0
             let k = contact
                 .faces

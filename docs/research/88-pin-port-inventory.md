@@ -37755,6 +37755,7 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
 - retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
+
 ## bc-ends4 slice 1 as built (12-05): PF1210, the exact rim crossing in over_end_fit
 
 Branch `area-bc-ends4-1`. Pin: `blend_corner::end::largest_ball_ending_on_end_face` (#19454). The pin bisects the walk along `C` (the end face E crossing the support F) to the last point it reads on F, and takes that point as `C`'s end on F's rim. A point counts as on the rim within the zone of one of F's edges, so the end lies up to the zone past the rim, and a largest ball at the rim names a fit up to a third of the zone too large (0.4900033 for 0.49 on the tiles' corner arcs).
@@ -37908,3 +37909,50 @@ Sampled: none. Retries: none (the route is chosen from the surface's kind; the d
 - sampled: none new. retries: faceface.rs `crossing_runs` undecided-gap arm, ScxRetry (PF1223),
   now recorded on the result (was a comment). slow-downs: none on paths with no undecided
   window (one mutex insert on that arm only).
+
+## retry-audit3 slice 2 as built (12-05): scx-blend's pin swallows recorded on the blend's result (RD11, RD13-RD16)
+
+Each of these reads takes a refusal on the way as "none" (or "not sharp"), as the pin writes
+it (twins in coord's retry audit). None had a `cx`, so a new `scx_blend::retried::Retried<T>`
+carries the value and the proof owed up to the nearest caller with one, which notes
+`cx.scratch.owe(Owed::PinRetry, None)`; `blend_with` now takes an owed mark at its start and
+records the notes on its result at its finish (`record_owed`, warnings joined to the report),
+so every blend route carries them (carry_on and full_round_in_turns keep settling their own).
+
+- RD11 `trace::contacts_at` / `trace::contact` (a station whose ask or run is refused reads as
+  none; pin `tangent_rollover::sides_wholly_off` / `ball_section_at` -> `None`): the flag
+  rides `Retried`; callers `tangent_roll::decide` and `off_all_along` (-> `Decided::retried`),
+  `split_support::ahead` / `past` and `keep_features::ahead` (noted in `blend_asked` and `blend_clean`
+  before the merge / keep decision, whatever it decides).
+  A foot outside its face (`TraceError::StartsOutside`) is a decided none and owes nothing: the
+  first CI run tagged it, and basin_walls' two NURBS-wall cases (certified bodies) caught it.
+- RD13 `mixed::turned_over` (a convexity read refused reads as not sharp; pin
+  `turned_over_second`, `Ok(None) | Err(_) => return Ok(None)`): `Retried`, noted in
+  `turned_over_in_turns` whether or not turns are found.
+- RD14 `stand_in::recognised` (a recognition refused reads as no quadric; pin
+  `is_nurb_surface_sphere_on` / `_torus_on`, `Ok(None) | Err(_) => {}`; the pin propagates its
+  plane/cylinder/cone recognisers' refusals, but scx's one recogniser cannot tell which kind
+  refused): `of_edges` -> `Plan::retried`.
+- RD15 `tangent_roll::decide` (a far-edge candidate whose foot does not invert is skipped; pin
+  `sharp_far_edge`, `let Some(..) = probe(..)? else { continue }`): `Decided::retried` ->
+  `Plan::retried`.
+- RD16 `wedge::narrowest` (a link whose narrowest-station search refuses keeps its middle's
+  wedge; pin `two_offsets::narrowest_wedge`, `Err(_) => return Ok(None)`): `wedge::unfold`
+  returns `Retried`; `Trace::retried` (and `FirstAsk::ask` for contacts and
+  `first_link_off`, which feeds `plan_body`). `Plan::retried` answers its own or any chain
+  trace's; `blend_once` notes it once per plan it builds from.
+- Ruled not retries (no tag): RD9 `geom::passes_over` / `least_over_end` (a failed End fit
+  judgement is skipped only while naming the least fit of a refusal already made; the result
+  is a refusal either way, so no result can owe it). RD12 `fit::smooth` likewise: it is only
+  reached through `largest_size_on_its_faces` <- `edge_fit` <- `faces_fit`, whose five callers
+  are all on refusal paths of `blend_sized` (choosing which refusal to name), as is
+  `edge_fit`'s own swallow of `tangent_roll::decide`.
+- Tests: scx-blend `stand_in::tests::a_refused_recognition_is_no_quadric_owing_the_pin_retry`
+  (an extent the domain does not hold: no quadric, owes PinRetry), the twisted-net test now
+  asserts a refutation owes nothing, and `tangent_roll` `prismatic` test asserts a strip's
+  contact owes nothing. RD11/13/15/16's refusal arms have no constructed case (test-gaps).
+- sampled: none new. retries: RD11 trace.rs contacts_at, RD13 mixed.rs turned_over, RD14
+  stand_in.rs recognised, RD15 tangent_roll.rs decide, RD16 wedge.rs narrowest, all
+  Owed::PinRetry, now recorded on the blend's result (they were untagged). No new retry.
+  slow-downs: none added on paths that swallow nothing (an Option carried up); a blend that
+  notes one copies its edge table once if shared.
