@@ -192,6 +192,21 @@ impl Frame {
         Some(Self { origin, x, z })
     }
 
+    /// The frame at `origin` with axis `z`, its x axis toward the first of `hints` that does
+    /// not lie along `z`: the hint is chosen from the directions alone, before the frame is
+    /// built, by the test [`Frame::new`] makes, so the frame is the one `Frame::new` gives
+    /// for that hint. Callers list their own reference first and the world axes after it,
+    /// for an axis that may run along the reference. `None` when `origin` is not finite,
+    /// `z` has no direction, or every hint lies along `z`.
+    #[must_use]
+    pub fn toward_first(origin: Point3, z: Vec3, hints: &[Vec3]) -> Option<Self> {
+        if !origin.is_finite() {
+            return None;
+        }
+        let [z, x, _] = hints.iter().find_map(|&h| z.unit_ortho_toward(h))?;
+        Some(Self { origin, x, z })
+    }
+
     /// The frame at `origin` with axis `z` and its y axis along the part of `y_hint` square
     /// to `z` (the pin's `Transform::frame_axes`, #22066): `z` and `y_hint` are made unit
     /// first, at any finite length (nothing is squared before it is scaled), `x` is the unit
@@ -849,5 +864,36 @@ mod tests {
         }
         check(d * 1e300, d, Vec3::new(1e300, 0.0, 0.0));
         check(d * 1e-300, d, Vec3::new(0.0, 0.0, 1e-300));
+    }
+
+    #[test]
+    fn toward_first_takes_the_first_hint_off_the_axis_as_new_would() {
+        let o = Point3::new(1.0, 2.0, 3.0);
+        let hints = [Vec3::X, Vec3::Y, Vec3::Z];
+        // The first hint off the axis is taken, and the frame is `new`'s for it, bit for bit.
+        assert_eq!(
+            Frame::toward_first(o, Vec3::Z, &hints),
+            Frame::new(o, Vec3::Z, Vec3::X)
+        );
+        let tilted = Vec3::X * -2.0;
+        assert_eq!(
+            Frame::toward_first(o, tilted, &hints),
+            Frame::new(o, tilted, Vec3::Y)
+        );
+        assert_eq!(
+            Frame::toward_first(o, Vec3::Y * -3.0, &[Vec3::Y, Vec3::Y, Vec3::Z]),
+            Frame::new(o, Vec3::Y * -3.0, Vec3::Z)
+        );
+        // An axis along every hint, no axis, no hints or an origin not finite: no frame.
+        assert_eq!(
+            Frame::toward_first(o, Vec3::X, &[Vec3::X, Vec3::X * -1.0]),
+            None
+        );
+        assert_eq!(Frame::toward_first(o, Vec3::ZERO, &hints), None);
+        assert_eq!(Frame::toward_first(o, Vec3::Z, &[]), None);
+        assert_eq!(
+            Frame::toward_first(Point3::new(f64::NAN, 0.0, 0.0), Vec3::Z, &hints),
+            None
+        );
     }
 }
