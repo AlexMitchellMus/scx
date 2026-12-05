@@ -33575,3 +33575,42 @@ The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and
 - `create_sweep_scale_traced` stays partial (`scx_paths::path_sweep::sweep_point_path`, Sampled PathSkin): its certified frame and skin bounds are still owed.
 
 No code changes, no tests. sampled: none. solidcore bugs: none.
+
+## ssi2 port slice 1 as built (12-05): the 17118 wedge w1 as one certified curve (PF1093)
+
+**Geometry (exact, from the 17118 difftest model).** w1 is the r5 wedge cylinder (face 3) against the r1 groove cylinder (face 22). The axes are 12.94 degrees apart, and their common perpendicular is 4.000000000000096 long, `5 - 1`, so the groove touches the inside of the wedge's cylinder at one point. That point, the foot of the common perpendicular, is P = (9.629114587455655, 1.0925400611221887, 15.89297206540153). It lies on the wedge's u-max rim to 9e-14 in u, and on the groove's seam, `u = 0 = 2 pi`, at v 12.576561704696001. The earlier handoff said "6.4e-5 outside the extent". That was from rounded frames, and it is withdrawn.
+
+At P the intersection has a crossing node. Inside both extents, two curves run from P to the groove's v-max rim and end there 0.0126 mm apart, about 150 coincidences. P to that rim is about 0.051 mm. Between the curves lies a sliver where the surfaces are within the coincidence of each other: the lens bound proves the depth is at most the coincidence, which is 4e-5 here. The bound is `s g + c W^k > 0`, where `c` is the piece's coincidence in field units (3.2e-4 and 3.4e-4 for the two pieces, for the groove's implicit). One curve stands for that whole sliver. That is the SS4 thin-lens claim for a lens that the rims cut open, and it is how the pin answers it, with one curve.
+
+**Rule 1 (zeros.rs `crossed`, used by `runs_along_the_rim`).** The groove's v-max rim edge had its field within the coincidence and not monotone, so its square was refused (AlongRim, research 73 §19). Rule 1 applies to an edge that `rim_span` does not answer:
+- The edge's coefficients are cut by halving.
+- Each piece must be proved one of two things, with every sign past the pieces' rounding (`casteljau_err` over two restrictions):
+  - signed, so it has no zero;
+  - strictly monotone with its ends signed apart, so it has one simple zero.
+- Any two pieces that hold a zero must be more than the coincidence apart in space. The space bound is the square's side × the cell's side × the bound of the partial.
+- An edge that passes is crossed, not run along, and the square is classified as usual.
+- A piece no longer than a quarter of the coincidence that is still unproved fails the proof, and the refusal stays. This covers a double zero, zeros closer than the coincidence, a field that is zero all along the edge, and a zero exactly at a halving point.
+- `runs_along_the_rim` now tries `rim_span` before `crossed`, so an edge answered as a rim span stays answered that way.
+
+**Rule 2 (field.rs `lens_node`/`merge_lens`, lens.rs `open_lens`).** With rule 1 the field path gives:
+- a crossing node 7e-6 from P;
+- the branch Rim(B) to node;
+- a stub from the node to Rim(A), 1.2e-6 long;
+- the branch Rim(A) to Rim(B).
+
+The open-lens rule matches this shape: a crossing node whose only two branch ends run on to rims, plus exactly one branch rim to rim across the same two rims. It is answered by the rim-to-rim branch alone when the closed-loop proof (`one`, plain tiling) holds over the three branches' net-uv vertex box with its margin, clipped to the extent. The proof checks:
+- (i) `s g + c W^k > 0` over every square of that region, with the same sign at its corners;
+- (ii) no other branch or touch meets the region;
+- (iii) the kept branch's ends are rim ends, which is what the topology takes.
+
+The two branches at the node and the node are dropped, and node indices are renumbered. An unproved lens keeps every curve. The coordinator ruled that "the dropped run lies within the coincidence of the kept curve" cannot hold for a sliver 150 coincidences wide, so (i)-(iii) stand in its place. Keeping the rim-to-rim branch avoids a curve join with a 1.2e-6 kinked stub.
+
+**Result.** w1 with the wedge first is one branch, Rim(A) to Rim(B), from 1.6e-6 off P to the groove's rim, `ToIntersection` 3.53e-5, owed None, in 0.03 s.
+
+**Left (PF1148).** With the groove first, the field side is the groove: `field_side` breaks a cost tie towards the first operand. The node P then lies on the net side's rim. The rim edge has a double zero at P, so rule 1 correctly fails. A short zero cluster taken as a point gets past the rim, but the trace then stalls at the floor at the node. PF1148 covers the node on the net side's rim and an order-independent tie-break.
+
+**Tests.**
+- scx-ssi `tests/wedge.rs` `w1_is_one_certified_curve`: one certified rim-to-rim curve from P to the groove's rim, wedge first.
+- `general::zeros::tests::rim_edge_crossed_only_at_simple_zeros_apart`: two simple zeros apart are crossed at seven scales, closer than the coincidence they are not, a double zero is not, a signed edge is, a zero edge is not.
+
+sampled: none. solidcore bugs: none.
