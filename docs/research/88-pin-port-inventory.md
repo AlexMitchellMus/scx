@@ -25106,3 +25106,13 @@ Docs only, 3 `brep::p3` keys. These are the fork's cleanups after a Boolean, whi
   - The guard refuses a solid sliver thinner than the resolution and passes a void one.
 - `collapse_zero_area_two_edge_faces_among` (the heal's caller) is replaced by `scx_repair::sliver::slivers`, the heal's certified sliver collapse.
 - `regroup_split_region` stays partial. A bounded region whose shell splits stays one region in scx, where the pin regroups the parts into regions of their own by ray nesting (scx_local::remove module docs).
+
+## surface port slice 15 as built (12-05)
+
+**Sphere seam start, not needed.** The pin's `Sphere::seam_start_axes` turns a whole circle of a cone or cylinder on a sphere closed about its axis so that the circle starts where it crosses the sphere's seam. At the pin a whole circle is one edge from its start round to it, so a start off the seam put a vertex of its own on the face's rim (part of tangency-labs/solidcore#3305). scx's Boolean makes a vertex only where an intersection curve crosses a face's boundary, so the circle's own start is no vertex.
+- Checked on a ball bored along `x` through its centre, with the bore's frame turned three ways. In the union, the common part and the difference, every vertex lies on the ball's seam or the bore's seam. The circle's start (on the bore's seam) is a vertex only because the bore's seam edge crosses there.
+- The same port in `scx_ssi::analytic::coaxial` (the circle turned to start on the sphere's seam) was tried and changed no count, so it was not kept.
+
+**Rows.** `Sphere::seam_start_axes` not needed.
+
+**Tests.** `crates/scx-boolean/tests/seam_start.rs`: a ball bored across its seam has vertices on the seams only.
