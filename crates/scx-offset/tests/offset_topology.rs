@@ -260,17 +260,16 @@ fn a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body() {
     }
 }
 
-/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z - x = 29`: a
-/// lens face of a line on the top and an ellipse arc on the cylinder.
-fn rim_cut() -> Brep {
+/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z ∓ x = 29`
+/// (`side` the sign of `x` at the cut): a lens face of a line on the top and an ellipse arc
+/// on the cylinder, which at `+x` the cylinder's seam splits.
+fn rim_cut_at(side: f64) -> Brep {
     let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    // Across the rim away from the cylinder's seam (at `+x`), which the lens then does not
-    // cut.
-    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let corner = Point3::new(-14.5, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
+    let n = Vec3::new(side, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, -side) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(14.5 * side, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
     let cutter = scx_make::block(
         &Frame::new(corner, n, u).unwrap(),
         [mm(100.0), mm(100.0), mm(50.0)],
@@ -281,6 +280,11 @@ fn rim_cut() -> Brep {
     with_cx(|cx| scx_boolean::boolean(&cylinder, &cutter, scx_boolean::BooleanOp::Subtract, cx))
         .unwrap()
         .body
+}
+
+/// [`rim_cut_at`] away from the cylinder's seam.
+fn rim_cut() -> Brep {
+    rim_cut_at(-1.0)
 }
 
 /// The rim-cut cylinder moved in by `d` past `1 / (2 - √2)`: the lens's offset plane
@@ -299,6 +303,55 @@ fn a_rim_cut_lens_moved_in_past_its_offset_goes() {
         let done = offset(&b, &all(&faces, -d), want);
         assert_eq!(done.faces().len(), 3);
     }
+}
+
+/// The lens across the cylinder's seam (three edges, the seam's vertex inside its run on
+/// the cylinder) goes the same way.
+#[test]
+fn a_rim_cut_lens_across_the_seam_moved_in_past_its_offset_goes() {
+    let b = rim_cut_at(1.0);
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [1.8, 2.0, 3.0] {
+        let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+}
+
+/// The cylinder with its top rim cut at both `-x` and `+x` ([`rim_cut_at`]), two lenses, the
+/// one at `+x` across the seam.
+fn rim_cut_twice() -> Brep {
+    let once = rim_cut_at(-1.0);
+    let other = rim_cut_at(1.0);
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    // The `+x` cut is the cylinder less `rim_cut_at(1.0)`, taken off the `-x` one.
+    let cut =
+        with_cx(|cx| scx_boolean::boolean(&cylinder, &other, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    with_cx(|cx| scx_boolean::boolean(&once, &cut, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// Both lenses go at once: each moved in past `1 / (2 - √2)`, the offset is the cylinder of
+/// radius `10 - d` and height `20 - 2d`, three faces. Short of it both stay, five faces.
+#[test]
+fn two_rim_cut_lenses_moved_in_past_their_offsets_go() {
+    let b = rim_cut_twice();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 5);
+    for d in [1.8, 3.0] {
+        let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+    let done = off(&b, &all(&faces, -1.0)).unwrap();
+    assert_eq!(done.body.faces().len(), 5);
+    assert_eq!(class(&done.body), Class::Solid);
 }
 
 /// Short of that the lens's offset is a face of the result, by the face-by-face offset, as
