@@ -36969,3 +36969,31 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+## blend-exec9 port slice 3 as built (12-05): an irregular ball on a non-quadric face where no station is found (refuse_irregular_balls, PF117 #25646)
+
+**refuse_irregular_balls: stays partial.** The pin traces every solver, then judges each ball by `BallIsRegular` (the
+focal test: a support curving toward the ball tighter than its offset) and refuses the least such radius as `NoRoom`, its
+fit that radius less the fit margin. On #25646's leaning slot (the loft of a slot 9 wide moved 98.67 along x over 40 up)
+the top end arc's wall is an oblique cylinder whose tip radius across its rulings is 4.5 sin^2 = 0.635158. scx found no
+first station there (`Station Undecided`, the wall's offset folds) and so could not judge any ball. scx's first-station
+refusal already named a ball wider than a quadric face by definition (`wider_than_a_face`, the pin's
+`ball_wider_than_a_face_along_the_edge`); for any other face it now reads that face's largest curvature toward the ball at
+the edge's point (the reading's uv, where the station was asked; `curvature_toward`, the pin's
+`sm_LargestCurvatureTowardBall`) and names `TooTight` with one over it where `1 - r k` is below the focal margin. The
+leaning slot's arc at 2, 1.5, 1.2, 0.8 and 0.7 is refused naming 0.6351576204063241 (closed form 0.6351576204063228). It is
+a refusal naming a cause, after a failure that already refuses, not a second method: no other build is tried. Differs from
+the pin: scx names the face's limit itself, as its other `TooTight` refusals do; the pin names it less its fit margin. Its
+limit is the face's at the station only: a face curving tighter elsewhere refuses the named size again at its own stations
+(march_run's focal test).
+
+Left (PF117 Open): the size below the tip does not build: the arc alone stops at its tangent end, `Trace Undecided`
+against the side line, at every size tried (0.3 to 0.625). The pin's test's build half is kept as its own ignored test,
+`a_round_on_a_leaning_slot_s_end_arc_builds_below_the_tip_radius`.
+
+Tests: `pin_move_pm1_8c::a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius` un-ignored (now the refusal half:
+TooTight within 1e-9 of the closed form; was TooLarge within 0.02 below, ignored), the build half split out, ignored.
+
+retries: none (a refusal's cause read after the station fails; no second method). slow-downs: one curvature reading per
+non-quadric support on the first-station refusal path only; case-cost in the slice report. sampled: none (the curvature
+is read from the surface's jet at one point; it names a refusal, it certifies nothing built). solidcore bugs: none.
+
