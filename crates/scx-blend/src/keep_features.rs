@@ -28,21 +28,34 @@
 //! the Boolean's; none is written twice.
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
-//! an asked straight edge between two planes, convex, of one size (not a law); on each of its
-//! faces, a loop holding no asked edge whose rim edges are all concave (a boss) or all convex
-//! (a cut), its faces cut off from the rest of the body by the rim; the footprint, of lines and
-//! circles, lies along the edge strictly between its ends and strictly between the edge and the
-//! line of the ball's contact on that face ([`crate::trace::contact`] at the edge's middle). A
-//! boss's walls must keep inside its footprint's column: planes and cylinders along the normal,
-//! cones about it narrowing away from the face, capped by planes square to it. Anything else
-//! (a footprint astride the contact line, a curved edge, a leaning or overhanging boss) takes
-//! the blend as it is, which refuses a footprint in the band as [`InsertError::Consumed`].
+//! an asked edge of one size (not a law), either straight between two planes or a closed
+//! circle on a plane square to its axis whose other face turns about that axis (a rim); on
+//! each of its planar faces, a loop holding no asked edge whose rim edges are all concave (a
+//! boss) or all convex (a cut), its faces cut off from the rest of the body by the rim; the
+//! footprint, of lines and circles, lies strictly inside the band: for a straight edge along
+//! it strictly between its ends and between the edge and the line of the ball's contact on
+//! that face, for a rim strictly between the edge's circle and the circle of the contact
+//! ([`crate::trace::contact`] at the edge). A boss's walls must keep inside its
+//! footprint's column: planes and cylinders along the normal, cones about it narrowing away
+//! from the face, capped by planes square to it. Anything else (a footprint astride the
+//! contact line, a curved support, a leaning or overhanging boss) takes the blend as it is,
+//! which refuses a footprint in the band as [`InsertError::Consumed`].
+//!
+//! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
+//! stands through the round, `R ∪ (B ∩ C)` as above, where the boss's top is clear of the fill
+//! over all its footprint (above the chord between the round's contacts at the footprint's
+//! nearest point to the edge, on a straight round). A boss the fill covers in part, and a cut
+//! under the fill, have no one answer (the ball rolled over the boss, a closed cavity, or
+//! filled as the pin fills a cut) and keep the refusal.
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
 //! its footprint's column at any lean and is kept here, the column under the footprint as for
 //! an upright boss. That refusal is the tolerance cap of the pin's normal test, not a limit of
-//! the result.
+//! the result. On a rim the pin keeps a hole but loses its void (its volume is the round's
+//! without the hole) and refuses a boss (`RoundNotSewn`); in a concave round's band it loses
+//! a boss standing through the fill. Here each is its closed form (the tests in
+//! `tests/keep_features.rs`).
 
 use std::collections::BTreeSet;
 
@@ -154,9 +167,6 @@ pub(crate) fn ahead(
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
-            let Some((_, dir)) = line_of(curve, *interval, 1e-3 * zone) else {
-                continue;
-            };
             let fins: Vec<_> = e.fins().collect();
             let &[fa, fb] = fins.as_slice() else { continue };
             if fa.face == fb.face {
@@ -168,7 +178,8 @@ pub(crate) fn ahead(
                     _ => None,
                 })
             };
-            let (Some(_), Some(_)) = (plane(fa.face), plane(fb.face)) else {
+            let Some(along) = Along::of(body, e.ends(), curve, *interval, [fa.face, fb.face])
+            else {
                 continue;
             };
             // the cheap test first: a loop on a face of the edge that holds no asked edge
@@ -182,11 +193,41 @@ pub(crate) fn ahead(
                 continue;
             }
             let size = ask.size.scale().mm();
-            if crate::plan::character(body, edge, size, &mut budget, cx.stop)
-                .map_err(InsertError::Plan)?
-                != Character::Sharp(Bend::Convex)
-            {
+            // a concave round only adds material: a boss in its band stands through it, and a
+            // cut under it has no one answer (module docs), so only bosses are kept there
+            let Character::Sharp(bend) =
+                crate::plan::character(body, edge, size, &mut budget, cx.stop)
+                    .map_err(InsertError::Plan)?
+            else {
                 continue;
+            };
+            // so a concave edge reads its contact only with a loop whose first rim edge is
+            // concave (a boss's) on a face of the edge: a cut keeps main's cost to its refusal
+            if bend == Bend::Concave {
+                let mut boss_loop = false;
+                for f in [fa.face, fb.face] {
+                    let Some(face) = body.face(f) else { continue };
+                    for l in face.loops() {
+                        if boss_loop || l.uses().any(|u| asked.contains(&u.edge().id())) {
+                            continue;
+                        }
+                        let Some(first) = l.uses().next() else {
+                            continue;
+                        };
+                        boss_loop = crate::plan::character(
+                            body,
+                            first.edge().id(),
+                            size,
+                            &mut budget,
+                            cx.stop,
+                        )
+                        .map_err(InsertError::Plan)?
+                            == Character::Sharp(Bend::Concave);
+                    }
+                }
+                if !boss_loop {
+                    continue;
+                }
             }
             let read = crate::trace::contact(
                 body,
@@ -211,7 +252,10 @@ pub(crate) fn ahead(
                 let Some(normal) = plane(support).map(|f| Vec3::from(f.z())) else {
                     continue;
                 };
-                let band = Band::new(a, b, dir, foot);
+                let band = match along {
+                    Along::Line(dir) => Band::strip(a, b, dir, foot),
+                    Along::Ring { centre, axis } => Band::ring(centre, axis, a, foot),
+                };
                 let Some(face) = body.face(support) else {
                     continue;
                 };
@@ -238,6 +282,11 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
+                    if bend == Bend::Concave
+                        && !clears_fill(body, &feature, &band, &contact, k, rim.as_slice())
+                    {
+                        continue;
+                    }
                     if feature.faces.iter().any(|f| taken.contains(f)) {
                         continue;
                     }
@@ -250,29 +299,176 @@ pub(crate) fn ahead(
     Ok((!features.is_empty()).then_some(Kept { features }))
 }
 
-/// The strip of a planar support a straight round takes: from the edge's line to the line of
-/// the ball's contact, between the edge's ends.
-struct Band {
-    /// A point of the edge's line.
-    at: Point3,
-    /// Along the edge.
-    dir: Vec3,
-    /// Into the face, square to the edge.
-    into: Vec3,
-    /// The edge's ends along `dir`.
-    ends: [f64; 2],
-    /// The contact line's distance from the edge.
-    width: f64,
+/// Whether boss `feature` in the band of a concave straight round stands clear of the round's
+/// fill over all its footprint (module docs): its top, at its lowest, above the chord from the
+/// contact `k` on its support to the other contact, at the footprint's nearest point to the
+/// edge. The fill lies under that chord (the round's arc bulges towards the corner, a chamfer's
+/// is the chord), so the boss's top is out of the fill; `false` for a cut, a ring, or a boss
+/// whose top is not found.
+fn clears_fill(
+    body: &Brep,
+    feature: &Feature,
+    band: &Band,
+    contact: &crate::trace::Contact,
+    k: usize,
+    rim: &[scx_brep::EdgeId],
+) -> bool {
+    let Some((frame, _, footbox)) = &feature.column else {
+        return false;
+    };
+    let Band::Strip {
+        at, into, width, ..
+    } = *band
+    else {
+        return false;
+    };
+    if k > 1 || width <= 0.0 {
+        return false;
+    }
+    let feet = contact.station.feet();
+    let (Some(&foot), Some(&other)) = (feet.get(k), feet.get(1 - k)) else {
+        return false;
+    };
+    let up: Vec3 = frame.z().into();
+    let o = frame.origin();
+    let rise = (other - foot).dot(up).abs();
+    let near = corners(*footbox)
+        .into_iter()
+        .map(|c| (c - at).dot(into))
+        .fold(f64::INFINITY, f64::min)
+        .max(0.0);
+    let chord = rise * (1.0 - near / width).max(0.0);
+    // the boss's top: its faces off the rim, each no lower than its box's lowest corner
+    let rims: BTreeSet<_> = rim.iter().copied().collect();
+    let top = feature
+        .faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .filter(|f| f.uses().all(|u| !rims.contains(&u.edge().id())))
+        .filter_map(scx_brep::Face::bounding_box)
+        .map(|b| {
+            corners(b)
+                .into_iter()
+                .map(|c| (c - o).dot(up))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(f64::INFINITY, f64::min);
+    top.is_finite() && top > chord + body.resolution().zone().mm()
+}
+
+/// How an asked edge runs, where this module reads its band ([`ahead`]).
+#[derive(Clone, Copy)]
+enum Along {
+    /// A straight edge between two planes: its direction.
+    Line(Vec3),
+    /// A closed circle on a plane square to its axis, its other face turning about that axis
+    /// (a rim): the round is the same in every section, so its contact on the plane is a
+    /// circle about the axis.
+    Ring {
+        /// The circle's centre.
+        centre: Point3,
+        /// Its axis.
+        axis: Vec3,
+    },
+}
+
+impl Along {
+    /// How the edge of `ends` along `curve` over `interval`, between `faces`, runs; `None`
+    /// for any other edge.
+    fn of(
+        body: &Brep,
+        ends: [scx_brep::VertexId; 2],
+        curve: &Curve,
+        interval: scx_num::extent1d::Extent1d,
+        faces: [FaceId; 2],
+    ) -> Option<Self> {
+        let zone = body.resolution().zone().mm();
+        let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+        let [sa, sb] = faces.map(surface);
+        let (sa, sb) = (sa?, sb?);
+        if let Some((_, dir)) = line_of(curve, interval, 1e-3 * zone) {
+            return matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)))
+                .then_some(Self::Line(dir));
+        }
+        let Curve::Circle(c) = curve else {
+            return None;
+        };
+        if ends[0] != ends[1] {
+            return None;
+        }
+        let (centre, z) = (c.frame().origin(), c.frame().z());
+        let axis = Vec3::from(z);
+        let radius = c.radius().mm();
+        // a plane square to the axis on one side, a surface about the axis on the other
+        let square = |s: &Surface| match s {
+            Surface::Plane(p) => Vec3::from(p.frame().z()).cross(axis).length() <= zone / radius,
+            _ => false,
+        };
+        let about = |s: &Surface| {
+            scx_surface::turns_about(s, centre, z, Length::from_mm(zone), Length::from_mm(radius))
+        };
+        ((square(sa) && about(sb)) || (square(sb) && about(sa)))
+            .then_some(Self::Ring { centre, axis })
+    }
+}
+
+/// The part of a planar support a round takes (its band).
+enum Band {
+    /// A straight round's: from the edge's line to the line of the ball's contact, between
+    /// the edge's ends.
+    Strip {
+        /// A point of the edge's line.
+        at: Point3,
+        /// Along the edge.
+        dir: Vec3,
+        /// Into the face, square to the edge.
+        into: Vec3,
+        /// The edge's ends along `dir`.
+        ends: [f64; 2],
+        /// The contact line's distance from the edge.
+        width: f64,
+    },
+    /// A rim round's: the ring between the edge's circle and the circle of the ball's
+    /// contact.
+    Ring {
+        /// The circles' centre.
+        centre: Point3,
+        /// Their axis.
+        axis: Vec3,
+        /// A direction square to the axis.
+        x: Vec3,
+        /// The ring's inner and outer radius.
+        radii: [f64; 2],
+    },
+}
+
+/// What a footprint reaches, in its band's measures: for a strip, along and across it; for a
+/// ring, its least and greatest distance from the axis (`across` unused).
+struct Reach {
+    along: [f64; 2],
+    across: [f64; 2],
+}
+
+impl Reach {
+    const NONE: Self = Self {
+        along: [f64::INFINITY, f64::NEG_INFINITY],
+        across: [f64::INFINITY, f64::NEG_INFINITY],
+    };
+}
+
+/// `span` grown to hold `lo..hi`.
+fn grow(span: &mut [f64; 2], lo: f64, hi: f64) {
+    *span = [span[0].min(lo), span[1].max(hi)];
 }
 
 impl Band {
-    fn new(a: Point3, b: Point3, dir: Vec3, foot: Point3) -> Self {
+    fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3) -> Self {
         let w = foot - a;
         let across = w - dir * w.dot(dir);
         let width = across.length();
         let into = if width > 0.0 { across / width } else { across };
         let (s, t) = (0.0_f64, (b - a).dot(dir));
-        Self {
+        Self::Strip {
             at: a,
             dir,
             into,
@@ -281,12 +477,89 @@ impl Band {
         }
     }
 
-    /// Whether the box of points `[along, across]` lies strictly inside, by more than `zone`.
-    fn holds(&self, along: [f64; 2], across: [f64; 2], zone: f64) -> bool {
-        along[0] > self.ends[0] + zone
-            && along[1] < self.ends[1] - zone
-            && across[0] > zone
-            && across[1] < self.width - zone
+    /// The ring about `axis` through `centre`, between the circle through `on` and the one
+    /// through `foot`.
+    fn ring(centre: Point3, axis: Vec3, on: Point3, foot: Point3) -> Self {
+        let off = |p: Point3| {
+            let w = p - centre;
+            w - axis * w.dot(axis)
+        };
+        let (edge, contact) = (off(on), off(foot).length());
+        let r = edge.length();
+        let x = if r > 0.0 { edge / r } else { edge };
+        Self::Ring {
+            centre,
+            axis,
+            x,
+            radii: [r.min(contact), r.max(contact)],
+        }
+    }
+
+    /// A point of the support where the footprint's frame stands, and that frame's x.
+    fn frame_at(&self) -> (Point3, Vec3) {
+        match *self {
+            Self::Strip { at, dir, .. } => (at, dir),
+            Self::Ring { centre, x, .. } => (centre, x),
+        }
+    }
+
+    /// `reach` grown by the segment `p`..`q` (in the support).
+    fn line(&self, p: Point3, q: Point3, reach: &mut Reach) {
+        match *self {
+            Self::Strip { at, dir, into, .. } => {
+                for v in [p, q] {
+                    let (s, t) = ((v - at).dot(dir), (v - at).dot(into));
+                    grow(&mut reach.along, s, s);
+                    grow(&mut reach.across, t, t);
+                }
+            }
+            Self::Ring { centre, axis, .. } => {
+                let off = |v: Point3| {
+                    let w = v - centre;
+                    w - axis * w.dot(axis)
+                };
+                let (a, b) = (off(p), off(q));
+                let d = b - a;
+                let len2 = d.dot(d);
+                let t = if len2 > 0.0 {
+                    (-a.dot(d) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let near = (a + d * t).length();
+                grow(&mut reach.along, near, a.length().max(b.length()));
+            }
+        }
+    }
+
+    /// `reach` grown by the disc of radius `r` about `c` (in the support).
+    fn disc(&self, c: Point3, r: f64, reach: &mut Reach) {
+        match *self {
+            Self::Strip { at, dir, into, .. } => {
+                let (s, t) = ((c - at).dot(dir), (c - at).dot(into));
+                grow(&mut reach.along, s - r, s + r);
+                grow(&mut reach.across, t - r, t + r);
+            }
+            Self::Ring { centre, axis, .. } => {
+                let w = c - centre;
+                let d = (w - axis * w.dot(axis)).length();
+                grow(&mut reach.along, (d - r).max(0.0), d + r);
+            }
+        }
+    }
+
+    /// Whether `reach` lies strictly inside, by more than `zone`.
+    fn holds(&self, reach: &Reach, zone: f64) -> bool {
+        let (along, across) = (reach.along, reach.across);
+        match *self {
+            Self::Strip { ends, width, .. } => {
+                along[0] > ends[0] + zone
+                    && along[1] < ends[1] - zone
+                    && across[0] > zone
+                    && across[1] < width - zone
+            }
+            Self::Ring { radii, .. } => along[0] > radii[0] + zone && along[1] < radii[1] - zone,
+        }
     }
 }
 
@@ -299,18 +572,11 @@ fn footprint(
     normal: Vec3,
     zone: f64,
 ) -> Option<(Frame, Vec<Segment>, Extent3d)> {
-    let frame = Frame::new(band.at, normal, band.dir)?;
+    let (at, x_dir) = band.frame_at();
+    let frame = Frame::new(at, normal, x_dir)?;
     let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
-    let local = |p: Point3| Point2::new((p - band.at).dot(x), (p - band.at).dot(y));
-    let (mut along, mut across) = (
-        [f64::INFINITY, f64::NEG_INFINITY],
-        [f64::INFINITY, f64::NEG_INFINITY],
-    );
-    let mut grow = |p: Point3, r: f64| {
-        let (s, t) = ((p - band.at).dot(band.dir), (p - band.at).dot(band.into));
-        along = [along[0].min(s - r), along[1].max(s + r)];
-        across = [across[0].min(t - r), across[1].max(t + r)];
-    };
+    let local = |p: Point3| Point2::new((p - at).dot(x), (p - at).dot(y));
+    let mut reach = Reach::NONE;
     let mut segs = Vec::new();
     let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     for u in l.uses() {
@@ -322,8 +588,7 @@ fn footprint(
         boxed.add_extent(edge.bounding_box()?);
         match curve {
             Curve::Line(_) => {
-                grow(p, 0.0);
-                grow(q, 0.0);
+                band.line(p, q, &mut reach);
                 segs.push(Segment::line(local(p), local(q)));
             }
             Curve::Circle(c) => {
@@ -331,11 +596,11 @@ fn footprint(
                     return None;
                 }
                 let centre = c.frame().origin();
-                if (centre - band.at).dot(normal).abs() > zone {
+                if (centre - at).dot(normal).abs() > zone {
                     return None;
                 }
                 let r = c.radius().mm();
-                grow(centre, r);
+                band.disc(centre, r, &mut reach);
                 if (p - q).length() <= zone {
                     segs.push(Segment::Circle {
                         centre: local(centre),
@@ -356,7 +621,7 @@ fn footprint(
             _ => return None,
         }
     }
-    band.holds(along, across, zone)
+    band.holds(&reach, zone)
         .then(|| boxed.finish().map(|b| (frame, segs, b)))
         .flatten()
 }

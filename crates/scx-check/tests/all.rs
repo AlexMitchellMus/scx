@@ -15,6 +15,7 @@ mod nest_loops;
 mod never_writes;
 mod pin_validation;
 mod radial_order;
+mod shells_touch;
 mod since;
 mod structure;
 mod surface_health;
