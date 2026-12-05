@@ -1691,7 +1691,7 @@ fn ready(
                         Err(
                             // a crest's rail turned back short of its side edge: the pin's
                             // edges failing, its vertices found
-                            match end_fit(body, run, at, t_v, true, budget, stop) {
+                            match end_fit(body, run, at, t_v, |_| Ok(true), budget, stop) {
                                 Ok(found) => found.unwrap_or(refused),
                                 Err(m) => fit_missed(m, refused),
                             },
@@ -4759,14 +4759,16 @@ fn missed_end(
     }
     // only a rail that crossed nothing may have missed the end face's surface; a crossing
     // past the side edge's far end, or a crest, is on it (the pin's edges failing)
-    let judged = match m {
-        Missed::NoCrossing => {
-            let [_, reached, inner] = trace;
+    let crossed_nothing = matches!(m, Missed::NoCrossing);
+    let [t_v, reached, inner] = trace;
+    let meets = |budget: &mut Budget| {
+        if crossed_nothing {
             crate::runout::meets_end_surface(run, at.1, body, f, [inner, reached], budget, stop)
+        } else {
+            Ok(true)
         }
-        _ => Ok(true),
-    }
-    .and_then(|meets| end_fit(body, run, at, trace[0], meets, budget, stop));
+    };
+    let judged = end_fit(body, run, at, t_v, meets, budget, stop);
     match judged {
         Ok(found) => found.unwrap_or(refused),
         Err(m) => fit_missed(m, refused),
@@ -4785,17 +4787,17 @@ fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
 
 /// The pin's refusal of a run-out end that failed (`end_passing_over_end_face`, asked only
 /// after the end failed, so it never refuses an end that builds): of rail `k` of `run` (on
-/// blended edge `e`, end face `f`, vertex `v` at spine parameter `t_v`). Without `meets` (the
-/// rail does not meet the end face's surface at all: the pin's vertices failing), the
-/// largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); with
-/// it (the pin's edges failing), the radius whose rail reaches the side edge's far end
+/// blended edge `e`, end face `f`, vertex `v` at spine parameter `t_v`). Where `meets`
+/// finds the rail does not meet the end face's surface at all (the pin's vertices failing),
+/// the largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); where it does
+/// (the pin's edges failing), the radius whose rail reaches the side edge's far end
 /// ([`GeomError::PastSideEdge`]), then that largest round. `None` where neither fits.
 fn end_fit(
     body: &Brep,
     run: &Run,
     (e, k, f, v): (EdgeId, usize, FaceId, VertexId),
     t_v: f64,
-    meets: bool,
+    meets: impl FnOnce(&mut Budget) -> Result<bool, crate::runout::Missed>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<GeomError>, crate::runout::Missed> {
@@ -4803,9 +4805,11 @@ fn end_fit(
         || body.resolution().zone().mm(),
         |x| crate::chain::accuracy(body, x),
     );
-    if meets
-        && let Some(fits) =
-            crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)?
+    // the side-edge radius first: the search for the rail's crossing with the end face's
+    // surface (the pin's vertices) is asked only where that radius is named, as it decides
+    // only whether the radius stands
+    if let Some(fits) = crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)?
+        && meets(budget)?
     {
         return Ok(Some(GeomError::PastSideEdge {
             edge: e,
