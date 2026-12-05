@@ -39,7 +39,7 @@ use scx_surface::blend::Section;
 const R_STAR: f64 = 0.095_828_866_164_137_94;
 
 /// The pin's volumes (`brep_volume` at 1e-12, its body checked valid; the probe in docs/88
-/// "blend-setback5 slice 2 as built") of the x|torus and y|torus pair at the low corner, by
+/// "blend-setback5 slice 1 as built") of the x|torus and y|torus pair at the low corner, by
 /// radius. The high corner's agree to 2e-12.
 const PIN_PAIR_0858: f64 = 0.814_427_387_076_168;
 const PIN_PAIR_09: f64 = 0.814_409_209_476_056;
@@ -225,7 +225,7 @@ fn builds(body: &Brep, near: Point3, which: &[Which], r: f64) -> f64 {
 
 /// #20359 and #20314, the sizes the pin builds below the bound: the pair just under its
 /// named fit (0.0858) and at 0.09 and 0.095, and one round alone up to 0.0959, at both
-/// corners. The rails past
+/// corners, each within [`PIN_AGREES`] of the pin's volume. The rails past
 /// the fitted edges' open ends run on the centre curve (row `PF1144`); before, the y|torus
 /// rail past its end ran on the fit's own continuation, which bends off its plane, and the
 /// run-out was refused. The body is symmetric in z about 0.5 and in x and y: each blend's
@@ -242,10 +242,6 @@ fn the_rounds_below_the_bound_build() {
         let low = builds(&body, LOW, &[XTorus, YTorus], r);
         let high = builds(&body, HIGH, &[XTorus, YTorus], r);
         assert!((low - high).abs() < 1e-9, "pair r {r}: {low} {high}");
-        eprintln!(
-            "SB5VOL pair r {r}: scx {low:.15} pin {pin:.15} d {:e}",
-            low - pin
-        );
         assert!(
             (low - pin).abs() < PIN_AGREES,
             "pair r {r}: {low}, pin {pin}"
@@ -261,10 +257,6 @@ fn the_rounds_below_the_bound_build() {
             let v = builds(&body, near, &[which], r);
             assert!((x - v).abs() < 1e-9, "{which:?} at {near:?} r {r}: {x} {v}");
         }
-        eprintln!(
-            "SB5VOL one r {r}: scx {x:.15} pin {pin:.15} d {:e}",
-            x - pin
-        );
         assert!(
             (x - pin).abs() < PIN_AGREES,
             "one round r {r}: {x}, pin {pin}"

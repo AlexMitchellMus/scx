@@ -5266,8 +5266,8 @@ mod tests {
     #[test]
     fn a_centre_spine_has_the_knots_its_shape_asks_not_one_per_centre() {
         let (r, pitch, turn) = (5.0, 3.0, 1.2);
-        let at = |t: f64| Point3::new(r * t.cos(), r * t.sin(), pitch * t);
-        let along = |t: f64| Vec3::new(-r * t.sin(), r * t.cos(), pitch);
+        let at = |t: f64| Point3::new(r * fmath::cos(t), r * fmath::sin(t), pitch * t);
+        let along = |t: f64| Vec3::new(-r * fmath::sin(t), r * fmath::cos(t), pitch);
         // the march's step over the length, and as many again past each end
         let n: u32 = 768;
         let ts: Vec<f64> = (0..=n)

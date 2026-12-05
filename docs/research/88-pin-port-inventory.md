@@ -36054,3 +36054,21 @@ sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed
 | 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
 
 sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
+
+## blend-setback5 slice 1 as built (12-05): PF1162, the centre spine refitted; the box ∩ torus builds against the pin's volumes
+
+- **Cause.** BSB4-2 runs a fitted edge's open ends on the centre spine (`trace::open_centre_spine`). On 14755-round-between-cone-and-plane-chamfers (edge 6, a cubic fit of the cone and chamfer plane meeting) that cost 1.12 G -> 10.54 G (instructions:u, whole case, one core). Two causes, both in building the spine, none in the rails:
+  - The spine was the cubic interpolant of the marched centres, with a knot at every centre: 660 knots (256 over the link, 202 more past each end by the reach, 10.18). A rail span never crosses a spine knot (`Tracer::towards_spine_knot`), so the march took a span per centre. That was 0.36 s of the 0.75 s.
+  - `centre_on` found each centre's feet with `Surface::invert`, the certified global search on the spline supports, at every Newton step of every centre (about 4000 searches). That was most of the rest (profile: `Bernstein2::mul_within`, `nurbs_invert::Piece::new`).
+- **Fix, decided up front, one path.**
+  - `trace::centre_fit`: the interpolant refitted with `scx_nurbs::fit::fit_within` (the pin's `refit_within`) to within the trace's tolerance, end points and end directions held. 14755: 660 knots -> 10 spans, bound 3.8e-6 against an aim of 5e-6. The interpolant itself is the spine where the search stops short of the aim. The spine only guides the stations (each is solved in its normal plane and the rails are certified on the faces), so no rail bound changes. The ring centre spine (`centre_spine`, PF1029) goes through the same helper.
+  - `Surface::foot_near` (new, scx-surface): on a NURBS surface, Newton from the last foot (`nurbs_invert::local_foot`), with the global search only where Newton finds none, as `distances_along` already did; any other kind, its closed form. `centre_on` uses it: each centre lies near the last.
+- **Cost (instructions:u, one pinned core, whole case, main box):** 14755: main 10.54 G; branch 1.215 G (best of 3; spread 0.03%); before BSB4-2 1.12 G. The trace now takes 9 spans (sampled, TraceContraction, as before BSB4-2's 11), and `on_centre` takes 22 ms (it was 358 ms).
+- **Box ∩ torus against the pin.** The pin probe builds the box ∩ torus with the pin's #20314/#20359 test code (`create_box`, `create_torus`, `boolean_intersection`, `FilletSession::prepare_constant_radius_edges` + `do_fillet`, `check_brep` Level2, `brep_volume_default` at 1e-12, default kernel). Body volume 0.814585457027349. Pin volumes (low corner; high agrees to 2e-12):
+  - pair x|torus + y|torus: 0.0858 0.814427387076168, 0.09 0.814409209476056, 0.095 0.814385801784649; at 0.1 refused RailLeavesFace naming 0.08582886616413786 (edge tolerances 1e-5).
+  - one round (x|torus or y|torus): 0.09 0.814490775511393, 0.095 0.814477818149001, 0.0959 0.814475360805918, 0.1 0.814463651042625.
+  - x|torus + x|y (and y|torus + x|y): 0.09 0.812926361486223, 0.095 0.812731930941731, 0.1 0.812526093406306.
+  - three edges: 0.09 0.812855040357338, 0.095 0.812651696449698.
+- scx against these (`tests/torus_corner.rs` `the_rounds_below_the_bound_build`, now asserting within 2e-8 of the pin): pair 0.0858 +1.9e-9, 0.09 +2.5e-9, 0.095 +5.1e-9; one round 0.09 +6.6e-10, 0.095 +4.1e-10, 0.0959 +3.8e-10. Low and high, x and y agree to 1e-9 as before. The pin builds three more sets that scx refuses (one round at 0.1, x|y with a torus round, the three edges); their volumes above are for items 3 and 4 of this area's queue.
+- Tests added: `trace::tests::a_centre_spine_has_the_knots_its_shape_asks_not_one_per_centre` (a helix marched at 768 centres refits to under 96 spans, within the tolerance of every centre, ends and end direction held); the pin volumes in `the_rounds_below_the_bound_build`. Removed: none.
+- sampled: none new. solidcore bugs: none.

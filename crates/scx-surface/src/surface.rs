@@ -574,6 +574,7 @@ impl Surface {
     /// # Errors
     ///
     /// As [`Self::invert`].
+    #[inline]
     pub fn foot_near(
         &self,
         p: Point3,
