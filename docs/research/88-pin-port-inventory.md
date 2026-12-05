@@ -32876,3 +32876,17 @@ Sampled: the fit is the existing `Owed::FitSize` (`fit::FIT_BASIS`); `rolls_thro
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+
+## offset-loops port slice 8 as built (2026-12-05): the draft's round carrier on the reach's axial form
+
+Follow-up from the offset-loops brief: fold `scx_local::draft`'s `Round` and `scx_ssi::general::axial::Axial` into one form.
+
+**Built.** The two read the same data from a cylinder or cone (origin, axis by its sense, radius, the half angle's tangent) but hold different contracts. `Axial` is the stored form, its axis's small defect from unit carried exactly (`norm_defect`), a sphere included; the local reach's net meetings and `quadric_pair` read it. `Round` is an enclosure for the draft's proofs (`apart`, `clear`, `apart_on`), which take the axis as a unit interval vector and the slope as an interval. So `Round` stays as the enclosure, and `Round::of(&Axial)` builds it: the axis made unit in intervals, and the slope widened by two units either way, as before. `Carrier::of` reads a cylinder or cone through `Implicit::of(..).axial()`. That is one reading of the surface, with the same numbers as before: the same origin, the axis times its sense, the radius, and `fmath::tan` of the half angle. Folding the two further, so the draft's proofs run on `Axial` directly, would change the draft's enclosures (the unit axis is assumed there) for no gain. It was not done.
+
+**Tests.** Added: `draft::tests::a_rounds_carrier_is_its_axial_form_enclosed`. It checks a reversed cone's axis, radius, slope widening and radius at a height, a cylinder's zero slope, and that a sphere has no carrier. The draft's wall tests (`scx-local` all `draft`, `scx-offset` pf885) pass unchanged. Removed: none.
+
+**Ledger.** No row changes: `quadric::apart_near`, `plane_apart_near` and `gradient_at` stay ported to `scx_local::draft`.
+
+**Cost.** case-cost, slice 7 tip 8c03ffb45 against 3e67cc2c7: 980 cases, 4838.4 to 4838.5 Ginstr (ratio 1.000), none over the threshold, no status changed (largest 1.003, boolean cases that do not reach the draft).
+
+**Sampled.** None. **Solidcore bugs.** None.
