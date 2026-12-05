@@ -486,45 +486,35 @@ fn notched(gap: f64, first: usize) -> Brep {
 
 /// Edges farther apart than the resolution are cut until their chords part, wherever the
 /// outline begins, so whichever was made first. Nearer, they meet: the corner goes into the
-/// arc's chord where the two cross (the pin's `snap_touches`), and the cap is pinched there; but
-/// the round wall then runs along the notch's upright edge at the corner, a side of three faces'
-/// triangles, and the body is refused at that edge (the pin meshes it, a side of four
-/// triangles).
+/// arc's chord where the two cross (the pin's `snap_touches`), and the cap is pinched there.
+/// The round wall's first mesh then runs along the notch's upright edge at the corner, where
+/// the body touches itself: a side of four triangles, two of the notch's walls and two of the
+/// round wall, each pair one each way round (the pin's mesh). That is no crack; the round
+/// wall's triangles there fold back on the walls', and the wall is meshed again against them,
+/// off the edge. The mesh is then closed, a 2-manifold with no fold, and holds the volume, as
+/// [`tessellate`] and [`plan`] give it, with nothing left touching.
 #[test]
-fn the_resolution_parts_edges_mended_from_edges_refused() {
+fn the_resolution_parts_edges_mended_from_edges_meshed_where_they_meet() {
     let gap = 4.0 * zone();
     for first in 0..7 {
         let made = write_text(&notched(gap, first)).unwrap();
-        // The same body in a document whose resolution the gap is `out` times.
-        let at = |out: f64| {
+        for out in [1.1, 2.0, 0.99, 0.5] {
+            // The same body in a document whose resolution the gap is `out` times.
             let doc = Document::with_resolution(Resolution::new(mm(gap / out)).unwrap());
             let b = read_text(&made, &doc, Limits::default()).unwrap();
             let s = TessSpec::new(mm(0.5), b.resolution()).unwrap();
-            let m = mesh(&b, &s);
-            (b, m)
-        };
-        for out in [1.1, 2.0] {
-            let (b, m) = at(out);
-            let (m, (area, volume)) = (m.unwrap(), measure(&b));
+            let (m, stats) = plan(&b, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(
+                (stats.unmeshed, stats.pinched),
+                (vec![], vec![]),
+                "{first} {out}"
+            );
+            let (area, volume) = measure(&b);
             let gap_of = oracle::volume_gap(&plain(&m), volume, oracle::chord_bound(0.5, area));
             assert!(gap_of.holds(), "{gap_of:?}");
             let on = oracle::violations(&plain(&m), oracle::Limits::default());
             assert_eq!(on, vec![], "{first} {out}");
-        }
-        for out in [0.99, 0.5] {
-            let (b, m) = at(out);
-            let e = m.unwrap_err();
-            let TessError::Defect(TessDefect::Crack { edge }) = e else {
-                panic!("{first} {out}: {e}")
-            };
-            // The upright edge at the corner: a line between two planes, the notch's walls.
-            let edge = b.edge(edge).unwrap();
-            let EdgeShape::Curve { curve, .. } = edge.shape() else {
-                panic!("{first} {out}: no curve")
-            };
-            assert!(matches!(curve, Curve::Line(_)), "{first} {out}");
-            let walls = edge.uses().map(|u| u.face().surface());
-            assert!(walls.into_iter().all(|s| matches!(s, Surface::Plane(_))));
+            assert_eq!(mesh(&b, &s).unwrap(), m, "{first} {out}");
         }
     }
 }

@@ -48,6 +48,21 @@ pub struct PlanStats {
     ///
     /// [`NurbsSurface::pole_normal`]: scx_nurbs_surface::NurbsSurface::pole_normal
     pub averaged_poles: Vec<AveragedPole>,
+    /// Each edge segment where the body touches itself at the spec's resolution, two lobes
+    /// meeting along an edge: a side of four triangles, two of the edge's faces and two of a
+    /// face across it, each pair one each way round (the pin's mesh there). Its ends are nodes
+    /// a planar face's boundary passes twice ([`crate::boundary`]'s pinch, the pin's
+    /// `snap_touches`). The mesh is closed and wound out, but not a 2-manifold there.
+    pub pinched: Vec<PinchedSide>,
+}
+
+/// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinchedSide {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The segment's ends, mesh point indices, in its polyline's sense.
+    pub ends: [u32; 2],
 }
 
 impl PlanStats {

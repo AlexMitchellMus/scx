@@ -35045,3 +35045,28 @@ Ruled 12-05 (coordinator, revising (b)): the generator stays the hyperbola's exa
 - The kind is carried everywhere a `Curve2` is matched: brep content words, record tag `boost_line` (format version 7), the draft transform, seam iso and period shifts, the seam turn count.
 
 **Tests.** Added: the scx-curve `boost_line` tests (piece count, spline at the map is the hyperbola, chain-rule jets, interval enclosure, foreign splines, points and feet); the record round trip covers the kind; `a_hyperbola_revolved_builds_its_hyperboloid_band` (scx-step: reads, builds with no findings, volume against the closed form, and writes back). None removed. **Sampled.** None. **Solidcore bugs.** None.
+
+
+## blend reach port slice 2 as built (12-05): a touch along an edge is meshed, not refused as a crack (snap_touches)
+
+**What the pin does.** Where `snap_touches` pinches both caps of an extruded outline at a corner that stands within the resolution of the round wall, the wall's mesh runs from the top pinch node to the bottom one along the notch's upright edge, and the pin meshes that side with four triangles: two of the notch's walls, two of the round wall.
+
+**scx before.** `face::cracks` asked every segment of a two-use edge to be a triangle side exactly once each way round, so that side was `TessDefect::Crack` and the body was refused (`tests/mend.rs` `the_resolution_parts_edges_mended_from_edges_refused`, at resolutions coarser than the gap).
+
+**Built** (ruling of 12-05: mesh it, narrowly).
+- `face::pinch` (cold, only where the count fails): a segment of a two-use edge with two triangles each way round is a touch when each of the edge's two faces has one triangle there, the two one each way round; the other two are of one more face, one each way round; and each end is a pinch node of that face, a node inside the polyline of one of its edges that also bounds a plane (where `snap_touches` put it). A fifth triangle, a pair turned the same way, or the pair split over two faces is still `Crack`.
+- `cracks` returns `Met { doubled, pinched }`. Doubled chords beside a pinch are still found and mended or refused as `Doubled`, as before.
+- `PlanStats::pinched: Vec<PinchedSide { edge, ends }>` names each pinch left in a mesh.
+- The oracle (`scx_testkit::mesh::pinched_violations`) takes the named sides: a named side of four triangles, two each way round, is no non-manifold edge, and its ends are no non-manifold vertices when their fans are two cycles meeting at the side's other end. `volume_gap` needs nothing: the signed volume of a closed, outward-wound mesh with a pinch is the solid's.
+- On the notched body the touch is no longer the end: the round wall's triangles on the side fold back on the notch walls', the fold mend meshes the wall again against them, off the edge, and the final mesh is a closed 2-manifold with no pinch left (scx's mesh there is cleaner than the pin's four-triangle side; `PlanStats::pinched` is empty).
+
+**Cost.** None on any body without a touch: the check runs only where a segment's count already fails, where scx refused before.
+
+**Mapping.** `mesher::snap_touches` -> `scx_tess::boundary::faults` + `scx_tess::face::pinch` (now whole: the curved-face difference stays on purpose).
+
+**Tests.**
+- `scx-tess/tests/mend.rs`: `the_resolution_parts_edges_mended_from_edges_refused` becomes `the_resolution_parts_edges_mended_from_edges_meshed_where_they_meet`, changed on purpose: at 0.99 and 0.5 of the gap the body now meshes, closed, 2-manifold, holding the volume, `plan` and `tessellate` the same, nothing unmeshed or pinched. What it proved before (the touch is refused at the upright edge) is now false by the ruling.
+- `scx-tess/src/face.rs` `a_touch_along_an_edge_is_a_pinch_and_nothing_beside_it_is` (new): on that body's mesh, two round-wall triangles added on the upright segment make a pinch; a fifth triangle, a pair the same way round, or a pair over two faces is still `Crack`; a chord doubled beside the pinch is still found.
+- `scx-testkit/tests/mesh.rs` `a_touch_along_a_named_edge_is_a_pinch_and_nothing_else_is` (new): two tetrahedra touching along an edge.
+
+Removed: none (one renamed and changed on purpose, above). Sampled: none. Solidcore bugs: none.
