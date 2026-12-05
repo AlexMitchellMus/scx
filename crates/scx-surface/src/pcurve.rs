@@ -455,6 +455,23 @@ pub fn pcurve_standing(
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
+    // A line that is a straight iso curve of a NURBS face, in the face's own parameter (the
+    // side of an extrusion's net, `C(u) + v d` at a fixed `u`, a slid edge's end path): the
+    // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
+    if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
+        && let Ok(form) = curve.nurbs_over(over)
+        && let Some(pc) = iso_line(
+            &form,
+            s,
+            |a: ParamAxis| s.period(a).is_some(),
+            points[0],
+            over,
+            tol,
+        )
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
     // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
     // face's own (the sweep of a conic): the exact angle line through that arc's map, in
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
