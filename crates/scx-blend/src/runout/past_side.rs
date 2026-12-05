@@ -272,10 +272,10 @@ pub(crate) fn overflow(
     let bend = |x: scx_brep::EdgeId, budget: &mut Budget| -> Result<Option<Bend>, Missed> {
         match crate::plan::character(body, x, radius, budget, stop) {
             Ok(Character::Sharp(b)) => Ok(Some(b)),
-            Ok(Character::Smooth) => Ok(None),
             Err(PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
             Err(PlanError::Stopped) => Err(Missed::Stopped),
-            Err(_) => Ok(None),
+            // a smooth edge, or one whose bend is not read: no convexity
+            Ok(Character::Smooth) | Err(_) => Ok(None),
         }
     };
     if bend(run.edge(), budget)? != Some(Bend::Concave)
@@ -319,7 +319,8 @@ pub(crate) fn overflow(
     }
     let mut most: f64 = 0.0;
     for x in chain {
-        let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(|y| y.shape()) else {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape)
+        else {
             return Ok(None);
         };
         let rho = |t: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {

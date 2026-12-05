@@ -11,6 +11,8 @@
 //! `refuse_end_overflowing_side_edge`) naming the largest radius whose rail still ends on
 //! the rim, less the part's resolution (1e-5): 0.262514174, the pin's and the fork's.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use scx_blend::{BlendAsk, GeomError, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
