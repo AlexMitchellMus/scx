@@ -29,9 +29,11 @@
 //! - **Ends.** A first or last section that is a point gives a sheet that closes on it, and so
 //!   does an open sheet's side whose curves start, or end, at one point.
 
-use scx_brep::FaceId;
 use scx_brep::op::Cx;
+use scx_brep::{EdgeId, FaceId, FinishCause, OrientationCause};
 use scx_num::budget::Stop;
+use scx_num::frame::{Frame, Sense};
+use scx_surface::{Plane, Surface};
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -53,7 +55,7 @@ use super::slab::{SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
-use crate::error::MakeError;
+use crate::error::{Defect, MakeError};
 use crate::nurbs_form::{FormFault, exact_form};
 use crate::{Made, PatchSide};
 
@@ -767,6 +769,19 @@ fn sheet(
     leaves: Option<[Leave; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    written(rows, round, degree, leaves, None, cx).map(|(made, _)| made)
+}
+
+/// [`sheet`], and with `caps` a solid: the first row's and the last row's plane caps, each a
+/// point of its plane and the cap's outward normal, or none at a row that is a point.
+fn written(
+    rows: &[Row],
+    round: bool,
+    degree: usize,
+    leaves: Option<[Leave; 2]>,
+    caps: Option<[Option<(Point3, Vec3)>; 2]>,
+    cx: &mut Cx<'_>,
+) -> Result<(Made<LoftSheet>, [Option<FaceId>; 2]), MakeError> {
     let zone = cx.doc.resolution().zone().mm();
     let FreeSheet {
         wires,
@@ -793,7 +808,10 @@ fn sheet(
     let us = bounds(domain.x_min(), ParamAxis::U, domain.x_max());
     let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
     let doc = *cx.doc;
-    let mut asm = Assembly::one_sheet(&doc)?;
+    let mut asm = match caps {
+        Some(_) => Assembly::new(&doc)?,
+        None => Assembly::one_sheet(&doc)?,
+    };
     let cells = Grid {
         skin: &surface,
         us: &us,
@@ -816,18 +834,214 @@ fn sheet(
             })
         })
         .collect();
-    Ok(Made {
-        body: asm.finish()?,
-        faces: LoftSheet {
-            faces,
-            certificate: LoftCertificate {
-                through,
-                wires: rows.len(),
-                spans: Vec::new(),
-                raised: Vec::new(),
+    let mut ends = [None, None];
+    for (k, cap) in caps.into_iter().flatten().enumerate() {
+        let (Some((origin, z)), Some(edges), Some(row)) = (cap, cells.rows.get(k), rows.get(k))
+        else {
+            continue;
+        };
+        // The cap's x along the row's start, from the plane's point.
+        let x = end(&row.curve, End::Start) - origin;
+        let frame = Frame::new(origin, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        // The first row's edges run against the cap's outward normal, the last's with it.
+        let ring: Vec<(EdgeId, Sense)> = if k == 0 {
+            edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
+        } else {
+            edges.iter().map(|&e| (e, Sense::Forward)).collect()
+        };
+        if let Some(slot) = ends.get_mut(k) {
+            *slot = Some(asm.face(Surface::Plane(Plane::new(frame)), &[ring])?);
+        }
+    }
+    let body = asm.finish().map_err(|e| match e {
+        MakeError::Defect(Defect::Finish(FinishCause::Orientation(OrientationCause::Inward {
+            ..
+        }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
+        e => e,
+    })?;
+    Ok((
+        Made {
+            body,
+            faces: LoftSheet {
+                faces,
+                certificate: LoftCertificate {
+                    through,
+                    wires: rows.len(),
+                    spans: Vec::new(),
+                    raised: Vec::new(),
+                },
             },
         },
+        ends,
+    ))
+}
+
+/// The faces of a capped loft through sections given curve by curve ([`loft_capped`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoftCapped {
+    /// The walls, column after column, each traced to the sections' curves it covers.
+    pub walls: Vec<SheetFace>,
+    /// The plane caps on the first and the last section; none at a section that is a point.
+    pub caps: [Option<FaceId>; 2],
+    /// What is proved of the skin.
+    pub certificate: LoftCertificate,
+}
+
+/// The solid lofted through closed `sections` given curve by curve, of degree `degree` across
+/// them, capped by planes on the first and the last (the pin's skin primitive with `cap`, task
+/// make-primitives slice 4).
+///
+/// The walls are [`loft_sheet`]'s through the same sections with no leaves: an inside section
+/// need not lie in a plane (a closed wire in space). The end sections must lie in planes, and
+/// each is capped by its plane; an end section that is a point is not capped, the walls closing
+/// on it. The sections are wound so that the first goes round counter-clockwise about the way
+/// the loft travels from it; all are turned round together when it does not.
+///
+/// # Errors
+///
+/// [`MakeError::Loft`] with a [`LoftError`]: [`loft_sheet`]'s refusals; and, decided before
+/// any skin is made, [`LoftRefusal::CapOpen`] for a section that is not closed or a last section
+/// that is the first, [`LoftRefusal::CapOffPlane`] for an end section not in a plane,
+/// [`LoftRefusal::CapFlat`] for sections all in one plane (nothing to cap),
+/// [`LoftRefusal::NoSide`] for an end whose neighbour is not off its plane, and
+/// [`LoftRefusal::InsideOut`] for a last section that goes round the other way from the
+/// first about the way the loft travels.
+pub fn loft_capped(
+    sections: &[Vec<PatchSide>],
+    degree: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftCapped>, MakeError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let (mut chains, _) = chains(sections, degree, [Leave::default(); 2], cx)?;
+    capped(&mut chains, zone)?;
+    let (rows, round) = rows(chains, zone)?;
+    let caps = cap_planes(&rows)?;
+    let (made, caps) = written(&rows, round, degree, None, Some(caps), cx)?;
+    Ok(Made {
+        body: made.body,
+        faces: LoftCapped {
+            walls: made.faces.faces,
+            caps,
+            certificate: made.faces.certificate,
+        },
     })
+}
+
+/// The middle of a chain's control points, or the point it is.
+fn middle_of(c: &Chain) -> Point3 {
+    c.point.unwrap_or_else(|| {
+        let all: Vec<Point3> = c.pieces.iter().flat_map(|(c, _)| points_of(c)).collect();
+        mean(&all)
+    })
+}
+
+/// [`loft_capped`]'s refusals, decided on the sections before any skin, and the winding: every
+/// chain turned round when the first goes round clockwise about the way the loft travels.
+fn capped(chains: &mut [Chain], zone: f64) -> Result<(), LoftError> {
+    let refused = |r| LoftError::Refused(r);
+    for c in chains.iter() {
+        if c.point.is_none() && c.ends(End::Start).distance(c.ends(End::End)) > zone {
+            return Err(refused(LoftRefusal::CapOpen));
+        }
+    }
+    let (Some(first), Some(last)) = (chains.first(), chains.last()) else {
+        return Err(refused(LoftRefusal::TooFewSections { count: 0 }));
+    };
+    let same = first.pieces.len() == last.pieces.len()
+        && first
+            .pieces
+            .iter()
+            .zip(&last.pieces)
+            .all(|((a, _), (b, _))| {
+                let (p, q) = (points_of(a), points_of(b));
+                p.len() == q.len() && p.iter().zip(&q).all(|(p, q)| p.distance(*q) <= zone)
+            });
+    if same && first.point.is_none() {
+        return Err(refused(LoftRefusal::CapOpen));
+    }
+    let mut planes = Vec::with_capacity(chains.len());
+    for (k, c) in chains.iter().enumerate() {
+        let plane = match c.point {
+            Some(_) => None,
+            None => c.area(zone)?,
+        };
+        let end = if k == 0 {
+            Some(End::Start)
+        } else if k + 1 == chains.len() {
+            Some(End::End)
+        } else {
+            None
+        };
+        if let (Some(end), None, None) = (end, c.point, plane) {
+            return Err(refused(LoftRefusal::CapOffPlane { end }));
+        }
+        planes.push(plane);
+    }
+    // Every section, points too, in the first capped end's plane: nothing to cap.
+    let base = planes.iter().flatten().next().copied();
+    if let Some((m0, n0)) = base {
+        let flat = chains.iter().zip(&planes).all(|(c, p)| {
+            let along = p.is_none_or(|(_, n)| n0.cross(n).length() <= PARALLEL);
+            let off = c
+                .pieces
+                .iter()
+                .flat_map(|(c, _)| points_of(c))
+                .chain(c.point)
+                .all(|q| (q - m0).dot(n0).abs() <= zone);
+            along && off
+        });
+        if flat {
+            return Err(refused(LoftRefusal::CapFlat));
+        }
+    }
+    if let ([a, b, ..], Some(Some((_, n)))) = (&*chains, planes.first()) {
+        let travel = middle_of(b) - middle_of(a);
+        if n.dot(travel) < 0.0 {
+            for c in chains.iter_mut() {
+                c.reverse();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The outward caps of the turned rows: the first's plane against the way the loft travels from
+/// it, the last's along the way it arrives; none at a row that is a point.
+fn cap_planes(rows: &[Row]) -> Result<[Option<(Point3, Vec3)>; 2], LoftError> {
+    let middle = |r: &Row| mean(&points_of(&r.curve));
+    let count = rows.len();
+    let mut out = [None, None];
+    for (k, (at, from, end)) in [
+        (0, 1, End::Start),
+        (count.saturating_sub(1), count.saturating_sub(2), End::End),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (Some(row), Some(other)) = (rows.get(at), rows.get(from)) else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
+        let Some((m, n)) = row.plane else {
+            continue;
+        };
+        let travel = if end == End::Start {
+            middle(other) - m
+        } else {
+            m - middle(other)
+        };
+        let along = n.dot(travel);
+        if along.is_nan() || along == 0.0 {
+            return Err(LoftError::Refused(LoftRefusal::NoSide { end }));
+        }
+        if along < 0.0 {
+            // the first is wound with the travel, so this one goes round the other way
+            return Err(LoftError::Refused(LoftRefusal::InsideOut));
+        }
+        if let Some(slot) = out.get_mut(k) {
+            *slot = Some((m, if end == End::Start { -n } else { n }));
+        }
+    }
+    Ok(out)
 }
 
 /// The sheet through the matched `rows` with no end condition, as [`sheet`] conditions it.

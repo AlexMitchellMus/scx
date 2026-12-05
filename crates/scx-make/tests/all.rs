@@ -21,6 +21,7 @@ mod inward_finish;
 mod loft;
 mod loft_back;
 mod loft_bulge_box;
+mod loft_capped;
 mod loft_centerline;
 mod loft_connectors;
 mod loft_dome;
