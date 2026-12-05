@@ -134,8 +134,9 @@ pub fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItem
 ///
 /// - [`SectionUnsupported::SheetRegions`] for a sheet (its section is a wire), and
 ///   [`section`]'s causes.
-/// - [`BooleanUnsupported::PlanarEdge`] for a section edge that is not a line, a circle or
-///   an ellipse (a cone's parabola or hyperbola), and [`BooleanRefusal::BadProfile`] for a
+/// - [`BooleanUnsupported::PlanarEdge`] for a section edge not read exactly as a line, an
+///   arc, an ellipse arc or a cubic (a cone's parabola or hyperbola, a free-form section of
+///   several spans), and [`BooleanRefusal::BadProfile`] for a
 ///   face whose loops are no region at the resolution.
 pub fn plane_section_regions(
     body: &Brep,
