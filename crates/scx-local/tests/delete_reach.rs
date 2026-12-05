@@ -308,3 +308,62 @@ fn a_collapse_s_neighbours_grow_within_their_reach() {
     let done = within(&m.body, &[chamfer], &[(far, 0.0)]).unwrap();
     close(vol(&done.body), 1000.0);
 }
+
+#[test]
+fn a_fused_pair_and_its_sides_grow_within_their_reach() {
+    // A 40 x 20 x 10 block with a V notch 6 deep cut through its front, from x = 14 to 26:
+    // the front's two pieces are one plane and fuse (LO12), the caps run straight on across.
+    // The fused front grows 6 from its pieces' edges to the notch's middle; each cap grows
+    // 6 / sqrt(2) from the V to the front's line.
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(14.0, 0.0),
+        p(20.0, 6.0),
+        p(26.0, 0.0),
+        p(40.0, 0.0),
+        p(40.0, 20.0),
+        p(0.0, 20.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let m = scx_make::extrude(
+        &region,
+        &common::plain(),
+        scx_make::Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let notch = [m.faces.walls[0][1], m.faces.walls[0][2]];
+    let (front, cap) = (m.faces.walls[0][0], m.faces.start);
+    let side = 6.0 / 2.0_f64.sqrt();
+    let done = within(&m.body, &notch, &[(front, 6.5), (cap, side + 0.5)]).unwrap();
+    close(vol(&done.body), 8000.0);
+    let short = |reach: &[(FaceId, f64)]| {
+        let err = within(&m.body, &notch, reach).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+            supports,
+            ..
+        })) = err
+        else {
+            panic!("{err:?}");
+        };
+        supports
+    };
+    let supports = short(&[(front, 5.5)]);
+    let [s] = supports.as_slice() else {
+        panic!("{supports:?}")
+    };
+    assert_eq!((s.face, s.available), (front, Some(mm(5.5))));
+    let need = s.sufficient.mm();
+    assert!((6.0..=6.0 + 1e-4).contains(&need), "{need}");
+    let supports = short(&[(cap, side - 0.5)]);
+    let [s] = supports.as_slice() else {
+        panic!("{supports:?}")
+    };
+    assert_eq!(s.face, cap);
+    let need = s.sufficient.mm();
+    assert!((side..=side + 1e-4).contains(&need), "{need}");
+}

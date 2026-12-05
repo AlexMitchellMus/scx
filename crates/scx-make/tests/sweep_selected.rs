@@ -15,12 +15,13 @@
 //! plane, an edge slid onto the body; and so are what this build does not sweep.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, PI, SQRT_2, TAU};
 
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_make::{
-    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block,
+    Motion, Selection, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, block, cylinder,
     sweep_selected,
 };
 use scx_num::budget::{Budget, Stop};
@@ -402,7 +403,8 @@ fn what_is_not_swept_yet_is_named() {
         unsupported(run(&b, &faces(&bottom), &off)),
         SweepSolidUnsupported::OffMeridian { .. }
     ));
-    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    // The edge along y is skew to the axis along x: no plane through the axis holds it.
+    let e = [edge_at(&b, Point3::new(10.0, 5.0, 10.0))];
     let sel = Selection {
         edges: &e,
         ..Selection::default()
@@ -421,4 +423,222 @@ fn what_is_not_swept_yet_is_named() {
         unsupported(run(&b, &faces(&bottom), &screw)),
         SweepSolidUnsupported::SelectionMotion
     );
+}
+
+fn edges(e: &[EdgeId]) -> Selection<'_> {
+    Selection {
+        edges: e,
+        ..Selection::default()
+    }
+}
+
+/// The faces' surfaces by kind, sorted, for the sheets' kinds.
+fn kinds(b: &Brep) -> Vec<&'static str> {
+    let mut k: Vec<_> = b
+        .faces()
+        .map(|f| match f.surface() {
+            Surface::Plane(_) => "plane",
+            Surface::Cylinder(_) => "cylinder",
+            Surface::Cone(_) => "cone",
+            Surface::Sphere(_) => "sphere",
+            Surface::Torus(_) => "torus",
+            _ => "other",
+        })
+        .collect();
+    k.sort_unstable();
+    k
+}
+
+/// Two edges of the top face meeting at a corner, slid out together: one segment from the
+/// corner bounds both sheets, and the corner selected too adds no wire (the pin sweeps each
+/// vertex once).
+#[test]
+fn edges_slid_together_share_their_corners_path() {
+    let b = cube(10.0);
+    let e = [
+        edge_at(&b, Point3::new(5.0, 0.0, 10.0)),
+        edge_at(&b, Point3::new(0.0, 5.0, 10.0)),
+    ];
+    let v = [vertex_at(&b, Point3::new(0.0, 0.0, 10.0))];
+    let sel = Selection {
+        edges: &e,
+        vertices: &v,
+        ..Selection::default()
+    };
+    let out = run(&b, &sel, &Motion::Translate(Vec3::new(-3.0, -3.0, 4.0))).unwrap();
+    assert_eq!(out.faces().len(), 8);
+    assert_eq!(out.edges().len(), 12 + 3 + 2);
+    assert_eq!(out.vertices().len(), 8 + 3);
+    assert!(wire_lengths(&out).is_empty());
+    close(volume(&out), 1000.0);
+    // `|L x v|` each: `10 |(0, -4, -3)|` and `10 |(4, 0, 3)|`.
+    close(face_areas(&out), 600.0 + 50.0 + 50.0);
+}
+
+/// A face and one of its edges slid together: the edge sweeps with the face, once.
+#[test]
+fn a_faces_own_edge_sweeps_with_it_once() {
+    let b = cube(10.0);
+    let bottom = [face_on(&b, Vec3::Z, 0.0)];
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 0.0))];
+    let sel = Selection {
+        faces: &bottom,
+        edges: &e,
+        ..Selection::default()
+    };
+    let out = run(&b, &sel, &Motion::Translate(Vec3::new(0.0, 0.0, -5.0))).unwrap();
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(out.edges().len(), 20);
+    close(volume(&out), 1500.0);
+}
+
+/// An edge turned about a parallel axis sweeps a strip of a cylinder: its length times the
+/// arc, `10 * 5 * pi / 2`.
+#[test]
+fn an_edge_turned_about_a_parallel_axis_hangs_a_cylinder_strip() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 10.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    assert_eq!(out.edges().len(), 12 + 3);
+    assert_eq!(out.vertices().len(), 8 + 2);
+    assert_eq!(kinds(&out).iter().filter(|k| **k == "cylinder").count(), 1);
+    close(volume(&out), 1000.0);
+    close(face_areas(&out), 600.0 + 25.0 * PI);
+}
+
+/// A whole turn sweeps the whole tube, its seam the edge itself: `2 pi r L` with
+/// `r = 5 sqrt 2`, clear of the box.
+#[test]
+fn an_edge_turned_whole_is_a_tube_seamed_on_it() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 15.0),
+        axis: Vec3::X,
+        angle: TAU,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    assert_eq!(out.edges().len(), 12 + 2);
+    assert_eq!(out.vertices().len(), 8);
+    close(face_areas(&out), 600.0 + TAU * 5.0 * SQRT_2 * 10.0);
+}
+
+/// An edge from a point of the axis, square to it, sweeps a sector of a plane through its
+/// pole: a quarter disc of radius 10 beside the top face.
+#[test]
+fn an_edge_square_to_the_axis_sweeps_a_sector() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: -FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    assert_eq!(out.edges().len(), 12 + 2);
+    assert_eq!(out.vertices().len(), 8 + 1);
+    close(face_areas(&out), 600.0 + 25.0 * PI);
+}
+
+/// An edge from a point of the axis, at 45 degrees to it, sweeps a sector of a cone from its
+/// apex: a quarter of `pi r s` with `r = 5 sqrt 2`, `s = 10`.
+#[test]
+fn an_edge_leaning_from_the_axis_sweeps_a_cone_sector() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 10.0),
+        axis: Vec3::new(1.0, 0.0, 1.0),
+        angle: -FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    assert_eq!(kinds(&out).iter().filter(|k| **k == "cone").count(), 1);
+    close(face_areas(&out), 600.0 + PI * 5.0 * SQRT_2 * 10.0 / 4.0);
+}
+
+/// A cylinder's rim turned about a line in its plane, 6 from its centre, sweeps a quarter
+/// of a ring torus: `2 pi r` carried `R pi / 2` (Pappus), `12 pi^2`.
+#[test]
+fn a_rim_turned_about_a_line_in_its_plane_sweeps_a_torus_patch() {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    // Along y from y = 0, the rim at y = 0 in the xz plane.
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let b = cylinder(&frame, Length::from_mm(2.0), Length::from_mm(8.0), &mut cx)
+        .unwrap()
+        .body;
+    let rim = b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => c.frame().origin().distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let before = face_areas(&b);
+    let turn = Motion::Turn {
+        origin: Point3::new(6.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&[rim]), &turn).unwrap();
+    assert_eq!(out.faces().len(), 4);
+    assert_eq!(out.edges().len(), 3 + 2);
+    assert_eq!(out.vertices().len(), 2 + 1);
+    assert_eq!(kinds(&out).iter().filter(|k| **k == "torus").count(), 1);
+    close(face_areas(&out), before + 12.0 * PI * PI);
+}
+
+/// The pin's `RotOnCurve`: an edge along the axis, and a rim the axis crosses.
+#[test]
+fn an_edge_the_axis_meets_is_refused() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let along = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 10.0),
+        axis: Vec3::X,
+        angle: 1.0,
+    };
+    assert!(matches!(
+        refusal(run(&b, &edges(&e), &along)),
+        SweepSolidRefusal::MeetsAxis { .. }
+    ));
+    let across = Motion::Turn {
+        origin: Point3::new(5.0, 0.0, 0.0),
+        axis: Vec3::Z,
+        angle: 1.0,
+    };
+    assert!(matches!(
+        refusal(run(&b, &edges(&e), &across)),
+        SweepSolidRefusal::MeetsAxis { .. }
+    ));
+}
+
+/// A whole turn of an edge square to the axis from a point on it sweeps the whole disc, the
+/// edge a slit in it: `pi 10^2`. The disc's plane leans out of the box at the edge.
+#[test]
+fn an_edge_square_to_the_axis_turned_whole_is_a_disc() {
+    let b = cube(10.0);
+    let e = [edge_at(&b, Point3::new(5.0, 0.0, 10.0))];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 10.0),
+        axis: Vec3::new(0.0, 1.0, -1.0),
+        angle: TAU,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), 7);
+    close(face_areas(&out), 600.0 + 100.0 * PI);
 }

@@ -142,6 +142,7 @@ pub mod skinned;
 mod sphere;
 mod spindle;
 pub mod spine_skin;
+mod spline_seam;
 mod surface;
 pub mod sweep_along;
 mod tangent_field;
