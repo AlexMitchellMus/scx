@@ -2560,8 +2560,12 @@ fn hermite_ends(
         .zip(pieces)
         .zip(toward);
     for ((((s, traced), (c, _)), sign), (t, dir)) in rails.zip(ts.iter_mut().zip(&mut dirs)) {
-        // past the vertex first, out to where the trace stopped; then back toward the
-        // spine's middle, for a rail that leaves its face short of the vertex's section
+        // a stated search, not a retry: past the vertex first, out to where the trace
+        // stopped; then back toward the spine's middle, for a rail that leaves its face short
+        // of the vertex's section. Only `NoCrossing` (the side read with one sign at both
+        // ends of a bracket, decided) moves on to the next bracket; `Unread` (undecided) and
+        // the variants `across` never gives refuse the end. No pin twin: the pin reads the
+        // fillet edge's end vertex its trim already made.
         let reached = match traced.get(end) {
             Some(TraceEnd::Boundary { bracket: [_, out] }) => *out,
             Some(TraceEnd::RunsOut { t }) => *t,
@@ -2574,11 +2578,16 @@ fn hermite_ends(
                     found = Some(t);
                     break;
                 }
+                Err(crate::runout::Missed::NoCrossing) => {}
                 Err(crate::runout::Missed::Exhausted(x)) => {
                     return Err(crate::GeomError::Exhausted(x));
                 }
                 Err(crate::runout::Missed::Stopped) => return Err(crate::GeomError::Stopped),
-                Err(_) => {}
+                Err(
+                    crate::runout::Missed::Unread
+                    | crate::runout::Missed::PastFar(_)
+                    | crate::runout::Missed::Crest(_),
+                ) => return Ok(None),
             }
         }
         let Some(found) = found else {

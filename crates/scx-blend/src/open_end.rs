@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::trig::Trig;
@@ -150,8 +150,8 @@ pub(crate) enum LiftMiss {
 /// points carried over, the plane's uv being affine), no record; else the cubic fit of
 /// `t -> S(uv(t))` ([`fit_within`], through its end points) with a certified same-parameter
 /// bound within half `tol` of the round's NURBS form over the curve's box, recorded at that
-/// bound, plus a net's own bound where the round's NURBS form is its approximation, owing
-/// [`Owed::OpenEndLift`].
+/// bound: certified where that form is exact (an analytic round, a net that is exact), else
+/// plus the net's own bound and owing [`Owed::OpenEndLift`].
 ///
 /// # Errors
 ///
@@ -199,9 +199,11 @@ pub(crate) fn lift(
     let hull = Extent2d::hull(corners).ok_or(LiftMiss::Unbuilt)?;
     let boxed = crate::geom::padded(&hull).ok_or(LiftMiss::Unbuilt)?;
     let net = surface.to_nurbs(&boxed).map_err(|_| LiftMiss::Unbuilt)?;
-    // a procedural round's NURBS form is its net, within the net's bound of it
+    // a procedural round with no exact net has a NURBS form only within the net's bound;
+    // every other round's form is exact (`Surface::to_nurbs`)
+    let approximate = matches!(surface, Surface::Procedural(p) if p.exact_net().is_none());
     let pad = match surface {
-        Surface::Procedural(p) if p.exact_net().is_none() => p.bound(),
+        Surface::Procedural(p) if approximate => p.bound(),
         _ => 0.0,
     };
     let source = OnRound {
@@ -223,15 +225,24 @@ pub(crate) fn lift(
     if fitted.ended != Ended::Within || fitted.bound > aim.within || fitted.bound.is_nan() {
         return Err(LiftMiss::Unbuilt);
     }
-    let acc = Accuracy::new(Length::from_mm(fitted.bound + pad)).ok_or(LiftMiss::Unbuilt)?;
-    // sampled: the fit is certified against the round's NURBS form only; owed, the rib's
-    // gap from the round itself proved (Owed::OpenEndLift; the pin's `LiftCurve`)
-    let record = Recorded {
-        acc,
-        basis: Basis::Sampled {
+    let bound = Length::from_mm(fitted.bound + pad);
+    let acc = Accuracy::new(bound).ok_or(LiftMiss::Unbuilt)?;
+    let basis = if approximate {
+        // sampled: the fit is certified against the net's NURBS form only; owed, the rib's
+        // gap from the round itself proved (Owed::OpenEndLift; the pin's `LiftCurve`)
+        Basis::Sampled {
             owed: Owed::OpenEndLift,
-        },
+        }
+    } else {
+        // the fit's bound is certified against the round's exact NURBS form
+        Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        })
     };
+    let record = Recorded { acc, basis };
     Ok((Curve::Nurbs(Arc::new(fitted.curve)), Some(Arc::new(record))))
 }
 

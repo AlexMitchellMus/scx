@@ -624,7 +624,7 @@ place leaves that table in the change that does.
 
 ### `OpenEndLift`
 
-- Proof owed: the rib's gap from the round itself proved (`scx_surface::pcurve_edge_gap` as a span certificate, as `scx_offset`'s rim images are), then recorded Certified. A plane round's image is exact and owes nothing.
+- Proof owed: the rib's gap from the round itself proved (`scx_surface::pcurve_edge_gap` as a span certificate, as `scx_offset`'s rim images are), then recorded Certified. On a plane the image is exact, and on an analytic round or an exact net the fit is certified against the exact form; neither owes anything.
 - Pin method: `solidcore::blend::fillet_geom::p6::FilletBrep::calc_fillet_end_with_lookup` (`solidcore-blend/src/blend/fillet_geom/p6.rs:1396`)
 - Sites: 1: `scx-blend/src/open_end.rs (lift)`
 - Cases: none
