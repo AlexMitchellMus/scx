@@ -37158,3 +37158,24 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+## blend-misc11 port slice 1 as built (12-05): PF1198, curves closed on a point
+
+**Cause.** `delete::continue_nurbs` continues a NURBS neighbour by its end pieces (the pin's `expand_relative(2.0)`). A quarter-cylinder neighbour, a rational quadratic net, continues into a whole circle. The sections cut on it are then NURBS curves closed on a point with no period, so a vertex at the closure has two parameters, the domain's two ends. Three places read only one of them:
+- `run_on`'s direction test (`b > a`) turned the torii fillet's spoke the wrong way round;
+- `Work::edge`'s interval then ran three quarters of the circle;
+- collapse's reading of a spoke's old run on its new curve counted the old arc as growth, so the default reach refused it.
+
+The pin has no such step: its `ext_surface_rebuild` extends the surfaces and trims them by the loop curves. So this is an scx bug, not a pin difference.
+
+**Fix.** One helper pair in `replace.rs`:
+- `closure(c, tol)` gives the domain ends of a curve closed on a point with no period;
+- `across_closure` (a directed run whose end came back at the wrong domain end);
+- `run_holding` (the run between two feet that holds a middle point).
+
+They are used at the three sites. Inside collapse only the spoke mapping changed (agreed with the coordinator; ops-misc1 owns the rest and uses the same helper for its LShape `span_of` case).
+
+**Rows.** feature_executive `fillet_each_torii_fillet`: Defect Pcurves:Winds -> match-pin. The pin's volume is 3946.708, and scx is within the replay's control. `extended_surface_8_LShape_II`: refused NoMeet -> Unsupported Replace:Section. It still refuses (PF1200, ops-misc1) and runs further first.
+
+**Tests.** `replace::closure_tests` (4 unit tests, a closed degree-1 square): closure found or not, directed runs across the closure, the run holding a middle point. Plus the replay row above. No pin test applies: the pin has no such step.
+
+retries: none. sampled: none. solidcore bugs: none.
