@@ -92,13 +92,17 @@ pub enum WallCause {
     Folds {
         /// The edge's parameter at the fold (it may lie past an end, within the reach).
         t: f64,
+        /// The ball's centre there, the hyperbola's point whose station is extreme.
+        centre: Point3,
     },
 }
 
 impl fmt::Display for WallCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Folds { t } => write!(f, "the ball's centres fold back along the edge at {t}"),
+            Self::Folds { t, .. } => {
+                write!(f, "the ball's centres fold back along the edge at {t}")
+            }
         }
     }
 }

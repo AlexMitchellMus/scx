@@ -61,20 +61,23 @@ fn concave(plan: &Plan, e: EdgeId) -> bool {
 /// plane `W`, and for a closed edge
 /// `L`'s seam; and the chain's direction at the vertex lying in `W`, from both sides.
 pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    tangent_cliff(body, plan, corner).is_some()
+}
+
+/// The cliff `W` of a tangent cliff ([`tangent`]); `None` where the join is none.
+pub(crate) fn tangent_cliff(body: &Brep, plan: &Plan, corner: &Corner) -> Option<FaceId> {
     let v = corner.vertex();
     let blended = corner.blended();
     if blended.iter().any(|&e| !concave(plan, e)) {
-        return false;
+        return None;
     }
     // each blended edge's curve, interval and the approach of its end at `v`: a closed edge
     // gives both of its ends
     let mut ends = Vec::new();
     for &e in blended {
-        let Some(edge) = body.edge(e) else {
-            return false;
-        };
+        let edge = body.edge(e)?;
         let ([s, t], EdgeShape::Curve { curve, interval }) = (edge.ends(), edge.shape()) else {
-            return false;
+            return None;
         };
         if s == v {
             ends.push((curve.clone(), interval.min(), Approach::Above));
@@ -86,18 +89,16 @@ pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let seams = match blended {
         [_] if ends.len() == 2 => 1,
         [a, b] if a != b && ends.len() == 2 => 0,
-        _ => return false,
+        _ => return None,
     };
     // the faces the chain lies on: `L` shared by every blended edge, and `S` (one face, or
     // one per edge where the cliff's touch split it)
     let mut sides: Vec<FaceId> = Vec::new();
     let mut each = Vec::new();
     for &e in blended {
-        let Some(f) = faces_on(body, e) else {
-            return false;
-        };
+        let f = faces_on(body, e)?;
         if f.len() != 2 {
-            return false;
+            return None;
         }
         sides.extend(&f);
         each.push(f);
@@ -107,7 +108,7 @@ pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         .flatten()
         .any(|f| each.iter().all(|fs| fs.contains(f)))
     {
-        return false;
+        return None;
     }
     sides.sort_unstable();
     sides.dedup();
@@ -116,9 +117,7 @@ pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let (mut lines, mut seam) = (0, 0);
     let tol = body.resolution().approx().mm();
     for &o in corner.others() {
-        let Some(f) = faces_on(body, o) else {
-            return false;
-        };
+        let f = faces_on(body, o)?;
         // a line, or a NURBS curve proved to lie on one (an imported straight edge, as the
         // pin's rim of two planes is whatever curve it is written as)
         let line = matches!(
@@ -135,28 +134,26 @@ pub(crate) fn tangent(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
                     (f1, f0)
                 };
                 if plane(body, s).is_none() || cliff.is_some_and(|c| c != w) {
-                    return false;
+                    return None;
                 }
                 cliff = Some(w);
                 lines += 1;
             }
-            _ => return false,
+            _ => return None,
         }
     }
-    let Some(w) = cliff else {
-        return false;
-    };
+    let w = cliff?;
     if (lines, seam) != (2, seams) {
-        return false;
+        return None;
     }
-    let Some(n) = plane(body, w) else {
-        return false;
-    };
-    ends.iter().all(|(curve, t, side)| {
-        curve
-            .tangent_dir(*t, *side)
-            .is_some_and(|d| Vec3::from(d).dot(n).abs() <= LIES)
-    })
+    let n = plane(body, w)?;
+    ends.iter()
+        .all(|(curve, t, side)| {
+            curve
+                .tangent_dir(*t, *side)
+                .is_some_and(|d| Vec3::from(d).dot(n).abs() <= LIES)
+        })
+        .then_some(w)
 }
 
 /// Whether a cliff join is two square cliffs (the module docs): two linked concave lines
