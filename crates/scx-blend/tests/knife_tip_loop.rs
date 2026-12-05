@@ -82,7 +82,7 @@ fn loop_edges(body: &Brep) -> Vec<scx_brep::EdgeId> {
 }
 
 /// The Gauss-Legendre nodes and weights of degree `n` on `[-1, 1]` (Newton on `P_n`).
-fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+pub(crate) fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     let nf = n as f64;
     (0..n)
         .map(|i| {
