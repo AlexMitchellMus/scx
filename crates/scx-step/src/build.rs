@@ -59,9 +59,9 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 ///
 /// The file is built as [`build`] builds it first: a body that closes is exactly that body,
 /// and the stitch is not run. Where that build is refused for loops that do not close or
-/// edges that do not pair ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], or an
-/// edge off the face its vertex was meant to join ([`Waits::PcurveFit`])), and for a sheet
-/// that has open edges, each face is built as a sheet of its own, on edges and vertices of
+/// edges that do not pair ([`BuildError::Unfinished`], [`BuildError::NotOrientable`]: where
+/// the pin joins the vertices it reads at one point, the cause its joining answers), and for
+/// a sheet that has open edges, each face is built as a sheet of its own, on edges and vertices of
 /// its own, with the vertices of one face within the body's allowance (the file's stated
 /// uncertainty, never below the document's zone) made one. The sheets are then sewn by
 /// [`sew_within`] at that allowance: vertices and edges of different faces within it are one,
@@ -74,14 +74,7 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 /// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid.
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     match build(ex, body, cx) {
-        Err(
-            BuildError::Unfinished(_)
-            | BuildError::NotOrientable { .. }
-            | BuildError::Pending {
-                waits: Waits::PcurveFit,
-                ..
-            },
-        ) => close(ex, body, cx),
+        Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => close(ex, body, cx),
         Ok(built) if body.kind == SolidOrSheet::Sheet && !open_edges(&built.body).is_empty() => {
             close(ex, body, cx)
         }

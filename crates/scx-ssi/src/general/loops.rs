@@ -295,6 +295,9 @@ pub enum Site {
     },
     /// On the ray from a critical point, along the first surface's `u`.
     Ray,
+    /// Inside both pieces of a pair the survey left undecided, by the pin's local solve from
+    /// their middles ([`interior::start`](super::interior::start)).
+    Interior,
 }
 
 /// An edge of a piece, in seed order.
@@ -351,10 +354,44 @@ impl<'s> Survey<'s> {
     ///
     /// As [`Survey::examine`].
     pub fn plans(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Plan>, SsiError> {
+        self.planned(None, budget, stop)
+    }
+
+    /// [`Survey::plans`], with each pair whose examination refuses [`SsiError::Unresolved`]
+    /// set aside whole, in order, instead of refusing the survey (row PF1053 step 2: the pin
+    /// searches such pairs from their middles, [`interior`](super::interior)).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Survey::plans`] but [`SsiError::Unresolved`] from a pair.
+    pub fn plans_beside(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Plan>, Vec<PiecePair>), SsiError> {
+        let mut aside = Vec::new();
+        let plans = self.planned(Some(&mut aside), budget, stop)?;
+        Ok((plans, aside))
+    }
+
+    /// The plans, with the undecided pairs in `aside` when it is given.
+    fn planned(
+        &self,
+        mut aside: Option<&mut Vec<PiecePair>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Plan>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         for &pair in self.found.pairs() {
-            for mut plan in self.examine(pair, budget, stop)? {
+            let plans = match (self.examine(pair, budget, stop), aside.as_deref_mut()) {
+                (Err(SsiError::Unresolved { .. }), Some(a)) => {
+                    a.push(pair);
+                    continue;
+                }
+                (r, _) => r?,
+            };
+            for mut plan in plans {
                 plan.seeds.retain(|s| {
                     !out.iter()
                         .any(|p| p.seeds.iter().any(|o| o.same_as(s, tol)))
@@ -393,26 +430,25 @@ impl<'s> Survey<'s> {
         let [sa, sb] = self.surfaces;
         let mut out = Vec::new();
         for p in self.found.pairs() {
-            let (Some(pa), Some(pb)) = (Patch::new(sa, &p.a.uv), Patch::new(sb, &p.b.uv)) else {
+            let Some((pa, pb, [ca, cb], false)) = cones([sa, sb], p) else {
                 continue;
             };
-            let (Some(ja), Some(jb)) = (
-                pa.jet(ivl_u(&p.a.uv), ivl_v(&p.a.uv)),
-                pb.jet(ivl_u(&p.b.uv), ivl_v(&p.b.uv)),
-            ) else {
-                continue;
-            };
-            let (Some(ca), Some(cb)) = (Cone::of(ja.normal()), Cone::of(jb.normal())) else {
-                continue;
-            };
-            if ca.apart_from(&cb) {
-                continue;
-            }
             if let Some(c) = self.valley(p, &pa, &pb, [&ca, &cb], budget, stop)? {
                 out.push(c);
             }
         }
         Ok(out)
+    }
+
+    /// The candidate pairs where the two normals may be parallel: those whose normal cones
+    /// are not apart, or are not bounded. The tangent curve pass seeds from their middles
+    /// (the pin's node pairs passed over for parallel normals).
+    pub(super) fn parallel_pairs(&self) -> impl Iterator<Item = &PiecePair> {
+        let [sa, sb] = self.surfaces;
+        self.found
+            .pairs()
+            .iter()
+            .filter(move |p| cones([sa, sb], p).is_none_or(|(.., apart)| !apart))
     }
 
     /// The plans of `pair`: one, or one per descendant where the pair must be halved (a
@@ -1220,6 +1256,20 @@ fn within_tol(a: Point3, b: Point3, tol: f64) -> bool {
 
 fn excludes_zero(x: Ivl) -> bool {
     x.lo > 0.0 || x.hi < 0.0
+}
+
+/// The patches of `p`, their normal cones, and whether the cones are apart (the normals are
+/// nowhere parallel): `None` where a patch, its jet or a cone is not bounded.
+fn cones<'s>(
+    [sa, sb]: [&'s Surface; 2],
+    p: &PiecePair,
+) -> Option<(Patch<'s>, Patch<'s>, [Cone; 2], bool)> {
+    let (pa, pb) = (Patch::new(sa, &p.a.uv)?, Patch::new(sb, &p.b.uv)?);
+    let ja = pa.jet(ivl_u(&p.a.uv), ivl_v(&p.a.uv))?;
+    let jb = pb.jet(ivl_u(&p.b.uv), ivl_v(&p.b.uv))?;
+    let (ca, cb) = (Cone::of(ja.normal())?, Cone::of(jb.normal())?);
+    let apart = ca.apart_from(&cb);
+    Some((pa, pb, [ca, cb], apart))
 }
 
 fn ivl_u(e: &Extent2d) -> Ivl {

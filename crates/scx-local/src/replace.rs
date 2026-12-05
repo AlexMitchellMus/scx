@@ -70,7 +70,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::seam::seam_frame;
 use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause,
+    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause,
     PcurveWriteError, VertexId,
 };
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
@@ -80,6 +80,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -259,7 +260,110 @@ pub fn replace_faces(
 ) -> Result<Done<Replaced>, LocalError> {
     // No loop check here: a caller such as offset meets faces through crossing loops and
     // judges the result itself; the edit stages check ([`replace_carrying`], draft).
-    replace_open(body, with, Known::default(), cx).map(|(done, _)| done)
+    let known = Known {
+        carry: lone_sheet_carry(body, with),
+        given: BTreeMap::new(),
+    };
+    replace_open(body, with, known, cx).map(|(done, _)| done)
+}
+
+/// The carry of a lone sheet face given a plane parallel to its own, the same way round:
+/// the translation along the normal onto it (the pin's `a_lone_lamina_face` with
+/// `moved_surface_on_own_frame` and `net_moved_translation`). Every edge of such a face is
+/// its alone, so none is met again from a neighbour's surface; the face moves whole onto the
+/// given plane (the pin's keeps its own parameterisation, plane or net, moved along the
+/// normal). Parallel means within the resolution over the face's extent ([`lone_lift`]): a
+/// plane tilted by rounding carries. `None` for anything else: one pair, a face on a plane
+/// or a net, and a face no other face meets at an edge or a vertex.
+fn lone_sheet_carry(body: &Brep, with: &[(FaceId, Surface)]) -> Option<Carry> {
+    let [(g, Surface::Plane(new))] = with else {
+        return None;
+    };
+    let face = body.face(*g)?;
+    for u in face.uses() {
+        let edge = u.edge();
+        for v in edge.ends() {
+            let vx = body.vertex(v)?;
+            if !vx.edges().all(|e| e.fins().all(|f| f.face == *g)) {
+                return None;
+            }
+        }
+        if !edge.fins().all(|f| f.face == *g) {
+            return None;
+        }
+    }
+    let z = new.frame().z().as_vec();
+    let t = lone_lift(face, z, new.frame().origin(), body.resolution().zone().mm())?;
+    Some(Carry {
+        map: Affine::translation(z * t),
+        faces: BTreeSet::from([*g]),
+    })
+}
+
+/// How far along `z` a face on a plane or a net is carried onto the plane through `at`
+/// normal to `z`: `t` such that every point of the face, moved by `t z`, is proved within
+/// `zone` of that plane. Its points' heights along `z` are enclosed in rounded interval
+/// arithmetic: a plane face's as its surface's axes' tilts over the face's uv box (the tilt
+/// times the face's size), a net's as its control points' (the surface is a convex blend of
+/// them). `None` where the enclosed spread with the carry's rounding is past `zone`, or the
+/// face's normal (a plane's axis, a net's at the middle of its domain) is not proved within
+/// a right angle of `z`.
+fn lone_lift(face: Face<'_>, z: Vec3, at: Point3, zone: f64) -> Option<f64> {
+    let iv = Ivl::from;
+    let dot = |a: [Ivl; 3]| {
+        a[0].mul_ulp(iv(z.x))
+            .add_ulp(a[1].mul_ulp(iv(z.y)))
+            .add_ulp(a[2].mul_ulp(iv(z.z)))
+    };
+    let exact = |v: Vec3| [iv(v.x), iv(v.y), iv(v.z)];
+    let diff = |p: Point3, q: Point3| {
+        [
+            iv(p.x).sub_ulp(iv(q.x)),
+            iv(p.y).sub_ulp(iv(q.y)),
+            iv(p.z).sub_ulp(iv(q.z)),
+        ]
+    };
+    // The heights over `from` of the face's points, along `z`.
+    let (from, rise) = match face.surface() {
+        Surface::Plane(old) => {
+            let f = old.frame();
+            if !dot(exact(f.z().as_vec())).is_positive() {
+                return None;
+            }
+            let uv = face.uv_box()?;
+            let u = Ivl::new(uv.x_min(), uv.x_max());
+            let v = Ivl::new(uv.y_min(), uv.y_max());
+            let rise = u
+                .mul_ulp(dot(exact(f.x().as_vec())))
+                .add_ulp(v.mul_ulp(dot(exact(f.y().as_vec()))));
+            (f.origin(), rise)
+        }
+        s @ Surface::Nurbs(net) => {
+            let up = s.normal(net.domain().mid(), [Approach::Above; 2])?;
+            if !dot(exact(up.as_vec())).is_positive() {
+                return None;
+            }
+            let mut points = net
+                .points()
+                .points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z));
+            let first = points.next()?;
+            let rise = points.fold(iv(0.0), |r, p| r.hull(dot(diff(p, first))));
+            (first, rise)
+        }
+        _ => return None,
+    };
+    let gap = dot(diff(at, from));
+    let zz = dot(exact(z));
+    if !zz.is_positive() {
+        return None;
+    }
+    let t = (gap.mid() - rise.mid()) / zz.mid();
+    // Each carried point's height over the plane through `at`, along `z`: its distance
+    // times |z|.
+    let off = rise.add_ulp(iv(t).mul_ulp(zz)).sub_ulp(gap);
+    (t.is_finite() && off.mag() <= zone * zz.sqrt().lo).then_some(t)
 }
 
 /// [`replace_faces`], with the new curve of each edge of `given` taken as it is instead of
@@ -1035,7 +1139,7 @@ impl Work<'_, '_> {
     fn own(&self, f: FaceId) -> Option<&Surface> {
         self.new
             .get(&f)
-            .or_else(|| self.body.face(f).map(scx_brep::Face::surface))
+            .or_else(|| self.body.face(f).map(Face::surface))
     }
 
     pub(crate) fn surface_of(&self, f: FaceId) -> Result<&Surface, LocalError> {
@@ -1085,7 +1189,9 @@ impl Work<'_, '_> {
             }
         }
         for &e in &changed {
-            if is_collapsed(body, e)? {
+            // A carried edge is not met again: its faces need not be two (a sheet's open
+            // edge, carried with its one face).
+            if is_collapsed(body, e)? || self.carries_edge(e)? {
                 continue;
             }
             let [a, b] = self.fins(e)?;
@@ -1353,7 +1459,7 @@ impl Work<'_, '_> {
             round.extend(faces);
         }
         for &f in &poles {
-            let old = self.body.face(f).map(scx_brep::Face::surface);
+            let old = self.body.face(f).map(Face::surface);
             let has_pole = match (old, self.new.get(&f)) {
                 (Some(Surface::Sphere(_)), Some(Surface::Sphere(_)))
                 | (Some(Surface::Cone(_)), Some(Surface::Cone(_))) => true,
@@ -1399,7 +1505,7 @@ impl Work<'_, '_> {
         let [g] = self.around(pole)?[..] else {
             return Ok(None);
         };
-        let kinds = (body.face(g).map(scx_brep::Face::surface), self.surface(g));
+        let kinds = (body.face(g).map(Face::surface), self.surface(g));
         if !matches!(kinds, (Some(Surface::Cone(_)), Some(Surface::Cone(_)))) {
             return Ok(None);
         }

@@ -43,6 +43,7 @@
 mod field;
 mod flat;
 mod implicit;
+mod interior;
 mod lens;
 mod local;
 mod loops;
@@ -189,12 +190,18 @@ fn moved(
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
         Err(e) if sampled => {
             // The pin's order: the curves along the sides with the marcher's, then its
-            // tangent curve pass where a valley refused.
+            // tangent curve pass where the march refused at a valley, a stall or an
+            // undecided pair.
             if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
                 return Ok((t, Some(owed)));
             }
-            if matches!(e, SsiError::Untraced { .. } | SsiError::Singular { .. })
-                && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+            if matches!(
+                e,
+                SsiError::Untraced { .. }
+                    | SsiError::Singular { .. }
+                    | SsiError::Unresolved { .. }
+                    | SsiError::Stalled { .. }
+            ) && let Some((t, owed)) = tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
             {
                 return Ok((t, Some(owed)));
             }
@@ -372,6 +379,22 @@ fn surveyed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
+    settled([a, b], [ae, be], survey, swap, false, budget, stop).map(|(t, _)| t)
+}
+
+/// [`surveyed`]; with `search`, the pairs the survey leaves undecided are searched from their
+/// middles instead of refusing it ([`interior`], row PF1053 step 2), each point that
+/// converges a seed of the march. The flag says whether any pair was so searched: the answer
+/// then rests on the search.
+fn settled(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    survey: &Survey,
+    swap: bool,
+    search: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, bool), SsiError> {
     let found = survey.candidates();
     let tol = found.tolerance();
     // A valley refuses the whole intersection: its least point, a contact of order above 2
@@ -403,7 +426,11 @@ fn surveyed(
     // order of the operands.
     let mut singular: Option<(Point3, SingularKind)> = None;
     let mut untraced: Option<Point3> = None;
-    let plans = survey.plans(budget, stop)?;
+    let (plans, aside) = if search {
+        survey.plans_beside(budget, stop)?
+    } else {
+        (survey.plans(budget, stop)?, Vec::new())
+    };
     let mut add = |s: &Seed| {
         if !seeds.iter().any(|o| o.same_as(s, tol)) {
             seeds.push(*s);
@@ -442,29 +469,65 @@ fn surveyed(
         }
         plan.seeds.iter().for_each(&mut add);
     }
+    let searched = !aside.is_empty();
     if let Some((at, kind)) = singular {
         return Err(SsiError::Singular { at, kind });
     }
     if let Some(at) = untraced {
         return Err(SsiError::Untraced { at });
     }
-    if seeds.is_empty() && nodes.is_empty() {
-        return Ok(Traced {
-            touches,
-            ..Traced::default()
-        });
+    if seeds.is_empty() && nodes.is_empty() && aside.is_empty() {
+        return Ok((
+            Traced {
+                touches,
+                ..Traced::default()
+            },
+            searched,
+        ));
     }
-    let m = march::march(
-        [a, b],
-        [ae, be],
-        &seeds,
-        &nodes,
-        tol,
-        found.floor(),
-        swap,
-        budget,
-        stop,
-    )?;
+    let marched = |seeds: &[Seed], budget: &mut Budget| {
+        if seeds.is_empty() && nodes.is_empty() {
+            return Ok(march::Marched {
+                branches: Vec::new(),
+                nodes: Vec::new(),
+            });
+        }
+        let floor = found.floor();
+        march::march(
+            [a, b],
+            [ae, be],
+            seeds,
+            &nodes,
+            &[],
+            tol,
+            floor,
+            swap,
+            budget,
+            stop,
+        )
+    };
+    let mut m = marched(&seeds, budget)?;
+    // The pin's order (`find_interior_curves_from_node_pairs`, after the boundary traces):
+    // each pair set aside, unless a curve found so far passes its boxes, is searched from its
+    // middles; a point that converges off every curve found seeds the march again.
+    for pair in &aside {
+        budget.charge(1)?;
+        stop.check()?;
+        if interior::passed(pair, &m.branches, tol) {
+            continue;
+        }
+        let Some((point, uv)) = interior::start([a, b], [ae, be], pair, tol) else {
+            continue;
+        };
+        match rim_curves::on_branch(point, &m.branches, tol, budget, stop) {
+            Ok(false) => {}
+            // Not shown apart from a curve found: the pin's point on a curve already found.
+            Ok(true) | Err(rims::Cut::Undecided) => continue,
+            Err(rims::Cut::End(e)) => return Err(e),
+        }
+        seeds.push(Seed::found(point, uv, Site::Interior));
+        m = marched(&seeds, budget)?;
+    }
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
     let touches = touches
@@ -473,12 +536,15 @@ fn surveyed(
         .filter(|(t, lens)| !lens || !m.branches.iter().any(|b| surrounds(b, t.uv[0])))
         .map(|(t, _)| t)
         .collect();
-    Ok(Traced {
-        branches: m.branches,
-        nodes: m.nodes,
-        touches,
-        coincident: Vec::new(),
-    })
+    Ok((
+        Traced {
+            branches: m.branches,
+            nodes: m.nodes,
+            touches,
+            coincident: Vec::new(),
+        },
+        searched,
+    ))
 }
 
 /// Whether closed branch `b`'s pcurve on the first surface (a polyline: the march's are of

@@ -811,7 +811,6 @@ fn cubic_at(s: &[[f64; 2]; 4], t: f64) -> ([f64; 2], [f64; 2]) {
 /// outline moved in by `d = z tan 3`, so with A0 and L the outline's area and length the solid
 /// is `A0 h -+ L t h^2 / 2 + pi t^2 h^3 / 3`.
 #[test]
-#[ignore = "Open: the draft of a NURBS face is not built (NotAnalytic), the pin's drafted_extrusion wall, research 80 PM1-4-c"]
 fn a_spline_extrusions_side_drafts() {
     use scx_make::Span;
     use scx_num::vector2d::Point2;
