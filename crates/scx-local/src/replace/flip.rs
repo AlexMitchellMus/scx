@@ -100,7 +100,7 @@ impl Reshape {
 }
 
 /// A plane surface's point and normal.
-fn plane(s: &Surface) -> Option<(Point3, Vec3)> {
+pub(super) fn plane(s: &Surface) -> Option<(Point3, Vec3)> {
     match s {
         Surface::Plane(p) => Some((p.frame().origin(), *p.frame().z())),
         _ => None,
@@ -122,7 +122,7 @@ impl Work<'_, '_> {
         for &e in changed {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
-            // An end another change places (a split, `super::split`) is decided there.
+            // An end another change places (a split or a step) is decided there.
             if v0 == v1 || fixed.contains(&v0) || fixed.contains(&v1) {
                 continue;
             }
@@ -297,7 +297,7 @@ impl Work<'_, '_> {
 
     /// The line of two planes, from [`planes_meeting`] held to the tolerance over the body's
     /// reach (the planes' and the edge ends' spread); `None` where they are parallel or no point of it can be placed.
-    fn planes_line(
+    pub(super) fn planes_line(
         &self,
         a: (Point3, Vec3),
         b: (Point3, Vec3),
@@ -319,7 +319,7 @@ impl Work<'_, '_> {
 
 /// Where the line `(point, unit direction)` meets the plane, `None` where it runs along it or
 /// the point found is not on the plane within `tol`.
-fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Option<Point3> {
+pub(super) fn meet(line: (Point3, Vec3), plane: (Point3, Vec3), tol: f64) -> Option<Point3> {
     let ((o, d), (q, n)) = (line, plane);
     let across = d.dot(n);
     if across == 0.0 {
@@ -368,7 +368,7 @@ pub(super) fn build(draft: &mut Draft, reshape: &Reshape) -> Result<(), LocalErr
 }
 
 /// Every end at `from` of `only` (or of every edge) moved to `to`.
-fn rewire(
+pub(super) fn rewire(
     draft: &mut Draft,
     from: VertexId,
     to: VertexId,
@@ -391,7 +391,7 @@ fn rewire(
 
 /// Puts a use of the new edge `e` (from `start`) into `side`'s loop between the uses of the
 /// two edges `pair`, running on from where the first of them ends; the use's sense.
-fn place(
+pub(super) fn place(
     draft: &mut Draft,
     side: FaceId,
     pair: [EdgeId; 2],
