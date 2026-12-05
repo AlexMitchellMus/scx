@@ -37618,6 +37618,21 @@ sampled: none. solidcore bugs: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
 
+## retry-fix1 slice 1 as built (12-05): scx-only retries removed (PF1226 G9, PF1227 G10 part)
+
+Branch `area-retry-fix1-1`. Retry audit groups G9 and part of G10; every site here is scx's own (no pin twin), and each is removed, the route now decided up front.
+
+| site | was | now |
+|---|---|---|
+| scx-make sweep_solid.rs `diametral`, sweep_turn.rs `axis_frame`, scx-frames member.rs cope tools, scx-repair rebuild.rs `reframed` (G9, PF1226) | `Frame::new(.., hint).or_else(Frame::new(.., Y)).or_else(..)` | `Frame::toward_first(origin, z, &[hint, ..])` (new, scx-num): the first hint not along `z`, chosen by `Frame::new`'s own test before the frame is built; the frames are the same bits |
+| scx-repair patch/tangency.rs `Side::normal` (G9) | the normal from above, else from below | from above only: a station with degenerate partials there has no normal and the tangency is unproven |
+| scx-check cross.rs `foot_near` (G10, PF1227) | a refused inversion read as "no foot near" | the pair stays open (`Halt::Enclosure`), as a refused gap does in `sd` |
+| scx-check cross.rs `beside` (G10) | a refused gap skipped | the pair stays open (`Halt::Enclosure`) |
+| scx-threads groove.rs `tap_drill_range` (G10) | a refused internal groove read as no minor diameter (`.ok()`) | refuses, as its doc says |
+
+**G5 (PF1222) kept, not removed.** Holding a face or edge to the rounding at once wherever the rounding is above `accuracy / 10` was tried: it cut `every_kind_far_out_is_never_a_defect` from 5.37 G to 1.31 G instructions, but the capped first attempt at the finer bound converges on most such faces (the rounding estimate is a bound, not the rounding met), and without it the stated errors grew past what six tests allow (scx-make block `boxes_far_from_the_origin_build_closed_and_valid`, extrude `volume_and_area_match_the_closed_forms_tilted` and `a_round_bar_has_one_wall_and_a_seam`, radial `cones_hinged_at_either_end_or_capped_at_both`, round `primitives_are_closed_solids_with_analytic_properties`, scx-boolean `far_oblique_balls_unite_to_their_closed_form_volume`). A looser stated error is a worse result, so the chain (capped first attempt, then held to the rounding, then `InnerError::Noise`) stays and carries `Owed::ScxRetry` through the shared sink once it merges. G8 (PF1225) and the other G10 sites are classified in coord's retry-fix1 notes.
+
+**Tests**: `scx-num frame::tests::toward_first_takes_the_first_hint_off_the_axis_as_new_would` (bits equal to `Frame::new` for the hint taken; none for an axis along every hint). Existing coverage: scx-check, scx-frames, scx-repair, scx-threads, scx-num test programs and scx-make `sweep` tests pass. No test removed.
 ## split1 port slice 2 as built (2026-12-05, area-split1-2): closed NURBS tools, procedural tools on their image
 
 **Pin route.** The pin's `split_body`, `split_faces` and `cut_face` (`O/split.rs:423`, `:282`, `:140`) take any tool as `sheet_on` makes it: one face over the tool's natural box, made by `CreateFaceFromSurface`, which shares a closed surface's coincident sides (a tube's seam, a torus's two seams) and drops collapsed ones. A whole-turn tube is then a seamed sheet and a whole torus a closed shell (`by_closed_tool`). The pin's procedural surface is its NURBS net with a sweep definition attached, so its boolean runs on the net.
