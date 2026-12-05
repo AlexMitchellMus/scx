@@ -33364,3 +33364,39 @@ Sampled: none. Solidcore bugs: none.
   - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
   - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
 - Sampled: none added. Solidcore bugs: none.
+
+## PF1126 slice 2 as built (12-05): an extruded profile's round, its wall rail the profile moved
+
+**Before.** Brett's case: the top edge of an extruded spline profile rounded (four cubic edges, smooth joints, square corners with the closing lines). scx built the round as four general nets of 223/128/136/... u spans, every rail a net row, at 11.99G instructions for the op (the pin 10.06G). The wall rail should be the profile curve moved down by the radius.
+
+**Built.**
+- `scx_surface::blend::Blend::extrusion_round` (`blend/net/square.rs`): a constant circular round between a plane and a NURBS wall swept along the plane's normal (`NurbsSurface::extrusion_axis`, moved here from scx-blend `planar_bands`), its spine a NURBS curve in the plane. It is read from the supports, the size and the spine, before any station is solved.
+- For that round the net's certificate takes the section series in closed form instead of the general station enclosure. The choice is made before the march, with no retry. The ball's feet are the spine moved: `c + a r n` on the wall and `c + b r N` on the plane, with `N = n x c' / |n x c'|`. The arc's apex is the spine point itself and its weight is the constant `sqrt(2)/2`, so only `N` is not polynomial in the spine's series. The corner `(a, b)` is read at the span's middle station, and the closed form must agree with the solved stations at the span's ends and middle within the allowance, else the general series is used.
+- Why the spans fell: run on interval series over a span, each root, quotient and dot product wraps the coefficients below it again. On the test cubic the general layout's fourth coefficient was enclosed at about 3.7e4 against a true value of about 20, and the closed form at about 320 on a span four times as long. The certified bound still exceeds what an exact enclosure would allow by a factor of about 2 in span count. Subdividing the enclosure was tried on paper only (16 pieces bring the fifth coefficient within about 3x of the truth); it was not built, as it needs a piece count with no geometric reason.
+- `scx-blend` `geom::wall_copy`: the wall rail is the spine's own NURBS curve moved by `r` along `n` (degree, knots and weights kept). It is accepted when its certified gap to the net's wall row is within the round's fit tolerance (coordinator ruling 12-05): over the part of the row on the spine's domain, the copy's knots are raised to the row's, and the two polynomial curves are within their control points' largest distance. The gap is added to the rail's bound.
+- Run-on (coordinator ruling 12-05): the copy is used over the spine's own domain only, never extended past it. A rail whose run leaves the spine's domain keeps the net's row. In the PF1126 probe and in the tests every rail's run lies in the spine's domain (`over` = `[0, 1]`): only the net runs on past the corners (row PF1008, to -0.54 and 1.54), for the end faces' cuts, and the rail is not used there. So no joined piece was needed. A case whose rail itself runs on past a spine end is not known, and it would keep the row.
+
+**Result on the PF1126 probe** (op only, instructions:u, one pinned core, best of 3, same host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| spline | 11.99G | 3.67G | 10.06G |
+| linearc | 12.26M | 12.25M | 788M |
+| conicarc | 12.26M | 12.25M | 789M |
+| cubicline | 1.92M | 1.92M | 45.8M |
+
+- Spline: all four wall rails are the profile's cubics moved (`deg3 pts4 spans1`, gaps 4.5e-15 to 2.1e-14). The blend faces' u spans are 41/24/24/43, against 223/128/136/... on main. About 16 spans per Bezier span would meet the 5e-6 fit with an exact enclosure.
+- The plane rails are the profile's offsets. They are not polynomial and stay net rows.
+
+**Tests** (`scx-blend` `extrusion_round`):
+- `the_wall_rail_of_a_rounded_extruded_cubic_is_the_cubic_moved`: the rail's control points are the cubic's at `z = H - r`, bit for bit.
+- `the_round_of_an_extruded_cubic_needs_few_spans`: 44 u spans over the cubic and its run-on, at most 64.
+- `a_rounded_extruded_cubic_has_the_closed_form_volume`: a cubic whose ends run square to the end walls. The volume is the prism less `L r^2 (1 - pi/4)`: a section swept along a plane curve has volume `L A - M (theta1 - theta0)`, and the tangent's direction is the same at both ends. The area is computed by Green's theorem (exact Gauss) and `L` by composite Gauss. The volume is within 1.9e-6 of the closed form (bar 1e-3, the fit allowance times the round's area).
+
+No tests removed.
+
+**Mapping.**
+- `blend::fillet_executive::session::planar_bands::net_extrusion_axis` -> `scx_nurbs_surface::NurbsSurface::extrusion_axis` (whole; moved).
+- The closed-form round and the copied rail go beyond the pin. The pin traces this round as a general blend and fits its rails.
+
+**Sampled.** None: the closed-form series is certified, and the copy's gap is certified. **Solidcore bugs.** None.
