@@ -32175,3 +32175,11 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 
 Sampled: none. Solidcore bugs: none.
 
+## tess port slice 9 as built (2026-12-05): the two tess rows new at the pin move (ledger and test only)
+
+- **`mesher::sag::overlapping_seam_edges` -> replaced by `scx_tess::cdt::triangulate`.** The pin added it (SolidCraft's small cylinder exported open at a coarse chord): its sag refinement triangulates a periodic face's chart freely, so a chart edge between the seam's two copies can weld onto an interior edge used by more than two triangles, and it splits the extra lifts. scx triangulates a curved face by CDT with both seam copies as constraint segments, so no interior side lies on a seam copy. Ported the pin's test `a_small_cylinder_mesh_stays_closed_at_a_coarse_chord` to scx-tess `tests/curved.rs` (radius 0.25, chords 0.1 and 0.5, no oracle violation); it passes unchanged.
+- **`mesh::Mesh::buffers_within` -> not needed.** It checks a pin `Mesh` read back through serde (sizes, finite coordinates, indices in range) before the app uses it. `scx_tess::Mesh` is not deserialized; only the tessellator builds it.
+- With these, every tess ledger row is mapped. Left: `shape::narrower_than` (not ported on purpose, PF919), `snap_touches` (bodyq), and the partials by design (`spec::mesh`, `simplify::Collapser::collapse(_with)`).
+
+Sampled: none. Solidcore bugs: none.
+
