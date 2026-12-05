@@ -34400,6 +34400,36 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 
 Sampled: none. Solidcore bugs: none.
 
+### io topology port slice 1 as built (12-05): parabola and hyperbola profiles swept
+
+The pin reads a SURFACE_OF_REVOLUTION or SURFACE_OF_LINEAR_EXTRUSION whose profile is a PARABOLA or HYPERBOLA (bare or trimmed) through the profile's exact spline (`topology::swept::parabola_spline`, `hyperbola_spline`). It bounds the spline over the trimmed range, or over the face's points plus a margin. A revolved profile is cut at its axis crossing on the face's side (`revolution_of`, `crossing`). scx waited on both (`Waits::Revolution`, `Waits::Extrusion`). Now `scx_step::geom::swept` follows the pin's route:
+- `open_nurbs`: the parabola is one quadratic Bezier (`Curve::nurbs_form`, same parameter). The hyperbola is rational quadratic pieces of step 1 at most, joined. More than 64 pieces (the pin's `MAX_PIECES`) is refused `ProceduralError::Range`.
+- `open_extruded`: the face box's corners are slid along the direction onto the profile's plane, and their parameters give the range. A trimmed profile keeps its piece. A direction in the profile's plane is refused flat, as before.
+- `open_revolved`: the reach is the box corner farthest from the axis. The side comes from the pin's probes: the trimmed middle, else t in {-1, 0, 0.5, 1, 2, 3, 4, 5}, farthest from the axis. The face's own side comes from its corner farthest from the axis. The piece runs between the roots of the side function about that parameter (a quadratic in t, or in e^t for the hyperbola), clamped to the reach. The result is the procedural `Revolution` of the spline, as for other profiles (ruled 12-05).
+- In place of the pin's sampled face points plus margin, the range is from the certified face box (the edge enclosures, as io4 slice 1 bounds the other sweeps).
+
+So that such a face builds, `scx_surface::pcurve` gets two exact pcurve arms:
+- `rim_params`: for a NURBS generator of degree 2 at most, a rim circle inside the range is found at the height's roots, solved in closed form span by span (`span_heights`). Before, only the range ends were found.
+- `meridians`: a parabola edge on its own revolved spline takes the turned-generator line (v = t), as a NURBS edge does.
+
+A hyperbola seam on its revolution has no closed-form pcurve yet: its spline's parameter is boosted, not t.
+
+Left:
+- A revolved open conic closed at its axis crossing (a paraboloid bowl) winds at the pole. `Surface::pole_lines` lists no procedural poles (63 §6.7).
+- The radial-order check leaves the band's three edges undecided, as for every procedural revolution (io4 slice 3).
+
+Ledger: `hyperbola_spline` and `parabola_spline` ported; notes appended to `revolution_of` and `revolved`, which stay partial for the radial-order enclosure.
+
+Tests added:
+- `swept_truth`: the pin's same-surface extrusions of a parabola and a hyperbola; a trimmed parabola extruded over its piece; a parabola extruded in its plane refused; a parabola and a hyperbola revolved, one sheet of their quadric; a parabola crossing its axis twice cut to the face's piece; a hyperbola past 64 pieces refused.
+- `analytic::a_parabola_revolved_builds_its_paraboloid_band`: builds at 30 pi to 1e-6.
+- `pcurve::a_quadratic_spline_generators_rims_inside_its_range_are_angle_lines`: polynomial and rational, inside spans and at a knot. A circle at the right height but the wrong radius is refused.
+
+None removed.
+
+**Corpus.** No corpus case reads STEP sweeps of open conics (no case-cost run).
+
+**Sampled.** None: the spline is exact, and the bounds come from the certified box. **Solidcore bugs.** None.
 ## fillet-corner5 port slice 1 as built (12-05): the pin's End-at-a-smooth-vertex crease tests (#15437, #17715)
 
 **What.** This slice is tests and ledger only. It ports the pin's End at a smooth vertex tests from `issue_2656_blend_regressions.rs` `crease_end` (tangency-labs/solidcraft#15437) and from `blend.rs` (#17715) into `crates/scx-blend/tests/smooth_end_crease.rs`. The bodies are rebuilt with the testkit's extrude and block, scx_make's revolve and scx_boolean, to the pin tests' closed forms:

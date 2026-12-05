@@ -2095,6 +2095,61 @@ fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
     assert!((v - 95.0 * PI).abs() <= 1e-6 * 95.0 * PI, "{v}");
 }
 
+/// A paraboloid band: the parabola `(2 t, 0, t^2)` (focal distance 1) revolved about z
+/// between the rims at heights 1 (radius 2) and 4 (radius 4), the parabola from one rim to
+/// the other its seam, closed by the two discs. The pin reads the side as the parabola's
+/// exact spline revolved (`topology::swept`, `parabola_spline`, `revolution_of`); here it is
+/// the procedural revolution of the parabola's exact form from the vertex (where it meets
+/// the axis) out over the face's box. Its rims are cut across the generator's range, each
+/// at the height's root on the spline (`scx_surface::pcurve::rim_params`), and its seam is
+/// the turned generator. The solid is `pi int_1^4 r^2 dz = pi int_1^4 4 z dz = 30 pi`.
+#[test]
+fn a_parabola_revolved_builds_its_paraboloid_band() {
+    let mut w = W::default();
+    let (pb, pt) = ([2.0, 0.0, 1.0], [4.0, 0.0, 4.0]);
+    let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+    let place = w.axis([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let k = w.add(format!("PARABOLA('',#{place},1.)"));
+    let kb = w.circle([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.0);
+    let kt = w.circle([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    // The parabola runs up from the bottom rim (t = 1) to the top one (t = 2).
+    let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{k},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side = w.face(&[bound], surface, true);
+    let ob = w.oe(cb, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(ct, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('band',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    // As for the spline revolved: the radial-order check cannot yet enclose a procedural
+    // revolution's normal, so its three edges stay undecided.
+    assert_eq!(s.findings.undecided.len(), 3, "{:?}", s.findings.undecided);
+    assert!(
+        s.findings
+            .undecided
+            .iter()
+            .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+        "{:?}",
+        s.findings.undecided
+    );
+    let v = vol(&s);
+    assert!((v - 30.0 * PI).abs() <= 1e-6 * 30.0 * PI, "{v}");
+}
+
 /// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
 fn spline_revolved_volume() -> f64 {
     // x(t) = 4 (1-t)^2 + 12 t (1-t) + 5 t^2 = 4 + 4t - 3t^2, z(t) = 4t + t^2: the integrand is

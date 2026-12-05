@@ -603,7 +603,9 @@ pub(crate) fn cornered(
                 None => Ok((given, closed)),
             }
         }
-        geom::Surface::Revolution { profile, axis } => swept::revolution(profile, axis, rec, reach),
+        geom::Surface::Revolution { profile, axis } => {
+            swept::revolution(profile, axis, rec, reach, corners)
+        }
         geom::Surface::Extrusion { profile, vector } => {
             swept::extrusion(profile, vector, rec, reach)
         }
