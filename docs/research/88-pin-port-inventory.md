@@ -26530,3 +26530,35 @@ No test removed.
 **Cost.** Nothing is added to a shell that builds. A shell that was refused now reads the plane pairs once per pass, deletes the faces and makes one offset.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io-write port slice 1 as built (2026-12-05): STEP export of non-manifold bodies (PT1002)
+
+Worklist: the 34 `partial` rows of `write/topology.rs` and the 6 of `convert/blend.rs`. Every `topology.rs` row was partial for one reason: the pin writes a body whose edge has more than two solid uses and scx refused it `BodyCause::NonManifold`.
+
+**What moved.** An edge of more than two solid uses is written once for each sector of material round it: the same curve and the same two vertices, one `EDGE_CURVE` per wedge, each bounded by the two faces that meet across that wedge. `sector` reads the sector from the edge's radial order (the sector counter-clockwise after a fin is on the face side its sense faces) and the shell side the face is written on. The pin's record splits the tangent line the same way (`a_hole_tangent_to_the_outline_comes_back_as_a_manifold_boundary`). An edge of two uses, or of one solid use and sheet uses, takes the early return `0` and is written as before. `BodyCause::NonManifold` and its name `step_write_non_manifold` are removed: nothing raises it.
+
+Pin pairing differs in one case. For the blind hole tangent to a side the pin makes one copy the side's crack (the side uses it twice) because SMLib refuses two coincident copies; scx pairs by the radial sectors, one copy for the side's one use with a half of the hole, one for the other half with the side's other use. Both are two-use edges.
+
+**Read-back.** The two copies are two edges in the file, so the wedges meet only at the line's end vertices. scx's reader reads the solid as the pin's record has it, with the volume, area and faces of the body, and its check reports `VertexNotManifold { pieces: 2 }` at the line's end vertices (2 for the outline tangent, 1 for the blind hole). Two blocks united along an edge read back as two solids (the wedges share no edge). Sewing coincident edge copies back to one four-use edge is a reader step (assemble), not done here.
+
+**Geometry (curve_with_shift, known_flags).** An ellipse whose y semi-axis is the longer is written major axis first, as the same curve in the same direction (the reference direction is the written y; written `s` is the curve's `t - pi/2`), so readers that take the longer axis first work. A two-point degree-1 NURBS is written `self_intersect` false. No parameter shift is carried, since no pcurve is written.
+
+**Mapping.**
+- `write::topology::{named_brep, brep_with_face_names, brep}` -> `scx_step::write::topology::body` (whole; non-manifold now written).
+- `layout` -> `topology::layout` (whole).
+- `BrepWriter::{surface, vertex, edge, edge_geometry, face, shell}` -> `topology::Item::{face, vertex, edge, face, face, shell}` (whole; edge_geometry without pcurves).
+- `known_flags`, `curve_with_shift` -> `write::geometry::curve` (whole, above).
+- `surface`, `singular_torus` -> `write::geometry::surface` (replaced: scx surfaces are the kernel's own; Procedural written as its net; horn torus is the degenerate torus).
+- `analytic_rounds` -> replaced by `scx_blend` making rounds analytic at birth (`a_cylinder_rim_round_is_a_torus`).
+- `outer_loop` -> replaced by loop 0 of a bounded region.
+- not needed: `unsupported`, `Map::{linear, apply}`, `unit`, `degree`, `rational`, `plane`, `affine`, `linear`, `moved`, `placed_curve`, `as_form`, `pcurve`, `index`, `face_of`, `edge_of`, `signed_area`, `form_map` (no pcurves, no (u, v) map, no placed revolutions, scx ids and types).
+- `convert/blend.rs` (6 rows): left `partial`, note added. The record-to-kernel definition conversions need a kernel-side definition record, which scx does not have (FB-e, blend-feet area).
+
+**Tests.**
+- Ported (scx-step `write`): `a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary` and `a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` (pin `smlib/export/tests.rs` of the same names): one more `EDGE_CURVE` than the body has edges, every `EDGE_CURVE` used twice, read back one solid of the closed-form volume and the body's faces.
+- Replaced: `a_solid_with_an_edge_of_four_uses_is_refused_by_name` (it proved the refusal, which is gone on purpose) by `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges` (two blocks united along an edge).
+- Added: `a_tall_ellipse_is_written_major_axis_first_on_the_same_curve` (geometry).
+- Difftest: the two `step_replay` cases change from `unsupported write_NonManifold` to `match-truth faces8_shells1`; the replay accepts the pinch findings on a body with a four-use edge.
+- Not ported: the pin's `solids_touching_round_a_pocket_have_one_shell_each_and_no_void` and the `product.rs` rounds tests (not in this worklist; the first is already a replay case).
+
+**Cost.** One early return per written edge use (`fins().len() <= 2`); a manifold body does no more work than before. **Sampled.** None. **Solidcore bugs.** None.
