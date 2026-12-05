@@ -23,8 +23,9 @@
 //!    beyond, the entity records the certified upper bound, and where that is past the
 //!    source's stated uncertainty (or the zone when it states none) a [`Raise`] is recorded.
 //!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess. A gap
-//!    past what the pin's record takes is [`BuildError::PastTolerance`], held until the
-//!    records finish (a loop that does not close is refused first, as the pin reads it).
+//!    past the pin's largest tolerance (1 mm) is built and recorded, not refused: the body
+//!    carries it as the entity's accuracy, and the import check names an entity that
+//!    accuracy swallows.
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
@@ -75,56 +76,6 @@ mod seam;
 mod touching;
 
 type Result<T> = core::result::Result<T, BuildError>;
-
-/// The largest tolerance the pin's record takes (its `MAX_TOLERANCE`), in mm: a gap whose
-/// margin passes it, and the edge's or vertex's own allowance, is refused
-/// ([`BuildError::PastTolerance`]).
-pub(crate) const MAX_TOLERANCE: f64 = 1.0;
-/// The pin's margin over a vertex's gap from its edge's curve (its `VERTEX_GAP_MARGIN`).
-const VERTEX_GAP_MARGIN: f64 = 1.5;
-/// The pin's margin over an edge's gap from a spline face (its `EDGE_GAP_MARGIN`): where its
-/// full margin, [`SURFACE_GAP_MARGIN`], would pass [`MAX_TOLERANCE`], the pin covers the gap
-/// with this one, so it refuses only past this.
-const EDGE_GAP_MARGIN: f64 = 1.5;
-/// The pin's margin over an edge's gap from a face whose nearest point is in closed form (a
-/// plane, cylinder, cone, sphere or torus: its `SURFACE_GAP_MARGIN`, `measure_edges`).
-const SURFACE_GAP_MARGIN: f64 = 3.0;
-
-/// The margin the pin covers an edge's gap from `surface` with before it refuses it.
-fn edge_gap_margin(surface: &Surface) -> f64 {
-    match surface {
-        Surface::Plane(_)
-        | Surface::Cylinder(_)
-        | Surface::Cone(_)
-        | Surface::Sphere(_)
-        | Surface::Torus(_) => SURFACE_GAP_MARGIN,
-        _ => EDGE_GAP_MARGIN,
-    }
-}
-
-/// Holds [`BuildError::PastTolerance`] in `held` (the first one only) where `margin` times
-/// `gap` passes both `allowance` and [`MAX_TOLERANCE`]: the pin's `cover_edge` and
-/// `raise_vertex` refuse such a gap ("an edge lies {gap} mm off the face's surface", "a
-/// vertex lies {gap} mm off its curve"). It is held, not returned: the pin reads a loop's
-/// topology before it measures a gap, so a refusal of the records (a loop that does not
-/// close) comes first, and the held one is the body's only where the records finish
-/// ([`Assembler::finish`]).
-fn hold_tolerance(
-    held: &mut Option<BuildError>,
-    entity: u64,
-    kind: GapKind,
-    gap: f64,
-    margin: f64,
-    allowance: f64,
-) {
-    if held.is_none() && margin * gap > allowance.max(MAX_TOLERANCE) {
-        *held = Some(BuildError::PastTolerance {
-            entity,
-            gap: kind,
-            by: gap,
-        });
-    }
-}
 
 /// `uses` run the other way: reversed in order, each sense turned.
 pub(crate) fn reversed(uses: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
@@ -305,8 +256,8 @@ pub struct Assembler<'a> {
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
     proofs: Vec<UseProof>,
-    /// The first gap past what the pin's record takes ([`hold_tolerance`]) or edge past its
-    /// patch ([`BuildError::PastPatch`]): the body's refusal once its records finish.
+    /// The first edge past its patch ([`BuildError::PastPatch`]): the body's refusal once
+    /// its records finish.
     held: Option<BuildError>,
 }
 
@@ -773,19 +724,6 @@ impl<'a> Assembler<'a> {
             }
         }
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
-            for &(fi, g) in &per {
-                if let (Some(g), Some(f)) = (g, self.faces.get(fi)) {
-                    let margin = edge_gap_margin(&f.surface);
-                    hold_tolerance(
-                        &mut self.held,
-                        entity,
-                        GapKind::EdgeToFace,
-                        g,
-                        margin,
-                        allowance,
-                    );
-                }
-            }
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
@@ -844,15 +782,6 @@ impl<'a> Assembler<'a> {
             }
         }
         for (v, (entity, g, end)) in worst {
-            // The pin's `raise_vertex`: against its largest tolerance alone.
-            hold_tolerance(
-                &mut self.held,
-                entity,
-                GapKind::VertexToEdge,
-                g,
-                VERTEX_GAP_MARGIN,
-                0.0,
-            );
             let rec = self.record(
                 entity,
                 GapKind::VertexToEdge,
@@ -1140,15 +1069,6 @@ impl<'a> Assembler<'a> {
             self.proofs.append(&mut proofs);
             for u in fitted {
                 let edge = entity.get(&u.edge).copied().unwrap_or(0);
-                // The pin's `raise_edges`: the gap of the pcurve's image from its edge.
-                hold_tolerance(
-                    &mut self.held,
-                    edge,
-                    GapKind::PcurveToEdge,
-                    u.bound,
-                    EDGE_GAP_MARGIN,
-                    allowance,
-                );
                 self.notes.push(Note::Fitted {
                     face: f.entity,
                     edge,

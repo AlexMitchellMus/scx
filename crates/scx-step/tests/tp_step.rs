@@ -26,9 +26,7 @@ use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
-use scx_step::{
-    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
-};
+use scx_step::{BuildError, Built, Note, ReadOptions, SolidOrSheet, Waits, build, import, read};
 
 type V = [f64; 3];
 
@@ -1631,29 +1629,14 @@ fn a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted() {
     );
 }
 
-/// A corner written 0.5 mm off the lines through it, under an uncertainty of 0.1 um, is not
+/// A corner written 5 mm off the lines through it, under an uncertainty of 0.1 um, is not
 /// refused for its size: the build raises the vertex's accuracy to the certified gap, which
-/// encloses the 0.5 mm, records the raise, and notes that it is past the accuracy ratio. At
-/// 5 mm off, 1.5 times the gap passes the largest tolerance a record takes (1 mm), and the
-/// body is refused, as the pin's `raise_vertex` refuses it.
+/// encloses the 5 mm, records the raise, and notes that it is past the accuracy ratio.
+/// The pin refuses it (`raise_vertex`, 1.5 times the gap past its 1 mm largest tolerance,
+/// an SMLib limit): scx keeps the body, true to its record (more correct).
 #[test]
-fn a_vertex_far_off_its_edges_is_raised_and_noted_up_to_the_largest_tolerance() {
-    let e = try_built(&cube(BoxStyle {
-        off_vertex: Some(5.0),
-        ..Default::default()
-    }))
-    .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::PastTolerance {
-                gap: GapKind::VertexToEdge,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
-    let off = 0.5;
+fn a_vertex_far_off_its_edges_is_raised_and_noted_not_refused() {
+    let off = 5.0;
     let s = try_built(&cube(BoxStyle {
         off_vertex: Some(off),
         ..Default::default()

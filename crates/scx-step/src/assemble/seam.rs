@@ -36,13 +36,15 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{PcurveError, Pole, Sphere, Surface, pcurve_of};
 use std::sync::Arc;
 
-use super::MAX_TOLERANCE;
 use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
 
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
 const MAX_SPLITS: usize = 8;
+/// The largest distance of a vertex from its surface a seam's start is moved across (the
+/// pin's `MAX_TOLERANCE`, the largest tolerance its record takes), in mm.
+const MAX_TOLERANCE: f64 = 1.0;
 /// Steps per use in a lifted chain (the pin's `SAMPLES`, `assembly::seams`).
 const STEPS: usize = 16;
 /// The most rulings a band's seam through its other loops tries (the pin's 100).

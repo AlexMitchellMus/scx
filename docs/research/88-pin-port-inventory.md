@@ -23665,23 +23665,25 @@ before fitting (74 §67.2 #2). Now:
 
 1. **The fit runs.** `Assembler::givens` no longer refuses an edge whose gap is recorded.
    The fitter fits it, and its certified bound is the use's bound (raised as `PcurveToEdge`).
-2. **The pin's bound, typed.** `BuildError::PastTolerance { entity, gap, by }`
-   (`step_gap_past_tolerance`) refuses where the margin times the gap passes both the
-   allowance and the pin's `MAX_TOLERANCE` (1 mm). This is the pin's `cover_edge`, `raise_edges`
-   and `raise_vertex`. The margins are the pin's:
-   - `SURFACE_GAP_MARGIN` 3 for an edge on a plane, cylinder, cone, sphere or torus
-     (`measure_edges`).
-   - `EDGE_GAP_MARGIN` 1.5 on any other surface (`raise_edges`: the pin uses its full margin 3
-     only where that stays within 1 mm, so in effect it refuses past 1.5 times).
-   - `VERTEX_GAP_MARGIN` 1.5 for a vertex, held to 1 mm alone (`raise_vertex`).
+2. **The pin's bound: a departure (revised ruling 12-05).** The pin refuses where its margin
+   times the gap passes both the allowance and its `MAX_TOLERANCE` (1 mm): `cover_edge`
+   (margin 3 on a plane, cylinder, cone, sphere or torus, 1.5 on a spline), `raise_edges`
+   (1.5 on a fitted pcurve) and `raise_vertex` (1.5 on a vertex, against 1 mm alone). scx
+   does not refuse there. It builds the body and records the certified gap as the edge's or
+   vertex's accuracy (a `Raise`, and `Note::PastRatio` past the ratio), as it did before
+   this slice. Reason: more correct. The 1 mm cap is an SMLib tolerance limit, not a truth
+   limit; a body whose accuracy encloses its gap is true to its record. Where the body cannot
+   carry the gap, the cause is named, not the size: the build refuses an edge its vertices
+   collapse (`Degenerate`) or a gap it cannot decide (`Undecided`), and the import check
+   names an entity its accuracy swallows (`DegenerateEdge`, `VerticesWithinCoincidence`, a
+   tube reaching an entity it does not bound) or a gap past the accuracy
+   (`EdgeOffFace`, `PcurveOffEdge`, `VertexOffEdge`). No new refusal was added.
+   A first build of this slice ported the pin's refusal as `BuildError::PastTolerance`; it
+   is gone.
 
-   The gap is the certified one from the gaps step (edge to face, vertex to edge). The fitted
-   bound (pcurve to edge) is checked again when the face is written. `MAX_TOLERANCE` moved
-   from `assemble::seam` to `assemble`, shared.
-
-   The refusal is held, not returned at once (`Assembler::held`). The pin reads a loop's
-   topology before it measures any gap, so a loop that is not connected is its refusal even
-   where a gap is past 1 mm (the pin's `a_loop_whose_ends_are_apart_is_still_refused`, a
+   A refusal is still held, not returned at once (`Assembler::held`), for `PastPatch` below.
+   The pin reads a loop's topology before it measures any gap, so a loop that is not
+   connected is its refusal (the pin's `a_loop_whose_ends_are_apart_is_still_refused`, a
    step-replay `match-pin` case). scx's records finish last, so the held refusal is returned
    only once they finish. A refusal on the way (`Unfinished`, a fit that fails) comes first.
 3. **An edge past the patch's end.** The pin continues a spline patch to its pcurves by up
@@ -23690,8 +23692,8 @@ before fitting (74 §67.2 #2). Now:
    0.5 mm off. `continued_patch` now finds that case: an edge that the whole 5 % continuation
    brings nearer without putting it on. It counts as nearer when its gap falls by more than
    the zone, which is past both gaps' brackets. Such an edge is refused with
-   `BuildError::PastPatch { face, edge }` (`step_edge_past_patch`), held like
-   `PastTolerance`. An edge off its face
+   `BuildError::PastPatch { face, edge }` (`step_edge_past_patch`), held until the records
+   finish. An edge off its face
    sideways keeps its gap under the continuation and is fitted, as the coil's ring is.
 4. **A failed fit waits.** `PcurveWriteError::Fit` maps to `Pending { PcurveFit }` for every
    cause except `Stopped`, which stays the caller's.
@@ -23713,8 +23715,8 @@ Tests changed (pin against scx):
 - `analytic` `a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder`:
   unchanged in outcome: it still waits on `PcurveFit`. The circles are now fitted; the fit
   fails (`Jumps`) and maps to `Pending`. Only the doc comment changed. The circles lie up to
-  9.99 mm off the one-radian net (certified) and run past it, so `PastTolerance` and
-  `PastPatch` are held behind the fit. The pin refuses the body too.
+  9.99 mm off the one-radian net (certified) and run past it; `PastPatch` is held behind
+  the fit. The pin refuses the body too.
 - `analytic` `two_vertices_at_one_point_are_not_joined`: with the twin 1 mm off it is now
   `Unfinished` (loop not connected), as it is at one point. Before, it waited on `PcurveFit`.
   The pin refuses both with "is not connected" (its
@@ -23724,18 +23726,23 @@ Tests changed (pin against scx):
   The first build is `Unfinished`, as the pin's, so `close()` runs. The twin, past the
   allowance, is not joined, and its face's loop does not close in uv (`Pcurve LoopOpen`).
   Before, it was any of `Stitch`, `Pending` or `Unfinished`.
-- `tp_step` `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` is renamed
-  `..._raised_and_noted_up_to_the_largest_tolerance`. The 5 mm vertex is now `PastTolerance`
-  (vertex to edge), as the pin's `raise_vertex` refuses it. The raise-and-note path is kept,
-  at 0.5 mm.
+- `tp_step` `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused`: unchanged in
+  outcome (the 5 mm vertex is raised and noted). The pin refuses it (`raise_vertex`); scx's
+  departure, more correct (item 2). Only its doc comment gained the pin's behaviour.
 
-Removed: none. The two renames are on purpose: each old name stated the old behaviour.
+Removed: none. The rename is on purpose: the old name stated the old behaviour.
 
 Mapping: pin `solidcore_step::assembly::Assembly::{cover_edge, raise_vertex}` ->
-`scx_step::assemble::hold_tolerance` (ported). `raise_edges` ->
-`scx_step::assemble::Assembler::write_faces` (ported). `measure_edges` ->
+`scx_step::assemble::Assembler::gaps` (ported: the cover is the recorded accuracy; the
+refusal past 1 mm is a recorded departure, item 2). `raise_edges` ->
+`scx_step::assemble::Assembler::write_faces` (ported, same departure). `measure_edges` ->
 `scx_step::assemble::Assembler::gaps` (partial: the off-form allowance is owed).
 `extend::extended`'s refusal past `MAX_EXTENSION` -> `continued_patch` (`PastPatch`).
+
+**Departures from the pin** (revised ruling 12-05: parity, but the most correct answer):
+- A gap past the pin's margin times 1 mm (edge to face, pcurve to edge, vertex to edge) is
+  built and recorded, not refused. More correct: the body carries the gap as its accuracy.
+  Cases: `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` (5 mm vertex).
 
 **Sampled.** None: every gap compared is certified. **Solidcore bugs.** None.
 
@@ -23745,5 +23752,4 @@ Before, no edge off its face past the zone was fitted: each was refused before t
   before, or was the coil or the hair-skew line. The other 33 fits were fits before too.
 - `PastPatch` ran 12 extra gap searches, one per off edge on a face whose 5 % continuation
   did not put its edges on. Before, that case did no work and was refused by the givens.
-- There were 159 bound checks, each a multiply and a compare on a gap already certified, with
-  no new search: 37 vertex, 46 edge-to-face and 76 pcurve. 69 of them were past the bound.
+- The pin's bound checks (159 in the first build) are gone with the departure: no work.
