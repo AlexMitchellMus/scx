@@ -19,7 +19,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -224,18 +224,32 @@ fn a_round_within_its_strip_is_not_rolled_over() {
 #[test]
 fn a_convex_round_larger_than_the_rim_beyond_is_refused_by_name() {
     // the rim's offset by the ball folds, so the strip is not rolled over (the pin's
-    // `offset_folds` and `carried`) and the ball, off the strip, is refused as too large at
-    // its fit on its own faces, the strip's width less the fit margin (the pin's
-    // `refuse_rollover_past_its_fit`, `RailLeavesFace`, row `PF1143`): the pin's sizes
-    for (w, r1, r, fits) in [(3.0, 1.0, 2.5, 1.99), (3.0, 2.0, 2.4, 0.99)] {
-        let (got, _, _) = block(w, r1, r);
-        let err = got.unwrap_err();
-        let InsertError::TooLarge { fits: named, .. } = &err else {
-            panic!("{err:?}");
-        };
-        assert!((named - fits).abs() <= 1e-9, "{err:?}");
-        assert_eq!(err.kind(), ErrorKind::Refused);
-    }
+    // `offset_folds` and `carried`) and the ball, off the strip, is refused as asked. Here
+    // a ball just wider than the strip (1) is smaller than the rim (2) and rolls inside it,
+    // so sizes past the strip build and the strip's width names no fit
+    let (got, _, _) = block(3.0, 2.0, 2.4);
+    let err = got.unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(matches!(**overflow, Overflow::Off { .. }), "{err:?}");
+    assert!(matches!(why, RollWhy::Folds { .. }), "{err:?}");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+}
+
+#[test]
+fn a_convex_round_past_a_strip_wider_than_the_rim_names_the_strip() {
+    // the strip (2) is wider than the rim (1): every ball past it folds on the rim too, so
+    // the largest that builds is where the rail stays on the strip, less the fit margin (the
+    // pin's `note_fit_on_face`, wr696's round onto a tangent round); changed on purpose from
+    // the fold refusal, which named no size
+    let (got, rim, _) = block(3.0, 1.0, 2.5);
+    let err = got.unwrap_err();
+    let InsertError::TooLarge { fits, .. } = err else {
+        panic!("{err:?}");
+    };
+    assert!((fits - (2.0 - 0.01)).abs() < 1e-9, "{fits}");
+    assert!(run(&rim, edge_at(&rim, 0.0, 0.0), fits).is_ok());
 }
 
 /// `body` with the rim cylinder's seam turned by `by` turns (row `SE1c`): the same point

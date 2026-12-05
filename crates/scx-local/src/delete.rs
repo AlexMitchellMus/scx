@@ -109,6 +109,7 @@ use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic, uses_within,
 };
 
+mod flat;
 mod lens;
 mod mouths;
 mod rebuild;
@@ -770,8 +771,15 @@ fn plan(
             (vec![hull], vec![gap])
         };
         let split = added.split;
-        let meets_zone =
-            |b: &Extent3d, by: f64| !split || zones.iter().any(|z| !b.are_disjoint(z, by));
+        // A plane face is also held in its own plane ([`flat::Flat`], read only for a face
+        // whose box meets): a box that meets the zone along the axes may still keep apart from
+        // it across them (a body turned in space, PF808).
+        let meets_box = |b: &Extent3d, held: Option<&flat::Flat>, z: &Extent3d, by: f64| {
+            !b.are_disjoint(z, by) && !held.is_some_and(|x| x.misses(z, by))
+        };
+        let meets_zone = |b: &Extent3d, held: Option<&flat::Flat>, by: f64| {
+            !split || zones.iter().any(|z| meets_box(b, held, z, by))
+        };
         // Face boxes are grown by the zone, so two that only touch (an outer wall ending on
         // a neighbour's plane at the patch's height) overlap by twice it; a true overlap
         // under four zones (rounding room) is below the resolution.
@@ -788,11 +796,21 @@ fn plan(
         // surface the heal extends, or touches it at a point of the deleted faces' own box, is named.
         let mut near = Vec::new();
         let mut meets = Vec::new();
+        let zone = work.res.zone().mm();
         for f in others() {
             let b = f.bounding_box();
+            let held = std::cell::OnceCell::new();
             let within = |by: f64| {
-                b.as_ref()
-                    .is_none_or(|b| !b.are_disjoint(&hull, by) && meets_zone(b, by))
+                b.as_ref().is_none_or(|b| {
+                    meets_box(b, None, &hull, by)
+                        && meets_zone(b, None, by)
+                        && held
+                            .get_or_init(|| flat::Flat::of(f, zone))
+                            .as_ref()
+                            .is_none_or(|h| {
+                                meets_box(b, Some(h), &hull, by) && meets_zone(b, Some(h), by)
+                            })
+                })
             };
             let core = || added.core.as_ref().zip(b.as_ref());
             if within(0.0) && !core().is_some_and(|(c, b)| c.holds(b, work.tol)) {

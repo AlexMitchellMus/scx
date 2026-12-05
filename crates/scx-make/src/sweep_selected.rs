@@ -553,8 +553,8 @@ fn turned_surface(
 /// The exact surface of revolution ([`Revolution`]) of a turned edge that is not a line or a
 /// circular arc in a plane through the axis: a line skew to the axis (a hyperboloid's
 /// patch), or any other curve in a plane through the axis, read as its NURBS form over the
-/// edge's interval (the pin's `CreateSurfOfRevolution` of the edge's B-spline, here exact).
-/// A skew line is refused where it passes within the zone of the axis. Another curve is
+/// edge's interval (the pin's `CreateSurfOfRevolution` of the edge's B-spline, here exact),
+/// or a curve no plane through the axis holds where [`turns_once`] proves it. A skew line is refused where it passes within the zone of the axis. Another curve is
 /// built where every control point of its form lies within the zone of the half-plane
 /// `radial`, `across` and farther than the zone from the axis (its weights positive, the
 /// curve lies in their hull, so in the half-plane and clear of the axis); refused where an
@@ -591,13 +591,23 @@ fn revolved(
     } else {
         let form = curve.nurbs_over(interval).map_err(|_| off())?;
         let positive = form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));
-        let mut near = f64::INFINITY;
-        for c in form.points() {
-            let d = Point3::new(c[0], c[1], c[2]) - origin;
-            if d.dot(across).abs() > zone {
+        let in_plane = form
+            .points()
+            .iter()
+            .all(|c| (Point3::new(c[0], c[1], c[2]) - origin).dot(across).abs() <= zone);
+        if !in_plane {
+            if !positive || !turns_once(&form, origin, axis, zone) {
                 return Err(off());
             }
-            near = near.min(d.dot(radial));
+            let domain = form.domain();
+            return revolution_surface(
+                Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis),
+                e,
+            );
+        }
+        let mut near = f64::INFINITY;
+        for c in form.points() {
+            near = near.min((Point3::new(c[0], c[1], c[2]) - origin).dot(radial));
         }
         if !positive || near <= zone {
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
@@ -609,12 +619,121 @@ fn revolved(
         let domain = form.domain();
         Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis)
     };
-    let surface = rev.and_then(Procedural::new).map_err(|e| match e {
-        ProceduralError::Generator { .. } => off(),
-        ProceduralError::OnAxis => meets(),
-        e => SweepSolidError::from(MakeError::from(SurfaceError::Procedural(e))),
+    revolution_surface(rev, e)
+}
+
+/// The procedural surface of a built [`Revolution`], its refusals by the edge `e`.
+fn revolution_surface(
+    rev: Result<Revolution, ProceduralError>,
+    e: EdgeId,
+) -> Result<Surface, SweepSolidError> {
+    let surface = rev.and_then(Procedural::new).map_err(|err| match err {
+        ProceduralError::Generator { .. } => {
+            SweepSolidError::Unsupported(SweepSolidUnsupported::TurnedEdge { edge: e })
+        }
+        ProceduralError::OnAxis => {
+            SweepSolidError::Refused(SweepSolidRefusal::MeetsAxis { edge: e })
+        }
+        err => SweepSolidError::from(MakeError::from(SurfaceError::Procedural(err))),
     })?;
     Ok(Surface::Procedural(Arc::new(surface)))
+}
+
+/// Whether the curve `form` (positive weights), which no plane through the axis holds, is
+/// proved to turn into a regular surface that passes each parallel circle once (the pin's
+/// `edge_sweep_higher` turns any curve that misses the axis; scx builds where this is proved
+/// and names the rest [`SweepSolidUnsupported::TurnedEdge`]). `axis` is a unit vector.
+///
+/// - **Clear of the axis.** The control points less their part along the axis lie more than
+///   `zone` along one direction (the sum of their unit directions); the curve lies in their
+///   hull, so farther than `zone` from the axis.
+/// - **Its height strictly monotone.** The height along the axis is `h = N / W`, `N` the
+///   axis's dot with the homogeneous points less `W` times the origin's; `h'` has the sign
+///   of the spline `N' W - N W'` (`N'` alone for a polynomial curve), which its B-spline
+///   coefficients enclose. All of them past their rounding on one side prove `h' != 0`: the
+///   meridian image `(distance, h)` is one-to-one and regular, so `rot(u) C(v)` is a regular
+///   surface meeting each parallel once.
+///
+/// A derivative that jumps at a knot, or a height that turns back, is not proved.
+fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
+    use scx_nurbs::NurbsCurve;
+    let flat = |c: &[f64; 3]| {
+        let v = Point3::new(c[0], c[1], c[2]) - origin;
+        v - axis * v.dot(axis)
+    };
+    let unit = |v: Vec3| {
+        let l = v.length();
+        (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
+    };
+    let mut sum = Vec3::ZERO;
+    for c in form.points() {
+        match unit(flat(c)) {
+            Some(u) => sum += u,
+            None => return false,
+        }
+    }
+    let Some(d) = unit(sum) else {
+        return false;
+    };
+    if !form.points().iter().all(|c| flat(c).dot(d) > zone) {
+        return false;
+    }
+    let count = form.points().len();
+    let weights = form
+        .weights()
+        .map_or_else(|| vec![1.0; count], <[f64]>::to_vec);
+    let ao = axis.dot(origin - Point3::ORIGIN);
+    let height = |c: &[f64; 3]| axis.x * c[0] + axis.y * c[1] + axis.z * c[2] - ao;
+    let n: Vec<[f64; 1]> = form
+        .points()
+        .iter()
+        .zip(&weights)
+        .map(|(c, &w)| [w * height(c)])
+        .collect();
+    // Rounding: each `N` coefficient is within `gamma(6)` of its magnitude `|w| (|a . c| +
+    // |a . o|)`; a derivative coefficient is `p` times a difference over a knot span at
+    // least `span`, and a product's coefficients convex sums of products. `gamma(16 p + 8)`
+    // of the magnitudes covers every step with room.
+    let p = form.degree();
+    let knots = form.knots();
+    let span = (0..count.saturating_sub(1))
+        .filter_map(|i| Some(knots.get(i + p + 1)? - knots.get(i + 1)?))
+        .filter(|&s| s > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let big_n = form
+        .points()
+        .iter()
+        .zip(&weights)
+        .map(|(c, &w)| {
+            w.abs()
+                * ((axis.x * c[0]).abs() + (axis.y * c[1]).abs() + (axis.z * c[2]).abs() + ao.abs())
+        })
+        .fold(0.0_f64, f64::max);
+    let big_w = weights.iter().fold(0.0_f64, |m, w| m.max(w.abs()));
+    #[allow(clippy::cast_precision_loss)]
+    let slope = 2.0 * p as f64 / span;
+    let Ok(curve_n) = NurbsCurve::new(form.knot_vector().clone(), n, None) else {
+        return false;
+    };
+    let Ok(dn) = curve_n.derivative_curve(1) else {
+        return false;
+    };
+    let (h, size) = if form.is_rational() {
+        let w: Vec<[f64; 1]> = weights.iter().map(|&w| [w]).collect();
+        let parts = NurbsCurve::new(form.knot_vector().clone(), w, None).and_then(|cw| {
+            let dw = cw.derivative_curve(1)?;
+            dn.times(&cw)?.difference(&curve_n.times(&dw)?)
+        });
+        let Ok(h) = parts else {
+            return false;
+        };
+        (h, 2.0 * slope * big_n * big_w)
+    } else {
+        (dn, slope * big_n)
+    };
+    let e = scx_num::certified::gamma(16 * p + 8) * size;
+    let c = h.points();
+    size.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
 }
 
 /// Whether the angle `t`, taken modulo a turn, lies in `interval` more than `margin` from

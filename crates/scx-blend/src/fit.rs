@@ -331,6 +331,9 @@ pub(crate) struct Rolled {
 /// sheet (beyond a boss, against the other face's surface extended), where the blend's ball
 /// never rolls. Only a ball's radius is sized so ([`FitKind::Radius`]; `None` otherwise).
 ///
+/// With `only` (the pin's `pOnly`), only the rail on that face is sized: the rails stay on
+/// that face (the pin's `NoteFitOnFace`, a crease across a tangent edge off that face).
+///
 /// # Errors
 ///
 /// A stop or a spent budget.
@@ -343,6 +346,7 @@ pub(crate) fn largest_size_on_its_faces(
     own: f64,
     ratio: [f64; 2],
     rolled: Option<&Rolled>,
+    only: Option<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, FitSite)>, InsertError> {
@@ -363,6 +367,9 @@ pub(crate) fn largest_size_on_its_faces(
     let supports = rolled.map(|_| ball.surfaces.map(|s| std::sync::Arc::new(s.clone())));
     let mut found: Option<(f64, FitSite)> = None;
     for (rail, &face) in ball.faces.iter().enumerate() {
+        if only.is_some_and(|o| o != face) {
+            continue;
+        }
         let Some(f) = body.face(face) else {
             continue;
         };
