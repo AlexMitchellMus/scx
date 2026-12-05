@@ -39,6 +39,7 @@ mod sampled_span;
 mod stage6;
 mod support;
 mod tangent;
+mod vertex_ball;
 mod whole;
 mod wire_operands;
 mod witness;
