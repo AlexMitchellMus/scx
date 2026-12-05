@@ -30378,3 +30378,30 @@ PF1112 evidence: the only pin case that reaches the crossing join is #20656's be
 **Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
 
 Sampled: none. Solidcore bugs: none.
+
+## offset-loops port slice 5 as built (2026-12-05): reach R1, certified shift
+
+Second slice of the reach plan (coord notes area-offset-loops-handoff), after the R1 scope ruling of 12-05 (option a).
+
+**Scope ruling.** scx's local reach (`scx_local::replace::reach`, `Work::local_reach`) runs only from `Work::widen`, and `widen` continues only a kept `Surface::Nurbs` face (crates/scx-local/src/replace.rs:1486): an analytic surface is cut unbounded and never continued. The kept face is therefore always the pin's `Exact::Net`, and the pin's arms for a kept plane or quadric have no case in scx. Those rows are not-needed with that evidence: `AlongLine::{new, centred, on_nappe}`, `along_line`, `quadric_gap`, `discriminant`, `roots`, `plan_of`, `planned`, `plane_quadric_piece`, `trace_quadric_piece`, `quadric_pair_piece`, `attained`, `plane_pair`, `parallel_quadrics`, `near_parallel_cones`, `line_distance`, `meeting_near`. What scx does reach is the new surface beside the kept face: its move (the shift, this slice) and its meeting with the kept net (the reach, R5 and R6's net pieces).
+
+**Built.** `scx_local::replace::reach::bound`:
+- `Class` is the pin's `Exact` for a new surface: a plane (its frame), or a cylinder, cone or sphere as `scx_ssi::general::axial::Axial` (`Implicit::of` + `axial`).
+- `edge_maximum` is the pin's `edge_interval_maximum` at `Slack::Tolerance`: the edge's parameters cut at its knots, every piece decided first, then the largest bound halved while it exceeds the largest middle value by more than the tolerance, under the pin's caps (40 halvings, 2^14 pieces). Points over a piece are `Vec3<Jet2>` from `Curve::enclose_derivs_over::<2>`.
+- `distance_piece`: a plane's distance (`plane_distance`, `height_rounding`, the pin's) at the corners of the piece's point box, which bounds a convex distance; this replaces the pin's control-point hull (`edge_maximum`, `edge_pieces`, `euclidean`, `split_at`, `lerp`, `edge_nurbs`). A quadric's is the pin's `quadric_distance_piece`, padded by `Implicit::shift` (the frame's rounding) and the cone slope's one rounding (`tan` of the half angle).
+- **Differs from the pin, cheaper, same answer:** each quadric piece is enclosed by its second-order form about the middle (`g(tm) + g'(tm) dt + g''(xi) dt^2/2`), met with the mean-value form. On a round moved out by 2 (radius 3 to 5 over 6 radians), the mean-value form alone stops only at the 2^14 piece cap (16383 pieces) and still exceeds the tolerance; the second-order form settles within the tolerance in 1411 pieces (analytic circle) and 2634 (its NURBS form). The bound is certified either way.
+- `point_distance` (the pin's) bounds a new plane's or quadric's move at a vertex.
+
+`Work::local_reach` takes the certified shift for each edge and vertex beside a new plane, cylinder, cone or sphere, and reads it at the stations only for any other new surface. The meetings (the reach) are still read at stations.
+
+**EdgeBounds.** The pin memoises an edge's bound because it bounds each edge from both faces. In scx only the kept face beside an edge is widened and the replaced one never is, so each bound is asked once: `bound_inputs`, `exact_bits` and `EdgeBounds::clear` are not-needed (this replaces the approved per-op memo in `Work`, which would hold nothing a second ask reads).
+
+**Owed ReachSampled shrinks** to the reach (the meetings at edge stations and vertices) and the shift beside a new surface that is not a plane or axial quadric (a NURBS or torus new surface), plus `shortest_across`. The shift beside a new plane, cylinder, cone or sphere is certified.
+
+**Ledger.** Ported: `interval_maximum`, `edge_interval_maximum`, `spans`, the three `Bounded` order impls, `quadric_distance_piece`, `plane_distance`, `height_rounding`, `point_distance`, `exact_class`. Partial: `edge_interval_maximum_to` (`Slack::Attained` with R5). Replaced: `edge_maximum`, `edge_pieces`, `euclidean`, `split_at`, `lerp`, `edge_nurbs`, `point_and_tangent`, `Di::sqrt`, `Dv::{constant, of, add, sub, scale, cross}`. Not-needed: the 18 own-analytic rows above and the 3 EdgeBounds rows. Trace infrastructure (`plane_trace`, `section_trace`, `planes_line`, `line_of`) is left for R5, where `plane_net_piece` and `corner_with_net` call it.
+
+**Note on OL4.** `axial::{meet, Radical, quadric_pair}` were ported for the pin's own-quadric arms (`quadric_pair_piece`, the radical trace, `corner_with_cylinders`), which this ruling makes not-needed. Whether R6's quadric-and-net meetings use them is decided in R6.
+
+**Tests.** `scx-local` `replace::reach::bound::tests`, against closed forms: `a_plane_raised_over_a_line_is_as_far_as_it_rose`, `a_tilted_plane_is_farthest_at_the_lines_far_end`, `a_round_moved_out_is_as_far_as_its_radius_grew` (the pin's `a_round_moved_out_is_reached_on_its_cylinder` at the bound, analytic and NURBS edge), `a_sphere_is_farthest_from_a_lines_far_end`, `a_cones_distance_at_a_point_is_along_its_meridian`, `a_line_is_one_piece`. The pin's driver tests (`a_round_moved_out_is_reached_on_its_cylinder`, `a_seamed_cylinder_moved_out_...`) build an analytic kept face, which scx does not widen: not portable as driver tests. Removed: none.
+
+**Sampled.** No new site; `ReachSampled` narrows as above. **Solidcore bugs.** None.
