@@ -34813,3 +34813,26 @@ No pin counterpart: the pin's radial-order check samples normals; this is scx's 
 **Cost.** `coord/case-cost.sh` slice 2 against this slice (fillets, booleans, blend_replay): the total ratio is 1.000 and no case is over the bar. Before, the radial check gave up on a procedural revolution's edges. Now it pays for one interval normal per box, on those edges only.
 
 sampled: none. solidcore bugs: none.
+
+## surf3 port slice 4 as built (12-05): remove_round_junction / remove_crossing_pair (trim option c)
+
+The pin's `trim::remove_round_junction`, `remove_feature_with_crossing_patches` and `remove_extended_feature`
+(the FeatureExecutive extend-surface route) are now `scx_local::remove_round_junction` and
+`scx_local::remove_crossing_pair`, two entry points over one `remove_extended`. They check the pin's preconditions
+as typed refusals and then make one `delete_faces` call:
+
+- The faces must form one connected group by shared edges. Otherwise `DeleteRefusal::Disconnected { face }` names
+  the least face not reached from the least face. The pin returns `None` here.
+- The group's boundary (edges with a use off the group, joined by shared vertices) must be one loop for a junction
+  and two for a crossing pair. Otherwise `DeleteRefusal::LoopCount { want, got }`. The pin returns `None`.
+- No faces, a face not in the body and a repeated face keep their existing refusals (`NoFaces`, `NoFace`,
+  `RepeatedFace`).
+
+The pin closes the hole with extended neighbour surfaces plus patch rims, and then checks its crossing-patch trims.
+scx has no patch rims. `delete_faces` grows the neighbours in place, and its ring closure takes two rims with
+crossing extended supports at once (PF1112). The face-count tests prove that no rim face is added:
+
+- the junction on a rounded box goes from 10 faces to 9, with volume 2680 + 30 pi;
+- the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
+
+The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
