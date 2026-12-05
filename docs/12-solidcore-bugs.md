@@ -60,6 +60,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`plane-cone-touch-off-the-cone`](#plane-cone-touch-off-the-cone): a plane section near a cone's apex reports a touch point that is not on the cone.
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
+- [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -618,6 +619,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: `find_boundary_start_points_under` (`surface_intersector/p3.rs`) solves the second face's max-u side against the first face and gets the whole side as one range, with deviations 1.692e-10 and 8.769e-14 at its ends. Each is clamped to at least `EFF_ZERO` (1e-12), so the ratio is 169. That is over the rule's 100 ("deviation changes too much"), and the side is skipped. Only the touch at (14.98, 13.25) is left, and the trace of a crossing curve runs along the edge within about 1e-4 from 38.84 to 35.51, where it ends at the boundary.
 - scx: the edge is a `Tangent` stretch, with each pcurve's distance computed. Crossing curves that run into it end at a node there, and the stretch is split. Both end deviations are at rounding, and the rule reads them as even. The pair as a whole is still refused (row PF1053): the crossing curve's span at (38.845, 10.035), where the normals are 0.025° apart, does not certify.
 - Evidence: research 88, "PF1053 step 2 as built"; the pin's solve of that side, run directly from a dump of the two faces.
+- Seen: current pin.
+
+### `flat-contact-misread`
+
+**A NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.**
+
+- Input: the plane z = 0 as a bilinear patch over [-0.5, 1.5] x [-0.5, 1.5], against (1) the biquartic Bezier patch z = (x - 1/2)^4 + (y - 1/2)^4 over the unit square, and (2) the quartic-by-linear strip z = (x - 1/2)^4, 0 <= y <= 1. Each net's control heights are +-1/16 (the Bernstein coefficients of (x - 1/2)^4).
+- Truth: closed form. (1) touches the plane at (1/2, 1/2, 0) alone; (2) along the segment x = 1/2, z = 0, 0 <= y <= 1. At both the relative curvature form is zero, so neither surface's curvatures tell a touch from a curve of contact.
+- solidcore: `global_surface_intersect_with_partial` at tolerance 5e-6, in either order: (1) no curve and no point; (2) two `Touching` points, at (0.49998, 0, 0) and (0.49998, 1, 0), the line's ends on the strip's sides. Where the pin's trace meets such a point, `adv_compute_singularity_point` (`intersect/adv_surface_intersector.rs`) calls it a tangent point or a coincidence, a curve of one point, whatever the contact beyond it.
+- scx: both refused, `ssi_singular` (`DegenerateForm`) at a point of the contact, in either order (`crates/scx-ssi/tests/survey.rs`, `a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular` and `an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular`).
+- Evidence: research 88, "ssi port slice 5 as built"; the pin run directly on the two pairs.
 - Seen: current pin.
 
 ### `antiparallel-planes-called-coincident`

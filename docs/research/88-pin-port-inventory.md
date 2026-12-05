@@ -26687,6 +26687,25 @@ No test removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## ssi port slice 5 as built (2026-12-05): the pin's singular point, and a seam beside a curve
+
+**The singular point** (`adv_compute_singularity_point`, `make_dupin`, `compute_singularity_point_on`). Where the normals are parallel the pin intersects the two surfaces' Dupin indicatrices (after a plane's own branch): no direction is a tangent point, two a tangent curve, more a singularity (node), and curvatures that agree are a coincidence; one direction is refused. The same question is the relative second form's definiteness, which scx already reads: definite is a touch, indefinite a node with its two null directions, rank one a valley traced by the tangent pass (`Owed::TangentTrace`), at a rim point `rim_point::contact`. The node's direction picking (the one nearest the last, or inside both domains) is the march's own branch handling at its nodes. What is left is a form of rank zero, a contact of order above 2, which scx refuses (`Singular::DegenerateForm`) and the pin calls a point. Run on two such pairs (plane z = 0 at tolerance 5e-6, either order) the pin is wrong on both:
+
+| Pair | Truth | Pin | scx |
+|---|---|---|---|
+| z = (x - 1/2)^4 + (y - 1/2)^4, biquartic | touch at (1/2, 1/2, 0) | nothing | `ssi_singular` there |
+| z = (x - 1/2)^4, quartic strip | segment x = 1/2 | 2 touches at the segment's ends | `ssi_singular` on it |
+| z = (x - 1/2)^2 / 2 strip (order 2) | segment x = 1/2 | the segment (`Tangent`) | the segment, sampled `TangentTrace` |
+
+So the refusal stays, and the rows are `replaced`; the bug is `bug:flat-contact-misread` (docs/12).
+
+**A seam beside a curve** (PF90: `classify_boundary_point`'s seam branch, `root_beside_seam`, `uv_on_seam`, `on_seam_along_curve`). `rim_point` took a side that is a closed patch's seam for a start without walking it. It is now walked as any side, and the walk also asks the pin's `passes`: the point's two surface points are apart by more than rounding and the gap grows from that offset in its own direction. A point whose seam passes both ways and is no touch is `Class::Beside`, the seam's closest approach to a surface it does not meet: neither a touch nor a start (`rim_point::classify`, which replaces `only_touches`; `rim_curves` drops it). `root_beside_seam` re-solves a trace point the pin's `refine_point` clamped onto a seam; scx's corrector solves onto both surfaces and clamps nothing, so it is replaced. Run on a closed NURBS cylinder (r 1, seam at (1, 0, z)) against walls y = eps: at eps 5e-8 and 2e-6 the pin's curve near the seam lies on the seam (deviation eps), scx's at y = eps; at eps 0 both are on it.
+
+**Tests added.** scx-ssi `survey::an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular`; `general::tests::rim_point::a_seam_that_passes_the_floor_beside_a_curve_is_neither_a_touch_nor_a_start` (a folded sheet z = slope x + y^2 + lift over a floor: falling and lifted, `Beside`; falling on the floor, `Start`; rising, lifted or not, `Touch`). **Removed on purpose:** `general::tests::rim_point::a_seam_is_a_start`, which proved a seam side was never read as a touch; the rising folded sheet it used touches the floor at that one point (z = 2x + y^2 >= 0), as the pin says, and is now a case of the new test.
+
+**Cost.** A seam side at a rim point is walked both ways (at most the walk's samples, as any side); a side point that is not tangent to the other surface costs nothing more.
+
+**Sampled.** None new (`rim_curves` already owes `BoundaryCurve`). **Solidcore bugs.** `flat-contact-misread` (new).
 ## blend-removal port slice 9 as built (2026-12-05): a collapse measures its growth against the reach
 
 The pin hands each face's extension distance to its surface extension as the most it may grow (`extension_distance`, `max_extension`). Before this slice, scx measured that only where the closure grows its neighbours to a meet it computes from the reach (`reach.rs`). Every other closure refused a measured reach with `DeleteUnsupported::Reach` (coordinator ruling 12-05 (b): measure the growth). Now the collapse measures it:
