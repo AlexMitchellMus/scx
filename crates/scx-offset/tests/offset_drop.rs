@@ -12,6 +12,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -152,6 +153,98 @@ fn a_rim_round_the_wall_does_not_pass_is_kept() {
     // about the same circle, the corner square less its quarter disc turned about the axis.
     let rim = 2.0 * PI * (0.25 * 4.25 - PI / 16.0 * 4.0 - 1.0 / 24.0);
     let want = boss_volume() - (39.0 * 29.0 * 9.0 + PI * 4.5 * 4.5 * 10.0 - rim);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// A 30 x 20 x 10 block with every edge rounded by 2: twelve rounds and eight corner balls
+/// about the core 26 x 16 x 6.
+fn all_round() -> Brep {
+    let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let ask = BlendAsk {
+        edges: block.edges().map(scx_brep::Edge::id).collect(),
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&block, &[ask], cx)).unwrap().done.body
+}
+
+/// The core 26 x 16 x 6 grown by 2 (Steiner).
+fn all_round_volume() -> f64 {
+    let (a, b, c, r) = (26.0, 16.0, 6.0, 2.0);
+    a * b * c
+        + 2.0 * r * (a * b + b * c + c * a)
+        + PI * r * r * (a + b + c)
+        + 4.0 / 3.0 * PI * r * r * r
+}
+
+fn planes(b: &Brep) -> BTreeSet<FaceId> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+#[test]
+fn every_round_of_a_block_deleted_gives_the_block_back() {
+    // No plane keeps an edge of its own: each takes a new outer loop, its sides the meets of
+    // the planes the rounds stood between, its corners their points of three.
+    let b = all_round();
+    assert!((vol(&b) - all_round_volume()).abs() <= 1e-8 * all_round_volume());
+    let keep = planes(&b);
+    assert_eq!(keep.len(), 6);
+    let rounds: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    assert_eq!(rounds.len(), 20);
+    let made = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
+    let got = vol(&made.body);
+    assert!((got - 6000.0).abs() <= 1e-9 * 6000.0, "{got}");
+    assert_eq!(
+        [
+            made.body.faces().len(),
+            made.body.edges().len(),
+            made.body.vertices().len()
+        ],
+        [6, 12, 8]
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+#[test]
+fn a_block_rounded_all_round_shelled_past_its_rounds_drops_them() {
+    // Inward by the radius or more, every round and ball collapses: the cavity is the sharp
+    // block's offset, the shell the rounded body less it (the pin builds 3308.696 and
+    // 4460.696).
+    let b = all_round();
+    for (t, inner, pin) in [
+        (2.0, 26.0 * 16.0 * 6.0, 3308.696),
+        (3.0, 24.0 * 14.0 * 4.0, 4460.696),
+    ] {
+        let made = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        let want = all_round_volume() - inner;
+        let got = vol(&made.body);
+        assert!((got - want).abs() <= 1e-8 * want, "{t}: {got} vs {want}");
+        assert!((want - pin).abs() < 1e-3, "the pin's");
+        assert_eq!(class(&made.body), Class::Solid);
+    }
+    // Open at the top, inward by 2: the cavity runs up through the top's flat, 26 x 16 x 8.
+    let top = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if (p.frame().origin().z - 10.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let made = with_cx(|cx| shell(&b, &[top], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = all_round_volume() - 26.0 * 16.0 * 8.0;
     let got = vol(&made.body);
     assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
     assert_eq!(class(&made.body), Class::Solid);

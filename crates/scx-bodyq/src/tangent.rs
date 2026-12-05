@@ -53,6 +53,11 @@ pub enum Tangency {
 /// no such field: its normal is read at its use's pcurve point on its NURBS form, the pin's
 /// route (the crate's `net_use` module), and a NURBS seam is decided like any other edge.
 ///
+/// A circle about whose axis both faces' closed-form fields turn exactly (a round about a
+/// cylinder's or a plane's axis, its frames exactly orthonormal) has the same angle at
+/// every point, by symmetry: it is decided at one point, and a bracket there that
+/// straddles the angle is the `Undecided` answer.
+///
 /// # Errors
 ///
 /// Refused for an edge the body does not have, a collapsed edge, an edge with fewer than
@@ -71,7 +76,10 @@ pub fn tangent_all_along(
     let e = Edge::of(body, edge)?;
     let proof = match &e.faces {
         Faces::Same => return Ok(Tangency::Tangent { bound: 0.0 }),
-        Faces::Two(f) => claim.along(&e, f, budget, stop)?,
+        Faces::Two(f) => match claim.turned(&e, f, budget, stop)? {
+            Some(proof) => proof,
+            None => claim.along(&e, f, budget, stop)?,
+        },
         Faces::Uses { sides, net } => claim.along_uses(&e, sides, *net, budget, stop)?,
     };
     Ok(match proof {

@@ -16,7 +16,9 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn b27() -> Brep {
@@ -169,5 +171,61 @@ fn a_round_partly_between_the_ends_is_not_refused_past_an_end() {
             ),
             "r {r}: {why:?}"
         );
+    }
+}
+
+/// Row `PF1087` (c) and (b): below the cutoff, edge 28's middle plane holds no ball at the
+/// sizes 1.9 and 1.7 (its planes fold over the link: the balls lie only in planes nearer its
+/// ends), and at the size named and 1.94 the first station is not proved there either. The
+/// run starts on the centre curve instead, as the pin traces it from its end sections: none
+/// of these is refused for want of a first station, and none stalls. On the centre curve the
+/// ball rolls over the R3 round's far tangent edge (x = 3, z = 7.5) onto the plane z = 7.5
+/// part way along, which the pin builds by splitting the run there (`ProcessRollOver`); that
+/// split is not built here, and each is refused by name before the march: the roll-on over
+/// that edge onto that plane.
+#[test]
+fn a_round_partly_between_the_ends_starts_where_a_section_is_proved() {
+    let b = b27();
+    let tangent = edge_at(&b, [3.0, 43.0, 7.5]);
+    for r in [b27_edge_28_cutoff() - B27_FIT_MARGIN, 1.94, 1.9, 1.7] {
+        match refusal(&b, r) {
+            Some(TraceError::RollOn {
+                edge,
+                boundary,
+                face,
+            }) => {
+                assert_eq!(edge, edge_28(&b), "r {r}");
+                assert_eq!(boundary, tangent, "r {r}: the seam x = 3, z = 7.5");
+                let beyond = b.face(face).unwrap();
+                let Surface::Plane(p) = beyond.surface() else {
+                    panic!("r {r}: {face:?} is no plane");
+                };
+                let n = p.normal(Point2::new(0.0, 0.0));
+                assert!((n.z.abs() - 1.0).abs() <= 1e-12, "r {r}: {n:?}");
+                assert!(
+                    b.edge(tangent).unwrap().fins().any(|f| f.face == face),
+                    "r {r}: {face:?} beyond the seam"
+                );
+            }
+            other => panic!("r {r}: {other:?}"),
+        }
+    }
+}
+
+/// Row `PF1087` (a): at r 1.0 the middle has a section, and the march along the edge's
+/// planes runs on past both ends with the R3 round's rail already off its face. Past the end
+/// on x = 0 the planes turn tangent to the centre's path (a limit point of the sections,
+/// which the fold test cannot see) and every step is shorter than the last: the march crept
+/// there to its span limit (65,536 spans of about 1e-14, close to a minute). It now stops
+/// at the first span whose feet each move less than the tolerance, with the same refusal.
+#[test]
+fn a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once() {
+    let b = b27();
+    match refusal(&b, 1.0) {
+        Some(TraceError::Stalled { edge, t, .. }) => {
+            assert_eq!(edge, edge_28(&b));
+            assert!(t < 0.0, "past the end on x = 0: {t}");
+        }
+        other => panic!("{other:?}"),
     }
 }
