@@ -33820,7 +33820,7 @@ Each is thickened 0.5 out and in, is a solid with 6 faces, and its volume is wit
 
 sampled: none. solidcore bugs: none.
 
-**Cost** (`instructions:u`, best of 3, one pinned core, whole test incl. the sheet, `scx_check` and a 1e-10 volume; debug test build). These cases refused before (`SheetWhy::Edge`), so main has no figure; no difftest corpus reaches a spline thicken (the offset replays thicken planar plates only), so case-cost was not run. The pin's op was not measured: the pin cases are recorded bodies and no recorded case thickens a spline sheet off its iso lines; a pin probe needs a new recorded case (open).
+**Cost** (`instructions:u`, best of 3, one pinned core, whole test incl. the sheet, `scx_check` and a 1e-10 volume; debug test build). These cases refused before (`SheetWhy::Edge`), so main has no figure; no difftest corpus reaches a spline thicken (the offset replays thicken planar plates only), so case-cost was not run. Pin op: n/a (no pin case). No recorded pin case thickens a spline sheet off its iso lines, so there is nothing to compare against.
 
 | test (`thicken_off_iso::`) | branch |
 |---|---|
@@ -33830,3 +33830,19 @@ sampled: none. solidcore bugs: none.
 | reference: `thicken_spline::a_saddle_thickens_between_ruled_walls` (unchanged route) | 23081.0M |
 
 The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
+
+## offset-exec3 port slice 2 as built (12-05): the offset face drivers decided (test and ledger only)
+
+Branch `area-offset-exec3-2`. No code changes.
+
+- `p1::build_boolean_offset_faces` is **replaced**. The pin takes this branch when a face's uv domain is not inside its offset surface's natural domain, which happens when the offset is cut where it passes an apex (WR-343). It clips the face by a 2D Boolean of planar faces made from its uv loops (WR-342, #974). scx moves the surface in closed form over the face's grown box: a cone moved past its apex is the moved cone (OF10). A collapse that has no closed form is refused as Collapses. So nothing is left to clip. The pin's own case, `wr_342_vase_bottom_clipped_right_side_out` (profile (0,0)-(15,5)-(15,30)-(0,30) turned about the axis, shelled 2 inward, top open), is now ported as `offset_shell::the_pin_vase_with_a_cone_bottom_shells_closed`. It is a Solid, its record bytes repeat, and its volume matches the pin test's closed form to 1e-9. That is tighter than the pin's 1e-5 relative, because its offsets are B-spline fits. The pin also revolves it about -y; the scx revolve takes one frame, so only the +y turn is tested (the -y turn is the same body mirrored).
+- `p1::build_contained_offset_faces` is **replaced**. It puts the face on its offset surface, bounded by its own uv loops. scx keeps a spline face's pcurves on its net (same uv) and writes exact pcurves on analytic offsets (`Draft::exact_loops`, `write_pcurves`). A local operation's moved face keeps its loops in `scx_local::replace`.
+- `p2::do_extended_offset` stays **partial**. The driver itself is `offset_faces` with `Join::Extend`. What keeps it partial are its pieces, each on its own row: empty lenses, the edge use across a collapsed face, crossing loops, step gaps and opening tubes. Those pieces belong to the offset-finish and offset-gaps builders.
+
+| pin | scx |
+|---|---|
+| `p1::build_boolean_offset_faces` | replaced by `scx_offset::surface::offset_over` (closed-form moved surfaces over the grown box; Collapses refusal) |
+| `p1::build_contained_offset_faces` | replaced by `thicken`/`meets` keeping the source's pcurves (spline) or exact pcurves (analytic) |
+| `p2::do_extended_offset` | partial: driver = `offset_faces` (`Join::Extend`); pieces on their own rows |
+
+Tests: one added (above). Nothing removed. sampled: none. solidcore bugs: none. Cost: test only, no code change.
