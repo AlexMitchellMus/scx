@@ -45,6 +45,19 @@
 //! - where the chain ends on a face at a vertex of three edges (an end face), that face's
 //!   plane.
 //!
+//! **A cylinder wall (row `PT17`, the pin's `continued_surface`, tangency-labs/smlib@db4a655).**
+//! One support of a round on a straight edge may be a cylinder whose axis runs along the
+//! edge (a [`Wall`]), the other a plane. Every section square to the edge is then the same:
+//! the wall is one circle through the edge, continued as itself past its face as the pin
+//! continues a cylinder. The ball lies `r` off the plane and `R - r` from the axis where the
+//! plane runs into the wall's circle (`R + r` where it runs outside), the nearer of the two
+//! such balls past the edge; `W`'s side on the wall is the circle's short arc from the edge
+//! to the foot, so `W` is still that section run along the edge, its surfaces the planes,
+//! the wall's cylinder and the round's. A wall is not mirrored at a turn, not cut by another
+//! round's wall and not proved apart from another region; a wall that runs on smoothly into
+//! the next face is the rollover's ([`RollWhy::Rollover`]). Two walls, a chord on a wall, and
+//! cones, spheres and tori stay refused ([`RollWhy::NotPlane`]).
+//!
 //! **Turned (row `BL36e`).** A circular edge between faces coaxial with it (planes square
 //! to its axis, coaxial cylinders and cones) has the same section in every plane through
 //! the axis, so `W` is that section turned about the axis through the edge's sweep (a whole
@@ -112,7 +125,7 @@
 //! **Refused by name** ([`RollWhy`]): a concave chain outside the concave case above
 //! ([`RollWhy::Concave`]), a chain with no trace ([`RollWhy::Chain`]), an edge neither a line
 //! nor a circle, a NURBS curve not proved a line among them ([`RollWhy::NotLine`]), a support
-//! not a plane or a NURBS face not proved one, or one whose vertices would move past the
+//! not a plane, a NURBS face proved one or a wall above, or one whose vertices would move past the
 //! tolerance when put on its plane (for a circle: not coaxial, [`RollWhy::NotPlane`]), another section or size
 //! ([`RollWhy::Section`]), a corner that is no turn of two rounds or end face
 //! ([`RollWhy::Corner`]), a vertex not of three edges ([`RollWhy::Crowded`]), rounds that do
@@ -232,6 +245,21 @@ struct Round {
     /// For a circular edge, the turn it runs about (`start`, `dir`, `feet` and `circle` are
     /// then those at the edge's start).
     turned: Option<Turned>,
+    /// A support that is a cylinder along the straight edge ([`Wall`]): the round stands on
+    /// it continued past its face (the pin's `continued_surface`, row `PT17`).
+    wall: Option<Wall>,
+}
+
+/// A round's support that is a cylinder whose axis runs along the straight edge: in every
+/// section square to the edge it is one circle through the edge, so the region between the
+/// round and its supports is still that section run along the edge, the wall's side an arc.
+#[derive(Clone, Copy)]
+struct Wall {
+    /// Which support (an index into `feet` and `faces`).
+    k: usize,
+    /// The vector from the edge's start to the axis, square to the edge.
+    centre: Vec3,
+    radius: f64,
 }
 
 /// The turn of a circular edge: the section is the same in every plane through the axis,
@@ -594,10 +622,15 @@ fn prepare(
         if let Overflow::Off { edge, face, .. } = o
             && let Some(x) = smooth_edge(body, *face, *edge, budget, cx)?
         {
-            // a face beyond that does not carry the ball (row `PF80`): no ball of the size
+            // a face beyond that does not carry the ball (row `PF80`): no ball of the size.
+            // A wall runs on into its own cylinder continued, which carries the ball: it is
+            // the rollover's
+            let wall = rounds
+                .iter()
+                .any(|r| r.wall.is_some_and(|w| r.faces.get(w.k) == Some(face)));
             return Err(refuse(match plan.folded_onto(*edge, *face) {
-                Some(beyond) => RollWhy::Folds { face: beyond },
-                None => RollWhy::Rollover { edge: x },
+                Some(beyond) if !wall => RollWhy::Folds { face: beyond },
+                _ => RollWhy::Rollover { edge: x },
             }));
         }
     }
@@ -1033,9 +1066,25 @@ fn section(
     // each face's surface as the round stands on it: a plane (a NURBS one proved a plane,
     // `flat`), or for a circle one about its axis
     let mut on = Vec::with_capacity(2);
-    for f in reading.faces {
+    let mut wall = None;
+    for (k, f) in reading.faces.into_iter().enumerate() {
         let s = match turned {
-            None => flats.plane(body, f, chain, budget, cx)?.map(Surface::Plane),
+            None => match flats.plane(body, f, chain, budget, cx)? {
+                Some(p) => Some(Surface::Plane(p)),
+                // a cylinder along the edge, under a round: one such wall, the other support
+                // a plane
+                None => match body.face(f).map(scx_brep::Face::surface) {
+                    Some(s @ Surface::Cylinder(cy))
+                        if wall.is_none() && ask.section == Section::Circle =>
+                    {
+                        along(cy, start, dir, tol).map(|(centre, radius)| {
+                            wall = Some(Wall { k, centre, radius });
+                            s.clone()
+                        })
+                    }
+                    _ => None,
+                },
+            },
             Some(t) => body
                 .face(f)
                 .map(scx_brep::Face::surface)
@@ -1074,8 +1123,8 @@ fn section(
         }
     }
     let (ia, ib) = (back(ia), back(ib));
-    let feet = [ia * sa, ib * sb];
-    let circle = if circle {
+    let mut feet = [ia * sa, ib * sb];
+    let mut circle = if circle {
         let [r, r1] = at.offsets;
         let Some(bis) = unit(ia + ib) else {
             return Ok(Err(RollWhy::Section));
@@ -1088,6 +1137,14 @@ fn section(
     } else {
         None
     };
+    // on a wall, the ball is placed on the plane and the wall's circle
+    if let Some(w) = wall {
+        let Some((at_feet, centre)) = walled(w, [ia, ib], at.offsets[0]) else {
+            return Ok(Err(RollWhy::Section));
+        };
+        feet = at_feet;
+        circle = Some((centre, at.offsets[0]));
+    }
     // a circle's section lies on the axis's one side
     if let Some(t) = turned {
         let x0 = unit(start - t.centre).unwrap_or(dir);
@@ -1147,7 +1204,63 @@ fn section(
         faces: reading.faces,
         blend,
         turned,
+        wall,
     }))
+}
+
+/// The cylinder `cy` as a wall of the straight edge through `start` along `dir` ([`Wall`]):
+/// its axis along the edge and the edge on it within `tol`. The vector from `start` to the
+/// axis, square to the edge, and the radius.
+fn along(cy: &scx_surface::Cylinder, start: Point3, dir: Vec3, tol: f64) -> Option<(Vec3, f64)> {
+    let axis: Vec3 = cy.frame().z().into();
+    if axis.cross(dir).length() > 1e-9 {
+        return None;
+    }
+    let off = cy.frame().origin() - start;
+    let centre = off - dir * off.dot(dir);
+    let radius = cy.radius().mm();
+    ((centre.length() - radius).abs() <= tol).then_some((centre, radius))
+}
+
+/// The feet and the ball's centre of a round of radius `r` on a plane and the wall `w`, in
+/// the section square to the edge, from the edge (`into`: the directions into the two
+/// faces there, the wall's its tangent). The plane is the line along its direction; the
+/// centre lies `r` off it towards the wall's side, and `R - r` from the axis where the
+/// plane runs into the wall's circle (`R + r` where it runs outside). Of the two such centres
+/// the one whose foot on the plane is nearest past the edge, as the plane's round's is; its
+/// foot on the wall is on the line from the axis through it. `None` where there is none (a
+/// ball as wide as the wall).
+fn walled(w: Wall, into: [Vec3; 2], r: f64) -> Option<([Vec3; 2], Vec3)> {
+    let (k, j) = (w.k, 1 - w.k);
+    let (dp, dw) = (*into.get(j)?, *into.get(k)?);
+    let n = unit(dw - dp * dw.dot(dp))?;
+    let d = if dp.dot(w.centre) > 0.0 {
+        w.radius - r
+    } else {
+        w.radius + r
+    };
+    if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    // |n r + dp t - centre| = d
+    let u = n * r - w.centre;
+    let b = u.dot(dp);
+    let disc = b * b - (u.dot(u) - d * d);
+    if disc.partial_cmp(&0.0) == Some(core::cmp::Ordering::Less) || disc.is_nan() {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let t = [-b - sq, -b + sq]
+        .into_iter()
+        .filter(|t| *t > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if !t.is_finite() {
+        return None;
+    }
+    let c = n * r + dp * t;
+    let mut feet = [dp * t; 2];
+    *feet.get_mut(k)? = w.centre + unit(c - w.centre)? * w.radius;
+    Some((feet, c))
 }
 
 /// Whether `s` is a surface the section of a circular edge about `t`'s axis may stand on:
@@ -2073,6 +2186,10 @@ fn near_segment(q: Point3, a: Point3, b: Point3, tol: f64) -> bool {
 
 /// The mitre plane of `r` and `o` at `v`, certified: `o`'s section is `r`'s mirrored in it.
 fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> {
+    // a round on a wall is not mirrored: the walls' circles are not compared
+    if r.wall.is_some() || o.wall.is_some() {
+        return Err(RollWhy::NotMirror { vertex: v });
+    }
     let (d1, rf, rc) = at_end(r, v);
     let (d2, of, oc) = at_end(o, v);
     let Some(m) = unit(d1 - d2) else {
@@ -2144,7 +2261,7 @@ fn all_apart(
 ///
 /// A turned round is not read: its region may pass a plane through its axis again.
 fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -> bool {
-    if r.turned.is_some() || o.turned.is_some() {
+    if r.turned.is_some() || o.turned.is_some() || r.wall.is_some() || o.wall.is_some() {
         return false;
     }
     if rc.iter().any(|a| {
@@ -2225,7 +2342,7 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
 /// Taken where the two share one face that turns back at the vertex (each round's foot on it
 /// lies past the other's wall), so the two prisms meet only in the gap.
 fn uneven(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
-    if r.turned.is_some() || o.turned.is_some() {
+    if r.turned.is_some() || o.turned.is_some() || r.wall.is_some() || o.wall.is_some() {
         return None;
     }
     let v = r.ends.into_iter().find(|v| o.ends.contains(v))?;
@@ -2337,11 +2454,25 @@ fn region(
     let doc = cx.doc;
     let [fa, fb] = r.feet;
     let size = fa.length().max(fb.length());
-    // a parallelogram about the section, a little wider: the slab's lines along the edge
-    let eps = 0.05 * size;
     let (Some(ua), Some(ub)) = (unit(fa), unit(fb)) else {
         return Ok(Err(RollWhy::Section));
     };
+    // a wall's arc lies within its sagitta of its chord, the foot: that far out along either
+    // side of the parallelogram, the sagitta over the sine of the angle between them
+    let bulge = match r.wall {
+        None => 0.0,
+        Some(w) => {
+            let chord = r.feet.get(w.k).map_or(0.0, |f| f.length());
+            let sag = w.radius - (w.radius * w.radius - 0.25 * chord * chord).max(0.0).sqrt();
+            let sin = ua.cross(ub).length();
+            if sin.partial_cmp(&1e-9) != Some(core::cmp::Ordering::Greater) {
+                return Ok(Err(RollWhy::Section));
+            }
+            sag / sin
+        }
+    };
+    // a parallelogram about the section, a little wider: the slab's lines along the edge
+    let eps = 0.05 * size + bulge;
     let (sa, sb) = (fa.length(), fb.length());
     let quad = [
         ua * -eps + ub * -eps,
@@ -2415,7 +2546,21 @@ fn region(
         }
         None => Segment::line(a, b),
     };
-    let segs = vec![Segment::line(p, a), mid, Segment::line(b, p)];
+    // each side from the edge to a foot: a line on a plane, the short arc on a wall
+    let side = |k: usize, from: Point2, to: Point2| match r.wall.filter(|w| w.k == k) {
+        Some(w) => {
+            let c2 = local(w.centre);
+            let (u, v) = (from - c2, to - c2);
+            let sense = if u.x * v.y - u.y * v.x > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Segment::arc(c2, from, to, sense)
+        }
+        None => Segment::line(from, to),
+    };
+    let segs = vec![side(0, p, a), mid, side(1, b, p)];
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     let (lo, hi) = ts
@@ -2711,6 +2856,7 @@ mod tests {
             faces: [face.id(); 2],
             blend: None,
             turned: None,
+            wall: None,
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
