@@ -32,6 +32,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, sphere};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
@@ -271,4 +272,83 @@ fn the_corner_case_is_deterministic() {
         assert_eq!(volume(&p).to_bits(), volume(&q).to_bits());
         assert_eq!(area(&p).to_bits(), area(&q).to_bits());
     }
+}
+
+/// The ball face of a block joined to a ball (the pin's
+/// `an_internal_point_of_a_ball_face_with_a_vertex_lies_on_the_ball`, #19189): its inner
+/// point and every scan point lie on the ball, outside the block.
+#[test]
+fn an_inner_point_of_a_ball_face_with_a_vertex_lies_on_the_ball() {
+    let doc = Document::default();
+    let block = block(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [Length::from_mm(50.0); 3],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let centre = Point3::new(64.0, 25.0, 25.0);
+    let b = ball([64.0, 25.0, 25.0], 15.0, AXES[0], doc);
+    let body = run(&block, &b, BooleanOp::Union, doc);
+    let on_ball = |p: Point3| (p.distance(centre) - 15.0).abs() < 1e-9 && p.x > 50.0;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap();
+    let p = face.inner_point().unwrap();
+    assert!(on_ball(p), "{p:?}");
+    let uvs = face.record().inner_uvs();
+    assert!(!uvs.is_empty());
+    for uv in uvs {
+        let q = face.surface().point(uv);
+        assert!(on_ball(q), "{q:?}");
+    }
+}
+
+/// A whole ball (the pin's `an_internal_point_of_a_whole_ball_passes_over_the_pole_row`):
+/// its inner point lies on it, off both poles.
+#[test]
+fn an_inner_point_of_a_whole_ball_lies_on_it() {
+    let doc = Document::default();
+    let centre = Point3::new(64.0, 25.0, 25.0);
+    let b = ball([64.0, 25.0, 25.0], 15.0, AXES[0], doc);
+    let face = b.faces().next().unwrap();
+    let p = face.inner_point().unwrap();
+    assert!((p.distance(centre) - 15.0).abs() < 1e-9, "{p:?}");
+    assert!((p.z - 25.0).abs() < 15.0 - 1e-6, "{p:?}");
+}
+
+/// Each face of a box has an inner point strictly inside it, away from its edges, and no
+/// two faces' points lie on one side (the pin's
+/// `face_internal_points_lie_inside_each_face_and_honour_cancel`, its box).
+#[test]
+fn every_face_of_a_box_has_an_inner_point_away_from_its_edges() {
+    let doc = Document::default();
+    let lo = [1.0, -2.0, 3.0];
+    let size = [10.0, 20.0, 30.0];
+    let b = block(
+        &frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        size.map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let mut sides = std::collections::BTreeSet::new();
+    for face in b.faces() {
+        let p = face.inner_point().unwrap();
+        let p = [p.x, p.y, p.z];
+        let mut on = None;
+        for axis in 0..3 {
+            let hi = lo[axis] + size[axis];
+            if (p[axis] - lo[axis]).abs() < 1e-9 {
+                assert!(on.replace((axis, false)).is_none(), "{p:?}");
+            } else if (p[axis] - hi).abs() < 1e-9 {
+                assert!(on.replace((axis, true)).is_none(), "{p:?}");
+            } else {
+                assert!(p[axis] > lo[axis] + 1e-6 && p[axis] < hi - 1e-6, "{p:?}");
+            }
+        }
+        assert!(sides.insert(on.unwrap()), "{p:?}");
+    }
+    assert_eq!(sides.len(), 6);
 }
