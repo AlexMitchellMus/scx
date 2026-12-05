@@ -294,6 +294,115 @@ pub(crate) fn off_near_ends(
     mapped(draft, &joins, &asks, cx)
 }
 
+/// [`Off`] for `asks` on `body` where a closed face's own seam ends between two pieces of
+/// the chain, one of them no longer than its ask reaches (the pin's
+/// `seam_pieces::chain_off_short_seam_pieces`, SolidCraft #19691: a notch cut 0.0001 mm past
+/// the seam of an extruded spline outline leaves a 0.0001 mm piece of the rim between the
+/// seam and the notch, and the corner at the piece's other end cannot be built). The pieces
+/// are taken as the pin's `pieces` takes them: an asked edge ending at a vertex of three
+/// edges, the face's own seam and the next piece, the two pieces between the same two
+/// faces (one rim, which only the seam splits) and asked at one size and section, and one
+/// of them proved no longer than the ask's largest size.
+///
+/// Each such face's seam is turned into the widest gap its face's features leave
+/// ([`Region::Features`]), its end sliding along the two pieces, which keep their ids:
+/// neither is short after. The pin moves the seam into the widest gap the chain leaves on
+/// the face instead (for #19691 the notch, the seam then ending on the notch's floor and
+/// the two pieces joined), which a closed B-spline's turn does not carry (its seam ends on
+/// the rims it ended on); the point set and the blend are the same. The seam stays turned,
+/// as the pin leaves it. `None` where no piece is short, no seam has room to go, a join
+/// would change what is asked or take an edge a setback of `opts` names, or the draft does
+/// not finish: the blend then runs on the body as given.
+pub(crate) fn off_short_pieces(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<Off> {
+    let faces = short_piece_faces(body, asks);
+    if faces.is_empty() {
+        return None;
+    }
+    let mut draft = body.edit();
+    let mut joins: Vec<EdgeJoin> = Vec::new();
+    let mut asks = asks.to_vec();
+    let mut turned = false;
+    for f in faces {
+        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &Region::Features) else {
+            continue;
+        };
+        // a refused turn leaves the draft as it was
+        let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) else {
+            continue;
+        };
+        turned = true;
+        joins.extend(t.joins());
+        if let Some([arc, piece]) = t.split_arc() {
+            for a in &mut asks {
+                if let Some(i) = a.edges.iter().position(|&e| e == arc) {
+                    a.edges.insert(i + 1, piece);
+                }
+            }
+        }
+    }
+    if !turned
+        || joins
+            .iter()
+            .any(|j| opts.setbacks.iter().any(|s| s.edge == j.absorbed))
+    {
+        return None;
+    }
+    mapped(draft, &joins, &asks, cx)
+}
+
+/// The faces whose own seam cuts off a short piece of the chain ([`off_short_pieces`]), in
+/// order.
+fn short_piece_faces(body: &Brep, asks: &[BlendAsk]) -> Vec<FaceId> {
+    let mut faces: Vec<FaceId> = Vec::new();
+    let faces_of = |e: &Edge| {
+        let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on
+    };
+    for a in asks {
+        let reach = a.size.scale().mm();
+        for edge in a.edges.iter().filter_map(|&e| body.edge(e)) {
+            for v in edge.ends().iter().filter_map(|&v| body.vertex(v)) {
+                let at: Vec<Edge> = v.edges().collect();
+                if at.len() != 3 {
+                    continue;
+                }
+                let own = |x: &Edge| {
+                    let mut fins = x.fins();
+                    match (fins.next(), fins.next()) {
+                        (Some(p), Some(q)) if p.face == q.face => Some(p.face),
+                        _ => None,
+                    }
+                };
+                let Some(f) = at.iter().find_map(own) else {
+                    continue;
+                };
+                let Some(next) = at.iter().find(|x| x.id() != edge.id() && own(x).is_none()) else {
+                    continue;
+                };
+                // the next piece asked at the same size and section: joined, they are one edge
+                let alike = asks.iter().any(|b| {
+                    b.edges.contains(&next.id()) && b.size == a.size && b.section == a.section
+                });
+                let one_rim = faces_of(&edge) == faces_of(next) && faces_of(&edge).contains(&f);
+                if alike
+                    && one_rim
+                    && !faces.contains(&f)
+                    && (no_longer_than(edge.shape(), reach) || no_longer_than(next.shape(), reach))
+                {
+                    faces.push(f);
+                }
+            }
+        }
+    }
+    faces
+}
+
 /// The ends of `face`'s own seam edges (each with the face on both its sides), in order.
 fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
     let Some(f) = body.face(face) else {

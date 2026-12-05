@@ -194,9 +194,29 @@ pub struct Run {
     /// Per support, the certified distance of a closed chamfer's support net from its face's
     /// exact offset, where the pin's swapped one in ([`Run::swapped`]).
     swapped: [Option<f64>; 2],
+    /// Per end, where the march stalled after a rail had left its face toward it, at an end
+    /// the plan settles by its roll-on to an End (the parameter and the last step,
+    /// [`Run::stall`]).
+    stalls: [Option<[f64; 2]>; 2],
 }
 
 impl Run {
+    /// Where the march toward end `end` stalled after a rail had already left its face
+    /// toward that end, an end the plan gave as one its roll-on to an End settles before the
+    /// march ([`closed::Rims::to_ends`], the pin's #2406: past the rollover the ball on the
+    /// support it left may turn back short of the edge's end, its trace going on without the
+    /// end's section). The leg runs out there, and the plan refuses the run
+    /// `TraceError::Stalled` where its roll-on to the End then does not build.
+    #[must_use]
+    pub(crate) fn stall(&self, end: usize) -> Option<TraceError> {
+        let [t, step] = self.stalls.get(end).copied().flatten()?;
+        Some(TraceError::Stalled {
+            edge: self.edge,
+            t,
+            step,
+        })
+    }
+
     /// Per support, where the support is the pin's net of a closed chamfer on an offset
     /// (research 88 `PF960`), its certified distance from the face's exact offset, the copy's
     /// gap across the seam included: the rail's pcurve is checked against the face, with this
@@ -1487,6 +1507,8 @@ struct Leg {
     out: bool,
     joints: Vec<NetJoint>,
     close: Option<TangentClose>,
+    /// Where the march stalled after a rail had left its face ([`Run::stall`]).
+    stall: Option<[f64; 2]>,
 }
 
 /// A leg at a station its march went on from, and a closing piece certified from there
@@ -1525,6 +1547,10 @@ struct Tracer<'a> {
     /// At the run's start and end, where its law runs to zero at the edge's own end: the
     /// vertex there. The rails march to it and meet there.
     zeros: [Option<VertexId>; 2],
+    /// At the run's start and end, whether the plan settles the end by its roll-on to an End
+    /// ([`closed::Rims::to_ends`]): a march toward it that stalls after a rail left its face
+    /// runs out there ([`Run::stall`]) instead of being refused.
+    runs_out: [bool; 2],
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
 }
@@ -1812,6 +1838,7 @@ fn run<R: Reach>(
         unrolled,
         swapped,
         zeros: [None, None],
+        runs_out: [false; 2],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
         // a rail on an earlier round's net crosses a knot line at each of its stations: the
@@ -1919,6 +1946,7 @@ fn run<R: Reach>(
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
+                stalls: [None; 2],
             }));
         }
     }
@@ -1938,6 +1966,7 @@ fn run<R: Reach>(
     let tracer = Tracer {
         vanish: vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?,
         zeros,
+        runs_out: rims.to_ends(e),
         ..tracer
     };
     // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's
@@ -2308,6 +2337,7 @@ fn march_run<R: Reach>(
         lims,
         tol: tracer.tol,
         swapped: tracer.swapped,
+        stalls: [bwd.stall, fwd.stall],
     }))
 }
 
@@ -3704,6 +3734,7 @@ impl<'a> Tracer<'a> {
             out: false,
             joints: Vec::new(),
             close: None,
+            stall: None,
         };
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
@@ -3771,6 +3802,16 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             if leg.spans.len() >= MAX_SPANS {
+                // a rail has already left its face toward an end the plan settles by its
+                // roll-on to an End: the trace runs out here, as the pin's goes on without
+                // the end's section (#2406)
+                let toward = usize::from(dir > 0.0);
+                if here.runs_out.get(toward) == Some(&true) && leg.exits.iter().any(Option::is_some)
+                {
+                    leg.stall = Some([cur.t(), h]);
+                    leg.out = true;
+                    break;
+                }
                 return Err(TraceError::Stalled {
                     edge: here.edge,
                     t: cur.t(),
@@ -3999,9 +4040,10 @@ impl<'a> Tracer<'a> {
 
     /// The march's step across a knot line from `cur` towards `t1` ([`Tracer::cross`]):
     /// the near span pushed onto `leg`, `cur` moved to the far piece's knot at the joint,
-    /// and the tracer on the far piece returned. `None` where no joint is proved from `cur`
-    /// (the march shortens its step, [`JOINT_HALVINGS`]); `refused` where the near span
-    /// leaves an open rail's face or the far knot folds.
+    /// and the tracer on the far piece returned. `None` where no joint is proved from `cur`,
+    /// or the near span leaves an open rail's face (the march shortens its step,
+    /// [`JOINT_HALVINGS`], and meets the exit short of the line); `refused` where the far
+    /// knot folds.
     #[allow(clippy::too_many_arguments)]
     fn joint(
         &self,
@@ -4026,7 +4068,9 @@ impl<'a> Tracer<'a> {
                         .exit(j, &from, knot, span, dir, budget, stop)?
                         .is_some()
                 {
-                    return Err(refused);
+                    // the rail leaves its face short of the line: the march shortens its
+                    // step and meets the exit on this piece (SolidCraft #19691)
+                    return Ok(None);
                 }
             }
             from = *knot;
@@ -4691,6 +4735,7 @@ mod tests {
             scale: 0.1,
             entry: None,
             vanish: [None; 2],
+            runs_out: [false; 2],
             past: [false; 2],
             unrolled: [None; 2],
             swapped: [None; 2],
@@ -5286,6 +5331,7 @@ mod tests {
             unrolled: [None; 2],
             swapped: [None; 2],
             zeros: [None; 2],
+            runs_out: [false; 2],
             sampled: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
@@ -5318,6 +5364,7 @@ mod tests {
             out: false,
             joints: Vec::new(),
             close: None,
+            stall: None,
         };
         let refused = || TraceError::Stalled {
             edge: e,

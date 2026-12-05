@@ -49,8 +49,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
-    Tracked, UseProof, VertexId, VertexRecord, Written,
+    FaceSide, Fin, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId,
+    ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -63,6 +63,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
@@ -244,6 +245,14 @@ pub struct Assembler<'a> {
     vertex_at: BTreeMap<u64, (VertexId, Point3)>,
     edges: Vec<EdgeIn>,
     edge_at: BTreeMap<u64, (EdgeId, bool)>,
+    /// Each edge key read as a copy of an earlier one ([`add_edge`](Self::add_edge)), with
+    /// the key it copies.
+    copies: Vec<(u64, u64)>,
+    /// Each use of a copy's key: the key, the face (its index in `faces`) and the use's sense
+    /// about the face's normal.
+    copy_uses: Vec<(u64, usize, Sense)>,
+    /// The file's edges read so far by their two vertices, as indices in `edges`.
+    by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
     faces: Vec<FaceIn>,
     recognized: Vec<Recognition>,
     notes: Vec<Note>,
@@ -301,6 +310,9 @@ impl<'a> Assembler<'a> {
             vertex_at: BTreeMap::new(),
             edges: Vec::new(),
             edge_at: BTreeMap::new(),
+            copies: Vec::new(),
+            by_ends: BTreeMap::new(),
+            copy_uses: Vec::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
             notes: Vec::new(),
@@ -419,7 +431,7 @@ impl<'a> Assembler<'a> {
         let EdgeSpec {
             entity: id,
             curve_entity: g,
-            curve,
+            mut curve,
             start,
             end,
             same_sense: same,
@@ -448,7 +460,38 @@ impl<'a> Assembler<'a> {
             if !closes {
                 return Err(BuildError::Degenerate { edge: id });
             }
-            (t0, t1) = (whole.min(), whole.max());
+            // A vertex off the curve's closing point (a thread's end loop as some writers
+            // give it): the edge is the whole curve started at its vertex, the curve restarted
+            // there (the pin's `open_or_closed`).
+            let off = (s.1 - curve.point(whole.min())).length() > self.allowance()
+                && (s.1 - curve.point(whole.max())).length() > self.allowance();
+            // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
+            // the knot, not a rounding beside it, whose span would be a rounding long: only a
+            // knot whose point is the vertex within the allowance (the pin's rule).
+            let eps = 1e-9 * whole.length();
+            if let Curve::Nurbs(n) = &curve
+                && let Some(k) = n
+                    .knots()
+                    .iter()
+                    .copied()
+                    .filter(|&k| (k - t0).abs() <= eps)
+                    .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
+                    .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
+            {
+                t0 = k;
+            }
+            if off
+                && t0 - whole.min() > eps
+                && whole.max() - t0 > eps
+                && let Curve::Nurbs(n) = &curve
+                && let Some(r) = restarted(n, t0, self.allowance())
+            {
+                let d = r.domain();
+                (t0, t1) = (d.min(), d.max());
+                curve = Curve::Nurbs(Arc::new(r));
+            } else {
+                (t0, t1) = (whole.min(), whole.max());
+            }
         } else if let ParamDomain::Bounded(whole) = curve.domain()
             && t1 < t0
             && (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance()
@@ -461,6 +504,15 @@ impl<'a> Assembler<'a> {
                 t1 = whole.max();
             } else if at_close(s.1) {
                 t0 = whole.min();
+            } else if let Curve::Nurbs(n) = &curve
+                && let Some(r) = restarted(n, t0, self.allowance())
+            {
+                // Across the closing point, neither vertex at it: the curve restarted at the
+                // edge's start, which runs on round to its end (the pin's `open_or_closed`).
+                // The restarted curve runs from `t0`, the piece before it shifted on by the
+                // domain's length.
+                t1 += whole.length();
+                curve = Curve::Nurbs(Arc::new(r));
             } else {
                 core::mem::swap(&mut s, &mut t);
                 core::mem::swap(&mut t0, &mut t1);
@@ -477,6 +529,28 @@ impl<'a> Assembler<'a> {
             .filter(|_| t1 > t0)
             .ok_or(BuildError::Degenerate { edge: id })?;
         let ends = [s.0, t.0];
+        // A copy of an edge already read: the same curve over the same interval between the
+        // same two vertices. A writer gives an edge of more than two uses (where a solid
+        // touches itself along a line, or two solids meet along one) one `EDGE_CURVE` for each
+        // wedge of material round it, so that each has two uses; the copies are the one edge
+        // (PF1070). Only two wedges are joined (an edge of four uses), whose radial order
+        // the wedges decide ([`Self::wedges`]). Face by face, each face's edges are its own
+        // and the stitch joins them.
+        if self.join.is_none()
+            && let Some(first) = self
+                .by_ends
+                .get(&ends)
+                .into_iter()
+                .flatten()
+                .filter_map(|&i| self.edges.get(i))
+                .find(|e| e.file && e.ends == ends && e.interval == interval && e.curve == curve)
+            && !self.copies.iter().any(|c| c.1 == first.entity)
+        {
+            let (eid, entity) = (first.id, first.entity);
+            self.copies.push((id, entity));
+            self.edge_at.insert(id, (eid, flipped));
+            return Ok((eid, along(!flipped)));
+        }
         let eid = self.draft.add_edge(EdgeGeom::new(
             EdgeShape::Curve {
                 curve: curve.clone(),
@@ -484,6 +558,9 @@ impl<'a> Assembler<'a> {
             },
             ends,
         ))?;
+        if self.join.is_none() {
+            self.by_ends.entry(ends).or_default().push(self.edges.len());
+        }
         self.edges.push(EdgeIn {
             entity: id,
             id: eid,
@@ -495,6 +572,15 @@ impl<'a> Assembler<'a> {
         });
         self.edge_at.insert(id, (eid, flipped));
         Ok((eid, along(!flipped)))
+    }
+
+    /// Records a use of the edge `key` in the face read next, in `sense` about that face's
+    /// normal, where `key` is a copy ([`add_edge`](Self::add_edge)): the use bounds the
+    /// copy's wedge of material.
+    pub fn copy_use(&mut self, key: u64, sense: Sense) {
+        if self.copies.iter().any(|c| c.0 == key) {
+            self.copy_uses.push((key, self.faces.len(), sense));
+        }
     }
 
     /// The face `spec` gives: its outer bound first where the source marks one. Face by face,
@@ -572,6 +658,7 @@ impl<'a> Assembler<'a> {
             },
         )?;
         self.orient(&shells)?;
+        self.wedges(&shells)?;
         let body = self.finish_draft(&shells, &mut budget, cx.stop)?;
         if let Some(e) = self.held.take() {
             return Err(e);
@@ -589,7 +676,10 @@ impl<'a> Assembler<'a> {
                 .edges
                 .iter()
                 .filter(|e| e.file)
-                .map(|e| (e.entity, e.id))
+                .flat_map(|e| {
+                    let copies = self.copies.iter().filter(move |c| c.1 == e.entity);
+                    core::iter::once((e.entity, e.id)).chain(copies.map(move |c| (c.0, e.id)))
+                })
                 .collect(),
             vertices: self.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
             proofs: self.proofs,
@@ -1140,11 +1230,13 @@ impl<'a> Assembler<'a> {
                 uses.entry(e).or_default().push((fi, s == Sense::Forward));
             }
         }
-        if let Some(e) = self
-            .edges
-            .iter()
-            .find(|e| uses.get(&e.id).is_some_and(|u| u.len() > 2))
-        {
+        // An edge read with copies (an edge of more than two uses, [`add_edge`]) has two uses
+        // for each copy; any other edge has two.
+        let allowed = |e: &EdgeIn| 2 * (1 + self.copies.iter().filter(|c| c.1 == e.entity).count());
+        if let Some(e) = self.edges.iter().find(|e| {
+            uses.get(&e.id)
+                .is_some_and(|u| u.len() > 2 && u.len() != allowed(e))
+        }) {
             return Err(BuildError::Pending {
                 entity: e.entity,
                 waits: Waits::NonManifold,
@@ -1152,6 +1244,8 @@ impl<'a> Assembler<'a> {
         }
         let shell_of: Vec<usize> = self.faces.iter().map(|f| f.shell).collect();
         let mut next: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+        // The pairs at an edge of more uses are not known from the edges: each wedge of
+        // material keeps the senses the file gives it.
         for u in uses.values() {
             if let [(f, a), (g, b)] = u[..]
                 && f != g
@@ -1215,6 +1309,77 @@ impl<'a> Assembler<'a> {
     }
 
     /// Finishes the draft and turns each solid shell whose volume sign is negative.
+    /// Puts the fins of each joined edge (an edge and its copy, [`add_edge`]) in radial order
+    /// by its wedges: the two fins of each `EDGE_CURVE` bound one wedge of material, the
+    /// first of them the one whose side after it (front for a forward use) is the solid's.
+    /// This is the order whatever the faces' bends, where faces tangent along the edge leave
+    /// the radial rule undecided.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Pending`] ([`Waits::NonManifold`]) where an edge of four uses does not
+    /// have two for each `EDGE_CURVE`, one opening its wedge and one closing it.
+    fn wedges(&mut self, shells: &[ShellPair]) -> Result<()> {
+        for &(copy, first) in &self.copies {
+            let refuse = BuildError::Pending {
+                entity: first,
+                waits: Waits::NonManifold,
+            };
+            let mut pieces = self.edges.iter().filter(|e| e.file && e.entity == first);
+            let (Some(edge), None) = (pieces.next(), pieces.next()) else {
+                return Err(refuse);
+            };
+            let eid = edge.id;
+            let Some(fins) = self.draft.adjacency_mut(eid).map(|a| a.fins.clone()) else {
+                return Err(refuse);
+            };
+            if fins.len() <= 2 {
+                // An edge written twice, each copy used once: one edge of two uses.
+                continue;
+            }
+            // Each fin: whether it is a use of the copy, and whether it opens a wedge.
+            let mut sorted: [Vec<Fin>; 4] = Default::default();
+            for fin in fins {
+                let Some((fi, f)) = self
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.id == Some(fin.face))
+                else {
+                    return Err(refuse);
+                };
+                let about_face = if f.natural {
+                    fin.sense
+                } else {
+                    fin.sense.reversed()
+                };
+                let of_copy = self
+                    .copy_uses
+                    .iter()
+                    .any(|&(k, g, s)| k == copy && g == fi && s == about_face);
+                let after = match fin.sense {
+                    Sense::Forward => FaceSide::Front,
+                    Sense::Reversed => FaceSide::Back,
+                };
+                let Some(side) = self.draft.face(fin.face).map(|g| g.record().side(after)) else {
+                    return Err(refuse);
+                };
+                let opens = shells.get(f.shell).is_some_and(|pair| side == pair.inside);
+                if let Some(slot) = sorted.get_mut(usize::from(of_copy) * 2 + usize::from(!opens)) {
+                    slot.push(fin);
+                }
+            }
+            if sorted.iter().any(|s| s.len() != 1) {
+                return Err(refuse);
+            }
+            let order: Vec<Fin> = sorted.into_iter().flatten().collect();
+            if let Some(adj) = self.draft.adjacency_mut(eid) {
+                adj.fins = order;
+            }
+        }
+        Ok(())
+    }
+
     fn finish_draft(
         &mut self,
         shells: &[ShellPair],
@@ -1255,6 +1420,23 @@ impl<'a> Assembler<'a> {
             }
             let shell = self.shell_entity(k);
             self.notes.push(Note::TurnedShell { shell });
+        }
+        // A joined edge's wedges were ordered by the sides as read ([`Self::wedges`]): with
+        // its shell turned, the order runs the other way.
+        let turned: Vec<FaceId> = self
+            .faces
+            .iter()
+            .filter(|f| turn.contains(&f.shell))
+            .filter_map(|f| f.id)
+            .collect();
+        for &(_, first) in &self.copies {
+            for e in self.edges.iter().filter(|e| e.file && e.entity == first) {
+                if let Some(adj) = draft.adjacency_mut(e.id)
+                    && adj.fins.iter().any(|f| turned.contains(&f.face))
+                {
+                    adj.fins.reverse();
+                }
+            }
         }
         let (body, _) = draft
             .finish(self.doc)
@@ -1505,6 +1687,15 @@ fn uv_line(
         )
         .is_ok_and(|g| g.exceeds(zone) == Some(false))
     })
+}
+
+/// The closed curve `n` started at `t`: its piece from `t` to its end, then its piece from its
+/// start to `t`, joined at its closing point (whose ends are `gap` apart at most, and meet at
+/// their middle). The same points, by the clamped form's split and join; `None` where either
+/// refuses.
+fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
+    let (a, b) = n.clamped().ok()?.split(t).ok()?;
+    b.joined(&a, gap).ok()
 }
 
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:

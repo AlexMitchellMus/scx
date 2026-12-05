@@ -696,3 +696,38 @@ fn third_order_of_curve_ends() {
     assert_eq!(g.geometric, Order::Two);
     assert!(!third_join(&ahead, &behind, (Vec3::ZERO, Vec3::ZERO), g).geometric);
 }
+
+/// The pin's `find_knots_by_max_continuity`: a crease at 1 (C0), an even straight run on at 2
+/// (smooth), a speed jump at 3 (G1G2, below C1 on the pin's ladder).
+#[test]
+fn knots_up_to_a_join_follow_the_pin_s_ladder() {
+    let s = strip(
+        &[
+            (0.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (2.0, 0.0, 1.0),
+            (3.0, 0.0, 2.0),
+            (5.0, 0.0, 4.0),
+        ],
+        &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0],
+    );
+    let k = knot_joins(&s, ParamAxis::U);
+    let c0 = Join {
+        geometric: Order::Zero,
+        parametric: Order::Zero,
+    };
+    let g1g2 = Join {
+        geometric: Order::Two,
+        parametric: Order::Zero,
+    };
+    let c1 = Join {
+        geometric: Order::One,
+        parametric: Order::One,
+    };
+    assert_eq!(k.knots_up_to(c0, false), [1.0]);
+    assert_eq!(k.knots_up_to(g1g2, false), [1.0, 3.0]);
+    assert_eq!(k.knots_up_to(c1, false), [1.0, 3.0]);
+    assert_eq!(k.knots_up_to(Join::TOP, false), [1.0, 2.0, 3.0]);
+    assert_eq!(k.knots_up_to(g1g2, true), [3.0]);
+    assert_eq!(k.knots_up_to(c1, true), Vec::<f64>::new());
+}

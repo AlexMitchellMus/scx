@@ -39,7 +39,7 @@ mod curve;
 
 pub use curve::{
     CurveFrameError, CurveFrames, CurveStation, FrameRate, Neighbours, NormalSource, SweepMotion,
-    cross_tangent, curve_frames, frame_rate,
+    cross_tangent, curve_frames, frame_rate, spread_closing,
 };
 
 use core::fmt;

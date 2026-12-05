@@ -701,6 +701,32 @@ pub(crate) struct Points {
     /// a row a segment: renumbered when points are taken out ([`Points::drop`]) and given the
     /// middle where a side on one is cut ([`split`]), so they stay the triangles' sides.
     pub(crate) guides: Vec<Vec<u32>>,
+    /// Each triangle the faces' meshing wrote, with its corners' `uv`, when asked for
+    /// (the display isoparm lines, [`crate::isoparms`]).
+    pub(crate) written: Option<Vec<Written>>,
+}
+
+/// A triangle written to the mesh for `face`, as the mesh has it (in its order of corners): its
+/// corners' places, `uv` and whether each is a pole, so a line of constant parameter can be cut
+/// by it. Found again in the finished mesh by its face and places, which no renumbering of the
+/// points changes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Written {
+    pub(crate) face: FaceId,
+    pub(crate) at: [Point3; 3],
+    pub(crate) uv: [Point2; 3],
+    pub(crate) pole: [bool; 3],
+}
+
+impl Written {
+    pub(crate) const fn new(
+        face: FaceId,
+        at: [Point3; 3],
+        uv: [Point2; 3],
+        pole: [bool; 3],
+    ) -> Self {
+        Self { face, at, uv, pole }
+    }
 }
 
 impl Points {
@@ -1232,6 +1258,14 @@ pub(crate) fn refine(
                     }
                 }
             }
+        }
+        if let Some(w) = s.written.as_mut() {
+            let ([p, q, r], [x, y, z], [i, j, k]) = (c.at, c.uv, c.pole);
+            w.push(if flip {
+                Written::new(id, [p, r, q], [x, z, y], [i, k, j])
+            } else {
+                Written::new(id, [p, q, r], [x, y, z], [i, j, k])
+            });
         }
         let [a, b, c] = ids;
         let [na, nb, nc] = normals;

@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod crossing_loops;
+mod draft_edge_flip;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;
@@ -26,6 +27,7 @@ mod offset_sheets;
 mod offset_shell;
 mod offset_smooth;
 mod offset_split_corner;
+mod offset_step_walls;
 mod offset_thicken;
 mod offset_thin;
 mod offset_topology;

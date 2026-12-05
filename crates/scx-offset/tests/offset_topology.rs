@@ -259,3 +259,122 @@ fn a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body() {
         assert_eq!(class(&shell.body), Class::Solid);
     }
 }
+
+/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z - x = 29`: a
+/// lens face of a line on the top and an ellipse arc on the cylinder.
+fn rim_cut() -> Brep {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    // Across the rim away from the cylinder's seam (at `+x`), which the lens then does not
+    // cut.
+    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(-14.5, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
+    let cutter = scx_make::block(
+        &Frame::new(corner, n, u).unwrap(),
+        [mm(100.0), mm(100.0), mm(50.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::boolean(&cylinder, &cutter, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// The rim-cut cylinder moved in by `d` past `1 / (2 - √2)`: the lens's offset plane
+/// `z - x = 29 - √2 d` misses the moved cylinder and top, whose corner reaches only
+/// `z - x = 30 - 2d`, so the lens is gone and the offset is the cylinder of radius `10 - d`
+/// and height `20 - 2d`, three faces. Before, refused `TopologyChanges`.
+#[test]
+fn a_rim_cut_lens_moved_in_past_its_offset_goes() {
+    let b = rim_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    // At `1 / (2 - √2)` the lens's offset is a point, gone too (the pin's
+    // `empty::collapsed`).
+    for d in [1.0 / (2.0 - core::f64::consts::SQRT_2), 1.8, 2.0, 3.0] {
+        let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+}
+
+/// Short of that the lens's offset is a face of the result, by the face-by-face offset, as
+/// before.
+#[test]
+fn a_rim_cut_lens_moved_in_short_of_its_offset_stays() {
+    let b = rim_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let done = off(&b, &all(&faces, -1.0)).unwrap();
+    assert_eq!(done.body.faces().len(), 4);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// A block 40 x 30 x 10 with its top edge at `y = 30` chamfered by the plane `y + z = 39` and
+/// a hole of radius 5 through it at (20, 15) (a curved face, so the winding route does not
+/// take it).
+fn chamfered() -> Brep {
+    let block = scx_make::block(
+        &plain(),
+        [mm(40.0), mm(30.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let n = Vec3::new(0.0, 1.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let v = Vec3::new(0.0, 1.0, -1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(-10.0, 19.5, 19.5) - v * 50.0;
+    let cutter = scx_make::block(
+        &Frame::new(corner, n, Vec3::X).unwrap(),
+        [mm(60.0), mm(100.0), mm(50.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let hole = scx_make::cylinder(
+        &Frame::new(Point3::new(20.0, 15.0, -1.0), Vec3::Z, Vec3::X).unwrap(),
+        mm(5.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let minus = |a: &Brep, b: &Brep| {
+        with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    minus(&minus(&block, &cutter), &hole)
+}
+
+/// The chamfered block moved in by `d` to or past `1 / (2 - √2)`: the chamfer's offset plane
+/// `y + z = 39 - √2 d` misses the moved side and top, whose edge reaches only
+/// `y + z = 40 - 2d`, so the chamfer is gone and the offset is the block shrunk by `d` less
+/// the hole grown by `d`, nine faces. Before, refused.
+#[test]
+fn a_chamfer_moved_in_past_its_offset_goes() {
+    let b = chamfered();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 8);
+    // At `1 / (2 - √2)` the chamfer's offset is a line, gone too (the pin's
+    // `empty::collapsed`).
+    for d in [1.0 / (2.0 - core::f64::consts::SQRT_2), 1.8, 2.0, 3.0] {
+        let h = 10.0 - 2.0 * d;
+        let want = (40.0 - 2.0 * d) * (30.0 - 2.0 * d) * h
+            - core::f64::consts::PI * (5.0 + d) * (5.0 + d) * h;
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 7);
+    }
+}
+
+/// Short of that the chamfer's offset is a face of the result, as before.
+#[test]
+fn a_chamfer_moved_in_short_of_its_offset_stays() {
+    let b = chamfered();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let done = off(&b, &all(&faces, -1.0)).unwrap();
+    assert_eq!(done.body.faces().len(), 8);
+    assert_eq!(class(&done.body), Class::Solid);
+}
