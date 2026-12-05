@@ -124,6 +124,9 @@ pub(crate) fn restrict(
     n: &NurbsSurface<3>,
     over: &Extent2d,
 ) -> Result<NurbsSurface<3>, SurfaceError> {
+    if let Some(piece) = turned(n, over)? {
+        return Ok(piece);
+    }
     let have = n.domain();
     let mut s = Cow::Borrowed(n);
     for (axis, want, have) in [
@@ -156,4 +159,99 @@ pub(crate) fn restrict(
         }
     }
     Ok(s.into_owned())
+}
+
+/// The restriction of a net with a period to `over` where `over` lies past the domain in a
+/// periodic direction, within one copy of it (row PF935): a face whose pcurves run on across
+/// the seam has its box there, and its Bézier pieces are cut at the copies' knot lines
+/// ([`NurbsSurface::knot_lines`]: `own + m p`). The piece is the restriction over `over`
+/// moved back by the `m` whole periods, on knots moved forward again by the same rule, its
+/// ends `over`'s own: the same net, the same point at every uv to the rounding of the shift.
+/// `None` where `over` is in the domain, or a direction past it has no period or reaches
+/// across a copy's end (the plain restriction then refuses it as outside the domain).
+fn turned(n: &NurbsSurface<3>, over: &Extent2d) -> Result<Option<NurbsSurface<3>>, SurfaceError> {
+    let have = n.domain();
+    // Each direction's shift back into the domain (whole periods) and its window there; a
+    // direction within the domain has none.
+    let back = |axis: ParamAxis,
+                want: Extent1d,
+                have: Extent1d|
+     -> Result<Option<(f64, Extent1d)>, SurfaceError> {
+        let (a, b) = (have.min(), have.max());
+        if a <= want.min() && want.max() <= b {
+            return Ok(None);
+        }
+        let Some(p) = n.period(axis).filter(|p| *p > 0.0) else {
+            return Err(SurfaceError::OutsideDomain {
+                axis,
+                min: want.min(),
+                max: want.max(),
+            });
+        };
+        let m = ((want.min() - a) / p).floor();
+        // A copy's knot line is `own + m p`: such an end goes back to `own` itself.
+        let own = |x: f64| {
+            n.knot_vector(axis)
+                .breakpoints()
+                .map(|(own, _)| own)
+                .find(|&own| own + m * p == x)
+                .unwrap_or(x - m * p)
+        };
+        // An end the shift rounds a few ulps past the domain is the domain's end.
+        let slack = 4.0 * f64::EPSILON * (a.abs() + b.abs() + p);
+        let lo = match own(want.min()) {
+            lo if lo < a && a - lo <= slack => a,
+            lo => lo,
+        };
+        let hi = match own(want.max()) {
+            hi if hi > b && hi - b <= slack => b,
+            hi => hi,
+        };
+        let refused = SurfaceError::OutsideDomain {
+            axis,
+            min: want.min(),
+            max: want.max(),
+        };
+        if lo < a || hi > b {
+            return Err(refused);
+        }
+        Ok(Some((m * p, Extent1d::new(lo, hi).ok_or(refused)?)))
+    };
+    let (wu, wv) = (over.x_interval(), over.y_interval());
+    let (hu, hv) = (have.x_interval(), have.y_interval());
+    // A direction past the domain with no period, or past a copy's end: the plain
+    // restriction refuses it.
+    let (Ok(su), Ok(sv)) = (back(ParamAxis::U, wu, hu), back(ParamAxis::V, wv, hv)) else {
+        return Ok(None);
+    };
+    if su.is_none() && sv.is_none() {
+        return Ok(None);
+    }
+    let (bu, iu) = su.unwrap_or((0.0, wu));
+    let (bv, iv) = sv.unwrap_or((0.0, wv));
+    let piece = restrict(n, &Extent2d::from_intervals(iu, iv))?;
+    let moved = |axis: ParamAxis, by: f64, want: Extent1d, got: Extent1d| {
+        let kv = piece.knot_vector(axis);
+        let knots = kv
+            .knots()
+            .iter()
+            .map(|&x| {
+                if x == got.min() {
+                    want.min()
+                } else if x == got.max() {
+                    want.max()
+                } else {
+                    x + by
+                }
+            })
+            .collect();
+        KnotVector::new(kv.degree(), knots)
+            .map_err(|cause| SurfaceError::Nurbs(NurbsSurfaceError::BadKnots { axis, cause }))
+    };
+    let u = moved(ParamAxis::U, bu, wu, iu)?;
+    let v = moved(ParamAxis::V, bv, wv, iv)?;
+    let weights = piece.weights().cloned();
+    NurbsSurface::new(u, v, piece.points().clone(), weights)
+        .map(Some)
+        .map_err(SurfaceError::Nurbs)
 }
