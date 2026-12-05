@@ -864,23 +864,35 @@ fn a_curve_off_every_meridian_plane_turns_where_its_height_is_monotone() {
     close(volume(&out), volume(&b));
 }
 
-/// Not built: the same arc turned about the line along `(1, 1, 1) / sqrt 3`, along which its
-/// height `(3 cos t + 2 sin t) / sqrt 3` turns back at `tan t = 2/3`, so its meridian image
-/// folds and the surface is not proved to pass each parallel once.
+/// The same arc turned about the line along `a = (1, 1, 1) / sqrt 3` through `(0, -20, 0)`:
+/// its height `(3 cos t + 2 sin t) / sqrt 3` turns back at `tan t = 2/3`, while its
+/// distance from the axis grows strictly, so the meridian image is a graph over the
+/// distance and the surface passes each parallel once; it is built (the curve split at the
+/// certified turning point, each piece and the pair proved). Area by quadrature of
+/// `|(a x r) x r'|`, `r` from the axis's origin.
 #[test]
-fn a_curve_off_every_meridian_plane_whose_height_turns_back_is_named() {
+fn a_curve_off_every_meridian_plane_whose_height_turns_back_turns_where_its_image_is_one_to_one() {
     let b = quarter_ellipse_prism();
     let e = [top_arc(&b)];
+    let before = face_areas(&b);
     let s3 = 3.0_f64.sqrt();
+    let a = Vec3::new(1.0 / s3, 1.0 / s3, 1.0 / s3);
     let turn = Motion::Turn {
         origin: Point3::new(0.0, -20.0, 0.0),
-        axis: Vec3::new(1.0 / s3, 1.0 / s3, 1.0 / s3),
+        axis: a,
         angle: 0.5,
     };
-    assert!(matches!(
-        unsupported(run(&b, &edges(&e), &turn)),
-        SweepSolidUnsupported::TurnedEdge { .. }
-    ));
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(3.0 * c, 2.0 * s + 20.0, 4.0);
+        let dr = Vec3::new(-3.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    let swept = 0.5 * simpson(element, 0.0, FRAC_PI_2, 20_000);
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
 }
 
 /// The pin's `VertexSweepSame` (`SweepTooShort`): a turn that carries a vertex of the
@@ -968,5 +980,83 @@ fn a_curve_slid_where_it_turns_back_across_the_slide_is_named() {
             &Motion::Translate(Vec3::new(0.0, 0.0, 3.0))
         )),
         SweepSolidUnsupported::SlidEdge { .. }
+    ));
+}
+
+/// A prism 4 high on the part of the disc of radius 2 about the origin that lies above the
+/// line `y = cut`, closed by that chord: its top arc lies in the plane `z = 4`.
+fn disc_cap_prism(cut: f64) -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let x = (4.0 - cut * cut).sqrt();
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::arc(
+                p(0.0, 0.0),
+                p(x, cut),
+                p(-x, cut),
+                scx_num::frame::Sense::Forward,
+            ),
+            scx_planar::Segment::line(p(-x, cut), p(x, cut)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+    scx_make::prism(&[region], &frame, span, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The top arc of [`disc_cap_prism`], a circle.
+fn top_circle(b: &Brep) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => (c.frame().origin().z - 4.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// Not built yet: an arc whose circle crosses the axis outside the arc (a spindle torus's
+/// outer arc), the upper half of the radius 2 circle about `(0, 0, 4)` turned about the line
+/// `y = -0.5` of its plane.
+#[test]
+fn an_arc_whose_circle_crosses_the_axis_outside_it_is_named() {
+    let b = disc_cap_prism(0.0);
+    let e = [top_circle(&b)];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -0.5, 4.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    assert!(matches!(
+        unsupported(run(&b, &edges(&e), &turn)),
+        SweepSolidUnsupported::TurnedEdge { .. }
+    ));
+}
+
+/// An arc whose circle crosses the axis inside the arc is refused, the pin's `RotOnCurve`:
+/// the cap above `y = 0` about the line `y = 1.5`.
+#[test]
+fn an_arc_the_axis_crosses_inside_is_refused() {
+    let b = disc_cap_prism(0.0);
+    let e = [top_circle(&b)];
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 1.5, 4.0),
+        axis: Vec3::X,
+        angle: FRAC_PI_2,
+    };
+    assert!(matches!(
+        refusal(run(&b, &edges(&e), &turn)),
+        SweepSolidRefusal::MeetsAxis { .. }
     ));
 }

@@ -35674,6 +35674,31 @@ Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
 
+## brepmake5 port slice 1 as built (12-05): edge_sweep_higher for a height that turns back
+
+`RotationalSweepGeometry::edge_sweep_higher` (`scx_make::sweep_selected`) now turns one more kind of edge the pin turns:
+
+- **A curve off every meridian plane whose height turns back.** `turns_once` asked for the height along the axis to be strictly monotone. It now asks `sweep_selected::meridian::one_to_one` whether the meridian image `M(t) = (rho, h)` is regular and one-to-one, which is what makes `rot(u) C(t)` a regular surface meeting each parallel once (`S_u x S_t` vanishes only where `rho' = h' = 0`; two points coincide only where `M` repeats). Decided up front from the curve, no retry:
+  - the curve is split at its knots, then pieces are halved until every piece has `h` or `rho^2` strictly monotone: all B-spline coefficients of the sign spline (`N' W - N W'` for `h = N / W`, `P' W - 2 P W'` for `rho^2 = P / W^2`, built exactly with `derivative_curve`, `times`, `sum`, `difference`, restricted by `split`) past a `gamma(32 deg + 16)` rounding bound on one side. So the certified turning points of `h` lie in pieces where `rho` is monotone, and the other way round;
+  - neighbouring pieces share a monotone coordinate and sense (their union is one graph);
+  - pieces farther apart share one with every piece between, or have `(rho, h)` boxes apart by more than the zone (`h` in the control heights, `rho^2` in the ratios of the coefficients of `P` and `W^2`);
+  - a piece where `M'` vanishes within rounding at an end or its middle is not proved (a singular surface: the half ellipse in a plane square to the axis, which folds onto itself), and neither is one the parameter's precision cannot halve.
+  - a piece is halved only while its `(rho, h)` box is wider than the zone. So an image that comes back within the zone of itself is refused after about `log2(size / zone)` rounds, and each round halves only the pieces next to the trouble. A first draft that halved down to the parameter's precision doubled the pieces near a crossing every round once they were under the zone, and its unit test ran for an hour before the lane killed it.
+
+**The spindle torus stays `TurnedEdge`.** Tried: turn a spindle arc (a circular arc in a plane through the axis whose circle crosses the axis outside the arc) to the procedural `Revolution` of its exact NURBS form, as `revolve` does. The build fails at the face: `Draft::exact_loops` finds no exact pcurve for the body's own `Circle` edge on a Revolution whose generator is that circle's rational form (`Pcurve(NeedsFit)`). The generator's `v` is the rational parameter, not the angle. A conic generator needs whole quarter-turn ranges, which an arc between crossings does not have. Suggested row: an exact pcurve rule in `scx_surface::pcurve` for a conic edge on the Revolution of its own NURBS form (the angle against the rational piece parameter, as the rims' turn-parameter `AngleLine2`). Then the spindle branch is the few lines tried here: the crossings `rc + r cos(t - alpha) = 0` outside the arc, and the arc's NURBS form revolved.
+
+Still not built, by name (`TurnedEdge`): the spindle torus, an in-plane non-analytic curve with an end on the axis (a pole), and a curve whose meridian image is singular or crosses itself. The pin builds the last as a surface folded through itself; scx refuses (truth over pin).
+
+**Ledger.** `edge_sweep_higher` stays partial (the pole above), its note updated. Decided in this slice:
+- `engine::TopologySweep::sweep_selected` -> replaced by `scx_make::sweep_selected`: `tag_profile`'s origin tags are scx `Changes` (the body's ids kept, the pieces new; `tests/sweep_selected.rs` `run` checks it). The same-dimension sweeps have no non-test caller (`non_manifold_sweep_with` sets only the higher targets).
+- `screw::sweep` (the curve-list entry) -> replaced by `scx_make::screw`: the pin caps the walls with `create_planar_faces_with_3d_curves`, so its curve list is a closed planar loop, which scx takes as a `Region` on its `Frame`.
+- `create_rot_srf` -> replaced by `scx_surface::Revolution`: both pin callers (`edge_sweep_higher`, `analytic_revolution`) get the exact procedural revolution, with `Revolution::to_nurbs` where a net is needed (12-05 ruling: revolutions stay procedural).
+- `skin_ends::skin_with_end_tangents` -> ported at `scx_make::loft::build::held` with `skin_between` (the field `weight |Q - P| / dv` along the end plane's normal, held on the rows' weights). Its pin tests are in `tests/loft_ends.rs`. The pin function is unchanged since PM1-8c: only `winding` and `span_swept` moved, and both are ported.
+
+**Tests** (scx-make):
+- `sweep_selected::a_curve_off_every_meridian_plane_whose_height_turns_back_turns_where_its_image_is_one_to_one` replaces `..._whose_height_turns_back_is_named`. The removal is on purpose: that test proved the refusal of this very case, which now builds. The quarter ellipse about `(1,1,1)/sqrt 3`, whose height turns back at `tan t = 2/3`, is built; its area matches a quadrature of `|(a x r) x r'|`, and the volume is unchanged.
+- `an_arc_whose_circle_crosses_the_axis_outside_it_is_named` (TurnedEdge, until the pcurve row) and `an_arc_the_axis_crosses_inside_is_refused` (MeetsAxis).
+- unit tests in `sweep_selected::meridian`: the cubic `(2 + t^2, 1, t^3 - t)` about z is proved over `[-0.9, 0.9]` (distance and height both turn) and not over `[-1.2, 1.2]` (its image crosses itself at `t = +-1`); a quarter circle about the axis (tangent to its parallels) is not proved.
 ## STEP assembly port slice 10 as built (12-05): PF1152, the torus gap through the axis; horn torus slits
 
 Branch `area-step-asm3-2` (step-asm3).

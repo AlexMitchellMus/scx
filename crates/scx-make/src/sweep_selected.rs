@@ -61,6 +61,8 @@ use scx_surface::{
     Torus,
 };
 
+mod meridian;
+
 use crate::MakeError;
 use crate::revolve::{Turn, revolve};
 use crate::sweep_solid::{
@@ -619,6 +621,9 @@ fn turned_surface(
                         .map_err(MakeError::from)?,
                 )
             } else {
+                // A spindle torus's arc. Its exact revolution needs the arc's own pcurve on
+                // the Revolution of its NURBS form (the rational parameter against the
+                // angle), which the pcurve rules do not give yet.
                 return Err(off);
             }
         }
@@ -723,9 +728,9 @@ fn revolution_surface(
 /// - **Clear of the axis.** The control points less their part along the axis lie more than
 ///   `zone` along one direction (the sum of their unit directions); the curve lies in their
 ///   hull, so farther than `zone` from the axis.
-/// - **Its height strictly monotone** along the axis ([`monotone_along`]): the meridian image
-///   `(distance, h)` is then one-to-one and regular, so `rot(u) C(v)` is a regular surface
-///   meeting each parallel once.
+/// - **Its meridian image** `(distance, h)` regular and one-to-one ([`meridian::one_to_one`]):
+///   the curve split at its knots and at certified turning points of its height or distance,
+///   each piece a graph over one of them, the pieces kept apart.
 fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
     let flat = |c: &[f64; 3]| {
         let v = Point3::new(c[0], c[1], c[2]) - origin;
@@ -745,7 +750,8 @@ fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone:
     let Some(d) = unit(sum) else {
         return false;
     };
-    form.points().iter().all(|c| flat(c).dot(d) > zone) && monotone_along(form, axis, origin)
+    form.points().iter().all(|c| flat(c).dot(d) > zone)
+        && meridian::one_to_one(form, origin, axis, zone)
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along
