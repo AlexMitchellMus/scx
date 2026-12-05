@@ -18,8 +18,16 @@
 //!   takes the second face's edge, where the second face, the side and the wall meet; a new
 //!   edge between the two runs between the side and the wall.
 //!
-//! Anything else (a curved edge or face, a fourth edge at an end, the pin's
-//! `split_edges_at_step_corners`) leaves the edge refused as before.
+//! - Or an end joins four: the side is two faces of one plane, one on each face, and the
+//!   fourth edge runs between them along the side's line with the wall (an imprint's edge
+//!   across the side, the pin's split block). The pin splits that edge where the wall's
+//!   corners land on it (`step_gaps::split_edges_at_step_corners`); here it is decided up
+//!   front. The fourth edge now ends at whichever corner is nearer its far end, and the new
+//!   edge up the end runs from there to the other corner, against the side piece that
+//!   reaches it. A fourth edge whose far end lies between the corners is not this case.
+//!
+//! Anything else (a curved edge or face, an end of another shape) leaves the edge refused
+//! as before.
 
 use std::collections::BTreeSet;
 
@@ -51,12 +59,17 @@ pub(super) struct Step {
 /// One end of a step.
 #[derive(Clone, Copy)]
 pub(super) struct End {
-    /// The end vertex; it stays with `first`.
+    /// The end vertex; it stays with the first face's edge there.
     pub(super) v: VertexId,
-    /// The third face, and its edges on the step's first and second faces.
+    /// The third face (the one the edge up the end goes against), and the second face's
+    /// edge at the end.
     pub(super) side: FaceId,
-    pub(super) first: EdgeId,
     pub(super) second: EdgeId,
+    /// The two edges, consecutive in `side`'s loop, the edge up the end goes between:
+    /// `[first, second]`, or at a four-edge end the fourth edge and the side piece's own.
+    pub(super) between: [EdgeId; 2],
+    /// A four-edge end's fourth edge, where it now ends at the new vertex.
+    pub(super) lowered: Option<EdgeId>,
     /// The corner on the first face's new plane (the vertex's place) and on the second's
     /// (the new vertex's).
     pub(super) high: Point3,
@@ -79,7 +92,7 @@ impl Step {
     pub(super) fn lowered(&self, e: EdgeId) -> impl Iterator<Item = (VertexId, Point3)> + '_ {
         self.ends
             .iter()
-            .filter(move |x| x.second == e)
+            .filter(move |x| x.second == e || x.lowered == Some(e))
             .map(|x| (x.v, x.low))
     }
 
@@ -195,6 +208,9 @@ impl Work<'_, '_> {
             .map(scx_brep::Edge::id)
             .filter(|&x| x != e)
             .collect();
+        if let [x, y, z] = others[..] {
+            return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
+        }
         let [x, y] = others[..] else {
             return Ok(None);
         };
@@ -238,10 +254,128 @@ impl Work<'_, '_> {
         Ok(Some(End {
             v,
             side: s,
-            first,
             second,
+            between: [first, second],
+            lowered: None,
             high,
             low,
+        }))
+    }
+
+    /// The end `v` of a step where four edges meet (module docs): `others` the three besides
+    /// the step edge; `None` where the end is not one this step closes.
+    fn four_edge_end(
+        &self,
+        v: VertexId,
+        others: [EdgeId; 3],
+        faces: [FaceId; 2],
+        planes: [(Point3, Vec3); 2],
+        wall: (Point3, Vec3),
+        at: [Point3; 2],
+    ) -> Result<Option<End>, LocalError> {
+        let body = self.body;
+        let [g0, g1] = faces;
+        let [p0, p1] = planes;
+        let faces_of = |x: EdgeId| -> Option<[FaceId; 2]> {
+            let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
+            match fs[..] {
+                [a, b] if a != b => Some([a, b]),
+                _ => None,
+            }
+        };
+        let other = |pair: [FaceId; 2], own: FaceId| -> Option<FaceId> {
+            match pair {
+                [a, b] if a == own => Some(b),
+                [a, b] if b == own => Some(a),
+                _ => None,
+            }
+        };
+        // Each face's own edge at the end, and its side piece.
+        let mut first = None;
+        let mut second = None;
+        for &x in &others {
+            let Some(fs) = faces_of(x) else {
+                return Ok(None);
+            };
+            if let Some(s) = other(fs, g0) {
+                first = first.xor(Some((x, s)));
+            } else if let Some(s) = other(fs, g1) {
+                second = second.xor(Some((x, s)));
+            }
+        }
+        let (Some((first, s0)), Some((second, s1))) = (first, second) else {
+            return Ok(None);
+        };
+        let Some(&mid) = others.iter().find(|&&x| x != first && x != second) else {
+            return Ok(None);
+        };
+        // The fourth edge runs between the two side pieces, neither of them a step face.
+        let Some(fm) = faces_of(mid) else {
+            return Ok(None);
+        };
+        if s0 == s1 || faces.contains(&s0) || faces.contains(&s1) || other(fm, s0) != Some(s1) {
+            return Ok(None);
+        }
+        let mid_edge = body.edge(mid).ok_or_else(|| absent(mid.into()))?;
+        let EdgeShape::Curve { curve, interval } = &mid_edge.geometry().shape else {
+            return Ok(None);
+        };
+        if !matches!(curve, Curve::Line(_)) {
+            return Ok(None);
+        }
+        let ends = mid_edge.geometry().ends;
+        let far = if ends[0] == v { ends[1] } else { ends[0] };
+        if far == v {
+            return Ok(None);
+        }
+        let run = [curve.point(interval.min()), curve.point(interval.max())];
+        let (Some(a), Some(b)) = (plane(self.surface_of(s0)?), plane(self.surface_of(s1)?)) else {
+            return Ok(None);
+        };
+        // The side pieces are one plane over the fourth edge, and the wall meets it along
+        // that edge's line.
+        if !self.one_plane(a, b, run) {
+            return Ok(None);
+        }
+        let Some(line) = self.planes_line(a, wall, at) else {
+            return Ok(None);
+        };
+        let on_line = |p: Point3| (p - line.0).cross(line.1).length() <= self.tol * line.1.length();
+        if !run.iter().all(|&p| on_line(p)) {
+            return Ok(None);
+        }
+        let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol)) else {
+            return Ok(None);
+        };
+        let q = body.vertex(far).ok_or_else(|| absent(far.into()))?.point();
+        // The far end lies beyond both corners, not between them nor on one.
+        let (th, tl) = ((high - q).dot(line.1), (low - q).dot(line.1));
+        let len = line.1.length();
+        if th * tl <= 0.0 || th.abs().min(tl.abs()) <= self.tol * len {
+            return Ok(None);
+        }
+        // The fourth edge stays at the nearer corner; the edge up the end runs against the
+        // side piece that reaches the farther.
+        Ok(Some(if th.abs() < tl.abs() {
+            End {
+                v,
+                side: s1,
+                second,
+                between: [second, mid],
+                lowered: None,
+                high,
+                low,
+            }
+        } else {
+            End {
+                v,
+                side: s0,
+                second,
+                between: [first, mid],
+                lowered: Some(mid),
+                high,
+                low,
+            }
         }))
     }
 }
@@ -272,6 +406,9 @@ fn build_one(draft: &mut Draft, s: &Step) -> Result<FaceId, LocalError> {
         *w = draft.add_vertex(VertexRecord::new(x.low))?;
         draft.derive(*w, Origin::Vertex(x.v)).map_err(lineage)?;
         rewire(draft, x.v, *w, Some(x.second))?;
+        if let Some(m) = x.lowered {
+            rewire(draft, x.v, *w, Some(m))?;
+        }
     }
     // The second face's new edge, in place of its use of the step edge.
     let low = draft.add_edge(EdgeGeom::new(line(a.low, b.low)?, lows))?;
@@ -298,7 +435,7 @@ fn build_one(draft: &mut Draft, s: &Step) -> Result<FaceId, LocalError> {
     for ((up, x), &w) in ups.iter_mut().zip(&s.ends).zip(&lows) {
         *up = draft.add_edge(EdgeGeom::new(line(x.high, x.low)?, [x.v, w]))?;
         draft.derive(*up, Origin::Vertex(x.v)).map_err(lineage)?;
-        let sense = place(draft, x.side, [x.first, x.second], *up, x.v)?;
+        let sense = place(draft, x.side, x.between, *up, x.v)?;
         draft
             .adjacency_mut(*up)
             .ok_or_else(|| absent((*up).into()))?

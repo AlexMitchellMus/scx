@@ -466,6 +466,11 @@ fn revolved(
             radius: radius - d.mm().abs(),
             at: radius.copysign(d.mm()),
         }),
+        Err(RevolvedError::Collapses { radius }) => Err(OffsetSurfaceError::Collapses {
+            part: Part::Everywhere,
+            radius: radius - d.mm().abs(),
+            at: radius.copysign(d.mm()),
+        }),
         Err(RevolvedError::Stopped) => Err(OffsetSurfaceError::Stopped),
         Ok(None) | Err(_) => Ok(None),
     }

@@ -33,6 +33,9 @@ pub enum Part {
         /// Where the fold was found, in the source's uv.
         at: Point2,
     },
+    /// A surface of revolution's offset passed the radius of curvature of every piece of its
+    /// meridian: the whole face collapses (the pin's WR-567 `OffsetCollapses`).
+    Everywhere,
 }
 
 impl Part {
@@ -45,6 +48,7 @@ impl Part {
             Self::Apex => "cone apex",
             Self::Round => "round's radius",
             Self::Fold { .. } => "fold",
+            Self::Everywhere => "collapses everywhere",
         }
     }
 }

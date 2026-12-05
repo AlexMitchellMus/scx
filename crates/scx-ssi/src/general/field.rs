@@ -165,6 +165,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
+use super::coincide;
 use super::flat::FlatEdges;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, seam_loops, seams, shallow};
@@ -197,7 +198,7 @@ const NEWTON_STEPS: usize = 8;
 const ROUNDING: f64 = 1e-6;
 
 /// A box grown by `r` on every side, rounded outward.
-fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
+pub(super) fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
     let dn = |x: f64| (Ivl::from(x) - Ivl::from(r)).lo;
     let upp = |x: f64| (Ivl::from(x) + Ivl::from(r)).hi;
     Extent3d::from_bounds(
@@ -303,8 +304,21 @@ pub(super) fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
             .is_ok_and(|p| strict_sign(&p) == Some(-1))
 }
 
+/// The coincidence `tol` in the uv of `s` over `e`, by the bound of its first partials: the
+/// slack of a part of no width (0 where there is no bound).
+pub(super) fn slack(s: &Surface, e: &Extent2d, tol: f64) -> f64 {
+    derivative_bounds(s, e).map_or(0.0, |([ju, jv], _)| {
+        let j = ju.max(jv);
+        if j > 0.0 {
+            (Ivl::from(tol) / Ivl::from(j)).lo
+        } else {
+            0.0
+        }
+    })
+}
+
 /// Whether `|g| < c W^k` over the square.
-fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
+pub(super) fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
     c > 0.0
         && wk.scale(c).sub(g).is_ok_and(|p| strict_sign(&p) == Some(1))
         && g.add_scaled(wk, c)
@@ -2619,6 +2633,11 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
 /// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
 /// (taken at most the coincidence).
+///
+/// A net side whose control hull lies within the coincidence of the field side's form, and
+/// whose uv the field side's is not affine in, is decided up front ([`coincide::routed`]):
+/// where it is proved to lie on the field side's surface over its whole extent and shares a
+/// region with width, that region ([`coincide::region`], row PF686); else the trace.
 pub(crate) fn trace(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
@@ -2631,6 +2650,47 @@ pub(crate) fn trace(
     let Some((f, form)) = field_side(surfaces, extents) else {
         return Ok(None);
     };
+    let nside = 1 - f;
+    let ([sa, sb], [ea, eb]) = (surfaces, extents);
+    let (ns, fs, ne, fe) = if nside == 0 {
+        (sa, sb, ea, eb)
+    } else {
+        (sb, sa, eb, ea)
+    };
+    let tol = found.tolerance();
+    if coincide::routed([ns, fs], ne, &form, tol, budget, stop)?
+        && let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)?
+    {
+        let region = SharedRegion::InBothFaces(at);
+        return Ok(Some(Traced {
+            coincident: vec![if nside == 0 { region } else { region.turned() }],
+            ..Traced::default()
+        }));
+    }
+    traced(
+        found,
+        surfaces,
+        extents,
+        floor,
+        bar,
+        (f, form),
+        budget,
+        stop,
+    )
+    .map(Some)
+}
+
+/// [`trace`] by the field path, `side` the field side and its form.
+fn traced(
+    found: &Candidates<'_>,
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    floor: f64,
+    bar: f64,
+    (f, form): (usize, Implicit),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
     let nside = 1 - f;
     let ([sa, sb], [ea, eb]) = (surfaces, extents);
     let (ns, fs, ne, fe) = if nside == 0 {
@@ -2664,14 +2724,7 @@ pub(crate) fn trace(
             c.2.push(fp.bbox);
         }
     }
-    let field_slack = derivative_bounds(fs, fe).map_or(0.0, |([ju, jv], _)| {
-        let j = ju.max(jv);
-        if j > 0.0 {
-            (Ivl::from(tol) / Ivl::from(j)).lo
-        } else {
-            0.0
-        }
-    });
+    let field_slack = slack(fs, fe, tol);
     let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, _)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
@@ -2969,5 +3022,5 @@ pub(crate) fn trace(
             if nside == 0 { o } else { o.turned() }
         })
         .collect();
-    Ok(Some(traced))
+    Ok(traced)
 }

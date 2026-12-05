@@ -40,6 +40,8 @@
 //!   `fmath` functions. Each pair's answer depends only on the pair, so the output is
 //!   bit-identical across runs and platforms.
 
+mod coincide;
+pub mod axial;
 mod field;
 mod flat;
 mod implicit;
