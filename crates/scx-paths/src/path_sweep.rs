@@ -75,6 +75,9 @@
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
 //! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
+//! | `prepare_curve_sweep` with `profile_at_path_start` (the profile kept where it lies, #1450) | the plane moved onto the path's start in itself, the region with it (`re_origin`); a start off the profile's plane, or a plane not square to it, `Refusal::Placement` (the pin carries such a profile rigidly; a departure) |
+//! | `profile_motions` (the fork's `pOptPlacements`) | [`PathSwept::placed`] |
+//! | `sweep_end_curves` (cap curves as the side faces' iso curves at the ends) | the open path's caps are the end sections themselves: `loft`'s, or `scx_make::sheet` of the end section stitched on |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner `Unsupported::RailsAtCorner` (the pin's `run_rails` cuts rails turning with the path there) |
 
 use core::f64::consts::TAU;
@@ -98,7 +101,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_planar::{PlanarError, Region, Segment};
@@ -141,9 +144,9 @@ pub enum PathSweepCause {
     Boolean(BooleanError),
     /// Stitching a closed or cornered path's sheets into a solid failed.
     Stitch(StitchError),
-    /// An open cornered path's end cap, the region carried by the end section's map, or the
-    /// region with its circles cut in halves for rails that stretch it, is not a region at the
-    /// resolution.
+    /// An open cornered path's end cap, the region carried by the end section's map, the
+    /// region with its circles cut in halves for rails that stretch it, or the region moved
+    /// onto the path's start in its plane, is not a region at the resolution.
     Cap(PlanarError),
 }
 
@@ -195,11 +198,22 @@ pub struct PathSwept {
     pub basis: Option<Basis>,
     /// The stations the sections were placed at (0 for the exact sweep).
     pub stations: usize,
+    /// Where the profile, as given, was placed at the path's start, at [`PathSwept::middle`]
+    /// and at its end ([`Placement::place`], `from` the path's start): the laws' placements,
+    /// exact along lines and arcs, on the integrated frame along a free-form path (the pin's
+    /// `profile_motions`, the SolidCraft fork's placements of the curve sweep, #1450). At a
+    /// corner the square section's, before the mitre.
+    pub placed: [Placement; 3],
+    /// The fraction of the path's arc length of the middle placement: one half along lines
+    /// and arcs, the station nearest it along a free-form path.
+    pub middle: f64,
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
-/// origin is the path's start; for a perpendicular or direction orientation its z axis is
-/// the start's tangent.
+/// origin is the path's start, or the path's start lies on it (the region is then moved in
+/// its plane so that it is, every point of the profile where it was: the pin's
+/// `profile_at_path_start`); for a perpendicular or direction orientation its z axis is the
+/// start's tangent. [`PathSwept::placed`] reports where the profile went.
 ///
 /// # Errors
 ///
@@ -224,21 +238,38 @@ pub fn sweep_point_path(
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
         return Err(PathSweepCause::Segments(segs.len()));
     }
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let on_start;
+    let (region, plane) = match segs.first().map(PathSeg::start) {
+        Some(s) => match re_origin(region, plane, s, zone)? {
+            Some(moved) => {
+                on_start = moved;
+                (&on_start.0, &on_start.1)
+            }
+            None => (region, plane),
+        },
+        None => (region, plane),
+    };
     let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
     if let (false, PathFrame::Shaped(_)) = (free, frame) {
-        let p = scx_make::sweep_path(&path.pieces()?, region, doc.resolution())
-            .map_err(PathCause::from)?;
+        let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
         let made = scx_make::sweep(region, plane, &p, frame, cx)?;
+        let stops = [Stop::At(0.0), Stop::At(0.5), Stop::At(1.0)];
+        let [a, b, c] = *scx_make::placements(&p, plane.z(), frame, &stops, &doc)?.as_slice()
+        else {
+            return Err(PathSweepCause::Station);
+        };
         return Ok(Made {
             body: made.body,
             faces: PathSwept {
                 basis: None,
                 stations: 0,
+                placed: [a, b, c],
+                middle: 0.5,
             },
         });
     }
-    let res = doc.resolution();
-    let zone = res.zone().mm();
     let reach = profile_reach(region);
     let start = segs
         .first()
@@ -267,7 +298,7 @@ pub fn sweep_point_path(
     let loops: Vec<&[Segment]> = core::iter::once(region.outer().segments())
         .chain(region.holes().iter().map(scx_planar::Loop::segments))
         .collect();
-    let mut runs = walk.stations(plane, &laws, zone, reach, &loops)?;
+    let (mut runs, placed, middle) = walk.stations(plane, &laws, zone, reach, &loops)?;
     if walk.closed && !walk.closes_on_corner() {
         close(&mut runs, &loops, zone)?;
     }
@@ -284,8 +315,42 @@ pub fn sweep_point_path(
                 owed: Owed::PathSkin,
             }),
             stations,
+            placed,
+            middle,
         },
     })
+}
+
+/// The region and its plane moved so that the plane's origin is the path's `start`, when
+/// `start` lies on the plane (within `zone`) but more than `zone` from its origin: the region
+/// translated in its plane by as much the other way, every point of the profile where it
+/// was (the pin's `profile_at_path_start`, the only placement the app asks for, #1450: a
+/// sketch profile lying round the path keeps its place). `None` where nothing moves; a start
+/// off the plane is left to the placement check (`Refusal::Placement`).
+///
+/// # Errors
+///
+/// [`PathSweepCause::Cap`] where the translated loops are not a region at its resolution.
+fn re_origin(
+    region: &Region,
+    plane: &Frame,
+    start: Point3,
+    zone: f64,
+) -> Result<Option<(Region, Frame)>, PathSweepCause> {
+    let d = start - plane.origin();
+    let (a, b) = (d.dot(plane.x().as_vec()), d.dot(plane.y().as_vec()));
+    if d.dot(plane.z().as_vec()).abs() > zone || fmath::hypot(a, b) <= zone {
+        return Ok(None);
+    }
+    let by = Vec2::new(-a, -b);
+    let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
+    let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
+    let region = Region::new(moved(region.outer().segments()), holes, region.resolution())
+        .map_err(PathSweepCause::Cap)?;
+    let origin = plane.origin() + plane.x().as_vec() * a + plane.y().as_vec() * b;
+    let plane = Frame::new(origin, plane.z().as_vec(), plane.x().as_vec())
+        .ok_or(PathSweepCause::Station)?;
+    Ok(Some((region, plane)))
 }
 
 /// An open path with no corner: each loop's tube the loft through the sections, the holes'
@@ -412,7 +477,7 @@ fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepC
                 let x = e.frame().x().as_vec() * e.semi_x().mm();
                 Ok(Segment::Ellipse {
                     centre: centre(e.frame()),
-                    major: scx_num::vector2d::Vec2::new(x.x, x.y),
+                    major: Vec2::new(x.x, x.y),
                     ratio: e.semi_y().mm() / e.semi_x().mm(),
                     start,
                     end,
@@ -614,7 +679,7 @@ impl<'a> Walk<'a> {
         zone: f64,
         reach: f64,
         loops: &[&[Segment]],
-    ) -> Result<Vec<Vec<Placed>>, PathSweepCause> {
+    ) -> Result<Stations, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
         let offset = plane.origin().distance(p0);
@@ -737,16 +802,28 @@ impl<'a> Walk<'a> {
                     .ok_or(PathSweepCause::Station)?,
             })
         };
-        let square = |c: &CurveStation| -> Result<Placed, PathSweepCause> {
-            let placed = match laws {
+        let law = |c: &CurveStation| -> Result<Placement, PathSweepCause> {
+            Ok(match laws {
                 Laws::Shaped(shape) => {
                     let station = place(c, c.tangent, c.normal.as_vec())?;
                     placement_at(&station, plane.z(), shape, (p0, t0), c.param)?
                 }
                 Laws::Railed(guide) => guide.place((c.at, c.tangent), Stop::At(c.param))?,
-            };
-            Ok(Placed::of(&placed, plane, c.param, c.tangent.as_vec()))
+            })
         };
+        let square = |c: &CurveStation| -> Result<Placed, PathSweepCause> {
+            Ok(Placed::of(&law(c)?, plane, c.param, c.tangent.as_vec()))
+        };
+        // the profile's placements at the start, the station nearest half way and the end
+        // (three more of the laws' closed forms, not one a station)
+        let half = chain
+            .iter()
+            .min_by(|a, b| (a.param - 0.5).abs().total_cmp(&(b.param - 0.5).abs()));
+        let (Some(first), Some(half), Some(end)) = (chain.first(), half, chain.last()) else {
+            return Err(PathSweepCause::Station);
+        };
+        let placed = [law(first)?, law(half)?, law(end)?];
+        let middle = half.param;
         let mut runs = vec![Vec::new()];
         let mut slides: Vec<[Option<Slide>; 2]> = vec![[None, None]];
         let mut skip = false;
@@ -804,7 +881,7 @@ impl<'a> Walk<'a> {
         for (run, ends) in runs.iter_mut().zip(slides) {
             self.ramp(run, ends)?;
         }
-        Ok(runs)
+        Ok((runs, placed, middle))
     }
 
     /// Slides the square stations of `run` near its mitres onto them (module docs): a station
@@ -842,6 +919,10 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 }
+
+/// The sections in runs between the corners, and the profile's placements at the start, the
+/// station nearest half way (its fraction) and the end ([`PathSwept::placed`]).
+type Stations = (Vec<Vec<Placed>>, [Placement; 3], f64);
 
 /// How far a mitre moves the profile along the path from the square section at its corner:
 /// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.
