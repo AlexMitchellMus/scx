@@ -31403,6 +31403,26 @@ The two pin answers that lose material are `bug:kept-hole-in-rim-band-loses-void
 
 sampled: none.
 
+## blend-corners4 port slice 1 as built (12-05): three chamfers mitred beside a curved support
+
+**What the pin does.** `fillet_geom::p4` `calc_fillet_int_2_fillets(_with_context)` is the centre vertex (`FilletX2Fillets`) of the convex N x N corner made a bevel, which `solidcore-ops` does at every chamfer's corners (`corners`, `set_corner_bevel`). At three chamfers it intersects the chamfer surfaces of each pair that shares a support, from that support's rail crossing (`srf_srf_intersection` with a direction to the vertex), and puts the vertex at the one crossing of two of those curves (`global_curve_intersect`, refused when there are none or several). The ledger had it as the 851 two-round turn; that is `calc_nx2_vert_fillet_x_fillet`, built by `turn::exact_mitre` (PF821).
+
+**scx before.** Plane chamfers took the closed-form apex (`corner::apex`, BL22). A curved support was refused `Unsupported { Apex, BL22b }` in `chord_corner`; blending refused the whole call `BL9`.
+
+**Built.**
+- `corner::chord_corner`: three chamfers of one convexity at a vertex of three edges, a support curved, no law, route `Built(Apex)`. Decided from the corner's shape before any solve.
+- `insert`: the Apex corner calls `corner::apex` where every face is a plane chamfer (`corner::plane_chamfers`), else `turn::curved_apex`.
+- `turn::curved_apex`: on each support the two chamfers' rails crossed (`turn::crossing`); the point the three faces meet by Newton steps on the three surfaces' tangent planes (`turn::meet_three`, checked within the approximation tolerance of each); each ridge from its crossing to that point is the pair's closed-form section (`turn::section`) or, with no closed form, the pin's march (`march_rounds`, sampled under the existing `RibTrace`/`RibTangentEnd`); each rail trimmed at its crossing, each face ending `FaceEnd::Mitred` on its two ridges, each ridge one rib shared by slot.
+- The pin's `global_curve_intersect` of two ridges is replaced by the three-surface point: the same point, found once, with no ridge marched past it. The pin refuses where two ridges meet more than once; scx's point is the one the steps reach from the crossings, checked on all three surfaces.
+
+**Truth test.** `curved_apex::three_chamfers_beside_a_curved_wall_mitre_where_their_surfaces_meet`: a prism whose straight front meets a circular wall square at `(10, 0)`, material outside (hollow) and inside (crown) the wall; the top front edge, the top arc and the upright chamfered 0.5, 1 and 1.5. Each is a sound solid passing the contract, repeats bit for bit, has no Sampled record (the ridges are a line and two conics), has one vertex on all three chamfer surfaces, and its volume matches within 1e-9 relative the integral of the height left under the two top chamfers over the profile less what lies past the upright's chamfer plane (each surface read from where its rails end on the bottom, the far end and the wall's other end, away from the corner).
+
+**Pin tests.** The pin has no test of `calc_fillet_int_2_fillets` itself; its chamfer tests with bevelled corners (#2307 peg chamfers and others) read `.smb` inputs and are covered where scx ported them. Gap line added to coord/test-gaps.md (a crowded or non-meeting ridge pair is not tested).
+
+**Sampled.** No new site. A pair with no closed-form section takes `march_rounds` (`RibTrace`); the test's cases land on none.
+
+**Solidcore bugs.** None.
+
 ## brepmake port slice 1 as built (12-05)
 
 Ledger-only slice for the three small areas brep, make and planar. No code changes, so no corpus case runs differently.

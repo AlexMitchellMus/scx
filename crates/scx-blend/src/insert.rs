@@ -3399,7 +3399,14 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
-                corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+                // plane chamfers meet in closed form; with a curved support, on their
+                // sections from each support's crossing (the pin's bevel corner)
+                if corner::plane_chamfers(&all, *v) {
+                    corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+                } else {
+                    crate::turn::curved_apex(body, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?;
+                }
             }
             // row PF102: each bridge once, at its first vertex
             CornerRoute::Built(CornerEvent::Bridge) => {
