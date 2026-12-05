@@ -8,3 +8,14 @@ and written as the pin's B-rep record by `crates/scx-pin-record/examples/smb_to_
 one-off: `<name>.json.gz` holds `{"b0": record, "faces": [...]}`, `faces[i]` being the record face
 of the pin's `i`th face. The SMLib file format itself is not read by scx (Brett 12-04).
 Read by `t_defeature_replay`. Do not edit.
+
+The `fe-<name>.json.gz` files (blend-misc9, 12-05) are the eighteen `.smb` solids the pins
+
+The `fe-<name>.json.gz` files (blend-misc9, 12-05) are the eighteen `.smb` solids the pin's
+`blend.feature_executive` golden scripts read (its `solidcore/fixtures/blend.feature_executive`
+and the same SMLib test files, copyright NVIDIA CORPORATION & AFFILIATES, Apache-2.0), written
+the same way by `crates/scx-pin-record/examples/feature_executive_record.rs`, with an `edges`
+list beside `faces` (`edges[i]` is the record edge of the pin's `i`th edge). That example also
+ran every script once through the pin's `FeatureExecutive` and wrote the scripts with the pin's
+outcomes to `feature_executive_pin.json`. Read by `t_defeature_replay` (`feature_executive/`).
+Do not edit.
