@@ -30076,3 +30076,37 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+
+## make-primitives port slice 5 as built (12-05): a curve-sweep profile kept where it lies, and its placements
+
+**Before.** `sweep_point_path` refused with `Refusal::Placement` any profile plane whose origin was not the path's start. That includes a plane that holds the start but has its origin elsewhere: a sketch profile lying round the path, which is the #1450 case. Its result reported no placements. The app's curve sweep calls the pin's `create_curve_sweep_with_placements` with `profile_at_path_start` (the only option it uses). That call keeps the profile where it lies and reports the rigid motions onto the first, middle and last sections (`profile_motions`).
+
+**Built (scx-paths `path_sweep.rs` only).**
+- `re_origin` handles a path start that lies on the profile's plane (within the zone) but away from the plane's origin. It moves the plane's origin onto the start, within the plane, and translates the region by as much the other way, so every profile point stays where it was. This is exact and decided up front, in one place, before either route runs (lines and arcs through `scx_make::sweep`, or free-form). The placement check inside `scx_make` stays as it was.
+  - Why only here: `scx_make::sweep` is also called directly, by callers that draw the profile at the path's start. Placement is decided in one place for the point-path API, which is where an app profile comes in.
+- `PathSwept::placed: [Placement; 3]` and `PathSwept::middle` are the laws' placements at the start, half way and the end:
+  - along lines and arcs, `scx_make::placements` at 0, 0.5 and 1 (closed forms);
+  - along a free-form path or with rails, the same law closure as the stations, at the chain's first station, the station nearest half way, and the last station. That is three more closed-form placements per sweep, not one per station.
+- The pin refuses a scaled sweep's motions. Here a placement may scale (`end_scale`, rails); `Placement` is affine, so nothing is refused.
+
+**Departures.**
+- A path start off the profile's plane, or a plane not square to the path, stays `Refusal::Placement`. The pin carries such a profile rigidly from where it lies.
+- Upstream's default and centre moves (the profile's first point or box centre moved onto the path) are the #1450 bug itself. The app does not use them, so they are not ported.
+- `sweep_end_curves` is replaced. The pin takes its cap curves as the side faces' iso curves at the ends. Here the open path's caps are the end sections themselves: the loft's own caps, or `scx_make::sheet` of the end section stitched on. Nothing is extracted.
+- `joints_on_line` is ruled a departure for the profile join (`join_collinear_lines`, T-2272). scx sweeps each profile segment to its own exact wall, so collinear profile lines need no merging. `sweep/walls.rs` is untouched.
+
+**Mapping.**
+- `p3::construct::profile_motions -> scx_paths::path_sweep::sweep_point_path (PathSwept::placed) (ported)`
+- `p3::geometry::prepare_curve_sweep -> scx_paths::path_sweep::sweep_point_path (re_origin) (ported; departures above)`
+- `p3::construct::sweep_end_curves -> scx_paths::path_sweep::sweep_point_path (replaced)`
+- `p3::construct::joints_on_line -> scx_make::sweep::walls::joints_on_line (replaced: the profile join is a departure)`
+
+**Tests (scx-paths `tests/path_sweep.rs`).**
+- `a_profile_off_its_plane_origin_keeps_its_place`: the #1450 disc, with its plane's origin 3 off the path, swept along a line then a quarter arc. Volume pi (10 + 5 pi) to 1e-9. Placements: identity at the start; at the end, the quarter turn onto (20, 10, 0); the middle on the arc at pi/4.
+- `a_free_form_sweep_reports_its_placements`: the same disc along a straight cubic. Volume 10 pi to 1e-6, and the placements on the path.
+- `a_path_starting_off_the_profile_plane_is_refused`.
+- Removed: none.
+
+**Cost.** `perf stat -e instructions:u`, release, one process per existing `path_sweep` test, main against this branch: total -0.004% (5.15e11 both). Every case is within +-0.7%, which is run-to-run noise. No case grows with its station count.
+
+**Sampled.** None new: the free-form route stays `Owed::PathSkin`. **Solidcore bugs.** None new (#1450 is fixed in the pin by its option).
