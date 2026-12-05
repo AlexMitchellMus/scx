@@ -4,6 +4,7 @@
 
 use core::fmt;
 
+use scx_boolean::BooleanError;
 use scx_brep::{Absent, FinishCause, PcurveWriteError, TableFull};
 use scx_curve::CurveError;
 use scx_num::budget::Stopped;
@@ -283,6 +284,20 @@ pub enum Unsupported {
         /// The corner.
         corner: usize,
     },
+    /// The union of a plain sweep's two stretches, swept apart because the path's ends lie
+    /// back to back sharing area (the pin's `swept_open`, #25022), was not made: the
+    /// Boolean's cause, whose kind it keeps.
+    EndsJoin(BooleanError),
+    /// Whether the two ends of a plain sweep share area in the plane they lie in was not
+    /// decided ([`scx_planar::regions_overlap`]'s cause, other than its stop; the kind is
+    /// the cause's).
+    EndsOverlap(RegionBooleanError),
+    /// A wall of a sweep whose ends lie back to back has no face left after the union of its
+    /// two stretches (the other stretch covers it).
+    EndsWallLost {
+        /// The path piece.
+        piece: usize,
+    },
 }
 
 /// A fault of the constructor itself, detected: our bug.
@@ -343,6 +358,16 @@ impl MakeError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
+            Self::Unsupported(Unsupported::EndsJoin(e)) => e.kind(),
+            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
+                ErrorKind::Exhausted
+            }
+            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Stopped)) => {
+                ErrorKind::Cancelled
+            }
+            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
+                ErrorKind::Defect
+            }
             Self::Refused(_) | Self::SplineBody(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
@@ -392,6 +417,9 @@ impl MakeError {
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
+            Self::Unsupported(Unsupported::EndsJoin(_)) => "ends_join",
+            Self::Unsupported(Unsupported::EndsOverlap(_)) => "ends_overlap",
+            Self::Unsupported(Unsupported::EndsWallLost { .. }) => "ends_wall_lost",
             Self::Defect(Defect::Station(_)) => "station",
             Self::Defect(Defect::Surface(_)) => "surface",
             Self::Defect(Defect::Curve(_)) => "curve",
@@ -553,6 +581,18 @@ impl fmt::Display for MakeError {
                 f,
                 "corner {corner} is next to an arc piece, whose mitre is not made yet"
             ),
+            Self::Unsupported(Unsupported::EndsJoin(e)) => write!(
+                f,
+                "the two stretches of a sweep whose ends lie back to back were not united: {e}"
+            ),
+            Self::Unsupported(Unsupported::EndsOverlap(e)) => write!(
+                f,
+                "whether a sweep's ends share area in their plane was not decided: {e}"
+            ),
+            Self::Unsupported(Unsupported::EndsWallLost { piece }) => write!(
+                f,
+                "the wall along path piece {piece} is lost in the union of a sweep whose ends lie back to back"
+            ),
             Self::Defect(Defect::Station(e)) => write!(f, "a sweep's station: {e}"),
             Self::Defect(Defect::Surface(e)) => write!(f, "a surface of the body: {e}"),
             Self::Defect(Defect::Curve(e)) => write!(f, "a curve of the body: {e}"),
@@ -586,6 +626,8 @@ impl core::error::Error for MakeError {
             Self::Stopped(e) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
+            Self::Unsupported(Unsupported::EndsJoin(e)) => Some(e),
+            Self::Unsupported(Unsupported::EndsOverlap(e)) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(

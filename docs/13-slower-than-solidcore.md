@@ -1050,6 +1050,14 @@ Not measured: no corpus case has been split into line solves on one face. The me
 
 **Follow-up:** post-parity (coordinator 12-05). Ledger keys `certified_line::shared_memo`, `<NetMemo as Clone>::clone` and `LineNet::partials` stay not-ported until then.
 
+### b27 partial roll-over march certification (blend-exec4 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (blend-exec4 port slice 1, PF1087 b), **deferred, measured.** The b27 partial roll-over now builds
+at the pin's volumes for all nine radii, at 1.7x to 3.3x the pin's op cost (r 1.5: 12.7G vs 7.3G; r 1.94: 17.5G vs
+5.4G). About half of scx's cost is the march's net-series certification (system_series/feet_series); clamping the
+march to the spine's own limits already took about 35% off. These radii were refused before, so no built case got
+slower. Post-parity: PF1134.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

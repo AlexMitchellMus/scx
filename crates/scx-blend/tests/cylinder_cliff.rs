@@ -14,6 +14,9 @@
 //! The bored bar is the same box with the circle about `(-10, 2)` taken away: the plane at
 //! the edge runs outside the wall's circle, so the ball lies `10 + r` from the axis, its foot
 //! below the bottom past `r = 2.5`.
+//!
+//! A chamfer on the wall is the chord between the same ball's feet, and a chord-width round the
+//! ball whose feet lie that far apart (the pin builds the same volumes).
 
 #![allow(
     clippy::unwrap_used,
@@ -24,7 +27,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -59,13 +62,17 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 }
 
 fn run(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    run_as(body, e, Size::Radius(mm(r)), Section::Circle)
+}
+
+fn run_as(body: &Brep, e: EdgeId, size: Size, section: Section) -> Result<Blended, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges: vec![e],
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     }];
     blend(body, &asks, &mut cx)
 }
@@ -207,5 +214,148 @@ fn a_round_past_a_bore_s_wall_runs_on_the_bore_continued() {
     let body = bored();
     for r in [3.0, 4.0] {
         rounds_on(&body, 0.0, -10.0, r, "bored");
+    }
+}
+
+/// The ball's centre, its foot on the top and its foot on the wall's circle, for the ball of
+/// radius `r` on the bar whose wall is the circle about `(o, 2)` (module docs).
+fn ball(o: f64, r: f64) -> (Point2, Point2, Point2) {
+    let d = 10.0 - o.signum() * r;
+    let c = Point2::new(o - o.signum() * (d * d - r * r).sqrt(), 2.0 - r);
+    let (vx, vy) = (c.x - o, c.y - 2.0);
+    let l = (vx * vx + vy * vy).sqrt();
+    let f = Point2::new(o + 10.0 * vx / l, 2.0 + 10.0 * vy / l);
+    (c, Point2::new(c.x, 2.0), f)
+}
+
+/// `∮ x dy` along the line from `p` to `q`.
+fn line(p: Point2, q: Point2) -> f64 {
+    0.5 * (p.x + q.x) * (q.y - p.y)
+}
+
+/// The angle of `p` about `c`, taken within a half turn of `near`.
+fn angle(c: Point2, p: Point2, near: f64) -> f64 {
+    let mut t = fmath::atan2(p.y - c.y, p.x - c.x);
+    while t - near > PI {
+        t -= 2.0 * PI;
+    }
+    while near - t > PI {
+        t += 2.0 * PI;
+    }
+    t
+}
+
+/// The volume of the bar whose wall is the circle about `(o, 2)` once its top edge at the
+/// wall is taken off by the section through the feet of the ball of radius `r`: the chord
+/// between them (`chord`) or the ball's arc. A foot on the wall below the bottom is the
+/// round of [`rounded`]; for the chord, the line runs to the bottom and the bottom on to the
+/// wall.
+fn taken_off(o: f64, r: f64, chord: bool) -> f64 {
+    let t0 = if o > 0.0 { PI } else { 0.0 };
+    let tw = t0 + o.signum() * fmath::asin(0.2);
+    let whole = 30.0 + arc(o, 10.0, t0, tw);
+    let (c, p, f) = ball(o, r);
+    let edge = Point2::new(0.0, 2.0);
+    let axis = Point2::new(o, 2.0);
+    let taken = if f.y >= 0.0 {
+        let mid = if chord {
+            line(p, f)
+        } else {
+            arc(c.x, r, PI / 2.0, angle(c, f, PI / 2.0))
+        };
+        line(edge, p) + mid + arc(o, 10.0, angle(axis, f, t0), t0)
+    } else if chord {
+        let x = Point2::new(p.x + (f.x - p.x) * (-p.y) / (f.y - p.y), 0.0);
+        line(edge, p) + line(p, x) + line(x, Point2::new(low(o), 0.0)) + arc(o, 10.0, tw, t0)
+    } else {
+        return rounded(o, r);
+    };
+    10.0 * (whole - taken.abs())
+}
+
+/// The radius of the ball whose feet on the top and the wall's circle lie `w` apart:
+/// bisected on the feet's distance, which grows with the radius.
+fn width_ball(o: f64, w: f64) -> f64 {
+    let apart = |r: f64| {
+        let (_, p, f) = ball(o, r);
+        (p - f).length()
+    };
+    let (mut lo, mut hi) = (0.0, w);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if apart(mid) < w {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
+/// The top edge at the wall of `body` taken off with `size` and `section`, against `want`
+/// (closed form) and `pin` (solidcore's volume at the current pin).
+fn takes_off(body: &Brep, o: f64, size: &Size, section: Section, want: f64, pin: f64) {
+    let e = edge_at(body, Point3::new(0.0, 2.0, 5.0));
+    let got = run_as(body, e, size.clone(), section).unwrap_or_else(|e| panic!("{size:?}: {e:?}"));
+    let out = &got.done.body;
+    sound(out);
+    let v = vol(out);
+    assert!(
+        (v - want).abs() <= 1e-9 * want,
+        "{o} {size:?}: {v} != {want}"
+    );
+    assert!(
+        (v - pin).abs() <= 1e-9 * pin,
+        "{o} {size:?}: {v} != pin {pin}"
+    );
+}
+
+/// An equal chamfer on the bar and the bored bar is the chord between the feet of the ball
+/// of radius the setback across the square wedge (`d tan 45°`), its foot on the wall's
+/// circle: on the wall, and past the bottom (the wall continued, cut at the bottom). The
+/// pin builds the same volumes (to 1e-12).
+#[test]
+fn a_chamfer_on_a_cylinder_wall_ends_on_the_wall() {
+    let cases = [
+        (10.0, 1.5, 283.78169140401985),
+        (10.0, 1.9, 273.22817322825983),
+        (10.0, 3.0, 239.14021704740867),
+        (10.0, 4.0, 198.3869910099907),
+        (-10.0, 3.0, 272.3160084678767),
+        (-10.0, 4.0, 258.5046584300227),
+    ];
+    let (bar, bore) = (bar(false), bored());
+    for (o, d, pin) in cases {
+        let body = if o > 0.0 { &bar } else { &bore };
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        takes_off(body, o, &size, Section::Chord, taken_off(o, d, true), pin);
+    }
+}
+
+/// A chord-width round on the bar and the bored bar is the round whose feet on the top and
+/// on the wall's circle lie the width apart, not across the edge's wedge: on the wall, and
+/// past the bottom. The pin builds the same volumes (to 1e-12).
+#[test]
+fn a_chord_width_on_a_cylinder_wall_puts_its_feet_that_far_apart() {
+    let cases = [
+        (10.0, 1.5, 296.0872799299663),
+        (10.0, 1.9, 294.4562083196264),
+        (10.0, 3.0, 287.62065905099627),
+        (10.0, 4.0, 278.89008391312905),
+        (-10.0, 3.0, 292.64060472493736),
+        (-10.0, 4.0, 286.4048115372942),
+    ];
+    let (bar, bore) = (bar(false), bored());
+    for (o, w, pin) in cases {
+        let body = if o > 0.0 { &bar } else { &bore };
+        let want = taken_off(o, width_ball(o, w), false);
+        takes_off(
+            body,
+            o,
+            &Size::ChordWidth(mm(w)),
+            Section::Circle,
+            want,
+            pin,
+        );
     }
 }
