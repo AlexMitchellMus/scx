@@ -101,7 +101,7 @@ impl Faces {
         let at = body.vertex(corner.vertex())?.point();
         let of = |f: FaceId| {
             let f = body.face(f)?;
-            let kind = Quadric::of(f.surface(), at)?;
+            let kind = Quadric::of(plan.surface_of(f.id(), f.surface()), at)?;
             let solid = |side: FaceSide| f.shell(side).region().is_solid();
             match (solid(FaceSide::Front), solid(FaceSide::Back)) {
                 (false, true) => Some(kind),

@@ -49,6 +49,7 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
@@ -1021,9 +1022,18 @@ pub struct Plan {
     /// Row `PF80`: the sides whose ball is off its face past a smooth far edge onto a face
     /// beyond that does not carry it ([`crate::tangent_roll::Decided::folded`]).
     folded: Vec<crate::tangent_roll::RolledOver>,
+    /// The analytic surfaces the NURBS and offset faces beside the asked edges stand for
+    /// ([`crate::stand_in`]), read once.
+    analytic: BTreeMap<FaceId, Arc<Surface>>,
 }
 
 impl Plan {
+    /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
+    /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
+    pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
+        self.analytic.get(&face).map_or(own, |s| s)
+    }
+
     /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
     /// or a roll-on piece rolls on again; only [`plan_across_seams`] plans either.
     #[must_use]
@@ -1404,7 +1414,9 @@ fn plan_body(
             }
         }
     }
+    let analytic = crate::stand_in::of_edges(body, &order, budget, stop)?;
     let rims = crate::closed::Rims::new(body)
+        .standing(analytic.clone())
         .asked(&order)
         .rolled(rolled_over.clone())
         .rolling_to(to_ends);
@@ -1814,6 +1826,7 @@ fn plan_body(
         bridges,
         rolled_over,
         folded,
+        analytic,
     })
 }
 

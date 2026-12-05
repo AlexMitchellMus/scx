@@ -374,7 +374,7 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
         }
         fins.push((e, [f0, f1]));
     }
-    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
     ids.iter()
         .find(|&&f| !surface(f).is_some_and(|s| matches!(s, Surface::Plane(_))))?;
     let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
@@ -391,7 +391,7 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
             return None;
         }
         let face = body.face(id)?;
-        let q = Quadric::of(face.surface(), at)?;
+        let q = Quadric::of(plan.surface_of(id, face.surface()), at)?;
         let solid = |side: FaceSide| face.shell(side).region().is_solid();
         let form = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
             (false, true) => q,
