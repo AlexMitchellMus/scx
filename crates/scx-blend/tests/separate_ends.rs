@@ -31,6 +31,7 @@ use scx_curve::Line;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -632,5 +633,66 @@ fn caps_on_split_spokes_are_both_built_into_their_walls() {
             }
             assert!(!has_vertex(&built, [10.0, 10.0, 4.0]), "{what}");
         }
+    }
+}
+
+/// `p` turned by `t` radians about the z axis.
+fn turned(t: f64, p: [f64; 3]) -> [f64; 3] {
+    let (c, s) = (cos(t), sin(t));
+    [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
+}
+
+/// [`post_foot`] with the opening, turned by `t` radians about the z axis.
+fn turned_post_foot(t: f64) -> Brep {
+    let block = |lo: [f64; 3], size: [f64; 3]| {
+        let o = turned(t, lo);
+        let frame = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(cos(t), sin(t), 0.0),
+        )
+        .unwrap();
+        made::block(&frame, size.map(Length::from_mm), &Document::default())
+            .unwrap()
+            .body
+    };
+    let plate = block([0.0; 3], [50.0, 50.0, 4.0]);
+    let post = block([0.0, 0.0, 4.0], [10.0, 10.0, 30.0]);
+    let joined = combine(&plate, &post, BooleanOp::Union);
+    combine(
+        &joined,
+        &block([10.0, 10.0, -1.0], [5.0, 5.0, 6.0]),
+        BooleanOp::Subtract,
+    )
+}
+
+/// The pin's separate ends read the corner's vertices exactly only where every face at
+/// them is a plane square to a world axis (its `resolved_vertex`, #21240: one coordinate
+/// from each of three cardinal planes); elsewhere it reads placed polygons in a turned
+/// frame, and there it fits the turned foot 6e-5 short of the rim (4.99994, and refuses the
+/// chamfer of 5; probed 12-05). scx reads every face in the sweep's own frame with the
+/// body's tolerances, so the post foot turned 30 degrees about z builds, refuses and fits as
+/// the square one does.
+#[test]
+fn a_turned_post_foot_blends_as_the_square_one() {
+    let t = 30.0_f64.to_radians();
+    let b = turned_post_foot(t);
+    let es = [
+        edge_at(&b, turned(t, [10.0, 5.0, 4.0])),
+        edge_at(&b, turned(t, [5.0, 10.0, 4.0])),
+    ];
+    for (kind, s) in [(Kind::Round, 2.0), (Kind::Chamfer, 5.0)] {
+        let built = run(&b, &[kind.ask(&es, s)]).unwrap();
+        assert_vol(&built, BASE + 20.0 * kind.area(s), &format!("{kind:?}"));
+        assert!(
+            has_vertex(&built, turned(t, [10.0, 10.0, 4.0 + s])),
+            "{kind:?}"
+        );
+    }
+    for kind in [Kind::Round, Kind::Chamfer] {
+        let err = run(&b, &[kind.ask(&es, 6.0)]).unwrap_err();
+        let (edge, fits) = too_large(&err);
+        assert!(es.contains(&edge), "{kind:?}: {edge:?}");
+        assert!((fits - 5.0).abs() <= 1e-9, "{kind:?}: {fits}");
     }
 }

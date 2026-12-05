@@ -677,8 +677,13 @@ pub(crate) struct Points {
     pub(crate) sided: bool,
     /// The points in the scaled `uv` the triangulation runs in.
     pub(crate) xy: Vec<Point2>,
-    /// Ring boundaries in `uv`, `[from, to)` per loop.
+    /// Each loop's points in loop order, `[from, to)` of [`Points::order`] per loop.
     rings: Vec<(usize, usize)>,
+    /// The loops' points in loop order: a point two loops touch at, or one a loop passes twice
+    /// (a slit's), is one point named in each place ([`Points::weld`]).
+    order: Vec<u32>,
+    /// Scratch for [`Points::weld`]: each boundary point's mesh index and `uv` bits.
+    keys: Vec<(u32, [u64; 2], u32)>,
     /// One row's crossings.
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
@@ -716,6 +721,10 @@ pub(crate) struct Points {
     /// a row a segment: renumbered when points are taken out ([`Points::drop`]) and given the
     /// middle where a side on one is cut ([`split`]), so they stay the triangles' sides.
     pub(crate) guides: Vec<Vec<u32>>,
+    /// The sides of the crease lines laid in the face ([`crate::grid`]), each as its segments
+    /// name it: no edge's, so a point that would cut one has it halved in the face ([`split`]),
+    /// not asked of the edges.
+    pub(crate) creases: Vec<[u32; 2]>,
     /// Each triangle the faces' meshing wrote, with its corners' `uv`, when asked for
     /// (the display isoparm lines, [`crate::isoparms`]).
     pub(crate) written: Option<Vec<Written>>,
@@ -756,14 +765,61 @@ impl Points {
         }
     }
 
-    /// Ring boundaries in `uv`, `[from, to)` per loop.
-    pub(crate) fn rings(&self) -> &[(usize, usize)] {
-        &self.rings
+    /// Each loop's points, in loop order.
+    pub(crate) fn loops(&self) -> impl Iterator<Item = &[u32]> {
+        self.rings
+            .iter()
+            .map(|&(from, to)| self.order.get(from..to).unwrap_or_default())
     }
 
+    /// Sets the loops to the runs `[from, to)` of the points.
     #[cfg(test)]
     pub(crate) fn set_rings(&mut self, rings: &[(usize, usize)]) {
         self.rings = rings.to_vec();
+        self.order = (0..).take(self.uv.len()).collect();
+    }
+
+    /// Makes each boundary point repeated at another place of the loops (the same mesh index at
+    /// the same `uv`: two loops touching at a vertex they share, or a slit a loop runs out along
+    /// and back) one point, which the segments and loops name in each place: the triangulation
+    /// takes two points at one place as one (the pin's `closed_boundary` welding, which joins
+    /// nodes at one `(u, v)`). A seam's two uses, a period apart in `uv`, and a pole's copies
+    /// along its line stay apart. Only points of one mesh index are compared, so a repeat
+    /// costs one sort of the boundary.
+    fn weld(&mut self) -> Option<()> {
+        let key = |q: &Point2| [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()];
+        self.keys.clear();
+        for ((k, m), q) in (0u32..).zip(&self.mesh).zip(&self.uv) {
+            if let Some(m) = m {
+                self.keys.push((*m, key(q), k));
+            }
+        }
+        self.keys.sort_unstable();
+        let mut alias: Option<Vec<u32>> = None;
+        for w in self.keys.windows(2) {
+            if let [(ma, qa, ka), (mb, qb, kb)] = *w
+                && ma == mb
+                && qa == qb
+            {
+                let a = alias.get_or_insert_with(|| (0..).take(self.uv.len()).collect());
+                // The first of a run of repeats is kept, every later one named by it.
+                let first = *a.get(ka as usize)?;
+                *a.get_mut(kb as usize)? = first;
+            }
+        }
+        let Some(alias) = alias else {
+            return Some(());
+        };
+        for i in self
+            .segments
+            .iter_mut()
+            .flatten()
+            .chain(self.order.iter_mut())
+        {
+            *i = *alias.get(*i as usize)?;
+        }
+        let gone: Vec<bool> = (0u32..).zip(&alias).map(|(k, &a)| a != k).collect();
+        self.drop(&gone)
     }
 
     fn clear(&mut self) {
@@ -773,9 +829,11 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.order.clear();
         self.fans.clear();
         self.ring.clear();
         self.guides.clear();
+        self.creases.clear();
         self.sided = false;
         self.unshaped = None;
         self.averaged.clear();
@@ -845,10 +903,16 @@ impl Points {
         for i in self.guides.iter_mut().flatten() {
             *i = *at.get(*i as usize)?;
         }
+        for i in self.creases.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
         for i in self.fans.iter_mut().flatten() {
             *i = *at.get(*i as usize)?;
         }
         for i in self.ring.iter_mut().flat_map(|r| r.0.iter_mut()) {
+            *i = *at.get(*i as usize)?;
+        }
+        for i in &mut self.order {
             *i = *at.get(*i as usize)?;
         }
         keep(&mut self.uv, gone);
@@ -1037,7 +1101,9 @@ pub(crate) fn gather(
                     let next = if k + 1 == to { from } else { k + 1 };
                     s.segments.push([k as u32, next as u32]);
                 }
-                s.rings.push((from, to));
+                let at = s.order.len();
+                s.order.extend((from as u32)..(to as u32));
+                s.rings.push((at, s.order.len()));
             }
         }
     }
@@ -1054,6 +1120,7 @@ pub(crate) fn gather(
             *p = true;
         }
     }
+    s.weld().ok_or_else(lost)?;
 
     Ok(chord)
 }
@@ -1571,6 +1638,10 @@ pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Op
             }
         }
         split_chains(&mut s.guides, [p, q], m);
+        if let Some(k) = s.creases.iter().position(|c| *c == [p, q] || *c == [q, p]) {
+            let [a, b] = s.creases.swap_remove(k);
+            s.creases.extend([[a, m], [m, b]]);
+        }
         split_fans(&mut s.fans, [p, q], m);
         if let Some(k) = s.ring.iter().position(|r| r.0 == [p, q] || r.0 == [q, p]) {
             let ([a, b], depth) = s.ring.swap_remove(k);
@@ -2147,5 +2218,126 @@ mod tests {
         s.segments.retain(|seg| !seg.contains(&0));
         s.drop(&gone).unwrap();
         assert_eq!(s.guides, vec![vec![2, 4, 3]]);
+    }
+
+    /// The loops `loops` of points in `uv` gathered as [`gather`] leaves them: one mesh index
+    /// for each distinct place, each loop its run of points and segments.
+    fn gathered(loops: &[Vec<[f64; 2]>]) -> Points {
+        let mut s = Points::default();
+        let mut index: Vec<[f64; 2]> = Vec::new();
+        for lp in loops {
+            let from = s.uv.len();
+            for &q in lp {
+                let m = index.iter().position(|x| *x == q).unwrap_or_else(|| {
+                    index.push(q);
+                    index.len() - 1
+                });
+                s.push(
+                    Point2::new(q[0], q[1]),
+                    Point3::new(q[0], q[1], 0.0),
+                    Some(m as u32),
+                    false,
+                );
+            }
+            let to = s.uv.len();
+            for k in from..to {
+                let next = if k + 1 == to { from } else { k + 1 };
+                s.segments.push([k as u32, next as u32]);
+            }
+            let at = s.order.len();
+            s.order.extend((from as u32)..(to as u32));
+            s.rings.push((at, s.order.len()));
+        }
+        s
+    }
+
+    /// The pin's `closed_boundary`: every boundary segment the side of one triangle for each
+    /// time the loops run along it, and the triangles' area in `uv`.
+    fn closed(s: &Points, tris: &[[u32; 3]]) -> (bool, f64) {
+        let key = |a: u32, b: u32| (a.min(b), a.max(b));
+        let mut sides: std::collections::HashMap<(u32, u32), u32> =
+            std::collections::HashMap::default();
+        let mut area = 0.0;
+        for &[a, b, c] in tris {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                *sides.entry(key(p, q)).or_default() += 1;
+            }
+            let [pa, pb, pc] = [a, b, c].map(|i| s.uv[i as usize]);
+            area += 0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x));
+        }
+        let mut runs: std::collections::HashMap<(u32, u32), u32> =
+            std::collections::HashMap::default();
+        for &[a, b] in &s.segments {
+            *runs.entry(key(a, b)).or_default() += 1;
+        }
+        (runs.iter().all(|(k, n)| sides.get(k) == Some(n)), area)
+    }
+
+    /// The pin's `loops_touching_at_a_shared_vertex_bound_the_face`: two holes touching at a
+    /// vertex they share (a ring standing on a perforated plate, tangent to the holes beside it)
+    /// each have their copy of the node; welded, the triangulation follows both holes through it.
+    #[test]
+    fn loops_touching_at_a_shared_vertex_bound_the_face() {
+        let outer = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let left = vec![[1.0, 1.0], [1.0, 3.0], [2.0, 2.0]];
+        let right = vec![[2.0, 2.0], [3.0, 3.0], [3.0, 1.0]];
+        let mut s = gathered(&[outer, left, right]);
+        assert_eq!(
+            triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
+            Err(CdtError::Duplicate {
+                first: 6,
+                second: 7
+            })
+        );
+        s.weld().unwrap();
+        assert_eq!(s.uv.len(), 9);
+        let rings: Vec<Vec<u32>> = s.loops().map(<[u32]>::to_vec).collect();
+        assert_eq!(rings, vec![vec![0, 1, 2, 3], vec![4, 5, 6], vec![6, 7, 8]]);
+        let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+        let (ok, area) = closed(&s, &tris);
+        assert!(
+            ok,
+            "the triangles follow both holes through their shared vertex"
+        );
+        assert!((area - 14.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// The pin's `a_slit_in_a_trimmed_face_has_the_face_on_both_sides`: a loop runs up a slit
+    /// and back down it (a hole's wall tangent inside the wall round it), the face on both
+    /// sides. Welded, the triangles follow the slit both ways and cover the whole square.
+    #[test]
+    fn a_slit_in_a_face_has_the_face_on_both_sides() {
+        // The square [0, 8] x [0, 4], its loop from the slit's tip (3, 1) up to the top, round
+        // the square and back down the slit.
+        let mut lp: Vec<[f64; 2]> = (1..=4).map(|k| [3.0, f64::from(k)]).collect();
+        lp.extend((0..3).rev().map(|k| [f64::from(k), 4.0]));
+        lp.extend((0..4).rev().map(|k| [0.0, f64::from(k)]));
+        lp.extend((1..=8).map(|k| [f64::from(k), 0.0]));
+        lp.extend((1..=4).map(|k| [8.0, f64::from(k)]));
+        lp.extend((3..8).rev().map(|k| [f64::from(k), 4.0]));
+        lp.extend((2..4).rev().map(|k| [3.0, f64::from(k)]));
+        let n = lp.len();
+        let mut s = gathered(&[lp]);
+        s.weld().unwrap();
+        // The slit's three points below the top, and the top's, are each one point.
+        assert_eq!(s.uv.len(), n - 3);
+        assert_eq!(s.loops().next().map(<[u32]>::len), Some(n));
+        let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+        let (ok, area) = closed(&s, &tris);
+        assert!(ok, "the triangles follow the slit both ways");
+        assert!((area - 32.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// A seam's two uses and a pole's copies are one mesh index at places apart in `uv`: they
+    /// are not welded.
+    #[test]
+    fn a_seams_two_uses_stay_apart() {
+        let mut s = gathered(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]);
+        // The right side is the left's seam copy: the same mesh indices.
+        s.mesh[1] = s.mesh[0];
+        s.mesh[2] = s.mesh[3];
+        let before = (s.uv.clone(), s.segments.clone());
+        s.weld().unwrap();
+        assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 }

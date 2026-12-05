@@ -312,9 +312,13 @@ impl Nodes {
 
     /// The point of a node of `at` that is a pole and lies on along the line from `x` (beyond
     /// it at the line's `end`, before it at its start), if there is one: the pole the line runs
-    /// into along that side.
+    /// into along that side. A line that ends exactly on a node (a column of nodes at the
+    /// line's parameter, as an odd count puts on a sphere's middle meridian) is carried, the
+    /// same way, along a side from that node to a pole of one of its triangles: the half-open
+    /// rule crosses no side of a fan triangle whose other corners lie on one side of the line,
+    /// and every one of the pole's places is the one point.
     fn to_pole(&self, at: Crossing, x: f64, o: usize, end: bool) -> Option<Point3> {
-        at.nodes().into_iter().flatten().find_map(|i| {
+        let pole = |i: u32| {
             let q = self.uv.get(i as usize)?;
             let ahead = if end {
                 comp(q, o) >= x
@@ -326,7 +330,17 @@ impl Nodes {
             } else {
                 None
             }
-        })
+        };
+        if let Some(p) = at.nodes().into_iter().flatten().find_map(pole) {
+            return Some(p);
+        }
+        let Crossing::Node(n) = at else {
+            return None;
+        };
+        self.corners
+            .iter()
+            .filter(|c| c.contains(&n))
+            .find_map(|c| c.iter().copied().find_map(pole))
     }
 }
 

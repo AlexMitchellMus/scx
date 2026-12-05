@@ -30,7 +30,7 @@
 //!   does an open sheet's side whose curves start, or end, at one point.
 
 use scx_brep::op::Cx;
-use scx_brep::{EdgeId, FaceId, FinishCause, OrientationCause};
+use scx_brep::{Brep, EdgeId, FaceId, FinishCause, OrientationCause};
 use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_surface::{Plane, Surface};
@@ -144,8 +144,8 @@ pub fn loft_sheet(
 }
 
 /// [`loft_sheet`]'s sections checked and read as chains, and its leaves.
-fn chains(
-    sections: &[Vec<PatchSide>],
+fn chains<S: AsRef<[PatchSide]>>(
+    sections: &[S],
     degree: usize,
     leaves: [Leave; 2],
     cx: &Cx<'_>,
@@ -169,8 +169,8 @@ fn chains(
             sections: sections.len(),
         }));
     }
-    let first = sections.first().map_or(0, Vec::len);
-    for (section, s) in sections.iter().enumerate() {
+    let first = sections.first().map_or(0, |s| s.as_ref().len());
+    for (section, s) in sections.iter().map(AsRef::as_ref).enumerate() {
         if s.is_empty() || s.len() != first {
             return Err(refused(LoftRefusal::Count {
                 section,
@@ -181,7 +181,7 @@ fn chains(
     few_enough(first.saturating_mul(sections.len()))?;
     let zone = cx.doc.resolution().zone().mm();
     let mut chains = Vec::with_capacity(sections.len());
-    for (section, s) in sections.iter().enumerate() {
+    for (section, s) in sections.iter().map(AsRef::as_ref).enumerate() {
         cx.stop.check()?;
         chains.push(Chain::new(section, s, zone)?);
     }
@@ -769,88 +769,123 @@ fn sheet(
     leaves: Option<[Leave; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    written(rows, round, degree, leaves, None, cx).map(|(made, _)| made)
+    let (body, mut walls, _) = written(&[(rows, round)], degree, leaves, None, cx)?;
+    let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    Ok(Made { body, faces })
 }
 
-/// [`sheet`], and with `caps` a solid: the first row's and the last row's plane caps, each a
-/// point of its plane and the cap's outward normal, or none at a row that is a point.
+/// [`written`]'s body, each loop's walls, and the caps.
+type Written = (Brep, Vec<LoftSheet>, [Option<FaceId>; 2]);
+
+/// [`sheet`] through each loop's rows, written into one body; with `caps` a solid, the first
+/// rows' and the last rows' plane caps (each a point of its plane and the cap's outward normal,
+/// or none at a row that is a point), each one face bounded by every loop's row there, the
+/// first loop's the outer one.
 fn written(
-    rows: &[Row],
-    round: bool,
+    loops: &[(&[Row], bool)],
     degree: usize,
     leaves: Option<[Leave; 2]>,
     caps: Option<[Option<(Point3, Vec3)>; 2]>,
     cx: &mut Cx<'_>,
-) -> Result<(Made<LoftSheet>, [Option<FaceId>; 2]), MakeError> {
+) -> Result<Written, MakeError> {
     let zone = cx.doc.resolution().zone().mm();
-    let FreeSheet {
-        wires,
-        v,
-        mut made,
-        across,
-    } = free_sheet(rows, round, degree, zone, cx.stop)?;
-    if let Some(leaves) = leaves {
-        cx.stop.check()?;
-        made = left(&wires, &v, &made.surface, leaves)?;
+    // every loop's skin first: a refused one costs no assembly
+    let mut skins = Vec::with_capacity(loops.len());
+    for &(rows, round) in loops {
+        let FreeSheet {
+            wires,
+            v,
+            mut made,
+            across,
+        } = free_sheet(rows, round, degree, zone, cx.stop)?;
+        if let Some(leaves) = leaves {
+            cx.stop.check()?;
+            made = left(&wires, &v, &made.surface, leaves)?;
+        }
+        let points = points(&made.surface, [round, across], zone);
+        met_inside(&made.surface, rows, zone)?;
+        skins.push((made, points, across));
     }
-    let Skinned {
-        surface, through, ..
-    } = made;
-    let points = points(&surface, [round, across], zone);
-    met_inside(&surface, rows, zone)?;
-    let domain = surface.domain();
-    let bounds = |a, axis, b| -> Vec<f64> {
-        core::iter::once(a)
-            .chain(surface.cuts(axis))
-            .chain(core::iter::once(b))
-            .collect()
-    };
-    let us = bounds(domain.x_min(), ParamAxis::U, domain.x_max());
-    let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
     let doc = *cx.doc;
     let mut asm = match caps {
         Some(_) => Assembly::new(&doc)?,
         None => Assembly::one_sheet(&doc)?,
     };
-    let cells = Grid {
-        skin: &surface,
-        us: &us,
-        vs: &vs,
-        round,
-        across,
-        points,
-        flat: Some(zone),
-    }
-    .write(&mut asm)?;
-    let bands = vs.len() - 1;
-    let faces = us
-        .windows(2)
-        .zip(cells.faces.chunks(bands))
-        .flat_map(|(u, faces)| {
-            let sources = sources(rows, u);
-            faces.iter().map(move |&face| SheetFace {
-                face,
-                sources: sources.clone(),
+    let mut walls = Vec::with_capacity(loops.len());
+    let mut edges = Vec::with_capacity(loops.len());
+    for (&(rows, round), (made, points, across)) in loops.iter().zip(skins) {
+        let Skinned {
+            surface, through, ..
+        } = made;
+        let domain = surface.domain();
+        let bounds = |a, axis, b| -> Vec<f64> {
+            core::iter::once(a)
+                .chain(surface.cuts(axis))
+                .chain(core::iter::once(b))
+                .collect()
+        };
+        let us = bounds(domain.x_min(), ParamAxis::U, domain.x_max());
+        let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
+        let cells = Grid {
+            skin: &surface,
+            us: &us,
+            vs: &vs,
+            round,
+            across,
+            points,
+            flat: Some(zone),
+        }
+        .write(&mut asm)?;
+        let bands = vs.len() - 1;
+        let faces = us
+            .windows(2)
+            .zip(cells.faces.chunks(bands))
+            .flat_map(|(u, faces)| {
+                let sources = sources(rows, u);
+                faces.iter().map(move |&face| SheetFace {
+                    face,
+                    sources: sources.clone(),
+                })
             })
-        })
-        .collect();
+            .collect();
+        walls.push(LoftSheet {
+            faces,
+            certificate: LoftCertificate {
+                through,
+                wires: rows.len(),
+                spans: Vec::new(),
+                raised: Vec::new(),
+            },
+        });
+        edges.push(cells.rows);
+    }
     let mut ends = [None, None];
     for (k, cap) in caps.into_iter().flatten().enumerate() {
-        let (Some((origin, z)), Some(edges), Some(row)) = (cap, cells.rows.get(k), rows.get(k))
-        else {
+        let row = loops.first().and_then(|(rows, _)| match k {
+            0 => rows.first(),
+            _ => rows.last(),
+        });
+        let (Some((origin, z)), Some(row)) = (cap, row) else {
             continue;
         };
         // The cap's x along the row's start, from the plane's point.
         let x = end(&row.curve, End::Start) - origin;
         let frame = Frame::new(origin, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        // The first row's edges run against the cap's outward normal, the last's with it.
-        let ring: Vec<(EdgeId, Sense)> = if k == 0 {
-            edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
-        } else {
-            edges.iter().map(|&e| (e, Sense::Forward)).collect()
-        };
+        // The first rows' edges run against the cap's outward normal, the last's with it; a
+        // hole, wound the other way round, so bounds the cap from inside.
+        let rings: Vec<Vec<(EdgeId, Sense)>> = edges
+            .iter()
+            .filter_map(|e| e.get(k))
+            .map(|edges| {
+                if k == 0 {
+                    edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
+                } else {
+                    edges.iter().map(|&e| (e, Sense::Forward)).collect()
+                }
+            })
+            .collect();
         if let Some(slot) = ends.get_mut(k) {
-            *slot = Some(asm.face(Surface::Plane(Plane::new(frame)), &[ring])?);
+            *slot = Some(asm.face(Surface::Plane(Plane::new(frame)), &rings)?);
         }
     }
     let body = asm.finish().map_err(|e| match e {
@@ -859,70 +894,135 @@ fn written(
         }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
         e => e,
     })?;
-    Ok((
-        Made {
-            body,
-            faces: LoftSheet {
-                faces,
-                certificate: LoftCertificate {
-                    through,
-                    wires: rows.len(),
-                    spans: Vec::new(),
-                    raised: Vec::new(),
-                },
-            },
-        },
-        ends,
-    ))
+    Ok((body, walls, ends))
 }
 
-/// The faces of a capped loft through sections given curve by curve ([`loft_capped`]).
+/// The faces of a capped loft through sections given curve by curve ([`loft_capped`],
+/// [`loft_capped_loops`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoftCapped {
-    /// The walls, column after column, each traced to the sections' curves it covers.
+    /// The outer loop's walls, column after column, each traced to the sections' curves it
+    /// covers.
     pub walls: Vec<SheetFace>,
+    /// What is proved of the outer loop's skin.
+    pub certificate: LoftCertificate,
+    /// Each hole's walls and what is proved of its skin, in the sections' order of holes
+    /// (their curves traced as the outer loop's, by section and curve within the hole).
+    pub holes: Vec<LoftSheet>,
     /// The plane caps on the first and the last section; none at a section that is a point.
     pub caps: [Option<FaceId>; 2],
-    /// What is proved of the skin.
-    pub certificate: LoftCertificate,
 }
 
 /// The solid lofted through closed `sections` given curve by curve, of degree `degree` across
 /// them, capped by planes on the first and the last (the pin's skin primitive with `cap`, task
-/// make-primitives slice 4).
-///
-/// The walls are [`loft_sheet`]'s through the same sections with no leaves: an inside section
-/// need not lie in a plane (a closed wire in space). The end sections must lie in planes, and
-/// each is capped by its plane; an end section that is a point is not capped, the walls closing
-/// on it. The sections are wound so that the first goes round counter-clockwise about the way
-/// the loft travels from it; all are turned round together when it does not.
+/// make-primitives slice 4): [`loft_capped_loops`] with no holes.
 ///
 /// # Errors
 ///
-/// [`MakeError::Loft`] with a [`LoftError`]: [`loft_sheet`]'s refusals; and, decided before
-/// any skin is made, [`LoftRefusal::CapOpen`] for a section that is not closed or a last section
-/// that is the first, [`LoftRefusal::CapOffPlane`] for an end section not in a plane,
-/// [`LoftRefusal::CapFlat`] for sections all in one plane (nothing to cap),
-/// [`LoftRefusal::NoSide`] for an end whose neighbour is not off its plane, and
-/// [`LoftRefusal::InsideOut`] for a last section that goes round the other way from the
-/// first about the way the loft travels.
+/// As [`loft_capped_loops`].
 pub fn loft_capped(
     sections: &[Vec<PatchSide>],
     degree: usize,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCapped>, MakeError> {
+    let loops: Vec<[&[PatchSide]; 1]> = sections.iter().map(|s| [s.as_slice()]).collect();
+    loft_capped_loops(&loops, degree, cx)
+}
+
+/// The solid lofted through `sections`, each its outer loop and then its holes given curve by
+/// curve, of degree `degree` across them, capped by planes on the first and the last (the
+/// pin's skin primitive through plane faces with holes, `create_skin_from_faces_traced`; task
+/// make-primitives slices 4 and 6).
+///
+/// Each loop is lofted alone through its own curves in every section, as [`loft_sheet`] lofts
+/// them with no leaves: an inside section need not lie in a plane (a closed wire in space).
+/// Holes are paired by order: hole `k` of each section with hole `k` of the next. That is the
+/// contract (the pin's): the caller orders them (the app pairs them by position before it
+/// calls). The end sections must lie in planes, each loop of an end in the same one, and each
+/// end is capped by one face of its plane bounded by all its loops; an end section that is a
+/// point is not capped, the walls closing on it (no holes then). The outer loop is wound so
+/// that its first section goes round counter-clockwise about the way the loft travels from
+/// it, each hole the other way about its own; all of a loop's sections are turned round
+/// together.
+///
+/// Nothing proves that the walls of two loops stay apart between the sections: they are the
+/// caller's to keep apart, as in the pin, and walls that meet leave no valid body.
+///
+/// # Errors
+///
+/// [`MakeError::Loft`] with a [`LoftError`]: each loop's [`loft_sheet`] refusals; and, decided
+/// before any skin is made, [`LoftRefusal::Loops`] for a section with no loops or not as many as
+/// the first, [`LoftRefusal::CapOpen`] for a loop that is not closed, a last section that is
+/// the first, or a section of a loop that is a point where there are holes,
+/// [`LoftRefusal::CapOffPlane`] for an end section not in a plane or a hole not in its outer
+/// loop's plane there, [`LoftRefusal::CapFlat`] for sections all in one plane (nothing to cap),
+/// [`LoftRefusal::NoSide`] for an end whose neighbour is not off its plane, and
+/// [`LoftRefusal::InsideOut`] for a last section that goes round the other way from the first
+/// about the way the loft travels.
+pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
+    sections: &[L],
+    degree: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftCapped>, MakeError> {
+    let refused = |r| MakeError::from(LoftError::Refused(r));
     let zone = cx.doc.resolution().zone().mm();
-    let (mut chains, _) = chains(sections, degree, [Leave::default(); 2], cx)?;
-    capped(&mut chains, zone)?;
-    let (rows, round) = rows(chains, zone)?;
-    let caps = cap_planes(&rows)?;
-    let (made, caps) = written(&rows, round, degree, None, Some(caps), cx)?;
+    let count = sections.first().map_or(0, |s| s.as_ref().len());
+    for (section, s) in sections.iter().enumerate() {
+        let n = s.as_ref().len();
+        if n == 0 || n != count {
+            return Err(refused(LoftRefusal::Loops { section, count: n }));
+        }
+    }
+    let mut loops = Vec::with_capacity(count);
+    for l in 0..count {
+        let of: Vec<&[PatchSide]> = sections
+            .iter()
+            .filter_map(|s| s.as_ref().get(l).map(AsRef::as_ref))
+            .collect();
+        let (mut chains, _) = chains(&of, degree, [Leave::default(); 2], cx)?;
+        if count > 1 && chains.iter().any(|c| c.point.is_some()) {
+            return Err(refused(LoftRefusal::CapOpen));
+        }
+        capped(&mut chains, zone)?;
+        if l > 0 {
+            for c in &mut chains {
+                c.reverse();
+            }
+        }
+        loops.push(rows(chains, zone)?);
+    }
+    let outer = loops.first().map_or(&[][..], |(r, _)| r.as_slice());
+    let caps = cap_planes(outer)?;
+    for (rows, _) in loops.iter().skip(1) {
+        for (k, (cap, row)) in caps.iter().zip([rows.first(), rows.last()]).enumerate() {
+            // every control point within the zone of the outer loop's cap plane: the hole's
+            // curve, in their hull, too
+            let on = match (cap, row) {
+                (Some((m, n)), Some(row)) => points_of(&row.curve)
+                    .iter()
+                    .all(|&q| (q - *m).dot(*n).abs() <= zone),
+                _ => false,
+            };
+            if !on {
+                let end = if k == 0 { End::Start } else { End::End };
+                return Err(refused(LoftRefusal::CapOffPlane { end }));
+            }
+        }
+    }
+    let of: Vec<(&[Row], bool)> = loops
+        .iter()
+        .map(|(r, round)| (r.as_slice(), *round))
+        .collect();
+    let (body, mut walls, caps) = written(&of, degree, None, Some(caps), cx)?;
+    let holes = walls.split_off(1.min(walls.len()));
+    let outer = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made {
-        body: made.body,
+        body,
         faces: LoftCapped {
-            walls: made.faces.faces,
+            walls: outer.faces,
+            certificate: outer.certificate,
+            holes,
             caps,
-            certificate: made.faces.certificate,
         },
     })
 }

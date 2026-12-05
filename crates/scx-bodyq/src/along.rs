@@ -33,6 +33,7 @@ use core::ops::{Add, Mul, Sub};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::taylor_model::TmN;
@@ -212,6 +213,23 @@ impl Field {
             ),
             _ => return None,
         })
+    }
+
+    /// Whether every rotation about the line through `o` along `z` maps the field to itself,
+    /// exactly, as its closed forms read it (not to a tolerance). A plane's field reads only
+    /// its normal, so the normal must be parallel to `z`. A sphere's field reads only its
+    /// centre, so the centre must lie on the line. A cylinder's, cone's or torus's field reads
+    /// its whole frame: the frame's z must be parallel to `z`, its origin on the line, and the
+    /// frame exactly orthonormal, so that its radial part is the exact projection off the
+    /// axis. Every test is exact ([`Expansion`]).
+    pub(crate) fn turns_about(&self, o: Vec3, z: Vec3) -> bool {
+        match self.shape {
+            Shape::Plane => parallel(self.z, z),
+            Shape::Sphere { .. } => on_line(self.o, o, z),
+            Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Torus { .. } => {
+                parallel(self.z, z) && on_line(self.o, o, z) && orthonormal(self.x, self.y, self.z)
+            }
+        }
     }
 
     /// `surface`'s field oriented as its natural normal; `None` where [`Field::of`] is.
@@ -396,6 +414,52 @@ impl<T: Num> Mul for Ser<T> {
         });
         Self { c }
     }
+}
+
+/// A vector's coordinates, exactly.
+fn exact(v: Vec3) -> [Expansion; 3] {
+    [Expansion::of(v.x), Expansion::of(v.y), Expansion::of(v.z)]
+}
+
+/// Whether `a x b` is exactly zero.
+fn cross_zero(a: &[Expansion; 3], b: &[Expansion; 3]) -> bool {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    [(a1, b2, a2, b1), (a2, b0, a0, b2), (a0, b1, a1, b0)]
+        .into_iter()
+        .all(|(p, q, r, s)| p.mul(q).sub(&r.mul(s)).sign() == 0)
+}
+
+/// Whether `a` and `b` are exactly parallel (either way).
+fn parallel(a: Vec3, b: Vec3) -> bool {
+    cross_zero(&exact(a), &exact(b))
+}
+
+/// Whether the point `p` lies exactly on the line through `o` along `z`.
+fn on_line(p: Vec3, o: Vec3, z: Vec3) -> bool {
+    let d = [
+        Expansion::difference(p.x, o.x),
+        Expansion::difference(p.y, o.y),
+        Expansion::difference(p.z, o.z),
+    ];
+    cross_zero(&d, &exact(z))
+}
+
+/// Whether `x`, `y` and `z` are exactly orthonormal.
+fn orthonormal(x: Vec3, y: Vec3, z: Vec3) -> bool {
+    let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+        let [a0, a1, a2] = a;
+        let [b0, b1, b2] = b;
+        a0.mul(b0).add(&a1.mul(b1)).add(&a2.mul(b2))
+    };
+    let (x, y, z) = (exact(x), exact(y), exact(z));
+    let one = Expansion::of(1.0);
+    [(&x, &y), (&y, &z), (&z, &x)]
+        .into_iter()
+        .all(|(a, b)| dot(a, b).sign() == 0)
+        && [&x, &y, &z]
+            .into_iter()
+            .all(|a| dot(a, a).sub(&one).sign() == 0)
 }
 
 // ---- the edge and its two faces --------------------------------------------------------------
@@ -934,6 +998,48 @@ impl Claim {
         }
     }
 
+    /// The claim on a circle about whose axis both fields turn ([`Field::turns_about`]):
+    /// every rotation about that line maps the faces and the circle to themselves, so the
+    /// measured quantities are the same at every point of it, and one point decides the whole
+    /// edge. They are bracketed at angle 0 (where the circle's point is its origin plus its
+    /// radius along its x, with no trigonometric rounding) and at the edge's middle, and the
+    /// two brackets of the one value are intersected. An open verdict stays open: the pieces
+    /// would read the same value. `None` where the edge is not such a circle.
+    pub(crate) fn turned(
+        self,
+        edge: &Edge<'_>,
+        f: &[Field; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Proof>, BodyqError> {
+        let Curve::Circle(c) = edge.curve else {
+            return Ok(None);
+        };
+        let frame = c.frame();
+        let o = frame.origin() - scx_num::vector3d::Point3::ORIGIN;
+        let (x, y, z) = (*frame.x(), *frame.y(), *frame.z());
+        if !orthonormal(x, y, z) || !f.iter().all(|g| g.turns_about(o, z)) {
+            return Ok(None);
+        }
+        stop.check()?;
+        budget.charge(2)?;
+        let m = 0.5 * (edge.lo + edge.hi);
+        let read = |t: f64| {
+            let (p, dp) = edge.point(t);
+            self.measure(f, p, dp)
+        };
+        let q = match (read(0.0), read(m)) {
+            (Some([a0, b0]), Some([a1, b1])) => [meet(a0, a1), meet(b0, b1)],
+            (Some(q), None) | (None, Some(q)) => q,
+            (None, None) => return Ok(Some(Proof::Open(m, Ivl::whole()))),
+        };
+        Ok(Some(match self.judge(q) {
+            AtPoint::Holds => Proof::Holds(self.bracket(q)),
+            AtPoint::Fails(b) => Proof::Fails(m, b),
+            AtPoint::Open(b) => Proof::Open(m, b),
+        }))
+    }
+
     /// Runs the claim along the whole edge ([`prove`]).
     pub(crate) fn along(
         self,
@@ -950,6 +1056,13 @@ impl Claim {
             |t| self.at(edge, f, t),
         )
     }
+}
+
+/// Two brackets of one value, intersected (the second where they miss, which two
+/// enclosures of one value cannot).
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { b }
 }
 
 /// What one side reads at a parameter or over a piece: its foot of the curve's point (a
@@ -1241,5 +1354,94 @@ mod tests {
         close(tube[1], 0.0);
         close(tube[2], 0.0);
         close(equator[2], 0.0);
+    }
+
+    /// A frame at `o`, its z up and its x along the world's x.
+    fn up(o: [f64; 3]) -> Frame {
+        Frame::new(
+            scx_num::vector3d::Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// The puck's side (a cylinder of radius 6 about z) and the circle of radius 6 at height
+    /// 3 on it, where a round (a torus of tube 1 about the same axis, its tube circle of
+    /// radius 5 at `tube` and height 3) meets it, the two fields oriented outward.
+    fn rim(tube: [f64; 3]) -> (Curve, [Field; 2]) {
+        let mm = Length::from_mm;
+        let side = Surface::Cylinder(Cylinder::new(up([0.0; 3]), mm(6.0), Sense::Forward).unwrap());
+        let round = Surface::Torus(Torus::new(up(tube), mm(5.0), mm(1.0), Sense::Forward).unwrap());
+        let circle = Curve::Circle(
+            scx_curve::Circle::new(up([0.0, 0.0, 3.0]), mm(6.0), Sense::Forward).unwrap(),
+        );
+        (
+            circle,
+            [
+                Field::natural(&side).unwrap(),
+                Field::natural(&round).unwrap(),
+            ],
+        )
+    }
+
+    fn decide(curve: &Curve, f: &[Field; 2]) -> (Option<Proof>, Proof) {
+        let edge = Edge::across(curve, 0.0, core::f64::consts::TAU, Faces::Two(Box::new(*f)));
+        let claim = angle_claim(1e-8).unwrap();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let turned = claim.turned(&edge, f, &mut budget, &stop).unwrap();
+        let along = claim.along(&edge, f, &mut budget, &stop).unwrap();
+        (turned, along)
+    }
+
+    #[test]
+    fn a_round_about_its_neighbours_axis_is_decided_at_one_point() {
+        // The round and the side share the circle's axis exactly: one point decides, as the
+        // pieces do.
+        let (circle, f) = rim([0.0, 0.0, 3.0]);
+        assert!(
+            f.iter()
+                .all(|g| g.turns_about(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, 1.0)))
+        );
+        let (turned, along) = decide(&circle, &f);
+        assert!(matches!(turned, Some(Proof::Holds(b)) if b.hi < 1e-8));
+        assert!(matches!(along, Proof::Holds(_)));
+        // A plane across the side at the circle's height meets it square: refuted at one
+        // point, as along the pieces.
+        let mm = Length::from_mm;
+        let side = Surface::Cylinder(Cylinder::new(up([0.0; 3]), mm(6.0), Sense::Forward).unwrap());
+        let top = Surface::Plane(scx_surface::Plane::new(up([0.0, 0.0, 3.0])));
+        let f = [
+            Field::natural(&side).unwrap(),
+            Field::natural(&top).unwrap(),
+        ];
+        let (turned, along) = decide(&circle, &f);
+        assert!(matches!(turned, Some(Proof::Fails(..))));
+        assert!(matches!(along, Proof::Fails(..)));
+    }
+
+    #[test]
+    fn a_round_off_the_axis_by_an_ulp_takes_the_pieces() {
+        // The round's axis moved off the circle's by one ulp of its height's scale: no
+        // symmetry, so no one-point route.
+        let (circle, f) = rim([f64::EPSILON, 0.0, 3.0]);
+        let (turned, _) = decide(&circle, &f);
+        assert!(turned.is_none());
+        // A circle whose frame is not exactly orthonormal (its x a turned unit vector, to
+        // rounding) is not exactly round about its axis: not taken either.
+        let tilted = Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 3.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+        )
+        .unwrap();
+        assert!(!orthonormal(*tilted.x(), *tilted.y(), *tilted.z()));
+        let circle = Curve::Circle(
+            scx_curve::Circle::new(tilted, Length::from_mm(6.0), Sense::Forward).unwrap(),
+        );
+        let (_, f) = rim([0.0, 0.0, 3.0]);
+        let (turned, _) = decide(&circle, &f);
+        assert!(turned.is_none());
     }
 }

@@ -292,3 +292,166 @@ fn fairness_rows_vanish_on_a_flat_net_only() {
     let energy: f64 = fairness_rows(&bent).unwrap().iter().map(|r| r * r).sum();
     assert!(energy > 0.0);
 }
+
+/// `net` degree-elevated to `(p, q)`: the same surface.
+fn elevated(net: &HomNet, p: usize, q: usize) -> HomNet {
+    let h = comps(net).unwrap().map(|c| c.elevate(p, q).unwrap());
+    let pts = (0..(p + 1) * (q + 1))
+        .map(|i| h.each_ref().map(|c| c.coefficients()[i]))
+        .collect();
+    HomNet { p, q, pts }
+}
+
+/// `no_more_concave`'s polynomials with their running error bound
+/// ([`scx_algo::bernstein::Bounded`]) from the net on, as the certificate takes them. Returns,
+/// per check (`s C11`, `s C22`, `disc`), the bound over the pin's slack.
+fn wide_rounding(net: &HomNet, face: SpringFace, e: Vec3, k: f64) -> [f64; 3] {
+    use scx_algo::bernstein::Bounded;
+    let f = fundamentals(net, e).unwrap();
+    let (v, g) = normal_field(net, face, face, e).unwrap();
+    let h = comps(net).unwrap().map(Bounded::exact);
+    let ot = det_with(&h, &v).unwrap();
+    let j = first_form(&h).unwrap();
+    let w = h[3].clone();
+    let mul = |a: &Bounded, b: &Bounded| a.mul_wide(b).unwrap();
+    let w2 = mul(&w, &w);
+    let ss = mul(&j[0], &j[2]).sub(&mul(&j[1], &j[1])).unwrap();
+    let d = mul(&w2, &mul(&ot, &ot))
+        .add(&mul(&mul(&g, &g), &ss))
+        .unwrap();
+    let dw3 = mul(&d, &mul(&w2, &w));
+    let lift = mul(&mul(&ot, &g), &ss);
+    let mut cm = Vec::new();
+    let mut term = [0.0; 3];
+    for ((fk, jk), tk) in f.iter().zip(&j).zip(&mut term) {
+        let sa = mul(&dw3, fk);
+        let sb = mul(&lift, jk);
+        *tk = sa.f.max_abs_coefficient() + 2.0 * k.abs() * sb.f.max_abs_coefficient();
+        cm.push(sa.add_scaled(&sb, -2.0 * k).unwrap());
+    }
+    let disc = mul(&cm[0], &cm[2]).sub(&mul(&cm[1], &cm[1])).unwrap();
+    println!(
+        "degrees C11 {:?} disc {:?}",
+        cm[0].f.degrees(),
+        disc.f.degrees()
+    );
+    let s = Strict::PLAIN;
+    [
+        cm[0].err / s.eps(term[0]),
+        cm[2].err / s.eps(term[2]),
+        disc.err / s.eps(term[0] * term[2] + term[1] * term[1]),
+    ]
+}
+
+/// The certificate at a setback patch's real degrees: the quadric patches of
+/// [`no_more_concave_accepts_the_equality_and_refuses_a_smaller_k_on_quadrics`] raised to
+/// `(12, 9)` (the same surfaces) are still certified at the equality and refused below it, and
+/// the running error bound of the wide products is reported against the pin's slack.
+#[test]
+fn no_more_concave_at_a_setback_patch_degree() {
+    let into = Vec3::new(sqrt(0.5), sqrt(0.5), 0.0);
+    let k_round = -1.0 / 5.0;
+    let k_cone = -1.0 / (4.0 * sqrt(2.0));
+    for (name, face, rows, k) in [
+        (
+            "bore",
+            round(5.0, 0.0),
+            vec![[5.0, 0.0, 1.0], [5.0, 4.0, 1.0]],
+            k_round,
+        ),
+        (
+            "countersink",
+            round(4.0, 1.0),
+            vec![[4.0, 0.0, 1.0], [7.0, 3.0, 1.0]],
+            k_cone,
+        ),
+    ] {
+        let net = elevated(&swept(&rows), 12, 9);
+        let check = |k| no_more_concave(&net, face, face, into, k, Strict::PLAIN).unwrap();
+        let at = check(k);
+        println!(
+            "{name}: bound / slack {:?}",
+            wide_rounding(&net, face, into, k)
+        );
+        assert_eq!(at, Nonneg::Proved, "{name}");
+        assert_eq!(check(0.5 * k), Nonneg::Refuted, "{name}");
+    }
+}
+
+/// The quarter arc about `c` from `c + r a` to `c + r b` (`a`, `b` unit and square), a
+/// rational quadratic row.
+fn quarter_row(c: Point3, r: f64, a: Vec3, b: Vec3) -> Vec<[f64; 4]> {
+    let (p, q, m) = (c + a * r, c + b * r, c + (a + b) * r);
+    let w = sqrt(0.5);
+    vec![
+        [p.x, p.y, p.z, 1.0],
+        [w * m.x, w * m.y, w * m.z, w],
+        [q.x, q.y, q.z, 1.0],
+    ]
+}
+
+/// The pin's `line_spine` cases: a round of radius 1 whose ball sits at `(1, 1, 0)` against
+/// the plane `y = 0` (its foot `(1, 0, 0)`) and a second face touching it at `(0, 1, 0)`.
+/// Its spine is a line beside the plane `x = 0`, and beside a cylinder whose axis is along z
+/// (parallel to the first plane); not beside a cylinder whose axis is along y (square to the
+/// plane, the spine a conic), a cone or a sphere. Two cylinders with parallel axes give a
+/// line; coaxial ones, or one whose offset collapses onto its axis (the ball as wide as the
+/// bore), do not. A row of collinear points is no arc: no line.
+#[test]
+fn line_spine_of_the_quadric_pairs() {
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let c = Point3::new(1.0, 1.0, 0.0);
+    let ends = [Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)];
+    let row = quarter_row(c, 1.0, y * -1.0, x * -1.0);
+    let plane = |point: Point3, normal: Vec3| SpringFace::Plane { point, normal };
+    let floor = plane(Point3::ORIGIN, y * -1.0);
+    let cyl = |origin: Point3, axis: Vec3, radius: f64| {
+        SpringFace::Curved(CurvedFace::Round {
+            origin,
+            axis,
+            radius,
+            slope: 0.0,
+        })
+    };
+    let tol = 1.0e-9;
+    let spine = |a, b| line_spine([a, b], ends, &row, tol).unwrap();
+    assert!(spine(floor, plane(Point3::ORIGIN, x * -1.0)), "two planes");
+    // a boss of radius 3 about (-3, 1, *), along z: its surface through (0, 1, 0)
+    let boss_z = cyl(Point3::new(-3.0, 1.0, 0.0), z, 3.0);
+    assert!(spine(floor, boss_z), "plane and a cylinder parallel to it");
+    assert!(spine(boss_z, floor), "either order");
+    let boss_y = cyl(Point3::new(-3.0, 0.0, 0.0), y, 3.0);
+    assert!(!spine(floor, boss_y), "a cylinder square to the plane");
+    let cone = SpringFace::Curved(CurvedFace::Round {
+        origin: Point3::new(-3.0, 1.0, 0.0),
+        axis: z,
+        radius: 3.0,
+        slope: 0.5,
+    });
+    assert!(!spine(floor, cone), "a cone");
+    let ball = SpringFace::Curved(CurvedFace::Sphere {
+        centre: Point3::new(-3.0, 1.0, 0.0),
+        radius: 3.0,
+    });
+    assert!(!spine(floor, ball), "a sphere");
+    let other_z = cyl(Point3::new(1.0, -3.0, 0.0), z, 3.0);
+    assert!(spine(other_z, boss_z), "two cylinders, parallel axes");
+    let coaxial = cyl(Point3::new(-3.0, 1.0, 5.0), z, 4.0);
+    assert!(!spine(coaxial, boss_z), "two coaxial cylinders");
+    // a bore of radius 1 about the ball's centre's line: the offset collapses
+    let bore = cyl(Point3::new(1.0, 1.0, 0.0), z, 1.0);
+    assert!(!spine(floor, bore), "an offset collapsed onto its axis");
+    let flat = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.5, 0.5, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ];
+    assert!(
+        !line_spine([floor, boss_z], ends, &flat, tol).unwrap(),
+        "no arc"
+    );
+}
