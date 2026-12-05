@@ -27139,4 +27139,6 @@ The pin regroups the parts of a bounded region's split shell into regions by nes
 
 So `Brep::lumps` stays true after a removal, and the pin's one-region form is not observable as a bug here. The coordinator ruled this ledger and docs only.
 
+**Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
+
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
