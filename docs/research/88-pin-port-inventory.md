@@ -24834,6 +24834,35 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 
 No tests were removed.
 
+## offset port slice 8 as built (2026-12-05): features standing on a moved plane (#22810)
+
+The pin's `OffsetFacesExecutive::offset_faces` takes off a boss or pad standing on a moved plane past the contact line of a round on it (`standing_features` with `StandsOn::Moved`). It then moves the face with the round following, offsets the feature's underside by the opposite distance and joins the feature back on (`move_without_features`). scx did this only for the draft (`StandsOn::Stays`, PF111). On a moved plane, `offset_faces` refused the three #22810 cases with `TopologyChanges`, although the ledger had the pin's functions as ported.
+
+**What changed.**
+- `scx_offset::standing::over_moved_round` finds the case before the join runs, as the pin does, with no retry. It looks for an asked plane face with a curved neighbour across a tangent edge (its round) that has a face on the plane facing the other way beside it (an underside past the contact line).
+- What stands is read by `standing_on`, with that plane's rounds alone as the rounds. A feature's curved wall meets the plane at an angle and stands.
+- `standing::without` takes a `lift`. The part taken off has its underside (its faces on the plane facing down) offset by the opposite distance (`offset_faces_by`, `Join::Extend`) before the union. The draft passes zero.
+- Any failure to come off, move or go back is `Blend { why: Standing }` on the round, as for the draft.
+
+**Cost.** For a body with no plane face asked, nothing new runs. For one with a plane face asked, a walk over that face's neighbours runs with a tangency test per curved neighbour. Only a body with an underside beside such a round runs the two Booleans, the underside offset and the union, as the pin does.
+
+**Mapping.**
+- `offset_faces::OffsetFacesExecutive::offset_faces_editing -> scx_offset::join::joined` (whole).
+- `standing_features -> standing::standing_on` with `over_moved_round` (whole).
+- `move_without_features -> standing::without` (whole).
+- `underside -> standing::on_plane_under` (whole).
+- `edge_lies_on`, `lies_on` -> replaced by `standing::OnPlane::of`. A plane face whose vertices lie on the plane and whose normal is parallel lies on it, and the blend's contact pieces are its tangent edge with the plane.
+
+The ledger had the first four as ported to the draft's path and the last two as partial against `planar_offset`. Both are corrected.
+
+**Tests.** These are from the pin's `fork_a96ce9f_offset_faces.rs`, each held to its closed form to 1e-9 and checked solid, in `pin_move_pm1_5c`:
+- `a_boss_standing_on_the_rim_round_follows_the_top_up`: on the seam, at -0.6131 and at a quarter turn, 77843.736.
+- `a_boss_standing_on_the_rim_round_follows_the_top_down`.
+- `a_pad_standing_on_the_rim_round_follows_the_top_up`.
+
+All three were refused `TopologyChanges` before. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ### blend-feet port slice 18 as built (12-05): a chamfer's rail on an arc within the resolution (#2546)
 
 The pin's #2546 (`issue_420_chamfer_on_arc.rs`): a cube with its vertical edges rounded R5
