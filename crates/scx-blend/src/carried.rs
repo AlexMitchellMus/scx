@@ -17,14 +17,17 @@
 //! rectangle; a face that leans (the edge ends on a sloped cut) is one for the face of the
 //! edge whose normal its plane holds, and the outline's end follows its trace
 //! ([`slab_outline`]). The directions are read at the edge's middle; the squareness is
-//! compared at [`SQUARE`].
+//! compared at [`SQUARE`]. A face is planar as the pin reads it: a plane, or a NURBS surface
+//! proved within the body's tolerance of one (its box's diagonal times 1e-9, at least 1e-9),
+//! by [`scx_surface::recognize`]'s certificate (row `PF1058`).
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::fill::plane_normal;
+use crate::flat::{Halt, proved_plane};
 use crate::plan::{Bend, Character, character};
 use crate::query::outward;
 use crate::{PlanError, TraceError};
@@ -229,10 +232,18 @@ pub fn past_edge_outline(
 /// several, the nearest to square. A face square to the edge ([`SQUARE`]) has the trace 0
 /// exactly, not its normal's rounding, so the slab between square ends is the rectangle to
 /// the last bit. `None` without one.
-fn end_trace(body: &Brep, v: VertexId, own: [FaceId; 2], frame: [Vec3; 3]) -> Option<f64> {
+fn end_trace(
+    body: &Brep,
+    v: VertexId,
+    own: [FaceId; 2],
+    frame: [Vec3; 3],
+    (tol, budget, stop): (f64, &mut Budget, &Stop),
+) -> Result<Option<f64>, CarryError> {
     let [along, across, normal] = frame;
-    let mut faces: Vec<FaceId> = body
-        .vertex(v)?
+    let Some(vx) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let mut faces: Vec<FaceId> = vx
         .edges()
         .flat_map(|e| e.fins().map(|fin| fin.face))
         .filter(|f| !own.contains(f))
@@ -241,12 +252,12 @@ fn end_trace(body: &Brep, v: VertexId, own: [FaceId; 2], frame: [Vec3; 3]) -> Op
     faces.dedup();
     let mut best: Option<f64> = None;
     for f in faces {
-        let Ok(n) = plane_normal(body, f) else {
+        let Some(n) = planar(body, f, tol, budget, stop)? else {
             continue;
         };
         let lean = n.dot(along);
         if lean.abs() > 1.0 - SQUARE {
-            return Some(0.0);
+            return Ok(Some(0.0));
         }
         if n.dot(normal).abs() > SQUARE || lean.abs() < LEAN {
             continue;
@@ -256,7 +267,27 @@ fn end_trace(body: &Brep, v: VertexId, own: [FaceId; 2], frame: [Vec3; 3]) -> Op
             best = Some(trace);
         }
     }
-    best
+    Ok(best)
+}
+
+/// The unit normal (either way) of `face`'s plane: a plane as it is, or a NURBS surface
+/// proved within `tol` of one ([`proved_plane`], the pin's `is_planar` within `tol`). `None`
+/// for another surface.
+fn planar(
+    body: &Brep,
+    face: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, CarryError> {
+    let Some(acc) = Accuracy::new(Length::from_mm(tol)) else {
+        return Ok(None);
+    };
+    match proved_plane(body, face, acc, budget, stop) {
+        Ok(p) => Ok(p.map(|p| Vec3::from(p.frame().z()))),
+        Err(Halt::Exhausted(x)) => Err(CarryError::Read(PlanError::Exhausted(x))),
+        Err(Halt::Stopped) => Err(CarryError::Read(PlanError::Stopped)),
+    }
 }
 
 /// The flat faces of the straight concave edge `edge` that a round of radius `radius` can be
@@ -337,15 +368,14 @@ pub fn carried_faces(
     for ((face, normal), (_, other)) in [(first, second), (second, first)] {
         let across = normal.cross(along);
         let other_side = if other.dot(across) < 0.0 { 1.0 } else { -1.0 };
-        if plane_normal(body, face).is_err() || normal.dot(along).abs() > SQUARE {
+        if planar(body, face, tol, budget, stop)?.is_none() || normal.dot(along).abs() > SQUARE {
             continue;
         }
         // the face that ends the round at each end of the edge, for this face
         let frame = [along, across, normal];
-        let (Some(at_start), Some(at_end)) = (
-            end_trace(body, start, own, frame),
-            end_trace(body, end, own, frame),
-        ) else {
+        let at_start = end_trace(body, start, own, frame, (tol, budget, stop))?;
+        let at_end = end_trace(body, end, own, frame, (tol, budget, stop))?;
+        let (Some(at_start), Some(at_end)) = (at_start, at_end) else {
             continue;
         };
         // the contact line of a round between faces whose normals are an angle apart lies

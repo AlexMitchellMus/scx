@@ -36,7 +36,8 @@
 //! | `projected_pair_all::supports`, `solve`, `construct`, `accumulate`, `corner_maximum` | corners and edges, proved |
 //! | `projected_pair_monotone::supports`, `solve` and its sign certificate | the same, for any curves |
 //! | `projected_pair_ellipse::supports`, `solve` and its stationary cells | edge and inside zeros, proved |
-//! | a continuum of maxima refused | the search runs out of its budget |
+//! | a line of extremes (`RangeOfValues`) | a stretch of the gradient's zeros, unproved an extreme ([`PairExtreme::to`]) |
+//! | a continuum of maxima refused | an area of them, or a line along an edge: the search runs out of its budget |
 
 use std::cmp::Ordering;
 
@@ -65,6 +66,10 @@ pub struct PairExtreme {
     /// it, polished); otherwise one is not ruled out there, and each curve's points over its
     /// range spread less than the tolerance.
     pub proved: bool,
+    /// For a stretch of extremes (a line of them, as the pin's `RangeOfValues`), its other
+    /// end: [`PairZero::to`]'s stretch of the gradient's zeros, never proved an extreme.
+    /// `None` for one extreme.
+    pub to: Option<[f64; 2]>,
 }
 
 impl Curve {
@@ -73,8 +78,9 @@ impl Curve {
     /// docs: the ranges' ends and a NURBS curve's breaks are edges), and within `tol` of the
     /// best of them; with a `cutoff`, also no worse than it by more than `tol`. Best first.
     ///
-    /// Two curves with a line of extremes (parallel stretches, concentric circles) have
-    /// extremes no pair of ranges can isolate: the search then runs out of its budget.
+    /// Two curves with a line of extremes inside the ranges (parallel stretches, concentric
+    /// circles) give it as a stretch ([`PairExtreme::to`]). An area of extremes, or a line
+    /// of them along an edge, cannot be isolated: the search then runs out of its budget.
     ///
     /// # Errors
     ///
@@ -313,6 +319,7 @@ impl All<'_> {
             },
             within: [Extent1d::spanning(a0, a1)?, Extent1d::spanning(b0, b1)?],
             proved,
+            to: None,
         })
     }
 
@@ -340,6 +347,12 @@ impl All<'_> {
         let h01 = meet(j01, j10.times_point(-1.0));
         let det = h00.mul_ulp(h11).sub_ulp(square(h01));
         let ranges = [[x.min(), x.max()], [y.min(), y.max()]];
+        if zero.to.is_some() {
+            // a line of zeros: its Hessian is singular along it
+            return self
+                .answer(zero.at, ranges, false)
+                .map(|e| PairExtreme { to: zero.to, ..e });
+        }
         match proves(h00, self.goal()) {
             // definite of the goal's kind: at most one zero there, an extreme
             Some(true) if det.lo > 0.0 => self.answer(zero.at, ranges, zero.proved),

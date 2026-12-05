@@ -2161,7 +2161,7 @@ fn two_bound_coil_wire(pitch: f64, spans: usize, scale: f64, z_cut: f64) -> Exch
 /// iso line; where the surface lies off the loops' vertices by more than the uncertainty the
 /// seam still starts at each vertex's foot on the surface.
 #[test]
-#[ignore = "Open #23038: the closed spline surface's trims wait for the pcurve fit (step_waits_pcurve_fit)"]
+#[ignore = "Open #23038: the ring and cut lie off the closed spline surface, and an edge off its face waits for the pcurve fit (74 67.2 #2, step_waits_pcurve_fit)"]
 fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     let mut failed = Vec::new();
     for (pitch, spans, scale, z_cut) in [

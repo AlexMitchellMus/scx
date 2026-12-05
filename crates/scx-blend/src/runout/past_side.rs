@@ -37,31 +37,36 @@ const RADIUS_STEPS: usize = 100;
 
 /// How many of the blended edge's tolerances the largest ball over a side edge keeps short
 /// of its bound (the pin's `FitMargin` in `max_ball_over_side_edge`).
-const FIT_MARGIN: f64 = 1000.0;
+pub(super) const FIT_MARGIN: f64 = 1000.0;
 
 /// The ball touching support `F` at a point and the other support `G`.
 #[derive(Debug, Clone, Copy)]
-struct Ball {
+pub(super) struct Ball {
     /// The point lies on `G` (the ball is empty).
-    on_g: bool,
+    pub(super) on_g: bool,
     /// The ball is smaller than the round's.
-    within: bool,
+    pub(super) within: bool,
     /// Its radius: 0 on `G`, the round's where not within.
-    rho: f64,
+    pub(super) rho: f64,
 }
 
 /// The surfaces of the ball search: `F`'s (with the side the ball lies on), `G`'s and
 /// the round's radius.
-struct Pair<'a> {
-    f: &'a Support,
-    g: &'a Surface,
-    radius: f64,
-    on_g_tol: f64,
+pub(super) struct Pair<'a> {
+    pub(super) f: &'a Support,
+    pub(super) g: &'a Surface,
+    pub(super) radius: f64,
+    pub(super) on_g_tol: f64,
 }
 
 impl Pair<'_> {
     /// The pin's `ball_touching_on`: the ball touching `F` at `p` and `G`.
-    fn ball(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<Ball>, Missed> {
+    pub(super) fn ball(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Ball>, Missed> {
         let Some(foot) = foot_on(self.f.surface(), p, budget, stop)? else {
             return Ok(None);
         };
@@ -106,7 +111,7 @@ impl Pair<'_> {
 }
 
 /// The foot of `p` on `s` continued as itself (no domain), with its point.
-fn foot_on(
+pub(super) fn foot_on(
     s: &Surface,
     p: Point3,
     budget: &mut Budget,
