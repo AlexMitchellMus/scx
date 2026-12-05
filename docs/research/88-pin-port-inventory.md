@@ -36108,3 +36108,39 @@ Branch `area-step-asm4-1` (step-asm4).
 None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
 
 Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 13 as built (12-05): a slit along a closed spline's column (Kind::Iso)
+
+Branch `area-step-asm4-2` (step-asm4).
+
+**The gap.** The pin's `closed_at_poles` takes three kinds of surface: spheres, placed revolutions, and splines closed in `u` alone with both ends of `v` one point (`spline_axis`, `Kind::Iso`). For the spline kind, the slit must lie on the column at the first `u` knot (`on_meridian_at` with `u = start`, 16 samples an edge). `meridian_slit` then runs the slit on along that column to both poles, out and back. scx's `complete_slit` took spheres, tori and procedural revolutions only. A slit-alone face on such a NURBS surface went to the seam pass instead. There it waited `Seamless` (on the column) or ended `SignUndecided` (off it), after 150-170 G instructions.
+
+**Built (`scx_step::assemble::seam::slit`).**
+- `complete_slit` takes a NURBS surface whose `seam::poles` are two: closed round `u` alone, both `v` ends collapsed (`nurbs_poles`). It keeps the same "both poles one point and the slit a loop" exception as revolutions.
+- `column_slit`: every edge must lie within the allowance of the column's iso curve (`NurbsSurface::iso(U, first knot)`). This is checked by the certified one-sided distance `lies_along` (`curve_curve_gap`), which is now shared with `lies_on`. The slit's end heights are the column's `v` at each end's certified foot (`Curve::invert_within`, charged to the build's budget, within the allowance), as the pin projects them.
+- `run_to_poles`: the run-on from `revolution_slit`, now shared by both arms. Each end not at its pole gets the meridian to the pole (`seam_curve`, which is the spline's own iso curve here) through a new pole vertex, out and back.
+- Certified, not sampled: no Owed tag.
+
+**Spindle.** The second-pole `sign_undecided` on the spline spindle slit was fixed on main before this slice. Its test (`a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole`) runs and is unchanged here.
+
+**Mapping.**
+- `seams::Assembly::closed_at_poles` -> `slit::Assembler::complete_slit` (whole: sphere, revolution, Iso).
+- `on_meridian` / `on_meridian_at` (Iso arm) -> `slit::Assembler::column_slit` (whole).
+- `complete_slits` -> whole.
+- `meridian_slit`: the run-on is now `run_to_poles`.
+
+**Tests (`scx-step/tests/analytic.rs`).**
+- New: `a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`. A whole ellipsoid is written as the exact rational B-spline of a stretched sphere. Its slit is an ellipse arc on the column, three ways: between two inside points, from one to a pole, and pole to pole. Both senses build to `4/3 pi a b c` within 1e-6, nothing recognised, no findings. On main it waited `Seamless`.
+- New: `a_closed_spline_ellipsoid_slit_off_its_column_waits_for_a_seam`. A meridian a quarter turn off the column waits `Seamless`, as the pin refuses it. On main it was `SignUndecided`.
+- Removed: none.
+
+**Cost** (analytic test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit (6 builds) | 151.2G, Seamless at the first | 7.28G, all built |
+| ellipsoid slit off the column | 172.4G, SignUndecided | 0.019G, Seamless |
+| spline spindle slit | 1.180G | 1.180G |
+
+No case-cost corpus reaches the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness.
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.

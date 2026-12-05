@@ -11,6 +11,8 @@
 //!   with its pole at the slit's start, as any frame about its centre is the same sphere;
 //! - on a procedural revolution closed at both ends of its generator (two poles), the same
 //!   along the meridian the slit lies on, its edges' exact pcurves a line along `v` at one `u`;
+//! - on a NURBS surface closed round `u` alone with both ends of `v` one point (two poles), the
+//!   same along the column at the first `u` knot, the seam line its seams run on;
 //! - on a torus (a ring or a horn), the circle the slit lies along (round the tube or round
 //!   the axis) is closed from the slit's end round to its start, and the other circle through
 //!   the start is the second seam.
@@ -23,15 +25,18 @@
 //! distance does not decide, waits ([`Waits::Seamless`]), never a body of no volume.
 
 use core::f64::consts::TAU;
+use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::{Circle, Curve};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Aim, Pole, Sphere, Surface, curve_curve_gap, pcurve_of};
 
 use super::{
@@ -135,9 +140,14 @@ impl Assembler<'_> {
                     None => (None, None),
                 },
             },
-            Surface::Procedural(_) if revolution(&surface).is_some() => {
-                // Closed at both poles (the pin's `closed_at_poles`); an open revolution's slit
-                // bounds nothing, and is refused for that later.
+            Surface::Procedural(_) | Surface::Nurbs(_) => {
+                // Closed at both poles (the pin's `closed_at_poles`: a revolution with both ends
+                // of its generator on its axis, or a spline closed round `u` alone with both
+                // ends of `v` one point); an open one's slit bounds nothing, and is refused for
+                // that later.
+                if matches!(surface, Surface::Procedural(_)) && revolution(&surface).is_none() {
+                    return Ok(false);
+                }
                 let [south, north] = poles(&surface)[..] else {
                     return Ok(false);
                 };
@@ -149,10 +159,13 @@ impl Assembler<'_> {
                 if closed && (south.point - north.point).length() <= self.allowance() {
                     return Ok(false);
                 }
-                (
-                    self.revolution_slit(entity, &path, &surface, [south, north])?,
-                    None,
-                )
+                let merged = match &surface {
+                    Surface::Nurbs(n) => {
+                        self.column_slit(entity, &path, &surface, n, [south, north], work)?
+                    }
+                    _ => self.revolution_slit(entity, &path, &surface, [south, north])?,
+                };
+                (merged, None)
             }
             _ => return Ok(false),
         };
@@ -172,18 +185,22 @@ impl Assembler<'_> {
     }
 
     /// Whether edge `x`, not a circle, lies on `circle` over `[0, over]` within the
-    /// allowance: certified, by the one-sided distance from it to that arc
-    /// ([`curve_curve_gap`]). A distance that does not decide is not on it.
+    /// allowance ([`Self::lies_along`]).
     fn lies_on(&self, x: &EdgeIn, circle: &Circle, over: f64, work: &mut Work<'_>) -> bool {
-        let Some(arc) = Extent1d::new(0.0, over) else {
-            return false;
-        };
+        Extent1d::new(0.0, over)
+            .is_some_and(|arc| self.lies_along(x, &Curve::Circle(*circle), &arc, work))
+    }
+
+    /// Whether edge `x` lies on `line` over `over` within the allowance: certified, by the
+    /// one-sided distance from it to that run ([`curve_curve_gap`]). A distance that does not
+    /// decide is not on it.
+    fn lies_along(&self, x: &EdgeIn, line: &Curve, over: &Extent1d, work: &mut Work<'_>) -> bool {
         let reach = self.allowance();
         curve_curve_gap(
             &x.curve,
             &x.interval,
-            &Curve::Circle(*circle),
-            &arc,
+            line,
+            over,
             Aim::Against(reach),
             work.budget,
             work.stop,
@@ -539,6 +556,79 @@ impl Assembler<'_> {
         let (Some(u), Some(va), Some(vb)) = (u0, va, vb) else {
             return Ok(None);
         };
+        self.run_to_poles(entity, path, surface, [south, north], u, [va, vb])
+    }
+
+    /// A slit along the column of a NURBS surface closed round `u` alone with a pole at each
+    /// end of `v` (the pin's `meridian_slit` on `Kind::Iso`, its `on_meridian_at` the column at
+    /// the first `u` knot, the seam line every seam of the surface runs on): every edge within
+    /// the allowance of that column's iso curve, by the certified one-sided distance
+    /// ([`Self::lies_along`], where the pin takes 16 samples); the heights the column's `v` at
+    /// the slit's two ends (each end's foot on the column, within the allowance, as the pin
+    /// projects them); then run on to the poles along the column ([`Self::run_to_poles`]: the
+    /// surface's own iso curve, [`seam_curve`]). `None` when an edge is off the column or an
+    /// end's foot is not on it.
+    fn column_slit(
+        &mut self,
+        entity: u64,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+        n: &NurbsSurface<3>,
+        poles: [Pole; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
+        let reach = self.allowance();
+        let u = n.knot_vector(ParamAxis::U).ends().0;
+        let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+        let (Ok(column), Some(over)) = (n.iso(ParamAxis::U, u), Extent1d::new(lo, hi)) else {
+            return Ok(None);
+        };
+        let column = Curve::Nurbs(Arc::new(column));
+        for &(e, _) in path {
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
+            if !self.lies_along(x, &column, &over, work) {
+                return Ok(None);
+            }
+        }
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+            return Ok(None);
+        };
+        // The column's `v` at each end: its foot there (the certified search, charged to the
+        // build's budget), within the allowance.
+        let mut vs = [0.0; 2];
+        for (v, end) in vs.iter_mut().zip([
+            self.start_of(first),
+            self.start_of((last.0, last.1.reversed())),
+        ]) {
+            let Some(p) = end.and_then(|x| self.point_of(x)) else {
+                return Ok(None);
+            };
+            match column.invert_within(p, Some(&over), work.budget, work.stop) {
+                Ok(Inversion::Inside(f)) if f.distance <= reach => *v = f.at,
+                _ => return Ok(None),
+            }
+        }
+        let [va, vb] = vs;
+        self.run_to_poles(entity, path, surface, poles, u, [va, vb])
+    }
+
+    /// The slit `path` along the meridian `u` of `surface` (a revolution's, or a spline's
+    /// column), leaving its start at `va` and arriving at its end at `vb` (its `v` there), run
+    /// on from its lower end to the south pole and from its upper end to the north along that
+    /// meridian ([`seam_curve`], through a new vertex at each pole), out and back. A pole's
+    /// vertex counts as its end. `None` when both ends are at one height or a meridian edge
+    /// cannot be made.
+    fn run_to_poles(
+        &mut self,
+        entity: u64,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+        [south, north]: [Pole; 2],
+        u: f64,
+        [va, vb]: [f64; 2],
+    ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
         let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
             return Ok(None);
         };
