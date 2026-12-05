@@ -34518,3 +34518,21 @@ Closing the rest needs the section fits tighter (scx-ssi) or an exact spiral cur
 **Cost.** Test and ledger only; no op or corpus cost.
 
 Sampled: none. Solidcore bugs: none.
+
+### small leftovers port slice 2 as built (12-05): spec::mesh ruled, snap_touches narrowed
+
+**Scope.** Ledger only; no code changed.
+
+- `solidcore_tess::spec::mesh` -> replaced by `scx_tess::face::plan` (coordinator ruling LO-1 (a), 12-05). The pin errors on the first face it cannot mesh; scx lists every such face in `PlanStats::unmeshed`. Checked: the whole-mesh entries refuse typed on such a face. `scx_tess::tessellate` and `tessellate_faces` return the face's own error (`TessUnsupported::FaceKind`, `TessDefect::*`). The guided plan (`guided.rs`) refuses on the first entry of a non-empty `unmeshed` or `unsampled_edges`. No library caller reads `plan` and drops the list (its only readers outside scx-tess are tests).
+- `solidcore_tess::mesher::snap_touches` stays partial, with a narrower note:
+  - A planar face pinches as in the pin.
+  - A curved face is not pinched, on purpose. Its node would be off the surface, and a pinch would mesh edges that truly cross: the wrong round's rail of `tests/data/wrong_rail_crosses_an_upright.txt`, which scx refuses as a wrong body.
+  - Left: the pinch along an upright edge (an extruded touch) is refused as `Crack`, where the pin meshes four triangles on a side.
+
+**PF17 #23188 (not started).** The pin bounds `grow_curved` by each edge's certified rail reach from `gather_ends` (#13647). For each far vertex of a round's rails that is already placed, the reach is the arc length to its foot on the edge, less 1000 edge tolerances. Where that bound holds the growth below twice the setback and no fill certifies, the pin refuses `SetbackUncertifiedWithinRails { vertex, reach }`.
+- scx's `grown_fill` (fill.rs) holds each setback at `max(chosen, room - r/4)`. `room` (`corner::room`, `corner::curved::claim`) already takes off the far corner's least or asked setback, but not the far round's own rail cut where the far corner is a mitre.
+- scx has no ease distance, so the pin's `reach - ease` is `reach` here.
+- The pin's four tests are in `solidcore/tests/issue_2343_curved_setback.rs`, lines 2582, 2723, 2920 and 2983. They need `double_d_prism` (line 2145) and `box_minus_cylinder` (line 2559), which scx does not have yet.
+- First step: build those two fixtures in scx and run the four cases, to see whether scx's `room` claim already bounds the growth (the auto case's far back round of r 1 may be the far corner's least). Only then add a per-edge reach and the typed refusal.
+
+**Tests.** None added or removed (ledger only). Sampled: none. Solidcore bugs: none.
