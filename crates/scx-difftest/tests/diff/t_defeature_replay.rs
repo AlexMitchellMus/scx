@@ -2574,32 +2574,27 @@ fn fe_u(v: &serde_json::Value, key: &str, default: u64) -> u64 {
 }
 
 /// Golden scripts the pin builds and scx refuses on purpose (ruled 12-05), each with its
-/// docs/12 slug:
-/// - the pin's extension distance runs from the surface's stored SMLib extent, here the
-///   pre-fillet 10 x 10 planes, so any distance closes the r = 8 gap; scx's reach is growth
-///   from the gap's edges, which must be 8;
-/// - taking every face off leaves no neighbour to close the gap: the pin returns an empty
-///   base, scx refuses `EveryFace`.
+/// docs/12 slug: taking every face off leaves no neighbour to close the gap; the pin returns
+/// an empty base, scx refuses `EveryFace`.
 const FE_ON_PURPOSE: &[(&str, &str)] = &[
-    (
-        "ext_dist_1e-09_box_with_large_fillet",
-        "pin-extension-from-stored-extent",
-    ),
-    (
-        "ext_dist_0.5_box_with_large_fillet",
-        "pin-extension-from-stored-extent",
-    ),
     ("all_faces_defillet", "pin-every-face-empty-base"),
     ("all_faces_filleted_box", "pin-every-face-empty-base"),
     ("empty_edges_defillet", "pin-every-face-empty-base"),
 ];
 
-/// Golden scripts the pin refuses where scx builds, with the true base volume: the 10 x 10 x 10
-/// box with an r = 8 round, less the 2 mm flat beside the round (top or side), closed by the
-/// round's cylinder running on to the far plane: 10 (20 + F(8) - F(-2)) with
-/// F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2. The pin refuses both (TangentNeighbours,
-/// NotEnclosed by 20).
+/// Golden scripts the pin refuses where scx builds, with the true base volume, on the
+/// 10 x 10 x 10 box with an r = 8 round (`box_with_large_fillet`):
+/// - the round taken off with the pin's extension distance 0 or 0.001 (it refuses 0 as not
+///   positive and 0.001 as within its identity radius): the cube, 1000. The distance only
+///   sizes the pin's temporary surface extension while it builds the patch, so the replay
+///   drops it (ruling 12-05, revised);
+/// - the 2 mm flat beside the round (top or side) taken off, closed by the round's cylinder
+///   running on to the far plane: 10 (20 + F(8) - F(-2)) with
+///   F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2 (the pin: TangentNeighbours, NotEnclosed
+///   by 20).
 const FE_TRUTH: &[(&str, f64)] = &[
+    ("ext_dist_0.0_box_with_large_fillet", 1000.0),
+    ("ext_dist_0.001_box_with_large_fillet", 1000.0),
     ("single_face_box_with_large_fillet_1", 860.972_173_143_980_4),
     ("single_face_box_with_large_fillet_3", 860.972_173_143_980_4),
 ];
@@ -2629,10 +2624,11 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
         )));
     }
     let inputs = &c["inputs"];
-    // the ops: rebuild types and the base's extension distance set before the call apply to
-    // every feature and loop; the feature's extension distance only shapes its own patch,
-    // which scx takes as the difference of the bodies; a restore after the call puts back
-    // what the call kept, which scx never took off
+    // the ops: rebuild types set before the call apply to every feature and loop; a restore
+    // after the call puts back what the call kept, which scx never took off. The extension
+    // distances are dropped: the pin's sizes the surfaces it extends to build a patch
+    // (`extension_distance`), not how far the result may grow; `Feature::within` is a limit
+    // on the result the pin has no counterpart of
     let ops: Vec<&serde_json::Value> = inputs["ops"].as_array().into_iter().flatten().collect();
     let calls = ops.iter().filter(|o| o["op"] == "defeature").count();
     if calls != 1 {
@@ -2642,14 +2638,10 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
     }
     let mut set_base = None;
     let mut set_feat = None;
-    let mut reach = None;
     for o in &ops {
         match o["op"].as_str().unwrap_or("") {
             "set_base_rb" => set_base = o["t"].as_u64(),
             "set_feature_rb" => set_feat = o["t"].as_u64(),
-            // a negative distance is the pin's automatic one (twice the loop's box), scx's
-            // default; zero lets no neighbour grow (the pin refuses it as not positive)
-            "set_base_ext_dist" => reach = o["d"].as_f64().filter(|&d| d >= 0.0),
             _ => {}
         }
     }
@@ -2733,10 +2725,7 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
                 Err(e) => return Ok(Out::Differs(format!("bounded_by_{}", err_name(&e)))),
             }
         };
-        fs.push(match reach {
-            Some(d) => feature.within(Length::from_mm(d)),
-            None => feature,
-        });
+        fs.push(feature);
     }
     // the pin records the calls, not the setters: its outcomes pair with the other ops
     let call = ops
