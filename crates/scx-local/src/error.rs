@@ -544,9 +544,6 @@ impl fmt::Display for DeleteUnsupported {
             Self::NonManifold { .. } => {
                 f.write_str("an edge has a number of fins this build does not handle")
             }
-            Self::Reach { .. } => {
-                f.write_str("a reach is given a ring's support whose growth is not measured")
-            }
             Self::PlanarCap { .. } => {
                 f.write_str("a planar cap's cycle has no control hull to show its plane on")
             }
