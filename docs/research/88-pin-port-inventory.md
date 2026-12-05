@@ -23364,6 +23364,31 @@ times the work (146k units against 473k). None removed.
 
 **Sampled.** No new site: the leaf rule is a rule of effort inside `leave_found`, whose answer
 is already sampled (`Owed::BoundaryCurve` on the rim curve answer).
+
+## ssi PF1053 step 2 as built (2026-12-05): interior starts, starts first, folded sheets, stretch nodes
+
+**What.** The bead toe pair of `pf1035_branch_beads_leg_22_unite` (step 1 above) answered in 0.15 s in the pin, with a touch at (14.98, 13.25) and two crossing curves: (39.411, 10.000) to (39.2535, 10.0089), and (39.2535, 10.0089) to (35.513, 10.508). scx refused it. Four parts of the pin's order are now ported or matched:
+
+- **Interior starts** (`general::interior`). After the boundary starts are marched, each pair the survey leaves undecided is solved by the pin's local solve from its pieces' middles. It skips a pair whose boxes a curve found so far runs through (`interior::passed`), and a point on a curve found (`rim_curves::on_branch`). The solve: the plane across both normals, Newton in four parameters, at most 20 steps and 3 side hits, to a hundredth of the coincidence. A point that converges seeds the march, and a pair where none does is passed over. An answer that rests on this owes `Owed::InteriorStart`.
+- **Starts first** (coordinator ruling a). The rim starts are marched before the rest is searched whether or not there are stretches or touches, as the pin traces its boundary starts first. Beside a shared region they are still left to the search: the march has no direction where the surfaces coincide (`a_crossing_away_from_a_shared_region_is_found`).
+- **Folded sheets** (`rims::Work::beside`, ruling b). The toes' shared edge (surface 0's min-u side, surface 1's max-u side) is a `Tangent` stretch. Each sheet also folds back through that edge, at u ≈ 58.42 on surface 1 and u ≈ 5.52 on surface 0. The pin's solve of each side returns those as short ranges, which become starts. scx's ranged search answered the side as the stretch alone. So after a stretch with a twin, the side is searched again against the other patch without the knot span next to the twin, and the twin against this patch the same way. Points found there go through `short` and `point` as before. They are kept although they lie on the stretch in space, because their parameters are on the other sheet. This is not done beside a `Coincident` stretch (a shared region), and not on a one-span patch.
+- **Stretch nodes** (ruling 2). A curve that runs into a stretch on the stretch's own sheet meets no seed at the rim. A stretch the answer holds is as certain as a seed, so `march` takes the stretches (`Along`). An exit within four coincidences of one, at its own pcurve parameters on both surfaces, ends there at a `NodeKind::Stretch` node. Where the exit is at the singular point itself (no `n_A x n_B`), the arc arrives along its last tangent. The vertex is a node's, bound by its distance to the stretch or the coincidence. `rim_curves` cuts the stretch's branch at each such node (`cuts`, `pieces`).
+- **Node indices.** `rest()` appended the marched curves' nodes after the search's without shifting their `End::Node` indices; they are shifted now.
+
+**Mapping.** `find_boundary_start_points_under`: the short ranges beside a twin, still partial. `find_interior_curves_from_node_pairs`: the local solve from undecided pairs' middles, partial (the pin solves every leaf pair; scx only those the survey leaves undecided). `trace_curve_with`: the end at the boundary where a curve runs into a side along the other patch is replaced by the stretch node.
+
+**Results.** On the bead pair, rims now reports the pin's two starts at (39.25353, 10.008936): uv (0, 0.002752) / (58.4213, 0.006350), and (5.5236, 0.006349) / (63.9449, 0.002752). Curve 1 marches from 39.411 to its seed there, as the pin's does. Curve 2 marches from the other start, but its span at (38.84526, 10.03492, -0.00654), uv (5.23899, 0.022714) / (58.67727, 0.022844), does not certify (`Uncertified`). The span is 9e-6 long at depth 6. An independent evaluation of the nets puts the surfaces 4.8e-7 apart there, with normals 0.0251° apart, so coincidence over angle is about 0.023 mm and the Krawczyk bound cannot close. Row PF1063 (PF1053 step 3) binds such a span to the surfaces. The union refuses in about 2 s against the pin's 0.15 s. scx-boolean's `bicylinder nurbs both` (two NURBS cylinders, `nurbs_faces_reach_their_stage`) stopped at `ssi_pair` before this slice. It now closes on 26.1131656461383 against the closed form's 26.1131656461363 (7.6e-14 relative), and its case now expects the volume. The edge itself is recorded as a difference: the pin drops it (`bug:boundary-range-ratio-drops-shared-edge`), and scx holds it as a tangent stretch, which lies on both patches to 4e-11.
+
+**Tests.** Added:
+- `interior`: three cases (a floor and a wall meet between the middles; parallel floors; a wall above the floor).
+- `a_sheet_that_folds_back_through_a_shared_side_meets_it_at_a_point` (rims). A two-span floor and a sheet that shares its side and folds back through it at `v = 2`, only at `x = 5`.
+- `a_crossing_from_where_a_sheet_folds_back_through_a_shared_side_is_found` (rim_curves). The fold's crossing, from (5, 0, 0) to (0, 1, 0).
+- `a_crossing_that_runs_into_a_side_ends_at_a_node_that_cuts_it` (rim_curves). `z = y (x - 6) / 5` over a floor: the line `x = 6` ends at a stretch node at (6, 0, 0), and the side is cut there. Three branches, each ending at the node.
+
+None removed. The bead test stays ignored, on the held PF1035 cause B branch.
+
+**Sampled.** No new kind. The folded-sheet points run under `Owed::BoundaryCurve` and the interior starts under `Owed::InteriorStart` (code 118). The stretch node is not sampled: it holds on the certified path too.
+
 ## blend-removal port slice 3 as built (2026-12-04): fillet removal rows mapped, rings beside NURBS faces
 
 Area port (blend-removal). An audit of the pin's `blend/fillet_removal*` rows, and the ring removal's NURBS sides. The pin's `RingFilletRemoval` takes any tangent face beside a ring fillet: it grows a B-spline side past its domain (`find_side_edge_extension`, `expand_relative(2.0)`), intersects the two sides and installs the closed meet. scx `delete` ring refused a NURBS side as `DeleteUnsupported::Surface`.
