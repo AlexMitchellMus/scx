@@ -225,6 +225,7 @@ fn try_welds_on(
                 edge,
                 legs: Legs::Distances([mm(l), mm(l)]),
                 along: None,
+                across: None,
             },
         })
         .collect();

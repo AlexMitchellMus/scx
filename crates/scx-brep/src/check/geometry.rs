@@ -8,7 +8,8 @@
 //!   - each use's lifted ends lie within its vertices' balls;
 //!   - each sample lies in the surface's domain, and lifts onto the edge's curve (onto the
 //!     vertex, for a collapsed edge);
-//!   - no pcurve jumps across a period between samples (Edgeuse 7);
+//!   - no pcurve jumps across a period (Edgeuse 7): a step of its regular samples that far
+//!     apart is halved until followed, each new sample on the edge, else a jump;
 //!   - at a pole, a pcurve only arrives or leaves: no run along the pole's line (Edgeuse
 //!     20, the dog-leg) and no pass through it inside the use (Face 24);
 //!   - each loop is closed in uv, so a seam is an edge and a pole's line is a collapsed
@@ -427,10 +428,63 @@ fn jump(domain: UvDomain, uvs: &[Point2; SEGMENTS + 1]) -> Option<usize> {
         .map(|k| k + 1)
 }
 
-/// Whether the check would find a jump ([`GeometryCause::PeriodJump`]) in the pcurve `curve`
-/// over `interval`, from the same samples: one of more turns than they can follow.
+/// Whether the pcurve `curve` over `interval` turns so far round a closed direction of
+/// `domain` that two of its [`SEGMENTS`] + 1 regular samples step [`JUMP`] of a period or
+/// more apart: more than about seven turns. The check itself follows any number of turns
+/// ([`followed`]); this is the joining rule a caller keeps (`turns_past_check`), which
+/// leaves a thread's crest in its pieces a turn each.
 pub(crate) fn jumps(domain: UvDomain, curve: &Curve2, interval: Extent1d) -> bool {
     jump(domain, &params(interval).map(|t| curve.point(t))).is_some()
+}
+
+/// Halvings of a flagged step before a span whose ends still stand [`JUMP`] of a period
+/// apart is a jump: a span 2^-48 of the step wide.
+const JUMP_DEPTH: u32 = 48;
+
+/// Samples [`followed`] may take for one step before it stops and calls the step a jump, as
+/// the regular samples alone would: enough for a line of about 7000 turns in one step.
+const JUMP_SAMPLES: usize = 1 << 14;
+
+/// Whether the pcurve `curve` is followed from its sample at `a` to the one at `b`, `a < b`,
+/// which stand [`JUMP`] of a period or more apart in a closed direction of `domain`: the step
+/// is halved until each piece's ends are closer than that, every new sample held to the edge
+/// by `on_edge` as the regular samples are (its error returned). So a pcurve turning with its
+/// edge passes however many turns it makes, and one turning faster than its edge between the
+/// regular samples is still refused. Each halving of a line halves the step exactly, so a
+/// line takes `ceil(log2(step / (JUMP period)))` halvings. `Ok(false)` when followed;
+/// `Ok(true)` (a jump) for a piece whose ends still stand that far apart after [`JUMP_DEPTH`]
+/// halvings (the curve moves most of a period in no parameter: a break at a full knot), or a
+/// step needing more than [`JUMP_SAMPLES`] samples.
+fn followed(
+    domain: UvDomain,
+    curve: &Curve2,
+    (a, b): (f64, f64),
+    (pa, pb): (Point2, Point2),
+    on_edge: &mut dyn FnMut(f64, Point2) -> Result<(), GeometryCause>,
+) -> Result<bool, GeometryCause> {
+    let far = |d: &ParamDomain, delta: f64| !d.period().is_none_or(|p| delta.abs() < JUMP * p);
+    let apart = |p: Point2, q: Point2| far(&domain.u, q.x - p.x) || far(&domain.v, q.y - p.y);
+    // Most steps are not flagged: decided before anything is allocated.
+    if !apart(pa, pb) {
+        return Ok(false);
+    }
+    let mut stack = vec![(a, pa, b, pb, 0_u32)];
+    let mut samples = 0_usize;
+    while let Some((lo, plo, hi, phi, depth)) = stack.pop() {
+        if !apart(plo, phi) {
+            continue;
+        }
+        let mid = 0.5 * (lo + hi);
+        samples += 1;
+        if depth >= JUMP_DEPTH || samples > JUMP_SAMPLES || !(lo < mid && mid < hi) {
+            return Ok(true);
+        }
+        let pm = curve.point(mid);
+        on_edge(mid, pm)?;
+        stack.push((mid, pm, hi, phi, depth + 1));
+        stack.push((lo, plo, mid, pm, depth + 1));
+    }
+    Ok(false)
 }
 
 /// Per direction of `domain`, whether the samples of `loops` (their uses' pcurves; a point use
@@ -738,7 +792,7 @@ fn use_check(
     };
     let start_budget = end_off(uv_first, first, t_first)?;
     let end_budget = end_off(uv_last, last, t_last)?;
-    for (&s, &uv) in ts.iter().zip(&uvs) {
+    let mut on_edge = |s: f64, uv: Point2| -> Result<(), GeometryCause> {
         off_domain(uv, s)?;
         let lift = surface.point(uv);
         let (target, allowed) = match &edge.shape {
@@ -762,8 +816,21 @@ fn use_check(
                 });
             }
         }
+        Ok(())
+    };
+    for (&s, &uv) in ts.iter().zip(&uvs) {
+        on_edge(s, uv)?;
     }
-    if let Some(k) = jump(dom, &uvs) {
+    let mut broken = None;
+    for (k, (t, uv)) in ts.windows(2).zip(uvs.windows(2)).enumerate() {
+        if let ([a, b], [pa, pb]) = (t, uv)
+            && followed(dom, curve, (*a, *b), (*pa, *pb), &mut on_edge)?
+        {
+            broken = Some(k + 1);
+            break;
+        }
+    }
+    if let Some(k) = broken {
         let (face, edge, sense, at) = cause(ts.get(k).copied().unwrap_or(0.0));
         return Err(GeometryCause::PeriodJump {
             face,
