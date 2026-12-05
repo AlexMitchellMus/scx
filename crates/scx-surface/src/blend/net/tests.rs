@@ -20,7 +20,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::super::{Blend, Fullness, KnotLine, Section, Side, Size, SmoothOrder, Support};
+use super::super::{
+    Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
+};
 use super::{
     BlendNet, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim, SpanProof, Undecided,
 };
@@ -1244,4 +1246,49 @@ fn a_span_between_two_branches_is_not_proved() {
         let proved = matches!(s.proof(), SpanProof::Certified { .. });
         assert!(proved != across, "{s:?}");
     }
+}
+
+/// The rolling ball of the Bernstein radius law `values` over `x` from 0 to 20 along the edge
+/// between `z = 0` and `y = 0` (row `PF1092`), the ball on the planes' fronts.
+fn law_round(values: &[f64]) -> Blend {
+    let o = Point3::ORIGIN;
+    let law = Law::new(Measure::Radius, LawRound::RollingBall, values, 0.0, 0.05).unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, 1.0, 0.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Line(Line::new(o, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (blend-exec7 slice 1): the fold is named at its onset, solved inside the scan's
+/// bracket, whatever the run's start (so wherever the scan's stations fall), to 1e-9; a law
+/// whose balls do not fold is certified clear.
+#[test]
+fn a_folds_onset_does_not_hang_on_the_scans_stations() {
+    let b = law_round(&[2.0, 2.0, 40.0, 3.0]);
+    let stop = Stop::new();
+    let whole = b.balls_fold(run(0.0, 20.0), &stop).unwrap().unwrap();
+    assert!(whole > 3.0 && whole < 40.0, "{whole}");
+    for a in [0.3, 1.1, 2.7] {
+        let r = b.balls_fold(run(a, 20.0), &stop).unwrap().unwrap();
+        assert!(
+            (r - whole).abs() <= 1e-9 * whole,
+            "from {a}: {r} vs {whole}"
+        );
+    }
+    let clear = law_round(&[2.0, 3.0, 3.0, 2.0]);
+    assert_eq!(clear.balls_fold(run(0.0, 20.0), &stop).unwrap(), None);
 }
