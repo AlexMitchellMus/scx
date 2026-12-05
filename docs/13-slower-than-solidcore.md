@@ -637,6 +637,24 @@ scx's shells alone: concave in 167.9G, out 181.3G; convex in 361.5G, out 336.0G.
 
 **Follow-up:** PF1116, deferred until after parity.
 
+### Sheets offset across a smooth pole (PF1107, 2026-12-05)
+
+scx `area-offset-gaps-8` against solidcore 08ddd4cd09, user-mode instructions on one pinned core: solidcore's `tight_corner_face_offsets_in_both_directions` (release), scx's test of the same name (test profile, opt 2). Main refused these offsets (`NeedsEdgeCurves`), so it has no figure for the built case; it paid the offset's net (`offset_surfaces`) before refusing.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| tight-corner patch copied at 0 and offset by -0.5 and 0.5, on both parts, checked and measured | 49.9G | 634.0G | 12.7 |
+
+scx's `offset_sheets` alone, each of the four offsets: 52.5G, of which the offset's certified net 29.4 to 30.2G (as main) and the three edge fits, the written loops and the stitch about 22.5G. The four together are 210G; the remaining 424G is the test reading the sheets back (check and area on the procedural offsets; the profile's top is the offset's series evaluation, `Ser<f64, 7>`, and memory moves, not attributed further).
+
+**Where the time goes.** Each edge fit is 16 spans and about 19.2k certified evaluations of the offset in box jets; the net is PF1116's.
+
+**Tried.** Nothing beyond the measurement (research 88, "offset-gaps port slice 8 as built").
+
+**Ideas left** (estimates). The fit's first grid from the source edge's own knots and the offset's net spans rather than halving from one span; reading the sheets back from the fitted net with its bound instead of the definition.
+
+**Follow-up:** PF1116 (the same surfaces), deferred until after parity.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
