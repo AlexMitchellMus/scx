@@ -38564,3 +38564,21 @@ result and its report owe ScxRetry; one straight rim owes nothing). Removed: non
 
 retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
 reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
+
+## offset-gaps 15 port slice 2 as built (12-05): the shell's seam-clear retry is declared (RD51)
+
+`scx_offset::shell::shell` tries again with the seams turned clear of their rims' features when a
+seam may have caused the first refusal (`seam_may_cause`). This is the pin's own retry
+(`shell_brep_simple_reporting` -> `shell_with_rim_clearance`, `Clearance::Features` after
+`Clearance::Holes`). A shell built on that second try now owes `Owed::PinRetry` on its record
+(`record_owed` from the op's mark).
+
+- The pin retries after any refusal that is not unported or cancelled, provided there is a feature
+  to turn. scx retries only where `seam_may_cause` holds, so it is the narrower of the two. No pin
+  case is known to build on its retry and refuse in scx: the ported #18285 / #23976 / #24728 cases
+  (pin_fix_pf44, pin_fix_pf756) build. The pin's third stage (`Clearance::TorusRims`) is not in this
+  retry. Its #25115 case builds in scx through `shell_seam` (see the ledger row).
+- Test: pin_fix_pf44 `a_shell_built_on_the_seam_retry_owes_the_pin_s_retry` (a notch 10 degrees from
+  the seam owes it; one at 120 degrees does not).
+- retries: RD51 (shell.rs, the second `on(Some(cleared))`), PinRetry, PF1259. sampled: the same
+  site, PinRetry. slow-downs: none (one record write on the retry path only). solidcore bugs: none.

@@ -515,3 +515,21 @@ fn a_boss_overhanging_the_outer_edge_past_the_resolution_shells() {
     let fails = boss_overhang_fails(&[1e-4, 1e-3, 1e-2]);
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// RD51 (PF1259): the shell tried again with the seam clear of the notch is the pin's own
+/// retry (`shell_brep_simple_reporting`), so the shell it builds owes `Owed::PinRetry` on
+/// its record; a notch the first try builds owes nothing.
+#[test]
+fn a_shell_built_on_the_seam_retry_owes_the_pin_s_retry() {
+    let owes = |at: f64| {
+        let body = notched_cylinder(at, 0.0).unwrap();
+        let made = with_cx(|cx| shell(&body, &[top(&body, 50.0)], mm(-1.0), Join::Extend, cx))
+            .unwrap()
+            .body;
+        made.edges().any(|e| {
+            e.accuracy().and_then(|r| r.basis.owed()) == Some(scx_num::cert::Owed::PinRetry)
+        })
+    };
+    assert!(owes(10.0), "the notch beside the seam");
+    assert!(!owes(120.0), "the notch clear of the seam");
+}
