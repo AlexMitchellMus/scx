@@ -2,7 +2,7 @@
 //! A ball corner beside curved faces (row `PF898`; the pin's `blend_corner/ball.rs`,
 //! `classify_ball`, `ball_centre` and `place_ball_contacts`): three rounds of one radius `r`
 //! and one convexity, along every edge of a vertex of three faces, each a plane, a cylinder,
-//! a cone or a sphere.
+//! a cone or a sphere, or (row `PF1144`) a torus.
 //!
 //! **The ball.** Its centre `C` is the point `r` from all three faces, on the side the rounds
 //! roll on: where the faces' offsets by `r` meet. It touches each face at `C`'s foot on it. The
@@ -63,7 +63,7 @@ fn plane_rounds(body: &Brep, corner: &Corner) -> bool {
 /// distance along those to the ball's centre.
 struct Faces {
     on: [FaceId; 3],
-    kinds: [Quadric; 3],
+    kinds: [Support; 3],
     by: f64,
 }
 
@@ -101,7 +101,7 @@ impl Faces {
         let at = body.vertex(corner.vertex())?.point();
         let of = |f: FaceId| {
             let f = body.face(f)?;
-            let kind = Quadric::of(plan.surface_of(f.id(), f.surface()), at)?;
+            let kind = Support::of(plan.surface_of(f.id(), f.surface()), at)?;
             let solid = |side: FaceSide| f.shell(side).region().is_solid();
             match (solid(FaceSide::Front), solid(FaceSide::Back)) {
                 (false, true) => Some(kind),
@@ -110,27 +110,31 @@ impl Faces {
             }
         };
         let kinds = [of(a)?, of(b)?, of(c)?];
-        if kinds
-            .iter()
-            .any(|k| k.width().is_some_and(|w| !(w > r + tol)))
-        {
+        let by = match bend {
+            Bend::Convex => -r,
+            Bend::Concave => r,
+        };
+        if !kinds.iter().all(|k| k.holds(r, by, tol)) {
             return None;
         }
         let [n0, n1, n2] = kinds.map(|k| k.normal(Vec3::new(0.0, 0.0, 0.0)));
         if !(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT) {
             return None;
         }
-        let by = match bend {
-            Bend::Convex => -r,
-            Bend::Concave => r,
-        };
         Some(Self { on, kinds, by })
     }
 
     /// The ball's centre and its feet on the three faces, about the vertex.
     fn ball(&self) -> Option<(Vec3, [Vec3; 3])> {
         let off = self.kinds.map(|k| k.offset(self.by));
-        let c = centre(&off)?;
+        let c = match off {
+            [
+                Support::Quadric(a),
+                Support::Quadric(b),
+                Support::Quadric(c),
+            ] => centre(&[a, b, c])?,
+            _ => proved(&off)?,
+        };
         // the offset's normal at the centre is the face's at the foot
         let [n0, n1, n2] = off.map(|k| k.normal(c));
         let foot = |n: Vec3| c - n * self.by;
@@ -294,6 +298,134 @@ impl Quadric {
     }
 }
 
+/// A face's surface about the corner's vertex, as the ball's centre is solved on it: a
+/// [`Quadric`], or a torus (row `PF1144`). The ball touching a torus and two other faces
+/// is found as with a quadric (its offset by the ball's radius is the torus of the tube's
+/// radius moved by it), so the corner is the same exact sphere, where the pin, whose
+/// `classify_ball` takes no torus, fills an N-sided hole.
+#[derive(Debug, Clone, Copy)]
+enum Support {
+    Quadric(Quadric),
+    /// The torus about `o` along the unit `z`, its tube of radius `minor` about the circle
+    /// of radius `major`; its normal points out of the tube for `sign = 1`.
+    Torus {
+        o: Vec3,
+        z: Vec3,
+        major: f64,
+        minor: f64,
+        sign: f64,
+    },
+}
+
+impl Support {
+    fn of(s: &Surface, at: Point3) -> Option<Self> {
+        match s {
+            Surface::Torus(t) => Some(Self::Torus {
+                o: t.frame().origin() - at,
+                z: t.frame().z().as_vec(),
+                major: t.major().mm(),
+                minor: t.minor().mm(),
+                sign: t.sense().sign(),
+            }),
+            _ => Quadric::of(s, at).map(Self::Quadric),
+        }
+    }
+
+    fn turned(self) -> Self {
+        match self {
+            Self::Quadric(q) => Self::Quadric(q.turned()),
+            Self::Torus {
+                o,
+                z,
+                major,
+                minor,
+                sign,
+            } => Self::Torus {
+                o,
+                z,
+                major,
+                minor,
+                sign: -sign,
+            },
+        }
+    }
+
+    /// Whether a ball of radius `r` rolls on it, by the approximation tolerance `tol`: a
+    /// cylinder or a sphere wider than the ball, a torus whose tube is wider than the ball and
+    /// whose offset by `by` (the ball's centre's) keeps a tube narrower than its circle.
+    fn holds(&self, r: f64, by: f64, tol: f64) -> bool {
+        match *self {
+            Self::Quadric(q) => q.width().is_none_or(|w| w > r + tol),
+            Self::Torus {
+                major, minor, sign, ..
+            } => {
+                let tube = minor + sign * by;
+                minor > r + tol && tube > tol && tube < major - tol
+            }
+        }
+    }
+
+    fn offset(self, d: f64) -> Self {
+        match self {
+            Self::Quadric(q) => Self::Quadric(q.offset(d)),
+            Self::Torus {
+                o,
+                z,
+                major,
+                minor,
+                sign,
+            } => Self::Torus {
+                o,
+                z,
+                major,
+                minor: minor + sign * d,
+                sign,
+            },
+        }
+    }
+
+    /// The implicit form at `x`, and its gradient: a torus's
+    /// `(|w|^2 + R^2 - rho^2)^2 - 4 R^2 (|w|^2 - h^2)`, positive out of the tube.
+    fn form<T: Ring>(&self, x: [T; 3]) -> (T, [T; 3]) {
+        match *self {
+            Self::Quadric(q) => q.form(x),
+            Self::Torus {
+                o, z, major, minor, ..
+            } => {
+                let w = [
+                    x[0] - T::lift(o.x),
+                    x[1] - T::lift(o.y),
+                    x[2] - T::lift(o.z),
+                ];
+                let z = [T::lift(z.x), T::lift(z.y), T::lift(z.z)];
+                let dot = |a: [T; 3], b: [T; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                let (q, h) = (dot(w, w), dot(w, z));
+                let rr = T::lift(major * major);
+                let s = q + rr - T::lift(minor * minor);
+                let four = T::lift(4.0);
+                let eight = T::lift(8.0);
+                let g = |i: usize| match (w.get(i), z.get(i)) {
+                    (Some(&w), Some(&z)) => four * s * w - eight * rr * (w - h * z),
+                    _ => T::lift(f64::NAN),
+                };
+                (s * s - four * rr * (q - h * h), [g(0), g(1), g(2)])
+            }
+        }
+    }
+
+    /// The unit normal of the surface through `x` of the same form; `None` where the form has
+    /// no gradient (a torus's circle).
+    fn normal(&self, x: Vec3) -> Option<Vec3> {
+        match *self {
+            Self::Quadric(q) => q.normal(x),
+            Self::Torus { sign, .. } => {
+                let (_, [x, y, z]) = self.form([x.x, x.y, x.z]);
+                Some(Vec3::new(x, y, z).normalized()?.as_vec() * sign)
+            }
+        }
+    }
+}
+
 /// The point where the three surfaces meet by the origin, the corner's vertex (module docs).
 fn centre(of: &[Quadric; 3]) -> Option<Vec3> {
     let planes = of.iter().filter_map(|q| match *q {
@@ -302,7 +434,7 @@ fn centre(of: &[Quadric; 3]) -> Option<Vec3> {
     });
     let planes: Vec<(Vec3, f64)> = planes.collect();
     let &[(n0, h0), (n1, h1), ..] = planes.as_slice() else {
-        return proved(of);
+        return proved(&of.map(Support::Quadric));
     };
     // the two planes' line, from its point nearest the origin
     let d = n0.cross(n1).normalized()?.as_vec();
@@ -343,9 +475,9 @@ fn centre(of: &[Quadric; 3]) -> Option<Vec3> {
 }
 
 /// [`centre`] by Newton's method from the origin, where Krawczyk's test proves the root.
-fn proved(of: &[Quadric; 3]) -> Option<Vec3> {
+fn proved(of: &[Support; 3]) -> Option<Vec3> {
     // the three values, and the columns of their gradients' matrix
-    fn system<T: Ring>(of: &[Quadric; 3], x: [T; 3]) -> ([T; 3], [[T; 3]; 3]) {
+    fn system<T: Ring>(of: &[Support; 3], x: [T; 3]) -> ([T; 3], [[T; 3]; 3]) {
         let [(f0, g0), (f1, g1), (f2, g2)] = [of[0].form(x), of[1].form(x), of[2].form(x)];
         (
             [f0, f1, f2],
