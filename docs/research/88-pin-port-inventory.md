@@ -26559,7 +26559,8 @@ Owed:
 - Spikes well past a horn (1.3/2.0) at 1e4 from the origin build with a sampled surface
   health finding: a crease at the form's `u` quarter knot, read at the apex where the `u`
   tangents are rounding noise. That health test is the pin's test 4; the fix belongs to
-  surface health. The test runs those spikes at the pin's first two centres.
+  surface health (PF1069). The test runs those spikes at the pin's first two centres.
+- The quarter-line band above is un-ignored by io slice 20 (PF1068).
 
 Tests (tp_step):
 - Added `a_spindle_torus_spike_is_its_apple_up_to_the_apex`. It ports the pin's
@@ -26586,6 +26587,47 @@ Tests changed:
 
 Cost: none for other faces. A face on a spindle reads its loops before its surface and tries
 O(edges) closed-form side tests.
+
+## io port slice 20 as built (a NURBS band's seam on the form's start line, PF1068)
+
+The pin seams a band on a closed spline (`band_seam`, `Kind::Iso`) on the spline's own
+boundary column. Both loops start there (`seam_start`): at a vertex within the tolerance of
+the line, else split where they cross it. scx seamed every band from a vertex of the first
+loop, so on a NURBS face a loop whose vertex is off the form's start line kept a use running
+across the period's end of the form. The pcurve fit of such a use misses
+(`fit_pcurve_missed`). Slice 19's spindle band, with its vertices at 0.5 and 0.3 rad, waited
+`step_waits_pcurve_fit` this way.
+
+`Assembler::band` now tries the form's start line in the winding direction first, on a NURBS
+face (`band_at_line`):
+1. `on_line` finds each loop's point on the line. It takes a use's vertex whose foot is
+   within reach of the line: the zone, or the vertex's own distance off the surface, at most
+   `MAX_TOLERANCE`, as slice 15 reads a vertex on a seam line (the pin's tolerance). Failing
+   that, it takes the loop's first crossing of the line: closed form where the use has one,
+   else the bisection on feet (`foot_crossing`).
+2. The span along the face's side and the `blocked` test are the band's own. A loop that
+   misses the line, or another loop on it, falls through to the vertex-first search, with
+   nothing split.
+3. Only then is each loop split where it has no vertex (`vertex_at`, an end within rounding
+   of the parameter taken as is).
+
+The pin's `Kind::Revolved` quarter-line branch has no scx counterpart: a
+`SURFACE_OF_REVOLUTION` face is procedural and waits.
+
+Departure: none. The reach for a vertex on the line is the one slice 15 ported, not a new
+constant.
+
+Tests:
+- `tp_step` `a_band_round_a_spindle_torus_is_its_apple_band` (pin
+  `a_band_round_a_spindle_torus_gets_its_seam_on_a_quarter_line`) is un-ignored. It builds
+  with no findings, its volume within 1e-9 of closed form.
+- `a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire` caught a first
+  cut that read a vertex on the line within the zone only: the split left an edge shorter
+  than its accuracy. The vertex's own distance off the surface, as the pin reads it, keeps
+  that vertex.
+
+Cost: on a NURBS band only, one more crossing search per loop (the samples the lift already
+made), before the vertex search it replaces where it succeeds.
 ## ssi PF1062 as built (2026-12-05): a turn run past by its ends' rounding is the turn
 
 A cone drafted 3 degrees and a boss cylinder r 2.4 on a parallel axis (offset's PF737, about 1.7 mm apart) were refused: `Unresolved` over the boss's whole box. The boss's `u` range, a face's, is `[-5.3e-15, 15.07964473723103]`, 2.84e-14 (8.5 ulps of the turn) longer than `2 pi r`. `Arcs::fits` let a range past a turn by `4 eps (max |end| + turn)` only (2.68e-14 here), so `Cylinder::to_nurbs` refused it (`OutsideDomain`); the survey kept the whole cylinder as one cell, and the field path refused it at `Net::of`.
