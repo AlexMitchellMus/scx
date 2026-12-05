@@ -1996,7 +1996,7 @@ fn ready(
     let ahead = [0, 1].map(|end| {
         let kind = kinds.get(end).copied().flatten();
         let v = match ends.get(end) {
-            Some(EndAt::Cut(..) | EndAt::OnPlane(..)) => {
+            Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..)) => {
                 return matches!(kind, Some(CornerKind::End(_)));
             }
             Some(&EndAt::Cuts(v, _)) => v,
@@ -2096,8 +2096,17 @@ fn build_face(
     // built once, over the run as far as the pin's trace reaches
     let (mut run_ahead, mut wide) = (run.clone(), along);
     for (end, on) in ahead.into_iter().enumerate() {
-        if on && let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        if !on {
+            continue;
+        }
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
             (run_ahead, wide) = (r, over);
+        } else if matches!(ends.get(end), Some(EndAt::Square(..))) {
+            // a smooth vertex's cap whose rails cross its plane apart (row `PF973`): its cut
+            // bows past the rails' ends, and the run's spans already run on past them (a run
+            // on the centre curve, row `PF1087`): the net covers them as far as the pin's
+            // extension, half the run's span, as `run_on` would march it
+            wide = spans_on(run, wide, along, end);
         }
     }
     // a lens end (row PF997) is the run's own end at the join the trace ran on to: the face
@@ -2211,6 +2220,27 @@ fn run_on(
         };
         Some((on, over.unwrap_or(wide)))
     }))
+}
+
+/// `wide` run on at `end` over `run`'s own spans past it, by at most half of `along` (the
+/// pin's `surface_extension_factor`, as [`crate::trace::past_end`] marches it).
+fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
+    let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+        return wide;
+    };
+    let most = 0.5 * along.length();
+    let over = if end == 0 {
+        Extent1d::new(
+            first.t()[0].max(along.min() - most).min(wide.min()),
+            wide.max(),
+        )
+    } else {
+        Extent1d::new(
+            wide.min(),
+            last.t()[1].min(along.max() + most).max(wide.max()),
+        )
+    };
+    over.unwrap_or(wide)
 }
 
 struct Ctx<'a> {
@@ -3089,7 +3119,12 @@ impl Ctx<'_> {
         let p = [rail_end(r0, end), rail_end(r1, end)];
         let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
         let [a, b] = p.map(|q| ((q - o).dot(x), (q - o).dot(y)));
-        let reach = self.rib_reach();
+        // the cut between rail ends that cross the plane far apart bows out of the box the
+        // two ends span (row `PF1087`: a round on the centre curve whose rail on a convex
+        // round crosses the End's plane well back): the box reaches the chord's length past
+        // them, which holds the cut of a section no wider than its chord
+        let [p0, p1] = p;
+        let reach = self.rib_reach().max((p1 - p0).length());
         let raw = Extent2d::from_bounds(
             a.0.min(b.0) - reach,
             a.1.min(b.1) - reach,

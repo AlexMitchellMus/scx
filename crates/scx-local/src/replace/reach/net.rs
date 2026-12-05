@@ -38,9 +38,12 @@ use scx_algo::krawczyk::{Invert, krawczyk, newton};
 use scx_num::interval::Ivl;
 use scx_num::jet::norm;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_ssi::general::axial::{Axial, on_nappe, value_and_gradient};
 use scx_surface::Surface;
+
+use super::bound::{Tangent, plane_distance};
 
 /// A point or vector enclosed.
 pub(super) type I3 = Vec3<Ivl>;
@@ -239,10 +242,16 @@ impl<'s> Net<'s> {
         out
     }
 
-    /// The point and first partials at `(u, v)` as numbers (Newton's steps only).
+    /// The point and first partials at `(u, v)` as numbers (Newton's steps only): the
+    /// surface's own jet, which continues the end pieces past an open end and takes a
+    /// closed direction home by whole periods, as [`Net::jet`] does.
     fn at(&self, u: f64, v: f64) -> Option<(Vec3, Vec3, Vec3)> {
-        let j = self.jet(Ivl::from(u), Ivl::from(v))?;
-        let (p, su, sv) = (middle(j.p), middle(j.su), middle(j.sv));
+        let j = self.n.jet::<1>([u, v], [Approach::Above; 2]).ok()?;
+        let (p, su, sv) = (
+            Vec3::from(j.point()),
+            Vec3::from(j.get(1, 0)?),
+            Vec3::from(j.get(0, 1)?),
+        );
         let finite = |a: Vec3| a.x.is_finite() && a.y.is_finite() && a.z.is_finite();
         (finite(p) && finite(su) && finite(sv)).then_some((p, su, sv))
     }
@@ -518,6 +527,441 @@ pub(super) fn section_quadric_meets(
     let least = (at_root.p - mid.p).map(|x| Ivl::from(x.mig()));
     let lower = norm(array(least)).lo;
     upper.is_finite().then_some((upper, lower))
+}
+
+/// Grid points along a row that start Newton's steps on it (the pin's `GUESS_GRID`).
+const GUESS_GRID: u32 = 8;
+
+/// The root of the one equation `F(t) = 0` by Newton's steps from `start` (`at` gives `F`
+/// and `F'`): a start for Krawczyk's box only.
+fn newton1(start: f64, at: impl Fn(f64) -> Option<(f64, f64)>) -> Option<f64> {
+    let mut t = start;
+    let mut last = f64::INFINITY;
+    for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
+        let (f, d) = at(t)?;
+        let step = f / d;
+        if !step.is_finite() {
+            return None;
+        }
+        #[allow(clippy::float_cmp)] // a step that changes nothing
+        let settled = step == 0.0;
+        if settled || step.abs() >= last {
+            return Some(t);
+        }
+        t -= step;
+        last = step.abs();
+    }
+    t.is_finite().then_some(t)
+}
+
+impl Net<'_> {
+    /// The row of `side` (u = u0, u = u1, v = v0, v = v1) as its fixed parameter, whether
+    /// it runs along u, and its parameter range.
+    fn row(&self, side: usize) -> Option<(f64, bool, (f64, f64))> {
+        let d = self.n.domain();
+        let (u, v) = (d.x_interval(), d.y_interval());
+        let ((u0, u1), (v0, v1)) = ((u.min(), u.max()), (v.min(), v.max()));
+        Some(match side {
+            0 => (u0, false, (v0, v1)),
+            1 => (u1, false, (v0, v1)),
+            2 => (v0, true, (u0, u1)),
+            3 => (v1, true, (u0, u1)),
+            _ => return None,
+        })
+    }
+
+    /// The point and partial along the row of `side` at `t`, as numbers.
+    fn on_row(&self, fixed: f64, along_u: bool, t: f64) -> Option<(Vec3, Vec3)> {
+        let (x, su, sv) = if along_u {
+            self.at(t, fixed)?
+        } else {
+            self.at(fixed, t)?
+        };
+        Some((x, if along_u { su } else { sv }))
+    }
+
+    /// The point and partial along the row of `side` over `t`, enclosed.
+    fn row_jet(&self, fixed: f64, along_u: bool, t: Ivl) -> Option<(I3, I3)> {
+        let j = if along_u {
+            self.jet(t, Ivl::from(fixed))?
+        } else {
+            self.jet(Ivl::from(fixed), t)?
+        };
+        Some((j.p, if along_u { j.su } else { j.sv }))
+    }
+
+    /// The sides whose boundary row lies on `plane` within `tol`: every control point of
+    /// the row within `tol` of it (`bound::plane_distance`, certified), the weights all
+    /// positive, so the row, in their convex hull, is too (the pin's `rows_on`).
+    fn rows_on(&self, plane: Tangent, tol: f64) -> Vec<usize> {
+        if self
+            .n
+            .weights()
+            .is_some_and(|w| !w.points().iter().all(|&x| x > 0.0))
+        {
+            return Vec::new();
+        }
+        let points = self.n.points();
+        let (nu, nv) = (points.nrows(), points.ncols());
+        let on = |i: usize, j: usize| {
+            points
+                .get(i, j)
+                .is_some_and(|&[x, y, z]| plane_distance(Vec3::new(x, y, z), plane) <= tol)
+        };
+        let (lu, lv) = (nu.saturating_sub(1), nv.saturating_sub(1));
+        [
+            (0..nv).all(|j| on(0, j)),
+            (0..nv).all(|j| on(lu, j)),
+            (0..nu).all(|i| on(i, 0)),
+            (0..nu).all(|i| on(i, lv)),
+        ]
+        .iter()
+        .enumerate()
+        .filter_map(|(side, &yes)| yes.then_some(side))
+        .collect()
+    }
+
+    /// An upper bound on the distance from `p` of the row of `side` over its range: the
+    /// enclosed distance of one point of it, from the grid point nearest `p` by Newton's
+    /// steps (any point of the row bounds it from above; the pin's `row_near`).
+    fn row_near(&self, side: usize, p: Vec3) -> Option<f64> {
+        let (fixed, along_u, (r0, r1)) = self.row(side)?;
+        let mut best: Option<(f64, f64)> = None;
+        for i in 0..=GUESS_GRID {
+            let t = r0 + (r1 - r0) * f64::from(i) / f64::from(GUESS_GRID);
+            if let Some((x, _)) = self.on_row(fixed, along_u, t) {
+                let d = (x - p).length();
+                if d.is_finite() && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, t));
+                }
+            }
+        }
+        let (_, mut t) = best?;
+        for _ in 0..scx_algo::krawczyk::NEWTON_STEPS {
+            let (x, d) = self.on_row(fixed, along_u, t)?;
+            let dd = d.dot(d);
+            if !(dd.is_finite() && dd > 0.0) {
+                break;
+            }
+            let next = (t - (x - p).dot(d) / dd).clamp(r0, r1);
+            #[allow(clippy::float_cmp)] // a step that changes nothing
+            let settled = next == t;
+            t = next;
+            if settled {
+                break;
+            }
+        }
+        let (x, _) = self.row_jet(fixed, along_u, Ivl::from(t))?;
+        Some(length_bound(x - point(p)))
+    }
+
+    /// The sides whose boundary row lies on `plane` within `tol` and passes `p` within it:
+    /// that row is where the plane meets the net at the vertex (the pin's `rows_through`).
+    pub(super) fn rows_through(&self, plane: Tangent, tol: f64, p: Vec3) -> Vec<usize> {
+        self.rows_on(plane, tol)
+            .into_iter()
+            .filter(|&side| self.row_near(side, p).is_some_and(|d| d <= tol))
+            .collect()
+    }
+
+    /// Where the boundary row of `side`, continued past the box, crosses `plane`: an upper
+    /// bound on the distance from `p` of a crossing proved by Krawczyk's test on
+    /// `n . (G - o) = 0` along the row, or `None` (the pin's `row_meets`). Newton starts at
+    /// the row's grid point nearest the plane (the point nearest the vertex may be where
+    /// the row is tangent to the plane).
+    pub(super) fn row_meets(&self, side: usize, plane: Tangent, p: Vec3) -> Option<f64> {
+        let (fixed, along_u, (r0, r1)) = self.row(side)?;
+        let (o, n) = (plane.point, plane.normal);
+        let at = |t: f64| {
+            self.on_row(fixed, along_u, t)
+                .map(|(x, d)| ((x - o).dot(n), n.dot(d)))
+        };
+        let mut start: Option<(f64, f64)> = None;
+        for i in 0..=GUESS_GRID {
+            let t = r0 + (r1 - r0) * f64::from(i) / f64::from(GUESS_GRID);
+            if let Some((f, _)) = at(t) {
+                let d = f.abs();
+                if d.is_finite() && start.is_none_or(|(b, _)| d < b) {
+                    start = Some((d, t));
+                }
+            }
+        }
+        let root = newton1(start?.1, at)?;
+        let (_, a) = at(root)?;
+        let c = [[1.0 / a]];
+        if !c[0][0].is_finite() {
+            return None;
+        }
+        let (pn, po) = (point(n), point(o));
+        let value = |y: [Ivl; 1]| -> Result<Option<[Ivl; 1]>, Infallible> {
+            Ok(self
+                .row_jet(fixed, along_u, y[0])
+                .map(|(x, _)| [pn.dot(x - po)]))
+        };
+        let jacobian = |y: [Ivl; 1]| -> Result<Option<[[Ivl; 1]; 1]>, Infallible> {
+            Ok(self
+                .row_jet(fixed, along_u, y[0])
+                .map(|(_, d)| [[pn.dot(d)]]))
+        };
+        let [t] = sure(krawczyk([root], c, value, jacobian))?;
+        let (x, _) = self.row_jet(fixed, along_u, t)?;
+        Some(length_bound(x - point(p)))
+    }
+}
+
+/// How three surfaces stand at a corner (the pin's `CornerMeeting`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Corner {
+    /// They meet within this distance of the vertex.
+    Within(f64),
+    /// They meet in no one point near it (planes parallel within the tangent angle, or
+    /// parallel quadrics): the edges' meetings stand.
+    Nowhere,
+}
+
+/// The line `x0 + tau u` (`u` a unit vector) where the planes `a` and `b` meet, `x0` the
+/// point of it nearest `p` and `foot2` its squared distance (the pin's `planes_line` and
+/// `line_of`): `x0 = p + alpha na + beta nb`, `alpha |na|^2 + beta c = ha`, `alpha c +
+/// beta |nb|^2 = hb`, `c = na . nb`, `h` each plane's height over `p`, the determinant
+/// `|na x nb|^2`. `None` where the planes are within `sine` of parallel or the determinant
+/// is not proved apart from zero.
+pub(super) fn planes_line(p: Vec3, a: Tangent, b: Tangent, sine: f64) -> Option<(I3, Ivl, I3)> {
+    let pv = point(p);
+    let (na, nb) = (point(a.normal), point(b.normal));
+    let ha = (point(a.point) - pv).dot(na);
+    let hb = (point(b.point) - pv).dot(nb);
+    let (aa, bb, c) = (na.dot(na), nb.dot(nb), na.dot(nb));
+    let d = na.cross(nb);
+    let det = d.dot(d);
+    let parallel = det.lo <= (sine * sine).max(1e-12) * aa.hi * bb.hi;
+    if parallel || !det.lo.is_finite() || det.lo <= 0.0 {
+        return None;
+    }
+    let alpha = (ha * bb - c * hb) / det;
+    let beta = (hb * aa - c * ha) / det;
+    let off = na * alpha + nb * beta;
+    Some((pv + off, off.dot(off), d * (Ivl::from(1.0) / det.sqrt())))
+}
+
+/// Where the planes `a` and `b` and the net meet at the vertex `p` (the pin's
+/// `corner_with_net`): where a boundary row of the net lies on one plane and passes the
+/// vertex, each within `tol` ([`Net::rows_through`]), the corner is where it crosses the
+/// other plane ([`Net::row_meets`]: the planes' line may run along the net there); else
+/// where the planes' line meets the net ([`line_meets_piece`] on a piece of no width),
+/// Newton from `foot`, the vertex's parameters on the net. `None` where not proved.
+pub(super) fn corner_with_net(
+    p: Vec3,
+    a: Tangent,
+    b: Tangent,
+    n: &Net<'_>,
+    sine: f64,
+    tol: f64,
+    foot: [f64; 2],
+) -> Option<Corner> {
+    let through = n
+        .rows_through(a, tol, p)
+        .into_iter()
+        .map(|side| (side, b))
+        .chain(n.rows_through(b, tol, p).into_iter().map(|side| (side, a)))
+        .next();
+    if let Some((side, other)) = through {
+        return n
+            .row_meets(side, other, p)
+            .filter(|r| r.is_finite())
+            .map(Corner::Within);
+    }
+    let Some((x0, foot2, u)) = planes_line(p, a, b, sine) else {
+        return Some(Corner::Nowhere);
+    };
+    let zero = point(Vec3::ZERO);
+    let piece = LinePiece {
+        x0_mid: x0,
+        u_mid: u,
+        x0_over: x0,
+        dx0_over: zero,
+        u_over: u,
+        du_over: zero,
+        mid_x0: middle(x0),
+        mid_u: middle(u),
+        mid_dx0: Vec3::ZERO,
+        mid_du: Vec3::ZERO,
+        dt: Ivl::from(0.0),
+    };
+    let (tau, _) = line_meets_piece(n, &piece, &mut Guess::from(foot))?;
+    // `|u|` enclosed about 1, as on an edge
+    let along = Ivl::from(tau.mag()) * Ivl::from(length_bound(u));
+    let reach = (Ivl::from(foot2.hi.max(0.0)) + along * along).sqrt().hi;
+    reach.is_finite().then_some(Corner::Within(reach))
+}
+
+/// Where the plane `plane`, the quadric `q` and the net meet near the vertex `p`: an upper
+/// bound on the distance from `p` of a meeting proved by Krawczyk's test on
+/// `n . (N(u, v) - o) = 0`, `Q(N(u, v)) = 0` on the quadric's own nappe, Newton from
+/// `start`, the vertex's parameters on the net; `None` where not proved (the pin's
+/// `plane_quadric_and_net_meet`).
+pub(super) fn plane_quadric_and_net_meet(
+    net: &Net<'_>,
+    q: &Axial,
+    plane: Tangent,
+    p: Vec3,
+    start: [f64; 2],
+) -> Option<f64> {
+    let (o, n) = (plane.point, plane.normal);
+    let grad = |x: I3| value_and_gradient(q, array(x)).map(|(f, g)| (f, Vec3::from(g)));
+    let at = |y: [f64; 2]| -> Result<scx_algo::krawczyk::Linearised<2>, Infallible> {
+        let [u, v] = y;
+        let Some((x, su, sv)) = net.at(u, v) else {
+            return Ok(None);
+        };
+        let Some((f, g)) = grad(point(x)) else {
+            return Ok(None);
+        };
+        let g = middle(g);
+        Ok(Some((
+            [(x - o).dot(n), f.mid()],
+            [[n.dot(su), g.dot(su)], [n.dot(sv), g.dot(sv)]],
+        )))
+    };
+    let root = sure(newton(start, at))?;
+    let (_, j) = sure(at(root))?;
+    let c = j.inverse_of_columns()?;
+    let (pn, po) = (point(n), point(o));
+    let value = |y: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, Infallible> {
+        let [u, v] = y;
+        Ok(net
+            .jet(u, v)
+            .and_then(|jet| grad(jet.p).map(|(f, _)| [pn.dot(jet.p - po), f])))
+    };
+    let jacobian = |y: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, Infallible> {
+        let [u, v] = y;
+        Ok(net.jet(u, v).and_then(|jet| {
+            grad(jet.p).map(|(_, g)| {
+                [
+                    [pn.dot(jet.su), g.dot(jet.su)],
+                    [pn.dot(jet.sv), g.dot(jet.sv)],
+                ]
+            })
+        }))
+    };
+    let [u, v] = sure(krawczyk(root, c, value, jacobian))?;
+    let jet = net.jet(u, v)?;
+    on_nappe(q, array(jet.p)).then(|| length_bound(jet.p - point(p)))
+}
+
+/// Where the quadrics `a` and `b` and the net meet near the vertex `p`: an upper bound on
+/// the distance from `p` of a meeting proved by Krawczyk's test on `A(N(u, v)) = 0`,
+/// `B(N(u, v)) = 0` on both quadrics' own nappes, Newton from `start`, the vertex's
+/// parameters on the net; `None` where not proved (the pin's `quadrics_and_net_meet`).
+pub(super) fn quadrics_and_net_meet(
+    net: &Net<'_>,
+    a: &Axial,
+    b: &Axial,
+    p: Vec3,
+    start: [f64; 2],
+) -> Option<f64> {
+    let both = |x: I3| {
+        let one = |q: &Axial| value_and_gradient(q, array(x)).map(|(f, g)| (f, Vec3::from(g)));
+        one(a).zip(one(b))
+    };
+    let at = |y: [f64; 2]| -> Result<scx_algo::krawczyk::Linearised<2>, Infallible> {
+        let [u, v] = y;
+        let Some((x, su, sv)) = net.at(u, v) else {
+            return Ok(None);
+        };
+        let Some(((fa, ga), (fb, gb))) = both(point(x)) else {
+            return Ok(None);
+        };
+        let (ga, gb) = (middle(ga), middle(gb));
+        Ok(Some((
+            [fa.mid(), fb.mid()],
+            [[ga.dot(su), gb.dot(su)], [ga.dot(sv), gb.dot(sv)]],
+        )))
+    };
+    let root = sure(newton(start, at))?;
+    let (_, j) = sure(at(root))?;
+    let c = j.inverse_of_columns()?;
+    let value = |y: [Ivl; 2]| -> Result<Option<[Ivl; 2]>, Infallible> {
+        let [u, v] = y;
+        Ok(net
+            .jet(u, v)
+            .and_then(|jet| both(jet.p).map(|((fa, _), (fb, _))| [fa, fb])))
+    };
+    let jacobian = |y: [Ivl; 2]| -> Result<Option<[[Ivl; 2]; 2]>, Infallible> {
+        let [u, v] = y;
+        Ok(net.jet(u, v).and_then(|jet| {
+            both(jet.p).map(|((_, ga), (_, gb))| {
+                [
+                    [ga.dot(jet.su), gb.dot(jet.su)],
+                    [ga.dot(jet.sv), gb.dot(jet.sv)],
+                ]
+            })
+        }))
+    };
+    let [u, v] = sure(krawczyk(root, c, value, jacobian))?;
+    let jet = net.jet(u, v)?;
+    let on = on_nappe(a, array(jet.p)) && on_nappe(b, array(jet.p));
+    on.then(|| length_bound(jet.p - point(p)))
+}
+
+/// Where the plane `plane` and the nets `a` and `b` meet near the vertex `p`: an upper
+/// bound on the distance from `p` of a meeting proved by Krawczyk's test on
+/// `A(ua, va) - B(ub, vb) = 0`, `n . (A - o) = 0`, Newton from the vertex's parameters on
+/// each net; `None` where not proved (the pin's `plane_and_nets_meet`).
+pub(super) fn plane_and_nets_meet(
+    a: &Net<'_>,
+    b: &Net<'_>,
+    plane: Tangent,
+    p: Vec3,
+    starts: [[f64; 2]; 2],
+) -> Option<f64> {
+    let (o, n) = (plane.point, plane.normal);
+    let at = |y: [f64; 4]| -> Result<scx_algo::krawczyk::Linearised<4>, Infallible> {
+        let [ua, va, ub, vb] = y;
+        let (Some((pa, au, av)), Some((pb, bu, bv))) = (a.at(ua, va), b.at(ub, vb)) else {
+            return Ok(None);
+        };
+        let d = pa - pb;
+        let col = |s: Vec3| [s.x, s.y, s.z, n.dot(s)];
+        Ok(Some((
+            [d.x, d.y, d.z, (pa - o).dot(n)],
+            [
+                col(au),
+                col(av),
+                [-bu.x, -bu.y, -bu.z, 0.0],
+                [-bv.x, -bv.y, -bv.z, 0.0],
+            ],
+        )))
+    };
+    let [[ua, va], [ub, vb]] = starts;
+    let root = sure(newton([ua, va, ub, vb], at))?;
+    let (_, j) = sure(at(root))?;
+    let c = j.inverse_of_columns()?;
+    let (pn, po) = (point(n), point(o));
+    let jets = |y: [Ivl; 4]| {
+        let [ua, va, ub, vb] = y;
+        a.jet(ua, va).zip(b.jet(ub, vb))
+    };
+    let value = |y: [Ivl; 4]| -> Result<Option<[Ivl; 4]>, Infallible> {
+        Ok(jets(y).map(|(ja, jb)| {
+            let d = ja.p - jb.p;
+            [d.x, d.y, d.z, pn.dot(ja.p - po)]
+        }))
+    };
+    let jacobian = |y: [Ivl; 4]| -> Result<Option<[[Ivl; 4]; 4]>, Infallible> {
+        let zero = Ivl::from(0.0);
+        Ok(jets(y).map(|(ja, jb)| {
+            let col = |s: I3, h: Ivl| [s.x, s.y, s.z, h];
+            [
+                col(ja.su, pn.dot(ja.su)),
+                col(ja.sv, pn.dot(ja.sv)),
+                col(scale(jb.su, Ivl::from(-1.0)), zero),
+                col(scale(jb.sv, Ivl::from(-1.0)), zero),
+            ]
+        }))
+    };
+    let [ua, va, _, _] = sure(krawczyk(root, c, value, jacobian))?;
+    let jet = a.jet(ua, va)?;
+    Some(length_bound(jet.p - point(p)))
 }
 
 #[cfg(test)]

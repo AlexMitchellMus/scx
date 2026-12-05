@@ -16,9 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn b27() -> Brep {
@@ -153,63 +151,87 @@ fn every_ball_on_the_r3_round_lies_past_the_end_at_or_above_the_cutoff() {
     assert!(past(centre(rc - B27_FIT_MARGIN, PI / 2.0)) < 0.0);
 }
 
-/// A radius part of whose round lies between the edge's ends is not refused as rolling past
-/// an end: the size the refusal names, 1.94, 1.9 and 1.7 (the pin's
-/// `the_size_the_past_an_end_refusal_names_builds` and
-/// `a_round_partly_between_the_ends_is_not_refused_past_an_end`, which build each; here the
-/// trace does not yet build them).
-#[test]
-fn a_round_partly_between_the_ends_is_not_refused_past_an_end() {
+/// Edge 28 of `b27` rounded at each `(r, volume)`: built, a valid solid (the full check
+/// finds nothing wrong), smaller than the input, and of the volume the pin builds within
+/// `1e-3` (the pin's `blend_ordered` of edge 28 alone, measured on the pin at 1e-9 relative
+/// accuracy: its tests assert only valid and smaller, and the rails on their faces).
+#[expect(
+    clippy::panic,
+    reason = "a test helper: a refusal fails the test, naming the radius"
+)]
+fn builds_as_the_pin(sizes: &[(f64, f64)]) {
     let b = b27();
-    for r in [b27_edge_28_cutoff() - B27_FIT_MARGIN, 1.94, 1.9, 1.7] {
-        assert!(r < b27_edge_28_cutoff());
-        let why = refusal(&b, r);
-        assert!(
-            !matches!(
-                why,
-                Some(TraceError::RollsPastEnd { .. } | TraceError::OffsetCollapses { .. })
-            ),
-            "r {r}: {why:?}"
-        );
+    let before = volume(&b);
+    for &(r, pin) in sizes {
+        let made = round(&b, edge_28(&b), r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let report = scx_check::check(&made, &mut cx, scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        assert!(report.list.is_empty(), "r {r}: {:?}", report.list);
+        let after = volume(&made);
+        assert!(after > 0.0 && after < before, "r {r}: {after} of {before}");
+        assert!((after - pin).abs() <= 1e-3, "r {r}: {after}, the pin {pin}");
     }
 }
 
-/// Row `PF1087` (c) and (b): below the cutoff, edge 28's middle plane holds no ball at the
-/// sizes 1.9 and 1.7 (its planes fold over the link: the balls lie only in planes nearer its
-/// ends), and at the size named and 1.94 the first station is not proved there either. The
-/// run starts on the centre curve instead, as the pin traces it from its end sections: none
-/// of these is refused for want of a first station, and none stalls. On the centre curve the
-/// ball rolls over the R3 round's far tangent edge (x = 3, z = 7.5) onto the plane z = 7.5
-/// part way along, which the pin builds by splitting the run there (`ProcessRollOver`); that
-/// split is not built here, and each is refused by name before the march: the roll-on over
-/// that edge onto that plane.
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Row `PF1087`: the size the past-an-end refusal names, and 1.94, build (the pin's test of
+/// the same name). Below the cutoff the middle plane of the edge holds no ball, so the run
+/// starts on the centre curve; its rail on the R3 round crosses the End's plane at x = 0 some
+/// 60 degrees round the round, on the trace's extension back past the end, where the End's
+/// cap cuts it, and the ball rolls over the round's far tangent edge (x = 3, z = 7.5) onto
+/// the plane z = 7.5 part way along, which carries the round on to the other end (the pin's
+/// `ProcessRollOver`, the run split at the crossing).
 #[test]
-fn a_round_partly_between_the_ends_starts_where_a_section_is_proved() {
-    let b = b27();
-    let tangent = edge_at(&b, [3.0, 43.0, 7.5]);
-    for r in [b27_edge_28_cutoff() - B27_FIT_MARGIN, 1.94, 1.9, 1.7] {
-        match refusal(&b, r) {
-            Some(TraceError::RollOn {
-                edge,
-                boundary,
-                face,
-            }) => {
-                assert_eq!(edge, edge_28(&b), "r {r}");
-                assert_eq!(boundary, tangent, "r {r}: the seam x = 3, z = 7.5");
-                let beyond = b.face(face).unwrap();
-                let Surface::Plane(p) = beyond.surface() else {
-                    panic!("r {r}: {face:?} is no plane");
-                };
-                let n = p.normal(Point2::new(0.0, 0.0));
-                assert!((n.z.abs() - 1.0).abs() <= 1e-12, "r {r}: {n:?}");
-                assert!(
-                    b.edge(tangent).unwrap().fins().any(|f| f.face == face),
-                    "r {r}: {face:?} beyond the seam"
-                );
-            }
-            other => panic!("r {r}: {other:?}"),
-        }
-    }
+fn the_size_the_past_an_end_refusal_names_builds() {
+    builds_as_the_pin(&[
+        (b27_edge_28_cutoff() - B27_FIT_MARGIN, 5568.8798),
+        (1.94, 5568.8840),
+    ]);
+}
+
+/// A radius part of whose round lies between the edge's ends is not refused as rolling past
+/// an end, and builds (1.9 and 1.7, the pin's test of the same name).
+#[test]
+fn a_round_partly_between_the_ends_is_not_refused_past_an_end() {
+    builds_as_the_pin(&[(1.9, 5569.1279), (1.7, 5570.3406)]);
+}
+
+/// At 1.5 and 1.6 the middle station's foot on the R3 round lies past its tangent edge
+/// z = 7.5 (the ball there rests on the plane), while the section in the edge's plane at the
+/// end on x = 0 has both feet on their faces: the run starts there on the centre curve, as
+/// the pin traces it from its first section (`c3_trace_start`), and the End's cap is built
+/// (the pin's `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`;
+/// its volumes fall as the radius grows).
+#[test]
+fn a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap() {
+    builds_as_the_pin(&[(1.5, 5571.5301), (1.6, 5570.9393), (1.7, 5570.3406)]);
+}
+
+/// In the sliver between 1.945 and the cutoff the End's cap is built too (the pin's test of
+/// the same name).
+#[test]
+fn a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap() {
+    builds_as_the_pin(&[
+        (1.945, 5568.8535),
+        (1.948, 5568.8351),
+        (1.95, 5568.8230),
+        (1.9505, 5568.8199),
+    ]);
 }
 
 /// Row `PF1087` (a): at r 1.0 the middle has a section, and the march along the edge's
