@@ -556,11 +556,11 @@ pub(crate) fn crease(
                 InsertError::Unrolled {
                     why:
                         RollWhy::ConeWall {
-                            cause: Some(WallCause::Folds { t }),
+                            cause: Some(WallCause::Folds { t, centre }),
                             ..
                         },
                     ..
-                } => Some(*t),
+                } => Some((*t, *centre)),
                 _ => None,
             };
             return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
@@ -1817,24 +1817,25 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
         return RollWhy::Section;
     };
     let reach = 2.0 * at.setbacks[0].max(at.setbacks[1]) + at.offsets[0].max(at.offsets[1]);
-    if let Some(u) = folds(wall, bis, r.mm())
+    if let Some((u, centre)) = folds(wall, bis, r.mm())
         .into_iter()
         .flatten()
         .flatten()
-        .find(|&(u, least)| {
+        .find(|&(u, least, _)| {
             if least {
                 u > -reach
             } else {
                 u < wall.len + reach
             }
         })
-        .map(|(u, _)| u)
+        .map(|(u, _, centre)| (u, centre))
     {
         let [t0, t1] = wall.span;
         return RollWhy::ConeWall {
             face,
             cause: Some(WallCause::Folds {
                 t: t0 + (t1 - t0) * u / wall.len,
+                centre,
             }),
         };
     }
@@ -1843,14 +1844,15 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
 
 /// The stations along the edge of `wall` (from its start) where the centres of a ball of
 /// radius `r` fold back, each with whether it is the least station on its branch (no ball
-/// before it) or the greatest (none after). The ball lies toward `bis`, between the faces.
+/// before it) or the greatest (none after), and the ball's centre there. The ball lies
+/// toward `bis`, between the faces.
 ///
 /// In the offset plane, `c = c0 + u d + v e` (`d` the edge's direction, `e` square to it),
 /// the offset cone (`rho = r_off + k h`, radius at height `h` along the axis) is the conic
 /// `g(u, v) = |q|^2 - h^2 - (r_off + k h)^2 = 0`, `q = c - O`, on its nappe
 /// `r_off + k h > 0`. The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a
 /// quadratic in one unknown, solved in closed form. `None` where the conic has no such line.
-fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
+fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool, Point3)>; 2]> {
     let cone = &wall.cone;
     let frame = cone.frame();
     let z: Vec3 = frame.z().into();
@@ -1903,7 +1905,8 @@ fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
         // on the nappe the ball's cone offset lies on, and a true turn of the station there
         let on = r_off + k * (h0 + u * hd + v * he) > 0.0;
         let gu = a * u + b * v + dl;
-        (on && gu != 0.0).then_some((u, -c / gu > 0.0))
+        let centre = wall.start + np * (side(np) * r) + d * u + e * v;
+        (on && gu != 0.0).then_some((u, -c / gu > 0.0, centre))
     }))
 }
 
