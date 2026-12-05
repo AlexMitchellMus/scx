@@ -24863,6 +24863,25 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 
 No tests were removed.
 
+## nurbs port slice 19 as built
+
+The rails skin (`scx_nurbs_surface::skin::rails`; asked by the coordinator 12-05 after a
+check that no open surface-area branch touches it) reads the shared line helpers of slice 18: `closest` is
+`scx_nurbs::lines::lines_meet` with an error as `None` (as before), `colinear_3d` and
+`colinear_4d` are `on_segment` and `parallel_steps` on its homogeneous points; its private
+`distance_to_segment`, `ZCTL` and the vector helpers only they used are removed. The same
+arithmetic and the same tolerances: no result changes (scx-nurbs-surface tests pass unchanged).
+
+- Ledger: the notes of the 3 `geom` keys. Ruled 12-05 (coordinator): `crv_geom::Curve::closest_pt`
+  ported at `scx_nurbs::conic`'s private `closest` (the pin's Newton from a guess, for its one
+  caller `quintic_arc_tol`); `closest_pt_search` replaced (its best values on failure and
+  iteration limit have no caller; general projection is `scx_curve`'s certified invert);
+  `network::fit_direction` and `Mesh::grade` replaced (the across fits keep every curve exact
+  and fit only fields, free at the ends as the pin's; end derivatives, the G2 end floor and the
+  lean rule act only on refitted curves). The nurbs area's worklist is then empty.
+- Tests: none added or removed (the rails skin's own tests cover the calls).
+- Sampled: none. Solidcore bugs: none.
+
 ## record-small slice 12 reverted (12-05): the blend certificate keeps its own scaled norm
 
 Slice 12 moved `scx_surface::blend::{station,net}` onto `scx_algo::krawczyk::{scaled_contraction, radii_in}` with the weights as their reciprocals. The arithmetic is the same to better than 1e-9 in every value compared, but not to the bit: the boxes the feet's search tries differ in the last place, and `roll_over_narrow::a_lone_curved_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond` (blend-feet slice 16, which slice 12's CI never ran) has a probe at `t` = 3.37e-11 whose box edge is within rounding of a knot line of a support: with the old radii the box misses the line, with the new ones it meets it (`KnotLine`). (Seen by running the test on the old and new code, and the compared values agreeing but for the last place; the exact edge was not isolated.) The two call sites and `foot_scales`, `scaled_norm` and the radius closure are restored as they were before slice 12; the ledger rows `contraction_in` and `radii_in` are as before. Nothing in the algo crate changes. The duplicate of `scaled_contraction` in `station.rs` stays, with the reason here: a bit-for-bit move needs `scaled_contraction` to take the foot weights as they are (`d_i |x_i|`), not their reciprocals, and a certificate decision this close to a knot line is the blend area's to move.
