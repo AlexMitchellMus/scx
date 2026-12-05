@@ -32871,7 +32871,7 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
 - `scx_brep::boundary::SPLITS` goes from 6 to 10: up to 1024 pieces per part for a part whose box is not finite. A chart-inverse pcurve is enclosed only in pieces of less than a turn, and the 150-turn helix needs about 128 per part. A part enclosed at once does no more work.
 - R3 stays: the build splits no edge.
 
-**Cost.** COST4
+**Cost** (instructions:u, best of 3, one pinned P-core, release; main d91ddf73 against this slice, the brep change alone): assembly_extract x200 3.64168 G -> 3.64342 G (+0.05%), stepped_tapered_hole x40 1.05702 G -> 1.05731 G (+0.03%), tetra_disk x200 0.55830 G -> 0.55880 G (+0.09%), rod_doubled_edge x4 19.8167 G -> 19.8232 G (+0.03%). A first version allocated its halving stack on every step, which cost +0.3% to +0.6%; an unflagged step is now decided before anything is allocated. case-cost (fillets, blend_replay, booleans; 980 cases, main d91ddf73 against 00a53139): total 4844.0 G both sides, ratio 1.000, no case over threshold.
 
 **Tests.**
 - `scx-step/tests/tp_step.rs` (pin topology ports):
