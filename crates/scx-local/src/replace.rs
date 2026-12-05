@@ -96,6 +96,7 @@ use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curv
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+mod flip;
 mod nodes;
 mod reach;
 use crate::feet::Feet;
@@ -608,6 +609,7 @@ fn replace_core(
     for c in &caps {
         capping.push(cap::build(&mut draft, c)?);
     }
+    flip::build(&mut draft, &plan.reshape)?;
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
@@ -1031,6 +1033,8 @@ struct Plan {
     /// The collapsed edges (poles) the new surfaces leave off the body (research 80 `OF16`):
     /// removed with their uses.
     dropped: BTreeSet<EdgeId>,
+    /// The edges squeezed out or flipped ([`flip`]).
+    reshape: flip::Reshape,
 }
 
 /// How a moved vertex is placed.
@@ -1365,17 +1369,38 @@ impl Work<'_, '_> {
             };
             vertices.insert(v, p);
         }
+        // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
+        let reshape = self.reshape(&changed, &mut vertices)?;
+        let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         let mut faces: BTreeSet<FaceId> = self.new.keys().copied().collect();
         for &e in &touched {
             faces.extend(self.around(e)?);
-            if collapsed.contains(&e) {
+            if collapsed.contains(&e) || gone.contains(&e) {
                 continue;
             }
-            let new = self.edge(e, curves.get(&e), &vertices)?;
+            let old = body
+                .edge(e)
+                .ok_or_else(|| absent(e.into()))?
+                .geometry()
+                .ends;
+            let now = reshape.ends(e, old);
+            let new = if now == old {
+                self.edge(e, curves.get(&e), &vertices)?
+            } else {
+                // An edge rewired to another vertex is met at that vertex's place.
+                let mut at = vertices.clone();
+                for (o, n) in old.iter().zip(now) {
+                    if let Some(&p) = vertices.get(&n) {
+                        at.insert(*o, p);
+                    }
+                }
+                self.edge(e, curves.get(&e), &at)?
+            };
             edges.insert(e, new);
         }
+        dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
         }
@@ -1384,6 +1409,7 @@ impl Work<'_, '_> {
             edges,
             faces,
             dropped,
+            reshape,
         })
     }
 

@@ -26791,3 +26791,21 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+## offset-gaps port slice 1 as built (2026-12-05): an edge between planes whose new ends meet or cross (#1126)
+
+**Scope.** The pin's #1126 `edge_flip` and its closed edge (`squeeze_closed_edge`), from `step_gaps.rs`. A short wall drafted or offset past where its two plane sides converge: the wall's foot edge shortens to a point (squeezed out), and past it the edge turns over into one between the two sides. scx refused both `GapDoesNotClose` in `scx_local::replace`, for drafts and offsets, all-plane or not.
+
+**Built.** `scx_local::replace::flip`, read in `Work::plan` and built in `replace_core` after the caps, so every caller of `replace_faces` (offset, draft, move) gets it.
+- **Squeeze.** A changed edge between two planes whose new ends are within tolerance, and that was longer than tolerance before: its far end merges into the near one and the edge is dropped. A face its squeezes would leave with fewer than three edges keeps them (that face closes to nothing, the pin's `remove_closed_faces`, not built; the hollow plate of `ec3_matrix::past_an_edges_end_shell_offset_sweep` depends on this).
+- **Flip.** A changed edge between planes `w` and `a` whose new ends run backwards along it (by more than tolerance). Each end must have exactly one other edge on `w` and one on `a`, both shared with one third face, and the two third faces must be distinct planes. The new edge runs along the line of the two third faces (`scx_bodyq::planes_meeting`), from its meet with `w`'s plane to its meet with `a`'s plane: the edge at end 1 on `w` is rewired to end 0, the edge at end 0 on `a` to end 1, and the new straight edge is inserted into both third faces between the rewired pair. All closed form, as the pin's `three_planes`.
+- An end touched by two flips, or by a flip and a squeeze, keeps its edges (and refuses as before).
+
+**Route.** The pin does this in its offset executive's step-gap pass after the faces are moved; scx's replace already moves geometry only, so the same topology edit goes where scx's other small edits (`plan.dropped`, the PT16c caps) live. One implementation for draft and offset.
+
+**Tests**, new `scx-offset/tests/draft_edge_flip.rs`, ported from the pin's #1126 tests (drafts): the trapezoid prism's short wall drafted by `atan t` about the top, volume `12625/3` (t = 1/8) and `4500 - 125/(3t)` (t = 1/4, 1/2, 1), with the pin's face/edge/vertex counts and vertices, Solid. t = 1/4, 1/2 and 1 were refused `GapDoesNotClose` before. The curved-side case is still refused: scx refuses it `MissesWall` (the pin: `LoopGapUncertified`). Probed also with a blind hole drilled in the bottom (not all-plane, so through replace): exact.
+
+**Not built here.** `close_loop_gap`'s squeeze on curved straight edges, `remove_closed_faces`, `split_corner_vertices`' corner split (WR-657), step walls (WR-530, next slice), curved caps (#21215), curved corner splits (PF87).
+
+**Ledger.** `edge_flip` whole; `three_planes` and `common_vertex` replaced; `squeeze_closed_edge` partial.
+
+**Sampled.** None. **Solidcore bugs.** None.
