@@ -426,3 +426,31 @@ fn a_direction_on_a_closed_span_is_measured_by_the_part_kept() {
     let got = slack(&curve, 0.0, 0.5, 1e-6);
     assert!((got - 3e-6 / kept).abs() <= 1e-18, "{got}");
 }
+
+/// An edge whose small-angle window was left undecided ([`crate::faceface::FaceFace`]'s
+/// `undecided`, scx's own fallback PF1223) has the result owe `ScxRetry` on one of its
+/// pieces, once; with none noted, nothing owes it.
+#[test]
+fn an_undecided_window_is_recorded_owing_the_scx_retry() {
+    use scx_num::cert::Owed;
+    let doc = Document::default();
+    let (a, b) = (unit(doc), cuboid([0.5; 3], [1.5; 3], doc));
+    let ops = Operands { a: &a, b: &b };
+    let owing = |noted: bool| {
+        let mut budget = Budget::unlimited();
+        let mut i = run(&a, &b).unwrap();
+        let mut f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
+        let e = a.edges().next().unwrap().id();
+        if noted {
+            f.undecided.insert((Side::A, e));
+        }
+        let mut m = imprint(ops, &i, &f, doc, &mut budget, &Stop::new()).unwrap();
+        m.record_sampled();
+        m.draft
+            .edges()
+            .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ScxRetry))
+            .count()
+    };
+    assert_eq!(owing(false), 0);
+    assert_eq!(owing(true), 1);
+}

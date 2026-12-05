@@ -37923,6 +37923,24 @@ retries: none (the thin route's existing `kept` fold is not extended: a cap refu
 The horn split costs about 60 times the quadric ring-torus split, from the boolean's NURBS face pairs (as SD13 / PF1243). The pin's op was not measured: the pin has no horn-torus split case. None of the case-cost corpora reach `iso_tool`, so case-cost was not run.
 
 Sampled: none. Retries: none (the route is chosen from the surface's kind; the diff adds no fallback). Slow-downs: the newly built horn torus split, 44.5G for two splits, about 60x the quadric ring torus; the pin was not measured. Solidcore bugs: none.
+## retry-audit3 slice 1 as built (12-05): crossing_runs' undecided window recorded owing ScxRetry (PF1223)
+
+- `scx_boolean::faceface::crossing_runs` (PF1074's small-angle window): a gap search left
+  undecided (budget Exhausted, Precision) or not finite reads as an unproved window, and stage
+  2's reading of the crossing stands. No pin twin (the pin has no window search here), so it is
+  scx's own fallback, kept by ops-misc1 (For/Against in ops-misc1 slice 2). It carried only a
+  `// retry:` comment; Brett's rule (12-05) takes those out for the tag on the result.
+- Now the edge is noted in `FaceFace::undecided` (gathered as `Index::retried` is, behind the
+  stage's mutex), and stage 5 records `Owed::ScxRetry` once per such edge, on the first of its
+  draft pieces that owes nothing, or on the draft's first free edge where none is left
+  (`imprint::record_pair`, as a sampled face pair is). Like RD1 it stays on the imprint's own
+  per-piece record rather than the cx sink: the boolean's stages have no `cx`, and the record
+  names the edge's pieces.
+- Test: scx-boolean `tests::imprint::an_undecided_window_is_recorded_owing_the_scx_retry`
+  (none noted: nothing owes ScxRetry; one noted: exactly one draft edge owes it).
+- sampled: none new. retries: faceface.rs `crossing_runs` undecided-gap arm, ScxRetry (PF1223),
+  now recorded on the result (was a comment). slow-downs: none on paths with no undecided
+  window (one mutex insert on that arm only).
 ## area-blend-roll6 slice 1 as built (12-05): a link rolling on at both ends, a chain rolling part way, the revolved roll's plane side proved
 
 **PF1157 test gaps (pin probes, blend-roll6).** Both bodies are an L step whose upper wall is cut by a cylinder of radius 10 about `(x, z) = (10, 5)` along `y` (`curved_wall_step`): over the whole length (the strip, 4 wide in the middle, narrows to 2.66 at both ends) or after a plane wall up to `z = 5` (the foot a line-then-arc chain). The strip's rim is rounded 1 first, then the wall's foot is rounded `r`.
