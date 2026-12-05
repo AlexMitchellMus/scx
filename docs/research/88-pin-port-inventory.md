@@ -34688,6 +34688,33 @@ sampled: none. solidcore bugs: none (the write route is a choice, not a pin erro
 
 **Tests.** None added or removed (ledger only). Sampled: none. Solidcore bugs: none.
 
+## blend-setback4 port slice 1 as built (12-05): two rounds meeting past their shared face (PF1144, PF1079)
+
+- `fit_size::corner_leaves_face` -> `scx_blend::fit::corner_leaves_face` (whole). The pin's search: for each boundary edge of the face the two rounds share (not blended, not at the corner), 32 stations, the ball of each round through the station (`ball_through`, up to twice the blends' radius), each change of sign of the two radii's difference bisected 60 times; the least radius found, with the face and the boundary point (scx also names the site, as `largest_size_on_its_faces` does, #24997). Sampled as every fit there (`FIT_BASIS`, Owed `FitSize`).
+- `FilletExecutive::refuse_corner_past_its_face` -> `scx_blend::insert::corners_fit` (whole). The pin runs it when its rails' trim fails; scx where the blend fails in its geometry (`InsertError::Geom`) or its trace (`PlanError::Trace`), in `blend_turned` beside the other fits, on a rail that runs out (`GeomError::RunOut`) or stations that fold (`TraceError::Folds`). Only the asked constant rounds at the failed edge's corners are sized, as the pin sizes the solvers at its failed edge's corners (sizing every pair at every failure cost a corpus case, every-fillet-after-fillet-curvature-front-then-side-r3, 0.6 -> 61 G); a radius past the bound by more than the edge's accuracy refuses `TooLarge` naming the bound less `FIT_MARGIN` accuracies, through the one sizing path `faces_fit` uses (`LeastFit`).
+- Case (the pin's tests, `tests/torus_corner.rs`): the unit box cut by the torus (1, 0.6) about z through (0, 0, 0.5). The x|torus + y|torus pair at either corner refuses at 0.0959 and 0.1 naming 0.0858289: r* = 0.0958289 (the pin's closed form, matched to 1e-15) less 1000 x the zone 1e-5 (the pin names r* less 1000 x its edge tolerance). At 0.09 and 0.095 it is not this refusal. Before: RunOut (0.0959 both corners, 0.1 high) and Trace Folds (0.1 low).
+- Open, ignored test `the_rounds_below_the_bound_build`: the pin builds the pair at its fit and at 0.09/0.095, the three edges with x|y at 0.09/0.095, and one round with or without x|y at 0.1. scx: the pair and y|torus alone RunOut at 0.09/0.095 (the trace past the fitted edge's open end runs on the fit's continuation; next slice, coordinator ruling (a): the centre-curve spine past open run-out ends of fit edges); the three edges ViaSetback NotPlanar (the torus face is no quadric; the pin's route to be found first).
+- Cost (op only, instructions:u, best of 3): corners_fit adds about 0.40 G where it runs and finds nothing (pair low 0.09: 1.675 -> 2.068 G; high 0.09: 0.693 -> 1.091 G), the same where it refuses (low 0.0959: 1.777 -> 2.177 G; low 0.1: 8.586 -> 8.986 G; high 0.1: 0.675 -> 1.079 G). Refused cases cost more than main: the fit is the pin's (its 32-step ball searches up to twice the radius on every boundary edge). Searching only up to the radius cut it to +0.07 G but loses the bracket where the stations' balls pass the radius (the pair at 0.1 low then names nothing), so it is not taken. The 0.09/0.095 cases stop paying it once they build (next slice).
+- Tests: ported #20359 (`two_rounds_meeting_past_their_shared_face_s_rim_are_refused_naming_where_the_corner_leaves_it`, refusal half; build half ignored) and #20314 (`the_rounds_below_the_bound_build`, ignored). Removed: none (the PF1144 probe was never committed).
+- sampled: fit.rs corner_leaves_face, Owed FitSize (as every fit in fit.rs), the pair cases above; the proof owed is an enclosure of the touching radius. solidcore bugs: none.
+
+## blend-setback4 port slice 2 as built (12-05): rails past a fitted edge's open end on the centre curve (PF1144, ruling (a))
+
+- Coordinator ruling (a), 12-05. Past an open end (unjoined, not vanishing, no law) of a link whose curve is a fitted spline (a NURBS edge with a recorded accuracy), the trace runs on the centre spine (`trace::centre_spine`, PF1087), marched past the end by the reach. This is decided up front. The fit's own continuation past its end is geometry nobody asked for. The centre curve on the faces themselves is their true meeting continued, and the pin runs its extension on the centre curve too. Where no such spine is built or its run fails, the edge's own march runs as before. An exact spline (an extruded profile's edge) still runs on its own curve: its continuation is the faces'. A first version that took every NURBS edge moved the extruded-cubic rounds (extrusion_round) and the rollover ends (end_rail_rollover), so it is not taken.
+- The spine past an open end now runs to the PT10b run-on limit where that is farther than the reach (`past` from `lims`). On the true centre curve the x|torus rail crosses the box's bottom at about t -0.24, farther than the reach (-0.216). The fit's drift had crossed it early.
+- `insert::corners_fit` takes the corners it sizes. It also runs on an unresolved mitre (`InsertError::Mitre`, at its vertex) and on a rail that leaves its face (`Overflow::Leaves`, at every vertex two asked rounds share). With the rails now on the centre curve, the torus pair at 0.0959 reaches the mitre and at 0.1 the leave before failing, and both are refused naming r* less the margin as before.
+- Box ∩ torus after the change (both corners, volumes equal low/high and x/y to 1e-12):
+  - x|torus alone: 0.0858 0.8145008, 0.09 0.8144908 (main built it at 0.814490776), 0.095 0.8144778, 0.0959 0.8144754.
+  - y|torus alone: the same. Before: RunOut at every size.
+  - pair: 0.0858 0.8144274, 0.09 0.8144092, 0.095 0.8143858. Before: RunOut. At 0.0959 and 0.1 it refuses TooLarge 0.0858289 as in slice 1.
+  - The pin builds these. Its volumes are not recorded in its tests, so the check against truth is the symmetry, and the x|torus volume at 0.09 is unchanged from main's (to 3e-9), where main built it on the edge's own spine.
+- Open (ignored test `the_corner_and_the_turn_beside_the_torus_build`):
+  - the pair at its exact named fit 0.0858289 gives Overflow Unsettled NoCrossing (edge 31 on the torus). 0.0858 builds.
+  - the three edges are the pin's N-sided corner (fcorner5).
+  - the turn of a torus round and the upright round (ViaSetback Turn NotPlanar): its side rails leave apart, a side-face turn of a cylinder and a net round. Next in this area.
+  - one round alone at 0.1: Unrolled Leaves at its far end.
+- Tests: tests/torus_corner.rs `the_rounds_below_the_bound_build` is now live (pair at 0.0858/0.09/0.095, single rounds to 0.0959, both corners). The refusal test is unchanged. Removed: none.
+- sampled: none new (the centre spine's stations are certified as the edge's are). solidcore bugs: none.
 ### io topology port slice 3 as built (12-05): Builder::meet decided; the hyperbola seam left
 
 Ledger only; no code.
@@ -34728,3 +34755,27 @@ Branch `area-step-asm2-7`. A `SURFACE_OF_REVOLUTION` that is no quadric reads as
   - ignored: `a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole` and `a_frustum_revolved_about_its_axis_reversed_builds_its_cone`.
   - All volumes are against closed forms or Gauss-Legendre quadrature of `pi x^2 z'`, within 1e-6 relative. Removed: none.
 - Sampled: none (the revolution seams and slits read closed forms only). Solidcore bugs: none.
+## brepmake4 port slice 3 as built (12-05): a turn too short for a vertex of the selection is refused (the pin's VertexSweepSame)
+
+The pin's `RotationalSweepGeometry::vertex_sweep_same` refuses `SweepTooShort` where a vertex's turned copy lies within its tolerance of the vertex. The pin calls it for every vertex its rotational sweep turns. scx's `sweep_selected` had no such check, and probing it showed two faults:
+- a turn of 1e-9 or 1e-7 rad about a cube's edge line failed late, at the finish (`Finish(Geometry(EdgeTooShort))`), after the pieces were built;
+- a turn of `TAU - 1e-9` built a body (6 or 7 faces) with each turned vertex 1.4e-8 from its copy: wrong.
+
+Now `sweep_selected` refuses `SweepSolidRefusal::TurnTooShort { vertex, moved }` up front. The check covers every vertex off the axis that the selection turns: a selected face's corners, a selected edge's ends, and the selected vertices. A vertex is refused where the chord `2 r |sin(angle / 2)|` it moves is within the resolution. The chord is no longer than the swept arc, so every arc the finish would refuse as too short is caught first. A whole turn (`|angle| >= TAU`) leaves vertices in place and is not checked. Vertices on the axis (poles) are not checked.
+
+Ledger:
+- `vertex_sweep_same`: ported (the copy is the step's `Affine`, the refusal `TurnTooShort`).
+- `edge_sweep_same`: replaced by the `Affine` copy in `sweep_selected` (`Curve::transformed`).
+- `face_sweep_same`: replaced by `revolve`'s end face.
+
+Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+## io6 port slice 2 as built (12-05): PF58 triage, the far-from-origin cavity (#23916)
+
+PF58's five pin PRs on current main:
+- #24235 (a face winding past 64 turns): covered, `a_cylinder_face_that_winds_150_turns_is_read` (tp_step).
+- #24219 (STEP part, an inside-out outer shell read facing out): covered, `an_inside_out_outer_shell_is_read_facing_out` (tp_step). Its stitch part (sheets sewn across a wide gap pass the check on their edge tolerances, `solidcore-ops` stitch.rs) and its eval part (`collapse`, `pole_if_certified`) are not io files: left in PF58 for the stitch/surface owners.
+- #24191 (a smooth trim on a cylinder or cone keeps its joints smooth on the form's height): not needed; it is `joint_groups`/`onto_form`, which move a form pcurve's control points, and scx has no form pcurves (ledger `joint_groups` not-needed).
+- #23916 (BREP_WITH_VOIDS void orientation far from the origin, #23913): ported as a test. scx decides a shell's side by `scx_mass::volume_sign` (certified, not a world-origin quadrature), so the case needs no code: `write.rs a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation` writes the pin's cylinder (r 2.25, h 5, at (500, 400, 300)) less its cavity (r 1.2, h 3, aligned or leaning 7:24), flips the void's `ORIENTED_CLOSED_SHELL` flag or not, reads it back and asserts one solid of volume `pi (2.25^2 5 - 1.2^2 3)` within the pin's 1e-4.
+- #24097 (a Boundary Surface side from a collapsed corner gets its real gap, `curve_surface_gap`): kernel gap code (scx-surface `gap.rs`), not io: left in PF58.
+
+Test-only, plus the ledger move of `swept::map_surface_in` to ported (PF121 closed); no corpus code changed. Sampled: none. Solidcore bugs: none.

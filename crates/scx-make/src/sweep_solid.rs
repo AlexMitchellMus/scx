@@ -247,6 +247,16 @@ pub enum SweepSolidRefusal {
         /// The edge.
         edge: EdgeId,
     },
+    /// The turn carries a vertex of the selection that is off the axis no farther than the
+    /// resolution: the edge it sweeps would be shorter than an edge may be, its turned copy
+    /// on itself (the pin's `SweepTooShort` in `VertexSweepSame`). A turn short of a whole
+    /// one by that little is the same case.
+    TurnTooShort {
+        /// The vertex.
+        vertex: VertexId,
+        /// How far the turn carries it (the chord), in millimetres.
+        moved: f64,
+    },
 }
 
 /// What this build does not sweep yet.
@@ -440,6 +450,9 @@ impl SweepSolidError {
             Self::Refused(SweepSolidRefusal::OntoBody { .. }) => "sweep_selected_onto_body",
             Self::Refused(SweepSolidRefusal::OnAxis { .. }) => "sweep_selected_on_axis",
             Self::Refused(SweepSolidRefusal::MeetsAxis { .. }) => "sweep_selected_meets_axis",
+            Self::Refused(SweepSolidRefusal::TurnTooShort { .. }) => {
+                "sweep_selected_turn_too_short"
+            }
             Self::Unsupported(SweepSolidUnsupported::SelectionMotion) => "sweep_selected_motion",
             Self::Unsupported(SweepSolidUnsupported::OffMeridian { .. }) => {
                 "sweep_selected_off_meridian"
@@ -571,6 +584,10 @@ impl fmt::Display for SweepSolidError {
             Self::Refused(SweepSolidRefusal::MeetsAxis { .. }) => write!(
                 f,
                 "sweep_selected: a selected edge meets the turn's axis past its ends"
+            ),
+            Self::Refused(SweepSolidRefusal::TurnTooShort { moved, .. }) => write!(
+                f,
+                "sweep_selected: the turn carries a vertex of the selection only {moved} mm"
             ),
             Self::Unsupported(SweepSolidUnsupported::SelectionMotion) => write!(
                 f,
