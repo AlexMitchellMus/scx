@@ -20,6 +20,30 @@
 //!
 //! Every point is three planes' meet in closed form, held on each within the tolerance,
 //! and the new edge is the line between them: nothing is sampled.
+//!
+//! Curved faces (the pin's `curved_corner_split`, #24317; #21215's offset tube and flare
+//! rounds): any of the four faces may be curved. `A` and `B` are then where the edges' new
+//! sections cross the third face: `A` is edge `k`'s section on `F_{k+2}` (or edge `k + 1`'s
+//! on `F_k`), `B` edge `k + 2`'s on `F_k` (or edge `k + 3`'s on `F_{k+2}`); of the hits held
+//! on all three surfaces within the tolerance, the nearest the old vertex, as the pin's
+//! `triple_point` keeps the nearest of its candidates. The pin solves three surfaces from a
+//! fitted section of the two costliest; the edges' sections are the same curves, already
+//! made, and a plane meets a curved surface tangent to it (as a round's offset meets the
+//! side it rolls on) in a root as wide as the square root of the zone, which a three-surface
+//! solve cannot hold. Where `F_k` and `F_{k+2}` are both planes the new edge is their exact
+//! line; where one is curved it is the piece of the two faces' section (replace's own, over
+//! the corners' box) through both corners, run from `A` to `B`.
+//!
+//! With a curved face, a corner is inside a face where it stands past the tolerance below
+//! the face's outward normal at its foot, as the pin's `inside_surf` reads every face: an
+//! edge off a round may leave on either side of its continued surface, so the edges' far
+//! ends tell nothing. That test counts only on the face's own side of an edge at the vertex
+//! across which the two faces are tangent (proved all along within `TANGENT_ANGLE`): a face
+//! continued past its tangent edge is not the body there, its tangent neighbour is. The
+//! face's side comes from its old normal and its old edge directions at the vertex, the
+//! corner's from its foot on the edge's new curve; within the tolerance of that curve it is
+//! not proved, and the pair is not taken. At #21215's split corners only one pair passes,
+//! the pin's topology.
 
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, Fin, Origin, UseGeom, VertexId,
@@ -32,8 +56,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Work, absent};
+use std::collections::BTreeMap;
+
+use scx_nurbs::Approach;
+
+use super::{NewCurve, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
+use crate::motion::TANGENT_ANGLE;
+use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 
 /// A vertex split, planned.
 pub(super) struct Split {
@@ -47,6 +77,15 @@ pub(super) struct Split {
     /// The two faces the new edge runs between, each with the use of its loop after which
     /// the new edge's use goes, and that use's sense.
     pub(super) ridge: [(FaceId, (EdgeId, Sense), Sense); 2],
+    /// The new edge's curve, running from `a` to `b`, where a ridge face is curved: the
+    /// two faces' section between the corners. `None`: the planes' line.
+    pub(super) curve: Option<(Curve, Extent1d)>,
+}
+
+/// A face's new surface at the vertex: a plane in closed form, or curved.
+enum Side {
+    Flat(Flat),
+    Curved(Surface),
 }
 
 /// A plane as a unit normal and its offset: `n · x = d`.
@@ -86,7 +125,12 @@ fn meet([p, q, r]: [Flat; 3], tol: f64) -> Option<Point3> {
 
 impl Work<'_, '_> {
     /// The split of vertex `v` (module docs), or `None` where it is not one.
-    pub(super) fn split(&self, v: VertexId) -> Result<Option<Split>, LocalError> {
+    pub(super) fn split(
+        &mut self,
+        v: VertexId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
@@ -135,30 +179,174 @@ impl Work<'_, '_> {
         }
         let at = |i: usize| faces.get(i % 4).copied().ok_or_else(|| absent(v.into()));
         let edge = |i: usize| edges.get(i % 4).copied().ok_or_else(|| absent(v.into()));
-        // Each face's new plane, and its cone side.
-        let mut new: Vec<Flat> = Vec::new();
-        let mut side: Vec<f64> = Vec::new();
+        // Each face's new surface.
+        let mut new: Vec<Side> = Vec::new();
         for i in 0..4 {
-            let Some(now) = Flat::of(self.surface_of(at(i)?)?) else {
-                return Ok(None);
-            };
-            // The edges off face `i`: `i + 1` and `i + 2`.
-            let mut sign = 0.0;
-            for j in [i + 1, i + 2] {
-                let e = edge(j)?;
-                let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
+            let now = self.surface_of(at(i)?)?.clone();
+            new.push(match Flat::of(&now) {
+                Some(f) => Side::Flat(f),
+                None => Side::Curved(now),
+            });
+        }
+        if new.iter().all(|s| matches!(s, Side::Flat(_))) {
+            // Each plane's cone side: the side both edges off it leave to.
+            let mut side: Vec<f64> = Vec::new();
+            for (i, s) in new.iter().enumerate() {
+                let Side::Flat(f) = s else {
                     return Ok(None);
                 };
-                let h = now.n.dot(far - old);
-                if h.abs() <= self.tol || sign * h < 0.0 {
+                // The edges off face `i`: `i + 1` and `i + 2`.
+                let mut sign = 0.0;
+                for j in [i + 1, i + 2] {
+                    let e = edge(j)?;
+                    let Some(&(_, _, far)) = round.iter().find(|r| r.0 == e) else {
+                        return Ok(None);
+                    };
+                    let h = f.n.dot(far - old);
+                    if h.abs() <= self.tol || sign * h < 0.0 {
+                        return Ok(None);
+                    }
+                    sign = h.signum();
+                }
+                side.push(sign);
+            }
+            return self.flat_corners(v, &new, &side, &at, &edge, &edges);
+        }
+        // With a curved face, inside is below every face's outward normal, as the pin's
+        // `inside_surf` reads it: an edge off a round may leave on either side of its
+        // continued surface, so the edges tell nothing.
+        let side = [-1.0; 4];
+        let mut found: Option<(usize, Point3, Point3)> = None;
+        for k in 0..2 {
+            // `A` on `F_k, F_{k+1}, F_{k+2}`: edge `k`'s section on `F_{k+2}`, or edge
+            // `k + 1`'s on `F_k`; `B` on `F_{k+2}, F_{k+3}, F_k`: edge `k + 2`'s on `F_k`, or
+            // edge `k + 3`'s on `F_{k+2}`.
+            let a = self.triple(
+                [(edge(k)?, at(k + 2)?), (edge(k + 1)?, at(k)?)],
+                [at(k)?, at(k + 1)?, at(k + 2)?],
+                old,
+                curves,
+                corners,
+            )?;
+            let b = self.triple(
+                [(edge(k + 2)?, at(k)?), (edge(k + 3)?, at(k + 2)?)],
+                [at(k + 2)?, at(k + 3)?, at(k)?],
+                old,
+                curves,
+                corners,
+            )?;
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
+            if a.distance(b) <= self.tol {
+                continue;
+            }
+            let inside = |me: &mut Self, i: usize, x: Point3| -> Result<bool, LocalError> {
+                let s = side.get(i % 4).copied().ok_or_else(|| absent(v.into()))?;
+                let h = match new.get(i % 4) {
+                    Some(Side::Flat(f)) => Some(f.height(x)),
+                    Some(Side::Curved(c)) => me.height(c, x)?,
+                    None => None,
+                };
+                if h.is_some_and(|h| s * h > me.tol) {
+                    return Ok(true);
+                }
+                // A curved face continued past its own tangent edge is not the body there: a
+                // corner past it is not reached by the face (module docs).
+                if matches!(new.get(i % 4), Some(Side::Curved(_))) {
+                    let (f, ends) = (at(i)?, [edge(i + 3)?, edge(i)?]);
+                    for (e, other) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+                        if me.past_tangent(v, f, [e, other], x, curves)? == Some(true) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            };
+            let (ia, ib) = (inside(self, k + 3, a)?, inside(self, k + 1, b)?);
+            if ia && ib {
+                if found.is_some() {
                     return Ok(None);
                 }
-                sign = h.signum();
+                found = Some((k, a, b));
             }
-            new.push(now);
-            side.push(sign);
         }
-        let plane = |i: usize| new.get(i % 4).copied().ok_or_else(|| absent(v.into()));
+        let Some((k, a, b)) = found else {
+            return Ok(None);
+        };
+        let Some(mut split) = self.planned(v, k, a, b, &at, &edge, &edges)? else {
+            return Ok(None);
+        };
+        if !matches!(
+            (new.get(k), new.get(k + 2)),
+            (Some(Side::Flat(_)), Some(Side::Flat(_)))
+        ) {
+            let Some(c) = self.ridge_curve(edge(k)?, [at(k)?, at(k + 2)?], [a, b])? else {
+                return Ok(None);
+            };
+            split.curve = Some(c);
+        }
+        Ok(Some(split))
+    }
+
+    /// The new edge's curve where a ridge face is curved: the piece of the two faces'
+    /// section (replace's own, [`Work::section`], over the corners' box) through both corners within the
+    /// tolerance, run from `a` to `b` between them; `None` where no piece holds both.
+    fn ridge_curve(
+        &mut self,
+        e: EdgeId,
+        [f, g]: [FaceId; 2],
+        [a, b]: [Point3; 2],
+    ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+        // Over the corners' box grown by their distance, not the work's: the piece wanted runs
+        // between them, and the faces' whole section may be far longer.
+        let r = a.distance(b);
+        let (lo, hi) = (
+            Point3::new(a.x.min(b.x) - r, a.y.min(b.y) - r, a.z.min(b.z) - r),
+            Point3::new(a.x.max(b.x) + r, a.y.max(b.y) + r, a.z.max(b.z) + r),
+        );
+        let near: [Point3; 8] = core::array::from_fn(|i| {
+            Point3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            )
+        });
+        let NewCurve::Pieces(ps, _) = self.section(e, f, g, &near)? else {
+            return Ok(None);
+        };
+        let mid = a + (b - a) * 0.5;
+        let Some(c) = nearest_piece(&ps, mid, &mut self.feet, self.budget, self.stop) else {
+            return Ok(None);
+        };
+        let ia = self.feet.invert(&c, a, None, self.budget, self.stop)?;
+        let ib = self.feet.invert(&c, b, None, self.budget, self.stop)?;
+        let (fa, fb) = (ia.foot(), ib.foot());
+        if fa.distance > self.tol || fb.distance > self.tol {
+            return Ok(None);
+        }
+        let (c, ta, tb) = if fa.at <= fb.at {
+            (c, fa.at, fb.at)
+        } else {
+            (c.reversed(), -fa.at, -fb.at)
+        };
+        Ok(Extent1d::new(ta, tb).map(|i| (c, i)))
+    }
+
+    /// The split of four plane faces (module docs): every point three planes' meet.
+    fn flat_corners(
+        &self,
+        v: VertexId,
+        new: &[Side],
+        side: &[f64],
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+        edges: &[EdgeId],
+    ) -> Result<Option<Split>, LocalError> {
+        let plane = |i: usize| match new.get(i % 4) {
+            Some(Side::Flat(f)) => Ok(*f),
+            _ => Err(absent(v.into())),
+        };
         let inside = |i: usize, x: Point3| -> Result<bool, LocalError> {
             let s = side.get(i % 4).copied().ok_or_else(|| absent(v.into()))?;
             Ok(s * plane(i)?.height(x) > self.tol)
@@ -180,6 +368,185 @@ impl Work<'_, '_> {
         let Some((k, a, b)) = found else {
             return Ok(None);
         };
+        self.planned(v, k, a, b, at, edge, edges)
+    }
+
+    /// The point where three faces' new surfaces meet, from the two edges' sections given
+    /// with the face each crosses (`(e, f)`: edge `e`'s section hit on `f`'s surface): of the
+    /// hits held on all three surfaces within the tolerance, the nearest the old vertex, as
+    /// the pin's `triple_point` keeps the nearest of its candidates on all three (both are
+    /// read, neither is a fallback for the other); `None` where neither is. An edge between
+    /// two kept faces is read on its own curve. The pin's further step, a fitted section of
+    /// the two costliest surfaces cut by the third, is not taken: a plane meets a round's
+    /// offset tangent to it in a root as wide as the square root of the zone (module docs).
+    fn triple(
+        &mut self,
+        tries: [(EdgeId, FaceId); 2],
+        three: [FaceId; 3],
+        old: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Point3>, LocalError> {
+        let mut best: Option<Point3> = None;
+        'hits: for (e, f) in tries {
+            let Some(c) = self.new_curve(e, old, curves)? else {
+                continue;
+            };
+            let s = self.surface_of(f)?.clone();
+            let Some(p) = self.hit(&c, &s, old, corners)? else {
+                continue;
+            };
+            for g in three {
+                let s = self.surface_of(g)?.clone();
+                if self.foot(&s, p)?.1 > self.tol {
+                    continue 'hits;
+                }
+            }
+            if best.is_none_or(|q| p.distance(old) < q.distance(old)) {
+                best = Some(p);
+            }
+        }
+        Ok(best)
+    }
+
+    /// Edge `e`'s new curve near `near`: its section's piece nearest there, or its own curve
+    /// where both its faces are kept; `None` where it has none (coincident faces, no piece).
+    fn new_curve(
+        &mut self,
+        e: EdgeId,
+        near: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Option<Curve>, LocalError> {
+        Ok(match curves.get(&e) {
+            Some(NewCurve::Seam(c) | NewCurve::Carried(c, _) | NewCurve::Given(c)) => {
+                Some(c.clone())
+            }
+            Some(NewCurve::Pieces(ps, _)) => {
+                nearest_piece(ps, near, &mut self.feet, self.budget, self.stop)
+            }
+            Some(NewCurve::Coincident) => None,
+            // An edge between two kept faces keeps its curve.
+            None => match &self
+                .body
+                .edge(e)
+                .ok_or_else(|| absent(e.into()))?
+                .geometry()
+                .shape
+            {
+                EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+                EdgeShape::Collapsed => None,
+            },
+        })
+    }
+
+    /// Whether `x` lies past face `f`'s edge `e` at `v` where the two faces across `e` are
+    /// tangent (module docs): `Some(true)` on the neighbour's side of `e`'s new curve,
+    /// `Some(false)` on `f`'s own side or where `e` is proved not tangent, `None` where that
+    /// is not proved (the tangency, `f`'s side between its edges `e` and `other` at the old
+    /// vertex, or `x`'s side, within the tolerance of the new curve).
+    fn past_tangent(
+        &mut self,
+        v: VertexId,
+        f: FaceId,
+        [e, other]: [EdgeId; 2],
+        x: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Option<bool>, LocalError> {
+        match tangent_all_along(self.body, e, TANGENT_ANGLE, self.budget, self.stop) {
+            Ok(Tangency::Tangent { .. }) => {}
+            Ok(Tangency::NotTangent { .. }) => return Ok(Some(false)),
+            // Undecided, or its budget spent: the tangency is not proved, a typed answer.
+            Ok(_) | Err(BodyqError::Exhausted { .. }) => return Ok(None),
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(other) => return Err(LocalDefect::Tangency(other).into()),
+        }
+        let body = self.body;
+        let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+        // The edges' directions off the old vertex, and the old face's normal there.
+        let leaving = |e: EdgeId| -> Option<Vec3> {
+            let g = body.edge(e)?.geometry();
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                return None;
+            };
+            if g.ends[0] == v {
+                curve
+                    .tangent_dir(interval.min(), Approach::Above)
+                    .map(scx_num::math::UnitVec3::as_vec)
+            } else {
+                curve
+                    .tangent_dir(interval.max(), Approach::Below)
+                    .map(|d| -d.as_vec())
+            }
+        };
+        let (Some(t_old), Some(d_old)) = (leaving(e), leaving(other)) else {
+            return Ok(None);
+        };
+        let s_old = body
+            .face(f)
+            .ok_or_else(|| absent(f.into()))?
+            .surface()
+            .clone();
+        let (uv, _) = self.foot(&s_old, old)?;
+        let Some(n_old) = s_old
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
+            return Ok(None);
+        };
+        // `f`'s side of `e` at the old vertex: where its other edge leaves to.
+        let own = n_old.cross(t_old).dot(d_old);
+        if own.abs() <= TANGENT_ANGLE {
+            return Ok(None);
+        }
+        // `x`'s side of `e`'s new curve, across it on `f`'s new surface, with the curve and
+        // the normal turned as the old ones.
+        let Some(c) = self.new_curve(e, x, curves)? else {
+            return Ok(None);
+        };
+        let inv = self.feet.invert(&c, x, None, self.budget, self.stop)?;
+        let foot = inv.foot();
+        let q = foot.point;
+        let s_new = self.surface_of(f)?.clone();
+        let (uv, _) = self.foot(&s_new, q)?;
+        let (Some(t), Some(n)) = (
+            c.tangent_dir(foot.at, Approach::Above)
+                .map(scx_num::math::UnitVec3::as_vec),
+            s_new
+                .normal(uv, [Approach::Above; 2])
+                .map(scx_num::math::UnitVec3::as_vec),
+        ) else {
+            return Ok(None);
+        };
+        let t = if t.dot(t_old) < 0.0 { -t } else { t };
+        let n = if n.dot(n_old) < 0.0 { -n } else { n };
+        let across = n.cross(t).dot(x - q);
+        if across.abs() <= self.tol {
+            return Ok(None);
+        }
+        Ok(Some(across * own < 0.0))
+    }
+
+    /// How far `x` stands from curved surface `s` along its normal at `x`'s foot; `None`
+    /// where it has no normal there.
+    fn height(&mut self, s: &Surface, x: Point3) -> Result<Option<f64>, LocalError> {
+        let (uv, _) = self.foot(s, x)?;
+        Ok(s.normal(uv, [Approach::Above; 2])
+            .map(|n| n.as_vec().dot(x - s.point(uv))))
+    }
+
+    /// The split at `v` with ridge pair `k` and corners `a`, `b` (module docs).
+    #[allow(clippy::too_many_arguments)]
+    fn planned(
+        &self,
+        v: VertexId,
+        k: usize,
+        a: Point3,
+        b: Point3,
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+        edges: &[EdgeId],
+    ) -> Result<Option<Split>, LocalError> {
+        let body = self.body;
         // `F_{k+1}`'s edges end at `a`, `F_{k+3}`'s at `b`.
         let far = [edge(k + 2)?, edge(k + 3)?];
         let mut ridge = Vec::new();
@@ -215,6 +582,7 @@ impl Work<'_, '_> {
             b,
             far,
             ridge: [r0, r1],
+            curve: None,
         }))
     }
 }
@@ -238,15 +606,14 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
             }
         }
     }
-    let line = Line::new(split.a, split.b - split.a).map_err(LocalDefect::Curve)?;
-    let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(v.into()))?;
-    let e = draft.add_edge(EdgeGeom::new(
-        EdgeShape::Curve {
-            curve: Curve::Line(line),
-            interval: unit,
-        },
-        [v, w],
-    ))?;
+    let (curve, interval) = if let Some(c) = &split.curve {
+        c.clone()
+    } else {
+        let line = Line::new(split.a, split.b - split.a).map_err(LocalDefect::Curve)?;
+        let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(v.into()))?;
+        (Curve::Line(line), unit)
+    };
+    let e = draft.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v, w]))?;
     draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;
     let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
     for &(f, after, sense) in &split.ridge {
