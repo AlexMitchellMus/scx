@@ -30462,3 +30462,21 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+## fillet-corner port slice 3 as built (12-05): a face beyond over a whole turn is proved not to fold (PF1118)
+
+**Scope.** PF1118. A round rolled over a smooth far edge onto a face beyond is carried only where the face's offset by the ball is proved not to fold (`tangent_roll::offset_unfolded`, the pin's `offset_proved_regular` and `nurb_offset_unfolded`). The proof encloses the surface's jet over boxes, each on one formula. A NURBS face's box was cut at its knot lines first, but an analytic face's was not cut at its arc breaks. Over a face spanning several arcs (a boss's whole cylinder, from its seam round a full turn), the one box read a quarter arc's rational quadratic round the whole circle. Its weight vanishes there, so the box was not enclosed and the side was refused as folding. The pin turns an analytic surface into its NURBS form first, whose knots are those arc breaks, and proves it.
+
+**Built.**
+- `scx_surface::Surface::piece_breaks` (new): the lines inside a range across an axis where the formula changes. These are an analytic kind's arc breaks (a cylinder's, cone's, sphere's or torus's quarter arcs, a sphere's half turn in `v`) and a NURBS surface's knots. A plane and a procedural surface have none.
+- `offset_unfolded` cuts its boxes at `piece_breaks` in place of the knots alone.
+
+**Results.** The round at a cylinder split within the zone of its contact (`past_split`, #15934) now builds; see Tests. The pin's `a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face` (the arm with the boss standing 20 tall, r 25.5 to 30) is no longer refused as folding. It is now refused later, the rolled rail leaving the boss across its top rim: the rail's end on the arm's top plane inside the boss face (the pin's `rolled_rail_turns_back`) is not ported. The test is ignored, naming that.
+
+**Tests.**
+- `tangent_roll` unit test: a cylinder of radius 18 over a whole turn centred on its seam, and over one quarter arc. Out 26 and in 10 unfold, in 26 folds, over either box.
+- `enclose` unit test: `piece_breaks` names the arc breaks strictly inside the range, none in a cylinder's height or on a plane.
+- `arm_foot_corner::a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face` (new, ignored): the pin's test with its volume closed form, for the seam `make_cylinder` makes.
+- Changed on purpose: `past_split::a_split_at_the_contact_is_refused` is now `a_split_at_the_contact_builds_wherever_it_lies`. The split 1e-5 past the contact (within the body's zone) was refused only by the false fold: the face beyond is a cylinder face over more than one quarter arc. It now builds the same sound solid as the splits 2.5e-5 to 1e-3 past, to the closed-form volume (relative error 0) and with the same face, edge and vertex counts. The check it drops proved only that refusal, which was wrong.
+
+Sampled: none. Solidcore bugs: none.
