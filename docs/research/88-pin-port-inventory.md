@@ -20039,6 +20039,26 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 9 as built (12-05): a fitted joint is a turned Join; turned_spine removed (PF1001, part)
+
+Area builder blend-exec, branch `area-blend-exec-9`, on slice 8.
+
+**The joint.** PF840 ran a chain on over a fitted round's end arc. Where the arc's fit turns it by 2e-4 rad, it did this by turning the spine's end: `chain::turned_spine` moved the end control point so that both runs' sections met in one plane. The pin's `sm_TestG1Continuity` at 10° instead reads that joint as a Join, one section that both blends reach. A blended chain now does the same:
+- `continues` reads a fitted joint as `Joint::Turned` when a blend is asked, and the PF979 pass places the sections.
+- Unblended chains still use `fitted_joint` (`Joint::Fitted`).
+- `turned_spine` is deleted.
+
+**The roll-on piece** (BL47b, `roll_on::march_piece`, `Toward::Join`) is now marched to the run's own end, the join section the trace set (`Run::lims`), not to the edge's end.
+- At a turned joint the two differ: the run ends on the section of its spine that holds the next link's ball, while the edge's end section holds a ball the turn times the size away (4e-4 mm at r2).
+- Marched to the edge's end, the piece's rail missed the next link's rail end by that much, and the splice refused `Loop`.
+- No tolerance is widened. The piece ends on the join's own section.
+
+**Rows.** None change. The three PF1001 rows (`report-fillet-edge-tangent-at-one-end-into-cylinder#3`, `report-peg-front-round-then-concave-round-r2#3`, `report-peg-front-round-r1-5-then-concave-round-r3#3`) stay `built sampled`, `owed=RibTangentEnd`. That owed comes from the rib the round's surface cuts on a face it is tangent to at the rib's end (`geom` via `rib_march::from_tangent_end`, the pin's `tangent_end_rib_with`), not from the spine. The rows build certified only once that tangent-end rib is cut certified. This slice is the chain/splice cleanup; PF1001 stays open on that rib.
+
+**Tests.** Removed on purpose: `chain::tests::only_the_fitted_end_of_a_spine_is_turned_and_by_the_fit_alone`. It proved that `turned_spine` moved only the fitted end's second control point, by the fit's error over its leg, and turned nothing at a corner, an exact edge or a lone run; the function is gone. Added: `chain::tests::a_blended_chain_turns_at_a_fitted_joint_and_an_unblended_one_runs_on`, which proves that the fitted bar's joint is not a turn in an unblended chain and is a turn in a chain blended at 2.
+
+**Sampled.** None added; `RibTangentEnd` sites unchanged. **Solidcore bugs.** None.
+
 ## blend-exec port slice 8 as built (12-05): a run ends on the next link's join at the crossing (PF1029)
 
 Area builder blend-exec, branch `area-blend-exec-8`, on slice 7.
