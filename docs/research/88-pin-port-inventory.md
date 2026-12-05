@@ -24364,3 +24364,43 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 **Tests.** `defeature_replay` `the_extrusion_defeatures_to_the_same_solid_at_any_reach` now passes: volume to the pin's enclosure, 5 faces, contract. Its expected volume and face count are corrected as above. Removed: none.
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
+
+## surface port slice 13 as built (12-05)
+
+This slice ports two pieces. The first is the pin's `nurbs::srf_deviation`, a certified distance between two NURBS surfaces at the same parameters. The second is the swept arms of `surface/surface/fold_certificate.rs` (PT66 Open): the fold certificate of a continued revolution or extrusion.
+
+**Distance between surfaces.** `NurbsSurface::distance(other)` (`scx_nurbs_surface`, module `deviation`) bounds `|a(u, v) - b(u, v)|` over the common domain, every rounding counted. It is one entry point for any two surfaces on one domain:
+- Where the lines along one direction pair up (one knot vector across it), it is `distance_along`'s bound, which was already built.
+- Otherwise both surfaces are cut into Bézier patches over the union of their breakpoints. Each patch is read by the blossom, along v on each row and then along u on each column. It is raised to the higher degrees by `scx_nurbs::bezier::elevate`, and the bound is the largest difference of paired control points.
+- The rounding is the pin's count (frame `gamma_2`, blossom levels `gamma_12` each, elevation `gamma_(8 (q_u + q_v))`, norm rounded up, `ceil(sqrt(D))` per coordinate). The blossom charges each point only its own `p + q` levels, not the whole surface's insertions.
+- Rational surfaces are bounded through their homogeneous numerators and weights by the same `(dP + R dw) / wmin` as `distance_along`. That formula is now one helper, `rational_bound`, used by both. The pin refuses rational surfaces.
+- Clamped knots are not required, because local control points are read.
+- `scx_nurbs::deviation::norm_up` is now public. The curve and surface distances share it.
+
+**Fold certificate of a swept surface.** `Procedural::certify_no_fold(natural, merge)` (`scx_surface::procedural::fold`):
+- A continuation along the sweep alone is proved, as is an extrusion of a line.
+- A revolution of a line is proved where `M . d` is positive at the merge interval's ends and at the natural interval's ends inside it. Here `M = (a x (G - A)) x G'`, which is linear in the generator parameter, and the bound is the pin's `gamma_32`. An undecided value is allowed only on the natural interval's closed ends.
+- An extrusion's NURBS generator is certified as the two-column net `wP`, `wP + wE` through the new `NurbsSurface::certify_no_fold_within`. That function adds the net's own rounding to the extraction's error, as the pin's `net_certificate` `extra` does. The rounding taken is `gamma_3`, because the generator's stored `w P` is itself a rounded product.
+- Other generators (a conic, or a revolution's NURBS generator) are refused by name with `NotProvedReason::Generator`. Other procedural kinds are refused with `NotProvedReason::Kind`. `GeneratorNotFinite` and `GeneratorTurns` are the pin's other two reasons.
+- The analytic kinds stay as ruled at PT66: extend refuses past a pole, an apex or a period.
+
+**Rows.** 9 ledger rows:
+- `srf_deviation`: `certified_distance`, `patches`, `missing` and `largest_coordinate` ported; `check` replaced by the `NurbsSurface` invariants; `clamped` not needed.
+- `fold_certificate`: `swept` and `extruded_net` ported.
+- `srf_adv::p5::create_skin_srf_boundary_continuity_mapped` ported. Its `KnotMap` output was the last part pending. In scx that map is each section's affine map onto the first section's domain, because `CompatibleCurves::from_curves` moves no knot otherwise, so no map is returned.
+
+**Tests.** In `crates/scx-nurbs-surface/src/deviation/tests.rs`, from the pin's `srf_deviation` tests:
+- a surface and its refinements, including knots that differ both ways;
+- a moved control point bounded by its move and holding every sampled gap, on paired lines and on the patch form;
+- the bound following the size, not the place;
+- rational surfaces;
+- different domains refused, naming the direction.
+
+In `crates/scx-surface/src/procedural/fold/tests.rs`:
+- a line revolved past its range short of the axis, and through it;
+- a continuation along the sweep alone;
+- a line extruded;
+- a NURBS generator continued without a turn, and through its turn;
+- a conic generator not proved.
+
+No tests were removed.
