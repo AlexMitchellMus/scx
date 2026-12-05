@@ -38116,6 +38116,35 @@ retries: none. slow-downs: none (new shapes only; the plane-only paths do the sa
 - Ledger only. At pin 08ddd4cd09 plate_contact, section_reach (ops and geom), bore_copies (ops and geom), frame_trim (run_on, gap_moves) and develop (hole_sheet) are app crate code (feature-fabrication, feature-drawing, feature-holes, feature-frames, doc). No solidcore crate depends on a feature crate, so these 74 rows stay not-ported and deferred as app-level (OP4), each with a re-check note.
 - Nine solidcore_ops::develop keys (set_back_past_with_history, retarget_corner_tail_with_history, flat_hole_masses, hole_masses, cut_holes, zone_middle, zones_cross, overlap_across, shared_edge_ways) are the same pin functions as the solidcore::develop::{corner_tail,perforation,meet} rows, already ported to scx_sheetmetal: now duplicate.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+## sweep-surf3 port slice 1 as built (12-05): a turned curve with an end on the axis
+
+- What the pin does: `RotationalSweepGeometry::edge_sweep_higher` turns any curve that
+  `check_curve_sweep` passes, and that check refuses `RotOnCurve` only where the axis crosses
+  the curve inside it. So the pin builds a curve off every meridian plane with an end on the
+  axis, and a curve that touches the axis tangentially at its end. It also builds a meridian
+  image that is singular or crosses itself, as a folded surface (docs/12
+  `meridian-crossing-turned-into-a-folded-surface`); scx keeps refusing that on purpose. The
+  pin was not run on such an edge here, and it has no test for any of these cases.
+- scx: `sweep_selected::turns_once` now reads an end control point within the zone of the
+  axis as a pole. The pole is left out of the direction sum and the clear test, the other
+  points must clear along one direction, then `meridian::one_to_one` certifies the image and
+  `poles_held` checks `Revolution::poles` reads the pole. In a plane through the axis,
+  `clear_of_axis` lets the control point next to a pole lie on the axis (a tangent touch,
+  turning to a spike).
+- Mapping: `edge_sweep_higher -> sweep_selected::revolved + turns_once + clear_of_axis`
+  (partial: a tangent touch at the pole of a curve no plane holds; a curve off every meridian
+  plane leaving its pole square to the axis; a singular or self-crossing meridian refused on
+  purpose).
+- Tests (scx-make `sweep_selected`): added
+  `a_curve_off_every_meridian_plane_with_an_end_on_the_axis_turns_to_a_pole` (area by
+  quadrature, volume kept, no violations). `an_ellipse_tangent_to_the_axis_at_its_end_is_named`
+  was removed on purpose and replaced by
+  `an_ellipse_tangent_to_the_axis_at_its_end_turns_to_a_pole`: it proved the refusal
+  `TurnedEdge`, and the pin builds this case.
+- Cost: no corpus case reaches `sweep_selected`, so case-cost was not run. The new pole tests
+  run only when an end lies on the axis, and every edge built before takes the same path.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs:
+  meridian-crossing-turned-into-a-folded-surface (already catalogued).
 
 ## PF fixes 17 slice 1 as built (12-05): PF1244 part 1, a constant radius law is its radius
 
