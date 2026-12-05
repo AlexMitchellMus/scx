@@ -1010,7 +1010,7 @@ struct Sections<'a> {
 }
 
 /// The radius of a net round of constant radius and a circle section; `None` otherwise.
-fn circle_radius(f: &BlendFace) -> Option<f64> {
+pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
     let Surface::Procedural(p) = &f.surface else {
         return None;
     };

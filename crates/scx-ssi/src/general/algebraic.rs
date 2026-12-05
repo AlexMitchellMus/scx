@@ -37,7 +37,7 @@ use super::key;
 use super::loops::Survey;
 use super::net::Net;
 use super::pieces::breaks;
-use super::traced::Traced;
+use super::traced::{CurveBound, OnSurface, Traced};
 use crate::error::SsiError;
 
 /// The highest degree tried (the pin's).
@@ -262,7 +262,21 @@ pub(super) fn trace(
         )
     });
     match answer {
-        Ok(t) => Ok(Some(t)),
+        Ok(mut t) => {
+            // The field path bounds a curve against the form's zero set, which holds the
+            // patch but runs on past its extent: a contact's curve may wander past the
+            // patch's side, as far as the square root of the tolerance. The curve's distance
+            // from the patch is its pcurve's claim there where that is the larger, and is
+            // then only a touch's claim.
+            for br in &mut t.branches {
+                if let Some(OnSurface::Within(l)) = br.certificate.on_surface.get(f)
+                    && l.mm() > br.certificate.curve.to_surfaces().mm()
+                {
+                    br.certificate.curve = CurveBound::ToSurfaces(*l);
+                }
+            }
+            Ok(Some(t))
+        }
         Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
         Err(_) => Ok(None),
     }

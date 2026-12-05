@@ -80,7 +80,9 @@ use scx_surface::blend::{
 use scx_surface::certificate::SpanBound;
 
 use crate::corner::curved::certify::CurvedFillWhy;
-use crate::corner::curved::{CurvedCorner, CurvedEnd, curved_setbacks};
+use crate::corner::curved::{
+    CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
+};
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
@@ -444,7 +446,7 @@ fn curved_graph(
         let (prev, normal) = form(section.faces[0])?;
         let (next, _) = form(section.faces[1])?;
         faces.push(FillFace { form: prev, normal });
-        jets.push(round_jets(body, section, round, [prev, next], tol)?);
+        jets.push(round_jets(section, round, [prev, next])?);
     }
     let fill = curved_fill(
         &CurvedInput {
@@ -472,101 +474,109 @@ fn curved_graph(
     })
 }
 
-/// The least angle (radians) by which a face is taken as not symmetric about a round's spine.
-const SPINE_ANGLE: f64 = 1.0e-9;
+/// The least sine of the angle between a round's faces' normals at its ball's centre that
+/// gives the ball a path.
+const PARALLEL: f64 = 1.0e-12;
 
 /// A round's jets at its end section in closed form, to order 2, in the hole's orientation
 /// (from the face before to the face after), derivatives along its rails' mean arc length
 /// toward the corner (the pin's `round_jets`, which takes them from the round's NURBS): the
-/// section is its ball's arc and the round sweeps it rigidly along its spine, where the spine
-/// is a line its faces are symmetric along (planes along it, cylinders about lines along it)
-/// or a circle they are symmetric about (planes square to its axis, cylinders, cones and
-/// spheres about it). With homogeneous points `X_i` of weights `w_i`: along a line
-/// `-w_i along` and nothing; about a circle of axis `a` through `A`,
-/// `(s / S) a x (X_i - w_i A)` and `(1 / S^2) a x (a x (X_i - w_i A))`, `S` the feet's mean
-/// distance from the axis and `s` the sense toward the corner. Every derivative's weight is
-/// zero.
+/// round is its ball's sweep, the section its ball's arc ([`ball_jets`]).
 fn round_jets(
-    body: &Brep,
     section: &HoleSection,
     round: usize,
     forms: [Quadric; 2],
-    tol: f64,
 ) -> Result<[Vec<[f64; 4]>; 3], FillError> {
-    let not = FillError::Curved(CurvedFillWhy::SpineNotSymmetric { round });
     let SectionForm::Arc { centre, .. } = section.form else {
-        return Err(not);
+        return Err(FillError::Curved(CurvedFillWhy::NoBallPath { round }));
     };
     let j0 = arc_bezier(centre, section.ends)
         .ok_or(FillError::Curved(CurvedFillWhy::SectionTooWide { round }))?;
-    let edge = body.edge(section.edge).ok_or(defect("a round's edge"))?;
-    let EdgeShape::Curve { curve, .. } = edge.shape() else {
-        return Err(not);
-    };
-    let toward = section.along * -1.0;
-    let parallel = |u: Vec3, v: Vec3| u.cross(v).length() <= SPINE_ANGLE;
-    match curve {
-        Curve::Line(line) => {
-            let d = line.direction();
-            let symmetric = forms.iter().all(|q| match *q {
-                Quadric::Plane { n, .. } => n.dot(d).abs() <= SPINE_ANGLE,
-                Quadric::Round { z, k, .. } => k.abs() <= SPINE_ANGLE && parallel(z, d),
-                Quadric::Sphere { .. } => false,
-            });
-            if !symmetric {
-                return Err(not);
-            }
-            let j1 = j0
-                .iter()
-                .map(|h| [h[3] * toward.x, h[3] * toward.y, h[3] * toward.z, 0.0])
-                .collect();
-            Ok([j0.clone(), j1, vec![[0.0; 4]; j0.len()]])
-        }
-        Curve::Circle(circle) => {
-            let frame = circle.frame();
-            let (a, at) = (frame.z().as_vec(), frame.origin() - Point3::ORIGIN);
-            let off_axis = |p: Vec3| {
-                let w = p - at;
-                (w - a * w.dot(a)).length()
-            };
-            let symmetric = forms.iter().all(|q| match *q {
-                Quadric::Plane { n, .. } => parallel(n, a),
-                Quadric::Round { o, z, .. } => parallel(z, a) && off_axis(o) <= tol,
-                Quadric::Sphere { o, .. } => off_axis(o) <= tol,
-            });
-            if !symmetric {
-                return Err(not);
-            }
-            let s = 0.5
-                * section
-                    .ends
-                    .iter()
-                    .map(|&p| off_axis(p - Point3::ORIGIN))
-                    .sum::<f64>();
-            let sense = a.cross(centre - Point3::ORIGIN - at).dot(toward);
-            if s.is_nan() || s <= 0.0 || sense == 0.0 {
-                return Err(not);
-            }
-            let sigma = sense.signum();
-            let turn = |h: &[f64; 4]| a.cross(Vec3::new(h[0], h[1], h[2]) - at * h[3]);
-            let j1 = j0
-                .iter()
-                .map(|h| {
-                    let v = turn(h) * (sigma / s);
-                    [v.x, v.y, v.z, 0.0]
-                })
-                .collect();
-            let j2 = j0
-                .iter()
-                .map(|h| {
-                    let v = a.cross(turn(h)) * (1.0 / (s * s));
-                    [v.x, v.y, v.z, 0.0]
-                })
-                .collect();
-            Ok([j0, j1, j2])
-        }
-        _ => Err(not),
+    let [j1, j2] = ball_jets(forms, centre, -section.along)
+        .ok_or(FillError::Curved(CurvedFillWhy::NoBallPath { round }))?;
+    Ok([j0, j1, j2])
+}
+
+/// The first and second derivatives of the arc of the ball of centre `centre` between the
+/// faces `forms` ([`arc_bezier`]'s homogeneous points), along the ball's path toward
+/// `toward`, by its rails' mean arc length. Each face's distance `D_k` is constant along the
+/// path, its foot `F_k = c - D_k g_k = c + r e_k` (`g_k` the distance's gradient, `e_k` the
+/// unit direction to the foot), and the centre runs along `c' = sigma g_0 x g_1` (`sigma` the sign toward `toward`): so
+/// `c'' = sigma (H_0 c' x g_1 + g_0 x H_1 c')`, `g_k' = H_k c'`, `g_k'' = T_k(c', c') + H_k c''`
+/// ([`hessian_times`], [`hessian_turn`]). The arc's middle point is
+/// `M = c + r (e_0 + e_1) / (1 + m)` of weight `w = sqrt((1 + m) / 2)`, `m = e_0 . e_1`, each differentiated through the product and quotient rules; then by the
+/// rails' mean speed `V = (|F_0'| + |F_1'|) / 2`, `X_s = X' / V` and
+/// `X_ss = (X'' V - X' V') / V^3`. `None` where the faces' normals are parallel at the
+/// centre, it lies on an axis or a centre, or a rail stands still.
+fn ball_jets([q0, q1]: [Quadric; 2], centre: Point3, toward: Vec3) -> Option<[Vec<[f64; 4]>; 2]> {
+    let c = centre - Point3::ORIGIN;
+    let (g0, g1) = (gradient(&q0, c)?, gradient(&q1, c)?);
+    let path = g0.cross(g1);
+    let speed = path.length();
+    if speed.is_nan() || speed <= PARALLEL {
+        return None;
     }
+    // `c' = sigma g_0 x g_1`, toward `toward`
+    let sigma = if path.dot(toward) < 0.0 { -1.0 } else { 1.0 };
+    let c1 = path * sigma;
+    let (h0a, h1a) = (hessian_times(&q0, c, c1)?, hessian_times(&q1, c, c1)?);
+    let c2 = (h0a.cross(g1) + g0.cross(h1a)) * sigma;
+    let h0b = hessian_turn(&q0, c, c1, c1)? + hessian_times(&q0, c, c2)?;
+    let h1b = hessian_turn(&q1, c, c1, c1)? + hessian_times(&q1, c, c2)?;
+    // each foot is `c - D_k g_k`, `D_k` constant along the path: `F_k = c + r e_k`, `e_k`
+    // the unit direction to it (the gradient, or against it where the ball lies on the
+    // face's other side)
+    let (d0, d1) = (distance(&q0, c), distance(&q1, c));
+    let r = 0.5 * (d0.abs() + d1.abs());
+    let (s0, s1) = (-d0.signum(), -d1.signum());
+    let (e0, e0a, e0b) = (g0 * s0, h0a * s0, h0b * s0);
+    let (e1, e1a, e1b) = (g1 * s1, h1a * s1, h1b * s1);
+    let (f0a, f1a) = (c1 + e0a * r, c1 + e1a * r);
+    let (f0b, f1b) = (c2 + e0b * r, c2 + e1b * r);
+    // the middle point and its weight
+    let m = e0.dot(e1);
+    let m1 = e0a.dot(e1) + e0.dot(e1a);
+    let m2 = e0b.dot(e1) + 2.0 * e0a.dot(e1a) + e0.dot(e1b);
+    if m.is_nan() || 1.0 + m <= 0.0 {
+        return None;
+    }
+    let q = 1.0 / (1.0 + m);
+    let q1 = -m1 * q * q;
+    let q2 = 2.0 * m1 * m1 * q * q * q - m2 * q * q;
+    let (sum, sum1, sum2) = (e0 + e1, e0a + e1a, e0b + e1b);
+    let mid = c + sum * (r * q);
+    let mid1 = c1 + (sum1 * q + sum * q1) * r;
+    let mid2 = c2 + (sum2 * q + sum1 * (2.0 * q1) + sum * q2) * r;
+    let w = scx_num::vector3d::sqrt(0.5 * (1.0 + m));
+    let w1 = m1 / (4.0 * w);
+    let w2 = m2 / (4.0 * w) - m1 * m1 / (16.0 * w * w * w);
+    let hom = |v: Vec3, w: f64| [v.x, v.y, v.z, w];
+    let d1 = [hom(f0a, 0.0), hom(mid * w1 + mid1 * w, w1), hom(f1a, 0.0)];
+    let d2 = [
+        hom(f0b, 0.0),
+        hom(mid * w2 + mid1 * (2.0 * w1) + mid2 * w, w2),
+        hom(f1b, 0.0),
+    ];
+    // by the rails' mean arc length
+    let (v0, v1) = (f0a.length(), f1a.length());
+    if !(v0 > 0.0 && v1 > 0.0) {
+        return None;
+    }
+    let speed = 0.5 * (v0 + v1);
+    let speed1 = 0.5 * (f0a.dot(f0b) / v0 + f1a.dot(f1b) / v1);
+    let j1 = d1.iter().map(|h| h.map(|x| x / speed)).collect();
+    let j2 = d1
+        .iter()
+        .zip(&d2)
+        .map(|(a, b)| {
+            let mut r = [0.0; 4];
+            for (r, (&a, &b)) in r.iter_mut().zip(a.iter().zip(b)) {
+                *r = (b * speed - a * speed1) / (speed * speed * speed);
+            }
+            r
+        })
+        .collect();
+    Some([j1, j2])
 }
 
 /// The shorter arc about `centre` from `ends[0]` to `ends[1]`, a rational quadratic Bezier's
