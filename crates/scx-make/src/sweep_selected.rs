@@ -44,7 +44,7 @@
 
 use core::f64::consts::TAU;
 use scx_boolean::{Faces, Membership, NoItems, Rule, merge, order_fins};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide,
     Operand, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
@@ -127,6 +127,27 @@ enum Move {
 /// - The merge's errors ([`SweepSolidError::Boolean`]), and [`SweepSolidError::Finish`]
 ///   when the body with the edges' faces and the vertices' edges written does not finish.
 pub fn sweep_selected(
+    body: &Brep,
+    selection: &Selection<'_>,
+    motion: &Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, SweepSolidError> {
+    let mark = cx.scratch.owed_mark();
+    let mut done = selected(body, selection, motion, cx)?;
+    // a retry taken on the way (an edge read span by span, RD3) is recorded on the result
+    if let Some(mut warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+        warnings.extend(sampled_warnings(&done.body));
+        warnings.extend(core::mem::take(&mut done.report.warnings));
+        warnings.sort();
+        warnings.dedup();
+        let r = core::mem::replace(&mut done.report, Report::empty(0));
+        done.report = Report::new(warnings, r.skipped, r.raised, r.work);
+    }
+    Ok(done)
+}
+
+/// [`sweep_selected`] before the retries it took are recorded on its result.
+fn selected(
     body: &Brep,
     selection: &Selection<'_>,
     motion: &Motion,
@@ -1012,7 +1033,7 @@ fn face_piece(face: Face<'_>, step: Move, cx: &mut Cx<'_>) -> Result<Brep, Sweep
             let frame = Frame::new(origin, n, axis.cross(n)).ok_or(SweepSolidError::Defect {
                 why: "a meridian frame has parallel axes",
             })?;
-            let region = face_region(face, &frame, cx.doc.resolution())?;
+            let region = face_region(face, &frame, cx.doc.resolution(), cx.scratch)?;
             let turn = if angle.abs() >= TAU {
                 Turn::Full
             } else if angle > 0.0 {

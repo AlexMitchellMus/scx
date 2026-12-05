@@ -13,9 +13,10 @@
 use core::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
@@ -225,6 +226,8 @@ pub struct Scratch {
     bytes: usize,
     /// Work the budgeted makers charged, summed ([`Scratch::charged`]).
     charged: u64,
+    /// The proofs owed for retries taken and not yet settled on a result ([`Scratch::owe`]).
+    owed: Vec<Owing>,
 }
 
 impl Default for Scratch {
@@ -241,6 +244,7 @@ impl core::fmt::Debug for Scratch {
             .field("pass", &self.pass)
             .field("limits", &self.limits)
             .field("charged", &self.charged)
+            .field("owed", &self.owed.len())
             .finish()
     }
 }
@@ -452,7 +456,31 @@ impl Scratch {
             pass: 0,
             bytes: 0,
             charged: 0,
+            owed: Vec::new(),
         }
+    }
+
+    /// Notes that the operation running owes `owed` for a retry it just took: the pin's own
+    /// ([`Owed::PinRetry`]) or one of scx's that cannot be removed yet ([`Owed::ScxRetry`]).
+    /// Called on the retry's path, so the `Owed::X` expression at the call is the ledger's
+    /// site (`cargo xtask sampled-ledger`). `at` is the entity of the result the retry made or
+    /// decided, or `None` where it is no one entity. The operation records the notes on its
+    /// result when it finishes ([`settle`]).
+    pub fn owe(&mut self, owed: Owed, at: Option<Entity>) {
+        self.owed.push(Owing { owed, at });
+    }
+
+    /// Where the notes of an operation starting now begin: an operation takes this at its start
+    /// and settles the notes since it at its finish ([`settle`]), so an operation run inside
+    /// another settles only its own.
+    #[must_use]
+    pub const fn owed_mark(&self) -> OwedMark {
+        OwedMark(self.owed.len())
+    }
+
+    /// The notes since `mark`, in the order they were made, taken out of the scratch.
+    pub fn take_owed(&mut self, mark: OwedMark) -> Vec<Owing> {
+        self.owed.split_off(mark.0.min(self.owed.len()))
     }
 
     /// The answer kept for `input` under `key`, or a [`Miss`] to keep one. `key` need only
@@ -519,6 +547,8 @@ impl Scratch {
             }
         }
         self.pass += 1;
+        // notes of an operation that refused are never settled; a rebuild's end drops them
+        self.owed.clear();
         out
     }
 
@@ -639,6 +669,78 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
     }
     out.sort();
     out
+}
+
+/// The record `r` with `sampled` joined to its basis ([`Basis::join`]) and its accuracy kept
+/// (none is zero, the same reach): the record of an entity a ported pin method built or a retry
+/// decided.
+#[must_use]
+pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
+    Arc::new(match r {
+        Some(r) => Recorded {
+            acc: r.acc,
+            basis: sampled.join(r.basis),
+        },
+        None => Recorded {
+            acc: Accuracy::ZERO,
+            basis: sampled,
+        },
+    })
+}
+
+/// A proof an operation owes for a retry it took ([`Scratch::owe`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Owing {
+    /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`].
+    pub owed: Owed,
+    /// The entity of the result the retry made or decided, if one.
+    pub at: Option<Entity>,
+}
+
+/// Where an operation's notes begin in a [`Scratch`] ([`Scratch::owed_mark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwedMark(usize);
+
+/// Settles the notes made since `mark` ([`Scratch::owe`]) on `body`, the operation's result,
+/// and gives its Sampled warnings ([`sampled_warnings`] of the body after). A note on an edge or
+/// vertex the body holds records it [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing the
+/// note's proof, its accuracy kept (none is zero), where it owes nothing yet; one that owes a
+/// proof already keeps it, as it owes more than the retry (one owed proof per entity, as the
+/// boolean's imprint keeps one). A note on a face records on the first edge of its loops that
+/// owes nothing (the face itself holds no record). A note whose entity is gone, or that names
+/// none, a region or a shell, is the whole body's: it records on the body's first edge that
+/// owes nothing, so a result with no report still carries it; only a body with no edge has it
+/// as a [`WarningKind::Sampled`] warning on the outside region.
+///
+/// Costs nothing where no retry ran. Where one did, the body's record table is copied once if
+/// it shares it with another body.
+pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<Warning> {
+    let mut out = record_owed(body, scratch, mark).unwrap_or_default();
+    out.extend(sampled_warnings(body));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// [`settle`]'s records alone, for an operation whose result has no report or that adds its
+/// Sampled warnings only where a retry ran: `None` where no note was made since `mark` (nothing
+/// is read), else the warnings of the notes a body with no edge could not record (empty
+/// otherwise).
+pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Option<Vec<Warning>> {
+    let notes = scratch.take_owed(mark);
+    if notes.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for n in notes {
+        if !body.owe(n.at, n.owed) {
+            out.push(Warning {
+                entity: Entity::Region(crate::RegionId::OUTSIDE),
+                kind: WarningKind::Sampled { owed: n.owed },
+            });
+        }
+    }
+    Some(out)
 }
 
 /// A result that is right but the caller may want to know of.

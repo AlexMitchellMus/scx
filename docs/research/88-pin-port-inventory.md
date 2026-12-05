@@ -37198,6 +37198,26 @@ blend-exec9's BE9-2 ported `session::end_passing_over_end_face` (geom::passes_ov
 **Cost.** One edge lookup for each pair of segments, in offset and draft faces whose loops cross. The fillets, blend_replay and booleans corpora never reach `resolve_crossing_loops`, so case-cost was not run.
 
 sampled: none. retries: none (diff checked: the new `let ... else { return Ok(None) }` is the old "kind not built" answer for an edge with no curve, decided up front, not a retry). slow-downs: not measured: one edge lookup per segment pair in offset/draft faces with crossing loops; no corpus case-cost run reaches it. solidcore bugs: none.
+
+## PF fixes 14 slice 2 as built (12-05): PF631, a round's spans cut by the turn their section needs
+
+**Cause.** `every-hole-top-rim-r1-curvature#3` face 7 (the curvature-continuous hole-rim round, a procedural face) has a net that is cubic in `u` with 640 short C0 spans around the rim. In `v` it is one degree-7 rational span across the whole section, with weights down to 0.15. The merged net fails its tilt, so the grid reads the raw net. Each span's box runs across the whole section. There the enclosure of the first partials' cross product falls to near zero, and the box's turning rate comes out at about 1800, against 8.5 from the same formula at a point. The span was then cut at that rate to `MAX_PARTS` (64) each way: 23236 x 64 cells, past `MAX_CELLS`, so the face was refused `FaceKind`. The cap was not raised.
+
+**Now.** `Grid::tight_turn` is `Grid::tight` for the turning rate. It runs only where the angle bound binds and the rate would cut the span past `MAX_PARTS` cells. It halves the part with the largest rate, up to `SPLITS` (48) times, and stops once that rate is within `TIGHT` of the rate at the part's middle, which no box holding the middle can go below. This is adaptive refinement to a stated bound, not a retry. Face 7 now gets 1600 x 62 cells and meshes whole: 716,090 triangles in the body, every one checked against the proved bounds. This goes beyond the pin, which samples its display mesh, so there is no pin route to follow.
+
+**Tests.** Added `grid::tests::a_rounds_many_spans_are_cut_by_the_turn_their_section_needs`: face 7's own degree-7 section (its control points and weights), turned about `z` in 640 exact arcs. Main refuses it (no grid). The branch builds it in 1600 x 64 cells. All 173 scx-tess tests pass. None removed. The body itself (570 KB) is not a fixture.
+
+**Cost** (`instructions:u`, one pinned core, the whole display tessellation of the 12-03 body, read included). Main is the same tree with the `tight_turn` call removed:
+
+| | main | branch |
+|---|---|---|
+| every-hole-top-rim-r1-curvature#3, display spec | 80.29G, face 7 refused | 212.09G, all faces meshed (2.64x) |
+
+Almost all of the added cost is face 7's grid: about 99k cell bounds, each an interval jet of the degree-7 rational net, plus the halvings. Only spans whose cells would pass `MAX_PARTS` pay anything beyond one comparison, and on the exact torus band (rate tight enough) nothing changes. The pin's op was not measured: the pin samples its display mesh, and running the pin's fillets case plus its mesher on this body did not fit in this slice. scx-tess's other test programs were not measured before and after, because no test in them reaches the new halving (all 173 results are unchanged). The corpora's case-cost was not run, because the fillets, blend_replay and booleans cases do not tessellate.
+
+**Left.** 716k triangles is a lot for one display round. Each cell's bound is still loose (rate 2.4 to 20 against about 8.5 at a point), because the box rate's `tr^(3/2) / det` form is pessimistic for a degree-7 rational section. A sharper rate bound is perf work, after parity. The row named 10 faces (12-03 bodies), but pf7's probe and this one find only this face refused at `MAX_CELLS` on those bodies.
+
+sampled: none. retries: none (diff checked: `tight_turn` refines to a stated bound; a box with no bound ends the halving and the bounded parts stand, as in `tight`). slow-downs: every-hole-top-rim-r1-curvature#3 display tessellation 80.29G -> 212.09G (2.64x; face 7 refused before, meshed now); work added: up to 48 halvings per span where the cap would bind (`// perf:` at `tight_turn`); pin not measured; scx-tess suite and case-cost not measured (reasons above). solidcore bugs: none.
 ## blend-exec9 port slice 3 as built (12-05): an irregular ball on a non-quadric face where no station is found (refuse_irregular_balls, PF117 #25646)
 
 **refuse_irregular_balls: stays partial.** The pin traces every solver, then judges each ball by `BallIsRegular` (the
@@ -37263,6 +37283,31 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+
+## offset-gaps port slice 15 as built (2026-12-05): a dome of two half balls (PF771, part 2)
+
+Branch `area-offset-gaps13-2`. Ruled 12-05 (coordinator): fix at the source, in scx-boolean's merged-face loops.
+
+- **Case.** #25032's capsule with its dome made of two half balls, each its own sphere: the cylinder r 5, 10 high,
+  joined to the ball r 5 about (0, 0, 10) cut by `x < 0`, then to the same ball cut by `x > 0`; shelled open at the
+  dome. The pin (an ops probe of the same body; its union keeps three sphere faces) builds 124π at 1 mm and
+  662π/3 at 2 mm, the closed forms. scx refused both thicknesses at both seams with
+  `Boolean(Unsupported(HornPole))` in the shell's imprint.
+- **Cause.** scx's union joins the halves into one face on one sphere, and that face's loop passed the pole three
+  times in a row (three collapsed edges at one vertex), which the imprint's pole rule refuses. In
+  `scx_boolean::build`'s merged-face loops, a twin on a collapsed edge was skipped before the branch meant to keep
+  a shared pole edge as one use, so that branch never ran.
+- **Fix.** (1) A collapsed edge both pieces bound reaches that branch (one use where the walk crosses it).
+  (2) Two passes of one pole in a row, each piece's own collapsed edge, become one pass on the first's edge; the
+  loops are made again from the edges and the other edge, bounding no face, goes. A loop that is only pole
+  uses is left alone. Decided from the topology alone; no tolerance.
+- **Result.** The capsule's dome is one face passing the pole once; both shells build at the closed forms, both
+  seams.
+- **Tests.** scx-offset `shell_open_smooth.rs`: `a_dome_of_two_half_balls_opens_as_one_does` (t 1 and 2, both
+  seams, 124π and 662π/3). scx-boolean tests unchanged and passing (698).
+- **Ledger.** No pin function: the pin keeps the faces apart, so there is no pin code to map; this is scx's own
+  merge.
+- sampled: none. retries: none (a loop rewrite chosen from the topology, no refusal caught). solidcore bugs: none.
 ## fillet-corner port slice FC12-2 as built (12-05): unequal chamfers at a tangent cliff join
 
 **Pin.** `join::unequal_blends` (fillet_corner/topology/join.rs) compares the two blends' offsets at a Join, face by face, for two constant-radius rounds. At a cliff join (`BlendCorner::is_cliff_join`, the `CliffJoin` event that `tangent_cliff_join` makes) it also compares two constant-distance chamfers (with no station setback) by their distances. Where they differ, the join answers `RefusedUnequalOffsets`, with the smaller size as the fit. Its unit test is `cliff_join_requires_equal_chord_lengths`.
@@ -37367,6 +37412,17 @@ They are used at the three sites. In `Work::edge` the read covers given curves o
 
 retries: none. sampled: none. solidcore bugs: none. slow-downs: case-cost (fillets, booleans, blend_replay) total ratio 1.000, no case over 1.2x. Replay rows (whole case, debug difftest binary, instructions:u, best of 3, minus a no-match run): `extended_surface_8_LShape_II` still refuses, 0.571 G -> 2.205 G (3.86x main), because it now runs further before it refuses (SD row; PF1200 is ops-misc1's). `fillet_each_torii_fillet` 0.768 G (Defect) -> 2.111 G (built).
 
+## blend-session6 port slice 1 as built (2026-12-05): a chamfer setback below resolution (PF1190, #21004)
+
+**Pin.** `blend_refusal::setback_below_resolution`, called from `two_offsets::prepare_chamfers_along` for a knife edge's equal distances and for every other chamfer's setbacks (given distances, or an angle's or a chord's computed at the measured wedge), refuses `SizeBelowResolution { size, tolerance }` at the edge when a setback is below `is_radius_supported` (8 tolerances, lowered by `EFF_ZERO_SQRT`; NaN fails too).
+
+**scx.** `too_small::setback_below_resolution` (beside `SUPPORTED_ZONES`, the same 8) finds the first setback below 8 zones. The trace calls it just before a link's size is turned into offsets (`trace::run`), for a Chord-section chamfer or chord width: the given distances as they are (`Size::held`, so a knife edge's equal distances too), else the setbacks at the chain's wedge (`Size::setbacks`, the pin's `ChamferDefinition::setbacks`, now the one reading `Size::at_wedge` uses too). It comes before the offsets as in the pin: an angle of 1e-300 on a square edge otherwise folds (`d1 cos a` is 6e-20 in floating point) before its setback is read. It refuses `SizeError::BelowResolution { size, zone }` as `TraceError::Size` naming the edge, so `InsertError::Plan(PlanError::Trace { .. })`. Before this, the knife edge at the zone ran on and failed with a Rib defect in the corner.
+
+**Mapping.** `blend_refusal::setback_below_resolution -> scx_blend::too_small::setback_below_resolution` (whole); `supported::is_radius_supported -> same` (whole, the setback form; rounds keep `too_small::smallest_radius`).
+
+**Tests.** Ported: knife_chamfer.rs `a_distance_below_resolution_is_refused_on_a_knife_edge` (d = zone); size.rs `a_setback_an_angle_gives_below_resolution_is_refused_alike_along_either_face` (the pin's `cut_box` as `cut_block`, 0.001 and 1e-300 refused along each face of the 90 and 135 degree edges, naming the computed setback; 0.001 at 22.5 degrees builds sound). Added: size.rs `a_setback_at_the_zone_is_refused_below_resolution` (equal, distances, chord width at the zone). Changed on purpose: short_end.rs `either_side_of_the_flattest_short_rail` built equal chamfers down to 1.8e-6 mm (a fiftieth of the 9e-4 drop at a sine of 1e-4). Those below eight zones are now refused by name, as the pin refuses them (its body tolerance is the same 1e-5 zone). The test now expects that refusal, and asserts that nothing below eight zones builds.
+
+retries: none. One read is not a swallowed refusal: a size whose setbacks `held`/`setbacks` do not read is passed on, because the reading just after (`at_wedge`, `in_cusp`) reads the same setbacks first and refuses with that cause (commented at the site). slow-downs: none measured. case-cost 8800727d9 -> 7df060a55: 980 cases, total 4544.2 -> 4544.4 Ginstr (ratio 1.000), no case over 1.2x and no refused case over 2%. The added work is one setback read per chamfer link. sampled: none. solidcore bugs: none.
 ## blend-misc11 port slice 2 as built (12-05): PF1199, an undecided band meet
 
 **Cause.** `fillet_group_torii_fillet_b_rb23` deletes five or more runs at once, so `delete::close` takes `banded`. `band_try` continues the NURBS sides (`continue_nurbs`) and meets each junction's spoke with them (`Work::hit`). One spoke is a straight edge that lies along the continued fillet face's crease: the double knot u = 0 of a rational quarter circle grown into a near-full one, tangent to it along its whole length. The patch search cannot decide a box there and returns `SurfaceError::Undecided`. It is documented as unsupported, but scx-local's `From<SurfaceError>` read it as a Defect.
@@ -37425,6 +37481,28 @@ Checks: test and ledger only; `cargo clippy -p scx-offset --all-targets -- -D wa
 retries: none. slow-downs: none; not measured: test-only, no kernel code changed.
 sampled: none. solidcore bugs: none.
 
+## area-blend-roll5 slice 2 as built (12-05): a partial roll onto a NURBS face beyond (PF1157 test gap)
+
+**Was.** A round that rolls part way along its edge over a smooth seam onto the face beyond (row PF1157) was built only where the march left that rail's crossing unread (`NoCrossing`), which `plan::onto_ends`' mid gate then traced to the run's end. With the rim round of `slanted_step` written as NURBS (the same point set), the march read the smooth crossing itself; the plan then sent it to `roll_on`, which has no next link at the chain's end and refused it (`TraceError::RollOn`), answered as `TooLarge` at the strip's fit (0.98).
+
+**The pin.** The pin's recovery after the trace (`Recovery::segments`) splits the rail at its tangent hit and retraces on the face beyond, whether or not the hit was read in the trace: one route for both.
+
+**Now.** `plan::read_onto_ends`: a smooth crossing the march read, part way along the link (`mid_link`), whose face beyond holds the ball (`holds_ball`), at an end no other link meets, has its piece rolled on to the run's end (`trace::roll_on_to_end`, `Toward::End`), the same piece `onto_ends` traces. A piece the march does not build whole is left to `roll_on` as before (chained roll-on or its refusal).
+
+**Mapping.** `Recovery::segments` (ported) -> also `scx_blend::plan::read_onto_ends` for crossings read in the trace.
+
+**Tests.** Added `tangent_rollover::a_round_past_a_slanted_strip_rolls_part_way_onto_a_nurbs_rim` (both slants, volume against the independent `partial_roll_truth` to 1e-7). None removed. The other PF1157 gaps (both ends of one edge, a chain rolling part way) are still open.
+## sweep-surf2 port slice 1 as built (12-05): a rational span that is no circle reads as its ellipse arc
+
+- Pin: `prism::read::read_pieces` tries `proved` (the circle), then `free_form`, then `span_by_span` with `each_span`. `free_form` reads one rational span of three control points as `Seg2::Conic` (middle weight over the geometric mean of the end weights); `span_by_span` reads each span by `free_form`.
+- Built: `scx_planar::sketch_projection::conic_segment` reads one rational quadratic Bezier span as the arc of the ellipse it is, from `scx_planar::conic_ellipse`'s exact construction (which certifies its own rounding) on the span's own control points. `edge_segment` uses it for a one-span rational curve that is no circle. `edge_segments` uses it per span for a rational quadratic curve of several spans. Segment ends stay the given vertex images, as for arcs.
+- Reach: `scx_make::sweep_solid::face_region` (via `edge_segments`) and `scx_boolean::planar` face reading (via `edge_segment`, which already keeps ellipses out where it reads cubics only).
+- Left (no scx `Segment` kind): a rational conic of middle weight at or past 1 (a parabola or hyperbola as a rational span; the pin's `Seg2::Conic`) and polynomial spans of degree past 3 (the pin's `Seg2::Bezier`). These stay unread, and their callers refuse by name.
+- Differs from the pin: none in results. A rational span within the zone of its chord is still its line (`line_within`), as before.
+- Mapping: `solidcore::prism::read::read_pieces -> scx_planar::sketch_projection::edge_segment + edge_segments (partial: weight >= 1 conics, degree > 3 spans)`; `solidcore::prism::read::free_form -> edge_segment + conic_segment (partial: same)`; `solidcore::prism::read::span_by_span -> edge_segments (whole)`.
+- Tests: the pin's `a_piece_made_a_curve_reads_back_as_itself` conic case (weight 0.4) is ported as `edge_segment::the_pin_s_conic_made_a_curve_reads_back_as_its_ellipse_arc`. Added: `a_rational_quadratic_that_is_no_circle_reads_as_its_ellipse_arc` (either way along, weights unnormalised) and `rational_quadratic_spans_read_as_ellipse_arcs` (scx-planar), and `planar_free_form_edges::a_cap_whose_edge_is_a_rational_ellipse_arc_slides_to_its_prism` (scx-make, volume 6 pi in closed form, refused on main).
+- Changed on purpose: `what_is_not_one_segment_is_not_read` and `what_spans_do_not_read_is_not_read` used an ellipse quarter (and half) as the example of what is not read. They now use a hyperbola's arc (weight 2) and a rational cubic, which are still not read.
+- sampled: none. retries: none added (RD3's existing fallback from `edge_segment` to the span reading is unchanged). solidcore bugs: none.
 ## boolean-finish4 port slice 1 as built (12-05): a's lone piece beside its partner
 
 **Gap.** BF3-1 ported the pin's `resolve_tangent_patch` for `b`'s patch (`reverse`). The pin's other arm, `a`'s patch (a lone piece of `a` lying on `b`'s face within coincidence, no copy of it drawn there), was left on the cells' coincident rule. The pin keeps such a piece exactly when "the pair keeps a copy" differs from "the partner is kept" (`keep_source = keep_copy != partner_kept`), and pushes it into `faces.keep`/`faces.delete` with no `kept_patch_region` (an `a` face is placed between `a`'s own regions).
@@ -37471,3 +37549,37 @@ sampled: none. solidcore bugs: none. retries: none (diff checked for retry shape
 - Removed: none.
 
 sampled: none. solidcore bugs: none. retries: none added. The integrator's existing StepControl fallbacks in `scx_mass::face::integrate` (the bounded first attempt, then held at the noise, then `InnerError::Noise`) are not declared `Owed::PinRetry` on main. This slice does not touch them, but a thin plane face whose frame's origin is far off now reads a larger noise. If that noise is over `accuracy/10`, the face goes through that path (first attempt capped at FIRST_WORK). Reported to main. slow-downs: case-cost a5bd55f7 vs a58a8c93, 980 cases, total 4544.1 -> 4544.2 Ginstr (1.000), no case over 1.2x. The pf44 shells are not in the corpora: they refused before, so there is no before cost.
+## RA2 slice 1 as built (12-05): the shared retry sink
+
+- `scx_brep::op::Scratch::owe(Owed, Option<Entity>)` notes a retry where its branch runs. An
+  operation takes `owed_mark()` at its start and calls `op::settle(&mut body, cx.scratch, mark)`
+  at its finish. A note on an edge or vertex of the result records `Basis::Sampled { owed }`
+  (accuracy kept); a face note records on the first of its edges that owes nothing; an entity
+  that already owes a proof keeps it (one owed proof per entity, as the boolean's imprint); a
+  note naming no entity, or a gone one, is the whole body's and records on its first edge that
+  owes nothing (as imprint's `record_pair`), so results with no report (`Swept`) carry it too.
+  Only a body with no edge gets a `WarningKind::Sampled` warning on the outside region. Marks
+  keep an operation inside another to its own notes; `end_pass` drops the notes of operations
+  that refused. `op::owing` is now the one helper for joining a Sampled basis to a record (the
+  boolean's imprint uses it).
+- Ledger: a kind bound to a name and nothing else (`let _retry = Owed::PinRetry;`) is now a lint
+  fault: it reaches no result. Sites count as before (`cx.scratch.owe(Owed::X, ..)`, a
+  `Basis::Sampled`, a returned flag); the ledger test names the `owe` form.
+- Sites on the sink:
+  - `scx_blend::carry_on::carry_on`: the pin's run-out tried after the blend's refusal (pin
+    `solidcore_ops::blend::blend` calling `blend_running_out` on NoRoom / TooLarge / Status /
+    BlendFailed, its error swallowed). Each made face owes `Owed::PinRetry` (RD47, PF1234).
+  - RD3 `scx_planar::edge_segments`: returns `EdgeRead { segments, retried }`; scx-make's
+    `face_region` notes it (no entity: the input face is not the result's), and `sweep_solid`
+    and `sweep_selected` settle it.
+  - RD4 `scx_surface::extend::mirror::blend_by_distance`: `ByDistance::retried` is set when a
+    refused ask made `solve` back off; scx-local `extend_sheet` notes it on the grown face and
+    settles it into its report (the report was empty before).
+- faceface `runs_along` (RD1) stays on the imprint's own per-piece record: it names draft edge
+  pieces, which the sink cannot, so routing it through the sink would lose precision.
+- Tests: scx-brep `sampled::a_retry_noted_in_the_scratch_is_settled_on_the_result`; scx-blend
+  `carry_on::a_run_out_records_the_pin_retry_that_built_it`; scx-planar edge_segment
+  (span-by-span read reports `retried`); xtask ledger (bare binding is an error, `owe` is a site).
+- retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
+  slow-downs: none on paths that took no retry. A retry path copies the result's edge table
+  once if it is shared, and a whole-body note collects the edge ids once.

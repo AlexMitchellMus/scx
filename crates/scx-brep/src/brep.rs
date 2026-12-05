@@ -7,16 +7,23 @@
 
 use std::sync::Arc;
 
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
 use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
-use crate::id::{EdgeId, FaceId, IdMap, RegionId, ShellId, VertexId};
+use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
+use crate::op::owing;
 use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Vertex};
+
+/// Whether a record owes no proof.
+fn free(r: Option<&Arc<Recorded>>) -> bool {
+    r.is_none_or(|r| r.basis.owed().is_none())
+}
 
 /// A finished body.
 ///
@@ -245,6 +252,59 @@ impl Brep {
         for g in self.t.edges.unique_mut() {
             g.cells.reset();
         }
+    }
+
+    /// Records that `at` owes `owed` ([`crate::op::settle`]): an edge or vertex
+    /// [`Basis::Sampled`] owing it, its accuracy kept, where it owes no proof yet; a face, on
+    /// the first edge of its loops that owes none. Where `at` is gone, a region, a shell, a face
+    /// with no edge or `None`, the note is the whole body's: it goes on the body's first edge
+    /// that owes none (as the boolean's imprint records a face pair it cannot place). Only the
+    /// basis changes, never an accuracy, a shape or a reference, so no cell is reset and the
+    /// changes stand. `false` only for a body with no edge.
+    pub(crate) fn owe(&mut self, at: Option<Entity>, owed: Owed) -> bool {
+        let edges: Vec<EdgeId> = match at {
+            Some(Entity::Vertex(id)) if self.t.vertices.get(id).is_some() => {
+                if let Some(v) = self.t.vertices.get_mut(id)
+                    && free(v.accuracy.as_ref())
+                {
+                    v.accuracy = Some(owing(Basis::Sampled { owed }, v.accuracy.as_deref()));
+                }
+                return true;
+            }
+            Some(Entity::Edge(id)) if self.t.edges.get(id).is_some() => vec![id],
+            Some(Entity::Face(id)) => self.t.faces.get(id).map_or_else(Vec::new, |f| {
+                f.loops
+                    .iter()
+                    .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                    .collect()
+            }),
+            _ => Vec::new(),
+        };
+        let edges = if edges.is_empty() {
+            self.t.edges.iter().map(|(id, _)| id).collect()
+        } else {
+            edges
+        };
+        let Some(&first) = edges.first() else {
+            return false;
+        };
+        // one owed proof per entity: an edge already owing one keeps it
+        let edge = edges
+            .iter()
+            .copied()
+            .find(|&e| {
+                self.t
+                    .edges
+                    .get(e)
+                    .is_some_and(|g| free(g.accuracy.as_ref()))
+            })
+            .unwrap_or(first);
+        if let Some(e) = self.t.edges.get_mut(edge)
+            && free(e.accuracy.as_ref())
+        {
+            e.accuracy = Some(owing(Basis::Sampled { owed }, e.accuracy.as_deref()));
+        }
+        true
     }
 
     #[cfg(test)]

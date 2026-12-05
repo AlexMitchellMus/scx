@@ -26,7 +26,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::{Cx, Outcome};
+use scx_brep::op::{Cx, Outcome, Scratch, record_owed};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, TransformError,
     VertexId,
@@ -705,7 +705,8 @@ pub fn sweep_solid(
     motion: &Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, SweepSolidError> {
-    match *motion {
+    let mark = cx.scratch.owed_mark();
+    let mut swept = match *motion {
         Motion::Translate(v) => translate(body, v, cx),
         Motion::Turn {
             origin,
@@ -719,7 +720,11 @@ pub fn sweep_solid(
             pitch,
         } => sweep_screw(body, origin, axis, angle, pitch, cx),
         Motion::Composed { first, then } => sweep_composed(body, first, then, cx),
-    }
+    }?;
+    // a retry taken on the way (an edge read span by span, RD3) is recorded on the result;
+    // `Swept` has no report, so the records alone carry it
+    let _ = record_owed(&mut swept.body, cx.scratch, mark);
+    Ok(swept)
 }
 
 /// [`sweep_solid`] for [`Motion::Translate`].
@@ -919,7 +924,7 @@ pub(crate) fn prism(
     let frame = Frame::new(f.origin(), z, f.x().as_vec()).ok_or(SweepSolidError::Defect {
         why: "a face's frame has parallel axes",
     })?;
-    let region = face_region(face, &frame, doc.resolution())?;
+    let region = face_region(face, &frame, doc.resolution(), cx.scratch)?;
     let made = extrude(
         &region,
         &frame,
@@ -946,11 +951,13 @@ pub(crate) fn prism(
 /// arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
 /// as the line, arc or single cubic it is proved to be, or a polynomial one span by span
 /// (`scx_planar::edge_segments`, the pin's `prism::read::read_pieces` with `each_span`); any
-/// other is refused by name.
+/// other is refused by name. An edge read span by span is the pin's retry
+/// ([`scx_planar::EdgeRead::retried`]), noted in `scratch` for the operation's result.
 pub(crate) fn face_region(
     face: Face<'_>,
     frame: &Frame,
     res: Resolution,
+    scratch: &mut Scratch,
 ) -> Result<Region, SweepSolidError> {
     let id = face.id();
     let local = |p: Point3| {
@@ -998,6 +1005,10 @@ pub(crate) fn face_region(
                     let ends = if reversed { [e, s] } else { [s, e] };
                     let read = edge_segments(curve, *interval, frame, ends, res.zone().mm())
                         .ok_or(unsupported)?;
+                    if let Some(owed) = read.retried {
+                        scratch.owe(owed, None);
+                    }
+                    let read = read.segments;
                     if reversed {
                         segs.extend(read.iter().rev().map(Segment::reversed));
                     } else {

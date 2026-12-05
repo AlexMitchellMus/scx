@@ -132,7 +132,7 @@ pub use region::{Loop, Place, Region, touching_pairs};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
 pub use sketch_projection::{
-    COLLAPSE, ControlSpline, EDGE_WORK, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
+    COLLAPSE, ControlSpline, EDGE_WORK, EdgeRead, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,
     classify_control_at_plane, classify_pieces, coalesce_linear, cylinder_projection, edge_segment,
     edge_segments, has_parallel_projection, line_or_point, one_arc_chain, plane_relation,

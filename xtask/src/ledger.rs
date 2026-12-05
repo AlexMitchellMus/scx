@@ -10,7 +10,8 @@
 //! - the **pin method** the port follows (`Owed::pin_method`), with its file and line from
 //!   the pin function ledger (`docs/research/88-data/pin_fn_ledger.tsv`);
 //! - the **sites**: every expression of a library crate that names the kind, however it is
-//!   written (`owed: Owed::X`, `Some(Owed::X)`, `built(Owed::X)`), with its function;
+//!   written (`owed: Owed::X`, `Some(Owed::X)`, `built(Owed::X)`, a retry's
+//!   `cx.scratch.owe(Owed::X, ..)`), with its function;
 //! - the **cases**: the count-file lines (`crates/scx-difftest/tests/diff/*_count.txt`) holding
 //!   `built sampled` and `owed=X`;
 //! - for a kind with no site, why it stays: the text after `Unused: ` in the variant's doc.
@@ -335,6 +336,30 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_pat(&mut self, _: &'a syn::Pat) {}
 
+    /// A kind bound to a name and nothing more (`let _retry = Owed::PinRetry;`) reaches no
+    /// record, so no result carries it: an error, not a site. A tag reaches a result through
+    /// `cx.scratch.owe(..)`, a `Basis::Sampled`, or a flag returned to a caller that notes it.
+    fn visit_local(&mut self, l: &'a syn::Local) {
+        if let Some(init) = &l.init
+            && let syn::Expr::Path(e) = &*init.expr
+            && let Some(of) = e.path.segments.iter().rev().nth(1)
+            && of.ident == "Owed"
+        {
+            let line = e
+                .path
+                .segments
+                .last()
+                .map_or(0, |k| k.ident.span().start().line);
+            self.errors.push(format!(
+                "{}:{line}: a kind bound to a name reaches no result; note it with \
+                 `cx.scratch.owe(..)`, record it, or return it to a caller that does",
+                self.rel()
+            ));
+            return;
+        }
+        visit::visit_local(self, l);
+    }
+
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
         if !matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
             visit::visit_expr_binary(self, b);
@@ -628,6 +653,7 @@ mod tests {
                 built(Owed::C);
                 on.then_some(Owed::D);
                 let v = vec![Owed::E];
+                cx.scratch.owe(Owed::F, Some(at));
                 if o == Owed::R || matches!(o, Owed::R) { }
                 match o { Owed::R => {} _ => {} }
             }
@@ -647,6 +673,7 @@ mod tests {
                 ("C", "x/src/lib.rs (after)"),
                 ("D", "x/src/lib.rs (after)"),
                 ("E", "x/src/lib.rs (after)"),
+                ("F", "x/src/lib.rs (after)"),
             ]
         );
         assert!(s.errors.is_empty());
@@ -660,6 +687,8 @@ mod tests {
             "use scx_num::cert::Owed as Proof;",
             "fn f() { let o = Owed::ALL; }",
             "fn f() { let o = Owed::from_name(n); }",
+            "fn f() { let _retry = Owed::PinRetry; }",
+            "fn f() { let _retry = scx_num::cert::Owed::PinRetry; }",
         ] {
             assert_eq!(scanned(text).errors.len(), 1, "{text}");
         }
