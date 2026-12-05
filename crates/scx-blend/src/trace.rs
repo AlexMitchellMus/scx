@@ -2882,12 +2882,47 @@ fn open_centre_spine(
         tan = -tan;
     }
     let (uv0, tan0) = (uv, tan);
+    // row `PF1138`: the end's centre, from the feet of the edge's end point, so the march
+    // ends where it crosses the end plane at that centre. A link that turns back on itself
+    // (a loop's long link) has its end plane facing its start, so the start already lies
+    // past it; the plane alone would end the march at its first step. Where the end's
+    // centre is not found (the supports turn tangent there) the plane alone ends it, as
+    // below.
+    let end_centre = {
+        let mut feet = uv_seed;
+        let mut found = true;
+        for (s, slot) in supports.iter().zip(&mut feet) {
+            match s.surface().invert(end.point, None, None, budget, stop) {
+                Ok(f) => *slot = f.foot().at,
+                Err(_) => found = false,
+            }
+        }
+        if found {
+            centre_on(
+                supports, &mut feet, offsets, end.point, end.point, end.d[0], scale, budget, stop,
+            )
+            .map(|(c, _)| c)
+        } else {
+            None
+        }
+    };
+    let past_end = |x: Point3, pred: Point3| {
+        let (a, b) = (
+            (x - end.point).dot(end.d[0]),
+            (pred - end.point).dot(end.d[0]),
+        );
+        b >= 0.0
+            && end_centre.is_none_or(|c| {
+                // the step's crossing of the end plane, within a step of the end's centre
+                a < 0.0 && (x + (pred - x) * (a / (a - b)) - c).length() <= h
+            })
+    };
     let mut path = vec![(0.0, x0, tan)];
     let (mut x, mut s) = (x0, 0.0);
     let most = 4 * CENTRE_STEPS as usize;
     loop {
         let pred = x + tan * h;
-        if (pred - end.point).dot(end.d[0]) >= 0.0 {
+        if past_end(x, pred) {
             // the end's centre, in the edge's plane at `tb`, from the last one; where the
             // supports turn tangent there (a round running on into an earlier one) it is not
             // found, and the last centre, within a step of that plane, is the end
@@ -2990,7 +3025,15 @@ fn open_centre_spine(
         d_lo = first.2 * rate;
         d_hi = last.2 * rate;
     }
-    let ts: Vec<f64> = path.iter().map(|(si, _, _)| ta + si / rate).collect();
+    let mut ts: Vec<f64> = path.iter().map(|(si, _, _)| ta + si / rate).collect();
+    // the end centres' parameters are the link's ends exactly (row `PF1138`): `ta + s / rate`
+    // rounds to an ulp short of `tb`, and a trace run on the spine to `tb` then closes with a
+    // span an ulp long, on which no enclosure is finite
+    if past.is_none()
+        && let Some(last) = ts.last_mut()
+    {
+        *last = tb;
+    }
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
     let fit = scx_nurbs::fit::interpolate(
         &pts,

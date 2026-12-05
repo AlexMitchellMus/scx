@@ -549,3 +549,58 @@ fn near_cylinder_cone_along_its_axis_is_the_closed_form() {
         "{built} built, {refused} refused"
     );
 }
+
+/// `body` with every straight edge's curve written as its degree-1 NURBS form over the same
+/// interval (the same parameter), as recorded and imported bodies carry them.
+fn with_nurbs_lines(body: &Brep) -> Brep {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let mut d = body.edit();
+    let ids: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    for id in ids {
+        let edge = d.edge_mut(id).unwrap();
+        if let EdgeShape::Curve { curve, interval } = &edge.shape
+            && matches!(curve, Curve::Line(_))
+        {
+            let form = curve.nurbs_form(*interval).unwrap();
+            edge.shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(form.curve),
+                interval: *interval,
+            };
+        }
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A box whose edges are degree-1 NURBS curves sweeps as the box with line edges does: each
+/// planar face's NURBS edges read as the lines they are proved to be (the pin's
+/// `prism::read::read_pieces`, brepmake3 slice 2). Before, each was refused `Edge`.
+#[test]
+fn a_box_with_nurbs_line_edges_sweeps_as_the_box() {
+    let (a, b, c) = BOX;
+    let body = block(
+        &tilted(),
+        [mm(a), mm(b), mm(c)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let body = with_nurbs_lines(&body);
+    assert!(body.edges().all(|e| matches!(
+        e.shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Nurbs(_),
+            ..
+        }
+    )));
+    let f = tilted();
+    for local in MOTIONS {
+        let v = *f.x() * local.x + *f.y() * local.y + *f.z() * local.z;
+        let want =
+            a * b * c + local.x.abs() * b * c + local.y.abs() * a * c + local.z.abs() * a * b;
+        let s = sweep(&body, v).unwrap();
+        assert_eq!(s.route, Route::Planar);
+        is_solid(&s.body);
+        close(volume(&s.body), want);
+    }
+}

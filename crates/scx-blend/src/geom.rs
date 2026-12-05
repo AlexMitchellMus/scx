@@ -622,6 +622,16 @@ pub enum GeomError {
         /// The radius below which the rail reaches the edge, mm.
         fits: f64,
     },
+    /// A rail of the round leaves its support `face` partway along the run, short of the end
+    /// face, across a smooth seam onto the face beyond (its fence's crossing, row `PF1143`):
+    /// the round runs off its face before its end face, and a cut of the end face would not
+    /// be the material's.
+    MidRun {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The support the rail leaves.
+        face: FaceId,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -756,6 +766,7 @@ impl GeomError {
             | Self::Tolerance
             | Self::Empty { .. }
             | Self::Grazes { .. }
+            | Self::MidRun { .. }
             | Self::PastSideEdge { .. }
             | Self::OverflowsSideEdge { .. }
             | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
@@ -794,6 +805,7 @@ impl GeomError {
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::PastFace { .. } => "geom_past_face",
+            Self::MidRun { .. } => "geom_mid_run",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
             Self::EndPlane { .. } => "geom_end_plane",
@@ -839,6 +851,11 @@ impl fmt::Display for GeomError {
             Self::RibTrace { cause, .. } => write!(
                 f,
                 "the round along the edge has no traced cut by the end face: {cause}"
+            ),
+            Self::MidRun { .. } => write!(
+                f,
+                "a rail of the round along the edge leaves its face partway along, across a \
+                 smooth seam short of the end face: the end is not built"
             ),
             Self::PastFace { .. } => write!(
                 f,
@@ -1923,6 +1940,32 @@ fn ready(
             {
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
+                        // a rail that left its plane partway along across a smooth seam (its
+                        // fence's crossing, row PF1143): the round runs off its face short of
+                        // the end face, and no cut of the end face is its end
+                        for (j, rail) in run.ends().iter().enumerate() {
+                            let Some(TraceEnd::Boundary { bracket }) = rail.get(end) else {
+                                continue;
+                            };
+                            if leave(j, end).is_some() {
+                                continue;
+                            }
+                            match crate::leave::leave_partway(
+                                body, run, j, end, *bracket, budget, stop,
+                            ) {
+                                Ok(Some(l)) => {
+                                    return Err(GeomError::MidRun {
+                                        edge: e,
+                                        face: run.faces().get(l.rail()).copied().unwrap_or(f),
+                                    });
+                                }
+                                Err(crate::TraceError::Exhausted(x)) => {
+                                    return Err(GeomError::Exhausted(x));
+                                }
+                                Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+                                _ => {}
+                            }
+                        }
                         let reach = 4.0 * tol + run.bound();
                         let others = plan.corner(v).map_or(&[][..], crate::Corner::others);
                         let ends = [ta, tb];

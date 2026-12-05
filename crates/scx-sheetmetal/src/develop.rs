@@ -801,13 +801,25 @@ fn bend_zone(
             side(bend.relief.0, u0, -1.0)?,
             side(bend.relief.1, u1, 1.0)?,
         );
+        // A panel that runs on past an end by less than the bend relief's width keeps none of
+        // it in its band: left, it would lie against the zone's end, face on face (the pin's
+        // #24302, `add_zone`'s `narrow`).
+        let narrow = |relief: Relief, run_on: f64| match relief {
+            Relief::Slot { width, .. } | Relief::Obround { width, .. } => {
+                width.mm() > 0.0 && run_on < width.mm() + EDGE_TOL
+            }
+            _ => false,
+        };
         let (s0, s1) = match (tail, extent) {
             (Tail::Trim, _) => (u0.min(u1) - reach, u0.max(u1) + reach),
             (Tail::Keep, None) => continue,
             (Tail::Keep, Some((lo, hi))) => (
                 sides.0.map_or_else(
                     || {
-                        if lo >= u0 - EDGE_TOL || relieved(bend.relief.0) {
+                        if lo >= u0 - EDGE_TOL
+                            || relieved(bend.relief.0)
+                            || narrow(bend.relief.0, u0 - lo)
+                        {
                             u0 - reach
                         } else {
                             u0
@@ -817,7 +829,10 @@ fn bend_zone(
                 ),
                 sides.1.map_or_else(
                     || {
-                        if hi <= u1 + EDGE_TOL || relieved(bend.relief.1) {
+                        if hi <= u1 + EDGE_TOL
+                            || relieved(bend.relief.1)
+                            || narrow(bend.relief.1, hi - u1)
+                        {
                             u1 + reach
                         } else {
                             u1
