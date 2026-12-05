@@ -1933,12 +1933,30 @@ fn horn_torus_face(
 /// area.
 #[track_caller]
 fn horn_torus_is_its_closed_form(w: W, face: u64, uncertainty: f64, r: f64, label: &str) {
+    horn_torus_closed(w, face, uncertainty, r, label, false);
+}
+
+/// [`horn_torus_is_its_closed_form`]; with `pinch`, its one finding the pinch, where the
+/// solid's two lobes meet at a vertex (as a made horn torus has).
+#[track_caller]
+fn horn_torus_closed(w: W, face: u64, uncertainty: f64, r: f64, label: &str, pinch: bool) {
     let mut w = w;
     let shell = closed_shell(&mut w, &[face]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
     let s = try_built(&w.file_in(&[solid], uncertainty, false))
         .unwrap_or_else(|e| panic!("{label}: {e} ({})", e.name()));
-    assert!(s.findings.list.is_empty(), "{label}: {:?}", s.findings.list);
+    if pinch {
+        assert!(
+            matches!(
+                s.findings.list[..],
+                [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
+            ),
+            "{label}: {:?}",
+            s.findings.list
+        );
+    } else {
+        assert!(s.findings.list.is_empty(), "{label}: {:?}", s.findings.list);
+    }
     assert_eq!(counts(&s)[0], 2, "{label}: {:?}", counts(&s));
     let (v, a) = (2.0 * PI * PI * r * r * r, 4.0 * PI * PI * r * r);
     assert!(
@@ -1983,9 +2001,9 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
 }
 
 /// Pin #23153 (#21218): the parallel of [`a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form`]
-/// 0.14 rad from the pinch.
+/// 0.14 rad from the pinch. The meridian's gap from the torus beside the pole is taken in
+/// the meridian's plane, where it is smooth (PF1152).
 #[test]
-#[ignore = "Open: the edges' gap to the surface beside the pinch pole does not settle (scx_surface::gap's search runs on to the budget)"]
 fn a_full_horn_torus_with_its_parallel_near_the_pinch_is_its_closed_form() {
     let mut w = W::default();
     let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
@@ -2246,11 +2264,27 @@ fn a_full_horn_torus_written_as_a_plain_toroidal_surface_reads_as_the_horn() {
 }
 
 /// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
-/// equator, off the grid, or at the pinch pole, is the same solid.
+/// equator or off the grid, is the same solid: the slit is closed round the tube and the
+/// circle round the axis through its start is the second seam, as on a ring torus (the pin's
+/// `torus_slit`, which takes every torus).
 #[test]
-#[ignore = "Open: split at the pinch pole, the slit alone (seam pass) is undecided in its enclosure; closed by the circle round the axis (torus_slit), the edges' gap beside the pole does not settle"]
 fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
-    for (label, start) in [("equator", 0.0), ("off the grid", 0.3), ("pinch pole", PI)] {
+    horn_torus_slit_alone(&[("equator", 0.0), ("off the grid", 0.3)]);
+}
+
+/// Pin #23153: the slit of [`a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form`]
+/// starting at the pinch pole. The circle round the axis through the start has no radius
+/// there, so the seam pass takes the slit, pole to pole, as scx writes a horn torus: the solid
+/// is the closed form, its one finding the pinch where its lobes meet.
+#[test]
+fn a_full_horn_torus_with_its_meridian_slit_alone_from_the_pinch_is_its_closed_form() {
+    horn_torus_slit_alone(&[("pinch pole", PI)]);
+}
+
+/// The horn torus of radius 5 bounded by its meridian slit at longitude 0.4 alone, starting
+/// at each tube angle of `starts`, is its closed form.
+fn horn_torus_slit_alone(starts: &[(&str, f64)]) {
+    for &(label, start) in starts {
         let mut w = W::default();
         let f = horn_torus_face(
             &mut w,
@@ -2264,7 +2298,7 @@ fn a_full_horn_torus_with_its_meridian_slit_alone_is_its_closed_form() {
             true,
             true,
         );
-        horn_torus_is_its_closed_form(w, f, 1e-7, 5.0, label);
+        horn_torus_closed(w, f, 1e-7, 5.0, label, start == PI);
     }
 }
 
