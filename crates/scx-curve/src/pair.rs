@@ -18,12 +18,12 @@
 //! | pin | here |
 //! |---|---|
 //! | `Minimize`, `Maximize` with `Single` | [`Curve::pair_extreme`] with [`PairGoal::Nearest`], [`PairGoal::Farthest`] and [`Seen::Whole`] |
-//! | `ProjectedMinimize`, `ProjectedMaximize` along `opt_vectors[0]` (`n × d × n`, so scaled by `|n|²`) | [`Seen::Along`] a unit view: the distance square to it |
+//! | `ProjectedMinimize`, `ProjectedMaximize` along `opt_vectors[0]` (`n × d × n`, so scaled by `|n|²`) | [`Seen::Along`]: the same measure |
 //! | the caches' boxes and `may_contain_answers` | the enclosures of the two curves over each pair of ranges |
 //! | the Newton solve in each pair of leaves, its filter and `projected_minimum_stationary` | the best point evaluated, proved within the tolerance of the extreme |
 //! | a projected `Single` maximum's feasible witnesses and corner bounds | the ranges' corners are the first points evaluated; every bound is proved |
 //! | `dist_tol` | the tolerance the answer is proved within |
-//! | `Normalize` with `All` (`FindCcNormalEnfo`, its Newton solve and the pin's line test) | [`Curve::common_normals`]: every common normal, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
+//! | `Normalize`, `AtDistance`, the projected and directed operations with `All` (`FindCcNormalEnfo`'s equations, its Newton solve and the pin's line test) | [`Curve::pair_zeros`] with [`PairEquations`]: every answer, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -32,7 +32,7 @@ use std::collections::BinaryHeap;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, cmax, cmin};
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::Curve;
@@ -54,9 +54,11 @@ pub enum PairGoal {
 pub enum Seen {
     /// In space.
     Whole,
-    /// Along a view: the distance square to it, between the points' shadows on a plane
-    /// across it (the pin's projected operations).
-    Along(UnitVec3),
+    /// Along a view `n`: the length of `n × d × n` for the gap `d`, which is the distance
+    /// between the points' shadows on a plane across the view scaled by `|n|²`, as the pin's
+    /// projected operations measure it (a unit view gives the distance itself; a nought one
+    /// gives 0).
+    Along(Vec3),
 }
 
 /// The pair of points [`Curve::pair_extreme`] answers.
@@ -294,18 +296,17 @@ impl Pair<'_> {
         }
     }
 
-    /// The difference `d` of two points (or a derivative) as seen: square to the view.
+    /// The difference `d` of two points (or a derivative) as seen ([`Seen`]).
     fn seen(&self, d: [Ivl; 3]) -> [Ivl; 3] {
         match self.seen {
             Seen::Whole => d,
             Seen::Along(view) => {
-                let v = view.as_vec();
-                let n = [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
-                let along = dot(d, n);
+                let n = ivl3(view);
+                let (nn, along) = (dot(n, n), dot(d, n));
                 [
-                    d[0].sub_ulp(along.mul_ulp(n[0])),
-                    d[1].sub_ulp(along.mul_ulp(n[1])),
-                    d[2].sub_ulp(along.mul_ulp(n[2])),
+                    d[0].mul_ulp(nn).sub_ulp(along.mul_ulp(n[0])),
+                    d[1].mul_ulp(nn).sub_ulp(along.mul_ulp(n[1])),
+                    d[2].mul_ulp(nn).sub_ulp(along.mul_ulp(n[2])),
                 ]
             }
         }
@@ -316,10 +317,7 @@ impl Pair<'_> {
         let d = p - q;
         match self.seen {
             Seen::Whole => d.length(),
-            Seen::Along(view) => {
-                let n = view.as_vec();
-                (d - n * d.dot(n)).length()
-            }
+            Seen::Along(n) => (d * n.dot(n) - n * d.dot(n)).length(),
         }
     }
 }
@@ -366,52 +364,76 @@ fn square(x: Ivl) -> Ivl {
     m.mul_ulp(m)
 }
 
-// ---- common normals --------------------------------------------------------------------
+// ---- pair zeros ---------------------------------------------------------------------------
 
-/// A common normal of two curves ([`Curve::common_normals`]): a pair of points whose gap is
-/// square to both curves (a crossing, where the gap is nought, included).
+/// The two equations [`Curve::pair_zeros`] solves in the parameters `(s, t)` of the two
+/// curves, `W = A(s) − B(t)` the gap (the pin's `FindCcNormalEnfo` equation sets).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CommonNormal {
+pub enum PairEquations {
+    /// The common normals: `W·A′ = W·B′ = 0` (the pin's `Normalize`, and the stationary
+    /// pairs of `Minimize` and `Maximize`). Seen along a view, the gap's shadow is square to
+    /// both shadows (`ProjectedMinimize`, `ProjectedMaximize`). A crossing (`W = 0`) is one.
+    Normal(Seen),
+    /// The points of this curve at `distance` from their foot on the other: `W·B′ = 0`,
+    /// `|W|² = distance²` (the pin's `AtDistance`).
+    AtDistance(f64),
+    /// The pairs whose tangents are parallel seen along `normal` and whose gap lies in the
+    /// plane of `along` and `normal`: `(A′ × N)·B′ = 0`, `W·(along × N) = 0` (the pin's
+    /// `DirectedMinimize`, `DirectedMaximize` and `SignedDirectedMinimize`).
+    Directed {
+        /// The view the tangents are compared along (`opt_vectors[0]`).
+        normal: Vec3,
+        /// The direction the gap is measured along (`opt_vectors[1]`).
+        along: Vec3,
+    },
+}
+
+/// One answer of [`Curve::pair_zeros`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairZero {
     /// The parameters: the curve asked's, then the other's.
     pub at: [f64; 2],
     /// The ranges the answer is known within: one of each curve.
     pub within: [Extent1d; 2],
-    /// Whether exactly one common normal is proved within `within` (`at` then polished to
-    /// it); otherwise one is not ruled out there, and each curve's points over its range
-    /// spread less than the tolerance.
+    /// Whether exactly one answer is proved within `within` (`at` then polished to it);
+    /// otherwise one is not ruled out there, and each curve's points over its range spread
+    /// less than the tolerance.
     pub proved: bool,
 }
 
 impl Curve {
-    /// The common normals of this curve over `over` and `other` over `other_over` (the pin's
-    /// `global_curve_solve` with `Normalize`, every answer): the pairs of points whose gap
-    /// `W = A(s) − B(t)` is square to both curves, `W·A′ = W·B′ = 0`. Pairs of ranges are
-    /// halved until each is ruled out (an enclosure of either equation misses 0), holds
-    /// exactly one answer (the Krawczyk test of the two equations), or spreads less than
-    /// `tol` on both curves. A small pair the test cannot settle is tested once more widened
-    /// to three times about its middle (within its pieces on a NURBS curve, whose breaks can
-    /// be corners; within the range on an analytic curve), since an answer on its edge is
-    /// strictly inside no pair. Touching small pairs left are given as one unproved answer.
-    /// In order of the first parameter, then the second.
+    /// The pairs of points of this curve over `over` and `other` over `other_over` where
+    /// both `equations` hold (the pin's `global_curve_solve` for those operations, every
+    /// answer). Pairs of ranges are halved until each is ruled out (an enclosure of either
+    /// equation misses 0), holds exactly one answer (the Krawczyk test of the two
+    /// equations), or spreads less than `tol` on both curves. A small pair the test cannot
+    /// settle is tested once more widened to three times about its middle (within its pieces
+    /// on a NURBS curve, whose breaks can be corners; within the range on an analytic
+    /// curve), since an answer on its edge is strictly inside no pair. Touching small pairs
+    /// left are given as one unproved answer. In order of the first parameter, then the
+    /// second.
     ///
-    /// Two curves that share a family of common normals (concentric circles in one plane,
-    /// parallel stretches) have a line of answers no pair of ranges can isolate: the search
+    /// Two curves with a line of answers (concentric circles in one plane for the common
+    /// normals, parallel stretches) have answers no pair of ranges can isolate: the search
     /// then runs out of its budget.
     ///
     /// # Errors
     ///
-    /// As [`Curve::pair_extreme`].
-    pub fn common_normals(
+    /// As [`Curve::pair_extreme`]; [`PropertyError::Tolerance`] also for a distance that is
+    /// not finite and not negative, and [`PropertyError::Parallel`] for a view or direction
+    /// that is nought or not finite, or a direction along the view.
+    pub fn pair_zeros(
         &self,
         over: Extent1d,
         other: &Self,
         other_over: Extent1d,
+        equations: PairEquations,
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<CommonNormal>> {
+    ) -> Result<Vec<PairZero>> {
         let tol = tolerance(tol)?;
-        let curves = [self, other];
+        let sys = Sys::new([self, other], equations)?;
         let cuts = [pieces(self, over)?, pieces(other, other_over)?];
         // a pair is widened within its pieces on a NURBS curve, whose breaks can be
         // corners, and within the range on an analytic one, whose breaks are only cuts
@@ -432,13 +454,13 @@ impl Curve {
                 }
             }
         }
-        let mut proved: Vec<CommonNormal> = Vec::new();
+        let mut proved: Vec<PairZero> = Vec::new();
         let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
         while let Some((ranges, limits)) = stack.pop() {
-            match normal_test(curves, ranges, limits, tol) {
+            match normal_test(&sys, ranges, limits, tol) {
                 Normal::None => {}
                 Normal::One(at, ranges) => {
-                    let inside = |c: &CommonNormal| {
+                    let inside = |c: &PairZero| {
                         c.within[0].min() <= at[0]
                             && at[0] <= c.within[0].max()
                             && c.within[1].min() <= at[1]
@@ -447,7 +469,7 @@ impl Curve {
                     if !proved.iter().any(inside)
                         && let Some(within) = extents(ranges)
                     {
-                        proved.push(CommonNormal {
+                        proved.push(PairZero {
                             at,
                             within,
                             proved: true,
@@ -490,21 +512,183 @@ enum Normal {
     Split([f64; 2]),
 }
 
-/// The two equations `g = (W·A′, W·B′)` and their Jacobian
-/// `[[A′·A′ + W·A″, −A′·B′], [A′·B′, −B′·B′ + W·B″]]`, from jets of the two curves.
-fn equations(
-    a: &scx_num::jet::CurveJet<2, Ivl>,
-    b: &scx_num::jet::CurveJet<2, Ivl>,
-) -> ([Ivl; 2], [[Ivl; 2]; 2]) {
-    let w = sub(pt(a.point), pt(b.point));
-    let (a1, a2, b1, b2) = (vc(a.d[0]), vc(a.d[1]), vc(b.d[0]), vc(b.d[1]));
-    let ab = dot(a1, b1);
-    let g = [dot(w, a1), dot(w, b1)];
-    let j = [
-        [sum_sq(a1).add_ulp(dot(w, a2)), ab.times_point(-1.0)],
-        [ab, dot(w, b2).sub_ulp(sum_sq(b1))],
-    ];
-    (g, j)
+/// A value and its derivatives in `s` and `t`, enclosed.
+#[derive(Clone, Copy, Debug)]
+struct Dual {
+    v: Ivl,
+    s: Ivl,
+    t: Ivl,
+}
+
+type DVec = [Dual; 3];
+
+impl Dual {
+    fn add(self, o: Self) -> Self {
+        Self {
+            v: self.v.add_ulp(o.v),
+            s: self.s.add_ulp(o.s),
+            t: self.t.add_ulp(o.t),
+        }
+    }
+
+    fn sub(self, o: Self) -> Self {
+        Self {
+            v: self.v.sub_ulp(o.v),
+            s: self.s.sub_ulp(o.s),
+            t: self.t.sub_ulp(o.t),
+        }
+    }
+
+    fn mul(self, o: Self) -> Self {
+        Self {
+            v: self.v.mul_ulp(o.v),
+            s: self.s.mul_ulp(o.v).add_ulp(self.v.mul_ulp(o.s)),
+            t: self.t.mul_ulp(o.v).add_ulp(self.v.mul_ulp(o.t)),
+        }
+    }
+
+    fn scale(self, c: Ivl) -> Self {
+        Self {
+            v: self.v.mul_ulp(c),
+            s: self.s.mul_ulp(c),
+            t: self.t.mul_ulp(c),
+        }
+    }
+}
+
+fn ddot(a: DVec, b: DVec) -> Dual {
+    a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
+}
+
+/// `a × n` for a fixed `n`.
+fn dcross(a: DVec, n: [Ivl; 3]) -> DVec {
+    [
+        a[1].scale(n[2]).sub(a[2].scale(n[1])),
+        a[2].scale(n[0]).sub(a[0].scale(n[2])),
+        a[0].scale(n[1]).sub(a[1].scale(n[0])),
+    ]
+}
+
+/// `|n|² a − (a·n) n` for a fixed `n`: `n × a × n`, the shadow of `a` along `n` scaled by
+/// `|n|²` (the pin's projection).
+fn dshadow(a: DVec, n: [Ivl; 3]) -> DVec {
+    let nn = dot(n, n);
+    let along = a[0].scale(n[0]).add(a[1].scale(n[1])).add(a[2].scale(n[2]));
+    [
+        a[0].scale(nn).sub(along.scale(n[0])),
+        a[1].scale(nn).sub(along.scale(n[1])),
+        a[2].scale(nn).sub(along.scale(n[2])),
+    ]
+}
+
+fn ivl3(v: Vec3) -> [Ivl; 3] {
+    [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)]
+}
+
+/// The two curves and the equations of a [`Curve::pair_zeros`].
+struct Sys<'a> {
+    curves: [&'a Curve; 2],
+    equations: PairEquations,
+}
+
+impl<'a> Sys<'a> {
+    fn new(curves: [&'a Curve; 2], equations: PairEquations) -> Result<Self> {
+        let usable = |v: Vec3| v.is_finite() && v.length_squared() > 0.0;
+        match equations {
+            PairEquations::Normal(Seen::Along(v)) if !usable(v) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::AtDistance(d) if !(d.is_finite() && d >= 0.0) => {
+                return Err(PropertyError::Tolerance { tol: d });
+            }
+            PairEquations::Directed { normal, along }
+                if !(usable(normal) && usable(along) && usable(along.cross(normal))) =>
+            {
+                return Err(PropertyError::Parallel);
+            }
+            _ => {}
+        }
+        Ok(Self { curves, equations })
+    }
+
+    /// The equations and their Jacobian `[[∂g₀/∂s, ∂g₀/∂t], [∂g₁/∂s, ∂g₁/∂t]]`, from jets
+    /// of the two curves.
+    fn equations(
+        &self,
+        a: &scx_num::jet::CurveJet<2, Ivl>,
+        b: &scx_num::jet::CurveJet<2, Ivl>,
+    ) -> ([Ivl; 2], [[Ivl; 2]; 2]) {
+        let zero = Ivl::from(0.0);
+        let in_s = |v: [Ivl; 3], d: [Ivl; 3]| -> DVec {
+            [
+                Dual {
+                    v: v[0],
+                    s: d[0],
+                    t: zero,
+                },
+                Dual {
+                    v: v[1],
+                    s: d[1],
+                    t: zero,
+                },
+                Dual {
+                    v: v[2],
+                    s: d[2],
+                    t: zero,
+                },
+            ]
+        };
+        let in_t = |v: [Ivl; 3], d: [Ivl; 3]| -> DVec {
+            [
+                Dual {
+                    v: v[0],
+                    s: zero,
+                    t: d[0],
+                },
+                Dual {
+                    v: v[1],
+                    s: zero,
+                    t: d[1],
+                },
+                Dual {
+                    v: v[2],
+                    s: zero,
+                    t: d[2],
+                },
+            ]
+        };
+        let pa = in_s(pt(a.point), vc(a.d[0]));
+        let a1 = in_s(vc(a.d[0]), vc(a.d[1]));
+        let pb = in_t(pt(b.point), vc(b.d[0]));
+        let b1 = in_t(vc(b.d[0]), vc(b.d[1]));
+        let w = [pa[0].sub(pb[0]), pa[1].sub(pb[1]), pa[2].sub(pb[2])];
+        let [e0, e1] = match self.equations {
+            PairEquations::Normal(Seen::Whole) => [ddot(w, a1), ddot(w, b1)],
+            PairEquations::Normal(Seen::Along(v)) => {
+                let n = ivl3(v);
+                let sw = dshadow(w, n);
+                [ddot(sw, a1), ddot(sw, b1)]
+            }
+            PairEquations::AtDistance(d) => {
+                let dd = Ivl::from(d).mul_ulp(Ivl::from(d));
+                let ww = ddot(w, w);
+                [
+                    ddot(w, b1),
+                    Dual {
+                        v: ww.v.sub_ulp(dd),
+                        ..ww
+                    },
+                ]
+            }
+            PairEquations::Directed { normal, along } => {
+                let n = ivl3(normal);
+                let v = ivl3(along.cross(normal));
+                let wv = w[0].scale(v[0]).add(w[1].scale(v[1])).add(w[2].scale(v[2]));
+                [ddot(dcross(a1, n), b1), wv]
+            }
+        };
+        ([e0.v, e1.v], [[e0.s, e0.t], [e1.s, e1.t]])
+    }
 }
 
 /// What the Krawczyk test says of a pair of ranges.
@@ -519,13 +703,8 @@ enum Kraw {
 
 /// Tests a pair of ranges: `limits` are the ranges a small undecided pair may be widened
 /// within ([`Curve::common_normals`]).
-fn normal_test(
-    curves: [&Curve; 2],
-    ranges: [[f64; 2]; 2],
-    limits: [[f64; 2]; 2],
-    tol: f64,
-) -> Normal {
-    match krawczyk(curves, ranges) {
+fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol: f64) -> Normal {
+    match krawczyk(sys, ranges) {
         Kraw::None => Normal::None,
         Kraw::One(at) => Normal::One(at, ranges),
         Kraw::Open(spread) if spread[0] <= tol && spread[1] <= tol => {
@@ -537,7 +716,7 @@ fn normal_test(
                 [(a - w).max(lo), (b + w).min(hi)]
             };
             let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
-            match krawczyk(curves, wide) {
+            match krawczyk(sys, wide) {
                 Kraw::One(at) => Normal::One(at, wide),
                 _ => Normal::Small,
             }
@@ -546,16 +725,16 @@ fn normal_test(
     }
 }
 
-fn krawczyk(curves: [&Curve; 2], ranges: [[f64; 2]; 2]) -> Kraw {
+fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
     let [[a0, a1], [b0, b1]] = ranges;
     let x = [Ivl::new(a0, a1), Ivl::new(b0, b1)];
-    let ja = curves[0].enclose_derivs_over::<2>(x[0]);
-    let jb = curves[1].enclose_derivs_over::<2>(x[1]);
-    let (g_box, j_box) = equations(&ja, &jb);
+    let ja = sys.curves[0].enclose_derivs_over::<2>(x[0]);
+    let jb = sys.curves[1].enclose_derivs_over::<2>(x[1]);
+    let (g_box, j_box) = sys.equations(&ja, &jb);
     let m = [a0 + (a1 - a0) / 2.0, b0 + (b1 - b0) / 2.0];
-    let ma = curves[0].jet_over::<Ivl, 2>(Ivl::from(m[0]), Approach::Above);
-    let mb = curves[1].jet_over::<Ivl, 2>(Ivl::from(m[1]), Approach::Above);
-    let (g_mid, j_mid) = equations(&ma, &mb);
+    let ma = sys.curves[0].jet_over::<Ivl, 2>(Ivl::from(m[0]), Approach::Above);
+    let mb = sys.curves[1].jet_over::<Ivl, 2>(Ivl::from(m[1]), Approach::Above);
+    let (g_mid, j_mid) = sys.equations(&ma, &mb);
     let dx = [x[0].sub_ulp(Ivl::from(m[0])), x[1].sub_ulp(Ivl::from(m[1]))];
     let [dx0, dx1] = dx;
     let [[j00, j01], [j10, j11]] = j_box;
@@ -603,21 +782,21 @@ fn krawczyk(curves: [&Curve; 2], ranges: [[f64; 2]; 2]) -> Kraw {
             .zip(x)
             .all(|(ki, xi)| ki.lo > xi.lo && ki.hi < xi.hi)
         {
-            return Kraw::One(polish(curves, m, ranges));
+            return Kraw::One(polish(sys, m, ranges));
         }
     }
     Kraw::Open([spread(ja.point), spread(jb.point)])
 }
 
 /// Newton steps on `g` from `m`, kept inside `ranges`, where exactly one zero is proved.
-fn polish(curves: [&Curve; 2], m: [f64; 2], ranges: [[f64; 2]; 2]) -> [f64; 2] {
+fn polish(sys: &Sys<'_>, m: [f64; 2], ranges: [[f64; 2]; 2]) -> [f64; 2] {
     let mut at = m;
     // each step at least halves the distance to a simple zero once close; the box is
     // already small, so a few steps reach floating point
     for _ in 0..POLISH_STEPS {
-        let ja = curves[0].jet_over::<Ivl, 2>(Ivl::from(at[0]), Approach::Above);
-        let jb = curves[1].jet_over::<Ivl, 2>(Ivl::from(at[1]), Approach::Above);
-        let (g, j) = equations(&ja, &jb);
+        let ja = sys.curves[0].jet_over::<Ivl, 2>(Ivl::from(at[0]), Approach::Above);
+        let jb = sys.curves[1].jet_over::<Ivl, 2>(Ivl::from(at[1]), Approach::Above);
+        let (g, j) = sys.equations(&ja, &jb);
         let (g, j) = (g.map(Ivl::mid), j.map(|row| row.map(Ivl::mid)));
         let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
         if !(det.is_finite() && det != 0.0) {
@@ -666,7 +845,7 @@ fn extents(ranges: [[f64; 2]; 2]) -> Option<[Extent1d; 2]> {
 
 /// The small pairs of ranges joined where they touch, each group one unproved answer at the
 /// middle of its hull.
-fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<CommonNormal> {
+fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
     let touch = |p: &[[f64; 2]; 2], q: &[[f64; 2]; 2]| {
         (0..2).all(|i| match (p.get(i), q.get(i)) {
             (Some([a0, a1]), Some([b0, b1])) => a0 <= b1 && b0 <= a1,
@@ -699,7 +878,7 @@ fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<CommonNormal> {
             ]
         });
         if let Some(within) = extents(hull) {
-            out.push(CommonNormal {
+            out.push(PairZero {
                 at: [within[0].mid(), within[1].mid()],
                 within,
                 proved: false,
