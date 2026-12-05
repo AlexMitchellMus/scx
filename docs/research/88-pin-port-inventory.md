@@ -30125,3 +30125,24 @@ Pin tests of #20656 (`issue_3218_defeature_limits.rs`):
 - Kernel `deleting_a_bevel_keeps_the_ball_and_plate_face_origins`: not portable (the app kernel's record history).
 
 sampled: none. solidcore bugs: none (the pin is right; scx was wrong).
+
+## blend-removal port slice 15 as built
+
+PT1700, PF1112 (12-05, coordinator ruling): the twelve not-ported patch-machinery rows of `blend/feature_executive.rs` are all marked "replaced". In the pin, `do_defeature` builds a patch B-rep per loop (`build_patches`, `build_base_patches`, `build_patch`), joins crossing or failing ones (`closed_patches_cross`, `join_patches`, `piecewise_merge`), trims them (`trim_patches`), makes a patch's inner loop by `manifold_xor`, and copies, stitches and de-rims them into the base (`apply_patches`, `remove_patch_rims`; `open_piece_limit` names why a patch stays open). scx closes each gap piece in place, with one closure over all its loops, written into one draft (`delete::plan`, `close`, `apply`).
+
+| pin fn | scx | proving test |
+|---|---|---|
+| build_patches | defeature::defeature over delete::plan | defeature::two_holes_capped_by_their_planes_both_come_off |
+| build_base_patches | delete::close | delete::a_through_hole_deleted_closes |
+| finish_patches | defeature::separate | defeature::a_bevel_separated_is_the_ring_it_stood_out_with |
+| build_patch | delete::close (Extend closures, capped) | delete::a_chamfer_deleted_meets_at_the_corner_edge |
+| open_piece_limit | delete::collapse (GapDoesNotClose, TangentMeet) | delete::a_box_top_is_refused_as_its_walls_never_meet |
+| apply_patches | delete::apply (patch_meets before it) | delete::a_boss_deleted_gives_the_block_back |
+| remove_patch_rims | delete::apply (no rim made) | delete::a_ring_groove_deleted_fuses_the_shaft_into_one_face |
+| trim_patches | delete::meet_edge | delete::a_chamfer_deleted_meets_at_the_corner_edge |
+| piecewise_merge | delete::apply (one draft) | delete_gaps::two_flats_deleted_give_the_shaft |
+| manifold_xor | delete::apply (loop rewritten) | delete::a_pocket_deleted_closes |
+| closed_patches_cross | delete::ring | delete::a_bevel_between_a_ball_and_a_plate_deleted_leaves_one_sharp_circle |
+| join_patches | delete::ring | the same, delete_gaps::a_shaft_ring_groove_deleted_gives_the_shaft |
+
+PF1112 evidence: the only pin case that reaches the crossing join is #20656's bevel between a ball and a plate (`remove_feature_with_crossing_patches`, `issue_3218_defeature_limits.rs`). The pin builds it, and scx builds it through the ring closure with the same volume, area and faces (slice 14's tests). The non-crossing join (`!base_rebuilt`, several loops) is the ring groove, which `ring` and `ring_fuse` close. Gap noted: TangentMeet has no test (coord test-gaps). Ledger: 12 rows not-ported -> replaced. sampled: none. solidcore bugs: none.
