@@ -492,6 +492,10 @@ impl fmt::Display for DeleteRefusal {
                 "the reach given a ring's supports does not close its gap"
             }
             Self::BadReach { .. } => "a reach is not a length of zero or more",
+            Self::LoopNotPlanar { .. } => "a gap cycle a planar cap is asked for lies in no plane",
+            Self::LoopDoesNotSplit { .. } => {
+                "a feature's loop edge does not part its faces from the rest of the body"
+            }
         })
     }
 }
@@ -537,6 +541,9 @@ impl fmt::Display for DeleteUnsupported {
             Self::Reach { .. } => {
                 f.write_str("a reach is given a face whose growth this closure does not measure")
             }
+            Self::PlanarCap { .. } => {
+                f.write_str("a planar cap would be a new face, which this build does not make")
+            }
         }
     }
 }
@@ -562,6 +569,10 @@ impl fmt::Display for DraftRefusal {
                 "the neutral plane meets a cone's axis at or past its apex"
             }
             Self::ConeCloses { .. } => "a drafted cone's half-angle reaches a quarter turn",
+            Self::NotSweptAlongPull { .. } => {
+                "a NURBS face is not swept straight along the pull from a section across it"
+            }
+            Self::WallFolds { .. } => "a swept face's drafted wall folds over its heights",
             Self::BreaksThrough { .. } => {
                 "a drafted face's new surface meets another face it shares no vertex with"
             }
@@ -575,8 +586,14 @@ impl fmt::Display for DraftRefusal {
 impl fmt::Display for DraftUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotAnalytic { .. } => {
-                f.write_str("a drafted face is not analytic, or a face it may cross is procedural")
+            Self::NotAnalytic { .. } => f.write_str(
+                "a drafted face is not analytic or NURBS, or a face it may cross is procedural",
+            ),
+            Self::WallUndecided { .. } => {
+                f.write_str("the fold check of a swept face's drafted wall did not decide")
+            }
+            Self::WallNotCertified { .. } => {
+                f.write_str("a swept face's drafted wall's net is not certified")
             }
             Self::Section { cause, .. } => {
                 write!(f, "the section with a NURBS face is not made: {cause}")

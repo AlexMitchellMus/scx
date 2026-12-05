@@ -118,7 +118,10 @@ pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
-pub use profile::{Bezier, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, ProfileError, Seg2};
+pub use profile::{
+    Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError, Seg2,
+    simple_loops,
+};
 pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,

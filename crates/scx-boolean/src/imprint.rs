@@ -75,9 +75,6 @@ const TIE: f64 = 1e-7;
 /// The fraction of a half-edge its chord runs over, for ties.
 const CHORD: f64 = 1.0 / 64.0;
 
-/// Samples per use when a loop is measured in uv.
-pub(crate) const SAMPLES: usize = 16;
-
 /// What the imprint built: the draft, and where each operand face went.
 #[derive(Debug, Clone)]
 pub(crate) struct Imprint {
@@ -1506,7 +1503,7 @@ impl Build<'_> {
         let cycles = if live.is_empty() && !pinches.is_empty() {
             pinched_cycles(&halves, pinches)
         } else {
-            self.walked_cycles(surface, &halves, budget, stop)?
+            self.walked_cycles(surface, &halves, poles, budget, stop)?
         }
         .ok_or_else(trace_err)?;
         // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
@@ -1635,6 +1632,7 @@ impl Build<'_> {
         &self,
         surface: &Surface,
         halves: &[Half],
+        poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec<Vec<usize>>>, BooleanError> {
@@ -1644,7 +1642,15 @@ impl Build<'_> {
         }
         let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
         for &v in out.keys() {
-            let n = self.normal(surface, v, halves, &out, budget, stop)?;
+            let n = self.normal(
+                surface,
+                v,
+                poles.contains_key(&v),
+                halves,
+                &out,
+                budget,
+                stop,
+            )?;
             normals.insert(v, n);
         }
         // The cycles.
@@ -1738,12 +1744,21 @@ impl Build<'_> {
         })
     }
 
-    /// The surface's normal at vertex `v` (`S_u x S_v`); where it has none (a cone's
-    /// apex), the normal a little along the first half-edge leaving `v`.
+    /// The surface's normal at vertex `v` (`S_u x S_v`); at a pole of the face (`pole`, a
+    /// cone's apex), or where the surface has none, the sum of the unit normals a little
+    /// along each half-edge leaving `v`.
+    ///
+    /// The normal along one generator alone is square to that generator: viewed along it,
+    /// a cone steeper than 45 degrees folds, the generator opposite pointing the same way
+    /// as the first, so the turn order of the half-edges round the apex was wrong. Every
+    /// generator of a convex cone lies behind each of its normals, the generator itself
+    /// excepted, so it lies strictly behind the sum of two or more distinct ones, and
+    /// viewed along that sum the generators keep their order round the apex.
     fn normal(
         &self,
         surface: &Surface,
         v: VertexId,
+        pole: bool,
         halves: &[Half],
         out: &BTreeMap<VertexId, Vec<usize>>,
         budget: &mut Budget,
@@ -1754,23 +1769,34 @@ impl Build<'_> {
             .vertex(v)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
             .point();
-        let near = out
-            .get(&v)
-            .and_then(|o| o.first())
-            .and_then(|&h| halves.get(h))
-            .map(|h| p + h.out_chord);
-        for q in core::iter::once(p).chain(near) {
+        let mut at = |q: Point3| -> Result<Option<Vec3>, BooleanError> {
             budget.charge(1)?;
             let uv = surface
                 .invert(q, None, None, budget, stop)
                 .map_err(|_| BooleanError::Defect(BooleanDefect::Draft))?
                 .into_foot()
                 .at;
-            if let Some(n) = surface.normal(uv, [Approach::Above; 2]) {
-                return Ok(n.as_vec());
+            Ok(surface
+                .normal(uv, [Approach::Above; 2])
+                .map(UnitVec3::as_vec))
+        };
+        // At a pole the point's foot is on some iso line through it, whose normal it gets
+        // (an apex's foot within rounding of it has the normal along one generator).
+        if !pole && let Some(n) = at(p)? {
+            return Ok(n);
+        }
+        let mut sum: Option<Vec3> = None;
+        for h in out
+            .get(&v)
+            .into_iter()
+            .flatten()
+            .filter_map(|&h| halves.get(h))
+        {
+            if let Some(n) = at(p + h.out_chord)? {
+                sum = Some(sum.map_or(n, |s| s + n));
             }
         }
-        Err(BooleanError::Defect(BooleanDefect::Draft))
+        sum.ok_or(BooleanError::Defect(BooleanDefect::Draft))
     }
 }
 
@@ -2101,27 +2127,6 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))
     })
-}
-
-/// A loop's `samples` per use in uv, in its own direction.
-pub(crate) fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(lp.uses.len() * samples);
-    for u in &lp.uses {
-        match &u.geom {
-            UseGeom::Pcurve { curve, interval } => {
-                for k in 0..samples {
-                    let f = k as f64 / samples as f64;
-                    let t = match u.sense {
-                        Sense::Forward => interval.min() + f * interval.length(),
-                        Sense::Reversed => interval.max() - f * interval.length(),
-                    };
-                    out.push(curve.point(t));
-                }
-            }
-            UseGeom::Point(p) => out.push(*p),
-        }
-    }
-    out
 }
 
 /// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test

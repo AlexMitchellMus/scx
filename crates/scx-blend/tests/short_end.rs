@@ -578,6 +578,11 @@ fn either_side_of_the_flattest_short_rail() {
                         let err = vol(&b) - vol(&o) - want;
                         assert!(err.abs() <= 1e-11 + 1e-9 * want, "{what}: {err} of {want}");
                     }
+                    // a round too small to change the part or to build is refused before
+                    // its end is reached (the pin's `round_too_small`), with a larger fit
+                    Err(InsertError::TooSmall { fits, .. }) => {
+                        assert!(rounded && fits > d, "{what}: too small, {fits}");
+                    }
                     Err(x) => {
                         let flat = if steep {
                             s < 1e-4
