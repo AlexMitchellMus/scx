@@ -116,6 +116,7 @@ mod room;
 mod runout;
 mod seam_pieces;
 mod setback;
+mod short_seam;
 mod size;
 mod split_support;
 mod taken_whole;

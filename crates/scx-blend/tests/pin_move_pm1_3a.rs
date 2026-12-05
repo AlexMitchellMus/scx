@@ -251,12 +251,21 @@ fn a_round_on_a_turned_spheres_rim_builds() {
     rounds_turned_rims(&TURNS[8..]);
 }
 
-/// #23000: the smaller turns, the seam ending at a pole inside the round, and a quarter
-/// about z first (the seam runs over the top and crosses the contact line).
+/// #23000: the smaller turns, the seam ending at a pole inside the round: the seam goes with
+/// the round's band, and so do the pole's edge and vertex (row `PF1`, the pin's
+/// `seams_short_of_rails`).
 #[test]
-#[ignore = "Open: the round refuses where the ball's seam ends at a pole inside it (AtSeam; below 3e-5 rad the ball's volume refuses, mass Defect StepControl), research 80 PM1-3ac"]
 fn a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds() {
-    rounds_turned_rims(&TURNS[..8]);
+    rounds_turned_rims(&TURNS[2..8]);
+}
+
+/// #23000: the smallest turns, where the Boolean's rim and seam are read as collapsed or
+/// smooth, and a quarter about z first (the seam runs over the top and crosses the contact
+/// line).
+#[test]
+#[ignore = "Open: below 5e-4 rad the plan does not read the Boolean's rim (Read Collapsed / Smooth); a quarter about z is refused TooLarge, research 88 fillet-corner slice 1"]
+fn a_round_on_a_spheres_rim_turned_a_little_or_a_quarter_about_z_builds() {
+    rounds_turned_rims(&TURNS[..2]);
     for t in [1e-2, 0.1] {
         let (s, c) = fmath::sin_cos(t);
         let case = format!("a quarter about z, then {t} rad about x, socket");
