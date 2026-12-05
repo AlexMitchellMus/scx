@@ -542,7 +542,7 @@ impl fmt::Display for DeleteUnsupported {
                 f.write_str("a reach is given a face whose growth this closure does not measure")
             }
             Self::PlanarCap { .. } => {
-                f.write_str("a planar cap would be a new face, which this build does not make")
+                f.write_str("a planar cap's cycle has no control hull to show its plane on")
             }
         }
     }

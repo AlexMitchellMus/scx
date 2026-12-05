@@ -24700,3 +24700,23 @@ A feature with no reach grows without bound, where the pin's automatic distance 
 **Tests.** `scx-local` `defeature`: the square groove with a reach of a quarter is refused `InsufficientReach`; with a reach of two it comes off to the shaft. The replay case `an_extension_by_nothing_is_refused_as_the_extension_s` now runs a reach of nothing and reads `Unsupported:Delete:Reach`. Removed: none.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-removal port slice 8 as built (2026-12-05): a planar cap of its own (PT1700)
+
+The pin's `planar_cap_rebuild` makes a plane face on each gap cycle (`CreatePlanarFaceWith3DCurves`) and merges it in. Before this slice, scx built a cap only where the cycle was a whole loop of a plane neighbour; any other planar cycle was `DeleteUnsupported::PlanarCap` (coordinator ruling 12-05: port it). Now:
+- Each cycle is still shown planar by `plane_of`, else `LoopNotPlanar`.
+- A cycle that is a whole loop of a plane neighbour is that loop dropped. The pin leaves a cap face beside the neighbour, one plane in two faces.
+- Any other cycle gets a new plane face on its gap edges. The edges stay, protected from the heal. Each is used the way the deleted face used it, read the way out, and the face takes that face's shells with the way out in front. The plane's normal is turned over where the loop, once its pcurves are written, bounds a hole about it (`is_bounded_region`); an undecided sign is `LoopSense`.
+- No neighbour moves, so the closures' certificates do not speak for a cap. A face outside the gap whose box meets a capped piece's is `MeetsOtherFaces`.
+- `DeleteUnsupported::PlanarCap` is left for a cycle with no control hull (a weight not positive) or an overflow.
+
+**Mapping.**
+- `planar_cap_rebuild`: ported (`delete::capped`).
+- `planar_face`: ported (the cap face in `delete::apply`).
+
+**Tests.** `scx-local` `defeature`:
+- A chamfer capped by planes is a new face on its own plane; the body is as it was (980, 7 faces, solid).
+- A shaft's cone and disc tip, capped, leave a new disc on the cylinder's top circle (25π·20, 3 faces, solid).
+- Removed: `a_planar_cap_off_the_neighbours_planes_is_not_made_yet`, on purpose. It proved the old refusal, which this slice replaces, and its chamfer is the first new test.
+
+**Sampled.** None. **Solidcore bugs.** None.
