@@ -115,6 +115,8 @@ use crate::Surface;
 mod deboor;
 mod ser;
 mod smooth;
+mod square;
+pub use square::ExtrusionRound;
 
 pub(super) use ser::K;
 
@@ -1168,6 +1170,38 @@ fn fourth_over(
     })
 }
 
+/// The section's control points over the span `ts` in closed form, about the middle
+/// station `sm`'s centre, where the blend is a round between a plane and a wall swept square
+/// to it ([`Blend::extrusion_round`], row `PF1126`): the feet are the spine moved, so their series
+/// need no feet system solved over the span. The ball's corner is read at the middle station,
+/// and the closed form must agree with the solved sections at the span's ends and middle
+/// within `allow`; `None` (the general series) for any other blend or layout, or where they
+/// do not agree.
+fn closed_controls(
+    blend: &Blend,
+    layout: Layout,
+    [a, b]: [&Knot; 2],
+    sm: &Station,
+    ts: Ivl,
+    allow: f64,
+) -> Option<Vec<Hom<Ser>>> {
+    if layout != Layout::Arc {
+        return None;
+    }
+    let sq = blend.extrusion_round()?;
+    let o = sm.centre() - Point3::ORIGIN;
+    let corner = sq.corner(blend, sm.t(), o)?;
+    let mid = controls(layout, &station_feet(blend, sm), Vec3::new(0.0, 0.0, 0.0))?;
+    let agree = [
+        (a.t, a.q.as_slice()),
+        (b.t, b.q.as_slice()),
+        (sm.t(), mid.as_slice()),
+    ]
+    .into_iter()
+    .all(|(t, q)| sq.agrees(blend, t, corner, q, allow));
+    agree.then(|| sq.controls_over(blend, ts, corner, o))
+}
+
 /// The certificate of the span `a..b` holding the Bézier rows `stored` (module docs): those a
 /// net being built lays there ([`coefs`]), or those of a net read back ([`BlendNet::from_parts`]).
 fn certify(
@@ -1202,31 +1236,35 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
-        return if crosses(blend, a, b, x) {
-            Cert::Failed(Undecided::Break)
-        } else {
-            Cert::Over(f64::INFINITY)
+    let exact = if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
+        c
+    } else {
+        let Some(ov) = station::over(blend, ts, Approach::Above, x) else {
+            return if crosses(blend, a, b, x) {
+                Cert::Failed(Undecided::Break)
+            } else {
+                Cert::Over(f64::INFINITY)
+            };
         };
-    };
-    // the ends' sections are the span's: each end's feet in the box where the span's have one
-    // root
-    let homes = breaks::homes(blend, x);
-    let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
-        let one = [Ivl::from(1.0); 4];
-        breaks::carried(homes, breaks::homes(blend, at), e.root, one)
-            .is_some_and(|(root, _)| breaks::within(root, ov.region))
-    });
-    if !on_branch {
-        return Cert::Over(f64::INFINITY);
-    }
-    let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
-        return Cert::Over(f64::INFINITY);
-    };
-    let exact = match exact_controls(blend, layout, &sol, o, memo) {
-        Ok(c) => c,
-        Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
-        Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+        // the ends' sections are the span's: each end's feet in the box where the span's
+        // have one root
+        let homes = breaks::homes(blend, x);
+        let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
+            let one = [Ivl::from(1.0); 4];
+            breaks::carried(homes, breaks::homes(blend, at), e.root, one)
+                .is_some_and(|(root, _)| breaks::within(root, ov.region))
+        });
+        if !on_branch {
+            return Cert::Over(f64::INFINITY);
+        }
+        let Some(sol) = station_solved(blend, ts, Approach::Above, x, &ov, K) else {
+            return Cert::Over(f64::INFINITY);
+        };
+        match exact_controls(blend, layout, &sol, o, memo) {
+            Ok(c) => c,
+            Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
+            Err(smooth::Fail::Over) => return Cert::Over(f64::INFINITY),
+        }
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
