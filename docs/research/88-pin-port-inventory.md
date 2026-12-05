@@ -35974,3 +35974,22 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 ## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
 
 The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
+
+
+## PF1160 as built (12-05)
+
+**Was.** A 0.3 round on the short arc where a revolved wedge's end cap meets a ring's torus band (#17715, the pin's `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`) refused with Corner{V4, End(AtSmooth)}: the cap plane had no trace (Overflow::Off), and with the trace the 180 degree end ran out with no end face.
+
+**Built** (scx-blend):
+- `plan`: a concave one-link open chain off a plane face, its other support curved, is traced with that plane continued (BL16r's `traced_past`), only where the plane face closes to a cusp at an end of the edge (`closes_to_a_cusp`): another edge of that face leaves the vertex along the blended edge, the exact end tangents' angle within the resolution zone over the longer edge's chord (sine times chord within the zone, no new constant). The route is decided from these tangents before it is picked. The peg's concave arc (fillets `report-peg-concave-chamfer-d2#3`, `report-peg-front-and-concave-chamfers-together-d2#3`, rails_cross's two peg tests) meets the plane's other edges at an angle and keeps its route; the first cut of this slice caught it and landed it worse (RibTrace).
+- `plan::past_tangent_seam` (pin `p2::run_tangent_seam_on_in_its_surface`): a rail leaving past the continuation of a tangent seam between its support and the end face runs out there at once. The checks are: the seam meets its faces tangentially (`corner::tangent_at`); its curve is a line, circle or ellipse; the leave's foot lies past the edge; the continuation is certified on the support (`curve_surface_gap`); and the rail lies on both sides of it. `past_end_face` now returns `Past::{Plane, Seam}`. Only a plane past still waits for the BL23 retry.
+- `runout::crossing`: for a past-traced rail, the crossing is looked for back toward the other end of the rail where its side is nearest. In a run traced past a face (`Run::past`), a crossing on a tangent seam's own curve past the vertex is beyond the end face (scoped to such runs: unscoped it moved turned_over_sides' `a_seam_down_a_cusp_is_turned_out_of_the_way` foot chamfer, whose rail ends on the wall's tangent seam as row PF1014 has it), so the rib is marched on the extended face (TB16, `rib_march::from_tangent_end`). The pin's `trim_runs_on_in` (a uv trim run on to the domain boundary) is replaced by inverting the seam's own curve in closed form.
+- `corner::section_spoke`: the section box is as wide across as along. Before, the cap plane's section of the torus at the 210 degree end was clipped into two pieces, and the spoke fell back to a chord. The pin's `end_cap` lean exemption was already in `corner::held`.
+
+**Truth.** The round adds 0.036962. The pin built 0.03695, and integrating independently gives 0.0367..0.0374 (the test's bounds).
+
+**Tests.** smooth_end_crease.rs `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds` (Solid, contract, added volume). Removed on purpose: `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_is_refused_at_its_smooth_end`, which asserted the old AtSmooth refusal. The pin's unit test `a_tangent_seam_s_trim_runs_on_to_the_boundary_at_its_own_rate` is not portable (scx has no uv trim run-on).
+
+**Checks (12-05, blend-misc9).** rails_cross, turned_over_sides, smooth_end_crease and tangent_rollover pass; the fillets corpus with the peg cases holds its counts; blend_replay `tangent_rollover` fin_top cases are built truth again (the first cut's 1.1e-10 on `#-0.62_0.5` came from the unscoped seam crossing).
+
+sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed::RibTangentEnd). solidcore bugs: none.
