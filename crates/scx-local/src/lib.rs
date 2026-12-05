@@ -16,6 +16,7 @@
 //!   [`delete_faces_within`] (PT39) bounds how far each neighbour grows.
 //! - [`defeature`] (PT1700): features taken off in turn by the deletion's closure, a gap
 //!   closed by the neighbours or capped by its plane, the features that do not come off kept.
+//!   [`separate`] takes one off and gives its own body as well.
 //! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
 //!   face read by exact predicates, and chains deleted with the gap closed by their supports.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
@@ -62,7 +63,7 @@ pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
     move_face_net, tied_points,
 };
-pub use defeature::{Feature, defeature};
+pub use defeature::{Feature, Separated, defeature, separate};
 pub use delete::{
     DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
     delete_faces_within,
