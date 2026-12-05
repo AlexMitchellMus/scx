@@ -3415,7 +3415,10 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
                 budget.charge(1)?;
-                extra.push(corner::swept_turn(body, &mut all, *v, reach, res).map_err(solve)?);
+                extra.push(
+                    corner::swept_turn(body, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?,
+                );
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;

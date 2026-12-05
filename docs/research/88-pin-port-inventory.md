@@ -30789,4 +30789,46 @@ The boss's rim (`offset_drop`) and `a_tilted_pin_stays_solid` miss it. Their cir
 
 The puck shells are now below the routes slice 1 replaced (180.5M, 115.4M and 255.4M). The exact tests cost about 0.05M where they miss.
 
+## blend-corners3 port slice 1 as built (12-05): the Join gap bound and swept turns between torus and cylinder rounds
+
+**Before.** The 10 open rows of `blend/blend_corner/join_gap.rs` (#13911) were partial. The pin widens the Join at a three-edge corner of upright walls to the cross-section tolerance, by an over-side gap bound (`rail_curvature`, `sagitta`, `overlap_gap`, `spline_curvature`, `edge_bend`, `ruling_tilt`, `net_tilt`, `rungs_tilt`, `at_vertex`, `join_tolerance_deg`). Its caller is the corner planner (`fillet_corner/p3.rs`). `swept::classify_swept` and `swept_corner_edge_geom` were partial: scx swept only cylinder rounds and refused a torus round `NotSquare`. The pin also sweeps a torus round wherever its square test passes.
+
+**Built.**
+- **Join gap: replaced, no kernel code.** scx joins only where the side edge is smooth to rounding (`plan::turns_at_side_edge`, `chain::decide_sides`, the knife-edge rule). Elsewhere it turns exactly, by a mitre or a swept horn torus, so there is no approximate Join to bound. The corners the pin joins near straight are mitres in scx, checked against closed forms.
+- **Swept turn on torus rounds.**
+  - `swept::classify` takes `swept_round`. That is a round on planes, or a circle edge on a plane whose normal is the circle's axis, with a coaxial cylinder wall.
+  - `swept::section` gives the round's section at the vertex: for a cylinder, its axis; for a torus, its tube circle in the plane through the axis and the vertex.
+  - `swept_turn` trims circle rails exactly (`turn::trim_exact_to`) and line rails as before.
+
+Pin probes (pin built at the pin SHA, 12-05):
+
+| case | pin | scx | truth |
+|---|---|---|---|
+| D boss (a 40 x 40 x 10 plate; a D of radius 10 cut at x = 25, 5 high), base rounded r 1, Swept / Auto | 17276.711321252977, valid | the closed form to 1e-9, sound, two horn tori | 17276.711321252980 |
+| the same, Mitre | 17276.721292486254 | (not compared) | |
+| plate's convex corner 0.35 degrees off straight, rounds of a constant cubic law (control radii all 1) | fails (`find_fillet_brep_edge`, `FilletEdgeMatchesNoBrepEdge`) | refused `ViaSetback { event: Turn(Mitre), why: SizeNotRadius }` | |
+
+**Mapping.**
+- `join_gap.rs`: `rail_curvature`, `sagitta`, `overlap_gap`, `spline_curvature`, `edge_bend`, `ruling_tilt`, `net_tilt`, `rungs_tilt`, `at_vertex`, `join_tolerance_deg` -> replaced by `scx_blend::plan::turns_at_side_edge` (exact turns, no gap bound).
+  - Tests: `near_straight` `rounds_and_chamfers_mitre_at_near_straight_turns` (kinks 0.35 and 0.375 added, the pin's convex pair), `rounds_mitre_at_near_straight_turns_on_drafted_walls` (the pin's drafted plate, walls at 30 degrees, 0.97 and 1.03 of the pin's largest kink), `a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin`.
+- `classify_swept` -> `scx_blend::corner::swept::classify`, still partial: walls of other extrusions (ellipse, spline), which the pin's square test also takes, are refused `NotSquare`.
+- `swept_corner_edge_geom` -> `scx_blend::corner::swept::swept_turn`, still partial for the same walls.
+  - Test: `swept_turn` `a_d_boss_base_swept_turns_a_torus_round_into_a_cylinder_round` (Pappus closed form).
+
+Pin tests:
+- **Ported:** the 0.35 and 0.375 kinks, the drafted plate, and the variable-radius corner (as a refusal; the pin cannot build it either).
+- **Not portable:** `the_over_side_join_holds_only_for_a_ring_of_the_two_walls` tests the pin's bound function, and the unit tests of `overlap_gap`, `sagitta` and `rail_curvature` test functions scx does not have.
+- **Already covered:** `a_near_straight_corner_s_join_is_bounded_by_the_brep_not_the_solvers` is covered in substance by the concave mitre at 1e-2 in `rounds_and_chamfers_mitre_at_near_straight_turns`.
+
+No tests removed.
+
+Cost, op only, instructions:u, best of 3 on one pinned core:
+
+| D boss, r 1 | scx | pin |
+|---|---|---|
+| Swept | 6.55M | 401.9M |
+| Mitre | 388.4M | 3668M |
+
+Before this slice, scx's Auto on this body fell back to the mitre. It now sweeps, at 6.55M.
+
 **Sampled.** None. **Solidcore bugs.** None.
