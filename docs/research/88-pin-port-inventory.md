@@ -26791,3 +26791,32 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+
+## surface port slice 17 as built (12-05)
+
+**PF1069: no false crease at a far-off pole.** Surface health test 4 (`scx_surface::health::base::crease`, the
+pin's `sm_AssertTestSurface4`) read the iso lines at the pin's samples but did not skip a degenerate one, as the
+pin's `Surface::calculate_continuities` does (`iso.is_degenerate(EFF_ZERO)`). At the apex of a spindle torus's
+apple 1e4 from the origin (the NURBS form of `scx_surface::SpindlePart`), the u line is a point up to the
+rounding of its place; its one-sided tangents are noise (1.3 against 2.0) and the test reported a crease at the
+u quarter knot.
+
+- `scx_nurbs_surface::closure::join_lines` (new, public): the samples `knot_joins` reads, a degenerate line
+  skipped and, while no line has been read, the one halfway back tried in its place. It is the loop that was
+  inside `knot_joins`, which now calls it. `crease` reads the same lines, so the sampling has one
+  implementation, and health's own copy of the samples (`crease_samples`) is gone.
+- The degenerate test is now the pin's own (`BSplineCurve::is_degenerate` -> `sm_IsNCrvDegenerate`): the box
+  of the line's control points no wider than `EFF_ZERO (1 + m)`, `m` its largest absolute coordinate. Before,
+  `knot_joins` used every point within an absolute `EFF_ZERO` of the first. That misses a pole 1e4 from the
+  origin, whose rounding there is about 2e-12. This changes `knot_joins` only for such far-off pole rows
+  (also used by `scx_local::subdivide`).
+- Ledger: `assert_test_surface4` and `calculate_continuities_reached` notes. Not in my area but wrong:
+  `BSplineCurve::is_degenerate` (target `Extent1d::is_degenerate`) and `nurbs_crv::is_ncrv_degenerate` (target
+  `KnotVector::new`) name the wrong scx function. The test now lives in `closure.rs`'s private `degenerate`
+  (sent to the coordinator).
+- Tests: `scx_surface` `spindle::tests::an_apple_far_off_has_no_crease_at_its_apex` (apples and lemons at
+  1e4, three radius pairs; fails before the change, passes after). `scx-step`
+  `a_spindle_torus_spike_is_its_apple_up_to_the_apex` now runs every pin centre (the 1e4 centre was skipped
+  for this finding). The pin has no unit test of the degenerate skip in `calculate_continuities`. Gap line
+  added.
+- sampled: none. solidcore bugs: none (the pin skips the line, as scx now does).
