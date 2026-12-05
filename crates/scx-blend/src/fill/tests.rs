@@ -20,7 +20,7 @@ use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
     CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, Work, corner_fill, curved_graph,
-    round_jets, setback_fill_g2, spring_off_face,
+    pieces_hold, round_jets, setback_fill_g2, spring_off_face,
 };
 use crate::corner::curved::curved_setbacks;
 use crate::setback::{scaled_options, setback_hole};
@@ -569,5 +569,80 @@ fn a_spring_over_a_hole_in_its_face_is_refused_naming_the_scale_that_clears() {
     let body = holed([14.0, 4.2], 0.03);
     let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
     let (made, _) = routed(&body, &asks, &plan, v, &opts);
+    assert_eq!(made.unwrap().faces.len(), 6);
+}
+
+/// A square hole of half side 0.03 through the top at `(14.7, 4.8)`, between the line's and
+/// the arc's edges near the vertex: clear of every spring, but inside the piece the corner
+/// takes out of the top between its spring and the vertex, so the fill would be built over
+/// it. The corner is refused naming the top (#2343 (d) condition 2, the pin's
+/// `pieces_hold`); at the scale it names, if any, the springs keep clear and no piece holds
+/// an edge. The hole beside the spring (outside the piece) is decided clear.
+#[test]
+fn a_hole_inside_the_corners_piece_of_a_face_is_refused() {
+    let v = p(15.0, 5.0, 4.0);
+    let at = [
+        p(10.0 + 2.5 * 2f64.sqrt(), 5.0 - 2.5 * 2f64.sqrt(), 4.0),
+        p(7.5, 5.0, 4.0),
+        p(15.0, 5.0, 2.0),
+    ];
+    let opts = BlendOptions::default();
+    let off_at = |body: &Brep, plan: &Plan, asks: &[BlendAsk], k: f64| {
+        let corner = corner_at(body, plan, v);
+        let at = scaled_options(body, plan, asks, corner, &opts, k).unwrap();
+        let hole = setback_hole(body, plan, asks, corner, &at).unwrap();
+        let curved = curved_setbacks(body, plan, asks, corner, &at)
+            .unwrap()
+            .unwrap();
+        (
+            spring_off_face(body, &hole, &Stop::new()).unwrap(),
+            pieces_hold(body, &hole, &curved, &Stop::new()).unwrap(),
+        )
+    };
+    let body = holed([14.7, 4.8], 0.03);
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    let top = body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(pl)
+                if (pl.frame().origin().z - 4.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    assert_eq!(off_at(&body, &plan, &asks, 1.0), (None, Some(top)));
+    let (made, _) = routed(&body, &asks, &plan, v, &opts);
+    let Err(FillError::Curved(CurvedFillWhy::PieceHolds { face, clear })) = made else {
+        panic!("{made:?}")
+    };
+    assert_eq!(face, top);
+    if let Some(k) = clear {
+        assert!(k < 1.0, "{k}");
+        assert_eq!(off_at(&body, &plan, &asks, k), (None, None));
+    }
+    // beside the spring, outside the piece
+    let body = holed([14.0, 4.2], 0.03);
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    assert_eq!(off_at(&body, &plan, &asks, 1.0), (None, None));
+}
+
+/// Setbacks asked at 0.8 times the corner's beside the cylinder are too short for the curved
+/// graph fill to certify: they grow (unheld at their rooms) to the least scale of them on the
+/// thousandths grid that certifies, and the corner is refused naming it (the pin's
+/// `grow_curved` asked, `SetbackTooShort` `ConcaveFill`). Asked at the setbacks it names,
+/// the corner builds.
+#[test]
+fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
+    let (body, asks, plan) = curved_corner();
+    let v = p(15.0, 5.0, 4.0);
+    let corner = corner_at(&body, &plan, v);
+    let opts = BlendOptions::default();
+    let short = scaled_options(&body, &plan, &asks, corner, &opts, 0.8).unwrap();
+    let (made, _) = routed(&body, &asks, &plan, v, &short);
+    let Err(FillError::Curved(CurvedFillWhy::SetbackTooShort { builds: Some(k) })) = made else {
+        panic!("{made:?}")
+    };
+    assert!(k > 1.0 && k <= 1.25, "{k}");
+    let named = scaled_options(&body, &plan, &asks, corner, &opts, 0.8 * k).unwrap();
+    let (made, _) = routed(&body, &asks, &plan, v, &named);
     assert_eq!(made.unwrap().faces.len(), 6);
 }

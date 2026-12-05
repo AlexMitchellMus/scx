@@ -32340,6 +32340,88 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-setback port slice 4c-3b as built (12-05): the corner's piece of a face holds no other edge
+
+#2343 (d), condition 2: the pin's `pieces_hold`, `blend_corner/piece.rs` (`CornerPiece`,
+`Decision`, `OtherEdge`, `section_trace`, `winding`, `restrict`) and
+`FacePlane::net`/`point`, in `setback::piece` and `fill::pieces_hold`.
+
+- **The piece.** On the face of each spring, from round `a` to round `b`, the boundary runs
+  as follows:
+  - from the vertex along `b`'s edge to its setback point;
+  - along `b`'s end section's trace on the face to its rail end (`section_trace`: a
+    conic exact on any quadric, or straight within a thousandth of the tolerance);
+  - back along the spring;
+  - along `a`'s trace;
+  - back along `a`'s edge to the vertex.
+  - The setback points and the edge parameters there come from `curved_setbacks`
+    (`CurvedEnd::run`, `CurvedEnd::point`), which found them. The pin restricts the
+    edges' B-splines (`edge_to_setback`).
+- **The decision** (`CornerPiece::decide`), for each other edge of the face (not at the
+  vertex, each once):
+  - (a) Every side but the spring, and every straight piece closing a gap between sides,
+    is proved clear of the edge by the tolerance plus the edge's accuracy.
+    - The proof is `Curve::proved_apart` on the curves as defined. The pin uses Bezier
+      hulls with their rounding, so `edge_pieces` and `restrict` are not needed.
+    - A closing piece is a degree-1 Bezier, since a gap of rounding is shorter than a
+      `Line`'s least direction.
+  - (b) The winding number at one point of the edge, in the face's rational parameter
+    plane (`Chart`: a plane's own frame or the curved `FacePlane`). It is the pin's halving
+    on explicit stacks: `DEPTH` 40, `PAIRS` 4096, quarter-turn acceptance, Higham rounding
+    margins. The Bezier pieces are the curve's NURBS form cut at its knots.
+  - `Clear` only where every edge is proved clear and outside; `Blocked` or `Undecided`
+    otherwise.
+  - A face whose piece is not made is named as undecided. "Not made" covers a spring split
+    across two faces, a side the plane does not map, or a trace not found.
+- **The refusal.** `springs_off` runs condition 1, then condition 2.
+  - `springs_refusal` types the first failure as `SpringLeaves` or the new
+    `CurvedFillWhy::PieceHolds { face, clear }`.
+  - Each scale trial places the hole and the curved setbacks afresh.
+  - After growth, the refusal is `GrownSpringLeaves` or the new
+    `GrownPieceHolds { face, grown }`. Setbacks not placed at the grown scale count as
+    holding.
+- **Tests.**
+  - The pin's piece tests are ported to `setback::piece::tests`:
+    - a loop inside, outside, across, and within the gap;
+    - a reversed boundary, and a NaN side;
+    - an edge through a gap between sides;
+    - a cylinder's section trace on it.
+  - Two tests are new: a circle cut at its knots runs on it, and a net's plane is its
+    points' plane on a cylinder, a cone and a sphere.
+  - `a_hole_inside_the_corners_piece_of_a_face_is_refused` puts a 0.06 square hole through
+    the top, between the edges near the vertex. It checks:
+    - the springs are clear and the top's piece holds the hole, so the corner is refused
+      `PieceHolds` on the top;
+    - at the clear scale it names (if any), both conditions hold;
+    - the hole beside the spring is decided outside.
+  - No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.
+
+## blend-setback port slice 4c-4 as built (12-05): asked setbacks beside curved faces name the scale that builds
+
+The asked half of the pin's `grow_curved`: `SetbackTooShort` with `ConcaveFill`.
+
+- **Growth.** At a curved corner, setbacks asked there now grow as the rule's do, by the
+  same thousandths search. They are not held at their rooms (the pin's unbounded `most`
+  where asked).
+  - A trial whose setbacks are not placed counts as failing.
+- **The refusal.** Where the grown fill certifies, the corner is refused, typed
+  `CurvedFillWhy::SetbackTooShort { builds }`.
+  - `builds` is that scale of the asked setbacks, where each grown setback fits within its
+    edge's room. Otherwise it is `None`.
+  - The pin names one setback length (its ask is one setback with an ease). scx asks
+    setbacks per edge with no ease, so it names the scale.
+- **Order of checks.** The springs check of 4c-3 (both conditions) runs first, so a grown
+  fill whose spring leaves its face is still refused that way. Asked setbacks at a planar
+  corner are still not grown, as before.
+- **Tests.** In `asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds`,
+  the wall into a quarter cylinder is asked 0.8 times its setbacks.
+  - It is refused naming a scale in (1, 1.25].
+  - Asked at the setbacks named, it builds.
+  - No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.
 
 ### blend-feet port slice 34 as built (12-05): weld beads on a ball, a cone and a torus (pin parity, tests only)
 
