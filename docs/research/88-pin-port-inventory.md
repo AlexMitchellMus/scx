@@ -31973,3 +31973,5 @@ u) nearest the hint, and a point 1 mm off the wall has none.
 
 **Ledger.** Ops `face_surface::opposed`, `chart_parameters` and `rectangular_trim` are
 ported; `planar_tensor` is partial.
+
+**Also (ledger only).** The ops carried-face forwarders (`CarriedFace::past_edge`, `carried_faces_ordered`, `carried_faces_impl`, `carried_face_indices`) are replaced by `scx_blend::carried_faces` and `CarriedFace::past_edge`, now that the kernel `carried_face` has landed (PT204).
