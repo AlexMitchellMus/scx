@@ -33480,6 +33480,14 @@ No tests removed.
 
 **Ledger.** `continued_surface` stays partial. Its note drops sphere and torus; the cone remains.
 - Cost: case-cost (980 cases) slice 4 against slice 5: 4848.2 / 4848.3 Ginstr, ratio 1.000, no case over threshold.
+## PF1140 as built (12-05): an exact pcurve's rounding through its chart
+
+- **Cause.** The run_out torus-side front rounds (c 1 r 1 and r 0.5, c 3 r 1) refused volume at RelAccuracy 1e-12 with `StepControl` on face 7, a trimmed torus. Its trims are exact pcurves (`Curve2::OnChart`): fitted NURBS edge curves seen through the torus's closed-form chart. The 3-D curve's derivative is a sum of polygon terms over knot gaps as small as 2.7e-3, so it rounds at those terms' size. The chart carries that into the pcurve's `u'`, which a probe showed jittering at about 1e-11 of itself between neighbouring parameters (`-4.09396780999e-3 +- 5e-14`). The integrand `-G u'` then had noise above the asked 1e-13 per piece that halving cannot resolve: an outer span ran past 100,000 pieces. The step control reads a NURBS pcurve's polygon rounding (`derivative_rounding`, research 75 §13.77) but read none for an exact pcurve. Not the integrand, not the inner rule, not the error estimate.
+- **Fix** (`scx-mass` `face.rs`). `derivative_rounding` is generic over the dimension. A trim window on an `OnChart` pcurve over a NURBS curve takes the 3-D curve's polygon bound over the window (`ChartNoise::of`, through the pcurve's parameter shift). At each sample whose rounding is read, it is carried through the chart's inverse Jacobian `u` row (`ChartNoise::at`: three first-order chart evaluations with unit derivatives; the chart's first derivative is linear in the curve's). It joins the NURBS pcurve's term as the sample's reported rounding, so the existing `within_rounding` pass and the rounding sum read it. A pcurve over a line, conic or other closed-form curve adds nothing.
+- **Result.** All six bodies settle at 1e-12 with the values they had at 1e-11, bit for bit (c1 r1 1557.9581550482992, pin 1557.958155047649). Budget work at 1e-12: c1 r1 64.46M (refused) -> 0.230M, c1 r0.5 148.4M (refused) -> 0.188M, c3 r1 64.45M (refused) -> 0.307M, c3 r0.5 0.560M -> 0.529M. At 1e-11: c1 r1 0.2198M -> 0.2195M. The run_out test takes 5.3 s instead of 14.6 s. Stated errors gain the bound (c1 r1 at 1e-11: 2.92e-8 -> 3.20e-8).
+- **Seen, not changed.** Face 10 of the same bodies still gives up once in the first attempt (a 3.5e-15 piece at 48 bisections, a step in `G` of about 1e-12 relative) and is passed by the existing inner-noise attempt; cost is small and the value unchanged.
+- **Tests.** `run_out::a_smooth_end_beside_a_torus_routes_to_its_cap` reads its volumes at 1e-12 again. New unit test `face::tests::an_exact_pcurve_carries_its_curves_polygon_rounding`: a short cubic edge curve beside a torus's tube; the bound covers the pcurve's `u'` error at 999 samples, and that error exceeds the pcurve's own-size rounding the step control read before. No pin test (the pin holds pieces to the face's scale, at least 1e-12 absolute, and never meets this). Removed: none.
+- **One jet per sample.** Where the rounding is read on an exact pcurve, the sample's point, derivative and rounding come from one jet of the 3-D curve, taken through the chart with its derivative and with each axis's unit vector. The point and derivative are the same bits as the pcurve's own jet (the unit test checks them), and the 3-D curve is evaluated once, not twice.
 - Sampled: none. Solidcore bugs: none.
 ### blend-setback3 port slice 1 as built (12-05): quadric_face's NURBS and offset branches
 
@@ -33660,6 +33668,23 @@ sampled: none. solidcore bugs: none.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
 
+## PF1086 as built (12-05): the procedural surface of revolution's record
+
+- **Cause.** `scx_record::encode` refused the washer outset past its ridge's radius (scx-offset `offset_round::a_washer_outset_past_its_ridges_radius_closes_its_hole`, d 0.75 to 1.3) with `NoRecord { record: "surface" }`. Past that radius the outset's outer tube is a spindle torus's outer arc, which scx-make's revolve builds as the exact procedural `Revolution` of the arc (a rational quadratic generator). scx-record had records for blends, screw sweeps and offsets, but none for a revolution.
+- **Record** (`scx-record` `revolution.rs`, surface kind `revolution` = 10, format version 6). It stores the reversals that take the face back to the surface its definition builds (the screw sweep's `FLIPS` search, now shared with it), then the generator's tag and NURBS curve, its range, the axis's point and its unit direction. Nothing derived is stored: `Revolution::new` and `Procedural::new` build the profile and net again.
+  - It is written only where `Revolution::new` on the written fields gives the same definition, and `Procedural::new` the same surface, to the bit. Otherwise it is `NoRecord`.
+  - A line or conic generator is `NoRecord { record: "revolution_generator" }`: scx revolves those to analytic surfaces.
+  - On reading, an axis that is not unit to the bit, or flips that an earlier choice would also reach, are `NonCanonical`.
+- **One implementation.** scx-record's offset module had its own copy of the sweep's `flipped`; it now uses the shared one.
+- **Version 6.** Versions 1 to 5 read unchanged: version 6 only adds a tag. scx-import-sc (solidcore's own schema) is not affected.
+- **Pin.** The pin's record has a surface of revolution too (`Surface::PlacedRevolution`: profile, axis point and direction, a placement matrix, a sense). scx's stores the generator with its placement already applied, its range, the axis and the reversals, which is the same information in scx's form.
+- **Tests.**
+  - New `scx-record/tests/revolution.rs`:
+    - `a_revolution_reads_back_to_the_bit`: a spindle torus's outer arc (0 to 120 degrees, two rational quarter-or-less pieces, as revolve writes it) and a cubic profile about a tilted axis far out, each as made and reversed in `u`, in `v` and in both; binary and text, read back equal and written again to the same record.
+    - `a_line_generator_has_no_record`.
+  - Changed: `offset_round::a_washer_outset_past_its_ridges_radius_closes_its_hole` now goes through `rounded`, as its neighbours do: volume, class, the same bytes on a second run, the same work. It also checks that the record decodes and writes back to the same bytes.
+  - Removed: none.
+- **Cost.** Encoding only; no corpus case runs the writer's new path, so no case-cost.
 ## io4 port slice 3 as built (12-05): a shell's volume sign through a certified procedural net, padded
 
 - **The sign** (`scx_mass::volume_sign`, ruled 12-05 (c)). A procedural face whose net is not exact used to make the sign refuse (`ProceduralGap`). The sign now reads the face's net when its `proof()` is `Certified`, and widens the enclosure both ways by a pad (`net_pad`, `padded`). The pad is the sum over such faces of weight x a bound on the net's area x `Procedural::bound`. The area bound is the net domain's area x max |S_u| x max |S_v|, enclosed piece by piece (`partials_over`). The net is within the bound of the definition everywhere, so the region between the two holds at most that volume.

@@ -492,12 +492,13 @@ fn a_washer_outset_past_its_ridges_radius_closes_its_hole() {
     let w = washer();
     let faces: Vec<FaceId> = w.faces().map(scx_brep::Face::id).collect();
     for d in [0.75, 1.1, 1.25, 1.3] {
-        // Volume and class only: the section route's body does not yet write
-        // (`scx_record::encode` has no record for one of its surfaces), so the second
-        // run's bytes are not compared.
-        let done = round(&w, &all(&faces, d)).unwrap();
-        close(vol(&done.body), washer_outset(d));
-        assert_eq!(class(&done.body), Class::Solid);
+        // Past the ridge's radius the outset's outer tube is a spindle torus's outer arc
+        // revolved, a procedural revolution, which has its own record (row `PF1086`): the
+        // body writes, a second run gives the same bytes, and it reads back to them.
+        let done = rounded(&w, &all(&faces, d), washer_outset(d));
+        let bytes = scx_record::encode(&done.body).unwrap();
+        let back = scx_record::decode(&bytes, &doc(), scx_record::Limits::default()).unwrap();
+        assert_eq!(scx_record::encode(&back).unwrap(), bytes, "outset by {d}");
     }
 }
 

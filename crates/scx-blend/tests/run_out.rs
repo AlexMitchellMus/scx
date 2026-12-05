@@ -463,9 +463,9 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
 /// leaning): the spoke is the plane's spiric section as for a lean (row `PF1131`). The
 /// rounds build to the pin's volumes at every `c` (row `PF1136`): the cap plane's cut of
 /// the net bulges past where the rails leave, so the net runs on over the run's traced spans
-/// (row `PF1087`). The volumes are read to 1e-11: at 1e-12 the mass integrator's step
-/// control does not settle on the trimmed torus face at `c > 0` (`StepControl`), a
-/// limit of the integrator, not of the body.
+/// (row `PF1087`). The volumes are read to 1e-12: the trimmed torus face's exact pcurves
+/// over fitted edge curves carry their curves' polygon rounding through the chart, which the
+/// step control reads (row `PF1140`).
 #[test]
 fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
     for c in [0.0, 1.0, 3.0] {
@@ -541,7 +541,7 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
             assert_eq!(report.class, Class::Solid, "c {c} r {r}: {report:?}");
             let got = volume(
                 &out,
-                RelAccuracy::new(1e-11).unwrap(),
+                RelAccuracy::new(1e-12).unwrap(),
                 &mut Scratch::new(),
                 &mut Budget::unlimited(),
                 &Stop::new(),

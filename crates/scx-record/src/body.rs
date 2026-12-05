@@ -378,8 +378,8 @@ fn take_body<R: Source>(
     doc: Document,
     limits: Limits,
 ) -> Result<Brep, ReadError> {
-    // Every version `header` accepts (1 to FORMAT_VERSION = 5) is this layout: versions 2,
-    // 3 and 5 each only add a surface kind's tag, version 4 a tag inside a net. A version whose
+    // Every version `header` accepts (1 to FORMAT_VERSION = 6) is this layout: versions 2,
+    // 3, 5 and 6 each only add a surface kind's tag, version 4 a tag inside a net. A version whose
     // layout differs gets its own arm here, at the record boundary (63 §7.2).
     let _version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
