@@ -29903,6 +29903,27 @@ Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-session2 port slice 1 as built (12-05): the face that closes to a point (NG8)
+
+**Scope.** The pin's `fillet_corner::p3::face_closes_to_a_point` and the session's `narrowing_vertex` (#16404, #1390): where a face beside a blended edge closes to a point at a vertex, the pin gives a later failure that has no reason of its own as `FaceClosesToPoint` at that vertex (ops `narrowed`). Also decided, with no code: `prepare_variable_radius_edge_laws` and `prepare_variable_radius_with`, and `creation_bands_meet`'s "unequal chamfers off a plane".
+
+**Built.** `scx_blend::narrowing` (new) and `InsertError::FaceClosesToPoint { vertex }` (`blend_face_closes_to_point`, refused):
+- `closes_at` is the pin's test at one vertex. An asked edge `a` and an edge `b` sharing a face leave the vertex along one tangent in the same sense. Either `b` is not blended, sharp, and of the other convexity, or `b` is blended and of the same convexity.
+- `blend_with` passes a corner refusal (`InsertError::Corner`) through `narrowing::named`. Where the refused vertex closes, the cause becomes `FaceClosesToPoint` at it; otherwise it is unchanged. Nothing is retried, and only the cause's name changes.
+- **Not decided before the blend.** A first version refused up front wherever a face closes. It changed 13 built rows to refused: 12060 round and chamfer of a circular shoulder between tangent walls, 1207 bar top edge after a boss arc round (both), 20421 round ending on a side a hair inside its cylinder's tangent plane, and seven blend_replay fin top rounds that roll over their root rounds. Rounds that run out or vanish at such a vertex build, so the pin's "nothing is refused here" holds, and the test names only a refusal.
+- **Departure.** The pin reads the cusp within the blend's tangency tolerance (10 degrees by default). scx reads it exact to the curves' rounding (`chain::touch`, then the same sense by `runout::leaving`): only a face of no width leaves no room for a blend of any size. The pin also names a narrowing found at any vertex the corner step visited before its failure. scx names only the refused vertex.
+
+**Rows moved.** fillets `1390-chamfer-hole-rim-touching-bottom#3`: unsupported (BL9 `blend_corner` Meet) to refused `blend_face_closes_to_point`, the pin's refusal. No other fillets or blend_replay row changes. Two scx-offset probes of the post whose foot circle touches the disk's rim (`ec1_probe::chamfer_where_a_posts_foot_touches_the_rim`, `ec3_matrix::tangent_contact_at_one_point`) now name the rim or the foot chamfered alone `FaceClosesToPoint` (was `Corner` Join Cliff): the pin's case of an unblended edge of the other convexity. Both chamfered stay the cliff join.
+
+**Decided without code.**
+- `FilletSession::prepare_variable_radius_edge_laws` / `_with`: replaced. One law per edge is one `BlendAsk` with `Size::Law` each, and a law along a tangent chain (`chain_of_radii`) is one `EdgeLaw` placed on the chain (`law_split::cut`; `law::a_law_along_a_tangent_chain_runs_on_through_its_edges_as_on_one_edge`). The pin grows no picked edge to its chain: `set_fillet_parameters` runs no law edge on (`has_law`), and ops' `fillet_variable_chain_from` takes the chain it is given. The growth is the app's (`tangent_chain`). The cross-section type is `BlendAsk::section`. Global merge and the SMLib tolerances are residue.
+- `creation_bands_meet`, chamfers of unequal offsets off a plane: the pin names none either. `bands_meet_at` needs `rolls_a_ball`, which is false for unequal offsets, so scx's `None` is the pin's. The face and point named are left for slice 2 (`TooLarge`).
+
+**Tests.** `narrowing::tests` (new): the pin's ops case `chamfer_hole_rim_touching_a_face` body (cube 20, hole r 5 touching y = 0). The top face closes at (10, 0, 20) for the rim and the front edge. The front edge alone (the rim is of the same convexity and not blended) and a box corner close nothing. On this body, built by scx's Boolean, the blend is refused earlier by the trace (`Undecided` across the hole wall), not at the corner, so the end-to-end check is the corpus row. The pin's `fillet_session` box test (no narrowing on a box) is covered by the box corner assertion. No tests removed.
+
+**Cost.** Work is added only on a corner refusal: the edges at the refused vertex, their tangents, and convexity where a cusp is found. Built cases do no new work. case-cost 123d899e to 48895027: total 4655.5 to 4655.4 Ginstr (ratio 1.000), no case over the threshold.
+
+Sampled: none. Solidcore bugs: none.
 ## blend-removal port slice 13 as built
 
 The pin's open-base tests are ported: `wr_656_defeature_open_base.rs`, the `defillet_face8` case of `wr605_ring_fillet_fixtures.rs`, `defeature_imprint_without_vertex_sector.rs`, and `defeature_glue_failure_goes_on.rs`. They showed a gap: `defeature` gives every feature the pin's automatic reach, and a ring whose supports are not two coaxial cylinders or cones was then refused `DeleteUnsupported::Reach`. Two such rings were refused: a cylinder's rim round (plane and cylinder) and a boss's root round. The pin builds both. Its annular closure (`annular::Closure::of`) takes only the coaxial pair. Every other ring goes through `ext_surface_rebuild`, which extends the supports by the reach.

@@ -697,7 +697,9 @@ fn sealed_pocket_edges_round() {
 }
 
 /// A post whose foot circle touches the disk's rim circle at a point, chamfered at the rim, the
-/// foot, or both: refused by name at the touching vertex.
+/// foot, or both: refused by name at the touching vertex. Alone, the rim or the foot leaves
+/// the top face no width between it and the other edge there (`FaceClosesToPoint`, the pin's
+/// `narrowed`); both make the mixed corner, a cliff join.
 #[test]
 fn chamfer_where_a_posts_foot_touches_the_rim() {
     let both = union(&cyl([0.0; 3], 10.0, 3.0), &cyl([6.0, 0.0, 3.0], 4.0, 5.0));
@@ -713,8 +715,8 @@ fn chamfer_where_a_posts_foot_touches_the_rim() {
     let mut all = rim.clone();
     all.extend(foot.iter().copied());
     refused(&chamfer(&both, all, 0.5), "Cliff");
-    refused(&chamfer(&both, rim, 0.5), "Cliff");
-    refused(&chamfer(&both, foot, 0.5), "Cliff");
+    refused(&chamfer(&both, rim, 0.5), "FaceClosesToPoint");
+    refused(&chamfer(&both, foot, 0.5), "FaceClosesToPoint");
 }
 
 /// A turned profile whose quarter arc is given as two eighth arcs, then its top rim rounded.

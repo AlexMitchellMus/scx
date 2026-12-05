@@ -102,6 +102,7 @@ mod law_split;
 mod leave;
 mod meridian;
 mod mixed;
+mod narrowing;
 mod on_edge;
 mod open_corners;
 mod overflow;
