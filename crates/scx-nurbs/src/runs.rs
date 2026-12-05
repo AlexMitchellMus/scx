@@ -30,7 +30,8 @@
 //!   joint; here the run is one parameter and the pieces either side are mapped onto the
 //!   parameters that are left, with no stretch of a fixed size. The joint is the midpoint of
 //!   the pieces' ends rather than the curve's point at the run's middle; both are within the
-//!   run's length of the curve.
+//!   run's length of the curve. A run at an end keeps the curve's end control point there, as
+//!   the pin's does, so the curve still starts and ends where it did.
 //! - Runs need not start and end at knots (a trim splits anywhere), and the ends a run joins
 //!   must be within `gap` of each other ([`NurbsError::EndsApart`]); the pin takes runs from
 //!   knot to knot and does not check them.
@@ -102,7 +103,37 @@ impl<const D: usize> NurbsCurve<D> {
                 from = (run[1], collapse(run));
             }
         }
-        Ok(joined)
+        let at_start = runs.first().is_some_and(|r| r[0] == lo);
+        let at_end = runs.last().is_some_and(|r| r[1] == hi);
+        match joined {
+            Some(c) if at_start || at_end => self.with_ends_of(&c, at_start, at_end).map(Some),
+            other => Ok(other),
+        }
+    }
+
+    /// `c` with its first control point (`start`) and its last (`end`) those of this curve,
+    /// weights included: the pin's removal of a run at an end keeps the curve's end control
+    /// point, so the curve still ends where it did.
+    fn with_ends_of(&self, c: &Self, start: bool, end: bool) -> Result<Self> {
+        let mut points = c.points().to_vec();
+        let mut weights = c.weights().map(<[f64]>::to_vec);
+        let last = |n: usize| n.saturating_sub(1);
+        let ends = [
+            (start, 0, 0),
+            (end, last(points.len()), last(self.points().len())),
+        ];
+        for (i, j) in ends.into_iter().filter(|e| e.0).map(|(_, i, j)| (i, j)) {
+            if let (Some(q), Some(&p)) = (points.get_mut(i), self.points().get(j)) {
+                *q = p;
+            }
+            if let (Some(w), Some(&v)) = (
+                weights.as_mut().and_then(|w| w.get_mut(i)),
+                self.weights().and_then(|w| w.get(j)),
+            ) {
+                *w = v;
+            }
+        }
+        Self::new(c.knot_vector().clone(), points, weights)
     }
 
     /// The curve with each interior knot removed as far as the removals stay within `gap`

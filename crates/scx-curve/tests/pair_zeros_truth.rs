@@ -140,19 +140,100 @@ fn a_cubic_and_a_line() {
     }
 }
 
+/// A line of answers is a stretch: concentric circles in one plane are square to every
+/// gap along a ray, `t = s` and `t = s ± π`.
 #[test]
-fn concentric_circles_run_out_of_budget() {
+fn concentric_circles_are_stretches() {
     let (a, b) = (circle(1.0), circle(3.0));
-    let r = a.pair_zeros(
-        ext(0.0, TAU),
-        &b,
-        ext(0.0, TAU),
-        PairEquations::Normal(Seen::Whole),
-        TOL,
-        &mut Budget::new(2000),
-        &Stop::new(),
+    let tol = 1e-3;
+    let mut budget = Budget::new(1 << 20);
+    let r = a
+        .pair_zeros(
+            ext(0.0, TAU),
+            &b,
+            ext(0.0, TAU),
+            PairEquations::Normal(Seen::Whole),
+            tol,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 3, "{r:?}");
+    let mut r = r;
+    r.sort_by(|p, q| {
+        let key = |z: &PairZero| [z.at[0].round(), z.at[1].round()];
+        key(p)[0]
+            .total_cmp(&key(q)[0])
+            .then(key(p)[1].total_cmp(&key(q)[1]))
+    });
+    let want = [
+        [[0.0, 0.0], [TAU, TAU]],
+        [[0.0, PI], [PI, TAU]],
+        [[PI, 0.0], [TAU, PI]],
+    ];
+    for (z, [from, to]) in r.iter().zip(want) {
+        let end = z.to.unwrap();
+        assert!(z.proved, "{z:?}");
+        for (got, want) in [(z.at, from), (end, to)] {
+            assert!(
+                (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                "{z:?}"
+            );
+        }
+    }
+}
+
+/// At a fine tolerance the stretches are proved in pieces about `∛tol` long (to second
+/// order along the line of answers), within a budget the first-order bound (pieces about
+/// `√tol` long, 668,310 halvings) ran far past.
+#[test]
+fn concentric_circles_are_stretches_at_a_fine_tolerance() {
+    let (a, b) = (circle(1.0), circle(3.0));
+    let mut budget = Budget::new(100_000);
+    let r = a
+        .pair_zeros(
+            ext(0.0, TAU),
+            &b,
+            ext(0.0, TAU),
+            PairEquations::Normal(Seen::Whole),
+            1e-6,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 3, "{r:?}");
+    assert!(r.iter().all(|z| z.proved && z.to.is_some()), "{r:?}");
+}
+
+/// Parallel segments overlapping: one stretch, proved in one piece.
+#[test]
+fn parallel_segments_are_a_stretch() {
+    let a = segment(p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let b = segment(p(2.0, 3.0, 0.0), p(6.0, 3.0, 0.0));
+    let mut budget = Budget::new(1 << 20);
+    let r = a
+        .pair_zeros(
+            ext(0.0, 1.0),
+            &b,
+            ext(0.0, 1.0),
+            PairEquations::Normal(Seen::Whole),
+            TOL,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 1, "{r:?}");
+    let z = r[0];
+    // s from 0.5 to 1 against t from 0 to 0.5: x from 2 to 4
+    let end = z.to.unwrap();
+    assert!(
+        (z.at[0] - 0.5).abs() < 1e-6 && z.at[1].abs() < 1e-6,
+        "{z:?}"
     );
-    assert!(matches!(r, Err(PropertyError::Exhausted(_))), "{r:?}");
+    assert!(
+        (end[0] - 1.0).abs() < 1e-6 && (end[1] - 0.5).abs() < 1e-6,
+        "{z:?}"
+    );
 }
 
 #[test]
@@ -215,6 +296,108 @@ fn projected_common_normals_of_skew_segments() {
     assert!(r[0].proved && (r[0].at[0] - 0.25).abs() < 1e-12 && (r[0].at[1] - 0.5).abs() < 1e-12);
 }
 
+fn at(c: &Curve, t: f64) -> Point3 {
+    c.jet::<1>(t, scx_nurbs::Approach::Above).point
+}
+
+/// Each answer's pair of points, in the plane `z = 0`, matched once against `want`.
+fn pairs_are(a: &Curve, b: &Curve, r: &[PairZero], want: &[[(f64, f64); 2]]) {
+    assert_eq!(r.len(), want.len(), "{r:?}");
+    let mut left: Vec<[(f64, f64); 2]> = want.to_vec();
+    for n in r {
+        assert!(n.proved && n.to.is_none(), "{n:?}");
+        let (pa, pb) = (at(a, n.at[0]), at(b, n.at[1]));
+        let i = left
+            .iter()
+            .position(|w| {
+                (pa.x - w[0].0).abs() < 1e-9
+                    && (pa.y - w[0].1).abs() < 1e-9
+                    && (pb.x - w[1].0).abs() < 1e-9
+                    && (pb.y - w[1].1).abs() < 1e-9
+            })
+            .unwrap_or_else(|| panic!("unexpected {n:?}: {pa:?} {pb:?}"));
+        left.swap_remove(i);
+    }
+}
+
+#[test]
+fn common_tangents_of_two_circles_seen_along_their_axes() {
+    // unit circles about (0, 0, 0) and (4, 0, 5), seen along z: two outer tangents
+    // (y = ±1) and two crossing at (2, 0), touching at 60° from the line of centres
+    let a = circle(1.0);
+    let b = circle_at(p(4.0, 0.0, 5.0), 1.0);
+    let e = PairEquations::Tangent {
+        view: Vec3::new(0.0, 0.0, -3.0),
+    };
+    let r = zeros(&a, ext(0.0, TAU), &b, ext(0.0, TAU), e);
+    let h = 3f64.sqrt() / 2.0;
+    pairs_are(
+        &a,
+        &b,
+        &r,
+        &[
+            [(0.0, 1.0), (4.0, 1.0)],
+            [(0.0, -1.0), (4.0, -1.0)],
+            [(0.5, h), (3.5, -h)],
+            [(0.5, -h), (3.5, h)],
+        ],
+    );
+}
+
+#[test]
+fn segments_crossing_in_view_are_tangent_where_they_cross() {
+    // the pin refuses a gap whose shadow is short (`ProjectedGapShort`); the crossing of
+    // the shadows is where both shadow lines are the line through the two points
+    let a = segment(p(0.0, 0.0, 0.0), p(4.0, 0.0, 0.0));
+    let b = segment(p(1.0, -1.0, 3.0), p(1.0, 1.0, 5.0));
+    let e = PairEquations::Tangent {
+        view: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].proved && (r[0].at[0] - 0.25).abs() < 1e-12 && (r[0].at[1] - 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn turning_a_line_about_a_pivot_until_it_touches_a_circle() {
+    // the line x = 1 turned about the z axis stays at distance 1 from it; it touches the
+    // circle of radius 1/2 about (0, 3) when its normal m has 3 m_y - 1 = ±1/2. The touching
+    // point q = c - (m·c - 1) m, and the line's point turned onto it is (1, q·(-m_y, m_x)).
+    let a = segment(p(1.0, -5.0, 0.0), p(1.0, 5.0, 2.0));
+    let b = circle_at(p(0.0, 3.0, -1.0), 0.5);
+    let e = PairEquations::Pivot {
+        view: Vec3::new(0.0, 0.0, 2.0),
+        pivot: p(0.0, 0.0, 7.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, TAU), e);
+    let mut want = Vec::new();
+    for my in [0.5f64, 1.0 / 6.0] {
+        for sx in [1.0f64, -1.0] {
+            let (mx, my) = (sx * (1.0 - my * my).sqrt(), my);
+            let k = 3.0 * my - 1.0;
+            let q = (-k * mx, 3.0 - k * my);
+            want.push([(1.0, -q.0 * my + q.1 * mx), q]);
+        }
+    }
+    pairs_are(&a, &b, &r, &want);
+}
+
+#[test]
+fn mirrored_tangents_are_not_turned_onto_each_other() {
+    // b is a's mirror image in y = x: equally far from the pivot along s = t, the tangents
+    // meet the radii at mirrored angles (where the pin's second equation, equal |cos|,
+    // holds all along), and the angle turned, 90° - 2φ, is stationary nowhere
+    let c = 3f64.sqrt() / 2.0;
+    let a = segment(p(1.0, 0.0, 0.0), p(1.0 + c, 0.5, 0.0));
+    let b = segment(p(0.0, 1.0, 0.0), p(0.5, 1.0 + c, 0.0));
+    let e = PairEquations::Pivot {
+        view: Vec3::new(0.0, 0.0, 1.0),
+        pivot: p(0.0, 0.0, 0.0),
+    };
+    let r = zeros(&a, ext(-0.2, 0.2), &b, ext(-0.2, 0.2), e);
+    assert!(r.is_empty(), "{r:?}");
+}
+
 #[test]
 fn bad_equations_are_refused() {
     let a = segment(p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
@@ -241,6 +424,19 @@ fn bad_equations_are_refused() {
         run(PairEquations::Directed {
             normal: Vec3::new(0.0, 0.0, 1.0),
             along: Vec3::new(0.0, 0.0, 2.0)
+        }),
+        Err(PropertyError::Parallel)
+    ));
+    assert!(matches!(
+        run(PairEquations::Tangent {
+            view: Vec3::new(0.0, 0.0, 0.0)
+        }),
+        Err(PropertyError::Parallel)
+    ));
+    assert!(matches!(
+        run(PairEquations::Pivot {
+            view: Vec3::new(0.0, 0.0, 1.0),
+            pivot: p(f64::NAN, 0.0, 0.0)
         }),
         Err(PropertyError::Parallel)
     ));

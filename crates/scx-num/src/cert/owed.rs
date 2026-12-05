@@ -57,9 +57,11 @@ owed_kinds! {
     SeamWinding = 108, "seam_winding", "solidcore_step::assembly::seams::spline_axis_in";
     GuidedFit = 110, "guided_fit", "solidcore::geom::form_fill::rechart::chart::Source::measure";
     TangentTrace = 117, "tangent_trace", "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves";
+    InteriorStart = 118, "interior_start", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::find_interior_curves_from_node_pairs";
     FilletRibs = 121, "fillet_ribs", "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v";
     FitSize = 129, "fit_size", "solidcore::blend::fillet_executive::session::fit_size::bands_meet_at";
     TraceOnRound = 130, "trace_on_round", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy";
     ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type";
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces";
+    SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type";
 }

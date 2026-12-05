@@ -563,3 +563,87 @@ fn a_side_on_a_seam_takes_the_end_of_its_own_side() {
         }
     }
 }
+
+/// A floor of two quadratic spans in `y` over `x` and `y` in [0, 10] x [0, 4], and a sheet over
+/// `x` in [0, 10] whose side `v = 0` is the floor's side `y = 0`. The sheet goes down from that
+/// side, turns under it, and comes back up through it at `v = 2`, its second knot, only at
+/// `x = 5`: its height is raised by `(x - 5) / 5` past the first span. The section at `v = 2`
+/// runs along `y = z`, so the sheet crosses the floor along `y = (5 - x) / 5` from `(5, 0, 0)`
+/// to `(0, 1, 0)`.
+pub(super) fn fold(f: &Frame) -> [Patch; 2] {
+    let kv = |n: usize, k: &[f64]| KnotVector::new(n, k.to_vec()).unwrap();
+    let floor_y = [0.0, 1.0, 3.0, 4.0];
+    let points = [0.0, 10.0]
+        .iter()
+        .flat_map(|&x| floor_y.iter().map(move |&y| place(f, [x, y, 0.0])))
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let net = Net::new(2, 4, points).unwrap();
+    let floor = NurbsSurface::new(
+        kv(1, &[0.0, 0.0, 10.0, 10.0]),
+        kv(2, &[0.0, 0.0, 0.0, 2.0, 4.0, 4.0, 4.0]),
+        net,
+        None,
+    )
+    .unwrap();
+    let section = [
+        [0.0, 0.0],
+        [0.0, -1.0],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        [2.0, 2.0],
+    ];
+    let lift = [0.0, 0.0, 1.0, 1.0, 1.0];
+    let points = [0.0, 10.0]
+        .iter()
+        .flat_map(|&x| {
+            section
+                .iter()
+                .zip(lift)
+                .map(move |(&[y, z], l)| place(f, [x, y, z + l * (x - 5.0) / 5.0]))
+        })
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let net = Net::new(2, 5, points).unwrap();
+    let sheet = NurbsSurface::new(
+        kv(1, &[0.0, 0.0, 10.0, 10.0]),
+        kv(2, &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]),
+        net,
+        None,
+    )
+    .unwrap();
+    [
+        (
+            Surface::Nurbs(Arc::new(floor)),
+            Extent2d::from_bounds(0.0, 0.0, 10.0, 4.0).unwrap(),
+        ),
+        (
+            Surface::Nurbs(Arc::new(sheet)),
+            Extent2d::from_bounds(0.0, 0.0, 10.0, 3.0).unwrap(),
+        ),
+    ]
+}
+
+/// Where a sheet folds back through the side it shares with the other patch, the point there
+/// is found apart from the stretch (the pin's short range at the side's start, row PF1053):
+/// on the side in space, but at the fold's parameters on the sheet.
+#[test]
+fn a_sheet_that_folds_back_through_a_shared_side_meets_it_at_a_point() {
+    each(fold, |f, _, first, r| {
+        let [s] = &r.stretches[..] else {
+            panic!("{:?}", r.stretches);
+        };
+        assert!(s.twin.is_some(), "{s:?}");
+        let sheet = 1 - first;
+        let at = place(f, [5.0, 0.0, 0.0]);
+        let folds: Vec<_> = r.points.iter().filter(|p| near(p.point, at, TOL)).collect();
+        let [p] = &folds[..] else {
+            panic!("{:?}", r.points);
+        };
+        let uv = p.uv[sheet];
+        assert!(
+            (uv.x - 5.0).abs() < 1e-6 && (uv.y - 2.0).abs() < 1e-6,
+            "{p:?}"
+        );
+    });
+}

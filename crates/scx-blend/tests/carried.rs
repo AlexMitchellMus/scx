@@ -1,19 +1,23 @@
 // Written for solidcorex. Apache-2.0.
 //! The flat faces a round of a concave straight edge can be carried on past (row `PT204`,
 //! the pin's `blend::carried_face`, #3252): which faces of an edge, and the slab that
-//! carries each on. The pin's four tests, and the sloped cut that ends the round for one
-//! face of the edge only.
+//! carries each on. The pin's four tests, the sloped cut that ends the round for one face of
+//! the edge only, and flat faces written as NURBS (row `PF1058`).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+use std::sync::Arc;
 
 use scx_blend::{CarriedFace, CarryError, carried_faces, past_edge_outline, slab_outline};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -301,4 +305,65 @@ fn a_sloped_end_carries_on_the_face_whose_normal_it_holds() {
         f.past_edge(5.0).unwrap(),
         past_edge_outline(f.length, f.ends, &f.outline, f.other_side, 5.0).unwrap()
     );
+}
+
+/// `b` with each face whose plane passes through `p` with normal `n` (either way) rewritten
+/// as the NURBS image of its plane over its uv box.
+fn as_nurbs(b: &Brep, p: Point3, n: Vec3) -> Brep {
+    let ids: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(q) => {
+                let m: Vec3 = q.frame().z().into();
+                m.cross(n).length() < 1e-12 && (p - q.frame().origin()).dot(m).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!ids.is_empty());
+    let mut draft = b.clone().into_draft();
+    for f in ids {
+        let face = b.face(f).unwrap();
+        let over = face.uv_box().unwrap();
+        let over =
+            Extent2d::from_bounds(over.x_min(), over.y_min(), over.x_max(), over.y_max()).unwrap();
+        let image = face.surface().to_nurbs(&over).unwrap();
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row `PF1058`: the pin reads a face as planar within the body's tolerance, so a flat face
+/// written as a NURBS surface carries on as its plane does. The L's face y = 20 and its top
+/// (an end face of the edge) rewritten as NURBS give the analytic L's two slabs.
+#[test]
+fn a_flat_face_written_as_nurbs_carries_on_as_its_plane() {
+    let b = prism(&L, 10.0);
+    let nb = as_nurbs(
+        &as_nurbs(&b, Point3::new(30.0, 20.0, 5.0), Vec3::new(0.0, 1.0, 0.0)),
+        Point3::new(10.0, 10.0, 10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let nurbs = nb
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count();
+    assert_eq!(nurbs, 2);
+    let at = Point3::new(20.0, 20.0, 5.0);
+    let want = carried(&b, edge_at(&b, at), 6.0).unwrap();
+    let got = carried(&nb, edge_at(&nb, at), 6.0).unwrap();
+    assert_eq!(got.len(), 2);
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g.face, w.face);
+        assert_eq!(g.ends, [0.0, 0.0]);
+        assert_eq!(g.outline, w.outline);
+        assert!((g.along - w.along).length() < 1e-9);
+        assert!((g.across - w.across).length() < 1e-9);
+        assert_eq!(g.other_side, w.other_side);
+    }
 }

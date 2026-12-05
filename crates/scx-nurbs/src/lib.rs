@@ -20,6 +20,8 @@
 //!   [`NurbsCurve::linear_runs`]), a linear extension past an end
 //!   ([`NurbsCurve::extended_linearly`]) and extensions to a parameter or by a length,
 //!   tangent, mirrored or polynomial ([`extend_by`]);
+//! - lines and segments in space: where two lines meet, a point's distance from a segment and
+//!   the pin's collinearity tests ([`lines`]);
 //! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
 //!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
@@ -29,6 +31,8 @@
 //!   per curve ([`NurbsCurve::span_tree`]), for searches that reach only the spans they need;
 //! - [`step`]: whether a derivative steps at a knot, or only the representation has one there
 //!   ([`NurbsCurve::steps`]);
+//! - [`zone_trim`]: the pin's edge trim, ends snapped to the domain and to knots and short
+//!   end spans cleaned with the zone tolerance ([`NurbsCurve::<3>::zone_trimmed`]);
 //! - [`fit`]: parameterisations, knot vectors, interpolation with end conditions and
 //!   least squares, on banded solves (FT2).
 //!
@@ -62,6 +66,7 @@ pub mod extend_by;
 pub mod fit;
 mod knots;
 pub mod length;
+pub mod lines;
 mod point;
 mod product;
 pub mod proportion;
@@ -74,6 +79,7 @@ mod shape;
 pub mod span_tree;
 pub mod step;
 mod trim;
+pub mod zone_trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use coarse::Coarse;
@@ -112,5 +118,7 @@ const _: () = {
     ok::<Coarse<NurbsCurve<3>>>();
     ok::<Homogeneous<3>>();
     ok::<NurbsError>();
+    ok::<zone_trim::ZoneTrimError>();
+    ok::<zone_trim::ZoneTrimmed<3>>();
     ok::<KnotRemoval<3>>();
 };

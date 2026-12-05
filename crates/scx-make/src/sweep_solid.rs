@@ -845,7 +845,7 @@ pub(crate) fn face_region(
     let outer = it.next().ok_or(SweepSolidError::Defect {
         why: "a planar face has no loop",
     })?;
-    Region::new(outer, it.collect(), res).map_err(|e| SweepSolidError::Make(e.into()))
+    Region::new_collapsing(outer, it.collect(), res).map_err(|e| SweepSolidError::Make(e.into()))
 }
 
 /// A quadric face's surface, as its centre (or apex, or a point of its axis) and shape.

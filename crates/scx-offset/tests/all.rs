@@ -11,6 +11,7 @@ mod offset_apex;
 mod offset_blends;
 mod offset_closes;
 mod offset_executive;
+mod offset_extinct;
 mod offset_faces;
 mod offset_half_cone;
 mod offset_nurbs;

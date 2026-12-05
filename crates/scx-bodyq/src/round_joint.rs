@@ -19,18 +19,21 @@
 //! | `circle_joint_bands`: `Region2`s of full-circle arcs; a rim of no width when the joint's radius is the inner one | [`scx_planar::Region`]s of whole circles at a resolution; [`JointBands::rim`] `None` there (a ring of no width is no region) |
 //! | `regions_area`, `regions_area_bounded`, `length_at_most` | [`Region::area`] summed, `Loop::signed_area_bounded`, `Segment::length_bound` |
 //! | `band_coverage(.., tol)`, `area_left(.., tol)` | [`band_coverage`], [`area_left`] with the [`Near`]'s coincidence |
+//! | ops `join_on_circles(shared, filled, filled_over, circles, tol)`, `covers`, `CircleJoints` | [`join_on_circles`], [`CircleJoints`]: the region Booleans `scx_planar::boolean_chorded` at the bands' resolution (the pin's fixed `1e-7`), with the budget and stop; a chorded result's basis kept |
 
 use core::f64::consts::FRAC_1_SQRT_2;
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::certified::gamma;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Loop, Region, Segment};
+use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean_chorded};
 
-use crate::error::{BodyqError, BodyqRefusal};
+use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::face_pair::OutwardPlane;
 use crate::mid_joint::Line3;
 use crate::mid_sheet::in_frame;
@@ -555,4 +558,172 @@ pub fn area_left(regions: &[Region], near: &Near) -> f64 {
     let tol = near.coincidence().mm();
     let left: f64 = regions.iter().map(Region::area).sum();
     if left > tol * tol { left } else { 0.0 }
+}
+
+/// A flat sheet with its circle joints made ([`join_on_circles`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CircleJoints {
+    /// What the sheet covers, ended on each circle joined.
+    pub shared: Vec<Region>,
+    /// What of it is still filled over openings (mm²).
+    pub filled_over: f64,
+    /// The circles it was joined on (indices into those given).
+    pub joined: Vec<usize>,
+    /// The circles it was not joined on because the flat wall does not reach all the way round
+    /// the round wall (indices into those given).
+    pub partial: Vec<usize>,
+    /// `None` where every region Boolean was exact; the chorded basis where a region had an
+    /// ellipse arc or a cubic ([`scx_planar::boolean_chorded`]).
+    pub basis: Option<Basis>,
+}
+
+/// The region Booleans of one joint, at one resolution, charged to one budget.
+struct Joiner<'a> {
+    res: Resolution,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    basis: Option<Basis>,
+}
+
+impl Joiner<'_> {
+    /// `op` of `a` and `b` for circle `circle`, the regions kept.
+    fn regions(
+        &mut self,
+        a: &[Region],
+        b: &Region,
+        op: RegionOp,
+        circle: usize,
+    ) -> Result<Vec<Region>, BodyqError> {
+        let a: Vec<&Region> = a.iter().collect();
+        let pieces = boolean_chorded(&a, &[b], op, self.res, self.budget, self.stop).map_err(
+            |e| match e {
+                RegionBooleanError::Exhausted(e) => e.into(),
+                RegionBooleanError::Stopped => BodyqError::Cancelled,
+                RegionBooleanError::Defect => BodyqError::Defect(BodyqDefect::Joint { circle }),
+                _ => BodyqError::Refused(BodyqRefusal::Joint { circle }),
+            },
+        )?;
+        Ok(pieces
+            .into_iter()
+            .map(|p| {
+                self.basis = self.basis.or(p.basis);
+                p.region
+            })
+            .collect())
+    }
+
+    /// How much of `band` the sheet `shared` covers: [`band_coverage`] of the two intersected
+    /// (the pin's ops `covers`).
+    fn covers(
+        &mut self,
+        shared: &[Region],
+        band: &Region,
+        near: &Near,
+        circle: usize,
+    ) -> Result<Coverage, BodyqError> {
+        let touched = self.regions(shared, band, RegionOp::Intersect, circle)?;
+        band_coverage(&touched, band, near)
+    }
+}
+
+/// A flat sheet `shared` (with `filled`, where it is filled over openings, `filled_over` mm² of
+/// them) ended on each of `circles`, on the side the flat wall lies (the pin's ops
+/// `join_on_circles`, #24166).
+///
+/// - A plate a tube stands on (or a ring round a tube) reaches in to the circle from outside:
+///   `(shared ∪ disc(outer)) − disc(radius)`.
+/// - The floor of a bore (a cup's bottom) reaches out to it from inside:
+///   `(shared − foot) ∪ rim`. Only the wall's foot is taken away, so the sheet's other parts are
+///   kept, and only the ring from the floor's rim at the bore out to the circle is added, so
+///   holes in the floor stay open.
+///
+/// What the faces left open of the round wall's foot is the joint's, not an opening filled
+/// over. Only a flat wall that reaches all the way round the round wall is joined to it: the
+/// sheet covers the whole band a wall thickness wide beside the wall (outside it for a plate,
+/// inside the bore for a floor; [`band_coverage`]). A plate the tube stands at the edge of
+/// would otherwise gain the tube's foot past its own outline; such a circle is `partial`, and
+/// the sheet keeps its own edge there. A circle whose bands the sheet does not touch is
+/// neither joined nor partial. Once the sheet is empty the circles left are neither.
+///
+/// The regions are [`circle_joint_bands`]'s at `res`, combined by the planar Boolean at `res`
+/// charged to `budget`; `near`'s coincidence is how small an area counts as none.
+///
+/// # Errors
+///
+/// Those of [`circle_joint_bands`] for a circle that is not finite or whose radii are not
+/// ordered; [`BodyqRefusal::Joint`] where a region Boolean cannot be decided at `res`, and
+/// [`BodyqDefect::Joint`] where its pieces do not close; the budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+pub fn join_on_circles(
+    shared: &[Region],
+    filled: &[Region],
+    filled_over: f64,
+    circles: &[JointCircle],
+    res: Resolution,
+    near: &Near,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CircleJoints, BodyqError> {
+    let mut j = Joiner {
+        res,
+        budget,
+        stop,
+        basis: None,
+    };
+    let mut out = shared.to_vec();
+    let mut left = filled.to_vec();
+    let mut joined = Vec::new();
+    let mut partial = Vec::new();
+    for (i, c) in circles.iter().enumerate() {
+        if out.is_empty() {
+            break;
+        }
+        let bands = circle_joint_bands(c, res)?;
+        let outside = j.covers(&out, &bands.outside, near, i)?;
+        let inside = if outside == Coverage::Clear {
+            j.covers(&out, &bands.inside, near, i)?
+        } else {
+            Coverage::Clear
+        };
+        if outside == Coverage::Part || inside == Coverage::Part {
+            partial.push(i);
+            continue;
+        }
+        if outside == Coverage::Whole {
+            let closed = j.regions(&out, &bands.outer_disc, RegionOp::Union, i)?;
+            out = j.regions(&closed, &bands.joint_disc, RegionOp::Subtract, i)?;
+            if !left.is_empty() {
+                left = j.regions(&left, &bands.outer_disc, RegionOp::Subtract, i)?;
+            }
+        } else if inside == Coverage::Whole {
+            // Only the wall's foot is taken away: the floor keeps what lies inside the bore,
+            // and the sheet's other parts (clear of the band outside the wall, so not this
+            // floor) are kept for the circles after.
+            let kept = j.regions(&out, &bands.foot, RegionOp::Subtract, i)?;
+            // The ring between the floor's rim (the bore) and the circle: the floor's own
+            // holes are left as they are. A rim of no width adds nothing.
+            out = match &bands.rim {
+                Some(rim) => j.regions(&kept, rim, RegionOp::Union, i)?,
+                None => kept,
+            };
+            if !left.is_empty() {
+                left = j.regions(&left, &bands.foot, RegionOp::Subtract, i)?;
+            }
+        } else {
+            continue;
+        }
+        joined.push(i);
+    }
+    let filled_over = if joined.is_empty() || filled.is_empty() {
+        filled_over
+    } else {
+        area_left(&left, near)
+    };
+    Ok(CircleJoints {
+        shared: out,
+        filled_over,
+        joined,
+        partial,
+        basis: j.basis,
+    })
 }

@@ -9,9 +9,10 @@
 //! 1. **Class.** The seed blend's [`Blend::exact`] is a cylinder along a line spine, or a
 //!    torus coaxial with a circle spine, of the asked constant radius; the section is a
 //!    circle. A chord about a circle spine (row `BL53`) is closed form too where its round is
-//!    a coaxial cone or cylinder, or a plane square to the axis: its feet and centre are one
-//!    certified station's at the edge's middle, and every rail is a coaxial circle. Anything
-//!    else is the general trace's ([`crate::trace`]).
+//!    a coaxial cone or cylinder, or a plane square to the axis: its feet and centre are the
+//!    meridian section's in closed form where both supports' meridians are lines
+//!    ([`crate::meridian`]), else one certified station's at the edge's middle, and every
+//!    rail is a coaxial circle. Anything else is the general trace's ([`crate::trace`]).
 //! 2. **Feet.** At the edge's middle the centre is inverted on each support (a closed form
 //!    on every analytic surface); the foot must be the radius off the centre and inside its
 //!    face. A ball whose feet are off its faces there is read at a joined end instead
@@ -396,7 +397,7 @@ struct Crossing {
     delta: f64,
 }
 
-fn surface_err(e: SurfaceError) -> Option<TraceError> {
+pub(crate) fn surface_err(e: SurfaceError) -> Option<TraceError> {
     match e {
         SurfaceError::Exhausted(x) => Some(TraceError::Exhausted(x)),
         SurfaceError::Stopped => Some(TraceError::Stopped),
@@ -416,6 +417,21 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Made>, TraceError> {
+    // a rail the part cannot resolve is refused before any shape is built (the pin's
+    // `refuse_rails_below_resolution`, #2546); one past the axis is told after the ball's
+    // regularity, by the march ([`crate::trace`])
+    if let Some(rail) = crate::meridian::rail_below_resolution(
+        ask.body, ask.edge, ask.blend, ask.tm, ask.tol, budget, stop,
+    )? && !rail.past_axis
+    {
+        return Err(TraceError::RailBelowResolution {
+            edge: ask.edge,
+            chord: rail.chord,
+            resolution: rail.resolution,
+            fits: rail.fits,
+            point_size: rail.point_size,
+        });
+    }
     let mut shape = match ask.blend.section() {
         Section::Chord => match apex(ask, &side, budget, stop)? {
             Some(shape) => Some(shape),
@@ -975,10 +991,13 @@ fn apex(
 /// class (both supports of revolution about the spine's axis) is the [`Cone`], [`Cylinder`]
 /// or [`Plane`] the chord between the feet sweeps ([`Blend::exact`]), and the point the feet
 /// are its offsets from (the ball's centre for a constant size) sweeps a circle coaxial with
-/// the spine. One certified station at the middle gives that point, its offsets and the
-/// feet (the same station a march would start from, so the rails keep the march's records
-/// to rounding); each foot must be its offset from the point and inside its face, and its
-/// rail is the spine's rigid copy through it. The bound is the station's, and how far each
+/// the spine. Where both supports' meridians are lines, the meridian section gives that
+/// point, its offsets and the feet in closed form ([`crate::meridian`], the pin's #2546
+/// reading: a station's certified box widens as a rail nears the axis, which left a chamfer
+/// nearly as wide as its round to the march). Otherwise one certified station at the middle
+/// gives them (the same station a march would start from). Each foot must be its offset
+/// from the point and inside its face, and its rail is the spine's rigid copy through it.
+/// The bound is the station's where one was read, and how far each
 /// rail is off its support, off the swept point's inversion there, and off the round, and
 /// how far that inversion is off the offset, at the reach's ends and middle.
 ///
@@ -1020,12 +1039,38 @@ fn chord(
     if ask.faces.iter().any(|&face| nurbs(face)) {
         return Ok(None);
     }
-    // the swept point at the middle, certified, with its offsets off each support
-    budget.charge(1)?;
-    let Ok(station) = blend.station_in(ask.tm, &mut StationCache::new()) else {
-        return Ok(None);
-    };
-    let c0 = station.centre();
+    // the swept point at the middle with its offsets off each support and its feet: in
+    // closed form where both supports' meridians are lines ([`crate::meridian`], a claim at
+    // the rounding level that the residuals below check), else the certified station, whose
+    // box widens as a rail nears the axis
+    let (c0, offsets, feet, mut bound) =
+        if let Some(sec) = crate::meridian::section(blend, ask.tm, ask.tol, budget, stop)? {
+            // a rail at or past the axis is the apex's or the march's
+            if !sec.rho.iter().all(|r| *r > 0.0) {
+                return Ok(None);
+            }
+            let mut feet = [(Point2::ORIGIN, Point3::ORIGIN); 2];
+            for ((s, p), slot) in blend.supports().iter().zip(sec.feet).zip(&mut feet) {
+                let Some(f) = foot_on(s.surface(), p, None, budget, stop)? else {
+                    return Ok(None);
+                };
+                *slot = f;
+            }
+            (sec.centre, sec.offsets, feet, 0.0_f64)
+        } else {
+            budget.charge(1)?;
+            let Ok(station) = blend.station_in(ask.tm, &mut StationCache::new()) else {
+                return Ok(None);
+            };
+            let [u0, u1] = station.uv();
+            let [p0, p1] = station.feet();
+            (
+                station.centre(),
+                station.offsets(),
+                [(u0, p0), (u1, p1)],
+                station.bound(),
+            )
+        };
     let h = (c0 - o).dot(z);
     let w = c0 - o - z * h;
     let centre = Centre::Ring {
@@ -1033,11 +1078,8 @@ fn chord(
         z,
         major: w.length(),
     };
-    let offsets = station.offsets();
     let [lo, hi] = ask.lims;
     let mut rails3 = Vec::with_capacity(2);
-    // the station's feet and centre are certified to its bound of the exact ones
-    let mut bound = station.bound();
     let mut scale = offsets[0].max(offsets[1]).max(c0.to_vec().length());
     for (j, s) in blend.supports().iter().enumerate() {
         let Some(&r) = offsets.get(j) else {
@@ -1046,10 +1088,9 @@ fn chord(
         let Some(c) = centre.at(spine.point(ask.tm)) else {
             return Ok(None);
         };
-        let (Some(&uv), Some(&p)) = (station.uv().get(j), station.feet().get(j)) else {
+        let Some(&foot) = feet.get(j) else {
             return Ok(None);
         };
-        let foot = (uv, p);
         if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
             return Ok(None);
         }

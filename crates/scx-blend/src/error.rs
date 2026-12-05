@@ -110,6 +110,33 @@ pub enum TraceError {
         /// The largest radius that fits, millimetres.
         fits: f64,
     },
+    /// A rail of a round or chamfer about an arc's axis would be an arc whose ends are
+    /// `chord` apart, within the resolution (two of the trace's tolerances): its two end
+    /// vertices would be one (the pin's `RailBelowResolution`, #2546,
+    /// [`crate::meridian`]). Refused before the run; `fits` is the largest size whose rail
+    /// the part resolves (open), and at `point_size` the rail closes to a point on the axis.
+    RailBelowResolution {
+        /// The edge.
+        edge: EdgeId,
+        /// The distance between the rail's ends, millimetres.
+        chord: f64,
+        /// The resolution, millimetres.
+        resolution: f64,
+        /// The largest size that fits, millimetres.
+        fits: f64,
+        /// The size at which the rail closes to a point, millimetres.
+        point_size: f64,
+    },
+    /// A rail of a round or chamfer about an arc's axis would lie on the far side of the
+    /// axis from the edge, its section through the axis: no blend of the edge (the pin's
+    /// `RailPastAxis`, #2546). `fits` is the size at which the rail closes to a point, the
+    /// largest that keeps it on the edge's side.
+    RailPastAxis {
+        /// The edge.
+        edge: EdgeId,
+        /// The largest size that fits, millimetres.
+        fits: f64,
+    },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
     /// toward a point it never reaches), so the trace stops with this instead of spinning.
@@ -303,6 +330,8 @@ impl TraceError {
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
             | Self::OffsetCollapses { .. }
+            | Self::RailBelowResolution { .. }
+            | Self::RailPastAxis { .. }
             | Self::Size { .. }
             | Self::ContinuesTangentially { .. } => ErrorKind::Refused,
             Self::Blend { cause } => cause.kind(),
@@ -347,6 +376,8 @@ impl TraceError {
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
             Self::OffsetCollapses { .. } => "trace_offset_collapses",
+            Self::RailBelowResolution { .. } => "trace_rail_below_resolution",
+            Self::RailPastAxis { .. } => "trace_rail_past_axis",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
             Self::AtSeam { .. } => "trace_at_seam",
@@ -406,6 +437,24 @@ impl fmt::Display for TraceError {
                 f,
                 "the ball is as wide as a face it rolls on: its centre does not move along \
                  the edge, and at an end of the edge no round ends: a radius below {fits} fits"
+            ),
+            Self::RailBelowResolution {
+                chord,
+                resolution,
+                fits,
+                point_size,
+                ..
+            } => write!(
+                f,
+                "a rail of the blend would be an arc whose ends are {chord} apart, within the \
+                 part's resolution {resolution}: they would be one vertex. The part resolves \
+                 the rail below {fits}, and at exactly {point_size} it closes to a point"
+            ),
+            Self::RailPastAxis { fits, .. } => write!(
+                f,
+                "a rail of the blend would lie on the far side of its arc's axis, its section \
+                 through the axis: a size of at most {fits} keeps the rail on the edge's side, \
+                 closing it to a point at that size"
             ),
             Self::Stalled { t, step, .. } => write!(
                 f,
