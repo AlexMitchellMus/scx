@@ -125,6 +125,7 @@ tags! {
         Blend = 6, "blend";
         Sweep = 7, "sweep";
         BlendNet = 8, "blend_net";
+        Offset = 9, "offset";
     }
 }
 
@@ -931,6 +932,11 @@ impl Record for Surface {
                     w.line();
                     crate::sweep::put_face(w, p)
                 }
+                Definition::Offset(_) => {
+                    w.tag(SurfaceKind::Offset);
+                    w.line();
+                    crate::offset::put_face(w, p)
+                }
                 _ => Err(no_record(w, SurfaceKind::RECORD)),
             },
             _ => Err(no_record(w, SurfaceKind::RECORD)),
@@ -994,6 +1000,10 @@ impl Record for Surface {
             SurfaceKind::Sweep => {
                 r.line();
                 crate::sweep::take_face(r, at)
+            }
+            SurfaceKind::Offset => {
+                r.line();
+                crate::offset::take_face(r, at)
             }
         }
     }

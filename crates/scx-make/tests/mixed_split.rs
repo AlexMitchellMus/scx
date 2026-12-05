@@ -6,11 +6,10 @@
 //! coincident piece and a crossing line (the pin's `plane_patch`); the pocket's volume is
 //! its triangle's area times the height.
 //!
-//! Ignored for now (PF1075): the face pair is read, but the sheet's section with the
-//! block's bottom face, the polyline at `z = 0`, runs along that face's edge `x = 0` over the
-//! coincident stretch, and the bottom face's imprint stops there (`Defect(Trace)`, named
-//! `Unsupported(Nurbs)` at that face). The same sheet moved off the face (`x = 0.5` for the
-//! stretch) splits as its closed form (probed: 128.714 against 901/7).
+//! The sheet's section with the block's bottom face, the polyline at `z = 0`, runs along
+//! that face's edge `x = 0` over the coincident stretch and leaves it at the crease (PF1075):
+//! the edge's run on the sheet ends at the crease, a point of the section there, and the
+//! coincident region's side along the crease is a section of the face pair.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -63,7 +62,6 @@ fn side_volume(b: &Brep, regions: &[RegionId]) -> f64 {
 }
 
 #[test]
-#[ignore = "PF1075: a section along the bottom face's rim over the coincident stretch stops its imprint"]
 fn a_sheet_partly_on_the_face_it_cuts_splits_off_the_pocket() {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());

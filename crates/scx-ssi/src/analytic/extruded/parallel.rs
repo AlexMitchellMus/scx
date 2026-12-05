@@ -27,7 +27,7 @@
 //! | pin | here |
 //! |---|---|
 //! | the solver's ranges, `extended_ranges` and `past_end` (a span certified in the plane at the working precision, the departure past it certified by a Bernstein bound, else declined) | the search's `Along` stretches, cut to the whole spans whose control points are within `room` (the in-plane answer's bar, the tolerance, where the pin's is the working precision); the stretch past a range end no longer than `room / sin 2deg` (a departure steeper than the tangent angle), else declined: the departure certificate, and the departure zone's point solutions are inside the stretch |
-//! | `range_piece`, `monotone_region`, `slab_region`, `close_ring`, `merged_corner`, `directrix`, `segment` (the region's boundary curves, from the monotone sweep's copies and sides or the slab's cut polygon, vertices merged within their bounds) | [`region`]'s pieces: each a convex polygon in both uv, the boolean taking a coincident region's boundary from its lying edges; the polygons' sides at the range ends are the end directrices cut to the extents exactly, the sides along `u` the copies at `v0` and `v1`, so the boundary is the pin's without a merge. A folded range (no monotone `mu`) is its pieces, overlapping where it folds, where the pin needs the slab's certificate |
+//! | `range_piece`, `monotone_region`, `slab_region`, `close_ring`, `merged_corner`, `directrix`, `segment` (the region's boundary curves, from the monotone sweep's copies and sides or the slab's cut polygon, vertices merged within their bounds) | [`region`]'s pieces: each a convex polygon in both uv, the boolean taking a coincident region's boundary from its lying edges, but for a range's end at a crease inside the sweep's extent, where no edge lies: its directrix is a curve of the answer, as the pin's `RegionBoundary` (PF1075); the polygons' sides at the range ends are the end directrices cut to the extents exactly, the sides along `u` the copies at `v0` and `v1`, so the boundary is the pin's without a merge. A folded range (no monotone `mu`) is its pieces, overlapping where it folds, where the pin needs the slab's certificate |
 //! | a point solution whose directrix `mu` lies within a region's `[alpha, beta]` declines | the same: a directrix met by a range (the search for `mu (G - G(t)) = 0` over it, to the tolerance) declines (Open: the region would hold a crossing curve) |
 //! | `create_directrix_from_point` trimmed by `trim_plane_line_to_plane_domain`, `length < tol` made a degenerate (touching) line | the line `G(t) + v E` cut to the plane's extent and to `[v0, v1]` (both exact); no longer than the tolerance: an [`IntersectionPoint`] |
 //! | tangent when the generator's unit tangent is square to `n` within 2 degrees (and its speed above the scaled zero) | the same rule |
@@ -195,10 +195,28 @@ pub(super) fn parallel(
         Point2::new(d.dot(*f.x()), d.dot(*f.y()))
     };
     let ev = Vec2::new(along.dot(*f.x()), along.dot(*f.y()));
+    // A range's end inside the sweep's extent (a crease where the generator leaves the plane)
+    // bounds the coincident region where no edge of either face may lie: its directrix is a
+    // curve too, as the pin's region boundary, the generator's derivative taken on the side
+    // leaving the plane (PF1075).
+    let leaving: Vec<(f64, Approach)> = ranges
+        .iter()
+        .flat_map(|&[a, b]| [(a, Approach::Below), (b, Approach::Above)])
+        .filter(|&(t, _)| {
+            t > u0
+                && t < u1
+                && !ranges.iter().any(|&[a, b]| a < t && t < b)
+                && ranges.iter().filter(|r| r.contains(&t)).count() == 1
+        })
+        .collect();
     let mut curves = Vec::new();
     let mut points = Vec::new();
-    for t in sols {
-        let jet = curve.jet::<1>(t, Approach::Above);
+    for (t, side) in sols
+        .into_iter()
+        .map(|t| (t, Approach::Above))
+        .chain(leaving)
+    {
+        let jet = curve.jet::<1>(t, side);
         let (q, d1) = (jet.point, jet.d[0]);
         let Some([va, vb]) = clip_line(uv(q), ev, [v0, v1], pe, tol) else {
             continue;

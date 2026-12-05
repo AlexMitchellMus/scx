@@ -4161,7 +4161,8 @@ mod mixed_tests {
     /// The surface ports' partly coincident net (PF1071): the polyline (0, 0), (1, 0),
     /// (1, 1), (2, -1) in `x, z` swept 10 along `y`, against the plane `z = 0`. Its first
     /// stretch lies in the plane and its last crosses it at `x = 1.5`: stage 4 reads the
-    /// strip as one coincident region and the directrix as one open section.
+    /// strip as one coincident region and the two directrices, the crossing and the strip's
+    /// end at the crease `x = 1` (PF1075), as open sections.
     #[test]
     fn a_partly_coincident_answer_is_a_region_and_a_section() {
         let pts = [
@@ -4198,8 +4199,11 @@ mod mixed_tests {
             panic!("{got:?}");
         };
         let found = Found::closed(answer).unwrap();
-        assert_eq!(found.curves.len(), 1);
-        assert!(!found.curves[0].1, "the directrix is open");
+        assert_eq!(found.curves.len(), 2);
+        assert!(
+            found.curves.iter().all(|c| !c.1),
+            "the directrices are open"
+        );
         assert!(found.branches.is_empty());
         assert!(!found.coincident.is_empty());
         assert!(

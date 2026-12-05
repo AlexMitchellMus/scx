@@ -313,11 +313,13 @@ fn the_text_reads_as_written() {
     };
     assert_eq!(
         txt(&s),
-        "TEST 4\n7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
+        format!("TEST {FORMAT_VERSION}\n")
+            + "7 300 0 18446744073709551615 true circle\n3 -0 0.5 1000000000000000000000\n\
          2 0 2 1 2\n4\ngap 2\nlive line 2\ngap 1\n"
     );
     let b = bin(&s);
-    assert_eq!(&b[..6], &[b'T', b'E', b'S', b'T', 4, 0]);
+    assert_eq!(&b[..4], b"TEST");
+    assert_eq!(&b[4..6], &FORMAT_VERSION.to_le_bytes());
 }
 
 #[test]
