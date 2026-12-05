@@ -37507,3 +37507,37 @@ sampled: none. solidcore bugs: none.
 - Removed: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
+## RA2 slice 1 as built (12-05): the shared retry sink
+
+- `scx_brep::op::Scratch::owe(Owed, Option<Entity>)` notes a retry where its branch runs. An
+  operation takes `owed_mark()` at its start and calls `op::settle(&mut body, cx.scratch, mark)`
+  at its finish. A note on an edge or vertex of the result records `Basis::Sampled { owed }`
+  (accuracy kept); a face note records on the first of its edges that owes nothing; an entity
+  that already owes a proof keeps it (one owed proof per entity, as the boolean's imprint); a
+  note naming no entity, or a gone one, is the whole body's and records on its first edge that
+  owes nothing (as imprint's `record_pair`), so results with no report (`Swept`) carry it too.
+  Only a body with no edge gets a `WarningKind::Sampled` warning on the outside region. Marks
+  keep an operation inside another to its own notes; `end_pass` drops the notes of operations
+  that refused. `op::owing` is now the one helper for joining a Sampled basis to a record (the
+  boolean's imprint uses it).
+- Ledger: a kind bound to a name and nothing else (`let _retry = Owed::PinRetry;`) is now a lint
+  fault: it reaches no result. Sites count as before (`cx.scratch.owe(Owed::X, ..)`, a
+  `Basis::Sampled`, a returned flag); the ledger test names the `owe` form.
+- Sites on the sink:
+  - `scx_blend::carry_on::carry_on`: the pin's run-out tried after the blend's refusal (pin
+    `solidcore_ops::blend::blend` calling `blend_running_out` on NoRoom / TooLarge / Status /
+    BlendFailed, its error swallowed). Each made face owes `Owed::PinRetry` (RD47, PF1234).
+  - RD3 `scx_planar::edge_segments`: returns `EdgeRead { segments, retried }`; scx-make's
+    `face_region` notes it (no entity: the input face is not the result's), and `sweep_solid`
+    and `sweep_selected` settle it.
+  - RD4 `scx_surface::extend::mirror::blend_by_distance`: `ByDistance::retried` is set when a
+    refused ask made `solve` back off; scx-local `extend_sheet` notes it on the grown face and
+    settles it into its report (the report was empty before).
+- faceface `runs_along` (RD1) stays on the imprint's own per-piece record: it names draft edge
+  pieces, which the sink cannot, so routing it through the sink would lose precision.
+- Tests: scx-brep `sampled::a_retry_noted_in_the_scratch_is_settled_on_the_result`; scx-blend
+  `carry_on::a_run_out_records_the_pin_retry_that_built_it`; scx-planar edge_segment
+  (span-by-span read reports `retried`); xtask ledger (bare binding is an error, `owe` is a site).
+- retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
+  slow-downs: none on paths that took no retry. A retry path copies the result's edge table
+  once if it is shared, and a whole-body note collects the edge ids once.
