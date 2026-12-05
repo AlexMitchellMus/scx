@@ -11,6 +11,7 @@ mod circles;
 mod control_spline;
 mod crossings;
 mod edge_projection;
+mod edge_segment;
 mod ellipse_arc;
 mod erode;
 mod fill;

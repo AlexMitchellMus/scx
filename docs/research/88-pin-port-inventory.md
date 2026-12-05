@@ -33780,3 +33780,22 @@ sampled: none. solidcore bugs: none.
 | reference: `thicken_spline::a_saddle_thickens_between_ruled_walls` (unchanged route) | 23081.0M |
 
 The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
+
+## brepmake3 port slice 2 as built (12-05): a planar face's NURBS edges read exactly (prism::read)
+
+**Built.** `scx_planar::edge_segment` (in `sketch_projection.rs`, beside `read_in_plane`, whose proofs it shares): one NURBS edge of a planar face read in the face's plane as the one `Segment` it is, the pin's `prism::read::read_pieces` for one edge. Every reading is proved:
+- the curve lies in a plane parallel to the frame within the zone (`has_parallel_projection`) and its ends lie within the zone of the given vertex images;
+- a line when its image's control points lie within the zone of the chord and run along it one way (`Curve::line_within`, the hull property; the pin's `line_span`);
+- else, for a rational curve only, a circular arc or whole circle: the circle through three of its points proposed, the image proved within the zone of it (`scx_surface::certificate::on_circle`) and its sweep proved (`arc_sweep`), through `support_arc` (the pin's `circle_span` and `arc`);
+- else one polynomial span of degree at most 3 is its cubic (a lower degree raised exactly). A cubic stays a cubic.
+Anything else is not read: several free-form spans, a degree past 3, a rational span that is no circle (Region's `Segment` has no conic or spline kind), and the caller refuses by name as before.
+
+**Wired into** `scx_make::sweep_solid::face_region`, the planar face reader of `sweep_solid`, `sweep_selected` and `sweep_revolved`, which refused every NURBS edge (`SweepSolidUnsupported::Edge`). Straight edges recorded as degree-1 NURBS (recorded and imported bodies) now read as their lines. Analytic edges take the same arms as before. scx-boolean's planar reader (`planar.rs` `face_region_edges`) has the same `Curve::Line`/`Circle` match and could call `edge_segment` too; that is the boolean area's file and is left to it.
+
+**Against the pin.** The pin reads at a body-scaled tolerance with the bend held to the zone (`bend_tol`); here the zone is used throughout, so no tolerance is raised, and a rational span within the zone of its chord is that line (the pin's `arc_before_line` then also reads the line). The pin's strict `W T' - T W' > 0` traversal test is the hull test's one-way run (scx's one line test, as `Segment::exact_form`). A polynomial quadratic is the pin's conic of weight one; here it is its exact cubic.
+
+**Tests.** scx-planar `edge_segment.rs` (ported from the pin's `prism/tests.rs`): `a_degree_one_nurbs_and_a_straight_cubic_read_as_their_line` (also over part of the cubic), `a_rational_quarter_circle_reads_as_its_arc_either_way`, `a_whole_rational_circle_reads_as_the_circle`, `a_polynomial_span_reads_as_the_cubic_it_is` (the pin's `a_curve_near_a_circle_is_not_an_arc_ending_off_it` parabola), `a_short_piece_of_a_large_polynomial_spline_stays_free_form` (#22818), `what_is_not_one_segment_is_not_read` (two spans, an ellipse quarter, out of plane, ends off). scx-make `sweep_solid.rs`: `a_box_with_nurbs_line_edges_sweeps_as_the_box` (the tilted box with every edge a degree-1 NURBS, five motions, volumes to the Minkowski closed form, checked solid; refused `Edge` on main).
+
+**Cost.** No corpus case reaches `sweep_solid` (difftest and testkit have no caller), so case-cost is not run. Analytic-edge faces take unchanged arms.
+
+sampled: none. solidcore bugs: none.
