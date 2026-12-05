@@ -31893,3 +31893,14 @@ Rows of `surface::surf_of_extrusion::plane_patch`, in `scx_ssi::analytic::extrud
   - Its `at` side (the length measured at the picked face inside a grown box) serves only the pin ops' extension of a sheet of several faces on one surface.
   - `scx_local::extend` requires the face to be its surface's whole box, so `at` is `dom` there. The `at` argument lands with that local-make path, together with local-make calling `extend_offset_by_distance`.
   - The blend arm stays with the blend area.
+
+## surface port slice 25 as built (12-05): the pin's #13714 test (PF57 surface half)
+
+PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded coordinate by coordinate) is already in scx: `scx_nurbs_surface::extend_exact`'s `Local::ruled` and `exact_leg` carry the pin's fix. Its pin test had not been ported.
+
+- New test `scx-surface all extend::a_huge_sheet_extends_ruled_on_every_side_rational_or_not`. It is the pin's test of the same name, with the four sides extended one after another by `extend_by_distance`:
+  - polynomial and rational (unit weights), Ruled by 5e8 on every side;
+  - the result is checked against the bilinear closed form, and each side's reach at the middle against the distance asked.
+- PF57's second half (#24203, a network cross curve) is local-make's PF1056.
+- sampled: none.
+- solidcore bugs: none.
