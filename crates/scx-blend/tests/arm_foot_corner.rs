@@ -22,6 +22,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -125,8 +126,9 @@ fn top_end_on_side() -> f64 {
 /// The radius at which the corner round's rail on the side meets z = 5 at W.
 const CORNER_ROUND_REACHES_W: f64 = 25.0 - 14.317_821_063_276_353;
 
-/// The arm and boss, the boss's foot rounded 5 (the pin's `arm_boss_foot_only`).
-fn arm_boss_foot() -> Brep {
+/// The arm and the boss standing 20 tall over it, no foot round (the pin's
+/// `arm_and_tall_boss`).
+fn arm_tall_boss() -> Brep {
     let doc = Document::default();
     let p = |x: f64, y: f64| Point2::new(x, y);
     let segs = vec![
@@ -155,9 +157,14 @@ fn arm_boss_foot() -> Brep {
     let boss = with_cx(|cx| scx_make::cylinder(&axis, mm(18.0), mm(20.0), cx))
         .unwrap()
         .body;
-    let b = with_cx(|cx| boolean(&arm, &boss, BooleanOp::Union, cx))
+    with_cx(|cx| boolean(&arm, &boss, BooleanOp::Union, cx))
         .unwrap()
-        .body;
+        .body
+}
+
+/// The arm and boss, the boss's foot rounded 5 (the pin's `arm_boss_foot_only`).
+fn arm_boss_foot() -> Brep {
+    let b = arm_tall_boss();
     let foot = edge_at(&b, [-54.0, -72.0, 5.0]);
     round("the foot", &b, foot, 5.0)
 }
@@ -219,7 +226,7 @@ fn a_corner_round_whose_rail_meets_the_top_within_the_tolerance_of_w_builds() {
 /// builds the turned-back end. Here the plan refuses it first, reading the rail's end as
 /// running over the foot round's contact circle (an end overflow, `Unrolled` `Concave`).
 #[test]
-#[ignore = "fillet-corner: the plan reads a rail 1e-3 past W as an end overflow onto the foot round"]
+#[ignore = "PF1117: the plan reads a rail 1e-3 past W as an end overflow onto the foot round"]
 fn a_corner_round_whose_rail_ends_just_past_w_builds() {
     corner_round_builds(CORNER_ROUND_REACHES_W + 1e-3);
 }
@@ -272,4 +279,50 @@ fn a_corner_round_whose_cap_edge_would_cross_a_slot_in_the_side_is_refused() {
         "the volume {after}, not {want}"
     );
     assert!(on_line_edge(&got, [-36.0, -76.0, 5.0], 1e-7));
+}
+
+/// The area the round of radius `r` at C adds to the arm's section where its ball rolls onto
+/// the boss (the pin's `boss_round_area`): the region bounded by C's two sides, the ball's arc
+/// from its contact on y = -65 to its contact on the boss, and the boss's circle back to
+/// (-36, -90).
+fn boss_round_area(r: f64) -> f64 {
+    let (bx, by, rb) = (-54.0, -90.0, 18.0);
+    let cy = -65.0 - r;
+    let cx = bx + ((rb + r) * (rb + r) - (cy - by) * (cy - by)).sqrt();
+    let line = |a: (f64, f64), b: (f64, f64)| 0.5 * (a.0 * b.1 - b.0 * a.1);
+    let arc = |ox: f64, oy: f64, rad: f64, from: f64, to: f64| {
+        0.5 * (rad * rad * (to - from) + ox * rad * (fmath::sin(to) - fmath::sin(from))
+            - oy * rad * (fmath::cos(to) - fmath::cos(from)))
+    };
+    let toward_b = fmath::atan2(by - cy, bx - cx);
+    let total = line((-36.0, -65.0), (cx, -65.0))
+        + arc(cx, cy, r, PI / 2.0, toward_b)
+        + arc(bx, by, rb, toward_b - PI, 0.0)
+        + line((-36.0, -90.0), (-36.0, -65.0));
+    total.abs()
+}
+
+/// #15767 case 1 (the pin's `a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face`):
+/// the round at C, 25.5 to 30, rolls over the side's tangent edge onto the boss and ends
+/// where the arm's top plane z = 5 meets the boss, inside the boss's face. The volume is
+/// `5 (section + the round's area) + pi 18^2 15` (the boss above the arm). PF1118 (fixed):
+/// the boss's whole cylinder was read as folding under the ball. The rail's end on the top's
+/// plane, inside the boss face (the pin's `rolled_rail_turns_back`), is not ported: the plan
+/// traces the rolled rail up the boss to its top rim and refuses it there.
+#[test]
+#[ignore = "fillet-corner: the rolled rail's end on the end face inside the face rolled onto (the pin's rolled_rail_turns_back) is not ported"]
+fn a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face() {
+    let profile = 72.0 * 25.0 + 36.0 * 25.0 + PI * 18.0 * 18.0 / 2.0;
+    for r in [25.5, 26.0, 27.0, 28.0, 30.0] {
+        let b = arm_tall_boss();
+        let case = format!("r {r}");
+        let got = round(&case, &b, edge_at(&b, [-36.0, -65.0, 2.5]), r);
+        assert_eq!(class(&got), Class::Solid, "{case}");
+        let want = 5.0 * (profile + boss_round_area(r)) + PI * 18.0 * 18.0 * 15.0;
+        let after = vol(&got);
+        assert!(
+            (after - want).abs() < 1e-6,
+            "{case}: the volume {after}, not {want}"
+        );
+    }
 }

@@ -431,6 +431,15 @@ pub enum LoftRefusal {
     /// A capped loft's sections all lie in one plane: the loft has no depth to cap (the pin's
     /// "cannot cap a planar loft").
     CapFlat,
+    /// A capped loft's section with no loops, or not as many loops (its outer one and its
+    /// holes) as the first section ([`loft_capped_loops`](super::loft_capped_loops)): its
+    /// holes cannot be paired with the first section's.
+    Loops {
+        /// The section.
+        section: usize,
+        /// Its loops.
+        count: usize,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -571,6 +580,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::CapOpen) => "loft_cap_open",
             Self::Refused(LoftRefusal::CapOffPlane { .. }) => "loft_cap_off_plane",
             Self::Refused(LoftRefusal::CapFlat) => "loft_cap_flat",
+            Self::Refused(LoftRefusal::Loops { .. }) => "loft_loops",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Exhausted(_) => "exhausted",
@@ -882,6 +892,10 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::CapFlat) => f.write_str(
                 "the sections all lie in one plane: a capped loft needs depth"
+            ),
+            Self::Refused(LoftRefusal::Loops { section, count }) => write!(
+                f,
+                "section {section} of a capped loft has {count} loops: every section needs an outer loop and as many holes as the first, hole k of one lofted to hole k of the next"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")

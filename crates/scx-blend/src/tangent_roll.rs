@@ -262,20 +262,21 @@ pub(crate) fn offset_unfolded(
     if !(u0 < u1 && v0 < v1) {
         return Ok(false);
     }
-    // the box cut at the knot lines inside it: each cell on one polynomial piece
-    let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
+    // the box cut at the knot lines and arc breaks inside it: each cell on one formula (the
+    // pin cuts its NURBS form at the knots, which are an analytic kind's arc breaks)
+    let cuts = |axis: ParamAxis, lo: f64, hi: f64| -> Option<Vec<f64>> {
         let mut at = vec![lo];
-        if let Surface::Nurbs(n) = surface {
-            for &x in n.knot_vector(axis).knots() {
-                if x > lo && x < hi && at.last() != Some(&x) {
-                    at.push(x);
-                }
+        for x in surface.piece_breaks(axis, lo, hi)? {
+            if at.last() != Some(&x) {
+                at.push(x);
             }
         }
         at.push(hi);
-        at
+        Some(at)
     };
-    let (us, vs) = (cuts(ParamAxis::U, u0, u1), cuts(ParamAxis::V, v0, v1));
+    let (Some(us), Some(vs)) = (cuts(ParamAxis::U, u0, u1), cuts(ParamAxis::V, v0, v1)) else {
+        return Ok(false);
+    };
     let mut examined = 0usize;
     let mut stack: Vec<([f64; 4], u32, Open)> = Vec::new();
     for (&a, &b) in us.iter().zip(us.iter().skip(1)) {
@@ -405,5 +406,40 @@ fn unfolded_on(surface: &Surface, d: f64, [ua, ub, va, vb]: [f64; 4]) -> Unfolde
         open(f64::NEG_INFINITY)
     } else {
         open(a11.lo.min(det.lo))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use core::f64::consts::PI;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_surface::Cylinder;
+
+    /// PF1118: a cylinder of radius 18 over a whole turn of its arc-length `u`, centred on its
+    /// seam (as a boss's face is), and over one quarter arc. Its offset outward by 26 never
+    /// folds, inward by 10 does not, and inward by 26 does, over either box. The whole turn
+    /// was refused before: its one box read a quarter arc's rational quadratic round the
+    /// whole circle, whose weight vanishes there, so the box was not enclosed.
+    #[test]
+    fn a_cylinders_offset_is_decided_over_a_whole_turn_as_over_one_arc() {
+        let r = 18.0;
+        let cyl: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward)
+            .unwrap()
+            .into();
+        let whole =
+            Extent2d::from_corners(Point2::new(-PI * r, 0.0), Point2::new(PI * r, 20.0)).unwrap();
+        let arc =
+            Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(PI * r / 2.0, 20.0)).unwrap();
+        let decide = |d: f64, uv: Extent2d| {
+            offset_unfolded(&cyl, d, uv, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        for uv in [whole, arc] {
+            assert!(decide(26.0, uv), "{uv:?} out 26");
+            assert!(decide(-10.0, uv), "{uv:?} in 10");
+            assert!(!decide(-26.0, uv), "{uv:?} in 26");
+        }
     }
 }

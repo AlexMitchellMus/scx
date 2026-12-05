@@ -50,6 +50,7 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, Vert
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -234,6 +235,11 @@ pub(crate) struct FaceFace {
     /// other side by the pin's coincident drop, sampled: what builds from them owes
     /// [`Owed::CoincidentRange`](scx_num::cert::Owed::CoincidentRange) (80 `BO23m`).
     pub(crate) ranged: BTreeSet<(Side, EdgeId)>,
+    /// The boundary edges a piece was read as running along where the certificate
+    /// ([`runs_along`]) did not close: the samples alone put it there, as the pin's midpoint
+    /// face classification does, so what builds from them owes
+    /// [`Owed::RunAlongSampled`](scx_num::cert::Owed::RunAlongSampled).
+    pub(crate) runs: BTreeSet<(Side, EdgeId)>,
     /// The face pairs whose answer is sampled ([`general::intersect_sampled`]), with the proof
     /// it owes, in the pairs' order: the result owes it wherever it is built from the answer,
     /// which may be that the faces do not cross, so each pair is recorded even where no section
@@ -273,6 +279,9 @@ struct Index {
     /// The curved NURBS edges a sample was placed on through its foot, by side
     /// ([`FaceFace::feet`]): gathered as the read-only stage tests place samples.
     feet: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The boundary edges a piece was read as running along by its samples alone
+    /// ([`FaceFace::runs`]).
+    runs: Mutex<BTreeSet<(Side, EdgeId)>>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -343,6 +352,7 @@ impl Index {
             vertices: [BTreeMap::new(), BTreeMap::new()],
             rims: Side::BOTH.map(|side| rims(ops, touched, side)),
             feet: Mutex::new(BTreeSet::new()),
+            runs: Mutex::new(BTreeSet::new()),
         };
         for (k, side) in Side::BOTH.into_iter().enumerate() {
             // The faces each vertex and edge bounds, among the touched.
@@ -660,7 +670,9 @@ fn judge(
                 if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
                     continue;
                 }
-                let p = curve.point(end);
+                // the merged point the end is cut at, where there is one: the merge kept it
+                // apart from the points within its reach, so its own place decides
+                let p = at.map_or_else(|| curve.point(end), |q| q.at);
                 if !on_rim(ops, ix, side, nearest, p, acc, budget, stop)? {
                     if at.is_none()
                         && let Some(read) = read
@@ -677,8 +689,26 @@ fn judge(
                     off = true;
                 }
             }
-            if off && let Some(v) = across(ops, ix, faces, curve, t, ends, acc, budget, stop)? {
-                return Ok(v);
+            // An end neither held on the edge nor within coincidence of it: the piece does not
+            // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
+            // edge holds; `across` decides it.
+            let (side, nearest) = if off {
+                match across(ops, ix, faces, curve, t, ends, acc, budget, stop)? {
+                    Verdict::Along(s, e) => (s, e),
+                    v => return Ok(v),
+                }
+            } else {
+                (side, nearest)
+            };
+            // The samples read the piece along the edge; the certificate proves it (the pin's
+            // `classify_edge_interval`). Where it does not close, the pin classifies the
+            // piece by its midpoint against the face, which reads it on the boundary too: the
+            // verdict stands, owing the proof.
+            if !runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)? {
+                ix.runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((side, nearest));
             }
             Ok(Verdict::Along(side, nearest))
         }
@@ -725,6 +755,272 @@ fn line_on_line(
                 && held_on(ops, q, of.side, e.id())
         })
         .map(|e| Verdict::Along(of.side, e.id()))
+}
+
+/// Whether the piece of `curve` over `t` is proved to run along `side`'s boundary edge `e`
+/// within the edge's coincidence (the pin's `classify_edge_interval`, WR-305, #15718), never
+/// on samples. `false` proves nothing.
+///
+/// - **Both straight** (the pin's `straight_run_on_line`): the distance from a point moving
+///   along the piece to the edge's line is convex, so the piece's two ends bound it.
+/// - **Otherwise** (the pin's `curve_piece_runs_along_edge`): the piece and the edge's
+///   stretch between the feet of the piece's two ends stay within the coincidence along a
+///   paired path ([`Curve::proved_along`], the pin's `curves_stay_within`; the pin's own
+///   `curve_runs_along` bounds the two as sets, which the paired path implies). The feet only
+///   choose the stretch: their gaps to the piece's ends are part of the bound. A piece whose
+///   two ends are one point runs along a closed edge all the way round, and no other. On a
+///   closed edge a piece may run through its seam, where the feet fall on either side of the
+///   edge's parameter seam: a foot at one end of the edge's interval is taken at the other,
+///   else the piece is cut at the seam's foot on it and each part proved against the edge up
+///   to its end of the interval (the pin's `runs_through_seam`).
+///
+/// The distance proved is the edge's coincidence, or more where the merge holds an end of
+/// the piece on the edge farther off: `ends` are the points cut at the piece's ends, and one
+/// the merge holds on `e` at its gap is that far from it, the piece's end a little farther
+/// (the pin's `tail_gap_within_vertex_ball`, which raises the edge's tolerance to the gap a
+/// piece's tail keeps inside a vertex's ball).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn runs_along(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve {
+        curve: edge,
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(false);
+    };
+    let (t0, t1) = (t.min(), t.max());
+    let (p, q) = (curve.point(t0), curve.point(t1));
+    let held = [p, q]
+        .into_iter()
+        .zip(ends)
+        .filter_map(|(x, at)| at.filter(|m| held_on(ops, m, side, e)).map(|m| (x, m)))
+        .map(|(x, m)| (m.gap + x.distance(m.at)) * (1.0 + gamma(2)))
+        .fold(0.0_f64, f64::max);
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc).max(held);
+    let (e0, e1) = (interval.min(), interval.max());
+    let [v, w] = ed.ends();
+    let closed = v == w;
+    // the proof by the pair's kinds: closed forms for lines and for circles; otherwise the
+    // paired path, whose steering drops fall on an analytic side where there is one
+    let drops_on_piece = match (curve, edge) {
+        (Curve::Line(a), Curve::Line(b)) => return Ok(straight_run_on_line(a, [t0, t1], b, reach)),
+        // two circles one within half the coincidence of the other: the closed form; two
+        // farther apart (a run along a stretch only) take the paired path
+        (Curve::Circle(a), Curve::Circle(b))
+            if 2.0 * circles_apart(a, b) * (1.0 + gamma(2)) <= reach =>
+        {
+            return circles_run_along(a, [p, q], b, edge, interval, closed, reach, budget, stop);
+        }
+        (Curve::Nurbs(_), Curve::Nurbs(_)) => false,
+        (_, Curve::Nurbs(_)) => true,
+        _ => false,
+    };
+    let proved = |from: [f64; 2], to: [f64; 2], budget: &mut Budget| {
+        let [a, b] = from;
+        let [c, d] = to;
+        if drops_on_piece {
+            edge.proved_along(curve, [b, a], [d, c], reach, budget, stop)
+        } else {
+            curve.proved_along(edge, from, to, reach, budget, stop)
+        }
+        .or_else(proves_nothing)
+    };
+    let apart = p.distance(q);
+    if apart.is_nan() {
+        return Ok(false);
+    }
+    if apart <= reach {
+        // one point: all the way round a closed edge, either way
+        return Ok(
+            closed && (proved([t0, e0], [t1, e1], budget)? || proved([t0, e1], [t1, e0], budget)?)
+        );
+    }
+    let mut feet = [0.0; 2];
+    for (x, s) in [p, q].into_iter().zip(&mut feet) {
+        *s = match foot_within(edge, interval, x, budget, stop) {
+            Ok(at) => at,
+            Err(err) => return proves_nothing(err),
+        };
+    }
+    let [s0, s1] = feet;
+    // written so that a NaN parameter refuses
+    if !(s0 < s1 || s1 < s0) {
+        return Ok(false);
+    }
+    if proved([t0, s0], [t1, s1], budget)? {
+        return Ok(true);
+    }
+    if !closed {
+        return Ok(false);
+    }
+    // Through the seam: a foot on the seam is at either end of the edge's interval. A foot
+    // within the coincidence of the seam's point is taken as on it (a foot of the seam's
+    // point reads a hair past the interval's start by rounding); it only chooses the stretch,
+    // whose gaps to the piece's ends the certificate bounds.
+    let seam = edge.point(e0);
+    let other_end = |s: f64| {
+        (edge.point(s).distance(seam) <= reach).then_some(if s - e0 < e1 - s { e1 } else { e0 })
+    };
+    for [u0, u1] in [
+        other_end(s0).map(|f| [f, s1]),
+        other_end(s1).map(|f| [s0, f]),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if (u0 < u1 || u1 < u0) && proved([t0, u0], [t1, u1], budget)? {
+            return Ok(true);
+        }
+    }
+    let tm = match curve.invert_within(seam, Some(&t), budget, stop) {
+        Ok(inv) => inv.foot().at,
+        Err(err) => return proves_nothing(err),
+    };
+    if !(t0 < tm && tm < t1) {
+        return Ok(false);
+    }
+    // the piece's start runs to the seam's end of the edge's interval past its own foot, its
+    // end from the interval's other end
+    let (first, second) = if s1 < s0 { (e1, e0) } else { (e0, e1) };
+    Ok(proved([t0, s0], [tm, first], budget)? && proved([tm, second], [t1, s1], budget)?)
+}
+
+/// The foot of `x` on `edge` over `interval`, which only chooses the edge's stretch. A foot
+/// outside the interval is the interval's end nearer `x`: on a closed edge a foot a rounding
+/// before the start is read a turn on, past the far end.
+fn foot_within(
+    edge: &Curve,
+    interval: &Extent1d,
+    x: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, scx_curve::CurveError> {
+    let inv = edge.invert_within(x, Some(interval), budget, stop)?;
+    let at = inv.foot().at;
+    Ok(if interval.clamp_value(at) == at {
+        at
+    } else {
+        let (e0, e1) = (interval.min(), interval.max());
+        if x.distance(edge.point(e0)) <= x.distance(edge.point(e1)) {
+            e0
+        } else {
+            e1
+        }
+    })
+}
+
+/// What a failed certificate's `err` gives: the budget's and the stop's errors pass on, any
+/// other failure proves nothing.
+fn proves_nothing(err: scx_curve::CurveError) -> Result<bool, BooleanError> {
+    match err {
+        scx_curve::CurveError::Exhausted(x) => Err(BooleanError::of_budget(x)),
+        scx_curve::CurveError::Stopped => Err(BooleanError::Cancelled),
+        _ => Ok(false),
+    }
+}
+
+/// Whether the piece of the line `piece` over `[t0, t1]` lies within `tol` of the line
+/// `edge` (the pin's `straight_run_on_line`, #15718). The distance from a point to a line is
+/// the norm of an affine function of the point, so it is convex along the segment and the
+/// segment's two ends bound it. Each end is tested exactly: `|(o + t d - e) × f|² <= tol² |f|²`
+/// for the piece's origin `o` and velocity `d` and the edge's `e` and `f`, in expansions,
+/// with no rounding (a piece laid at the coincidence itself is on the edge, as the reading
+/// that took it along held it). `false` for a parameter or tolerance not finite.
+fn straight_run_on_line(
+    piece: &scx_curve::Line,
+    [t0, t1]: [f64; 2],
+    edge: &scx_curve::Line,
+    tol: f64,
+) -> bool {
+    use scx_num::expansion::Expansion as X;
+    if !([t0, t1, tol].iter().all(|v| v.is_finite()) && tol >= 0.0) {
+        return false;
+    }
+    let (o, d) = (piece.origin().to_array(), piece.direction().to_array());
+    let (e, f) = (edge.origin().to_array(), edge.direction().to_array());
+    let f = f.map(X::of);
+    let ff = f.iter().fold(X::of(0.0), |s, c| s.add(&c.mul(c)));
+    let rhs = X::of(tol).mul(&X::of(tol)).mul(&ff);
+    [t0, t1].into_iter().all(|t| {
+        let at =
+            |oi: f64, di: f64, ei: f64| X::of(oi).add(&X::of(t).mul(&X::of(di))).sub(&X::of(ei));
+        let w = [
+            at(o[0], d[0], e[0]),
+            at(o[1], d[1], e[1]),
+            at(o[2], d[2], e[2]),
+        ];
+        let c = [
+            w[1].mul(&f[2]).sub(&w[2].mul(&f[1])),
+            w[2].mul(&f[0]).sub(&w[0].mul(&f[2])),
+            w[0].mul(&f[1]).sub(&w[1].mul(&f[0])),
+        ];
+        let lhs = c.iter().fold(X::of(0.0), |s, x| s.add(&x.mul(x)));
+        rhs.sub(&lhs).sign() >= 0
+    })
+}
+
+/// Whether the arc of the circle `a` between `ends` runs along the circle `b` (the edge
+/// `edge` over `interval`) within `reach`: the pin's coplanar-circle certificate
+/// (`CoplanarCircles::arcs_within`), in closed form. A point `cA + rA u` of `a` (`u` a unit
+/// vector of its plane) is within `D = |cA - cB| + |rA - rB| + √2 rB |nA × nB|` of the point
+/// `cB + rB u'` of `b`, `u'` the unit projection of `u` onto `b`'s plane (`|u·nB| ≤ |nA × nB|`
+/// and `|u - u'|² ≤ 2 (u·nB)²`), a map that keeps the order round the circle. So the arc is
+/// within `D` of its image, and the image's ends lie within `2D + g` of the feet of the arc's
+/// ends on the edge (`g` their gaps): the arc and the edge's stretch between the feet are
+/// within `2D + 2g` of each other. A whole circle (its ends one point) runs round a closed edge
+/// within `D`.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn circles_run_along(
+    a: &scx_curve::Circle,
+    [p, q]: [Point3; 2],
+    b: &scx_curve::Circle,
+    edge: &Curve,
+    interval: &Extent1d,
+    closed: bool,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let d = circles_apart(a, b);
+    if !d.is_finite() {
+        return Ok(false);
+    }
+    if p.distance(q) <= reach {
+        return Ok(closed && d <= reach);
+    }
+    let mut gap = 0.0_f64;
+    for x in [p, q] {
+        match edge.invert_within(x, Some(interval), budget, stop) {
+            Ok(inv) => gap = gap.max(x.distance(edge.point(inv.foot().at))),
+            Err(err) => return proves_nothing(err),
+        }
+    }
+    Ok((2.0 * d + 2.0 * gap) * (1.0 + gamma(2)) <= reach)
+}
+
+/// The bound `D` of [`circles_run_along`] with its rounding: every point of `a` is within it
+/// of `b`, along a map that keeps the order round the circle.
+fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
+    let (fa, fb) = (a.frame(), b.frame());
+    let (ca, cb) = (fa.origin(), fb.origin());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let tilt = fa.z().as_vec().cross(fb.z().as_vec()).length();
+    let size = ca.to_vec().length() + cb.to_vec().length() + ra + rb;
+    (ca.distance(cb) + (ra - rb).abs() + core::f64::consts::SQRT_2 * rb * tilt) * (1.0 + gamma(8))
+        + gamma(8) * size
 }
 
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
@@ -912,7 +1208,8 @@ fn settled(
 /// rim of the other. A piece runs along an edge only with both ends on it
 /// (the pin's `curve_piece_runs_along_edge`); with no edge holding both it runs along none,
 /// and as no cut lies inside it, the uv of its middle against each face decides the whole of
-/// it. `None` where one edge of a face holds both ends.
+/// it. Along an edge of a face where that edge holds one end and the other is within
+/// coincidence of it.
 ///
 /// # Errors
 ///
@@ -928,9 +1225,11 @@ fn across(
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Verdict>, BooleanError> {
+) -> Result<Verdict, BooleanError> {
     // From each end: the merge may hold a point on an edge it is beyond coincidence of.
-    let (p, q) = (curve.point(t.min()), curve.point(t.max()));
+    // (each end at its merged point where it has one, as `judge` reads it)
+    let [p, q] = [(t.min(), ends[0]), (t.max(), ends[1])]
+        .map(|(end, at)| at.map_or_else(|| curve.point(end), |m| m.at));
     for (from, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
         for of in faces {
             let place = place(ops, ix, *of, from, acc, Want::All, budget, stop)?;
@@ -941,7 +1240,7 @@ fn across(
                 if at.is_some_and(|m| held_on(ops, m, of.side, e))
                     || on_rim(ops, ix, of.side, e, to, acc, budget, stop)?
                 {
-                    return Ok(None);
+                    return Ok(Verdict::Along(of.side, e));
                 }
             }
         }
@@ -951,13 +1250,13 @@ fn across(
     for of in faces {
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
             Some(UvSide::Inside) => {}
-            Some(UvSide::Outside) => return Ok(Some(Verdict::Drop)),
+            Some(UvSide::Outside) => return Ok(Verdict::Drop),
             Some(UvSide::Near) | None => {
                 on.get_or_insert(*of);
             }
         }
     }
-    on.map_or(Ok(Some(Verdict::Keep)), |of| Err(undecided(of)))
+    on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
 }
 
 /// The defect of a sub-span no sample decides against `of`.
@@ -2560,6 +2859,7 @@ fn pairs(
     });
     out.lying.dedup();
     out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
+    out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
     Ok(out)
 }
 
@@ -2934,11 +3234,19 @@ fn sections(
         // merged points that never leaves one end's reach: both points cut the curve within
         // that reach of the one, and the piece is that point (`PF983`: a point a zone off a
         // wall cuts a section across it where the point beside it does).
-        if let [Some(_), Some(_)] = ends
-            && at
-                .into_iter()
-                .flatten()
-                .any(|p| curve.stays_within(t.min(), t.max(), p.at, reach + p.gap))
+        // But a piece whose far end lies at its own point, which the merge kept farther than
+        // the reach from the near one, joins the two and is a curve, though it stays within
+        // the near one's reach (`PF1109`: a piece 1.0000000075e-5 long from one seam's point
+        // to the other's, 1.0000000001e-5 apart, at a 1e-5 reach). In `PF983` the far end
+        // is a zone off its point.
+        let [e0, e1] = [t.min(), t.max()].map(|end| curve.point(end));
+        if let ([Some(i), Some(j)], [Some(p0), Some(p1)]) = (ends, at)
+            && [(p0, p1, e1), (p1, p0, e0)].into_iter().any(|(p, q, far)| {
+                let joins = i != j
+                    && p.at.distance(q.at) > reach + p.gap
+                    && far.distance(q.at) <= reach + q.gap;
+                !joins && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
+            })
         {
             continue;
         }
@@ -3784,5 +4092,52 @@ mod mixed_tests {
                 .iter()
                 .all(|c| matches!(c, SharedRegion::Polygon(_)))
         );
+    }
+}
+
+#[cfg(test)]
+mod run_along_tests {
+    use scx_curve::Line;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::straight_run_on_line;
+
+    fn edge() -> Line {
+        Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)).unwrap()
+    }
+
+    fn piece(p: Point3, q: Point3) -> Line {
+        Line::new(p, q - p).unwrap()
+    }
+
+    #[test]
+    fn a_segment_with_both_ends_within_the_tolerance_of_the_line_runs_along_it() {
+        // the far end past the edge's end: the line, not the segment, bounds it
+        let l = piece(Point3::new(1.0, 9e-6, 0.0), Point3::new(12.0, 0.0, -9e-6));
+        assert!(straight_run_on_line(&l, [0.0, 1.0], &edge(), 1e-5));
+    }
+
+    #[test]
+    fn a_segment_with_an_end_past_the_tolerance_does_not_run_along_it() {
+        let l = piece(Point3::new(1.0, 0.0, 0.0), Point3::new(9.0, 1.01e-5, 0.0));
+        assert!(!straight_run_on_line(&l, [0.0, 1.0], &edge(), 1e-5));
+    }
+
+    #[test]
+    fn a_segment_at_the_tolerance_itself_runs_along_it() {
+        // a rail laid 1e-5 off a 31 mm edge: no rounding allowance is taken
+        let e = Line::new(Point3::new(0.69, 1.38, 11.37), Vec3::new(31.0, 0.0, 0.0)).unwrap();
+        let l = piece(
+            Point3::new(6.89, 1.37999, 11.37),
+            Point3::new(25.49, 1.37999, 11.37),
+        );
+        let gap = 1.38 - 1.37999;
+        assert!(straight_run_on_line(&l, [0.0, 1.0], &e, gap));
+        assert!(!straight_run_on_line(
+            &l,
+            [0.0, 1.0],
+            &e,
+            gap * (1.0 - 1e-12)
+        ));
     }
 }

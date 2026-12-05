@@ -140,3 +140,62 @@ fn a_slanted_edge_on_its_plane_moves_nothing() {
     let found = edge_maximum(&on, &line, 0.0, 1.0, 2e-5).unwrap();
     assert!(found < 1e-12, "{found}");
 }
+
+/// The bottom arc of the pin's quarter cylinder (radius 2 about z, from `(2, 0)` to
+/// `(0, 2)`, at height 0) as a curve on `[0, pi/2]`, and the net.
+fn bottom_arc() -> (Curve, Surface) {
+    (
+        Curve::Circle(
+            Circle::new(
+                frame(Point3::ORIGIN, Z),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        ),
+        net::tests::quarter_cylinder(2.0),
+    )
+}
+
+/// The pin's `a_net_is_bounded_along_its_rulings_below_a_tilted_plane`: in each normal
+/// section of the bottom arc the tilted plane `z = -0.2 - 0.05 x` meets the net on the
+/// ruling below the edge point (continued past its side `v = 0`), `0.2 + 0.05 x` below it:
+/// the edge's bound is the largest, 0.3 at `x = 2`.
+#[test]
+fn a_net_is_bounded_along_its_rulings_below_a_tilted_plane() {
+    let (arc, s) = bottom_arc();
+    let n = net::Net::of(&s).unwrap();
+    let normal = Vec3::new(0.05, 0.0, 1.0);
+    let tilted = class(&Surface::Plane(Plane::new(frame(
+        Point3::new(0.0, 0.0, -0.2),
+        normal,
+    ))));
+    let mut guess = net::Guess::from([0.0, 0.0]);
+    let half = core::f64::consts::FRAC_PI_2;
+    near(
+        edge_reach(&tilted, &n, &arc, 0.0, half, TOL, &mut guess),
+        0.3,
+    );
+}
+
+/// A sphere of radius 2.5 about `(0, 0, 1)` meets the cylinder of radius 2 at heights
+/// `1 -+ 1.5`: 0.5 below the bottom arc in every normal section.
+#[test]
+fn a_sphere_meets_the_net_as_far_below_the_arc_everywhere() {
+    let (arc, s) = bottom_arc();
+    let n = net::Net::of(&s).unwrap();
+    let sphere = class(&Surface::Sphere(
+        Sphere::new(
+            frame(Point3::new(0.0, 0.0, 1.0), Z),
+            Length::from_mm(2.5),
+            Sense::Forward,
+        )
+        .unwrap(),
+    ));
+    let mut guess = net::Guess::from([0.0, 0.0]);
+    let half = core::f64::consts::FRAC_PI_2;
+    near(
+        edge_reach(&sphere, &n, &arc, 0.0, half, TOL, &mut guess),
+        0.5,
+    );
+}

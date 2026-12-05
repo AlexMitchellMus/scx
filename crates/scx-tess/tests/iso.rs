@@ -212,3 +212,34 @@ fn a_concave_necks_lines_lie_on_its_triangles() {
         }
     }
 }
+
+/// A meridian through a column of the sphere's nodes (an odd count puts the middle one at the
+/// chart's middle, where the meshing places a node on every parallel) still reaches both poles:
+/// it ends on a ring node next to the pole and is carried along the fan side into it.
+#[test]
+fn a_meridian_through_a_node_column_reaches_both_poles() {
+    let doc = Document::default();
+    let b = sphere(&frame(), mm(10.0), &doc).unwrap().body;
+    for (u, chord) in [(1, 0.05), (3, 0.05), (5, 0.02), (7, 0.1)] {
+        let all = lines(&b, chord, u, 0);
+        assert_eq!(all.len(), u, "{u} meridians at {chord}");
+        for l in &all {
+            let ends = [l.points[0], *l.points.last().unwrap()];
+            let mut z: Vec<f64> = ends
+                .iter()
+                .map(|p| {
+                    assert!(
+                        p.x.abs() + p.y.abs() < 1e-9,
+                        "{u} at {chord}: end {p:?} off the axis"
+                    );
+                    p.z
+                })
+                .collect();
+            z.sort_by(f64::total_cmp);
+            assert!(
+                (z[0] + 10.0).abs() < 1e-9 && (z[1] - 10.0).abs() < 1e-9,
+                "{u} at {chord}: {z:?}"
+            );
+        }
+    }
+}

@@ -85,6 +85,39 @@ impl Surface {
         }
     }
 
+    /// The lines strictly inside `lo..hi` across `axis` where the surface's formula changes:
+    /// an analytic kind's arc breaks (a cylinder's, cone's, sphere's or torus's quarter arcs
+    /// round a turn, a sphere's half turn in `v`) and a NURBS surface's knots. None for a
+    /// plane or a procedural surface, and none across an axis with no arcs (a cylinder's or
+    /// cone's height). A box cut at them lies on one formula each, as [`crate::patch::Patch`]
+    /// reads a box's formula from the piece that holds it: a box over more than one arc
+    /// reads the arc's rational quadratic past its own arc, where its weight may vanish.
+    ///
+    /// `None` when `lo..hi` is not a finite range, or a periodic range of over a few
+    /// thousand turns.
+    #[must_use]
+    pub fn piece_breaks(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<f64>> {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return None;
+        }
+        let u = axis == ParamAxis::U;
+        let arcs = match self {
+            Self::Plane(_) | Self::Procedural(_) => None,
+            Self::Cylinder(s) => u.then(|| s.arcs()),
+            Self::Cone(_) => u.then_some(cone::U),
+            Self::Sphere(_) => Some(if u { sphere::U } else { sphere::V }),
+            Self::Torus(_) => Some(torus::TURN),
+            Self::Nurbs(n) => {
+                let parts = knot_parts(n.knot_vector(axis), lo, hi)?;
+                return Some(parts.iter().skip(1).map(|&(a, ..)| a).collect());
+            }
+        };
+        match arcs {
+            Some(a) => a.breaks(lo, hi),
+            None => Some(Vec::new()),
+        }
+    }
+
     /// Certified boxes of the pieces of `uv`: a NURBS surface's cut at its knot lines (each
     /// piece's box as [`Surface::box_over`] gives it, so met with the control points that act
     /// on it), any other kind's the one box over the whole. Their union holds the surface
@@ -1387,5 +1420,42 @@ mod tests {
         assert!(close(b.min().x, 1.0) && close(b.max().x, 3.0), "{b:?}");
         assert!(close(b.min().y, -2.0) && close(b.max().y, 0.0), "{b:?}");
         assert!(close(b.min().z, 3.0) && close(b.max().z, 8.0), "{b:?}");
+    }
+
+    /// A cylinder's formula changes at its quarter arcs round `u` and nowhere in `v`; a
+    /// sphere's at its quarter arcs in `u` and its half turn in `v`; a plane's nowhere. Only
+    /// the breaks strictly inside the range are named.
+    #[test]
+    fn piece_breaks_are_the_arc_breaks_inside_the_range() {
+        use core::f64::consts::PI;
+        let f = Frame::WORLD;
+        let r = 18.0;
+        let cyl: Surface = Cylinder::new(f, mm(r), Sense::Forward)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into();
+        let q = PI * r / 2.0;
+        let got = cyl
+            .piece_breaks(ParamAxis::U, -2.0 * q, 2.0 * q)
+            .unwrap_or_default();
+        let want = [-q, 0.0, q];
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() <= 1e-12 * r, "{got:?}");
+        }
+        assert_eq!(cyl.piece_breaks(ParamAxis::U, 0.0, q), Some(Vec::new()));
+        assert_eq!(cyl.piece_breaks(ParamAxis::V, -5.0, 20.0), Some(Vec::new()));
+        assert_eq!(cyl.piece_breaks(ParamAxis::U, f64::NAN, 1.0), None);
+        let plane: Surface = Plane::new(f).into();
+        assert_eq!(
+            plane.piece_breaks(ParamAxis::U, -9.0, 9.0),
+            Some(Vec::new())
+        );
+        let sphere: Surface = Sphere::new(f, mm(2.0), Sense::Forward)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into();
+        let u = sphere
+            .piece_breaks(ParamAxis::U, 0.1, 0.9)
+            .unwrap_or_default();
+        assert_eq!(u.len(), 3, "{u:?}");
     }
 }

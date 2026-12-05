@@ -43,7 +43,9 @@
 //!   coincidence, by the closed forms on analytic pairs and by the general intersector's
 //!   certified branches on the rest (`CF4`); a pair the general intersector refuses is
 //!   [`Undecided::SsiRefused`] with its cause, and a pair folded onto each other along a
-//!   shared edge with tied bends is [`Undecided::FacesTangent`].
+//!   shared edge with tied bends is [`Undecided::FacesTangent`];
+//! - [`Finding::ShellsTouch`]: two faces of shells apart meet (at a point, along a curve, or
+//!   crossing within coincidence) where no vertex or edge they share holds it (`PF1120`).
 //!
 //! and, under [`Scope::Full`], by the edges round each face ([`crate::loops`], `PF776`):
 //!
@@ -266,6 +268,23 @@ pub enum Finding {
         depth: Bracket,
         /// Coincidence for the pair (`scx_num::units::coincident` of the resolution and
         /// the two faces' accuracies): the tolerance their intersection is found to.
+        allowed: Length,
+    },
+    /// Under [`Scope::Full`]: two faces of shells that share neither of them meet where no
+    /// vertex or edge of the body holds the contact (`PF1120`, [`crate::cross`]): a point of
+    /// their intersection, a tangent curve or point of contact included, lies within
+    /// `allowed` of both faces and further than that past the reach of every vertex the two
+    /// share. Shells of one body meet only on topology they share (a point loop's vertex, a
+    /// vertex of two regions, BO25); a void touching its solid's skin inside a face, at a
+    /// point or along a curve, is a pinch no record holds.
+    ShellsTouch {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+        /// A point of the contact.
+        witness: Point3,
+        /// Coincidence for the pair, as [`Finding::FacesCross`]'s.
         allowed: Length,
     },
     /// The face's inner loop `inner` (an index into its loops) does not lie inside its outer
@@ -535,6 +554,18 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
+    /// As [`Finding::ShellsTouch`], undecided: a contact within the allowance's band of the
+    /// threshold, a boundary that could not be enclosed or a spent share.
+    ShellsTouch {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+        /// The allowance.
+        allowed: Length,
+        /// Why.
+        why: Why,
+    },
     /// Two faces whose boxes meet and whose intersection has no closed form, which the
     /// general intersector refused (`CF4`): a region it could not resolve, a march that
     /// stalled, a contact it has not built, a span it could not certify, or a procedural
@@ -635,7 +666,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
     let (class, _) = classify(body);
-    let crossed = cross::run(body, &mut budget, cx.stop)?;
+    let crossed = cross::run(body, false, &mut budget, cx.stop)?;
     let mut list = crossed.list;
     let mut undecided = crossed.undecided;
     list.sort_by_key(gaps::finding_key);
@@ -697,7 +728,7 @@ pub fn faces_cross_pairs(
     stop: &Stop,
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    let crossed = cross::run_pairs(body, pairs, budget, stop)?;
+    let crossed = cross::run_pairs(body, pairs, false, budget, stop)?;
     let (mut list, mut undecided) = (crossed.list, crossed.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
@@ -830,7 +861,7 @@ pub fn check_proved(
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     if scope == Scope::Full {
-        let crossed = cross::run(body, &mut budget, cx.stop)?;
+        let crossed = cross::run(body, true, &mut budget, cx.stop)?;
         list.extend(crossed.list);
         undecided.extend(crossed.undecided);
         let looped = loops::run(body, &mut budget, cx.stop)?;

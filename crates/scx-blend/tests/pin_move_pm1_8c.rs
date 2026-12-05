@@ -959,3 +959,78 @@ fn a_pocket_floor_with_rounded_corners_is_rounded_as_before() {
         "{got:?}"
     );
 }
+
+/// PF1104: the stair's 3x2 corner (both rounds asked in one call) is the pin's three-sided
+/// patch: the pin's ribs (the concave one through the pin's stations exactly), its point
+/// side at fv0 = (0, 0, 1), within the pin's volume (3000.001720614087) to 2e-3. The pin
+/// reaches 0.03 and 0.05 degrees on the seams only after WR-547 refines and projects its
+/// patch (PF1119); the bare patch's seam angles are held to what it reaches now.
+#[test]
+fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
+    use scx_nurbs::Approach;
+    let b = stair_twin();
+    let edges = vec![edge_at(&b, [0.0, -5.0, 0.0]), edge_at(&b, [5.0, 0.0, 0.0])];
+    let made = round(&b, edges, 1.0).unwrap();
+    assert_eq!(class(&made), Class::Solid);
+    assert_eq!(
+        (
+            made.faces().count(),
+            made.edges().count(),
+            made.vertices().count()
+        ),
+        (11, 26, 16)
+    );
+    let v = vol(&made);
+    assert!((v - 3000.001720614087).abs() < 2e-3, "{v}");
+    let patches: Vec<_> = made
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        .collect();
+    let [patch] = patches.as_slice() else {
+        panic!("{} patches", patches.len());
+    };
+    let s = patch.surface();
+    let ap = |x: f64| {
+        if x >= 1.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let mut worst = [0.0_f64; 3];
+    for i in 0..=8 {
+        let t = f64::from(i) / 8.0;
+        // the concave rib (u = 0) from fv1 to fv0: the section arc's rational quadratic,
+        // its middle control (0.5, 0, 0) at weight 1/sqrt 2
+        let bz = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * h, t * t];
+        let den = bz[0] + bz[1] + bz[2];
+        let want = Point3::new((bz[0] + 0.5 * bz[1]) / den, -bz[0] / den, bz[2] / den);
+        let got = s.point(Point2::new(0.0, t));
+        assert!(got.distance(want) < 1e-9, "t {t}: {got:?} {want:?}");
+        for (side, slot) in worst.iter_mut().enumerate() {
+            let uv = match side {
+                0 => [t, 0.0],
+                1 => [0.0, t],
+                _ => [1.0, t],
+            };
+            let p = s.point(Point2::new(uv[0], uv[1]));
+            let want = match side {
+                0 => Vec3::new(p.x - 1.0, 0.0, p.z + 1.0),
+                1 => Vec3::new(0.0, p.y + 1.0, p.z - 1.0),
+                _ => Vec3::new(1.0, 0.0, 0.0),
+            };
+            // fv0 is the point side: no normal there
+            if let Some(n) = s.normal(Point2::new(uv[0], uv[1]), [ap(uv[0]), ap(uv[1])]) {
+                let n = n.as_vec();
+                let a = fmath::atan2(n.cross(want).length(), n.dot(want)).to_degrees();
+                *slot = slot.max(a.min(180.0 - a));
+            }
+        }
+    }
+    // convex seam, concave seam, wall line (degrees)
+    assert!(
+        worst[0] < 15.5 && worst[1] < 10.6 && worst[2] < 35.5,
+        "{worst:?}"
+    );
+}

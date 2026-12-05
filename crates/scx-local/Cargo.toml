@@ -14,6 +14,7 @@ autotests = false
 scx-bodyq = { path = "../scx-bodyq" }
 # A deleted face's wedge taken away or added where its walls would run through the part
 # (#23071, `wedge`).
+scx-algo = { path = "../scx-algo" }
 scx-boolean = { path = "../scx-boolean" }
 # The Draft every operation writes, and the bodies it reads.
 scx-brep = { path = "../scx-brep" }
