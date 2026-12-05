@@ -35313,3 +35313,52 @@ The pin keeps its faces' pcurves on the net's own copy, so it has no such read; 
 **Sampled.** None. **Solidcore bugs.** None.
 
 **PF932** (record files of versions 1 and 2 hold no blend net): not built. The only such files are five scratch bodies written 12-03 by scx in development, which build again and read back; no file of those versions was ever given out. Proposed closed as not needed.
+
+## ops port slice 19 as built (2026-12-05, area-ops3-1): the pieces of one surface, and coplanar faces
+
+**`extend::pieces_extended`: ported.** The pin takes a sheet whose faces are the pieces of one B-spline surface (kernel `sheet::one_surface`), grows that surface by the distance met at the picked face (`extended_by_distance_at`), and remakes the sheet from the grown surface cut at the old cuts (`sheet_of`). scx does the same in place:
+- `scx_local::extend::one_surface` keeps the pin's rules. Each face is a NURBS whole box with one loop. The boxes tile one grid, with exact cuts. Neighbours continue each other bitwise (`NurbsSurface::continues`, new). The columns are joined in v, then in u, at tolerance 0 (`NurbsSurface::joined`).
+- `Grow::grown_pieces` grows the joined surface with `scx_surface::extend_by_distance_at` (new). Like the pin, it measures the length across at the middle of the picked face's side, not the whole box's. The grown surface is then cut back at the old u and v cuts (`Pieces::cut`). Each face on the grown side takes its cut, and its edges and vertices move to the new side. The faces, the seams between them and every face off that side are kept, so the counts do not change.
+- A single NURBS face goes the same way, as a grid of one.
+- Natural growth on a joined surface now starts its search from the picked face's own width across, not the whole joined span. The whole span could reach past where a rational end piece's continuation stays defined, and the arch's ends were refused `NotExact`. With one face the two widths are the same, so nothing changes there.
+- NURBS faces that are not the pieces of one surface are refused as `ExtendUnsupported::NotPieces(edge)`. The pin falls through to `side_extended` there, which refuses a non-plane face.
+
+**`extend::merged_extended`: replaced by the seam rule (`Grow::plan`).** The pin merges coplanar plane faces into one face before growing. It refuses plane faces that do not merge into one, such as an L of walls or two separate squares. scx already grows several plane faces by seams: the whole side rises and each face keeps its own. So the flat arch grows by the same area (50) and keeps two faces where the pin has one, and the L of walls rises whole where the pin refuses it.
+
+The flat arch has a half circle written as a rational quadratic NURBS curve. To grow it, the plane region check now reads such an edge as the circle's arc when `Curve::as_arc` proves it within the resolution (`loops::plane_region_loops`). Before, the check refused that edge as `Unchecked`.
+
+**Kernel rows re-mapped.** `sheet::{one_surface, joined, continues, sheet_of}` were mapped to `scx_bodyq::faces_on_one_surface`, which answers a different question. They now map to the code above. `sheet_of` is partial: scx cuts the surface and puts each cut on its face rather than making a new sheet, and nothing else needs the new-sheet form.
+
+**Tests.** Added in `scx-surface/tests/extend.rs`:
+- `by_a_distance_at_a_piece_meets_the_distance_at_the_piece`: a bilinear sheet; the new side is held to its closed form for the whole box and for the lower half, and a box off the side is refused.
+
+Added in `scx-local/tests/extend.rs`:
+- `the_pieces_of_one_surface_grow_as_that_surface_from_either_face`: the pin's compound arch. Grown 5 from either face's top, with Natural, Tangent and Curvature. Checks the counts (2, 7, 6), area `60π`, the top at z = 15, the seam carried up, and that the input is unchanged.
+- `an_end_of_the_pieces_grows_its_own_piece`.
+- `nurbs_faces_that_are_not_one_surfaces_pieces_are_refused`: a biquadratic and a bilinear patch stitched together.
+- `coplanar_plane_faces_grow_together_on_either_half`: the pin's flat arch. Area +50 and the new corners.
+- `an_l_of_walls_rises_whole`.
+
+None removed.
+
+Cost: a sheet of one NURBS face now goes through the grid path. With one cell it calls the same `extend_by_distance` (`at = dom`) and puts the one surface back, so no added work beyond the side lookups. No corpus case runs `extend_sheet` (difftest `t_local` lists it as Open), so there is no case-cost run. Sampled: none. solidcore bugs: none.
+## fillet-corner7 port slice 1 as built (12-05)
+
+Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corner_are_refused_naming_where_the_corner_leaves_the_face`, three rounds at either corner of the unit box cut by the torus (1, 0.6)).
+
+- Probe of scx past the pin's r* = 0.0958289 (the radius from which the ball touching the +x and +y faces and the torus has its foot on the torus past the face's rim):
+  - 0.0958 (within r*): builds, sound (check Solid, contract), the corner the exact sphere; the volume taken off matches the independent rolling-ball integral `taken_off` to 1e-3 relative (the grid's own error, as at 0.09 and 0.095). The pin refuses it, naming r* less its fit margin (the margin, not the geometry); scx keeps the build (truth over pin; the geometry fits).
+  - 0.0959: refused `CornerSolve Apart` (gap 1.1e-4) before. Now refused `TooLarge` on a torus round naming r* - 0.01 (1000 edge accuracies), the pin's answer: `blend_turned` sends a `CornerSolve` whose cause is `Apart` to `corners_fit` at that vertex, beside the `Mitre` arm. The size is decided from the geometry (`fit::corner_leaves_face`, the radius at which the corner's ball reaches the face's boundary); the failure only gates it, as the pin's trim failure does.
+  - 0.1: already `TooLarge` naming r* - 0.01 (unchanged).
+- Mapping: `p3::FilletExecutive::refuse_corner_past_its_face -> scx_blend::insert::corners_fit` (whole; now also reached after `CornerSolve Apart`).
+- Tests: `torus_ball_corner.rs` builds 0.0958 too (sound, sphere, truth), and the new `three_rounds_past_r_star_are_too_large_naming_r_star` holds 0.0959 and 0.1 at both corners to TooLarge naming r* - 0.01. No test removed.
+- Corpora: no count file has a `blend_corner_solve` refusal, so no corpus case's final answer can change.
+- sampled: none new. solidcore bugs: none (the pin's 0.0958 refusal is its fit margin, a refusal within the margin, not a wrong body).
+
+## area-blend-roll2 slice 1 as built (12-05): the whole-length roll's sections owe a proof (RollSections)
+
+- `tangent_roll::off_all_along` (the pin's `sides_wholly_off`) decides whether a side rolls over the whole length from the ball's contact at the pin's 17 sections (ends and `SAMPLES` 16 cuts; the middle is read once in `decide`). That decision is sampled: a contact back on the face between two cuts escapes it. It is now tagged `Owed::RollSections` (code 142) at `tangent_roll::ROLL_BASIS` (exported as `scx_blend::ROLL_BASIS`). Proof owed: the contact's feet enclosed over each span of the edge (the section's Krawczyk box, as the certified trace's spans) and that box proved outside the face's trim.
+- A wrong answer is a refusal, never a wrong body: a side rolled over where its contact is back on the face somewhere is traced on the face beyond's surface, and the leaves on that face refuse the rail where it leaves it.
+- Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
+- Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
+- Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
