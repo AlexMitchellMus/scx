@@ -91,8 +91,8 @@ pub use arc_conversion::{
     ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
 };
 pub use boolean::{
-    Atom, Bbox, CHORDED, RegionBooleanError, RegionOp, RegionPiece, boolean, boolean_chorded,
-    point_on, regions_overlap,
+    Atom, Bbox, CHORDED, RegionBooleanError, RegionOp, RegionPiece, SegmentSource, Sources,
+    boolean, boolean_chorded, boolean_with_sources, point_on, regions_overlap,
 };
 pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
