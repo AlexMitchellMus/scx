@@ -37776,6 +37776,14 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
 - retries: none. The meeting search runs only after the pin's test accepts the end; a search that finds no meeting within tolerance leaves the leave as it was (the pin's route), not a second try.
 - slow-downs: none. Case-cost 1.000 (980 cases, none over threshold; run before the order change above, which only moves the search later). The search runs only for leaves past an end that no face takes, which refused before. Op alone: XT + YT at 0.1 1.17x the pin's two ops (14.59e9 vs 12.47e9 instructions, the scx count including the body build).
 - solidcore bugs: none.
+
+## blend-setback8 slice 3 as built (12-05): a section mitre that is not proved refuses the turn (RD20, PF1219)
+- Pin: `fillet_executive/session.rs` (~4083, #23151): where `section_pair` matches (two net rounds of one radius and a circle section on one plane support), `section_mitre::section_mitre_curve(...)?` is proved or refused, `Unsupported`, with no fallback.
+- scx: `turn.rs` `net_mitre` fell back to `traced_or_marched` on a `SectionMiss` (a home retry, audit row RD20). It now refuses `CornerError::SectionMitre { reason }` (`SectionMiss` made public, `#[non_exhaustive]`). Where `section_pair` does not match, the intersector runs as before (the pin's `srf_srf_intersection`).
+- Ruling (coordinator 12-05): remove the fallback unless a built case starts refusing; then keep it tagged `Owed::ScxRetry` instead.
+- Tests: no test reaches a `SectionMiss` (none names #23151's refusal); the scx-blend tests and the corpora decide it (CI, case-cost in the slice report). None added or removed.
+- sampled: none. retries: one home retry removed. slow-downs: none (work removed on the refusing path only).
+- solidcore bugs: none.
 ## bc-ends4 slice 1 as built (12-05): PF1210, the exact rim crossing in over_end_fit
 
 Branch `area-bc-ends4-1`. Pin: `blend_corner::end::largest_ball_ending_on_end_face` (#19454). The pin bisects the walk along `C` (the end face E crossing the support F) to the last point it reads on F, and takes that point as `C`'s end on F's rim. A point counts as on the rim within the zone of one of F's edges, so the end lies up to the zone past the rim, and a largest ball at the rim names a fit up to a third of the zone too large (0.4900033 for 0.49 on the tiles' corner arcs).
