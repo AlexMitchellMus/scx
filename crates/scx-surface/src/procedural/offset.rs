@@ -65,7 +65,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor};
+use scx_nurbs_surface::{
+    About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Regularity,
+};
 
 use super::ProceduralError;
 use super::base::{
@@ -1284,6 +1286,24 @@ fn fold(
         }
         let room = um > u0 && um < u1 && vm > v0 && vm < v1;
         if pieces + queue.len() >= cap || !room {
+            // The pin's test: `Phi`, `(1 - k1 d)(1 - k2 d)` times a positive form, in
+            // Bernstein form over the whole box, its root bounded by a tangent
+            // (`NurbsSurface::certify_offset_regular`). The enclosures above stop short
+            // where the products in `Phi` widen past its size; the polynomial's
+            // coefficients close on its values. `Phi > 0` on the box (connected) leaves
+            // neither factor a zero there, so each keeps its sign; both are positive at
+            // this piece's middle (`Phi` and `Psi`, their sum's form, above 0 there), so on
+            // the whole box.
+            if let Surface::Nurbs(n) = base
+                && at.w2.lo > 0.0
+                && at.phi.lo > 0.0
+                && at.psi.lo > 0.0
+                && n.certify_offset_regular(d, over)
+                    .map_err(ProceduralError::Net)?
+                    == Regularity::Regular
+            {
+                return Ok(Fold::Clear);
+            }
             return Ok(Fold::Undecided {
                 at: Point2::new(um, vm),
             });
