@@ -210,6 +210,75 @@ fn a_concave_round_taller_than_its_wall_rolls_on_the_wall_s_sharp_rim() {
     assert!(at(p(0.0, 2.0, 0.0)) && at(p(0.0, 2.0, 4.0)));
 }
 
+/// `body` with every line edge written as a NURBS line of degree 1 over an interval that is
+/// not its length, as an import writes a straight edge (the pin's recorded bodies).
+fn straight_nurbs(body: &Brep) -> Brep {
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let doc = Document::default();
+    let mut draft = body.edit();
+    for g in body.edges() {
+        let EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        } = g.shape()
+        else {
+            continue;
+        };
+        let ends = [g.start().point(), g.end().point()].map(|p| [p.x, p.y, p.z]);
+        let knots = KnotVector::new(1, vec![12.9, 12.9, 38.7, 38.7]).unwrap();
+        let line = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+        draft.edge_mut(g.id()).unwrap().shape = EdgeShape::Curve {
+            interval: line.domain(),
+            curve: Curve::Nurbs(Arc::new(line)),
+        };
+    }
+    for f in body.faces() {
+        draft
+            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The step of [`a_concave_round_taller_than_its_wall_rolls_on_the_wall_s_sharp_rim`] with
+/// its straight edges degree-1 NURBS curves rolls on the rim alike: the pin's
+/// `edge_is_curved` takes a straight edge of any kind for the sharp far edge (it samples
+/// the curve against its chord); here its control points prove it straight
+/// (`flat::line_of`), so the roll and its volume are the line edges'.
+#[test]
+fn a_round_taller_than_its_wall_rolls_on_the_rim_with_its_straight_edges_as_nurbs() {
+    let body = straight_nurbs(&prism(
+        &[
+            [-5.0, -5.0],
+            [10.0, -5.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 2.0],
+            [-5.0, 2.0],
+        ],
+        4.0,
+    ));
+    assert!(body.edges().all(|g| !matches!(
+        g.shape(),
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(_),
+            ..
+        }
+    )));
+    let e = edge_at(&body, p(0.0, 0.0, 2.0));
+    let got = run(&body, e, 4.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s3 = 3.0_f64.sqrt();
+    let gained = 2.0 * s3 - 8.0 * (PI / 3.0 - s3 / 2.0);
+    close(vol(out), 85.0 * 4.0 + 4.0 * gained);
+    assert_eq!(out.faces().len(), 8);
+    let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
+    assert!(at(p(2.0 * s3, 0.0, 0.0)) && at(p(2.0 * s3, 0.0, 4.0)));
+    assert!(at(p(0.0, 2.0, 0.0)) && at(p(0.0, 2.0, 4.0)));
+}
+
 #[test]
 fn a_round_too_wide_for_both_its_faces_runs_off_their_cliffs() {
     // a 12 mm round on a 10 mm block runs off both faces it rolls on, across their cliffs

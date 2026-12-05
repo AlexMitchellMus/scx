@@ -707,6 +707,31 @@ fn a_cone_open_at_its_base_runs_to_its_moved_apex() {
     );
 }
 
+/// The pin's WR-342 vase (`wr_342_vase_bottom_clipped_right_side_out`): the profile (0, 0) -
+/// (15, 5) - (15, 30) - (0, 30) turned about the axis, shelled 2 inward with its top open.
+/// The bottom cone's inward offset passes its apex, where the pin's offset surface is cut
+/// and the face is clipped to its domain by a 2D Boolean (`build_boolean_offset_faces`);
+/// here the moved cone is the closed form, its apex 2 / cos a higher. The cavity is the
+/// cylinder of radius 13 from y1 up and the moved cone below it:
+/// `pi R^2 (h / 3 + H - h) - pi (R - 2)^2 ((H - y1) + (y1 - y0) / 3)`.
+#[test]
+fn the_pin_vase_with_a_cone_bottom_shells_closed() {
+    let (r, h, top) = (15.0_f64, 5.0_f64, 30.0_f64);
+    let b = revolved(polygon(&[[0.0, 0.0], [r, h], [r, top], [0.0, top]]));
+    let open: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(open.len(), 1);
+    let cos_a = r / scx_num::fmath::hypot(r, h);
+    let y0 = 2.0 / cos_a;
+    let y1 = h / r * (r - 2.0) + y0;
+    let want = PI * r * r * (h / 3.0 + top - h)
+        - PI * (r - 2.0) * (r - 2.0) * ((top - y1) + (y1 - y0) / 3.0);
+    held(|| shelled(&b, &open, -2.0).unwrap().body, want);
+}
+
 /// The pin bridges the split dome (`bug:capsule-shell-bridges-split-dome`).
 #[test]
 fn a_capsule_open_at_its_dome() {

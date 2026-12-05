@@ -1724,6 +1724,28 @@ fn blend_turned(
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
+        // a rail that rolls over a smooth edge of its face partway along, onto a face the
+        // march does not roll on, or a ball too large to roll on the round beyond (the pin's
+        // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
+        // where its fit on its own faces names a size, else as it is (row `PF1143`)
+        Err(
+            e @ (InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::RollOn { .. },
+                ..
+            })
+            | InsertError::Geom {
+                cause: GeomError::MidRun { .. },
+                ..
+            }
+            | InsertError::Unrolled {
+                why: RollWhy::Folds { .. },
+                ..
+            }),
+        ) => Err(match faces_fit(body, asks, cx, false) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
