@@ -471,3 +471,57 @@ fn a_d_boss_base_beside_an_elliptic_or_spline_wall_is_swept() {
         }
     }
 }
+
+/// The D bosses of `a_d_boss_base_beside_an_elliptic_or_spline_wall_is_swept` blended with
+/// the mitre asked: the line's cylinder round and the far wall's net round meet in one rib
+/// on the plate (blend-corners5 slice 2; the pin's `calc_nx2_vert_fillet_x_fillet`). Before,
+/// both were refused `BL14g` (a round not between two planes). Like the pin, each builds 11
+/// faces; the volumes are the pin's within 1e-7 relative (the rib is a fit on both rounds:
+/// ellipse pin 16768.433235707122, cubic pin 16333.570966346220), and above the swept turn's.
+#[test]
+fn a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres() {
+    let q = Point2::new;
+    let c = [
+        q(25.0, 20.0 + S),
+        q(14.0, 19.0 + S),
+        q(14.0, 21.0 - S),
+        q(25.0, 20.0 - S),
+    ];
+    let ellipse = Segment::ellipse(
+        q(20.0, 20.0),
+        scx_num::vector2d::Vec2::new(10.0, 0.0),
+        0.6,
+        [q(25.0, 20.0 + S), q(25.0, 20.0 - S)],
+        scx_num::frame::Sense::Forward,
+    );
+    for (far, mid, pin, swept) in [
+        (
+            ellipse,
+            [10.0, 20.0, 10.0],
+            16768.433235707122,
+            16768.41535995638,
+        ),
+        (
+            Segment::cubic(c[0], c[1], c[2], c[3]),
+            [16.75, 20.0, 10.0],
+            16333.570966346220,
+            16333.520288381002,
+        ),
+    ] {
+        let body = far_d_boss(far);
+        let x = run(&body, &[mid, [25.0, 20.0, 10.0]], TurnChoice::Mitre);
+        let b = x
+            .unwrap_or_else(|e| panic!("the mitre builds: {e}"))
+            .done
+            .body;
+        sound(&b);
+        assert_eq!(b.faces().count(), 11);
+        let v = vol(&b);
+        assert!(((v - pin) / pin).abs() < 1e-7, "{v} vs the pin's {pin}");
+        assert!(v > swept, "{v} above the swept turn's {swept}");
+        // the rib is the march's, closing on the shared rails' crossing as a tangent end
+        for w in scx_brep::op::sampled_warnings(&b) {
+            assert!(format!("{w:?}").contains("RibTangentEnd"), "{w:?}");
+        }
+    }
+}

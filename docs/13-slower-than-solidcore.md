@@ -1066,7 +1066,15 @@ rim's joins (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_ta
 (d 0.02 to 0.2: 4.4G to 33.9G) and 2.3x (d 0: 88.8G to 206.9G). They would still build within the case's 1e-6 volume.
 Nearly all of the extra cost is the net-series certification (`scx_surface::blend::net::ser`, `system_series`,
 `de_boor`) of the two long nets. So `Auto` still mitres a turn of two net rounds, and only an asked `Swept` sweeps
-it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. No row yet.
+it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. PF1139.
+
+### The mitre of a cylinder and a spline net (blend-corners5 slice 2, 2026-12-05)
+
+Found on 2026-12-05 (blend-corners5 port slice 2), **deferred, measured.** A cubic D boss's base mitre (a cylinder
+round beside a spline extrusion's net round, `TurnChoice::Mitre`) now builds at the pin's volume, at 1.75x the
+pin's op cost (scx 9.23 G, pin 5.28 G). The elliptic one is at 1.36x (11.94 G vs 8.80 G). Both ribs are marched
+(`Owed::RibTangentEnd`) after the intersector declines, the same as for two nets. Both were refused before, so no
+built case got slower. Post-parity; no row yet.
 
 ## Known, not accepted
 
