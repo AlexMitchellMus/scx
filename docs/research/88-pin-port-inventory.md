@@ -31975,3 +31975,7 @@ u) nearest the hint, and a point 1 mm off the wall has none.
 ported; `planar_tensor` is partial.
 
 **Also (ledger only).** The ops carried-face forwarders (`CarriedFace::past_edge`, `carried_faces_ordered`, `carried_faces_impl`, `carried_face_indices`) are replaced by `scx_blend::carried_faces` and `CarriedFace::past_edge`, now that the kernel `carried_face` has landed (PT204).
+
+## ops port slice 16 as built (2026-12-05)
+
+Ledger only. The ops heal bad-gap wrappers (`repair_bad_gaps`, `gap_refusal_text`, `summarise_bad_gaps`) are replaced by `scx_repair::hold_gaps` and `HoldCause`'s Display, now that the kernel `heal::bad_gaps` has landed (PF76).
