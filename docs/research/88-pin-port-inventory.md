@@ -35303,3 +35303,31 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+
+
+## blend-corner-ends slice 20 (2026-12-05): a rail past a NURBS end face's edge, on one continuation
+
+**Case.** A bar whose end face is a cubic in plan (`x` -60 to the cubic from `(40 - dx, 0)` to `(40, 10)`, `z` 0..8) under a wall (`z` 8..16), its back top edge rounded r 2: the wall rail runs past the end face's edge at `(40, 10)`, onto the face's surface carried on past it. The pin builds `bow` 2, -2 and `dx` 10 `bow` 3; scx refused all three (`RibNeedsGeneral`).
+
+**Cause.** There were two continuations, 0.24 apart at the rail's end. Runout found the rail's end against the face's surface as it is. A foot there stops at the domain's edge, so the side read past the edge was the tangent plane's (`x` 38.8 at `bow` 2). Geom's end box cuts the rib on the surface continued by `scx_surface::extend` (the cubic carried on as its own polynomial, `x` 38.56). The rail end lay 0.184 off the box's surface, so the box was refused and the cut found nothing.
+
+**Which continuation.** Neither matches the pin's. The pin's rail ends lie at `x` 38.4898, 41.5102 and 40.3225 (picked off its result). Those are on none of: the cubic carried on (38.56), its tangent line (38.8), the pin's Tangent mirror (39.04) or its C2 mirror (38.66). Which extension the pin's End takes here (nx1_end `extended_sides`, Tangent, or its surface's own off-domain evaluation) was not traced. The cubic carried on is the face's own continuation, exact on the face (truth over pin). The added volume against it (Simpson in the section's angle, the cubic's `x` by bisection) is:
+
+| dx, bow | truth | scx | pin |
+|---|---|---|---|
+| 0, 2 | 85.593123621 | 85.593123621 | 85.590985289 (-2.1e-3) |
+| 0, -2 | 86.088345661 | 86.088345666 | 86.090483994 (+2.1e-3) |
+| 10, 3 | 85.917829157 | 85.917829161 | 85.917265051 (-5.6e-4) |
+
+**Change.**
+- `runout::continued`: the end face's surface continued by `scx_surface::extend` over its uv box grown by its own size on every side (an analytic kind, or a continuation refused, as it is). It is used at all four places runout reads the end face's surface "continued past the face": the crowded crossing, `end_surface_crossing`, the seam end in `beyond`, and `past_vertex`. Both runout and the end box now use the one extend path.
+- `geom::cut_between`: where the general cut of a rail end off the domain fails (`bow` 2: `Unresolved` at the rail's end, 3.2e-7 across), the rib is marched on the continued surface the cut was refused on. That rib carries the end box's grown box, so the face takes the continuation on. It owes `Owed::RibTrace` as any marched rib. A round on a net keeps the rule that its marched rib lies in the face's box (row `BL7s`). There the refusal stands, so the sloped basin's NURBS walls are still blended on their planes, certified (`tests/basin_walls.rs`).
+- `insert`: a side edge refused `PastFace` (on an end face whose rib ran past it) is run on along the continued surface by `extend_past`, as a `Trim` was. This is the pin's `OnExtendEdge`.
+
+**Refused as the pin refuses.** `dx` -10 `bow` 3 and `dx` 10 `bow` -3: scx `RunOut`; the pin `TooLarge` (`EndPassesOverEndFace`, 0.38) and a corner vertex failure.
+
+**Mapping.** `end::calc_end_edge_geom` (still partial), `p4::calc_rail_int_end_surface` (ported, note updated).
+
+**Tests.** `tests/run_out.rs` `a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation` (new): the three build, are solid and give the same bytes twice. Each volume meets the truth to 1e-7, and the two refusals are checked.
+
+Removed: none. Sampled: `Owed::RibTrace` on the `bow` 2 rib (the general cut unresolved, scx-ssi), plus the existing `NurbsEdgeFoot` and `RailEnd` on the run-on edge and the rail end. Solidcore bugs: none new. The pin's continuation is off the face's own, which is recorded here; it is not a refusal.
