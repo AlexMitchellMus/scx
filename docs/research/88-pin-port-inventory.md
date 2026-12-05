@@ -20039,6 +20039,26 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 12 as built (12-05): a march its span cap cannot finish is sampled from the start (PF1077)
+
+Area builder blend-exec, branch `area-blend-exec-12`, on slice 11.
+
+**The case** (found by blend-session). A cylinder of radius 5 with its top rim rounded at 4.999 stopped with `TraceError::Stalled`. At 4.9 and 4.99 it builds. The round is a spindle torus (major `R - r` under minor `r`). `Blend::exact` has no such kind, because `Torus::new` refuses `minor >= major`, so the run is traced rather than closed form. Its rail on the top face circles the axis at `R - r`. The certified march's step is the box test's contraction step, `CONTRACTION / rate`, and it shrinks with that distance: 3.1e-4 at 0.1, 3.1e-5 at 0.01 and 3.1e-6 at 1e-3. At 1e-3 a leg of a quarter turn needs about 500,000 spans, well past `MAX_SPANS` (65,536). The BB1b test (`Tracer::contracted`) did not send the run to the pin's sampled trace, because the rails' own step shrinks with that distance too: the ratio is about 96, under `CONTRACTED` (390).
+
+**The ruling** (coordinator 12-05). Decide at the first knot, from geometry, and do not rescue a stall after the fact. `Tracer::contracted` gains one condition beside BB1b. If the first knot's contraction step, taken `MAX_SPANS` times, falls short of the longer leg from the knot to the edge's ends, the march could not reach the end under its own cap. Such a run is the pin's sampled trace from its first knot (`Owed::TraceContraction`), as BB1b's are. Nothing is retried.
+
+**Follow-up.** The spindle torus as an exact round, so that the run is closed form, is row `PF1080` (surface and blend-exec).
+
+**Tests.** Added `rim_near_axis::a_rim_round_just_short_of_the_cylinder_s_radius_builds`. It covers each side of the boundary:
+- At 4.9 and 4.99 the certified march reaches the ends. Nothing is sampled, and the volume taken off is the revolved corner's (Pappus) to 1e-12 of the part.
+- At 4.999 the run is the sampled trace. It owes `TraceContraction`, plus `RailMeetings` where the rails meet at the rim's joins. It builds a solid under the contract, and 9e-8 of the part's volume more comes off than the closed form (band 2e-7).
+
+No test was changed or removed.
+
+**Rows.** None change; no corpus case meets the new condition. Bless clean.
+
+**Sampled.** `TraceContraction` (and the sampled trace's `RailMeetings`) at a run whose first knot's contraction step times `MAX_SPANS` falls short of its longer leg (`Tracer::contracted`). Pin method: `blend::fillet_solver`'s sampled trace. Proof owed: as BB1b's. **Solidcore bugs.** None.
+
 ## blend-exec port slice 11 as built (12-05): a tangent end's rib certified on both surfaces (PF1001)
 
 Area builder blend-exec, branch `area-blend-exec-11`, on slice 10.

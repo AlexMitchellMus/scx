@@ -5,6 +5,8 @@
 //! the step times the march's span cap falls short of the leg: such a run is the pin's
 //! sampled trace from the start ([`Owed::TraceContraction`]), not a march that stalls.
 
+#![allow(clippy::unwrap_used, clippy::panic)]
+
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
@@ -51,9 +53,9 @@ fn top_rim(body: &Brep) -> Vec<scx_brep::EdgeId> {
             EdgeShape::Curve { curve, interval } => {
                 (curve.point(interval.mid()).z - H).abs() < 1e-9
             }
-            _ => false,
+            EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 
