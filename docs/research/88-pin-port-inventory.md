@@ -37469,3 +37469,30 @@ Branch `area-offset-exec2-2` (on slice 1). Pin: `shell_seams::placement_with`, i
 Checks: test and ledger only; `cargo clippy -p scx-offset --all-targets -- -D warnings` and `cargo fmt --check` pass; CI not run (no kernel code changed).
 retries: none. slow-downs: none; not measured: test-only, no kernel code changed.
 sampled: none. solidcore bugs: none.
+
+## boolean-finish4 port slice 1 as built (12-05): a's lone piece beside its partner
+
+**Gap.** BF3-1 ported the pin's `resolve_tangent_patch` for `b`'s patch (`reverse`). The pin's other arm, `a`'s patch (a lone piece of `a` lying on `b`'s face within coincidence, no copy of it drawn there), was left on the cells' coincident rule. The pin keeps such a piece exactly when "the pair keeps a copy" differs from "the partner is kept" (`keep_source = keep_copy != partner_kept`), and pushes it into `faces.keep`/`faces.delete` with no `kept_patch_region` (an `a` face is placed between `a`'s own regions).
+
+**Case.** The grooved target of pin #22878 / #21931 taken first: `t | w` for wedges 0-3. The groove's sliver is then `a`'s lone piece on the wedge's plane. A union of faces facing alike keeps one copy, and the wedge's plane beside the sliver is kept. So the plane is the copy and the sliver goes. The coincident rule kept both, and the build refused `Unsupported(Nurbs)` at the sliver's edge (wedge 0 edge 29, wedge 1 edge 25, wedge 2 edge 45, wedge 3 edge 49). Wedges 4-5 refuse earlier (`SsiPair Cylinder-Cylinder Unresolved`, PF1148's).
+
+**Route.** `scx_boolean::cells::Labels::kept_patch_of_a`, the twin of `kept_patch`.
+- The copy decision is the coincident rule of `Labels::sides` for `a`'s piece.
+- A kept piece lies out of the tool (`a`'s own cells) or in it (`a`'s cells with the tool added on both sides), whichever one the rule keeps. Where both or neither are kept, the piece goes (as for `b`'s piece). In the plain operations exactly one is kept every time; the unit tests work each one out by hand.
+- `build::partner` takes the piece's side: the partner is the one piece of the other operand's face across an edge of the piece that is not itself a coincident piece, and the two faces must be of other analytic kinds.
+- `build::selected` treats lone pieces of either operand last.
+- A copy pair, where each operand has a lone piece lying on the other's face, is not lone. As in boolean7's PF1156 (B7-1), `a`'s copy goes by the pair rule and `b`'s goes. Here that test is written for both operands.
+- No partner (or more than one): `a`'s piece keeps the coincident rule, as before.
+
+**Results** (wedges 0-3, the target first; probe against main with the arm switched off):
+- `t | w`: refused on main; now one solid of 94 faces, volume 10641.448024891612. That is `V(t) + V(w) - V(t & w)` and the volume of `w | t` to 1e-15 relative. Import check: no finding. Two `RadialOrder` undecided (Precision) at the film's edges, no more than `w | t`. Full check: no finding.
+- `t - w` and `t & w`: the same bits as main (the new rule gives the decision the coincident rule gave). `t & w` matches `w & t` in counts [10, 23, 15] and in volume (the pin's either-way-round test, now reachable for wedges 0-2 since PF1148's ssi5 slice).
+
+**Ledger.** `resolve_tangent_patch`: partial -> ported (both arms).
+
+**Tests.**
+- New (scx-difftest `t_booleans.rs`): `a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round`, wedges 0-2. `t | w` against `V(t) + V(w) - V(t & w)` and against `w | t`; one solid; checks. `t & w` against `w & t`: counts and volume (the pin's `each_traced_wedge_intersected_with_the_grooved_target_is_the_intersect_either_way_round`, now ported for wedges 0-2).
+- New unit tests (`scx-boolean/src/tests/kept_patch.rs`): `a_union_touching_from_outside_keeps_a_s_piece_beside_a_kept_partner`, `a_cut_of_faces_facing_alike_keeps_a_s_piece_beside_a_kept_partner`, `an_intersection_of_opposite_faces_keeps_a_s_piece_in_the_tool`, `one_copy_kept_is_a_s_piece_only_for_a_partner_that_goes`.
+- Removed: none.
+
+sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
