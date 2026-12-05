@@ -33671,14 +33671,17 @@ Three causes, each fixed where it arises:
 
 **Results** (volumes; the cut is 37611.196): r1 37294.300, r2 36554.029 (the pin's replay: 36554.03), r3 35461.938, r3.7 34486.367, r4 34011.692, r5 32157.708, r6 29812.248. Each checks clean.
 
+**Truth by another route.** The round of the one convex edge is the body's opening: the points within r of the set E of centres of balls of radius r inside it (|c| <= 25 - r, c at least 15 + r from the axis). E's reach is 15 + r, past r, so Steiner's formula gives the volume: V + A r + M r^2 + 4 pi r^3 / 3, from E's volume, area and mean-curvature integral (with half the exterior angle along its edge). These are integrated over y-slices by composite Gauss-Legendre (`opened_volume` in the test). It gives 37611.19639 at 0 (the cut), 36554.02866 at 2 and 29812.24781 at 6. scx's volumes agree within 1e-8 at both radii.
+
 **Differs from the pin, on purpose: r6 builds.** The pin refuses r6 and r8 (`JoinRailMissesSideEdge`, naming 297.99/80 less its margin: the largest ball that touches the cylinder's seam). The seam is not an edge of the solid. At 6 the ball's centres are the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of radius 21, so the round exists. In the y = 0 section a ball fits up to 10.05 (half the crescent's width at the bottom). scx's volumes fall in turn from r1 to r6.
 
-**Still refused:** r8 (`Station` undecided on the long edge at the -x tip, t 77.299). The pin refuses it too, for another reason. The round exists there by the same reading (up to 10.05). This is left for a later row.
+**Still refused:** r8 (`Station` undecided on the long edge at the -x tip, t 77.299). The pin refuses it too, for another reason. The round exists there by the same reading (up to 10.05). This is row PF1150.
 
 **Tests.** New `scx-blend/tests/knife_tip_loop.rs`:
-- `a_loop_through_two_knife_tips_rounds_as_the_pin_does`: r2 at the pin's 36554.03, checked clean.
-- `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`: r6 at 29812.25, checked clean.
+- `a_loop_through_two_knife_tips_rounds_as_the_pin_does`: r2 at the pin's 36554.03 and at the opening's volume within 1e-6, checked clean.
+- `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`: r6 at the opening's volume within 1e-6, checked clean.
+- `the_opening_s_volume_at_nothing_is_the_cut_s`: the other route at 0 against the cut's mass.
 
 None removed.
 
-sampled: none. solidcore bugs: the r6 refusal (`JoinRailMissesSideEdge` naming the largest ball on the cylinder's seam, a seam that bounds nothing) is offered to the coordinator for docs/12.
+sampled: none. solidcore bugs: the pin's r6 refusal (`JoinRailMissesSideEdge`, naming the largest ball on the cylinder's seam, which is no edge of the solid), docs/12 entry approved by the coordinator. r8 is row PF1150.

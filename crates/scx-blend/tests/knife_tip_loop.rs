@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -71,13 +72,88 @@ fn loop_edges(body: &Brep) -> Vec<scx_brep::EdgeId> {
             EdgeShape::Curve { curve, interval } => {
                 let p = curve.point(interval.mid());
                 let on_sphere = (p.to_vec().length() - 25.0).abs() < 1e-6;
-                let on_bar = (scx_num::fmath::hypot(p.x, p.z - 10.1) - 15.0).abs() < 1e-6;
+                let on_bar = (fmath::hypot(p.x, p.z - 10.1) - 15.0).abs() < 1e-6;
                 on_sphere && on_bar
             }
             EdgeShape::Collapsed => false,
         })
         .map(scx_brep::Edge::id)
         .collect()
+}
+
+/// The Gauss-Legendre nodes and weights of degree `n` on `[-1, 1]` (Newton on `P_n`).
+fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+    let nf = n as f64;
+    (0..n)
+        .map(|i| {
+            let mut x = fmath::cos(core::f64::consts::PI * (i as f64 + 0.75) / (nf + 0.5));
+            let mut dp = 0.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let kf = k as f64;
+                    (p0, p1) = (p1, ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf);
+                }
+                dp = nf * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// The body rounded at `r` by another route: the round of its one convex edge is its
+/// opening, the points within `r` of the set `E` of centres of balls of radius `r` inside
+/// it (`|c| <= 25 - r`, `c` at least `15 + r` from the axis). `E`'s reach is the hole's
+/// offset radius `15 + r`, past `r`, so Steiner's formula holds:
+/// `V + A r + M r^2 + 4 pi r^3 / 3` (`E` a topological ball), `A` its area and `M` its mean
+/// curvature integral, `1/R` on the sphere, `-1/(2b)` on the cylinder and half the
+/// exterior angle along the edge. Each is integrated over y-slices of `E`, `y = y_m sin t`
+/// (which takes the slices' square-root ends smooth), by composite Gauss-Legendre.
+fn opened_volume(r: f64) -> f64 {
+    use core::f64::consts::PI;
+    let (big, b, h) = (25.0 - r, 15.0 + r, 10.1);
+    let ym = (big * big - (b - h) * (b - h)).sqrt();
+    let nodes = gauss_legendre(24);
+    let panels = 64;
+    let acos = |c: f64| fmath::acos(c.clamp(-1.0, 1.0));
+    let (mut vol, mut a_s, mut a_c, mut edge) = (0.0, 0.0, 0.0, 0.0);
+    for k in 0..panels {
+        let (t0, t1) = (
+            -0.5 * PI + PI * f64::from(k) / f64::from(panels),
+            -0.5 * PI + PI * f64::from(k + 1) / f64::from(panels),
+        );
+        for &(u, wu) in &nodes {
+            let t = 0.5 * (t0 + t1) + 0.5 * (t1 - t0) * u;
+            let w = 0.5 * (t1 - t0) * wu * ym * fmath::cos(t);
+            let y = ym * fmath::sin(t);
+            let rho2 = big * big - y * y;
+            let rho = rho2.sqrt();
+            let zs = (rho2 + h * h - b * b) / (2.0 * h);
+            // the disk of radius rho less its lens with the hole's circle
+            let lens = rho2 * acos((h * h + rho2 - b * b) / (2.0 * h * rho))
+                + b * b * acos((h * h + b * b - rho2) / (2.0 * h * b))
+                - 0.5
+                    * ((-h + rho + b) * (h + rho - b) * (h - rho + b) * (h + rho + b))
+                        .max(0.0)
+                        .sqrt();
+            vol += (PI * rho2 - lens) * w;
+            a_s += big * (2.0 * PI - 2.0 * acos(zs / rho)) * w;
+            a_c += b * (2.0 * PI - 2.0 * acos((zs - h) / b)) * w;
+            let x = (rho2 - zs * zs).max(0.0).sqrt();
+            let dz = -y / h;
+            let dx = -y * (1.0 - zs / h) / x;
+            let ds = (dx * dx + 1.0 + dz * dz).sqrt() * w;
+            let theta = acos((-x * x + zs * (h - zs)) / (big * b));
+            edge += 2.0 * theta * ds;
+        }
+    }
+    let m = a_s / big - a_c / (2.0 * b) + 0.5 * edge;
+    vol + r * (a_s + a_c) + r * r * m + 4.0 * PI * r * r * r / 3.0
 }
 
 /// The loop rounded at radius `r`: its volume, the body checked clean.
@@ -104,6 +180,13 @@ fn rounded(body: &Brep, r: f64) -> f64 {
 /// there; past that, the rail ending on the sphere's seam closed with a span an ulp long,
 /// and the cylinder's loop, all rails once its seam was taken, was left a period open.
 /// At 2 the pin builds it, 36554.03 (its #17224 replay); scx agrees.
+/// The other route at 0 is the cut itself: its slices and the mass integrator agree.
+#[test]
+fn the_opening_s_volume_at_nothing_is_the_cut_s() {
+    let (v, truth) = (vol(&cut()), opened_volume(0.0));
+    assert!((v - truth).abs() < 1e-6, "{v} != {truth}");
+}
+
 #[test]
 fn a_loop_through_two_knife_tips_rounds_as_the_pin_does() {
     let body = cut();
@@ -115,11 +198,11 @@ fn a_loop_through_two_knife_tips_rounds_as_the_pin_does() {
 /// touches the cylinder's seam, `(297.99 - y^2) / 80`, since its rails no longer cross that
 /// seam. The seam is no edge of the solid: the ball's centres at 6 are
 /// the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of
-/// radius 21, so the round exists, and scx builds it: 29812.25, less than at 2 (the
-/// volumes at 1, 2, 3, 4, 5 and 6 fall in turn).
+/// radius 21, so the round exists, and scx builds it at the opening's volume
+/// ([`opened_volume`], 29812.248).
 #[test]
 fn a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam() {
     let body = cut();
-    let v = rounded(&body, 6.0);
-    assert!((v - 29812.25).abs() < 0.01, "volume {v}");
+    let (v, truth) = (rounded(&body, 6.0), opened_volume(6.0));
+    assert!((v - truth).abs() < 1e-6, "{v} != {truth}");
 }
