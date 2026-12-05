@@ -771,9 +771,11 @@ fn turned_surface(
 /// `radial`, `across` and farther than the zone from the axis (its weights positive, the
 /// curve lies in their hull, so in the half-plane and clear of the axis), or where an end
 /// lies within the zone of the axis and the inner control points farther than the zone (a
-/// pole, the curve crossing the axis there, held by [`poles_held`]); refused where an end or
-/// the middle lies past the axis; otherwise not built (a form whose hull reaches the axis
-/// inside, a tangent touch, or an end the surface does not read as its pole,
+/// pole, the curve crossing the axis there, held by [`poles_held`]), or, where the hull
+/// reaches nearer, where its Bezier pieces halved prove the curve so ([`clear_of_axis`]);
+/// refused where a point of the curve inside it is proved within the zone of the axis, or an
+/// end or the middle lies past it; otherwise not built (a tangent touch at a pole, a piece
+/// left undecided, or an end the surface does not read as its pole,
 /// [`SweepSolidUnsupported::TurnedEdge`]).
 #[allow(clippy::too_many_arguments)]
 fn revolved(
@@ -841,32 +843,121 @@ fn revolved(
         // built where the revolution reads that end as its pole (`Revolution::poles`), so
         // the face's collapsed edge there is the surface's own.
         let poles = ends.map(|x| x.abs() <= zone);
-        if positive
-            && poles.contains(&true)
-            && inner > zone
-            && ends.iter().all(|&x| x > zone || x.abs() <= zone)
-        {
-            let domain = form.domain();
-            let rev = Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis);
-            if let Ok(rev) = &rev
-                && !poles_held(rev, poles, domain)
-            {
-                return Err(off());
+        let side = if positive && ends.iter().all(|&x| x > zone || x.abs() <= zone) {
+            // the hull of the whole form first: clear of the axis (or touching it only at a
+            // pole) is the curve clear, as before; else its Bezier pieces, halved
+            if inner > zone {
+                AxisSide::Clear
+            } else {
+                clear_of_axis(&form, origin, radial, zone, poles)
             }
-            return revolution_surface(rev, e);
-        }
-        let near = ends.into_iter().fold(inner, f64::min);
-        if !positive || near <= zone {
-            let middle = curve.point(0.5 * (interval.min() + interval.max()));
-            let past = [p, middle, q]
-                .into_iter()
-                .any(|x| (x - origin).dot(radial) < -zone);
-            return Err(if past { meets() } else { off() });
+        } else {
+            AxisSide::Undecided
+        };
+        match side {
+            AxisSide::Clear => {}
+            AxisSide::Meets => return Err(meets()),
+            AxisSide::Undecided => {
+                let middle = curve.point(0.5 * (interval.min() + interval.max()));
+                let past = [p, middle, q]
+                    .into_iter()
+                    .any(|x| (x - origin).dot(radial) < -zone);
+                return Err(if past { meets() } else { off() });
+            }
         }
         let domain = form.domain();
-        Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis)
+        let rev = Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis);
+        if poles.contains(&true)
+            && let Ok(rev) = &rev
+            && !poles_held(rev, poles, domain)
+        {
+            return Err(off());
+        }
+        rev
     };
     revolution_surface(rev, e)
+}
+
+/// How a curve in a plane through the axis lies against the axis ([`clear_of_axis`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AxisSide {
+    /// Farther than the zone from the axis between its ends (an end on it a pole the curve
+    /// leaves off the axis).
+    Clear,
+    /// A point of the curve inside it lies within the zone of the axis: the pin's
+    /// `RotOnCurve`.
+    Meets,
+    /// Neither proved.
+    Undecided,
+}
+
+/// How the curve `form` (positive weights, its control points within the zone of the
+/// half-plane through the axis along `radial`) lies against the axis, `poles` marking its
+/// ends within the zone of the axis (the pin's `check_curve_sweep`, which intersects the
+/// curve with the axis and refuses a crossing inside it, here proved on its hull): its
+/// Bezier pieces, each halved by de Casteljau's algorithm until it is decided. This is a
+/// search refined by a stated rule, not a retry: a piece whose control points all lie
+/// farther than the zone from the axis along `radial` is clear (the piece lies in their hull;
+/// at a pole end, the pole itself excepted, so the tangent there leaves the axis); a piece no
+/// wider than the zone (its control box's diagonal) that is not clear is decided by its end
+/// points, which are the curve's: one within the zone of the axis meets it, otherwise (or at a
+/// pole, a tangent touch) it is undecided. Halving shrinks every piece below the zone, so the
+/// search ends.
+fn clear_of_axis(
+    form: &scx_nurbs::NurbsCurve<3>,
+    origin: Point3,
+    radial: Vec3,
+    zone: f64,
+    poles: [bool; 2],
+) -> AxisSide {
+    let Some(spans) = scx_nurbs::bezier::bezier_spans(form) else {
+        return AxisSide::Undecided;
+    };
+    let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    let r = |h: &[f64; 4]| (point(h) - origin).dot(radial);
+    let count = spans.len();
+    let mut pieces: Vec<(Vec<[f64; 4]>, bool, bool)> = spans
+        .into_iter()
+        .enumerate()
+        .map(|(i, span)| {
+            let hom = span.iter().map(|&(q, w)| [q[0], q[1], q[2], w]).collect();
+            (hom, i == 0 && poles[0], i + 1 == count && poles[1])
+        })
+        .collect();
+    while let Some((pts, pole_lo, pole_hi)) = pieces.pop() {
+        let n = pts.len();
+        let clear = pts
+            .iter()
+            .enumerate()
+            .all(|(i, h)| r(h) > zone || (i == 0 && pole_lo) || (i + 1 == n && pole_hi));
+        if clear {
+            continue;
+        }
+        // the hull's diameter: the farthest two control points apart
+        let wide = pts
+            .iter()
+            .flat_map(|a| pts.iter().map(move |b| (point(a) - point(b)).length()))
+            .fold(0.0_f64, f64::max);
+        if !wide.is_finite() {
+            return AxisSide::Undecided;
+        }
+        if wide <= zone {
+            let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+                return AxisSide::Undecided;
+            };
+            return if !pole_lo && !pole_hi && (r(first) <= zone || r(last) <= zone) {
+                AxisSide::Meets
+            } else {
+                AxisSide::Undecided
+            };
+        }
+        let Ok((left, right)) = scx_nurbs::bezier::split(&pts, 0.5) else {
+            return AxisSide::Undecided;
+        };
+        pieces.push((right, false, pole_hi));
+        pieces.push((left, pole_lo, false));
+    }
+    AxisSide::Clear
 }
 
 /// Whether each end of the generator's `domain` that `on` marks as on the axis (its start,

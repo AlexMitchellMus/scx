@@ -461,3 +461,36 @@ fn a_dome_of_two_half_balls_opens_as_one_does() {
         }
     }
 }
+
+/// PF771: a concave round beside a flat open face. The L of the block 20 x 10 x 5 and the
+/// upright 5 x 10 x 15, its inside edge at x = 5, z = 5 rounded r 3 (the cylinder about
+/// x = 8, z = 8, tangent to the base's top z = 5 along x = 8), shelled `t` inward and open
+/// at that top. The round's offset, r 3 + t about the same line, comes back through the open
+/// plane, so the wall ends flat at the round's edge as for a convex round: the cavity steps
+/// square up from the round's offset (z = 5 - t at x = 8) to the opening, as the pin gives
+/// (an ops probe of the same body: 731.845130 and 1211.123890). The cavity's section across
+/// y, `10 - 2t` deep, from x = t: up to the upright's top's offset `15 - t` to x = 5 - t,
+/// under the round's offset from there to x = 8, and up to the opening from there to the
+/// end wall's offset at x = 20 - t.
+#[test]
+fn a_concave_round_beside_a_flat_open_face_ends_the_wall_flat() {
+    let base = op(
+        &block([0.0; 3], [20.0, 10.0, 5.0]),
+        &block([0.0; 3], [5.0, 10.0, 15.0]),
+        BooleanOp::Union,
+    );
+    let b = rounded(&base, 3.0, |p| {
+        (p.x - 5.0).abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9
+    });
+    let solid = 1500.0 + 10.0 * (9.0 - 9.0 * PI / 4.0);
+    near(vol(&b), solid, "the rounded L");
+    for t in [1.0, 2.0] {
+        let r: f64 = 3.0 + t;
+        let section = (5.0 - 2.0 * t) * (15.0 - 2.0 * t) + (8.0 - (5.0 - t)) * (8.0 - t)
+            - PI * r * r / 4.0
+            + (20.0 - t - 8.0) * (5.0 - t);
+        let cavity = (10.0 - 2.0 * t) * section;
+        let case = format!("concave round, wall {t}");
+        shelled(&b, &level(&b, 5.0), t, solid - cavity, &case);
+    }
+}

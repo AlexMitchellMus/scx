@@ -63,6 +63,7 @@ fn pieces(s: &Surface, over: Extent2d) -> Option<Vec<Extent3d>> {
         calls: 0,
         carry: None,
         given: BTreeMap::new(),
+        images: BTreeMap::new(),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),

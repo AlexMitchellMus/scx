@@ -12,48 +12,56 @@
 //! ceiling.
 //!
 //! **Which faces** ([`crests`]). Only where the whole surface of the face that stays lies on
-//! the material's side of the open plane and touches it: a cylinder, a sphere or a torus read
-//! from its stored parameters. Its offset is then at the wall's thickness from the plane or
-//! further, everywhere. A round that passes through the plane is not bridged, and neither is
-//! one on a surface of another kind, whose reach is not read.
+//! one side of the open plane and touches it: a cylinder, a sphere or a torus read from its
+//! stored parameters. Behind the plane (a convex round under the open face) its offset is then
+//! at the wall's thickness from the plane or further, everywhere. In front of it (a concave
+//! round beside the open face, PF771) its offset comes back through the plane, and the pin
+//! ends that wall flat at the round's edge too: the cavity steps square up from the round's
+//! offset to the opening. A round that passes through the plane is not bridged, and neither
+//! is one on a surface of another kind, whose reach is not read.
 
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, Fact, Incidences, boolean_given};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
-use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::OffsetError;
+use crate::error::{OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::Join;
 use crate::regions::outward;
 use crate::sheets::offset_sheets;
 use crate::shell::{Shelled, hollow};
 use crate::thicken::{Thicken, thicken};
 
-/// Whether the whole of `s` lies behind the plane through `p` with the unit normal `n`, to
-/// within `zone`, and touches it: the plane is tangent to `s` along its crest.
+/// Whether the whole of `s` lies on one side of the plane through `p` with the unit normal
+/// `n`, to within `zone`, and touches it: the plane is tangent to `s` along its crest (a
+/// convex round under an open face, behind the plane) or its trough (a concave round beside
+/// one, in front of it; its offset comes back through the plane, PF771).
 fn crests(s: &Surface, p: Point3, n: Vec3, zone: f64) -> bool {
-    let top = match s {
-        // Only a cylinder along the plane has a highest line.
+    // The surface's centre's height over the plane, and its half-extent along `n`.
+    let (height, reach) = match s {
+        // Only a cylinder along the plane has a highest or lowest line.
         Surface::Cylinder(c) => {
             let axis = c.frame().z().as_vec();
             if axis.dot(n).abs() > 1e-12 {
                 return false;
             }
-            (c.frame().origin() - p).dot(n) + c.radius().mm()
+            ((c.frame().origin() - p).dot(n), c.radius().mm())
         }
-        Surface::Sphere(c) => (c.frame().origin() - p).dot(n) + c.radius().mm(),
+        Surface::Sphere(c) => ((c.frame().origin() - p).dot(n), c.radius().mm()),
         Surface::Torus(c) => {
             let across = c.frame().z().as_vec().cross(n).length();
-            (c.frame().origin() - p).dot(n) + c.major().mm() * across + c.minor().mm()
+            (
+                (c.frame().origin() - p).dot(n),
+                c.major().mm() * across + c.minor().mm(),
+            )
         }
         _ => return false,
     };
-    top.abs() <= zone
+    (height + reach).abs() <= zone || (height - reach).abs() <= zone
 }
 
 /// The open faces to bridge: flat, with a neighbour that stays and [`crests`] at its plane.
@@ -85,12 +93,14 @@ fn bridged(body: &Brep, opened: &BTreeSet<FaceId>) -> Vec<FaceId> {
 }
 
 /// The inward shell of `body` by `thickness` (negative) with its flat open faces that a kept
-/// face is smooth to bridged (module docs). `None` when there is no such face or a step
-/// refuses, and the caller's refusal stands.
+/// face is smooth to bridged (module docs). `None` when there is no such face; where there is,
+/// the bridge is the route, and its steps' refusals are the shell's.
 ///
 /// # Errors
 ///
-/// A stop or an exhausted budget from any step.
+/// The shell with those faces closed ([`hollow`]), each opening's refusal: [`ShellWhy::Opening`]
+/// where the ceiling is not there to bridge from, [`OffsetError::Ceiling`],
+/// the plug's thicken and replacement, the cut's [`OffsetError::Boolean`].
 pub(crate) fn shell_bridged(
     body: &Brep,
     open: &[FaceId],
@@ -103,38 +113,37 @@ pub(crate) fn shell_bridged(
         return Ok(None);
     }
     let rest: Vec<FaceId> = open.iter().copied().filter(|f| !flat.contains(f)).collect();
-    let mut done = match hollow(body, &rest, thickness, Join::Extend, cx) {
-        Ok(done) => done,
-        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
-        Err(_) => return Ok(None),
-    };
+    let mut done = hollow(body, &rest, thickness, Join::Extend, cx)?;
     // The cavity is operand 1 where the shell was a Boolean; each opening's tool is the next.
     for (o, tool) in flat.into_iter().zip(2..) {
-        done = match opening(
+        done = opening(
             body,
             done,
             (o, Operand::from_raw(tool)),
             -thickness.mm(),
             cx,
-        ) {
-            Some(Ok(done)) => done,
-            Some(Err(e)) if e.kind() == ErrorKind::Cancelled => return Err(e),
-            _ => return Ok(None),
-        };
+        )?;
     }
     Ok(Some(done))
 }
 
 /// `shelled`, the shell of `body` with its face `o` closed, cut through from the cavity's
-/// ceiling under `o` to `o`. `None` where the ceiling is not one plane face.
+/// ceiling under `o` to `o`.
+///
+/// # Errors
+///
+/// [`ShellWhy::Opening`] where the ceiling is not one plane face at depth `t` facing away
+/// from `o`, or its sheet does not keep its loops; each step's own refusal.
 fn opening(
     body: &Brep,
     shelled: Done<Shelled>,
     (o, tool): (FaceId, Operand),
     t: f64,
     cx: &mut Cx<'_>,
-) -> Option<Result<Done<Shelled>, OffsetError>> {
-    let (p, n) = outward(body.face(o)?)?;
+) -> Result<Done<Shelled>, OffsetError> {
+    let missing =
+        || OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::Opening { face: o }));
+    let (p, n) = body.face(o).and_then(outward).ok_or_else(missing)?;
     let zone = body.resolution().zone().mm();
     let mut under = shelled
         .changes
@@ -147,20 +156,21 @@ fn opening(
                 || from.contains(Origin::Operand(Operand::from_raw(1), Entity::Face(o)))
         })
         .map(|&(f, _)| f);
-    let (ceiling, None) = (under.next()?, under.next()) else {
-        return None;
+    let (Some(ceiling), None) = (under.next(), under.next()) else {
+        return Err(missing());
     };
-    let face = shelled.body.face(ceiling)?;
-    let (q, down) = outward(face)?;
+    let face = shelled.body.face(ceiling).ok_or_else(missing)?;
+    let (q, down) = outward(face).ok_or_else(missing)?;
     let depth = (p - q).dot(n);
     if !matches!(face.surface(), Surface::Plane(_)) || (depth - t).abs() > zone || down.dot(n) > 0.0
     {
-        return None;
+        return Err(missing());
     }
     // The ceiling as a sheet, its loops' uses in the ceiling's order.
-    let sheet = offset_sheets(&shelled.body, &[(ceiling, Length::from_mm(0.0))], zone, cx).ok()?;
-    let bottom = sheet.faces.first()?.face;
-    let plug = match thicken(
+    let sheet = offset_sheets(&shelled.body, &[(ceiling, Length::from_mm(0.0))], zone, cx)
+        .map_err(OffsetError::Ceiling)?;
+    let bottom = sheet.faces.first().ok_or_else(missing)?.face;
+    let plug = thicken(
         &sheet.done.body,
         Thicken::Toward {
             point: p,
@@ -168,10 +178,7 @@ fn opening(
         },
         Join::Extend,
         cx,
-    ) {
-        Ok(plug) => plug,
-        Err(e) => return Some(Err(e)),
-    };
+    )?;
     let made = |from: Entity| {
         plug.changes
             .faces
@@ -186,11 +193,11 @@ fn opening(
             })
             .map(|&(f, _)| f)
     };
-    let top = made(Entity::Face(bottom)).next()?;
+    let top = made(Entity::Face(bottom)).next().ok_or_else(missing)?;
     // Each side on the ceiling's neighbour there, unless that is smooth to the ceiling.
-    let own = sheet.done.body.face(bottom)?;
+    let own = sheet.done.body.face(bottom).ok_or_else(missing)?;
     if own.uses().count() != face.uses().count() {
-        return None;
+        return Err(missing());
     }
     let mut sides = Vec::new();
     for (u, w) in face.uses().zip(own.uses()) {
@@ -198,7 +205,8 @@ fn opening(
             .edge()
             .fins()
             .find(|fin| fin.face != ceiling)
-            .and_then(|fin| shelled.body.face(fin.face))?;
+            .and_then(|fin| shelled.body.face(fin.face))
+            .ok_or_else(missing)?;
         if crests(next.surface(), q, n, zone) {
             continue;
         }
@@ -206,10 +214,9 @@ fn opening(
             sides.push((side, next.surface().clone()));
         }
     }
-    let plug = match scx_local::replace_faces(&plug.body, &sides, cx) {
-        Ok(plug) => plug.body,
-        Err(e) => return Some(Err(OffsetError::Local(e))),
-    };
+    let plug = scx_local::replace_faces(&plug.body, &sides, cx)
+        .map_err(OffsetError::Local)?
+        .body;
     let facts: Incidences = [
         Fact::FaceOnFace { a: o, b: top },
         Fact::FaceOnFace {
@@ -219,14 +226,10 @@ fn opening(
     ]
     .into_iter()
     .collect();
-    let cut = match boolean_given(&shelled.body, &plug, BooleanOp::Subtract, &facts, cx) {
-        Ok(cut) => cut,
-        Err(e) => return Some(Err(OffsetError::Boolean(e))),
-    };
-    if let Err(e) = scx_boolean::manifold(&cut.body) {
-        return Some(Err(OffsetError::Boolean(e)));
-    }
+    let cut = boolean_given(&shelled.body, &plug, BooleanOp::Subtract, &facts, cx)
+        .map_err(OffsetError::Boolean)?;
+    scx_boolean::manifold(&cut.body).map_err(OffsetError::Boolean)?;
     let work = shelled.report.work.saturating_add(cut.report.work);
     let changes = shelled.changes.then(cut.changes, &cut.body, |_| tool);
-    Some(Ok(Done::new(cut.body, changes, Report::empty(work))))
+    Ok(Done::new(cut.body, changes, Report::empty(work)))
 }

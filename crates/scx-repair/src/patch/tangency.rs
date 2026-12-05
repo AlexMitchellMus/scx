@@ -142,10 +142,9 @@ impl<'a> Side<'a> {
     /// The oriented unit normal at the edge's parameter `t`.
     fn normal(&self, t: f64) -> Option<Vec3> {
         let uv = self.pcurve.point(t);
-        let n = self
-            .surface
-            .normal(uv, [Approach::Above; 2])
-            .or_else(|| self.surface.normal(uv, [Approach::Below; 2]))?;
+        // One side, from above: where its partials are degenerate the station has no normal
+        // and the tangency is unproven (PF1227: the side below was tried after it).
+        let n = self.surface.normal(uv, [Approach::Above; 2])?;
         Some(Vec3::from(n) * self.sign)
     }
 
