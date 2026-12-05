@@ -66,6 +66,15 @@ pub enum BooleanRefusal {
         /// The entity.
         at: Entity,
     },
+    /// A contact of a chain of the other operand's vertices (PT62) lies on face `at` of this
+    /// operand, and every vertex of the chain is proved farther from `at`'s surface than
+    /// their coincidence (the pin's incidence test, #20780): no vertex can hold the contact.
+    ChainContactUnplaced {
+        /// The operand.
+        operand: Operand,
+        /// The face.
+        at: Entity,
+    },
     /// The operand was finished under another resolution than the operation's document:
     /// it belongs to another document (72 §12.4 row 4: one operation, one document).
     OtherDocument {
@@ -448,6 +457,7 @@ impl BooleanError {
             Self::Refused(
                 BooleanRefusal::VerticesWithinCoincidence { operand, .. }
                 | BooleanRefusal::ChainCutTwice { operand, .. }
+                | BooleanRefusal::ChainContactUnplaced { operand, .. }
                 | BooleanRefusal::OtherDocument { operand }
                 | BooleanRefusal::NotCoplanarSheet { operand, .. }
                 | BooleanRefusal::BadProfile { operand, .. }
@@ -502,6 +512,7 @@ impl BooleanError {
                 "vertices_within_coincidence"
             }
             Self::Refused(BooleanRefusal::ChainCutTwice { .. }) => "chain_cut_twice",
+            Self::Refused(BooleanRefusal::ChainContactUnplaced { .. }) => "chain_contact_unplaced",
             Self::Refused(BooleanRefusal::OtherDocument { .. }) => "other_document",
             Self::Refused(BooleanRefusal::NotCoplanarSheet { .. }) => "not_coplanar_sheet",
             Self::Refused(BooleanRefusal::BadProfile { .. }) => "bad_profile",
@@ -622,6 +633,9 @@ impl fmt::Display for BooleanError {
             }) => write!(f, "{operand}: {v} and {w} lie within coincidence"),
             Self::Refused(BooleanRefusal::ChainCutTwice { operand, at }) => {
                 write!(f, "{operand}: {at}: cut twice within coincidence by a split chain")
+            }
+            Self::Refused(BooleanRefusal::ChainContactUnplaced { operand, at }) => {
+                write!(f, "{operand}: {at}: no vertex of a split chain lies on its surface")
             }
             Self::Refused(BooleanRefusal::OtherDocument { operand }) => {
                 write!(f, "{operand}: finished under another document's resolution")

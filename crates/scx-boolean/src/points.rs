@@ -15,12 +15,14 @@
 //!    split, each contact going to the vertex its member is (or ends an edge within
 //!    coincidence of), else to its nearest compatible vertex. A vertex is compatible when the
 //!    contact's other member is not on a face whose surface the vertex is proved farther from
-//!    than their coincidence (the pin's `proto_vertex_incidence_conflicts`, #20780); with none
-//!    compatible, the nearest. An entity of the other side the split would cut twice within
-//!    its coincidence (one vertex in two parts, or two points of one edge or face within the
-//!    larger reach) is [`BooleanRefusal::ChainCutTwice`]: a sliver no body holds. The pin's
-//!    default instead combines the chain into one proto vertex at the members' mean; scx keeps
-//!    distinct vertices distinct (docs/88 boolean-finish slice 2).
+//!    than their coincidence (the pin's `proto_vertex_incidence_conflicts`, #20780). With
+//!    none compatible the contact is [`BooleanRefusal::ChainContactUnplaced`]: where the pin
+//!    would take a vertex the test ruled out, scx has no proof for any. An entity of the
+//!    other side the split would cut twice within its coincidence (one vertex in two parts,
+//!    or two points of one edge or face within the larger reach) is
+//!    [`BooleanRefusal::ChainCutTwice`]: a sliver no body holds. The pin's default instead
+//!    combines the chain into one proto vertex at the members' mean; scx keeps distinct
+//!    vertices distinct (docs/88 boolean-finish slice 2).
 //! 3. The point is `a`'s vertex if it has one, else `b`'s, else the mean of the members'
 //!    points; its gap is the largest distance from a member's own point to it.
 //!
@@ -285,7 +287,8 @@ fn compatible(
 
 /// The parts of the component `group` whose `side` holds the chain `vs` (the module's step
 /// 2): one per vertex, in vertex order, each with its contacts in order, and the vertices'
-/// points.
+/// points. [`BooleanRefusal::ChainContactUnplaced`] for a contact no vertex is compatible
+/// with.
 fn split(
     ops: Operands<'_>,
     contacts: &[Contact],
@@ -306,7 +309,7 @@ fn split(
         let to = if let Some(v) = own {
             Some(v)
         } else {
-            // By distance, then id: the first compatible, else the nearest.
+            // By distance, then id: the first compatible.
             let mut by: Vec<(f64, VertexId)> = vs
                 .iter()
                 .filter_map(|&v| Some((body.vertex(v)?.point().distance(m.point), v)))
@@ -319,7 +322,19 @@ fn split(
                     break;
                 }
             }
-            pick.or_else(|| by.first().map(|&(_, v)| v))
+            match (pick, member(c, side.other()).on) {
+                (Some(v), _) => Some(v),
+                // Only a face rules a vertex out, so with none left the member is on one.
+                (None, On::Face { face, .. }) => {
+                    return Err(BooleanError::Refused(
+                        BooleanRefusal::ChainContactUnplaced {
+                            operand: side.other().operand(),
+                            at: Entity::Face(face),
+                        },
+                    ));
+                }
+                (None, _) => None,
+            }
         };
         if let Some(v) = to {
             parts.entry(v).or_default().push(i);

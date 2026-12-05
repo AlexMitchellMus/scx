@@ -4,14 +4,16 @@
 //! going to the vertex it is or its nearest compatible one. Stage 3 alone, on contacts set by
 //! hand on blocks, each answer worked by hand.
 
-use scx_brep::{Brep, EdgeId, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, Operand, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 use super::{cuboid, pt};
 use crate::contact::{Contact, Member, On, Touched};
 use crate::geom::{Operands, Side};
 use crate::points::merge;
+use crate::{BooleanError, BooleanRefusal};
 
 fn vertex_at(body: &Brep, p: Point3) -> VertexId {
     body.vertices().find(|v| v.point() == p).unwrap().id()
@@ -36,6 +38,18 @@ fn edge_along_z(body: &Brep, p: Point3) -> EdgeId {
                 let q = body.vertex(v).unwrap().point();
                 q.x == p.x && q.y == p.y
             })
+        })
+        .unwrap()
+        .id()
+}
+
+/// The face of `body` all of whose vertices pass `on`.
+fn face_where(body: &Brep, on: impl Fn(Point3) -> bool) -> FaceId {
+    body.faces()
+        .find(|f| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| on(u.start().point()))
         })
         .unwrap()
         .id()
@@ -110,5 +124,53 @@ fn a_chain_through_an_edge_splits_at_its_vertices() {
     assert_eq!(
         seen,
         vec![(Some((Side::A, vb)), lo), (Some((Side::A, vt)), hi)]
+    );
+}
+
+/// The chain of the first test with its middle contact taken from `a`'s face x = 1 (no
+/// vertex or edge end of `a`) to `b`'s top face z = 1, a whole unit from both of `a`'s
+/// vertices: the incidence test rules out every vertex of the chain, so no vertex can hold
+/// the contact and the merge refuses it by name instead of guessing the nearest.
+#[test]
+fn a_chain_contact_no_vertex_can_hold_is_refused() {
+    let doc = scx_brep::Document::default();
+    let r = doc.resolution().zone().mm();
+    let a = cuboid([0.0; 3], [1.0, 1.0, 1.5 * r], doc);
+    let b = cuboid([1.0, 1.0, -1.0], [2.0, 2.0, 1.0], doc);
+    let (lo, mid, hi) = (
+        pt([1.0, 1.0, 0.0]),
+        pt([1.0, 1.0, 0.75 * r]),
+        pt([1.0, 1.0, 1.5 * r]),
+    );
+    let (vb, vt) = (vertex_at(&a, lo), vertex_at(&a, hi));
+    let eb = edge_along_z(&b, lo);
+    let side = face_where(&a, |p| p.x == 1.0);
+    let top = face_where(&b, |p| p.z == 1.0);
+    let on_b = |p: Point3| (On::Edge { edge: eb, t: p.z }, p);
+    let uv = Point2::new(0.0, 0.0);
+    let contacts = [
+        contact((On::Vertex(vb), lo), on_b(lo), r),
+        contact(
+            (On::Face { face: side, uv }, mid),
+            (On::Face { face: top, uv }, mid),
+            r,
+        ),
+        contact((On::Vertex(vt), hi), on_b(hi), r),
+    ];
+    let ops = Operands { a: &a, b: &b };
+    let e = merge(
+        ops,
+        &Touched::default(),
+        &contacts,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e,
+        BooleanError::Refused(BooleanRefusal::ChainContactUnplaced {
+            operand: Operand::from_raw(1),
+            at: Entity::Face(top),
+        })
     );
 }

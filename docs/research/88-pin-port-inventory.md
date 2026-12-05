@@ -34260,7 +34260,7 @@ sampled: FittedForm (137), no new site. solidcore bugs: none.
 
 **What scx does (ruling PT62 (B), 12-05).** The ruling, also applied to PF1124: distinct crossings are never merged into one averaged vertex once they are past coincidence. `points::split_chains` splits each stage 3 component whose side holds two or more vertices farther apart than coincidence:
 - **Anchoring.** Each contact goes to the vertex its member is, or to the end of an edge it lies within coincidence of (`as_vertex`). Otherwise it goes to the nearest vertex that is compatible (`split`).
-- **Compatibility.** A vertex is compatible unless the contact's other member is on a face whose surface the vertex is proved to lie farther from than coincidence. This is the pin's incidence test, checked through `surface_foot` (`compatible`). With no compatible vertex, the contact goes to the nearest.
+- **Compatibility.** A vertex is compatible unless the contact's other member is on a face whose surface the vertex is proved to lie farther from than coincidence. This is the pin's incidence test, checked through `surface_foot` (`compatible`). With no compatible vertex, the contact is `BooleanRefusal::ChainContactUnplaced { operand, at }` (the face that rules every vertex out). The pin would take its nearest proto vertex there, but that vertex is the one the test ruled out, so it has no proof (coordinator 12-05). Before the refusal was made, a side-channel count showed this case 0 times across scx-boolean's tests and all 608 difftests, the corpora included.
 - **Recursion.** The parts are processed again, so a part that still holds a chain on the other side is split there too.
 - **Sliver refusal.** If two parts hold the same entity of the other operand within its coincidence, that is `BooleanRefusal::ChainCutTwice { operand, at }`, a sliver no body holds (`cut_twice`). The cases are:
   - the same vertex, or the same edge end;
@@ -34275,6 +34275,7 @@ sampled: FittedForm (137), no new site. solidcore bugs: none.
   - Setup: `a` is a 1 x 1 x 1.5r slab; `b`'s vertical edge runs along `a`'s short vertical edge. The contacts are at both ends and at an edge-edge midpoint, all one component.
   - Pin: merges all three into one vertex at the middle, collapsing `a`'s short edge. This is also the designed case the pin merges.
   - scx: two points, one at each of `a`'s vertices, with `b`'s edge cut at both, 1.5r apart.
+- *Unplaced* (`src/tests/chains.rs`, `a_chain_contact_no_vertex_can_hold_is_refused`): the split case's middle contact moved to `a`'s face x = 1 and `b`'s top face z = 1, a unit from both of `a`'s vertices, gives `ChainContactUnplaced { operand 1, Face(top) }`.
 - *Sliver* (`src/tests.rs`, `a_chain_whose_split_cuts_one_vertex_twice_is_refused`, the former chain test):
   - Setup: `b`'s corner sits halfway up `a`'s short edge, within coincidence of both ends.
   - scx: splitting at `a`'s two vertices puts `b`'s corner in both parts, so `ChainCutTwice { operand 1, Vertex(corner) }`.

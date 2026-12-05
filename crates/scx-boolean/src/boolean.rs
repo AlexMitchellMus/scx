@@ -52,7 +52,9 @@ pub enum NoItems {}
 ///   the other operand at one place and lie within coincidence of each other.
 /// - [`BooleanRefusal::ChainCutTwice`] where two vertices of one operand farther apart than
 ///   coincidence are one place only through a chain of contacts, and splitting it at them
-///   would cut one entity of the other operand twice within its coincidence.
+///   would cut one entity of the other operand twice within its coincidence; and
+///   [`BooleanRefusal::ChainContactUnplaced`] where such a chain has a contact on a face of
+///   the other operand whose surface every vertex of the chain is proved off.
 /// - [`BooleanRefusal::ThinnerThanResolution`] where the result would lose a solid thinner
 ///   than the resolution between two faces meeting tangentially within coincidence, or
 ///   close such a wall along a tangent line into an edge of four fins (`PF506`).
