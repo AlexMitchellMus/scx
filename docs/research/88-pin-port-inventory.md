@@ -28144,3 +28144,56 @@ shape.
 - sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
   CoincidentRange).
 - solidcore bugs: none.
+
+## ssi port slice 8 as built (2026-12-05): a line of contact of order four is traced, sampled
+
+Row PF1072, second part. Since slice 7, an isolated flat valley is a certified touch. A line of
+such contacts still refused `Singular::DegenerateForm`, from both `intersect` and
+`intersect_sampled`. The truth is the line, a tangent curve. `intersect` still refuses it,
+because it has no proof of a curve of contacts. `intersect_sampled` now traces it in the tangent
+pass and owes `TangentTrace`. Two changes in `general::tangent::tracer` make that possible.
+
+1. The probe's circle is chosen once, before probing (`Tracer::probe_wide`). The pin probes on a
+   circle of `r0 = 2e-3` model sizes. At an order-4 contact that circle is inside the band where
+   the surfaces are within the tolerance (`h ~ w^4`, so the band is about `tol^(1/4)` wide), and
+   three neighbouring directions find the contact along themselves, so the pin calls the point
+   coincident. scx first reads the largest height `g` between the surfaces at the 24 points that
+   a first-order step of `r0` reaches. That is evaluation only, with no solve. If `g >= tol`, the
+   pin's circle is used. Below that, a contact of order `k` leaves the band at
+   `r0 (tol/g)^(1/k)`. scx takes `k = 4`, the least order of a contact whose relative form
+   vanishes (a valley's height is even), and probes once on twice that radius. If that probe
+   still finds the surfaces coinciding, the seed gives nothing, as in the pin. The same happens
+   at an order-2 contact with `g < tol/16`, where this radius is still inside the band, and where
+   `g = 0`. There is one probe per seed and no retry.
+2. The corrector's least damping is `1e-30` (`LAMBDA_FLOOR`), not the pin's `1e-12`. A regular
+   solve converges before its damping falls that far, because the damping is quartered on each
+   success from `1e-3`, so it reaches `1e-12` only after fifteen steps. Across an order-4 line,
+   the residual's curvature at a distance `w` from the line is `(12 l w^2)^2`, and a damping of
+   `1e-12` stalls each solve about `1e-3` off the line after 200 iterations. The next step's solve
+   then moves back by more than the step's own length, and the march halves down to its floor
+   and stops halfway along the line. With the lower floor, the solves end about `1e-4` off the
+   line. The limit there is the normal equations' conditioning, and the gap is about `1e-14`.
+
+| Case (plane z = 0, tolerance 5e-6) | Pin | scx slice 7 | scx now |
+|---|---|---|---|
+| z = (x-1/2)^4, 0 <= y <= 1 | 2 touches at the line's ends | `DegenerateForm` (both) | `intersect`: `DegenerateForm`; `intersect_sampled`: one tangent curve, side to side, `TangentTrace`, the same bits in either order |
+| z = (x-1/2)^4 + (y-1/2)^4 | nothing | one touch, certified | the same |
+| z = (x-1/2)^2 / 2 | the line, Tangent | the line, `TangentTrace` | the same |
+
+Cost: only where the pair used to be refused. The pin's circle is still used wherever the gap on
+it reaches the tolerance, and the lower damping floor applies only to a solve still converging
+after fifteen steps. The strip takes 0.15 s per order. Because of the lateral jitter (about
+`1e-4`, inside the band), the pin's refinement adds midpoints up to its 12 passes, which gives
+2134 points. The sampled bound is 2.6e-5: the Hermite's middles against the contacts solved
+there, a measure that counts the jitter, so it overstates the distance from the surfaces. All
+`scx-ssi` tests pass unchanged.
+
+Tests: `survey.rs` `a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular`
+is renamed on purpose to `a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled`.
+It keeps the certified refusal's checks and adds the sampled answer in both orders: one branch,
+no touch, `Owed::TangentTrace`, 17 points within `1e-2` of x = 1/2 and `1e-9` of z = 0, y running
+from 0 to 1, and the same bits under a swap. No test is removed.
+
+Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
+(the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
+`flat-contact-misread` updated: scx is right on the line, sampled.
