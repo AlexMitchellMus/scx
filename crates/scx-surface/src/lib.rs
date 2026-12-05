@@ -137,6 +137,7 @@ mod revolution;
 pub mod ruled_strip;
 mod same;
 mod sphere;
+mod spindle;
 pub mod spine_skin;
 mod surface;
 pub mod sweep_along;
@@ -202,10 +203,14 @@ pub use procedural::{
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};
-pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
+pub use recognize::{
+    Candidate, Recognized, RevolvedShape, RuledShape, Rulings, SurfaceShape, Written, candidates,
+    recognize, recognize_written, surface_shape,
+};
 pub use revolution::{Profile, Turned};
 pub use same::same_surface;
 pub use sphere::Sphere;
+pub use spindle::{SpindlePart, TorusPart};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
