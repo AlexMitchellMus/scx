@@ -25791,3 +25791,18 @@ A Boolean that does not finish is the new `LocalError::Boolean(BooleanError)`, i
 A feature given no reach now takes the pin's automatic distance (`extension_distance`, coordinator 12-05): twice the largest side of its loop edges' box. Each neighbour takes it as its reach, but not strictly. It bounds the closures that measure their growth (rings, through `ring_reach`). The others (collapse, corner, band, mouths) do not measure growth yet; they take no reach, as before, rather than being refused `DeleteUnsupported::Reach` as a reach the caller gives would be. Slice 9 makes them measure it (coordinator ruling (b)). `delete_by` takes a `strict` flag: `delete_faces_within` and a feature's own reach are strict.
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
+
+
+## record-small port slice 15 as built (12-05): the reader merges away a short segment
+
+**Ruling (coordinator, 12-05).** `Region` keeps its rule (no segment no longer than the resolution). The readers of a sheet collapse such a segment by merging its two ends, the pin's `short_seg`/`short_runs` rule, so a strip narrower than the resolution reads back within the resolution of the pin's answer; per-segment data goes through scx boolean's piece provenance.
+
+**Built.** `scx_planar::{is_short, without_short, Region::new_collapsing}` (`collapse.rs`): `is_short` is the pin's `short_seg` bound for a `Segment` (a line's end; an arc's end within half a turn, its diameter beyond; a cubic's control points; an ellipse arc or circle never); `without_short` drops each short segment, a chain whole. One thing more than merging the ends: a strip no wider than the resolution, with its short end gone, is two lines a hair apart running back along each other, which `Region` would refuse as touching; where the two lines either side of a removed run are opposite and within `near` of each other, the shorter is dropped and the longer cut where it began (`Sliver`). `scx_boolean::planar::face_region_reading` (so `planar_faces_on`, the planar boolean and sections) and `scx_make::sweep_solid::face_region` read through it.
+
+**Result.** The pin's strip (a 10 x 1 block with a strip `w` wide to y = 30, from every start through intersect and union) reads back for every `w` and tolerance of its test: whole at `10 + 29 w` where the strip is wider than the resolution, and as the block (area 10) where it is not: the sliver is within the resolution of its own side, so no boundary point moves by more than the resolution, and the area by `29 w` at most. The pin keeps the strip's area there; this is more correct than the pin, not a wrong result (coordinator, 12-05): a strip no wider than the resolution is below what the model resolves, every boundary point stays within the resolution, and the area error is bounded by the strip's length times the resolution, which is the tolerance band itself.
+
+**Ledger.** `short_line`, `short_runs` -> replaced; `short_seg` -> ported; `region_loops_with_data`, `sheet_regions_with_data`, `planar_face_regions_with_data` -> replaced (data = provenance).
+
+**Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
+
+**Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
