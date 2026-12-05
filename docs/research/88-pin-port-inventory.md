@@ -35852,6 +35852,22 @@ Removed: none. Sampled: none. Solidcore bugs: none (scx main was wrong on the tw
 
 **Search cost (12-05, second commit).** The first cut of this slice ended the asked search grid at the reach's scale. The pin's `grow_curved` keeps its grid to twice the setbacks (`hi_scale` 2 for a curved corner) and holds every trial at its `most`, so a scale past the reach tries the fill held at the reach. The shorter grid put more bisection probes just under the answer. A fill that fails there runs the pin's degree loop (3 to 9) with each degree's dual QP run to its proof of infeasibility (6-26 s at degree 9), so dd25 cost +107% and dd2758 +73%. `grown_fill` now keeps the pin's grid and tries each set of setbacks once, keyed by its distances: scales held at the same setbacks reuse the first answer. The answers are unchanged. Op cost, instructions:u, one pinned core, branch vs main: box14 175.3G vs 176.1G, box16 182.3G vs 182.5G, dd25 779.6G vs 786.8G, dd2758 1492.5G vs 1541.3G, dd278 837.1G vs 1521.8G, auto 2188.9G vs 2183.6G (+0.2%). A failed fill is still the pin's whole degree loop. An early proof of failure across degrees would be new design, beyond the pin.
 
+## STEP assembly port slice 11 as built (12-05): slit edges of any curve kind
+
+Branch `area-step-asm3-3` (step-asm3).
+
+**The gap.** The pin's `meridian_slit`, `torus_slit` and `seated` read any curve kind, 16 samples an edge. scx read circles only, in closed form, so a slit written as a plain (non-rational) B-spline on its seam line waited `Seamless`. Rational circular arcs were already circles when read (PF1123).
+
+**The change (`scx_step::assemble::seam::slit`).** A circle edge is still compared in closed form (`Ring::holds`). Any other curve must lie on the seam line's circle within the allowance by the certified one-sided distance from the edge to it (`scx_surface::curve_curve_gap`, `Aim::Against(allowance)`, charged to the build's budget). On a sphere the circle is the half meridian through the edge's middle, run pole to pole, so a curve that crosses a pole onto the other half is off it (the closed form's "no pole inside its arc"). On a torus it is the tube or ring circle through the slit's start. In `seated` it is the great circle through the centre, the first edge's start and middle. A distance that does not decide is not on the line, and the slit waits `Seamless`. Certified, not sampled: no Owed tag.
+
+**Tests.**
+- New (`tp_step`): `a_slit_written_as_a_plain_spline_on_its_seam_line_bounds_its_whole_closed_surface`. Each slit is written as a cubic B-spline of 16 Bezier steps (within 1e-10 of the circle; the reader keeps it a spline). Cases: an arc round a ring torus's tube, an arc round its top, part of a sphere's meridian, a meridian to its pole, and a great circle off the meridians (seated). Both face senses, closed-form volumes, no findings. Before, each waited `Seamless`.
+- `slit_face_as` takes `Arc { Circle, Rational, Cubic }` in place of a bool.
+- Removed: none.
+
+**Left.** A slit along a meridian across a sphere's pole, seated, fails `loop_open_in_uv` (0.5 apart after use 3), for a circle and a rational arc too. That predates this slice and is not in `slit.rs`; it is reported for a PF row. Revolutions and NURBS surfaces closed at both poles (`closed_at_poles`, `on_meridian`) are not this slice's.
+
+Sampled: none. Solidcore bugs: none.
 ## blend reach 2 slice 1 as built (12-05): a turn's deeper round cut by a curved side face (PF1172)
 
 **Case.** The pin's `double_d_prism` asked at the named setback (`rail_reach.rs` `asked_growth_within_an_arc_rail_reach_names_the_setback_that_builds`): at the far mitre `W` the arc's round (radius 2, a torus) and the far flat's top round (2.5, a cylinder) turn on the top plane, and their side rails reach the sharp upright edge 0.5 apart. The deeper far round runs on past the shallower one and is cut by that round's side face, the R=30 cylinder. The pin builds this (`calc_nx2_vert_fillet_x_fillet_with_context` with its `FilletXSideFace` edge, cut by `calc_fillet_int_side_face`, which marches any side face). It gets 16 F 39 E 25 V. scx refused `CornerSolve Apart { gap 0.5 }`: `turn::runs_on` took only a plane side face, so neither order closed.
