@@ -391,6 +391,58 @@ fn zero_scale_and_identity_keep_the_cylinder() {
     assert!((vol(&out) - core::f64::consts::PI * 36.0).abs() <= 1e-9);
 }
 
+/// The map of an identical base and control (two copies of the flat sheet `[0, 10]^2`)
+/// projected along +z, and the cylinder of radius 2 and height 4 about `(x, 5)`.
+fn directional_identity(x: f64) -> (SurfaceMorph, Brep) {
+    let doc = Document::default();
+    let along = Projection::Along {
+        direction: direction(Vec3::new(0.0, 0.0, 1.0)).unwrap(),
+        within: mm(1e-6),
+    };
+    let (b, bf) = sheet(flat(10.0));
+    let (b2, bf2) = sheet(flat(10.0));
+    let same = map(
+        Reference::of_face(&b, bf).unwrap(),
+        Reference::of_face(&b2, bf2).unwrap(),
+        along,
+        Carry::NormalToNormal,
+        1.0,
+    );
+    let frame = Frame::new(
+        Point3::new(x, 5.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    (
+        same,
+        made::cylinder(&frame, mm(2.0), mm(4.0), &doc).unwrap().body,
+    )
+}
+
+/// An identical base and control under a direction (the pin's `exact_rigid_matrix` with a
+/// directional projection): every point of the body's box is proved to project onto the
+/// base, so the body is the identity image, its exact wall and vertices kept.
+#[test]
+fn directional_identity_keeps_the_cylinder() {
+    let (same, inside) = directional_identity(5.0);
+    let out = run(&inside, &same, Faces::All, 1e-2).unwrap();
+    assert!(kinds(&out).contains(&"cylinder"));
+    assert_eq!(points(&out), points(&inside));
+    assert!((vol(&out) - core::f64::consts::PI * 16.0).abs() <= 1e-9);
+}
+
+/// The same map on a cylinder reaching past the base's side: no identity, and its points
+/// that miss the base refuse.
+#[test]
+fn directional_identity_needs_the_body_over_the_base() {
+    let (same, past) = directional_identity(8.5);
+    assert_eq!(
+        run(&past, &same, Faces::All, 1e-2).err(),
+        Some(MorphError::Refused(MorphRefusal::Miss))
+    );
+}
+
 /// The pin's `directional_projection_rejects_misses_and_accepts_tiny_scale_directions`.
 #[test]
 fn direction_hits_and_misses() {

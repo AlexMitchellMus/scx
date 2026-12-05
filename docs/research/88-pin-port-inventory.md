@@ -33669,6 +33669,23 @@ sampled: none. solidcore bugs: none.
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
 
 
+### surface leftovers port slice 1 as built (12-05): the morph's directional identity; surface leftover re-maps
+
+**What the pin does.** `SurfaceToSurfaceMap::exact_rigid_matrix` returns the identity for an identical base and control under a directional projection when `enclose_box` encloses the map over the whole body box (every point of the box projects onto the base). The body then comes back as an exact copy, with its analytic kinds kept.
+
+**What scx does now.** `scx_deform::SurfaceMorph::rigid` takes that identity where `enclose_point` over the body box (lifted to intervals) is `Some`, the same proof the morph's cell certificates use. Otherwise it falls through to the plane-to-plane motions and the general refit, unchanged. `rigid` now takes the budget and stop and returns `Result`; its only caller is `morph`. Under the nearest point, scx takes the identity without the pin's enclosure of the base normal over its domain: with base and control the same, every image is the point itself wherever the map is defined.
+
+**Re-maps (ledger only).**
+- `boundary_start_points`: replaced. Its breaks are `Search::breaks` (PF694); an interval on an iso line is `pcurve::nurbs_iso`; the march start points, seam jumps and singular step-offs feed the pin's march, which scx replaces with the closed-form drop and `fit_pcurve`.
+- `cone::p3::section_touching_a_rim`: replaced. scx builds every inside-rim cut of the pin's #24264 sweeps without the one-hyperbola section (the scx-make `revolve_sheet_tp` rim tests, boolean slice 6). The outside-rim slivers refuse `ThinnerThanResolution` under PF506.
+- `resolves_its_vertex`: not needed (it checks only that hyperbola).
+- `ray_meets_triangle_bounds`: not needed (no caller but its own unit test).
+- `points_along_segment`: stays not-ported, deferred as app-level (its one caller is the app's emboss `join_touching`).
+
+**Tests.**
+- scx-deform `directional_identity_keeps_the_cylinder`: a cylinder (radius 2, on `[3, 7]^2` of the `[0, 10]^2` sheet) over two copies of a flat sheet along +z keeps its exact wall, vertices and volume. Before this slice it was refit. A box over `[2, 8]^2` of the same sheet is not proved: the Krawczyk foot does not close over that wide a box, so such a body is refit as before. Widening it belongs to the morph's enclosure, not this row.
+- scx-deform `directional_identity_needs_the_body_over_the_base`: a cylinder reaching past the sheet's side refuses `Miss`.
+- Defeature replay `an_extension_by_whole_mirrors_has_no_sliver_span` stays unsupported. The converted `defeature_extrusion` record does not keep the pin's surface-of-extrusion kind. Four of its nets are straight along one axis, but the pin counts two extrusions, so the replay cannot pick the pin's faces. It needs the record to carry the kind (pf2's records).
 ## boolean port slice 4 as built (12-05): PF1074, a small-angle crossing within reach on both sides
 
 The pin's WR-614 hole/notch case (`wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, #15718): a wider box A with a hole or a notch in its face y = 20, and a box B turned 0.1 rad whose face crosses y = 20 5e-5 before the hole's edge. On main, all three operations were `Defect(Trace)`.
@@ -33747,3 +33764,37 @@ Sampled: none. Solidcore bugs: none.
 
 - **Tests.** New `enclose::tests::a_short_sides_length_reads_only_its_own_span`, the pin's `short_side_length_uses_only_active_control_points`. Both weightings, both sides: the bound holds the true length and is at most 3e-6. A join crossing into the long span holds its true length. The pin's out-of-domain case (`None`) has no counterpart: `image_length` has no side path of its own to decline. Removed: none.
 - Sampled: none. Solidcore bugs: none.
+## offset-exec3 port slice 1 as built (12-05): PF718, a spline sheet's rim off its iso lines
+
+Branch `area-offset-exec3-1`. `thicken` refused `SheetWhy::Edge` for a rim of a spline face whose pcurve is not an axis-parallel line. The pin rules a wall between the edge use and its offset edge use (`build_side_wall_of_edgeuse_with`, `create_edge_edge_blend` kind 0), the offset edge lying on the offset surface through the pcurve, which `replace_implicit_offsets` then swaps for the fitted net.
+
+**Route.** An edge's place on its spline face is now `spline_rim::Place`: an iso line (as before, the net's iso curve, exact) or its pcurve. Off the iso lines, the image is `t -> N(p(t))`, the net at the source's pcurve on the edge's own parameter (net and source share uv, so the offset face keeps the source's pcurve). The route is decided once from the degrees (`spline_rim::image`):
+
+- **exact** where the pcurve is a line and the net polynomial, `p_u + p_v <= MAX_DEGREE` and the line crosses at most `MAX_CUTS - 2` knots: the net restricted to the line in closed form (`scx_nurbs_surface::parameter_line::extract`), mapped onto the edge's interval. No gap is recorded.
+- **fitted** otherwise (a NURBS pcurve, or a rational net): the cubic of `scx_nurbs::fit::fit_within_by`, each span's gap `|N(p(t)) - C(t)|` proved within the net's aim (the resolution's approximation tolerance) by `scx_surface::pcurve_edge_gap` (the closed form of `gap::compose` on a NURBS surface). A round with a span seen past the aim at 16 interior points is not certified (bounds infinite, the trait allows it; the samples only rank, never accept). The fit's bound is recorded on the use of the new layer's face (`Claim::PcurveOnSurface`, `Certified`), as the offset sheets' rails do. A search ending past the aim refuses (`SheetWhy::Edge`), never recorded.
+
+The wall is `spline_rim::plane` where the rim and its normals (now read at `Place::uv`) lie in one plane, else `spline_rim::ruled` between the rim and its image, unchanged. A smooth edge or seam off the iso lines still refuses (`SheetWhy::Edge`): its image would lie on one face's net only (test gap).
+
+| pin | scx |
+|---|---|
+| `p1::OffsetExecutive::build_side_wall_of_edgeuse_with` | `scx_offset::spline_rim::ruled` with `Place` images (whole for rims; smooth/seam edges off iso lines refuse) |
+| `p1::OffsetExecutive::replace_implicit_offsets` | `scx_offset::spline_rim::net_of` + `Place::image` (whole) |
+
+**Tests** (`scx-offset` `thicken_off_iso`, new). A bicubic hill `z = f(x, y)` over 10 x 10 (`x = 10u`, `y = 10v`):
+- trimmed to the uv quadrilateral (0,0), (1,0), (1,1/4), (0,3/4), the diagonal's pcurve a line (exact route);
+- the same with the diagonal's pcurve stated as a cubic B-spline (fit route; exactly one use records a bound);
+- the whole hill trimmed by the plane `x + 2y = 12` with `scx_boolean::trim` (the boolean's pcurve is a cubic of 103 control points; fit route).
+Each is thickened 0.5 out and in, is a solid with 6 faces, and its volume is within 6e-5 of the Steiner integral `t - t^2 H + t^3 K / 3` over the trimmed uv region by 5-point Gauss quadrature on the source surface (16 x 16 cells, agrees with 8 x 8 to 1e-9 relative). Measured differences 1.0e-5 to 1.3e-5 (about 2.3e-7 per unit area, inside the net's aim). No test removed. No pin test covers a spline rim off its iso lines (the pin's thicken tests with B-spline rims, e.g. `issue_2611_thicken_arc_trim`, are on a cylinder, a closed form here).
+
+sampled: none. solidcore bugs: none.
+
+**Cost** (`instructions:u`, best of 3, one pinned core, whole test incl. the sheet, `scx_check` and a 1e-10 volume; debug test build). These cases refused before (`SheetWhy::Edge`), so main has no figure; no difftest corpus reaches a spline thicken (the offset replays thicken planar plates only), so case-cost was not run. The pin's op was not measured: the pin cases are recorded bodies and no recorded case thickens a spline sheet off its iso lines; a pin probe needs a new recorded case (open).
+
+| test (`thicken_off_iso::`) | branch |
+|---|---|
+| `a_hill_trimmed_on_a_diagonal_thickens_out_and_in` (exact route, degree-6 rims) | 6023.6M |
+| `a_hill_trimmed_on_a_spline_pcurve_thickens_out_and_in` (fit route) | 3360.3M |
+| `a_hill_cut_by_a_plane_thickens_out_and_in` (fit route) | 3344.5M |
+| reference: `thicken_spline::a_saddle_thickens_between_ruled_walls` (unchanged route) | 23081.0M |
+
+The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
