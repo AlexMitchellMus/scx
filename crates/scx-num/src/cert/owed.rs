@@ -69,4 +69,5 @@ owed_kinds! {
     NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing";
     ReachSampled = 136, "reach_sampled", "solidcore::offset::offset_executive::reach::local_extension_reach";
     RunAlongSampled = 135, "run_along_sampled", "solidcore::intersect::curve_class::p7::CurveClassification::classify_face_interval";
+    FittedForm = 137, "fitted_form", "solidcore_ssi::patches::algebraic::Algebraic::of";
 }

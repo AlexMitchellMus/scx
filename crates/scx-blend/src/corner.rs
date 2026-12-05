@@ -999,6 +999,16 @@ fn chord_corner(
         && crate::turn::stepped(body, plan, corner)
     {
         CornerRoute::Built(event)
+    } else if event == CornerEvent::Apex
+        && !law
+        && curved()
+        && blended.len() == 3
+        && corner.others().is_empty()
+    {
+        // three chamfers of one convexity at a vertex of three edges, a support curved (the
+        // pin's bevel N x N corner, `calc_fillet_int_2_fillets`): they meet on their sections
+        // from each support's crossing ([`crate::turn::curved_apex`])
+        CornerRoute::Built(event)
     } else if event == CornerEvent::Setback
         || law
         || corner.others().len() != sharp
@@ -1828,7 +1838,7 @@ fn solve3([c0, c1, c2]: [Vec3; 3], rhs: Vec3) -> Option<Vec3> {
 }
 
 /// The solution of `n_i · y = rhs_i` for the rows `n`; `None` where they are dependent.
-fn solve3_rows([n0, n1, n2]: [Vec3; 3], rhs: Vec3) -> Option<Vec3> {
+pub(crate) fn solve3_rows([n0, n1, n2]: [Vec3; 3], rhs: Vec3) -> Option<Vec3> {
     let d = n0.dot(n1.cross(n2));
     if !(d.abs() > 1e-12) {
         return None;
@@ -4141,6 +4151,16 @@ pub(crate) fn cylinder_cut(cyl: &scx_surface::Cylinder, plane: &Plane) -> Option
 }
 
 /// The plane of a chord's or a chamfer's face, as a point on it and its unit normal.
+/// Whether every face that ends at corner `v` is a plane chamfer ([`apex`]'s faces; else
+/// [`crate::turn::curved_apex`]'s).
+pub(crate) fn plane_chamfers(all: &[Vec<BlendFace>], v: VertexId) -> bool {
+    ends_at(all, v).iter().all(|x| {
+        all.get(x.0)
+            .and_then(|f| f.get(x.1))
+            .is_some_and(|f| plane_of(f).is_some())
+    })
+}
+
 fn plane_of(f: &BlendFace) -> Option<(Point3, Vec3)> {
     match f.exact {
         Some(ExactRound::Plane(p)) => Some((p.frame().origin(), p.frame().z().as_vec())),
