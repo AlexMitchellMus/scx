@@ -45,6 +45,7 @@ mod error;
 mod extend;
 mod fans;
 mod feet;
+mod junction;
 mod loops;
 mod motion;
 mod part;
@@ -81,6 +82,7 @@ pub use extend::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, extend_sheet, mate_sheet_edge,
 };
 pub use fans::{FanRefusal, FanUnsupported, FansSplit, join_vertex_fans, split_vertex_fans};
+pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use motion::{Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, move_faces};
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,

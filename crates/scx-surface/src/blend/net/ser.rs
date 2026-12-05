@@ -69,6 +69,22 @@ impl Ser {
         self
     }
 
+    /// The series of the derivative along `sigma`: coefficient `k` is `(k + 1)` times the
+    /// series' coefficient `k + 1`, so it holds one coefficient fewer (the touch circle's
+    /// `m'`, row `PF1092`: the pin takes the centre one order more for it).
+    pub(super) fn derivative(self) -> Self {
+        let mut c = [zero(); K];
+        let n = self.n.saturating_sub(1).max(1);
+        for (k, x) in c.iter_mut().enumerate().take(n) {
+            *x = if k + 1 < self.n {
+                Ivl::from((k + 1) as f64) * self.c.get(k + 1).copied().unwrap_or_else(zero)
+            } else {
+                Ivl::whole()
+            };
+        }
+        Self { c, n }
+    }
+
     /// The coefficient `k`: the whole line past those held.
     pub(super) fn at(&self, k: usize) -> Ivl {
         if k < self.n {

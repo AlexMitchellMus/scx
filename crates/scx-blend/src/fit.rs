@@ -440,6 +440,115 @@ pub(crate) fn largest_size_on_its_faces(
     Ok(found)
 }
 
+/// One of the two constant balls [`corner_leaves_face`] reads: its blended edge and its ball.
+pub(crate) struct Round<'a> {
+    /// The blended edge.
+    pub(crate) edge: EdgeId,
+    /// The ball rolled on it.
+    pub(crate) ball: Ball<'a>,
+}
+
+/// The pin's `corner_leaves_face` (`fit_size.rs`, #20314): the radius at which the corner of
+/// two constant balls `a` and `b` that roll on one face, meeting at `corner`, leaves that
+/// face: the ball of that radius touching the face at a point of its boundary (an edge not at
+/// the corner, nor blended) and the other face of each ([`ball_through`] of each through that
+/// point, equal there), the least over the boundary, with the face and the point. It is the
+/// corner's own contact with the face, placed on the face's boundary;
+/// [`largest_size_on_its_faces`] sizes each rail alone and skips the side edges at its ends,
+/// which this contact runs onto. Each boundary edge is read at [`STEPS`] stations, and each
+/// change of sign of the two radii's difference bisected [`BISECTIONS`] times (the pin's
+/// counts; sampled, as every fit here, [`FIT_BASIS`]). `None` where the two do not share a
+/// face, or no boundary point holds the two balls as one. The search runs to twice `radius`,
+/// the blends' own, as for a rail alone.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(crate) fn corner_leaves_face(
+    body: &Brep,
+    a: &Round<'_>,
+    b: &Round<'_>,
+    corner: VertexId,
+    radius: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, FitSite)>, InsertError> {
+    let shared = a.ball.faces.iter().enumerate().find_map(|(ra, f)| {
+        let rb = b.ball.faces.iter().position(|g| g == f)?;
+        Some((*f, ra, rb))
+    });
+    let Some((face, ra, rb)) = shared else {
+        return Ok(None);
+    };
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let max = 2.0 * radius;
+    let blended = [a.edge, b.edge];
+    let mut found: Option<(f64, Point3)> = None;
+    let mut seen: Vec<EdgeId> = Vec::new();
+    for u in f.uses() {
+        let e = u.edge();
+        if blended.contains(&e.id()) || seen.contains(&e.id()) {
+            continue;
+        }
+        seen.push(e.id());
+        if e.start().id() == corner || e.end().id() == corner {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |s: f64| {
+            curve.point(interval.min() + (interval.max() - interval.min()) * s.clamp(0.0, 1.0))
+        };
+        // the two balls through the boundary point at s: their radii's difference and mean
+        let gap = |s: f64, budget: &mut Budget| -> Result<Option<(f64, f64)>, InsertError> {
+            let q = at(s);
+            let x = ball_through(&a.ball, ra, q, max, [1.0, 1.0], budget, stop)?;
+            let y = ball_through(&b.ball, rb, q, max, [1.0, 1.0], budget, stop)?;
+            Ok(x.zip(y)
+                .map(|(x, y)| (x.rho - y.rho, 0.5 * (x.rho + y.rho))))
+        };
+        let mut previous: Option<(f64, f64)> = None;
+        for j in 0..=STEPS {
+            #[allow(clippy::cast_precision_loss)] // j <= STEPS, exact
+            let s = j as f64 / STEPS as f64;
+            let here = gap(s, budget)?.map(|(d, _)| (s, d));
+            if let (Some((s0, d0)), Some((s1, d1))) = (previous, here)
+                && (d0 == 0.0 || d0.signum() != d1.signum())
+            {
+                // bisect the change of sign: there the two balls are one
+                let (mut lo, mut hi, mut dlo) = (s0, s1, d0);
+                let mut rho = None;
+                for _ in 0..BISECTIONS {
+                    let mid = 0.5 * (lo + hi);
+                    let Some((d, mean)) = gap(mid, budget)? else {
+                        break;
+                    };
+                    rho = Some((mean, at(mid)));
+                    if d == 0.0 {
+                        break;
+                    }
+                    if d.signum() == dlo.signum() {
+                        lo = mid;
+                        dlo = d;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                if let Some((rho, q)) = rho
+                    && found.is_none_or(|(r, _)| rho < r)
+                {
+                    found = Some((rho, q));
+                }
+            }
+            previous = here;
+        }
+    }
+    Ok(found.map(|(rho, q)| (rho, FitSite { face, at: Some(q) })))
+}
+
 /// Whether edge `e` is smooth at a ball of `radius` (the pin's
 /// `test_manifold_tangent_rollover`, scx's [`crate::plan::character`]); a stop or a spent
 /// budget is the error, and an edge that does not read is not smooth.

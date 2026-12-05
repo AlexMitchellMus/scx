@@ -12,8 +12,9 @@ use core::fmt;
 use scx_brep::{EdgeId, Entity, FaceId, FinishCause, GeometryCause, PcurveWriteError, VertexId};
 use scx_check::Finding;
 use scx_make::PatchError;
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::error::ErrorKind;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_surface::{Bracket, GapError, SurfaceError};
 
 /// Why a repair did not finish.
@@ -57,12 +58,19 @@ pub enum RepairCause {
     /// A heal item cannot be done.
     Heal(HealCause),
     /// A sew's or a hold's gap is not finite, not above zero, or not below `limit` (the ratio limit:
-    /// an accuracy that large is a finding of the check's).
+    /// an accuracy that large is a finding of the check's). The resolution belongs to the
+    /// document, so an operation never coarsens it; for a finite gap at or past the limit,
+    /// `zone` is a resolution under which it is below the limit: the caller moves the body
+    /// there ([`scx_stitch::rebase`]) and runs again in a document of that resolution (the
+    /// pin raises the body's tolerance itself, `cover_widest_tolerance`, #24219).
     Gap {
         /// The gap given.
         gap: Length,
         /// The ratio limit.
         limit: Length,
+        /// A resolution whose ratio limit is past `gap` ([`RepairCause::gap`]); `None` for a
+        /// gap not finite, not above zero or below the limit.
+        zone: Option<Resolution>,
     },
     /// A sew item: a pair of open edges not sewn.
     Sew(SewCause),
@@ -793,7 +801,23 @@ impl HealCause {
     }
 }
 
+/// The room above a gap's thousandth that [`RepairCause::Gap`]'s `zone` takes: the pin's
+/// `cover_widest_tolerance` (`widest * 1.01 / LARGE_SMALL_SIZE_RATIO`, "1 % room").
+const ZONE_ROOM: f64 = 1.01;
+
 impl RepairCause {
+    /// [`RepairCause::Gap`] for `gap` against the ratio limit `limit`, with the resolution
+    /// that takes it: the gap's [`MAX_ACCURACY_RATIO`]th with the pin's 1 % room, where the
+    /// gap is finite and at or past the limit; `None` otherwise.
+    #[must_use]
+    pub fn gap(gap: Length, limit: Length) -> Self {
+        let g = gap.mm();
+        let zone = (g.is_finite() && g >= limit.mm())
+            .then(|| Resolution::new(Length::from_mm(g * ZONE_ROOM / MAX_ACCURACY_RATIO)))
+            .flatten();
+        Self::Gap { gap, limit, zone }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -973,12 +997,18 @@ impl fmt::Display for RepairCause {
             Self::Rebuild(c) => c.fmt(f),
             Self::Centre(c) => c.fmt(f),
             Self::Hold(c) => c.fmt(f),
-            Self::Gap { gap, limit } => write!(
-                f,
-                "a gap of {:e} mm is not above zero and below {:e} mm",
-                gap.mm(),
-                limit.mm()
-            ),
+            Self::Gap { gap, limit, zone } => {
+                write!(
+                    f,
+                    "a gap of {:e} mm is not above zero and below {:e} mm",
+                    gap.mm(),
+                    limit.mm()
+                )?;
+                match zone {
+                    Some(z) => write!(f, "; a resolution of {:e} mm takes it", z.zone().mm()),
+                    None => Ok(()),
+                }
+            }
             Self::Sew(c) => c.fmt(f),
             Self::Stitch(e) => e.fmt(f),
             Self::NothingToRepair => f.write_str("no step found anything to repair"),

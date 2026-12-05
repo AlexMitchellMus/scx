@@ -33,7 +33,8 @@
 //!   turn (`unturned`, BO24). A loop on a NURBS net that lies on one copy of it is written on
 //!   the net's own (`onto_own_copy`).
 //! - **Poles.** A collapsed edge whose vertex is a pole of the surface (a sphere's two, a
-//!   cone's apex, a horn torus's touch on its axis) gets the segment along `u` at the pole's `v` from where the loop
+//!   cone's apex, a horn torus's touch on its axis, a revolution's generator end on its axis)
+//!   gets the segment along `u` at the pole's `v` from where the loop
 //!   arrives to where it leaves, over `[0, 1]`, in the direction that keeps the face on
 //!   the left: toward `-u` when the face lies below the `v` the loop arrives at, `+u` above. Its length
 //!   is moved by whole periods into `(0, period]`, a zero gap being a whole turn. A pcurve
@@ -64,9 +65,9 @@ use scx_nurbs::fit::FitError;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Standing, Surface,
-    pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_off_plane, spline_pcurve,
-    standing_of,
+    Aim, Bracket, Definition, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short,
+    Standing, Surface, pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_off_plane,
+    spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -1473,6 +1474,13 @@ fn poles(surface: &Surface) -> [Option<Pole>; 2] {
         Surface::Sphere(s) => s.poles().map(Some),
         Surface::Cone(c) => [Some(c.pole()), None],
         Surface::Torus(t) => [t.pole(), None],
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => {
+                let ps = r.poles();
+                [ps.first().copied(), ps.get(1).copied()]
+            }
+            _ => [None, None],
+        },
         _ => [None, None],
     }
 }

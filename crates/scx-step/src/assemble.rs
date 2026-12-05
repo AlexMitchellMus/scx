@@ -70,7 +70,8 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
-    Aim, Bracket, GapError, PcurveError, Surface, pcurve_edge_gap, pcurve_of, vertex_curve_gap,
+    Aim, Bracket, Definition, GapError, PcurveError, Surface, pcurve_edge_gap, pcurve_of,
+    vertex_curve_gap,
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
@@ -1261,6 +1262,10 @@ impl<'a> Assembler<'a> {
             Surface::Cone(c) => vec![c.pole().point],
             Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
             Surface::Nurbs(n) => net_poles(n, doc.resolution().zone().mm()),
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Revolution(r) => r.poles().iter().map(|p| p.point).collect(),
+                _ => return None,
+            },
             _ => return None,
         };
         let uses = face.loops.get(lp)?;

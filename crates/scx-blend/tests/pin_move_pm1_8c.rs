@@ -962,9 +962,11 @@ fn a_pocket_floor_with_rounded_corners_is_rounded_as_before() {
 
 /// PF1104: the stair's 3x2 corner (both rounds asked in one call) is the pin's three-sided
 /// patch: the pin's ribs (the concave one through the pin's stations exactly), its point
-/// side at fv0 = (0, 0, 1), within the pin's volume (3000.001720614087) to 2e-3. The pin
-/// reaches 0.03 and 0.05 degrees on the seams only after WR-547 refines and projects its
-/// patch (PF1119); the bare patch's seam angles are held to what it reaches now.
+/// side at fv0 = (0, 0, 1), within the pin's volume (3000.001720614087) to 2e-3. As the
+/// pin's WR-547 (PF1119) the patch is refined and its side rows projected into the sides'
+/// tangent planes until every side reads within the seam check's 0.5 degrees (32 spans
+/// here): read at 65 stations the seams turn by under 0.1 degrees (the bare patch: 15, 11
+/// and 35).
 #[test]
 fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
     use scx_nurbs::Approach;
@@ -999,8 +1001,8 @@ fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
     };
     let h = core::f64::consts::FRAC_1_SQRT_2;
     let mut worst = [0.0_f64; 3];
-    for i in 0..=8 {
-        let t = f64::from(i) / 8.0;
+    for i in 0..=64 {
+        let t = f64::from(i) / 64.0;
         // the concave rib (u = 0) from fv1 to fv0: the section arc's rational quadratic,
         // its middle control (0.5, 0, 0) at weight 1/sqrt 2
         let bz = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * h, t * t];
@@ -1030,7 +1032,7 @@ fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
     }
     // convex seam, concave seam, wall line (degrees)
     assert!(
-        worst[0] < 15.5 && worst[1] < 10.6 && worst[2] < 35.5,
+        worst[0] < 0.1 && worst[1] < 0.07 && worst[2] < 0.12,
         "{worst:?}"
     );
 }

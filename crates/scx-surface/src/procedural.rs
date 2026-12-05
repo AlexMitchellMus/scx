@@ -82,6 +82,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
+use crate::Pole;
 use crate::approximate::{ApproximateError, Ended};
 use crate::blend::NetError;
 use crate::edit::{UvMap, similar};
@@ -857,6 +858,26 @@ impl Revolution {
         self.profile.generator()
     }
 
+    /// The poles: each end of the generator's range whose point lies on the axis, within
+    /// `1e-9 (1 + |d|)` of it for its distance `|d|` from the axis's origin (solidcore's
+    /// `axis` of a placed revolution); the pole is that point's foot on the axis, where the
+    /// line of `u` at that `v` collapses. Lowest `v` first.
+    #[must_use]
+    pub fn poles(&self) -> Vec<Pole> {
+        let range = self.profile.range;
+        [range.min(), range.max()]
+            .into_iter()
+            .filter_map(|v| {
+                let d = self.profile.point(v, v) - self.origin;
+                let h = d.dot(self.axis.as_vec());
+                (self.radial(d).length() <= 1e-9 * (1.0 + d.length())).then_some(Pole {
+                    v,
+                    point: self.origin + self.axis.as_vec() * h,
+                })
+            })
+            .collect()
+    }
+
     /// The part of `w` square to the axis.
     fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
         let z = self.axis.as_vec().map(T::lift);
@@ -870,6 +891,14 @@ impl Revolution {
         let z = self.axis.as_vec().map(T::lift);
         let r = self.radial(g - self.origin.map(T::lift));
         g + r * (c - T::lift(1.0)) + z.cross(r) * s
+    }
+
+    /// The generator's point `g` turned to the surface's `u`, on the quarter arc of the turn
+    /// that holds `near_u`: `S(u, v)` for `g = G(v)` in any [`Ring`] (an enclosure carrying
+    /// partials turns them with it).
+    pub(crate) fn turned<T: Ring>(&self, u: T, near_u: f64, g: Point3<T>) -> Point3<T> {
+        let (c, s) = TURN.cos_sin(u, TURN.piece(near_u, Approach::Above));
+        self.at(c, s, g)
     }
 }
 
@@ -1404,10 +1433,7 @@ pub(crate) enum ClosedForm<'a> {
 impl ClosedForm<'_> {
     pub(crate) fn eval<T: Ring>(&self, u: T, v: T, near: Point2) -> Point3<T> {
         match *self {
-            Self::Revolution(r, shape) => {
-                let (c, s) = TURN.cos_sin(u, TURN.piece(near.x, Approach::Above));
-                r.at(c, s, shape.point(v, near.y))
-            }
+            Self::Revolution(r, shape) => r.turned(u, near.x, shape.point(v, near.y)),
             Self::Extrusion(e, shape) => e.at(v, shape.point(u, near.x)),
         }
     }
@@ -1437,7 +1463,8 @@ impl Procedural {
                 net,
                 bound,
                 ended,
-            });
+            }
+            .with_net_periods());
         }
         if let Definition::DraftWall(w) = &def {
             let (net, bound, ended) = draft::fit(w)?;
@@ -1446,7 +1473,8 @@ impl Procedural {
                 net,
                 bound,
                 ended,
-            });
+            }
+            .with_net_periods());
         }
         let (net, bound) = build(&def, None, None)?;
         // A blend's unproven span has no `Ended` of its own: its cause is
@@ -1469,7 +1497,31 @@ impl Procedural {
             net,
             bound,
             ended,
-        })
+        }
+        .with_net_periods())
+    }
+
+    /// The surface with its net's period recorded along each axis where the definition's
+    /// domain is periodic, the net's domain is exactly one period long there, and
+    /// [`NurbsSurface::with_period`] proves the net closes across its ends (PF1158). Elsewhere
+    /// the net keeps what it had: a fit over part of a turn, or a net whose ends do not meet
+    /// to the rounding scale, has no period. Then a query past the net's cut reads the net's
+    /// copies a period on, as it reads the definition's.
+    fn with_net_periods(mut self) -> Self {
+        let domain = self.domain();
+        let net_box = self.net.domain();
+        for (axis, own, len) in [
+            (ParamAxis::U, domain.u, net_box.max().x - net_box.min().x),
+            (ParamAxis::V, domain.v, net_box.max().y - net_box.min().y),
+        ] {
+            if self.net.period(axis).is_none()
+                && own.period() == Some(len)
+                && let Ok(net) = self.net.clone().with_period(axis)
+            {
+                self.net = net;
+            }
+        }
+        self
     }
 
     /// Whether the net's bound is certified within its aim: always for a net built in
@@ -3242,6 +3294,45 @@ mod tests {
         // Only `v`: no joint.
         let (_, joints) = extended(&s, boxed(0.0, -3.0, 1.0, 2.0));
         assert!(joints.is_empty());
+    }
+
+    /// PF1158: a net records its period only along a direction where the definition's domain
+    /// is periodic and the net, one period long there, closes: a revolution's turn (`u`), and a
+    /// whole-turn conic generator's `v` (revolved) or `u` (extruded); part of a turn of the conic
+    /// has no period there, and an extrusion's `v` none.
+    #[test]
+    fn a_net_has_its_definitions_period_where_it_closes() {
+        let c = cone();
+        assert_eq!(c.net().period(ParamAxis::U), Some(1.0));
+        assert_eq!(c.net().period(ParamAxis::V), None);
+        let f = Frame::new(
+            Point3::new(4.0, 1.0, 2.0),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let circle = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Reversed).unwrap());
+        let whole = rev(&circle, ext(0.0, core::f64::consts::TAU));
+        assert_eq!(whole.domain().v.period(), Some(1.0));
+        assert_eq!(whole.net().period(ParamAxis::U), Some(1.0));
+        assert_eq!(whole.net().period(ParamAxis::V), Some(1.0));
+        let part = rev(&circle, ext(-FRAC_PI_2, core::f64::consts::PI));
+        assert_eq!(part.net().period(ParamAxis::U), Some(1.0));
+        assert_eq!(part.net().period(ParamAxis::V), None);
+        let along = Vec3::new(0.5, 0.0, 4.0);
+        let tube = |range| {
+            Procedural::new(Extrusion::new(&circle, range, along, ext(0.0, 2.0)).unwrap()).unwrap()
+        };
+        let e = tube(ext(0.0, core::f64::consts::TAU));
+        assert_eq!(e.net().period(ParamAxis::U), Some(1.0));
+        assert_eq!(e.net().period(ParamAxis::V), None);
+        let e = tube(ext(0.0, core::f64::consts::PI));
+        assert_eq!(e.net().period(ParamAxis::U), None);
+        // Past the cut the net reads its copy, the definition a turn back.
+        let net_at =
+            |uv: Point2| Point3::from_array(whole.net().point([uv.x, uv.y], ABOVE).unwrap());
+        let (on, back) = (Point2::new(1.15, 0.3), Point2::new(0.15, 0.3));
+        assert!(near(net_at(on), whole.point(back), 1e-12));
     }
 
     /// A conic generator goes out to whole quarter arcs (here a whole turn, so periodic), the

@@ -25,8 +25,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
-    Section, Side, Size as DefSize, Station, Support, TangentClose, rail_curve_closed,
+    Blend, BlendError, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
+    RailKnot, RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose,
+    rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -1834,6 +1835,15 @@ fn run<R: Reach>(
     let mut size = at.size;
     let mut seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
+    // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
+    // pin's `BallsFold`), decided from the law and the supports before any trace
+    if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
+        && let Some(radius) = seed_blend.balls_fold(over, stop)?
+    {
+        return Err(TraceError::Blend {
+            cause: BlendError::BallsFold { radius },
+        });
+    }
     // the true chamfer's offsets hold along the edge only in a class that keeps the section
     // rigid (crate::angle)
     if true_feet.is_some() && seed_blend.exact().is_none() {
@@ -2051,7 +2061,16 @@ fn run<R: Reach>(
     // the run on the centre curve's spine; `None` where no such spine is built. Started on it
     // (`lims` none, row `PF1087`), the spine is the centre curve marched on past each open end
     // by the reach, and the run goes as far as it does
-    let past = [start_join, end_join].map(|j| if j.is_some() { 0.0 } else { reach });
+    // by the reach, or as far as a run past an open end was asked to run on (row `PT10b`,
+    // `lims`): a run-out rail on the centre curve may cross its support's edge farther out
+    // than the fit's continuation did
+    let past = [(start_join, ta, lims[0]), (end_join, tb, lims[1])].map(|(j, t, l)| {
+        if j.is_some() {
+            0.0
+        } else {
+            reach.max((l - t).abs() * speed(t))
+        }
+    });
     let on_centre = |lims: Option<[f64; 2]>,
                      from: Option<(f64, [Point2; 2])>,
                      budget: &mut Budget|
@@ -2122,6 +2141,13 @@ fn run<R: Reach>(
     // and its planes may fold before a knot shows it (b27's r 1.9 crept to [`MAX_SPANS`] past
     // both ends, 37 s), where the pin runs its extension on the centre curve itself.
     let centre_start = first.is_none() && !centred && !R::SOLVED && R::first_on().is_none();
+    let fit_open_end = matches!(curve, Curve::Nurbs(_))
+        && body.edge(e).is_some_and(|x| x.accuracy().is_some())
+        && law.is_none()
+        && joins
+            .iter()
+            .zip(&tracer.vanish)
+            .any(|(j, v)| j.is_none() && v.is_none());
     let traced = match first_at(&tracer, budget) {
         // the middle's foot is off its face while an end's section has both feet on
         // theirs: the ball rolls across within the link, and the pin traces the centre
@@ -2139,6 +2165,21 @@ fn run<R: Reach>(
                 None => marched(&tracer, at_first, lims, budget),
             }
         }
+        // row `PF1144` (coordinator ruling (a)): past an open end of a link whose curve is a
+        // fitted spline (one with a recorded accuracy: an exact spline, as an extruded
+        // profile's, runs on as the faces do), the spine is the centre curve marched on by the reach, decided up
+        // front: the fit's own continuation past its end is geometry nobody asked for and
+        // drifts off the faces (the box cut by a torus: the y|torus edge's last span bends
+        // off its plane within the reach and the rail past it has no series), while the
+        // centre curve on the faces themselves is their true meeting continued, as the pin
+        // runs its extension on the centre curve itself. Where no such spine is built, or
+        // its run fails, the edge's own march as below.
+        Ok(at_first) if centre_start && fit_open_end => match on_centre(None, None, budget) {
+            Some(Ok(r)) => Ok(r),
+            Some(Err(TraceError::Exhausted(x))) => Err(TraceError::Exhausted(x)),
+            Some(Err(TraceError::Stopped)) => Err(TraceError::Stopped),
+            _ => marched(&tracer, at_first, lims, budget),
+        },
         Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
             Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
                 match on_centre(Some(lims), None, budget) {

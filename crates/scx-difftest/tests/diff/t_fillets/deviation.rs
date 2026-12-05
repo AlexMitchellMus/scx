@@ -23,8 +23,9 @@ use scx_testkit::mesh as oracle;
 /// Each body, as `case#call`, and the most triangles it may have: about a quarter over what it
 /// has today, and under what it had with a crease at every knot line (608 to 39,794).
 const MOST: [(&str, usize); 9] = [
-    // 380 with the pin's three-sided 3x2 patch (PF1104), which the plane met in fewer
-    ("1207-fillet-bar-top-edge-and-boss-arc-together#3", 480),
+    // 1,312 with the pin's three-sided 3x2 patch refined to 16 spans each way to be tangent to
+    // its sides (PF1119; 380 bare, PF1104): the chord errors are unchanged
+    ("1207-fillet-bar-top-edge-and-boss-arc-together#3", 1_650),
     (
         "16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12",
         800,

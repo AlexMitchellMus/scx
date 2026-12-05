@@ -45,6 +45,7 @@
 mod algebra;
 pub(crate) mod concave_nxn;
 mod round;
+mod tangent_sides;
 pub(crate) mod three_two;
 
 use core::fmt;
