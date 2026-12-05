@@ -29686,4 +29686,47 @@ Tests: scx-taper `walls_that_meet_go_on_in_stages` (the dumbbell at five spans: 
 - At r120 + 1e-4 and at 1.5 it is refused as `OverflowsSideEdge`, fits 0.58394273377778 (within 1.3e-12 of the pin's 0.583942733779).
 - No tests removed.
 
+## blend-corners2 port slice 1 as built (12-05): the roll-over rows scx's design already covers
+
+**Before.** 46 rows of `blend/blend_corner/rollover.rs`, `rollover/geometry.rs` and `rollover/crease.rs` were partial, all with the target `rollover::concave` (about 1,500 pin lines). The pin's roll-over corner (#10876, #22151, #17584, #19505) classifies the corner, checks the concave chain, then trims the torus that the ball sweeps about `B1`'s axis at its creases with the cliff faces. Those creases are explicit graphs certified in closed form (`torus_creases`, `crease.rs` `fit_certified`), and only `trim_at_creases` calls them.
+
+**Built.** No kernel code. Each pin function was checked against scx's path and a ported pin test. Probes against the pin:
+
+| case | pin | scx |
+|---|---|---|
+| four-edge ledge twin in one call, 1 / 0.4 | 2998.207757865547 | 2998.207757858828 |
+| stair by hand (convex first, then the chain), 1 / 1 | 3000.047071660769 | the same |
+| stair by hand, 1 / 0.4 | 2998.207757865547 | the same |
+| four-edge ledge twin in one call, 1 / 1 | refused Unsupported (vertex of four edges) | refused `End(RunsOut)` |
+
+- The stair's second pass plans as `End(OnEndFace)` at both chain ends and `Join(Plain)` between them. The chain's end on the cliff is the ordinary end-on-face fit.
+- The crease of the torus with the wall is a degree-4 NURBS from scx-ssi's general march, with no Sampled warning. Its ends are at the pin's closed-form points to 3e-12 on the stair, and to 1.02e-9 on the four-edge twin (the pin's test uses 1e-9). The fin-top roll-over (`rollover::concave`, a Boolean union) has no Sampled warning either.
+
+**Mapping.**
+- `crease.rs` (`Tay2::*`, `Radii::major`, `tay2_pair`, `Piece::*`, `Fit::*`, `fit`, `certify`, `fit_certified`) and `geometry.rs` (`failed`, `TorusFrame::new`/`at`/`dir`, `norm2`, `Profile::tangent_point`, `piece_span`, `crease_curve`, `certified_crease`, `torus_creases`, `frame_rounding`, `face_pieces`, `tilt_sin_cos`) -> replaced by `scx_ssi::general::intersect`, reached from the second pass (`rollover::cusp::roll`) or from the union (`rollover::concave`). Tests: `roll_over_certified` (both), `fin_top_round` (both).
+  - **Not a plain replacement.** The pin certifies a closed-form graph. scx certifies a march: certified by scx-ssi, not sampled, but not the pin's construction.
+- `classify_cusp` -> replaced by `rollover::cusp::cusps`.
+  - Tests: `rails_cross` `a_refused_cusp_says_why_its_roll_over_was`, `turned_over_sides` `a_seam_down_a_cusp_is_turned_out_of_the_way`.
+- `seam_end` (#17584) -> replaced by `rollover::ledge::ledges`.
+  - With the cap merged into `E`, the ordinary second pass builds the seam from W to S, with no vertex at W ("PF901 group 9 as built").
+  - Tests: `ledge.rs` `a_ledge_s_two_edges_roll_over_at_the_corner`, `a_ledge_rolls_over_alike_in_any_order`.
+- `concave_chain_ends`, `has_end_arc`, `end_arc_faces`, `tangential_at`, `meets_cliff` -> replaced by `rollover::cusp::concave_chain` and the second pass, which builds or refuses with a cause.
+  - The pin refuses `TooLarge` with a size that fits; scx refuses `Unrolled { why: Concave }`.
+  - Tests: `pin_move_pm1_8c` `an_oversized_ledge_chain_keeps_its_refusal`, `a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal`.
+- `cliff_rim` -> replaced by `geom::cliff_face`. `is_concave_chain` -> replaced by `rollover::cusp::is_concave`.
+  - Test: `pin_move_pm1_8c` `a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round`.
+- `chain_off_seams`, `seams_back`, `cylinder_placed`, `seam_vertex_in_chain`, `step_arc` (#19505) and `section_is_whole` -> replaced by `rollover::concave`.
+  - The union puts the turned section's seam on C's own seam ruling, so no turn is needed. Its read takes E's whole boundary on C.
+  - Tests: `fin_top_round` (#19476) `a_fin_top_round_with_the_tubes_seam_elsewhere`, `a_fin_top_round_past_the_fins_sides`.
+
+**Open, not this area's.** On the plain stair (a vertex of three edges) rounded 1 / 1 in one call, scx builds a plane mitre, exactly 3000. The pin builds 3000.001720614087 (faces, edges and vertices 11 / 26 / 17, valid), a Mixed-corner fill and not a roll-over. This is PF1104, for `mixed.rs` (blend-corner-ends).
+
+**Tests.** New `roll_over_certified.rs` holds the pin's stair-twin roll-over tests (#10876) with the checks `pin_move_pm1_8c` leaves out. Each asserts no Sampled record and the torus face's edges at the pin's closed-form points (its `torus_edges_are`):
+- `a_stair_s_roll_over_crease_is_certified_at_the_pin_s_points`: the stair by hand at 1 / 1, at 1e-9 as in the pin.
+- `a_four_edge_twin_s_roll_over_crease_is_certified_at_the_pin_s_points`: the four-edge twin in one call at 1 / 0.4, at 2e-9. The union's vertices sit up to 1.02e-9 off; the pin uses 1e-9.
+
+Both also check the closed-form volume (the pin's `rolled_volume`) to 1e-11, and the torus's frame and radii. `fin_top_round`'s `tops` now asserts no Sampled record. No tests removed.
+
+Cost: no library code changed.
+
 **Sampled.** None. **Solidcore bugs.** None.

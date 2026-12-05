@@ -91,6 +91,8 @@ fn tops(y0: f64, adds: f64) {
         assert_eq!(report.class, Class::Solid, "{report:?}");
         scx_check::contract(&done, cx, Contacts::Refused).unwrap();
     });
+    // the union's crease with the torus is certified, as the pin's explicit graphs are
+    assert!(scx_brep::op::sampled_warnings(&done).is_empty());
 }
 
 #[test]
