@@ -12,6 +12,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -133,4 +134,77 @@ fn a_lone_curved_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond() {
     let a = round(&b, &[edge_near(&b, [mid, mid, 10.0])], 3.0).unwrap_or_else(|e| panic!("{e:?}"));
     sound("top", &a);
     assert!(vol(&a) < before);
+}
+
+/// A round on the straight edge between a plane and a narrow plane strip that runs on
+/// tangent into a cylinder parallel to the edge (row `PF967`, the pin's #15767
+/// `cylinder_rollover_supports` with the face beyond on another surface): the ball's
+/// contact lies past the strip's top at 0.5, on the cylinder, and the round rolls onto it
+/// along the whole edge. The strip turns away from the material (`bulge` 1, a convex wall
+/// about (10, 0.5)) or into it (-1, a concave wall about (30, 0.5)); both radius 10. The rails
+/// lie at the ball's contacts and the volume taken off is the closed form's.
+#[test]
+fn a_straight_round_rolls_over_a_narrow_strip_onto_a_cylinder_beyond() {
+    let p = Point2::new;
+    for bulge in [1.0_f64, -1.0] {
+        let axis = 20.0 - 10.0 * bulge;
+        let (end, sense) = if bulge > 0.0 {
+            (p(10.0, 10.5), Sense::Forward)
+        } else {
+            (p(30.0, 10.5), Sense::Reversed)
+        };
+        let b = prism(
+            vec![
+                Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+                Segment::line(p(20.0, 0.0), p(20.0, 0.5)),
+                Segment::arc(p(axis, 0.5), p(20.0, 0.5), end, sense),
+                Segment::line(end, p(0.0, 10.5)),
+                Segment::line(p(0.0, 10.5), p(0.0, 0.0)),
+            ],
+            6.0,
+        );
+        sound("block", &b);
+        let before = vol(&b);
+        let a = round(&b, &[edge_near(&b, [20.0, 0.0, 3.0])], 2.0)
+            .unwrap_or_else(|e| panic!("{bulge}: {e:?}"));
+        sound("round", &a);
+        // the ball: centre at height 2, 10 - 2 bulge from the wall's axis; its contacts
+        let reach = 10.0 - 2.0 * bulge;
+        let cx = axis + bulge * (reach * reach - 1.5 * 1.5).sqrt();
+        let q = (axis + (cx - axis) * 10.0 / reach, 0.5 + 1.5 * 10.0 / reach);
+        for (x, y) in [(cx, 0.0), q] {
+            let e = edge_near(&a, [x, y, 3.0]);
+            let EdgeShape::Curve { curve, interval } = a.edge(e).unwrap().shape() else {
+                panic!("no curve");
+            };
+            let off = (0..=4096)
+                .map(|i| interval.min() + interval.length() * f64::from(i) / 4096.0)
+                .map(|t| (curve.point(t) - Point3::new(x, y, 3.0)).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-3, "{bulge}: no rail through ({x}, {y}): {off}");
+        }
+        // the section taken off: the corner's polygon, with the wall's segment from the
+        // strip's top to its contact (out or in), less the ball's between its contacts
+        let shoelace = |p: &[(f64, f64)]| {
+            0.5 * (0..p.len())
+                .map(|i| {
+                    let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                    a.0 * b.1 - b.0 * a.1
+                })
+                .sum::<f64>()
+        };
+        let segment = |r: f64, t: f64| 0.5 * r * r * (t - fmath::sin(t));
+        let wall = fmath::asin((q.1 - 0.5) / 10.0);
+        let ball = fmath::atan2(q.1 - 2.0, q.0 - cx) + core::f64::consts::FRAC_PI_2;
+        let area = shoelace(&[(cx, 0.0), (20.0, 0.0), (20.0, 0.5), q])
+            + bulge * segment(10.0, wall)
+            - segment(2.0, ball);
+        let v = vol(&a);
+        assert!(
+            (before - v - 6.0 * area).abs() < 1e-6,
+            "{bulge}: took off {}, expected {}",
+            before - v,
+            6.0 * area
+        );
+    }
 }

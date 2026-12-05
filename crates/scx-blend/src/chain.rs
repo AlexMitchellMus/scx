@@ -858,7 +858,7 @@ pub(crate) fn measure_chain(
 
 /// The most pieces of one curve [`across_seam_vertices`] walks from each end of an asked
 /// edge (the pin's `SIDE_EDGE_CHAIN_STEPS`).
-const SEAM_STEPS: usize = 64;
+pub(crate) const SEAM_STEPS: usize = 64;
 
 /// The most knot spans the curves of a run on across seams may hold together
 /// ([`run_on_spans`]): the blend's net certifies one span per spine knot span at about

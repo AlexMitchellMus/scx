@@ -27,6 +27,7 @@
 //! | `ProjectedTangency`'s squared crosses `|f′ × v|²`, `|g′ × v|²` (each answer a double zero) and its `ProjectedGapShort` refusal | [`PairEquations::Tangent`]: the signed crosses, so an answer is a simple zero the Krawczyk test can prove; a crossing seen along the view is an answer |
 //! | `SignedPivotMinimize`'s second equation, `r_f cos α_f = ±r_g cos α_g` with the sign from the tangents' sides | [`PairEquations::Pivot`]: the tangents' angles to the radii equal modulo a half turn (`σ_A κ_B = σ_B κ_A`), the stationary pairs of the angle turned; the pin's also holds at mirrored angles |
 //! | a line of answers (the pin's `RangeOfValues`) | a stretch, [`PairZero::to`] |
+//! | `Signed3dDirectedMinimize`, `SignedPivotMinimize` (the least signed offset along a direction, the least signed angle about a pivot) | [`Curve::pair_least`] with [`PairLeast`] |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -43,9 +44,11 @@ use crate::property::{PropertyError, charge, pieces, tolerance};
 
 mod diff;
 mod extremes;
+mod least;
 mod stretch;
 
 pub use extremes::PairExtreme;
+pub use least::{PairLeast, PairValue};
 
 type Result<T> = core::result::Result<T, PropertyError>;
 
