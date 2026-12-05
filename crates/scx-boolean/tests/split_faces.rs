@@ -404,8 +404,32 @@ fn refusals() {
         .unwrap_err(),
         refused(SplitRefusal::NotSheet)
     );
-    // A torus is the surface kind a tool still cannot be (cylinder, cone and sphere are
-    // tools since FX4; this case read a sphere).
+    // A horn torus is a surface kind a tool still cannot be (a ring torus is one since the
+    // ops-blend slice 1; this case read a ring torus, and a sphere before FX4).
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        cut(&body, &[top], &[Tool::Surface(&horn)]).unwrap_err(),
+        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
+            SurfaceKind::Torus
+        )))
+    );
+}
+
+#[test]
+fn a_top_face_by_a_ring_torus() {
+    // A ring torus R 5, r 1 about z, centred on the top z = 0 of a box: it cuts the top along
+    // its two equators, radii 4 and 6: a disc, an annulus and the rest. The pin's `cut_face`
+    // takes a torus tool through its one surface/surface intersection.
+    let doc = Document::default();
+    let body = cuboid([-10.0, -10.0, -10.0], [10.0, 10.0, 0.0], doc);
+    let top = face_at(&body, 2, 0.0);
     let ring = Surface::Torus(
         Torus::new(
             frame([0.0; 3], [0.0, 0.0, 1.0]),
@@ -415,11 +439,11 @@ fn refusals() {
         )
         .unwrap(),
     );
-    assert_eq!(
-        cut(&body, &[top], &[Tool::Surface(&ring)]).unwrap_err(),
-        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Torus
-        )))
+    let done = cut(&body, &[top], &[Tool::Surface(&ring)]).unwrap();
+    covers(&body, &[top], &done);
+    same(
+        &piece_areas(&done, top),
+        want(&mut [16.0 * PI, 20.0 * PI, 400.0 - 36.0 * PI]),
     );
 }
 
