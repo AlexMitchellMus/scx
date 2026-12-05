@@ -2704,3 +2704,195 @@ fn a_hole_touching_the_outer_loop_twice_is_left_as_written() {
         "{got:?}"
     );
 }
+
+/// One face of `surface` bounded by a slit alone: an arc of the circle about `c` (normal `z`,
+/// `x` its start direction, radius `r`) from angle `t0` to `t1` (one vertex when they are a
+/// turn apart), out and back, closed as a solid with `same_sense`.
+#[allow(clippy::too_many_arguments)]
+fn slit_face(
+    c: V,
+    z: V,
+    x: V,
+    r: f64,
+    [t0, t1]: [f64; 2],
+    surface: &dyn Fn(&mut W) -> u64,
+    same_sense: bool,
+) -> Result<Built, BuildError> {
+    let mut w = W::default();
+    let y = [
+        z[1] * x[2] - z[2] * x[1],
+        z[2] * x[0] - z[0] * x[2],
+        z[0] * x[1] - z[1] * x[0],
+    ];
+    let p = |t: f64| {
+        let (ct, st) = (fmath::cos(t), fmath::sin(t));
+        [
+            c[0] + r * (ct * x[0] + st * y[0]),
+            c[1] + r * (ct * x[1] + st * y[1]),
+            c[2] + r * (ct * x[2] + st * y[2]),
+        ]
+    };
+    let va = w.vertex(p(t0));
+    let vb = if (t1 - t0 - 2.0 * PI).abs() < 1e-12 {
+        va
+    } else {
+        w.vertex(p(t1))
+    };
+    let k = w.circle(c, z, x, r);
+    let e = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"));
+    let (o1, o2) = (w.oe(e, true), w.oe(e, false));
+    let bound = w.bound(&[o1, o2], true, true);
+    let s = surface(&mut w);
+    let face = w.face(&[bound], s, same_sense);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('slit',#{shell})"));
+    try_built(&w.file(&[solid]))
+}
+
+fn torus_10_2(w: &mut W) -> u64 {
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    w.add(format!("TOROIDAL_SURFACE('',#{a},10.,2.)"))
+}
+
+fn sphere_5(w: &mut W) -> u64 {
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"))
+}
+
+/// The pin's `complete_slits` (#21218): a face bounded by a slit alone, out along an arc and
+/// straight back, is the whole of its closed surface. On a ring torus (R 10, r 2) the slit
+/// lies on a circle round the tube (part of it, or all of it on one vertex) or round the axis
+/// (on the top, or the outer equator): the circle is closed and the other circle through the
+/// slit's start is the second seam. On a sphere (r 5) the slit lies on part of a meridian, run
+/// on to both poles, or on a great circle off every meridian, the sphere seated on it. Truth:
+/// `2 pi^2 R r^2` and `4/3 pi r^3`, both face senses, no findings. Before, the sphere's built
+/// with no volume and the torus's sign was undecided.
+#[test]
+fn a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface() {
+    let u: f64 = 0.3;
+    let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+    let tangent = [-fmath::sin(u), fmath::cos(u), 0.0];
+    let on_ring = [10.0 * radial[0], 10.0 * radial[1], 0.0];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let half = 0.5f64.sqrt();
+    let torus = 2.0 * PI * PI * 10.0 * 4.0;
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, V, V, V, f64, [f64; 2], &dyn Fn(&mut W) -> u64, f64); 7] = [
+        (
+            "tube arc",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 1.4],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "whole tube circle",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 0.2 + 2.0 * PI],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the top",
+            [0.0, 0.0, 2.0],
+            z,
+            x,
+            10.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the outer equator",
+            [0.0; 3],
+            z,
+            x,
+            12.0,
+            [0.4, 2.0],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "part of a meridian",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 1.0],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a meridian to its pole",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 0.5 * PI],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a great circle off the meridians",
+            [0.0; 3],
+            [0.0, -half, half],
+            x,
+            5.0,
+            [0.2, 1.1],
+            &sphere_5,
+            ball,
+        ),
+    ];
+    for (label, c, n, x, r, ts, surface, want) in cases {
+        for same_sense in [true, false] {
+            let s = slit_face(c, n, x, r, ts, surface, same_sense)
+                .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{label} {same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - want).abs() <= 1e-9 * want,
+                "{label} {same_sense}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// A slit off its surface's seam lines (on a sphere, an arc of a small circle, no great
+/// circle) bounds no whole surface the build can close: it waits for a seam
+/// (`step_waits_seamless`), as the pin refuses it ("a face bounded by a slit off its
+/// surface's seam lines"), never a body of no volume.
+#[test]
+fn a_slit_off_its_surfaces_seam_lines_waits_for_a_seam() {
+    let e = slit_face(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        4.0,
+        [0.2, 1.4],
+        &sphere_5,
+        true,
+    )
+    .map(|_| ())
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Seamless,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}

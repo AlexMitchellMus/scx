@@ -39,6 +39,8 @@ use std::sync::Arc;
 use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
 
+mod slit;
+
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
 const MAX_SPLITS: usize = 8;
@@ -645,6 +647,9 @@ impl Assembler<'_> {
     }
 
     fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
+        if self.complete_slit(fi)? {
+            return Ok(());
+        }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
         };
