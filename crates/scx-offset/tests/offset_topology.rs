@@ -823,3 +823,77 @@ fn a_ball_cut_rim_lens_with_its_material_outside_shells() {
         assert_eq!(class(&done.body), Class::Solid);
     }
 }
+
+/// The cone about the vertical through `(-30, 0)` of radius `b + z / 2`, from `z = -1` to
+/// `23`, moved along its outward normal by `g` (its radius `g √1.25` more at each height).
+fn outside_cone(b: f64, g: f64) -> Brep {
+    let f = Frame::new(Point3::new(-30.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let k = g * 1.25_f64.sqrt();
+    scx_make::cone(
+        &f,
+        [mm(b - 0.5 + k), mm(b + 11.5 + k)],
+        mm(24.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cylinder of radius 10 and height 20 less [`outside_cone`]: a concave lens on the cone,
+/// its material outside, off the top rim at `x = -10` (`b = 10.5`), or a band down its side
+/// (`b = 19`). Shelled closed short of where the lens's offset goes, the cavity is the moved
+/// cylinder less the cone moved out by `d` (an independent construction). The moved section
+/// of the cylinder and the cone (parallel axes) is traced as a closed loop split at its lowest
+/// point, which the lens's edge runs through: the two pieces are joined there
+/// (`scx_local::replace`). Refused `TopologyChanges` on main; the pin builds the same:
+/// 895.654624344 and 1702.072660045, 829.543329808 and 1571.814554329.
+#[test]
+fn a_cone_cut_rim_lens_with_its_material_outside_shells() {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    for (b, pins) in [
+        (10.5, [895.654624344, 1702.072660045]),
+        (19.0, [829.543329808, 1571.814554329]),
+    ] {
+        let body = with_cx(|cx| {
+            scx_boolean::boolean(
+                &cylinder,
+                &outside_cone(b, 0.0),
+                scx_boolean::BooleanOp::Subtract,
+                cx,
+            )
+        })
+        .unwrap()
+        .body;
+        let whole = vol(&body);
+        for (d, pin) in [0.5, 1.0].into_iter().zip(pins) {
+            let core = scx_make::cylinder(
+                &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+                mm(10.0 - d),
+                mm(20.0 - 2.0 * d),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body;
+            let cavity = with_cx(|cx| {
+                scx_boolean::boolean(
+                    &core,
+                    &outside_cone(b, d),
+                    scx_boolean::BooleanOp::Subtract,
+                    cx,
+                )
+            })
+            .unwrap()
+            .body;
+            let done =
+                with_cx(|cx| scx_offset::shell(&body, &[], mm(-d), Join::Extend, cx)).unwrap();
+            close(vol(&done.body), whole - vol(&cavity));
+            assert!(
+                (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+                "{b} {d}: the pin's"
+            );
+            assert_eq!(class(&done.body), Class::Solid);
+        }
+    }
+}
