@@ -2822,6 +2822,69 @@ fn a_ball_cut_flat_is_the_ball_less_its_cap() {
     }
 }
 
+/// The pin's `patch_beside` with `sides`: a face beside the sphere face that takes its other
+/// side in its shell (an `ORIENTED_FACE` .F. of the face written inside out, its surface
+/// sense and bounds turned) settles the loop's way round as the face itself would. The ball
+/// cut flat and the ball as a cap and the rest round it, in a frame whose axis the circle does
+/// not wind round, with the neighbour, the sphere face, or both so wrapped: the same solids as
+/// unwrapped (the ball less its cap, the whole ball). scx reads the wrapper into the face's
+/// side and its loops' senses at the read, so the neighbour test needs no shell-sides map.
+#[test]
+fn a_neighbour_taking_its_other_side_through_an_oriented_face_settles_the_sphere_face() {
+    let cap = PI * 16.0 * 26.0 / 3.0;
+    let cut = 4.0 / 3.0 * PI * 1000.0 - cap;
+    let whole = 4.0 / 3.0 * PI * 1000.0;
+    let x = [1.0, 0.0, 0.0];
+    for (flat, want) in [(true, cut), (false, whole)] {
+        for wrap in [[false, true], [true, false], [true, true]] {
+            let mut w = W::default();
+            let v = w.vertex([6.0, 0.0, 8.0]);
+            let k = w.circle([6.0, 0.0, 0.0], x, [0.0, 0.0, 1.0], 8.0);
+            let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+            let a = w.axis([0.0; 3], [0.48, 0.6, 0.64], x);
+            let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},10.)"));
+            let o = w.oe(rim, false);
+            let bx = w.bound(&[o], true, true);
+            let ball = w.face(&[bx], sphere, true);
+            let o = w.oe(rim, true);
+            let bx = w.bound(&[o], true, true);
+            let other = if flat {
+                let plane = w.plane([6.0, 0.0, 0.0], x, [0.0, 0.0, 1.0]);
+                w.face(&[bx], plane, true)
+            } else {
+                w.face(&[bx], sphere, true)
+            };
+            let listed: Vec<u64> = [ball, other]
+                .into_iter()
+                .zip(wrap)
+                .map(|(f, turned)| {
+                    if turned {
+                        let inner = inside_out(&mut w, f);
+                        w.add(format!("ORIENTED_FACE('',*,#{inner},.F.)"))
+                    } else {
+                        f
+                    }
+                })
+                .collect();
+            let shell = closed_shell(&mut w, &listed);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = built(&w.file(&[solid]));
+            let at = format!("flat {flat} wrap {wrap:?}");
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{at}");
+            assert!(s.findings.list.is_empty(), "{at}: {:?}", s.findings.list);
+            assert!(
+                !s.notes
+                    .iter()
+                    .any(|n| matches!(n, Note::TurnedFace { .. } | Note::TurnedShell { .. })),
+                "{at}: {:?}",
+                s.notes
+            );
+            let v = vol(&s);
+            assert!((v - want).abs() < 1e-6 * want, "{at}: {v} vs {want}");
+        }
+    }
+}
+
 /// With no face beside it to settle the loop's way round, the sphere face is left as read,
 /// as the pin leaves it: alone as a sheet, its loop not winding round its sphere's axis, it is
 /// the cap (`2 pi 10 4`).
