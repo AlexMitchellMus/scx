@@ -6,7 +6,8 @@
 //!
 //! A band is the strip a chamfer takes of a planar face it rests on, as wide as the
 //! chamfer's setback along that face. It keeps that width where the other face is a plane
-//! or an extrusion square to the plane. Two bands of edges that share no vertex meet as
+//! or an extrusion square to the plane, procedural or a NURBS surface whose net is one
+//! (`net_extrusion_axis`). Two bands of edges that share no vertex meet as
 //! the chamfers scale up together:
 //!
 //! - **Parallel lines.** The bands meet where the edges are closest. Every pair of feet
@@ -29,8 +30,6 @@
 //!
 //! - A band on a curve that is not a line. The pin takes the closest feet from its global
 //!   curve solver.
-//! - Another face that is a NURBS surface whose net is an extrusion. The pin reads the
-//!   extrusion from the net.
 //! - A face boundary that `intersect_curve` cannot cross with the bisector's plane.
 //! - The pin's arithmetic-range errors do not arise: [`Expansion`] has no exponent limit.
 //!   A parallel contact that loses its clearance is an error in the pin; here it names no
@@ -48,6 +47,7 @@ use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::Side;
 use scx_surface::{CurveSurfaceHit, Definition, Plane, Surface, SurfaceError, intersect_curve};
 
@@ -147,6 +147,59 @@ fn parallel_error_is_zero(error: f64) -> bool {
     error.is_finite() && error <= EFF_ZERO
 }
 
+/// The sweep direction of a NURBS surface whose net is a constant extrusion (the pin's
+/// `net_extrusion_axis`): degree 1 with two rows (or, failing that, two columns), each pair
+/// across them of equal weight, and one translation for every pair, compared exactly on the
+/// homogeneous points (`d_i w_0 = d_0 w_i`). `None` where the net is not one.
+fn net_extrusion_axis(s: &NurbsSurface<3>) -> Option<Vec3> {
+    let points = s.weighted_points().unwrap_or_else(|| s.points());
+    let weights = s.weights();
+    let sweep_u = s.degree(ParamAxis::U) == 1 && points.nrows() == 2;
+    let sweep_v = s.degree(ParamAxis::V) == 1 && points.ncols() == 2;
+    let count = match (sweep_u, sweep_v) {
+        (true, _) => points.ncols(),
+        (false, true) => points.nrows(),
+        (false, false) => return None,
+    };
+    let at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
+        let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
+        Some((*points.get(i, j)?, w))
+    };
+    let mut reference: Option<([X; 3], f64)> = None;
+    for k in 0..count {
+        let ((a, wa), (b, wb)) = if sweep_u {
+            (at(0, k)?, at(1, k)?)
+        } else {
+            (at(k, 0)?, at(k, 1)?)
+        };
+        if wa != wb || !wa.is_finite() || wa <= 0.0 {
+            return None;
+        }
+        let [ax, ay, az] = a;
+        let [bx, by, bz] = b;
+        let delta = [
+            X::difference(bx, ax),
+            X::difference(by, ay),
+            X::difference(bz, az),
+        ];
+        if let Some((first, first_weight)) = &reference {
+            let (fw, w) = (X::of(*first_weight), X::of(wa));
+            if delta
+                .iter()
+                .zip(first)
+                .any(|(d, r)| d.mul(&fw).sub(&r.mul(&w)).sign() != 0)
+            {
+                return None;
+            }
+        } else {
+            reference = Some((delta, wa));
+        }
+    }
+    let ([x, y, z], w) = reference?;
+    let w = X::of(w);
+    unit(Vec3::new(x.quotient(&w), y.quotient(&w), z.quotient(&w)))
+}
+
 /// A plane's unit normal.
 fn plane_normal(p: &Plane) -> Vec3 {
     p.frame().z().as_vec()
@@ -181,6 +234,12 @@ fn band<'a>(body: &Brep, c: &Chamfered<'a>, rail: usize) -> Option<Band<'a>> {
             }
             _ => return None,
         },
+        Surface::Nurbs(net) => {
+            let axis = net_extrusion_axis(net)?;
+            if !parallel_error_is_zero(axis.cross(n).length()) {
+                return None;
+            }
+        }
         _ => return None,
     }
     let width = *c.setbacks.get(rail)?;
@@ -218,6 +277,76 @@ pub(crate) fn supports(
         (Some(x), Some(y)) => x.face == y.face,
         _ => false,
     }
+}
+
+/// A straight band read once before the pair loop (the pin's `PreparedBand` and
+/// `prepare_straight_band`): its face, line and width, and for a pair that is not parallel
+/// its opposing preparation (`None` where it has none).
+pub(crate) struct Straight {
+    face: FaceId,
+    point: Point3,
+    direction: Vec3,
+    width: f64,
+    opposing: Option<opposing::Prepared>,
+}
+
+/// The band of `c` on its face `rail` as a [`Straight`] (the pin's `prepare_straight_band`):
+/// `None` where it is not a planar band on a line.
+pub(crate) fn straight(
+    body: &Brep,
+    c: &Chamfered<'_>,
+    rail: usize,
+    blended: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Straight>, InsertError> {
+    let Some(b) = band(body, c, rail) else {
+        return Ok(None);
+    };
+    let Some((point, direction)) = line_of(b.curve) else {
+        return Ok(None);
+    };
+    let opposing = opposing::prepare(body, &b, blended, budget, stop)?;
+    Ok(Some(Straight {
+        face: b.face,
+        point,
+        direction,
+        width: b.width,
+        opposing,
+    }))
+}
+
+/// Whether two straight bands can overlap at their widths (the pin's `overlap_candidate`), a
+/// necessary condition read before [`contact`] so a long outline's pairs cost little (#16645):
+/// on one face, parallel lines nearer than the sum of the widths (exactly), or opposing lines
+/// whose bisector reaches a scale under 1 (the pin's `overlap_candidate_prepared`).
+pub(crate) fn overlap_candidate(a: &Straight, b: &Straight) -> bool {
+    if a.face != b.face {
+        return false;
+    }
+    let t = family::vector(a.direction);
+    let across = family::cross(&t, &family::vector(b.direction));
+    if !across.iter().all(|c| c.sign() == 0) {
+        let (Some(oa), Some(ob)) = (a.opposing.as_ref(), b.opposing.as_ref()) else {
+            return false;
+        };
+        return opposing::Bisector::from_prepared(oa, ob).is_some_and(|bisector| {
+            let s = bisector.scale_at(bisector.domain.lo);
+            s.is_finite() && s < 1.0
+        });
+    }
+    // |(pb - pa) x t|^2 < (wa + wb)^2 |t|^2, exactly
+    let d = [
+        X::difference(b.point.x, a.point.x),
+        X::difference(b.point.y, a.point.y),
+        X::difference(b.point.z, a.point.z),
+    ];
+    let numerator = family::cross(&d, &t)
+        .iter()
+        .fold(X::default(), |sum, c| sum.add(&c.mul(c)));
+    let widths = X::of(a.width).add(&X::of(b.width));
+    let length = t.iter().fold(X::default(), |sum, c| sum.add(&c.mul(c)));
+    numerator.sub(&widths.mul(&widths).mul(&length)).sign() < 0
 }
 
 /// The asked edge `edge` (of `ends`) as a neighbour on `shared`: with its straight band
@@ -1568,6 +1697,11 @@ mod opposing {
         pub(super) fn point(&self, u: f64) -> Point3 {
             self.x0 + self.u_dir * u
         }
+
+        /// The scale the bands reach at `u` along it (the pin's `scale_at`).
+        pub(super) fn scale_at(&self, u: f64) -> f64 {
+            self.s0 + self.s_slope * u
+        }
     }
 
     /// `kept` less the closed strip `|(X(u) - origin) . n_c| <= width_c s(u)` of a
@@ -1904,7 +2038,7 @@ mod opposing {
             let bisector = Bisector::from_prepared(&a, &b).unwrap();
             assert!(!bisector.domain.lo_closed);
             assert!(bisector.domain.hi_closed);
-            let s_min = bisector.s0 + bisector.s_slope * bisector.domain.lo;
+            let s_min = bisector.scale_at(bisector.domain.lo);
             assert!(s_min < 1.0, "{s_min}");
         }
     }
@@ -1913,6 +2047,57 @@ mod opposing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    /// A degree-1 by degree-1 surface on the net `rows x cols` of `points`, rational with
+    /// `weights`.
+    fn net(rows: usize, points: Vec<[f64; 3]>, weights: Option<Vec<f64>>) -> NurbsSurface<3> {
+        let cols = points.len() / rows;
+        let knots = |n: usize| {
+            let mut k = vec![0.0];
+            k.extend((0..n).map(|i| i as f64));
+            k.push((n - 1) as f64);
+            KnotVector::new(1, k).unwrap()
+        };
+        let weights = weights.map(|w| Net::new(rows, cols, w).unwrap());
+        NurbsSurface::new(
+            knots(rows),
+            knots(cols),
+            Net::new(rows, cols, points).unwrap(),
+            weights,
+        )
+        .unwrap()
+    }
+
+    /// A net swept by one translation names its direction, across rows or columns and with
+    /// equal paired weights; a pair off the translation by an ulp, unequal paired weights,
+    /// or a net swept in neither direction names none.
+    #[test]
+    fn a_net_swept_by_one_translation_names_its_axis() {
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
+        let up = |p: [f64; 3]| [p[0], p[1], p[2] + 3.0];
+        let rows: Vec<[f64; 3]> = base
+            .iter()
+            .copied()
+            .chain(base.iter().map(|&p| up(p)))
+            .collect();
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        assert_eq!(net_extrusion_axis(&net(2, rows.clone(), None)), Some(z));
+        let cols: Vec<[f64; 3]> = base.iter().flat_map(|&p| [p, up(p)]).collect();
+        assert_eq!(net_extrusion_axis(&net(3, cols, None)), Some(z));
+        let w = vec![1.0, 0.5, 1.0, 1.0, 0.5, 1.0];
+        assert_eq!(net_extrusion_axis(&net(2, rows.clone(), Some(w))), Some(z));
+        let mut off = rows.clone();
+        off[4][2] = f64::from_bits(off[4][2].to_bits() + 1);
+        assert_eq!(net_extrusion_axis(&net(2, off, None)), None);
+        let unequal = vec![1.0, 0.5, 1.0, 1.0, 0.7, 1.0];
+        assert_eq!(net_extrusion_axis(&net(2, rows, Some(unequal))), None);
+        let bent: Vec<[f64; 3]> = (0_u8..9)
+            .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
+            .collect();
+        assert_eq!(net_extrusion_axis(&net(3, bent, None)), None);
+    }
 
     /// `gap < widths - rounding`, for a gap `g` and two widths of 1.
     fn proved(g: f64, rounding: f64) -> bool {

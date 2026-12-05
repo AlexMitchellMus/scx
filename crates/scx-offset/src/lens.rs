@@ -30,6 +30,10 @@
 //!   height along `P`'s outward normal `n` `n·c + r' |n - (n·m)m|` ([`meet_top`]); for a
 //!   cylinder of radius 10 and height 20 cut by `z - x = 29`, all moved in by `d`, empty where
 //!   `d >= 1/(2 - √2)`;
+//! - a lens on a cylinder or cone and a plane at a slant to its axis (a mitre, research 88
+//!   "offset port slices 19 and 20 as built"): `C'` is an ellipse, its greatest height in
+//!   closed form ([`section_top`]), for a cylinder `n·c + r' |n - m (n·z)/(m·z)|` for the
+//!   axis `z`;
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
@@ -144,15 +148,15 @@ fn out_sign(face: Face<'_>) -> f64 {
 
 /// The greatest height along `n` of the moved neighbours' meet `C' = N1' ∩ N2'` near the
 /// lens, in closed form; `None` for other pairs, or where the moved surface shrinks past
-/// its axis or centre or misses the moved plane. `C'` is a circle in the moved plane (normal
-/// `m`, the circle's axis), about centre `c` of radius `r'`, and its greatest height is
-/// `n·c + r' |n - (n·m)m|`:
-/// - a cylinder and a plane across its axis: `c` on the axis, `r'` the moved radius;
-/// - a cone and a plane across its axis: `c` on the axis, `r'` the cone's radius at that
-///   height plus its move over `cos α` (`√(1 + k²)` for the slope `k`), the radii read at two
-///   of its points;
-/// - a sphere and any plane: `c` the centre's foot on the plane, `r' = √(R'² - e²)` for the
-///   moved radius `R'` and the centre's distance `e` from the plane.
+/// its axis or centre or misses the moved plane (normal `m`):
+/// - a cylinder or cone and any plane not along its axis: `C'` is an ellipse, its greatest
+///   height the larger root of a quadratic ([`section_top`]; research 88 "offset port slices
+///   19 and 20 as built"); across the axis the circle's `n·c + r' |n - (n·m)m|`, `c` on the
+///   axis and `r'` the radius at that height. A cone's radii are read at two of its points
+///   and its move is over `cos α` (`√(1 + k²)` for the slope `k`);
+/// - a sphere and any plane: a circle about the centre's foot `c` on the plane,
+///   `r' = √(R'² - e²)` for the moved radius `R'` and the centre's distance `e` from the
+///   plane.
 fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) -> Option<f64> {
     let faces = pair.map(|f| body.face(f));
     let [Some(x), Some(y)] = faces else {
@@ -168,20 +172,18 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
     let tol = body.resolution().xsect().mm();
     let moved = asked(asks, round.id());
     let sign = |s: Sense| if s == Sense::Forward { 1.0 } else { -1.0 };
-    // A circle about an axis `z` through `o` with radius `r(t)` at height `t` along it.
-    let on_axis = |o: Point3, z: Vec3, r: &dyn Fn(f64) -> f64| {
-        if m.alignment(z, EFF_ZERO_RAD) == Alignment::Neither {
-            return None;
-        }
-        let t = (level - m.dot(o.to_vec())) / m.dot(z);
-        Some((o + z * t, r(t)))
-    };
-    let (centre, r) = match round.surface() {
+    let section =
+        |o: Point3, z: Vec3, a: f64, k: f64| section_top(n, m, level, (o, z), (a, k), tol);
+    match round.surface() {
         Surface::Cylinder(c) => {
             // The way out: the natural normal (away from the axis when forward) turned out
             // of the material.
             let r = c.radius().mm() + sign(c.sense()) * out_sign(round) * moved;
-            on_axis(c.frame().origin(), c.frame().z().as_vec(), &|_| r)?
+            let z = c.frame().z().as_vec();
+            if m.is_perpendicular_to(z, EFF_ZERO_RAD) {
+                return None;
+            }
+            section(c.frame().origin(), z, r, 0.0)
         }
         Surface::Cone(c) => {
             let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
@@ -199,7 +201,7 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
             let natural = c.normal(Point2::new(0.0, v))?.as_vec();
             let away = natural.dot(radial).signum() * out_sign(round);
             let grow = away * moved * (1.0 + k * k).sqrt();
-            on_axis(o, z, &|t| rho0 + k * (t - w0) + grow)?
+            section(o, z, rho0 - k * w0 + grow, k)
         }
         Surface::Sphere(sp) => {
             let o = sp.frame().origin();
@@ -209,15 +211,64 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
             if big <= tol || r2 <= 0.0 {
                 return None;
             }
-            (o + m * e, r2.sqrt())
+            let r = r2.sqrt();
+            if r <= tol {
+                return None;
+            }
+            // A circle about the centre's foot `c`: `n·c + r |n - (n·m)m|`.
+            Some(n.dot(o.to_vec()) + n.dot(m) * e + r * (n - m * n.dot(m)).length())
         }
-        _ => return None,
-    };
-    if r <= tol {
+        _ => None,
+    }
+}
+
+/// The greatest height along `n` of the section of the round surface of radius `a + k w` at
+/// height `w` along the axis `z` through `o` (a cylinder where `k = 0`) by the plane
+/// `m·p = level`, where that section is an ellipse on the surface's own side of its axis, of
+/// radius above `tol` all round; `None` otherwise.
+///
+/// For `u` square to `z`, the section's point over `u` lies at height
+/// `w = (L - a (m·u)) / (m·z + k (m·u))` (`L = level - m·o`) and radius
+/// `ρ = R / (m·z + k (m·u))` (`R = a (m·z) + k L`), and its height along `n` less `n·o` is
+/// `(A + b·u) / (D + e·u)`, with `A = (n·z) L`, `b = R n⊥ - (n·z) a m⊥`, `D = m·z` and
+/// `e = k m⊥` (`⊥` the part square to `z`). With `D > |e|` (taking the signs so that
+/// `D > 0`) the section is an ellipse; `R > 0` puts it on the surface's side. A height `λ`
+/// is reached where `A - λD + (b - λe)·u = 0` has a unit `u`, that is where
+/// `(A - λD)² <= |b - λe|²`, a quadratic in `λ` opening up, so the greatest is its larger
+/// root. Across the axis (`m⊥ = 0`) it is the circle's `n·c + ρ |n⊥|`; for a cylinder it is
+/// `n·c + a |n - m (n·z)/(m·z)|`.
+fn section_top(
+    n: Vec3,
+    m: Vec3,
+    level: f64,
+    (o, z): (Point3, Vec3),
+    (a, k): (f64, f64),
+    tol: f64,
+) -> Option<f64> {
+    let l = level - m.dot(o.to_vec());
+    let (mz, nz) = (m.dot(z), n.dot(z));
+    let (m_perp, n_perp) = (m - z * mz, n - z * nz);
+    let s = mz.signum();
+    let (big_a, b, d, e) = (
+        s * nz * l,
+        (n_perp * (a * mz + k * l) - m_perp * (nz * a)) * s,
+        s * mz,
+        m_perp * (k * s),
+    );
+    let r = s * (a * mz + k * l);
+    let reach = e.length();
+    // The least radius, where the denominator is greatest.
+    if d <= reach || r / (d + reach) <= tol {
         return None;
     }
-    let across = n - m * n.dot(m);
-    Some(n.dot(centre.to_vec()) + r * across.length())
+    let q = d * d - reach * reach;
+    let p = big_a * d - b.dot(e);
+    let c = big_a * big_a - b.dot(b);
+    let disc = p * p - q * c;
+    if disc < 0.0 {
+        return None;
+    }
+    Some(n.dot(o.to_vec()) + (p + disc.sqrt()) / q)
 }
 
 /// `face`'s two pairs of opposite neighbours where it is a strip (module docs; its convexity

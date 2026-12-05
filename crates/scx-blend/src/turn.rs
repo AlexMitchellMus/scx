@@ -2007,6 +2007,8 @@ fn tee_section(
     let curves =
         match analytic::intersect(&fa.surface, &da, &fb.surface, &db, [Accuracy::ZERO; 2], res) {
             Closed::Solved(Intersection::Pieces { curves, .. }) => curves,
+            // Partly one surface (an extrusion partly in a plane): no tee to read.
+            Closed::Solved(Intersection::Mixed { .. }) => return Err(CornerError::TeeUnanswered),
             Closed::Solved(_) => Vec::new(),
             _ => return Err(CornerError::TeeUnanswered),
         };

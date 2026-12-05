@@ -186,7 +186,38 @@ impl Flats {
             .flat_map(|v| v.edges().collect::<Vec<_>>())
             .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
             .collect();
-        for face in beside {
+        self.planes_of(body, beside, with, budget, cx)
+    }
+
+    /// Adds to `with` the NURBS planes at `vertex`, each with its plane, as [`Self::at_ends`].
+    fn at_vertex(
+        &mut self,
+        body: &Brep,
+        vertex: VertexId,
+        with: &mut BTreeMap<FaceId, Plane>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), InsertError> {
+        let Some(v) = body.vertex(vertex) else {
+            return Ok(());
+        };
+        let at: BTreeSet<FaceId> = v
+            .edges()
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        self.planes_of(body, at, with, budget, cx)
+    }
+
+    /// Adds to `with` each face of `faces` read and proved a NURBS plane, with its plane.
+    fn planes_of(
+        &mut self,
+        body: &Brep,
+        faces: BTreeSet<FaceId>,
+        with: &mut BTreeMap<FaceId, Plane>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), InsertError> {
+        for face in faces {
             budget.charge(1)?;
             if let Some(p) = self.plane(body, face, 0, budget, cx)?
                 && self.tried(face)
@@ -225,7 +256,8 @@ impl Flats {
 /// Whether a corner so routed is one the flattened body may build: sent to the setback as
 /// `NotPlanar` (row `BL60`), or a turn no builder takes on its nets (row `PT8`: chamfers on
 /// NURBS planes whose side rails reach the sharp edge apart, which the plane side-face turn
-/// takes once the faces are on their planes).
+/// takes once the faces are on their planes), or a cliff join no shape takes (row `PT17`: a
+/// cliff written as a NURBS plane, which the pin's `plane_of` reads as its plane).
 pub(crate) fn flattens(route: &CornerRoute) -> bool {
     matches!(
         route,
@@ -233,7 +265,18 @@ pub(crate) fn flattens(route: &CornerRoute) -> bool {
             why: SetbackWhy::NotPlanar,
             ..
         } | CornerRoute::Unsupported {
-            event: crate::CornerEvent::Turn(_),
+            event: crate::CornerEvent::Turn(_) | crate::CornerEvent::Join(crate::JoinKind::Cliff),
+            ..
+        }
+    )
+}
+
+/// Whether a corner so routed is a cliff join no shape takes ([`flattens`]).
+fn cliff_refused(route: &CornerRoute) -> bool {
+    matches!(
+        route,
+        CornerRoute::Unsupported {
+            event: crate::CornerEvent::Join(crate::JoinKind::Cliff),
             ..
         }
     )
@@ -244,7 +287,10 @@ pub(crate) fn flattens(route: &CornerRoute) -> bool {
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
-/// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]).
+/// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
+/// cliff join refused (row `PT17`) the NURBS planes at its vertex are put on their planes,
+/// whatever its edges ([`Flats::at_vertex`]): the pin reads a planar B-spline face there as
+/// its plane (`plane_of`, WR-635), and the cliff shapes take planes.
 /// Sorted by face, each once.
 ///
 /// # Errors
@@ -263,6 +309,10 @@ pub(crate) fn corner_flats<R>(
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
         if !flattens(route) {
+            continue;
+        }
+        if cliff_refused(route) {
+            flats.at_vertex(body, corner.vertex(), &mut with, budget, cx)?;
             continue;
         }
         let mut found: Vec<(FaceId, Plane)> = Vec::new();

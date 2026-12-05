@@ -133,10 +133,16 @@ use scx_num::budget::Stop;
 /// the seam split them: at 60.001 degrees the seam's vertices cut the hole's top edge
 /// into three, joined into one closed edge; at 60.0001 the hole's top is already one
 /// closed edge at the seam's vertex, and nothing joins. The body stays valid with the
-/// same measures, one seam edge fewer.
+/// same measures, one seam edge fewer. The turn back puts it back across the hole where
+/// each crossing is proved (at 80 degrees).
 #[test]
 fn a_split_seam_is_carried_whole_and_the_hole_joined() {
-    for (seam, joins) in [(60.001, 2), (60.0001, 0), (99.5938, 2)] {
+    for (seam, joins, back) in [
+        (60.001, 2, false),
+        (60.0001, 0, false),
+        (99.5938, 2, false),
+        (80.0, 2, true),
+    ] {
         let what = format!("seam {seam}");
         let (b, face) = cross_hole(seam);
         let before = measure(&b).unwrap();
@@ -172,6 +178,56 @@ fn a_split_seam_is_carried_whole_and_the_hole_joined() {
             })
             .count();
         assert_eq!(seams, 2, "{what}");
+        // The turn back puts the input ruling back across the hole, cut there again and the
+        // hole's loop merged into the seam's (the pin's `turn_seam` back): valid, the same
+        // measures, each seam piece on the input ruling, the hole's top cut again by the
+        // seam's vertices. Near the hole's sides (60.001, 99.5938) the ruling crosses the
+        // hole's top too shallowly for the count to prove each crossing single, and at
+        // 60.0001 it meets the top at its own vertex: those keep the turned seam.
+        let mut d = turned.edit();
+        let undone = turn_back(&mut d, std::slice::from_ref(&t), &doc()).unwrap();
+        if !back {
+            assert_eq!(undone.kept, vec![(face, Kept::CarriedWhole)], "{what}");
+            continue;
+        }
+        assert_eq!(undone.back, vec![face], "{what}: {undone:?}");
+        let undone = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause))
+            .0;
+        valid(&undone).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&before, &measure(&undone).unwrap(), 0.0, false)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(undone.faces().len(), b.faces().len(), "{what}");
+        assert_eq!(undone.edges().len(), b.edges().len(), "{what}");
+        let rec = undone.face(face).unwrap().record();
+        let input = b.face(face).unwrap().record();
+        assert_eq!(rec.loops.len(), input.loops.len(), "{what}");
+        let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+        let mut pieces = 0;
+        for u in rec.loops.iter().flat_map(|l| &l.uses) {
+            if rec.loops[0]
+                .uses
+                .iter()
+                .filter(|w| w.edge == u.edge)
+                .count()
+                != 2
+            {
+                continue;
+            }
+            let e = undone.edge(u.edge).unwrap();
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("{what}");
+            };
+            let m = curve.point(0.5 * (interval.min() + interval.max()));
+            let (x, z) = (m.x - 20.0, m.z - 5.0);
+            assert!(
+                (x - 3.0 * c).abs() < 1e-9 && (z - 3.0 * s).abs() < 1e-9,
+                "{what}: {m:?}"
+            );
+            pieces += 1;
+        }
+        assert_eq!(pieces, 4, "{what}");
     }
 }
 
@@ -589,18 +645,18 @@ fn spline_cylinder_as(extruded: bool) -> (Brep, scx_brep::FaceId) {
     (made.body, face)
 }
 
-/// `turned` is `b` again: [`valid`] with the same [`measure`]s ([`agree`]) for the B-spline
-/// wall. On the extruded wall the check leaves the radial order at the procedural face's
+/// `turned` is `b` again: [`valid`] with the same [`measure`]s ([`agree`], the same counts
+/// where `counts`) for the B-spline wall. On the extruded wall the check leaves the radial order at the procedural face's
 /// edges undecided (`Enclosure`) on the input as well, so there each finds nothing wrong
-/// and leaves no more undecided than the input, and the volume and area agree within the
+/// and leaves no more undecided than the input and the edges it gained, and the volume and area agree within the
 /// mass errors.
-fn same_wall(b: &Brep, turned: &Brep, extruded: bool) -> Result<(), String> {
+fn same_wall(b: &Brep, turned: &Brep, extruded: bool, counts: bool) -> Result<(), String> {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_mass::{MassSpec, RelAccuracy};
     use scx_num::budget::Budget;
     if !extruded {
         valid(turned)?;
-        agree(&measure(b)?, &measure(turned)?, 0.0, true)?;
+        agree(&measure(b)?, &measure(turned)?, 0.0, counts)?;
         return Ok(());
     }
     let judge = |body: &Brep| -> Result<(usize, scx_mass::Mass), String> {
@@ -623,8 +679,13 @@ fn same_wall(b: &Brep, turned: &Brep, extruded: bool) -> Result<(), String> {
         Ok((found.undecided.len(), m))
     };
     let ((was, a), (now, t)) = (judge(b)?, judge(turned)?);
-    if now > was {
-        return Err(format!("{now} undecided, the input {was}"));
+    // One undecided order per edge of the procedural face at most: a lifted seam's end
+    // splits a rim's arc, one edge more.
+    let grown = turned.edges().count().saturating_sub(b.edges().count());
+    if now > was + grown || (counts && grown > 0) {
+        return Err(format!(
+            "{now} undecided, the input {was}, {grown} edges more"
+        ));
     }
     if (a.volume - t.volume).abs() > a.error.volume + t.error.volume
         || (a.area - t.area).abs() > a.error.area + t.error.area
@@ -674,7 +735,7 @@ fn moves_in_the_parameter_and_back(extruded: bool) {
     let (turned, changes) = d
         .finish_checking_all(&doc())
         .unwrap_or_else(|u| panic!("{}", u.cause));
-    same_wall(&b, &turned, extruded).unwrap();
+    same_wall(&b, &turned, extruded, true).unwrap();
     assert_eq!(
         matches!(
             turned.face(face).unwrap().surface(),
@@ -824,7 +885,7 @@ fn slides_clear_and_back(extruded: bool) {
         let (turned, _) = d
             .finish_checking_all(&doc())
             .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
-        same_wall(&b, &turned, extruded).unwrap_or_else(|e| panic!("{what}: {e}"));
+        same_wall(&b, &turned, extruded, true).unwrap_or_else(|e| panic!("{what}: {e}"));
         let ids = |b: &Brep| {
             let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
             let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
@@ -861,4 +922,75 @@ fn a_closed_spline_walls_seam_is_not_slid_past_its_arcs() {
     let refused = turn_seam(&mut d, face, &room, &doc()).unwrap_err();
     assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
     assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
+}
+
+/// #19691 with #24728's lift: a closed B-spline wall whose seam ends on the floor of a notch
+/// cut over it (the notch at 0 or 3 degrees either way, alone or with a second at 180) moves
+/// off the floor onto the top rim's arc at its new place, as a cone's seam leaves a dip. The
+/// body stays valid with the same measures and its seam clear; the turn back carries the
+/// end back to the floor and joins the rim's arc again: the input's ids and measures, the
+/// seam on the floor. [`Region::Loops`] still refuses such a face.
+#[test]
+fn a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back() {
+    lifts_onto_the_rim_and_back(false);
+}
+
+/// [`a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back`] on the
+/// extruded wall.
+#[test]
+fn an_extruded_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back() {
+    lifts_onto_the_rim_and_back(true);
+}
+
+fn lifts_onto_the_rim_and_back(extruded: bool) {
+    let ids = |b: &Brep| {
+        let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+        let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+        (edges, vertices)
+    };
+    for at in [vec![0.0], vec![3.0], vec![-3.0], vec![0.0, 180.0]] {
+        let what = format!("notches at {at:?}, extruded {extruded}");
+        let (b, face) = notched_spline_as(extruded, &at);
+        assert!(
+            matches!(
+                seam_room(&b, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}"
+        );
+        let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(matches!(room, SeamRoom::Turn { .. }), "{what}: {room:?}");
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(t.lifted() && t.slid() && !t.carried_whole(), "{what}");
+        let (turned, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        same_wall(&b, &turned, extruded, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(
+            matches!(
+                seam_room(&turned, face, &Region::Features),
+                Ok(SeamRoom::Clear { .. })
+            ),
+            "{what}"
+        );
+        let mut d = turned.edit();
+        assert_eq!(
+            turn_back(&mut d, &[t], &doc()).unwrap().back,
+            vec![face],
+            "{what}"
+        );
+        let (back, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        same_wall(&b, &back, extruded, true).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(ids(&back), ids(&b), "{what}");
+        assert!(
+            matches!(
+                seam_room(&back, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}: the seam is back on the floor"
+        );
+    }
 }

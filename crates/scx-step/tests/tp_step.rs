@@ -3507,10 +3507,11 @@ fn spline_area(k: &[f64], pts: &[V], p: usize) -> f64 {
 /// Pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`:
 /// a tetrahedron A B C D whose face A B D (on y = 0) is a degree 1 spline whose side at v = 1
 /// should be the vertex D, but whose control point over A lies 2e-4 mm off it, in a file of
-/// uncertainty 1e-3 mm. Built with no findings, the spline face recognised as its plane; the
-/// volume is the tetrahedron's, 1000 / 6.
+/// uncertainty 1e-3 mm. That side is made an exact pole at D (the side's farthest point 2e-4
+/// off it), then the face is recognised as its plane: one `Recognized` note of the pole's
+/// move, built with no findings; the volume is the tetrahedron's, 1000 / 6.
 #[test]
-fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads() {
+fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole() {
     let (a, bp, c, d) = (
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -3550,10 +3551,10 @@ fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads() {
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
     let s = built(&w.file_in(&[solid], 1e-3, false));
-    // Every control point is on y = 0: the face is that plane, recognised within a rounding,
-    // so it has no side to close (the pin made it an exact pole on the spline).
+    // The pole moved the side's off point by 2e-4 onto D; every control point is then on
+    // y = 0, the plane recognised within a rounding.
     assert!(
-        matches!(s.notes[..], [Note::Recognized { deviation, .. }] if deviation < 1e-12),
+        matches!(s.notes[..], [Note::Recognized { deviation, .. }] if (deviation - 2e-4).abs() < 1e-12),
         "{:?}",
         s.notes
     );
@@ -3660,4 +3661,67 @@ fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
     // The side's area times the move bounds the volume's change.
     assert!((vol(&near) - vol(&exact)).abs() <= 200.0 * 5e-5);
     assert!((vol(&exact) - 500.0).abs() <= 1e-9 * 500.0);
+}
+
+/// A unit-free square sheet of side 10 on z = 0 bounded by two edges on one closed degree-1
+/// spline round it (its closing point at the origin, its last side coming down x = 0): the
+/// first from `a` to `b` and the second from `b` back to `a`, both the curve's way, in a file
+/// of 1e-3: the sheet built.
+fn square_on_a_closed_spline(a: V, b: V) -> Built {
+    let mut w = W::default();
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let pts: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
+    let curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+        list(&pts)
+    ));
+    let (va, vb) = (w.vertex(a), w.vertex(b));
+    let first = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{curve},.T.)"));
+    let second = w.add(format!("EDGE_CURVE('',#{vb},#{va},#{curve},.T.)"));
+    let uses = [w.oe(first, true), w.oe(second, true)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    try_built(&w.file_in(&[model], 1e-3, false)).unwrap_or_else(|e| panic!("{a:?} {b:?}: {e:?}"))
+}
+
+/// Pin `an_edge_round_a_closed_spline_between_two_vertices_at_its_seam_is_the_whole_curve`:
+/// an edge from a vertex 0.2 µm before the closing point round to one 0.8 µm before it (the
+/// 0.6 µm between them a second edge) is the whole curve, its two vertices at the closing
+/// point, told from the edge's pieces' certified lengths. It was taken for the 0.2 µm from
+/// its start to the closing point, and the sheet was refused. Pin
+/// `a_short_edge_across_a_closed_splines_seam_is_that_edge_not_the_whole_curve`: an edge from
+/// 0.5 µm before the closing point to 0.5 µm after it is those 1 µm, on the curve restarted at
+/// its start, and the rest of the curve the second edge. Both read as the square, area 100.
+#[test]
+fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths() {
+    let round = square_on_a_closed_spline([0.0, 2e-4, 0.0], [0.0, 8e-4, 0.0]);
+    assert_eq!(round.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&round)[2..], [1, 2, 2]);
+    assert!(
+        (sheet_area(&round) - 100.0).abs() <= 1e-9 * 100.0,
+        "{}",
+        sheet_area(&round)
+    );
+    let across = square_on_a_closed_spline([0.0, 5e-4, 0.0], [5e-4, 0.0, 0.0]);
+    assert_eq!(counts(&across)[2..], [1, 2, 2]);
+    assert!(
+        !across
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::TurnedEdge { .. }))
+    );
+    assert!(
+        (sheet_area(&across) - 100.0).abs() <= 1e-9 * 100.0,
+        "{}",
+        sheet_area(&across)
+    );
 }

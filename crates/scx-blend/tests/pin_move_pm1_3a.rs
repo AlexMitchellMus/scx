@@ -195,12 +195,13 @@ fn rim(b: &Brep, r: f64, tol: f64) -> (Vec<EdgeId>, f64) {
 }
 
 /// Rounds the whole rim of the turned sphere by `f` and holds the volume to the ring. Below
-/// 1e-4 rad the Boolean keeps the ball's own great circle as the rim, a few resolutions off
-/// the plane, so the rim is found within 1e-4 there.
+/// 2e-5 rad the Boolean keeps the ball's own great circle as the rim, a few resolutions off
+/// the plane, so the rim is found within 1e-4 there; above it the seam, as near the plane,
+/// would be taken for the rim within 1e-4.
 fn rounds_turned_rim(case: &str, z: [f64; 3], x: [f64; 3], op_: BooleanOp) {
     let (r, f) = (0.975, 0.3);
     let b = turned_sphere_on_plate(r, z, x, op_);
-    let tol = if z[1].abs() < 1e-4 { 1e-4 } else { 1e-9 };
+    let tol = if z[1].abs() < 2e-5 { 1e-4 } else { 1e-9 };
     let (edges, total) = rim(&b, r, tol);
     assert!(
         (total - 1.0).abs() < 1e-9,
@@ -251,16 +252,39 @@ fn a_round_on_a_turned_spheres_rim_builds() {
     rounds_turned_rims(&TURNS[8..]);
 }
 
-/// #23000: the smaller turns, the seam ending at a pole inside the round, and a quarter
-/// about z first (the seam runs over the top and crosses the contact line).
+/// #23000: the smaller turns, the seam ending at a pole inside the round: the seam goes with
+/// the round's band, and so do the pole's edge and vertex (row `PF1`, the pin's
+/// `seams_short_of_rails`).
 #[test]
-#[ignore = "Open: the round refuses where the ball's seam ends at a pole inside it (AtSeam; below 3e-5 rad the ball's volume refuses, mass Defect StepControl), research 80 PM1-3ac"]
 fn a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds() {
-    rounds_turned_rims(&TURNS[..8]);
+    rounds_turned_rims(&TURNS[1..8]);
+}
+
+/// #23000: the smallest turn, where the Boolean keeps the ball's great circle through both
+/// poles as the rim.
+#[test]
+#[ignore = "Open: at 1e-5 rad the rim's two edges through the poles do not join there (Read Collapsed), research 88 fillet-corner slice 1"]
+fn a_round_on_a_spheres_rim_turned_a_little_builds() {
+    rounds_turned_rims(&TURNS[..1]);
+}
+
+/// #23000 (row `PF1100`): a quarter about z first, the socket. The ball's seam runs over the
+/// top from the rim, touches the plate's top at a point outside the round, and ends at a pole
+/// inside it; the rail crosses both seam pieces. What is left of the sphere does not wrap, so
+/// both pieces, the pole and its edge go, and the touch stays as a loop of the plate's
+/// collapsed edge alone (the pin keeps the seam as a side edge: the same solid).
+#[test]
+fn a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds() {
+    let (r, f) = (0.975, 0.3);
     for t in [1e-2, 0.1] {
         let (s, c) = fmath::sin_cos(t);
         let case = format!("a quarter about z, then {t} rad about x, socket");
         rounds_turned_rim(&case, [0.0, s, c], [0.0, c, -s], BooleanOp::Subtract);
+        let b = turned_sphere_on_plate(r, [0.0, s, c], [0.0, c, -s], BooleanOp::Subtract);
+        let (edges, _) = rim(&b, r, 1e-9);
+        let got = blended(&case, &b, edges, &Size::Radius(mm(f)), Section::Circle);
+        let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(full.list.is_empty(), "{case}: {:?}", full.list);
     }
 }
 

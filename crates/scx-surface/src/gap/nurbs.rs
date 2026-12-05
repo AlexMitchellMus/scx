@@ -476,7 +476,14 @@ impl Field for PcurveOnNurbs<'_> {
         ))
     }
 
-    fn over(&self, a: (f64, Ivl), b: (f64, Ivl)) -> f64 {
+    fn over(&self, a: (f64, Ivl), b: (f64, Ivl), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl PcurveOnNurbs<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, a: (f64, Ivl), b: (f64, Ivl)) -> f64 {
         let Some(pad) = self.net else {
             return self.on_net(a, b);
         };
@@ -936,7 +943,14 @@ impl Field for CurveToNurbs<'_> {
         Ok((bracket(lower, g.hi), Foot { uv, s, c, g }))
     }
 
-    fn over(&self, (ta, fa): (f64, Foot), (tb, fb): (f64, Foot)) -> f64 {
+    fn over(&self, a: (f64, Foot), b: (f64, Foot), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl CurveToNurbs<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, (ta, fa): (f64, Foot), (tb, fb): (f64, Foot)) -> f64 {
         let h = tb - ta;
         let cj = self
             .curve

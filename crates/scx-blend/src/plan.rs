@@ -190,6 +190,9 @@ pub struct Corner {
     /// corner): each support, with whether its side edge at the vertex is the same
     /// ([`same_sides`]).
     sides: Option<[(FaceId, bool); 2]>,
+    /// At a closed edge's Join: the seams that lie inside the round's band, taken out of
+    /// [`Corner::others`] (the pin's `seams_short_of_rails`, [`crate::short_seam`]).
+    short_seams: Vec<crate::short_seam::ShortSeam>,
 }
 
 impl Corner {
@@ -215,6 +218,12 @@ impl Corner {
     #[must_use]
     pub fn others(&self) -> &[EdgeId] {
         &self.others
+    }
+
+    /// The seams at a closed edge's Join that lie inside the round's band and go with it,
+    /// not among [`Corner::others`] ([`crate::short_seam`]).
+    pub(crate) fn short_seams(&self) -> &[crate::short_seam::ShortSeam] {
+        &self.short_seams
     }
 
     /// Whether the side edge of `support` at an end between two end faces bends as the
@@ -1757,6 +1766,7 @@ fn plan_body(
                         blended,
                         others,
                         sides: None,
+                        short_seams: Vec::new(),
                     });
                     continue;
                 }
@@ -1891,6 +1901,24 @@ fn corner_at(
             }
         }
     };
+    // a closed round's seam inside its band goes with it (row PF1, the pin's
+    // `seams_short_of_rails`)
+    let short_seams = match (kind, blended.as_slice()) {
+        (CornerKind::Join(_), [e]) if is_closed(body, *e)? => match (bend(e), ctx.ask_of.get(e)) {
+            (Some(b), Some(&i)) => match ctx.asks.get(i).map(|a| &a.size) {
+                Some(Size::Radius(r)) => {
+                    crate::short_seam::short_seams(body, v, *e, &others, b, r.mm())
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let others: Vec<EdgeId> = others
+        .into_iter()
+        .filter(|o| !short_seams.iter().any(|s| s.seam == *o))
+        .collect();
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
             Some(mine) => {
@@ -1906,6 +1934,7 @@ fn corner_at(
         blended,
         others,
         sides,
+        short_seams,
     })
 }
 

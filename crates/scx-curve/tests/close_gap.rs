@@ -41,7 +41,12 @@ fn trim_gap_early_exits() {
 fn a_gap_short_of_a_corner_closes_at_the_corner() {
     let a = line([0.0; 3], [0.99, 0.0, 0.0]);
     let b = line([1.0, 0.01, 0.0], [1.0, 1.0, 0.0]);
-    let GapClosed::Closed { curves, end } = close(&a, &b, GapFix::Both, 0.1) else {
+    let GapClosed::Closed {
+        curves,
+        end,
+        owed: None,
+    } = close(&a, &b, GapFix::Both, 0.1)
+    else {
         panic!()
     };
     for (x, y) in end.iter().zip([1.0, 0.0, 0.0]) {
@@ -53,7 +58,12 @@ fn a_gap_short_of_a_corner_closes_at_the_corner() {
     assert_eq!(curves[0].points()[0], [0.0; 3]);
     assert_eq!(curves[1].points()[1], [1.0, 1.0, 0.0]);
     // to one curve's end, the other moves
-    let GapClosed::Closed { curves, end } = close(&a, &b, GapFix::ToThis, 0.1) else {
+    let GapClosed::Closed {
+        curves,
+        end,
+        owed: None,
+    } = close(&a, &b, GapFix::ToThis, 0.1)
+    else {
         panic!()
     };
     assert_eq!(end, [0.99, 0.0, 0.0]);
@@ -70,4 +80,21 @@ fn parallel_ends_are_apart() {
     let a = line([0.0; 3], [1.0, 0.0, 0.0]);
     let b = line([1.0, 0.01, 0.0], [2.0, 0.01, 0.0]);
     assert_eq!(close(&a, &b, GapFix::Both, 0.1), GapClosed::Apart);
+}
+
+/// Collinear lines a small gap apart overlap when continued: the gap closes on the overlap,
+/// and the overlap is proved, so nothing is owed (row PF1082).
+#[test]
+fn collinear_ends_close_on_a_proved_overlap() {
+    let a = line([0.0; 3], [0.99, 0.0, 0.0]);
+    let b = line([1.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+    let GapClosed::Closed { curves, owed, .. } = close(&a, &b, GapFix::ToThis, 0.1) else {
+        panic!()
+    };
+    assert_eq!(owed, None);
+    assert_eq!(curves[0], a);
+    assert_eq!(
+        curves[1].point(0.0, Approach::Above).unwrap(),
+        [0.99, 0.0, 0.0]
+    );
 }

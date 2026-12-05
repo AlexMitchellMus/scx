@@ -167,6 +167,13 @@ fn shape(
                 match (left_onto(j), ends.get(end)?) {
                     (Some(onto), _) if onto == f => {}
                     (None, TraceEnd::RunsOut { .. }) => ran_out = true,
+                    (None, TraceEnd::Boundary { .. })
+                        if supports
+                            .get(j)
+                            .is_some_and(|&s| past_real_edge(body, v, s, f)) =>
+                    {
+                        ran_out = true;
+                    }
                     _ => return None,
                 }
             }
@@ -221,6 +228,60 @@ fn shape(
         }
         _ => None,
     }
+}
+
+/// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends
+/// at its far end on a real edge of `s`: an edge between `s` and a face that is neither `s`
+/// nor `f`. A rail on `s` stopped at its face's boundary there ran past the side edge's far
+/// end across that edge, which the pin does not continue (a real edge between two faces is a
+/// corner, the fork's 63c7962): the End of mixed convexity whose rail overflows its side
+/// edge, refused naming its fit ([`overflow_fit`], row PF1095).
+fn past_real_edge(body: &Brep, v: VertexId, s: FaceId, f: FaceId) -> bool {
+    let Some(edge) = body.vertex(v).and_then(|w| {
+        let mut sides = w.edges().filter(|x| {
+            let fs: Vec<FaceId> = x.fins().map(|fin| fin.face).collect();
+            matches!(fs[..], [p, q] if (p == s && q == f) || (p == f && q == s))
+        });
+        let x = sides.next()?;
+        sides.next().is_none().then_some(x)
+    }) else {
+        return false;
+    };
+    let far = match [edge.start().id(), edge.end().id()] {
+        [a, b] if a == v && b != v => b,
+        [a, b] if b == v && a != v => a,
+        _ => return false,
+    };
+    body.vertex(far).is_some_and(|w| {
+        w.edges().any(|y| {
+            let fs: Vec<FaceId> = y.fins().map(|fin| fin.face).collect();
+            matches!(fs[..], [p, q] if (p == s && q != s && q != f) || (q == s && p != s && p != f))
+        })
+    })
+}
+
+/// Whether rail `k` of the run of `e` at its end at `v`, on end face `f`, stopped on its
+/// face's boundary without leaving it, on a real edge past its side edge's far end
+/// ([`past_real_edge`], row PF1095): the topology and the trace's end only, no geometry read.
+pub(crate) fn overflows_real_edge(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    k: usize,
+    f: FaceId,
+) -> bool {
+    let (Some((run, leaves)), Some(end)) = (run_of(plan, e), end_at(body, e, v)) else {
+        return false;
+    };
+    matches!(
+        run.ends().get(k).and_then(|ends| ends.get(end)),
+        Some(TraceEnd::Boundary { .. })
+    ) && !leaves.iter().any(|l| l.rail() == k && l.end() == end)
+        && run
+            .faces()
+            .get(k)
+            .is_some_and(|&s| past_real_edge(body, v, s, f))
 }
 
 /// Why a run-out rail's end is not found.
@@ -323,7 +384,7 @@ pub(crate) fn crossing(
         }
         lo = (t, g);
     }
-    let touches = hi.is_none();
+    let mut touches = hi.is_none();
     let t = match hi {
         Some((b, gb)) => {
             if gb == 0.0 {
@@ -334,9 +395,20 @@ pub(crate) fn crossing(
         }
         // row PT10b: a side that falls to a least value inside the scan and rises again is a
         // rail that touches the edge there (the run-out ends tangent to it): the least is the
-        // end, kept as a crossing is, where its point is on the edge to the reach
+        // end, kept as a crossing is, where its point is on the edge to the reach. A least of
+        // the other side is a rail that crosses the edge and back between two samples, nearly
+        // tangent (#2358, a radius just under the one whose rail touches the rim): its end is
+        // the first crossing, from the sample before
         None if (1..SCAN).contains(&near.0) => {
-            least([at(near.0 - 1), at(near.0 + 1)], side, budget)?
+            let (positive, from) = (lo.1 > 0.0, at(near.0 - 1));
+            let m = least([from, at(near.0 + 1)], positive, side, budget)?;
+            match side(m, budget)? {
+                Some(g) if g != 0.0 && (g > 0.0) != positive => {
+                    touches = false;
+                    bisect(positive, [from, m], side, budget)?
+                }
+                _ => m,
+            }
         }
         None => return Err(Missed::NoCrossing),
     };
@@ -429,16 +501,19 @@ fn bisect(
     Ok(0.5 * (a + b))
 }
 
-/// Where `|g|` is least in `[a, b]`, by golden section over [`HALVINGS`] steps (`|g|` falls
-/// then rises there: the scan's least sample is inside it).
+/// Where `g`, on the side `positive` at `a` and `b`, comes least far onto that side in
+/// `[a, b]`, by golden section over [`HALVINGS`] steps (it falls then rises there: the scan's
+/// least sample is inside it). Past the edge, it is where `g` runs farthest onto the other.
 fn least(
     [mut a, mut b]: [f64; 2],
+    positive: bool,
     mut g: impl FnMut(f64, &mut Budget) -> Result<Option<f64>, Missed>,
     budget: &mut Budget,
 ) -> Result<f64, Missed> {
     const R: f64 = 0.618_033_988_749_894_8;
+    let sign = if positive { 1.0 } else { -1.0 };
     let mut size = |t: f64, budget: &mut Budget| -> Result<f64, Missed> {
-        Ok(g(t, budget)?.ok_or(Missed::NoCrossing)?.abs())
+        Ok(sign * g(t, budget)?.ok_or(Missed::NoCrossing)?)
     };
     let (mut c, mut d) = (b - R * (b - a), a + R * (b - a));
     let (mut gc, mut gd) = (size(c, budget)?, size(d, budget)?);

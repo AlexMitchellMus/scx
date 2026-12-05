@@ -53,6 +53,7 @@ pub mod mesh_edit;
 pub mod ordered_solve;
 pub mod periodic_extent1d;
 pub mod predicates;
+pub mod qp;
 pub mod regularized;
 pub mod ring;
 pub mod series;

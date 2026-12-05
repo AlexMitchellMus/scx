@@ -145,6 +145,54 @@ fn a_line_in_a_plane_lies_along_it_and_one_across_crosses_once() {
     close(&at(&zs), &[2.0], 1e-14);
 }
 
+/// A straight degree-2 span in the plane `x = 55` but for rounding (its height falls from
+/// 5.7e-14 to 0 along it, so its slope never holds 0) lies along the plane: within the
+/// tolerance comes before monotone, which read it as one crossing at its start (from the
+/// surface area's extrusion-and-plane case).
+#[test]
+fn a_span_in_a_plane_but_for_rounding_lies_along_it() {
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![2.0, 2.0, 2.0, 3.0, 3.0, 3.0]).unwrap(),
+        vec![
+            [55.000_000_000_000_06, 9.999_999_999_999_998, 9.5],
+            [55.000_000_000_000_01, 20.0, 9.5],
+            [55.0, 30.0, 9.5],
+        ],
+        None,
+    )
+    .unwrap();
+    let plane = Property::Plane {
+        origin: p(55.0, 10.0, 5.0),
+        normal: UnitVec3::X,
+    };
+    let zs = zeros(
+        &Curve::Nurbs(Arc::new(n)),
+        ext(2.0, 3.0),
+        plane,
+        9.999_999e-6,
+    );
+    assert_eq!(zs, vec![Zero::Along(ext(2.0, 3.0))]);
+}
+
+/// Within the tolerance before monotone does not turn a steep crossing into a stretch:
+/// a circle crossing a plane, and a line crossing it at a slant, at a coarse tolerance,
+/// still cross at proved points (the pieces near a crossing are monotone and wider than
+/// the tolerance across).
+#[test]
+fn a_steep_crossing_at_a_coarse_tolerance_stays_a_point() {
+    let plane = Property::Plane {
+        origin: p(0.5, 0.0, 0.0),
+        normal: UnitVec3::X,
+    };
+    for tol in [1e-3, 1e-6, 1e-9] {
+        let zs = zeros(&circle(1.0), ext(0.0, TAU), plane, tol);
+        close(&at(&zs), &[FRAC_PI_3, TAU - FRAC_PI_3], 1e-14);
+        let slant = line(p(0.0, 0.0, 0.0), Vec3::new(1.0, 1e-2, 0.0));
+        let zs = zeros(&slant, ext(-3.0, 5.0), plane, tol);
+        close(&at(&zs), &[0.5], 1e-14);
+    }
+}
+
 #[test]
 fn a_circles_extremes_along_an_axis_are_where_its_tangent_is_square_to_it() {
     let zs = zeros(

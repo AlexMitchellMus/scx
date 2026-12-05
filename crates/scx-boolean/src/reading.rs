@@ -204,6 +204,29 @@ impl Readings {
                 };
                 Intersection::Coincident(pieces)
             }
+            // The coincident pieces of a partly coincident pair, as above; its curves are
+            // the generator's crossings swept, read as the closed forms give them.
+            Intersection::Mixed { ref curves, .. }
+                if curves.iter().any(|c| matches!(c.curve, Curve::Nurbs(_))) =>
+            {
+                return Ok(None);
+            }
+            Intersection::Mixed {
+                overlaps,
+                curves,
+                points,
+            } => {
+                let reach = ops.coincidence(Some(wide[0]), Some(wide[1]));
+                let Some(overlaps) = own_uv(faces, [&a, &b], &overlaps, reach, budget, stop)?
+                else {
+                    return Ok(None);
+                };
+                Intersection::Mixed {
+                    overlaps,
+                    curves,
+                    points,
+                }
+            }
             other => other,
         };
         Ok(Some(Answer { met, gaps }))

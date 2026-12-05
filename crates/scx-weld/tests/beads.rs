@@ -1419,6 +1419,30 @@ fn a_bead_body_runs_round_a_tube_joint() {
     );
 }
 
+/// A crown too large for the tee names the lower end of its bound enclosed over the whole
+/// joint (the pin's `bound_over`), and a bead at it builds: concave and convex, legs 4. The
+/// pin's `the_bound_enclosed_over_a_joint_is_below_the_bound_at_every_parameter` (its tee),
+/// through the refusal; its check against the bound at 2001 parameters reads the foot blend's
+/// own bound, which scx does not expose, and the rod's case is `bead`'s
+/// `rod_bead_sagitta_past_its_bound_names_the_fit`.
+#[test]
+fn a_crown_too_large_for_a_tee_names_the_bound_enclosed_over_it() {
+    let (part, es) = branch_on_main();
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
+    for crown in [Crown::Concave as fn(Length) -> Crown, Crown::Convex] {
+        let err = run_welds(&part, &js, crown(mm(5.0))).unwrap_err();
+        let fit = err
+            .largest_sagitta(mm(1e-5))
+            .unwrap_or_else(|| panic!("{err:?}"))
+            .mm();
+        assert!(fit > 0.0 && fit < 5.0, "{fit}");
+        let welds =
+            run_welds(&part, &js, crown(mm(fit))).unwrap_or_else(|e| panic!("{fit}: {e:?}"));
+        assert_eq!(welds.len(), 1);
+        println!("tee fit {fit}");
+    }
+}
+
 /// The joint's three edges at `leg` along the main tube's face (`main`) or the branch's.
 fn tee_welds(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Result<Vec<Weld>, BeadsError> {
     run_welds(part, &tee_joints(part, es, main, leg), Crown::Flat)
@@ -1516,5 +1540,47 @@ fn a_stitch_too_deep_names_the_least_depth_of_its_spans() {
             "{together} against {alone:?}"
         );
         assert!(bead(&stitch, together).is_ok(), "{together}");
+    }
+}
+
+/// Shaped ends round the tee (#18495): two spans of the joint, each with a taper at its start
+/// and a round at its end, build as solids holding less than the square-ended spans and more
+/// than half of them, flat and convex. A span too short for its two ends is refused as
+/// `SpanShort` round the tube, and between the plates for either shape. The pin's
+/// `shaped_ends_are_built_round_a_tube_and_short_spans_are_refused` (its face counts read the
+/// pin's procedural definitions, which scx's bead faces do not carry: the volumes stand in).
+#[test]
+fn shaped_ends_are_built_round_a_tube_and_short_spans_are_refused() {
+    let (part, es) = branch_on_main();
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
+    let spans = [(0.1, 0.4), (0.6, 0.9)];
+    let shaped = BeadRun::new(&spans, [BeadEnd::Taper, BeadEnd::Round]).unwrap();
+    let square = BeadRun::new(&spans, [BeadEnd::Square; 2]).unwrap();
+    let total = |welds: &[Weld]| -> f64 {
+        welds
+            .iter()
+            .map(|w| {
+                assert_eq!(class(w.body()), Class::Solid);
+                volume(w.body())
+            })
+            .sum()
+    };
+    let short = BeadRun::new(&[(0.5, 0.52)], [BeadEnd::Taper, BeadEnd::Round]).unwrap();
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let got = total(&run_welds_on(&part, &js, crown, &shaped).unwrap());
+        let full = total(&run_welds_on(&part, &js, crown, &square).unwrap());
+        assert!(got < full && got > 0.5 * full, "{crown:?}: {got} of {full}");
+        let err = run_welds_on(&part, &js, crown, &short).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("SpanShort"),
+            "{crown:?}: {err:?}"
+        );
+    }
+    let t = tee();
+    let j = [joint(edge_at(&t, [55.0, 50.0, 10.0]), LEG, LEG)];
+    for e in [BeadEnd::Taper, BeadEnd::Round] {
+        let short = BeadRun::new(&[(0.5, 0.52)], [e; 2]).unwrap();
+        let err = run_welds_on(&t, &j, Crown::Convex(mm(1.0)), &short).unwrap_err();
+        assert!(format!("{err:?}").contains("SpanShort"), "{e:?}: {err:?}");
     }
 }

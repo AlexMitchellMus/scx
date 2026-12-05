@@ -82,6 +82,42 @@ pub enum CurvedFillWhy {
         /// The patch.
         patch: usize,
     },
+    /// A round's end section is not a circular arc (its ends and middle collinear, or off
+    /// the sphere about their circumcentre).
+    SectionNotArc {
+        /// The round, in the fill's order.
+        round: usize,
+    },
+    /// A round's end section turns through a half circle or more.
+    SectionTooWide {
+        /// The round.
+        round: usize,
+    },
+    /// A rail turns back against its round's end section's plane.
+    RailTurnsBack {
+        /// The round.
+        round: usize,
+    },
+    /// A round's end row crosses the corner's axis or its ball's centre (no certified sign).
+    SectionAcrossAxis {
+        /// The round.
+        round: usize,
+    },
+    /// No curvature bound of a round's end row is certified.
+    CurvatureUnbounded {
+        /// The round.
+        round: usize,
+    },
+    /// A spring half's tangent does not agree with its round's at the rail end.
+    SpringUnmatched {
+        /// The half, in the fill's order.
+        side: usize,
+    },
+    /// A spring half's weight would not stay positive at the base point.
+    SpringWeight {
+        /// The half.
+        side: usize,
+    },
 }
 
 impl CurvedFillWhy {
@@ -95,6 +131,13 @@ impl CurvedFillWhy {
             Self::TurnsBack { .. } => "curved_fill_turns_back",
             Self::Outside { .. } => "curved_fill_outside",
             Self::Bent { .. } => "curved_fill_bent",
+            Self::SectionNotArc { .. } => "curved_fill_section_not_arc",
+            Self::SectionTooWide { .. } => "curved_fill_section_too_wide",
+            Self::RailTurnsBack { .. } => "curved_fill_rail_turns_back",
+            Self::SectionAcrossAxis { .. } => "curved_fill_section_across_axis",
+            Self::CurvatureUnbounded { .. } => "curved_fill_curvature_unbounded",
+            Self::SpringUnmatched { .. } => "curved_fill_spring_unmatched",
+            Self::SpringWeight { .. } => "curved_fill_spring_weight",
         }
     }
 }
@@ -120,6 +163,28 @@ impl core::fmt::Display for CurvedFillWhy {
                 write!(f, "patch {patch} is not proved inside the corner's faces")
             }
             Self::Bent { patch } => write!(f, "patch {patch} is not proved to bend one way"),
+            Self::SectionNotArc { round } => {
+                write!(f, "round {round}'s end section is not a circular arc")
+            }
+            Self::SectionTooWide { round } => {
+                write!(f, "round {round}'s end section turns through a half circle")
+            }
+            Self::RailTurnsBack { round } => write!(f, "a rail of round {round} turns back"),
+            Self::SectionAcrossAxis { round } => {
+                write!(f, "round {round}'s end row has no certified side")
+            }
+            Self::CurvatureUnbounded { round } => {
+                write!(
+                    f,
+                    "no curvature bound of round {round}'s end row is certified"
+                )
+            }
+            Self::SpringUnmatched { side } => {
+                write!(f, "spring half {side} cannot be matched to its round's end")
+            }
+            Self::SpringWeight { side } => {
+                write!(f, "spring half {side}'s weight would not stay positive")
+            }
         }
     }
 }

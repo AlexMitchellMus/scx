@@ -29,6 +29,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -189,6 +190,18 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
 /// The stations each side of a box is read at by [`extend_by_margin`] (the pin's
 /// `EDGE_SAMPLES` intervals).
 pub const MARGIN_STATIONS: u32 = 8;
+
+/// The basis of the extension margins scx reads at stations where the pin bounds them:
+/// `scx_local`'s local reach round a replacement, read at [`MARGIN_STATIONS`] stations per
+/// edge and at the vertices (the pin bounds it over each edge piece and corner,
+/// `local_extension_reach`, `corner`), and the length across a side ([`extend_by_margin`]'s,
+/// read at stations of the box where the pin bounds it from the control rows,
+/// `shortest_across`). Each sizes the continuation only; a short margin is the gap refusal,
+/// never a wrong body. (`scx_offset`'s face reach is read at stations as the pin reads it,
+/// `extension_reach`: no proof is owed there.)
+pub const MARGIN_BASIS: Basis = Basis::Sampled {
+    owed: Owed::ReachSampled,
+};
 
 /// The angle within which two faces, or two edges at a corner, are taken as tangent when an
 /// extension margin is sized (they add no reach): the pin's executive default, two degrees.
