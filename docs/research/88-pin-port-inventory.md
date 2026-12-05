@@ -36193,3 +36193,38 @@ Branch `area-step-asm4-1` (step-asm4).
 None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
 
 Sampled: none. Solidcore bugs: none.
+
+## PF fixes 11 slice 1 as built (12-05): PF1176 and PF945's leftovers, bands at flat ends, smooth joints, several edges and rings
+
+**Was.** PF945's bands (`cross::band`) were taken only along one shared edge that is a crease at its middle, and proved by Cramer's rule on `[tau alpha beta]`. Four kinds of pair fell outside and went whole to the general intersector at `Scope::Full`:
+- a crease that closes to a smooth joint at one end (loft walls meeting at a corner of one section and tangentially at a smooth one): the determinant reaches zero there, the proof failed, and the pair was left `SsiRefused Unresolved` at 1e-5 boxes at the edge's end (`smooth_sections_are_cut_at_the_corners_of_the_others`, four pairs; the halved zigzag of pf8's Left, whose lower faces meet flat at the edge's ends);
+- an edge that is a smooth joint at its middle (`crease` refused it): the square, egg, egg loft took 1.37M work, 8 s, at four pairs;
+- two faces sharing two edges (two walls between two connectors): `banded` took one shared edge only (`connectors_turn_circles_alone` undecided; `a_connector_on_a_smooth_runs_vertex_is_an_edge` over 10 min);
+- a closed edge (the three rings' cones meet at a ring): the pieces either side of the ring's start meet in space at parameters a period apart, so `tau` was enclosed over the whole ring and no count proved it (2.19M work, 12.5 s).
+
+**Now** (decided from geometry before anything is intersected; no retry):
+- `band::sided`, a second certificate per pair of pieces: `s` and `s'` both run into the bands, so for `w` across the edge's tangent between `alpha` and `-beta` (signs proved by interval arithmetic) `s (w . alpha) + s' (-w . beta) <= |w| e + |t - t'| |w . tau|`, with `|t - t'|` bounded both by the pieces' spread and, along the tangent, by `s`, `s'` and `e` again, which keeps the bound first order in `e`. It holds at any angle but a fold. A pair of pieces takes the smaller of the Cramer and sided bounds. The partial across is now stored pointing into the band (Cramer reads only magnitudes, so it is unchanged).
+- `crate::parting` replaces `crease`: any `Fold::Apart` edge is tried; the band's reach uses `sin(min(theta, PI - SMOOTH))`, as wide at a smooth joint as at the smoothest crease (a choice of method, like `APART`).
+- `banded` returns a pair of bands per shared edge that proves; the first face less all its bands is asked against the second, and each band of the first against the second less that edge's band.
+- A closed edge (one vertex at both ends) takes `C(t) - C(t')` the short way across its start: the spread over the two arcs times the hull of `C'` over both, plus the ends' gap.
+
+The pin runs no face-crossing check (`check_brep`), so this is beyond the pin: a cost and decidability row, not parity.
+
+**Cost** (the check at `Scope::Full`, test profile; work units from `Findings::spent`):
+
+| case | main | now |
+|---|---|---|
+| smooth_sections_are_cut_at_the_corners_of_the_others (four lofts) | undecided (4 pairs Unresolved) | clean, 0.9 s test |
+| square, egg, egg (fourth of the above) | 1.37M work, 8.1 s | 11420 work, 0.14 s |
+| runs_of_other_weights_are_the_same_wherever_they_stand | 99 s | 2.6 s |
+| a_loft_through_joined_spans_is_the_body_its_spans_alone_give | not finished in 2 min (114 s with flat ends only) | 0.43 s |
+| a_connector_on_a_smooth_runs_vertex_is_an_edge | not finished in 10 min | 0.8 s |
+| connectors_turn_circles_alone (two connectors) | undecided | 0.14 s |
+| sheets_through_circles_are_cones (three rings) | 15-50 s (12.5 s) | 0.03 s |
+| open_sections_with_fewer_segments_are_halved | undecided | 0.02 s |
+
+All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pass, `valid_twins_are_clean` within its bound.
+
+**Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
+
+**Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
