@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -737,6 +738,51 @@ fn rod_bead_is_the_section_turned_about_the_axis() {
             ));
         }
         assert!(b.done.report.work > 0);
+    }
+}
+
+/// A bead on a curved joint keeps its faces' exact surfaces when the body is moved and when
+/// it is written and read back: the pin keeps each foot blend face's definition to rebuild,
+/// recertify and transform it (`FootBlendDefinition`); here the record and the move carry
+/// the surfaces themselves. Moved by a turn and a shift, and read back, the bead stays a
+/// solid of the same faces and volume, and reads back to the same bytes.
+#[test]
+fn a_rod_bead_moved_or_read_back_keeps_its_faces() {
+    let (body, edge, plate) = rod_on_plate();
+    let doc = Document::default();
+    for crown in [Crown::Flat, Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let b = run(&body, j, crown).unwrap().done.body;
+        let v = volume(&b);
+        let kinds = |x: &Brep| {
+            let mut k: Vec<String> = x
+                .faces()
+                .map(|f| {
+                    let d = format!("{:?}", f.surface());
+                    d.split(['(', ' ', '{']).next().unwrap_or("").to_string()
+                })
+                .collect();
+            k.sort();
+            k
+        };
+        let turn = Affine::translation(Vec3::new(4.0, -7.0, 2.5))
+            * Affine::rotation(Point3::new(1.0, 2.0, -3.0), Vec3::new(0.3, -1.0, 0.8), 0.91)
+                .unwrap();
+        let mut d = b.edit();
+        d.transform(&turn, &doc).unwrap();
+        let moved = d.finish(&doc).unwrap().0;
+        assert_solid(&moved);
+        assert_eq!(kinds(&moved), kinds(&b), "{crown:?}: moved");
+        close(volume(&moved), v, 1e-9);
+        let bytes = scx_record::encode(&b).unwrap();
+        let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+        assert_solid(&back);
+        assert_eq!(kinds(&back), kinds(&b), "{crown:?}: read back");
+        close(volume(&back), v, 1e-12);
+        assert!(
+            scx_record::encode(&back).unwrap() == bytes,
+            "{crown:?}: the bytes read back differ"
+        );
     }
 }
 
