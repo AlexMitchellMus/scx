@@ -27,7 +27,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
@@ -176,6 +176,15 @@ pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
 /// `B_SPLINE_CURVE_WITH_KNOTS` is the curve over `[U[p], U[m-p]]` of its full knot vector,
 /// which is [`NurbsCurve`]'s own domain. The form, closure, self-intersection and knot-type
 /// flags are the writer's notes and change nothing: the points and knots are the curve.
+///
+/// Unclamped knots (a periodic curve written with uniform knots, its first points repeated at
+/// its end) are clamped on the same domain, as the pin reads them (`assembly::spline_curve`),
+/// so the curve starts and ends at its end control points and its polygon's ends are its own
+/// ([`unfold`] keeps them still). [`NurbsCurve::clamped`] continues an unclamped end
+/// piece one span past the domain and cuts it there: the same curve on the domain, up to the
+/// rounding of its new points. Where a rational end piece's weight is not positive one span
+/// past the domain (the continuation cannot be cut back), the curve keeps its written knots:
+/// the same curve, only not clamped at that end.
 fn nurbs_curve(b: &geom::BSplineCurve) -> Result<NurbsCurve<3>, NotMade> {
     let all = b
         .knots
@@ -185,7 +194,15 @@ fn nurbs_curve(b: &geom::BSplineCurve) -> Result<NurbsCurve<3>, NotMade> {
         .collect();
     let bad = |e| curve_err(CurveError::Nurbs(e));
     let kv = KnotVector::new(b.degree, all).map_err(bad)?;
-    NurbsCurve::new(kv, b.points.clone(), b.weights.clone()).map_err(bad)
+    let written = NurbsCurve::new(kv, b.points.clone(), b.weights.clone()).map_err(bad)?;
+    if written.knot_vector().is_clamped() {
+        return Ok(written);
+    }
+    match written.clamped() {
+        Ok(clamped) => Ok(clamped),
+        Err(NurbsError::Weight { .. }) => Ok(written),
+        Err(e) => Err(bad(e)),
+    }
 }
 
 /// A `POLYLINE` as the degree-1 spline through its points, segment `i` over `[i, i + 1]`
@@ -1426,6 +1443,64 @@ mod tests {
             Err(NotMade::Waits(Waits::OffsetSurface))
         );
         assert_eq!(rec.budget.used(), 0);
+    }
+
+    /// The pin's `assembly::spline_curve`: a full circle written unclamped, as some writers
+    /// give a closed rational circle (the pin's `a_circle_written_with_unclamped_knots_is_a_circle`,
+    /// solidcore#3401): nine points on the square's corners and edge middles, knots -0.25, 0
+    /// (twice) ... 1 (twice), 1.25. Read, it is clamped on the same domain `[0, 1]`, starts and
+    /// ends at its end points, and is the same curve there: on its circle at every sample.
+    #[test]
+    fn a_rational_circle_written_unclamped_is_read_clamped_on_its_domain() {
+        use scx_p21::part42::geom::CurveForm;
+        let (r, o) = (2.0, [-3.0, -132.0, 152.7]);
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let corners = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let b = geom::BSplineCurve {
+            degree: 2,
+            points: corners
+                .iter()
+                .map(|(x, z)| [o[0] + r * x, o[1], o[2] + r * z])
+                .collect(),
+            weights: Some((0..9).map(|i| if i % 2 == 1 { w } else { 1.0 }).collect()),
+            knots: vec![-0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25],
+            multiplicities: vec![1, 2, 2, 2, 2, 2, 1],
+            form: CurveForm::Unspecified,
+            closed: Logical::True,
+            self_intersect: Logical::False,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        let Curve::Nurbs(n) = curve(&geom::Curve::BSpline(Box::new(b))).unwrap() else {
+            panic!()
+        };
+        assert!(n.knot_vector().is_clamped());
+        assert_eq!(n.knot_vector().ends(), (0.0, 1.0));
+        let start = [o[0] + r, o[1], o[2]];
+        for end in [n.points().first(), n.points().last()] {
+            let p = end.unwrap();
+            assert!(
+                p.iter().zip(start).all(|(a, b)| (a - b).abs() <= 1e-12),
+                "{p:?}"
+            );
+        }
+        for i in 0..=64 {
+            let p = n.point(f64::from(i) / 64.0, Approach::Above).unwrap();
+            let off = hypot(p[0] - o[0], p[2] - o[2]) - r;
+            assert!(
+                off.abs() <= 1e-12 && (p[1] - o[1]).abs() <= 1e-12,
+                "{i}: {p:?}"
+            );
+        }
     }
 
     /// The pin's `assembly::spline_surface`: a closed tube written periodically, its cubic ring
