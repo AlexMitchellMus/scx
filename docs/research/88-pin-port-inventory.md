@@ -34987,3 +34987,17 @@ Past the reach (1.001e-5) the overlap wedge is thicker than the reach and the in
 **Tests.** `strip_cubes`: the narrow and wide tests take the offsets 1e-5 and 9.99e-6, the hole/notch tests (both) 1e-5, the NURBS-edge test 9.99e-6. The pin's unit tests of the strip-ends functions (`a_bowed_boundary_is_no_strip_side`, `a_straight_spline_or_line_is_a_strip_side`, `the_strip_closes_at_its_innermost_sides`, `a_contact_reaches_an_edge_end_the_band_accepts_at_its_extreme`) are not portable: they test the strip-side reading that scx replaces; the integration tests cover the behaviour. None removed.
 
 sampled: none. solidcore bugs: none.
+
+
+## ops port slice 18 as built (2026-12-05, area-ops2-2): rulings and meridians grown by distance
+
+**`extend::one_face`: ported.** The pin grows an analytic face that is its surface's whole box through `surface_grown`, which extends the box past the side by `Surface::extended_by_distance`. That call measures the length across at the side's middle (`extended_by_distance_at`). scx's plan route already grew each parallel (cylinder, cone, sphere, torus) and a cylinder's ruling by closed forms, but refused a cone's ruling and a torus's or sphere's meridian as `ExtendUnsupported::Curve`. Those sides now turn about the axis (`Grow::turned`): the angle is `by` over the distance from the axis at the edge's middle, so the length across along the parallel through the middle is `by`, as in the pin. The new curve is the edge rotated (`Curve::transformed` by `Affine::rotation`), so it is exact. Its wall is the plane through the axis and the new curve. A turn of a full revolution or more is `ExtendRefusal::Wraps`. On an analytic face every continuation is the surface itself, so Natural, Tangent and Curvature give one result, as before. A holed face and several picked edges are refused, as in the pin.
+
+**Tests** (`scx-local/tests/extend.rs`). Each holds the grown area to its closed form at 1e-12, the new side's position, the counts and the class, and the Wraps refusal for a turn past a revolution:
+- `a_cone_s_ruling_turns_by_the_length_across_its_middle`: quarter cone, area `(θ/2)(r0 + r1)·slant`.
+- `a_torus_s_meridian_turns_by_the_length_across_its_middle`: quarter torus, area `θ·r·[R w + r sin w]`.
+- `a_sphere_s_meridian_turns_by_the_length_across_its_middle`: sphere lune band, area `θ·R²·sin(π/3)`.
+
+Changed on purpose: the cone and torus tests asserted that a ruling and a meridian were unsupported; those asserts are gone (the cases are now built by the new tests), and the unused helper `unsupported_curve` is removed. No test was removed.
+
+Cost: only cases that were refused are now built; no existing path changes. Sampled: none. solidcore bugs: none.
