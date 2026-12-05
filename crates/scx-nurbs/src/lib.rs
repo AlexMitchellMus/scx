@@ -17,8 +17,11 @@
 //!   reduction within a certified bound ([`NurbsCurve::reduce_degree`], [`DegreeReduction`]),
 //!   degenerate runs found and removed ([`NurbsCurve::degenerate_runs`], [`NurbsCurve::without_runs`]), shape tests
 //!   ([`NurbsCurve::is_line`], [`NurbsCurve::planarity`], [`NurbsCurve::shape`],
-//!   [`NurbsCurve::linear_runs`]) and a linear
-//!   extension past an end ([`NurbsCurve::extended_linearly`]);
+//!   [`NurbsCurve::linear_runs`]), a linear extension past an end
+//!   ([`NurbsCurve::extended_linearly`]) and extensions to a parameter or by a length,
+//!   tangent, mirrored or polynomial ([`extend_by`]);
+//! - lines and segments in space: where two lines meet, a point's distance from a segment and
+//!   the pin's collinearity tests ([`lines`]);
 //! - products of a scalar function ([`NurbsCurve<1>`]) and a curve, and derivative curves
 //!   ([`NurbsCurve::times`], [`NurbsCurve::reweighted`], [`NurbsCurve::derivative_curve`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
@@ -57,9 +60,11 @@ mod embed;
 mod error;
 mod eval_over;
 mod extend;
+pub mod extend_by;
 pub mod fit;
 mod knots;
 pub mod length;
+pub mod lines;
 mod point;
 mod product;
 pub mod proportion;

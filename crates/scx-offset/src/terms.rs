@@ -196,10 +196,12 @@ impl Side {
 /// sphere.
 fn side_of(face: Face<'_>) -> Option<Side> {
     let (q, n) = outward(face)?;
-    let (frame, r0, k) = match face.surface() {
+    // A cone's `v` runs along its frame's z times its sense (a reversed cone's runs down
+    // that z), and its radius is `r0 + k v`: the side's axis is that direction.
+    let (frame, r0, k, sense) = match face.surface() {
         Surface::Plane(_) => return Some(Side::Plane { p: q, n }),
-        Surface::Cylinder(c) => (*c.frame(), c.radius().mm(), 0.0),
-        Surface::Cone(c) => (*c.frame(), c.radius().mm(), c.slope()),
+        Surface::Cylinder(c) => (*c.frame(), c.radius().mm(), 0.0, 1.0),
+        Surface::Cone(c) => (*c.frame(), c.radius().mm(), c.slope(), c.sense().sign()),
         Surface::Sphere(s) => {
             let o = s.frame().origin();
             return Some(Side::Ball {
@@ -211,7 +213,7 @@ fn side_of(face: Face<'_>) -> Option<Side> {
         }
         _ => return None,
     };
-    let (o, z) = (frame.origin(), frame.z().as_vec());
+    let (o, z) = (frame.origin(), frame.z().as_vec() * sense);
     let radial = (q - o) - z * (q - o).dot(z);
     Some(Side::Round {
         o,

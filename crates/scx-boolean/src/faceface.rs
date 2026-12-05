@@ -1493,7 +1493,8 @@ fn local(f: &Frame, x: &Extent3d) -> ([[f64; 2]; 3], f64) {
 /// the surface `s` and 1-Lipschitz (so `|g(p)|` is at most `p`'s distance from `s`), with
 /// the size of the numbers it is computed from; `None` for a NURBS surface.
 ///
-/// In the kind's frame, with `rho` the distance from the z axis and `h` the height: a plane
+/// In the kind's frame, with `rho` the distance from the z axis and `h` the height (along the
+/// frame's z times the sense, as the kind's point is): a plane
 /// `h`; a cylinder `rho - r`; a sphere `|p| - r`; a cone `rho cos(a) - h sin(a) - r cos(a)`
 /// (the signed distance in the half-plane of `(rho, h)` from the line `rho = r + h tan(a)`,
 /// whose part at `rho >= 0` is the one nappe the cone has); a torus
@@ -1528,7 +1529,10 @@ fn level_range(s: &Surface, x: &Extent3d) -> Option<([f64; 2], f64)> {
         Surface::Cone(k) => {
             let r = k.radius().mm();
             let (sin, cos) = fmath::sin_cos(k.half_angle());
-            let [hs0, hs1] = [lz[0] * sin, lz[1] * sin];
+            // The height runs along the frame's z times the sense (a reversed cone's `v`
+            // runs down its frame's z, so its nappe is the mirror of the forward one's).
+            let sign = k.sense().sign();
+            let [hs0, hs1] = [sign * lz[0] * sin, sign * lz[1] * sin];
             let (hs_lo, hs_hi) = (hs0.min(hs1), hs0.max(hs1));
             (
                 [
