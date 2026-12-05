@@ -38330,6 +38330,20 @@ Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the 
 - Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
 - sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.
 
+## blend-partials1 port slice 2 as built (2026-12-05)
+
+- `surface::surface::assert_valid::assert_test_surface6 -> scx_surface::health::base::sides_overlap` (whole). The pin's base test 6 flags an open direction whose opposite natural boundaries partly coincide. It runs its coincidence checker on the two iso boundaries and looks for a `RangeOfValues` solution.
+  - Before: scx sampled 17 points per side, screened them against the other side's polyline, and polished each with a golden-section search. A flaw needed two neighbouring samples within the section tolerance, so an overlap shorter than a sixteenth of a side passed.
+  - Now: the sides are the exact iso curves (`NurbsSurface::iso` at the direction's ends). A run of two NURBS curves ends at a knot-span end of each, because two polynomial pieces that agree over a stretch agree over the whole of it. So the pieces are paired span by span, where their hull boxes (`Curve::hull_points`, grown by the hull's rounding) come within the tolerance. Each pair is tested with `Curve::proved_overlap` at the pin's section tolerance (two default zones). A proved run is the flaw.
+  - A run whose ends are found but which is not proved is not an overlap. Two sides that meet only at both ends are like this.
+  - A comparison that errs fails the test, as the pin's does. With an unlimited budget only an internal refusal can err, and none is known.
+  - A side that cannot be read as a curve (the end of an unclamped domain) is not tested, as before.
+  - The health check takes no budget from its caller, so the search runs under `Budget::unlimited()`. It is bounded by `proved_overlap`'s own piece cap.
+- Tests: `health::tests::a_short_overlap_of_open_sides_is_flagged` (a 0.03 overlap is flagged; touching at one point, or apart, is not) and `health::tests::sides_meeting_only_at_their_ends_do_not_overlap` (a lens). `open_sides_that_overlap_are_flagged` passes unchanged. Tests removed: none.
+- sampled: none added. The health verdict stays Sampled under Owed::SurfaceHealth as a whole; this test is now proved where it flags.
+- retries: none. The `Err(_)` arm fails the test and does not try another way.
+- slow-downs: added work per open NURBS surface: two iso extractions and one hull per knot span, plus `proved_overlap` (foot drops) only for span pairs whose boxes come within 2 zones. Case-cost is in the slice report.
+- solidcore bugs: none.
 ## split2 port slice 1 as built (2026-12-05, area-split2-1): NURBS faces and crossings on curved faces (PF1248)
 
 **Pin route.** The pin's `split_faces` cuts each face by each tool in turn (`cut_face`): the face's surface is intersected with the tool's, and the curves are merged into the face by `merge_curves_on_surface_through_surface`, which meets every curve with the face's boundary and with the other curves in the face's uv. A crossing of two tools' cuts is found there, as the second tool's curve meets the first's edges.
