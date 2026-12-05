@@ -49,9 +49,15 @@ impl<const D: usize> NurbsSurface<D> {
     /// insertion must not exceed the degree; otherwise this errs with
     /// [`NurbsSurfaceError::Edit`] over the curve's cause
     /// ([`NurbsCurve::insert_knot`]). `times == 0` checks `t` and returns a copy.
+    ///
+    /// The surface keeps its parameters, so a period goes with it (PF827).
     pub fn insert_knot(&self, axis: ParamAxis, t: f64, times: usize) -> Result<Self> {
         let [s] = self.edit_lines(axis, |c| Ok([c.insert_knot(t, times)?]))?;
-        Ok(if times == 0 { self.clone() } else { s })
+        Ok(if times == 0 {
+            self.clone()
+        } else {
+            s.with_periods_of(self.periods())
+        })
     }
 
     /// The same surface with the degree of `axis` raised by `times` (the pin's
@@ -63,9 +69,15 @@ impl<const D: usize> NurbsSurface<D> {
     /// for unclamped knots, `Unsupported` where a line's rounding bound would pass
     /// [`scx_num::consts::ELEVATION_ERROR`]. The accuracy is the curve's. `times == 0` checks
     /// and returns a copy.
+    ///
+    /// The surface keeps its parameters, so a period goes with it (PF827).
     pub fn elevate(&self, axis: ParamAxis, times: usize) -> Result<Self> {
         let [s] = self.edit_lines(axis, |c| Ok([c.elevate(times)?]))?;
-        Ok(if times == 0 { self.clone() } else { s })
+        Ok(if times == 0 {
+            self.clone()
+        } else {
+            s.with_periods_of(self.periods())
+        })
     }
 
     /// The two pieces of the surface either side of `t` along `axis`, below and above (the
@@ -76,12 +88,23 @@ impl<const D: usize> NurbsSurface<D> {
     /// `t` must lie strictly inside the domain of `axis` ([`NurbsSurfaceError::Edit`]). The
     /// pin first moves a `t` within `1e-6` of the domain length onto a knot; this splits at
     /// `t` as given.
+    ///
+    /// Each piece keeps the period of the other direction, whose parameters it keeps; along
+    /// `axis` it ends at `t` and has none (PF827).
     pub fn split(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
         let [below, above] = self.edit_lines(axis, |c| {
             let (l, r) = c.split(t)?;
             Ok([l, r])
         })?;
-        Ok((below, above))
+        let mut kept = self.periods();
+        let along = match axis {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        };
+        if let Some(p) = kept.get_mut(along) {
+            *p = None;
+        }
+        Ok((below.with_periods_of(kept), above.with_periods_of(kept)))
     }
 
     /// The same surface over a domain that covers `to`: along each direction, every line of
@@ -397,7 +420,9 @@ impl NurbsSurface<3> {
     /// This surface with runs of its cubic spans along `axis` merged, where the merged surface
     /// stays within `tolerance` of this one at every parameter
     /// ([`CompatibleCurves::coarsened`]): `None` where `axis` is not cubic or no two spans merge.
-    /// Over the same domain; no period is recorded.
+    /// Over the same domain. The merged surface is near this one, not its image, so a period
+    /// of this one is kept only where [`NurbsSurface::with_period`] proves it again on the
+    /// merged net (PF827).
     #[must_use]
     pub fn coarsened(&self, axis: ParamAxis, tolerance: f64) -> Option<Coarse<Self>> {
         let other = match axis {
@@ -409,8 +434,14 @@ impl NurbsSurface<3> {
         }
         let lines = self.lines(axis).ok()?;
         let c = lines.coarsened(Some(self.knot_vector(other)), tolerance)?;
+        let mut shape = self.with_lines(axis, c.shape).ok()?;
+        for a in [ParamAxis::U, ParamAxis::V] {
+            if self.period(a).is_some() {
+                shape = shape.clone().with_period(a).unwrap_or(shape);
+            }
+        }
         Some(Coarse {
-            shape: self.with_lines(axis, c.shape).ok()?,
+            shape,
             gap: c.gap,
             slope: c.slope,
             across: c.across,
