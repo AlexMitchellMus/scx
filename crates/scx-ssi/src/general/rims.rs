@@ -615,6 +615,8 @@ impl Work<'_> {
                     self.budget,
                     self.stop,
                 )?;
+                // only point meetings move an end: an overlap, proved or owed
+                // (`met.owed`, row PF1082), is passed over, so nothing sampled is used
                 for m in &met.meets {
                     if let &Meeting::Point { t: [x, _], .. } = m
                         && best.is_none_or(|b| (x - *t).abs() < (b - *t).abs())

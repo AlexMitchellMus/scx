@@ -28667,3 +28667,21 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## curve port slice 24 as built (12-05): meetings' owed passed on (PF1082)
+
+**Before.** `Curve::meetings` sets `owed` to `MeetingOverlapSampled` when an overlap it found by samples is not proved along its paired path (slices 22-23). No caller read it, so a sampled overlap could be used as if proved.
+
+**Built.** Each caller was read for what it takes from an overlap.
+- `scx_curve::close_gap`: with no point meeting, the gap closes on the overlap, and the curves stay as continued. `GapClosed::Closed` now carries `owed: Option<Owed>`. It holds the meetings' owed when the gap closed on an overlap, and `None` at a point meeting. A caller that records the curves records them Sampled with it. There is no non-test caller in scx yet: the blend's `close_gap` is its own function.
+- `scx_ssi` rims `clipped`: only point meetings move an end, and overlaps are passed over. No sampled overlap is used, so there is nothing to pass on (a comment says so).
+- `scx_blend::carry_on` `band_inside`: any overlap, proved or owed, refuses the band. No sampled overlap is used (comment).
+- `scx_surface` nurbs_hits `meets_line`: an overlap's ends only split the walk, and the walk's own checks decide each stretch. Its answer is already Sampled, owing `CoincidentRange`. The owed adds no claim (comment).
+
+**Mapping.** `trim_gap` stays ported to `scx_curve::close_gap` (ledger note added).
+
+**Tests.** `scx-curve` `close_gap.rs`: `collinear_ends_close_on_a_proved_overlap` (collinear lines close on their proved overlap, owing nothing). The two existing Closed tests now also check `owed: None` at a point meeting. No tests were removed.
+
+Cost: nil. The owed is a field copied from the meetings that were already computed.
+
+**Sampled.** `Closed { owed: Some(MeetingOverlapSampled) }` is the one site, with the owed tag; its pin method is `global_curve_intersect`. **Solidcore bugs.** None.
