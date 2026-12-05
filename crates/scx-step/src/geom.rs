@@ -28,7 +28,7 @@ use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
     Cylinder, Definition, Plane, Sphere, SpindlePart, Surface, SurfaceError, Torus, TorusPart,
@@ -365,6 +365,98 @@ fn closed_within(
     Ok((closed.with_periods(), Some(Length::from_mm(moved))))
 }
 
+/// A clamped spline surface with each side whose control points lie within `accuracy` of
+/// one point, but are not one, made that point: the face's vertex the side's points are all
+/// within `accuracy` of, so its loop reaches the pole at its vertex exactly, else their
+/// centroid. Each point keeps its weight, so (the surface's points being convex combinations
+/// of its control points) the surface moves by at most the farthest any moved, the bound
+/// returned. A side is made a pole only where the surface narrows to it: some control line
+/// parallel to it spreads more than ten times `accuracy` from its centroid; a sliver no wider
+/// stays as it is, as does a side already a pole to rounding
+/// ([`NurbsSurface::boundary_collapsed`] at reach 0). The pin's `topology::poles_within`.
+fn poles_within(
+    n: NurbsSurface<3>,
+    accuracy: Accuracy,
+    corners: &[Point3],
+) -> Result<(NurbsSurface<3>, Option<Length>), NotMade> {
+    let bad = |e| surface_err(SurfaceError::Nurbs(e));
+    let tol = accuracy.length().mm();
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    if rows < 2 || cols < 2 {
+        return Ok((n, None));
+    }
+    let mut points = n.points().clone();
+    // The points of the line `i` across `axis` (a row at u index `i` for U, a column for V).
+    let line = |p: &Net<[f64; 3]>, axis: ParamAxis, i: usize| -> Vec<Point3> {
+        let along = if axis == ParamAxis::U { cols } else { rows };
+        (0..along)
+            .filter_map(|k| {
+                let (r, c) = if axis == ParamAxis::U { (i, k) } else { (k, i) };
+                p.get(r, c).map(|q| Point3::from(*q))
+            })
+            .collect()
+    };
+    // The farthest of `l`'s points from `c`.
+    let farthest = |l: &[Point3], c: Point3| l.iter().map(|q| q.distance(c)).fold(0.0, f64::max);
+    let centroid = |l: &[Point3]| {
+        let n = l.len().max(1) as f64;
+        let s = l
+            .iter()
+            .fold([0.0; 3], |a, q| [a[0] + q.x, a[1] + q.y, a[2] + q.z]);
+        Point3::new(s[0] / n, s[1] / n, s[2] / n)
+    };
+    let mut moved = 0.0_f64;
+    let mut made = false;
+    for (axis, lines) in [(ParamAxis::U, rows), (ParamAxis::V, cols)] {
+        let width = (0..lines)
+            .map(|i| {
+                let l = line(&points, axis, i);
+                farthest(&l, centroid(&l))
+            })
+            .fold(0.0, f64::max);
+        if width <= 10.0 * tol {
+            continue;
+        }
+        let sides = match axis {
+            ParamAxis::U => [(Boundary::UMin, 0), (Boundary::UMax, lines - 1)],
+            ParamAxis::V => [(Boundary::VMin, 0), (Boundary::VMax, lines - 1)],
+        };
+        for (side, i) in sides {
+            if n.boundary_collapsed(side, 0.0).unwrap_or(false) {
+                continue;
+            }
+            let l = line(&points, axis, i);
+            let at_corner = corners
+                .iter()
+                .map(|&v| (v, farthest(&l, v)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let (c, far) = match at_corner {
+                Some((v, far)) if far <= tol => (v, far),
+                _ => {
+                    let c = centroid(&l);
+                    (c, farthest(&l, c))
+                }
+            };
+            if far > tol {
+                continue;
+            }
+            for k in 0..l.len() {
+                let (r, col) = if axis == ParamAxis::U { (i, k) } else { (k, i) };
+                if let Some(q) = points.row_mut(r).and_then(|row| row.get_mut(col)) {
+                    *q = [c.x, c.y, c.z];
+                }
+            }
+            moved = moved.max(far);
+            made = true;
+        }
+    }
+    if !made {
+        return Ok((n, None));
+    }
+    let poled = n.with_points(points).map_err(bad)?.with_periods();
+    Ok((poled, Some(Length::from_mm(moved))))
+}
+
 /// What recognition needs: the accuracy a surface may be stated within (the body's allowance),
 /// a budget for the certificate, and the stop.
 pub struct Recognize<'a> {
@@ -381,6 +473,16 @@ pub struct Recognize<'a> {
 pub(crate) fn surface(
     s: &geom::Surface,
     rec: &mut Recognize<'_>,
+) -> Result<(Surface, Option<Length>), NotMade> {
+    cornered(s, rec, &[])
+}
+
+/// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
+/// one of them is made a pole there ([`poles_within`]).
+pub(crate) fn cornered(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
 ) -> Result<(Surface, Option<Length>), NotMade> {
     let mm = Length::from_mm;
     let exact = |s| Ok((s, None));
@@ -448,6 +550,12 @@ pub(crate) fn surface(
             // rim that runs across the cut fits there (PR #19561); closed where its ends meet
             // within the allowance, moved by the bound `closed` gives.
             let (n, closed) = closed_within(nurbs(b)?, rec.accuracy)?;
+            // A side only close to a point is an exact pole before anything is measured on it.
+            let (n, poled) = poles_within(n, rec.accuracy, corners)?;
+            let closed = match (closed, poled) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            };
             let over = n.domain();
             let given = Surface::Nurbs(std::sync::Arc::new(n));
             // A quadric where one is proved within the allowance (SP2b); otherwise the
@@ -722,6 +830,117 @@ mod tests {
         assert_eq!((far.period(ParamAxis::U), moved), (None, None));
         let (weighed, moved) = closed_within(square_tube(1e-5, 2.0), tol).unwrap();
         assert_eq!((weighed.period(ParamAxis::U), moved), (None, None));
+    }
+
+    /// A fan narrowing to a point at v = 1, degree 2 along u and 1 along v, whose last
+    /// control column is the apex `(0, 0, 10)` with the k-th of its three points moved by
+    /// `off[k]` along x, with `weights` on its rows where given.
+    fn fan(off: [f64; 3], weights: Option<[f64; 3]>) -> NurbsSurface<3> {
+        let base = [[-5.0, 0.0, 0.0], [0.0, -5.0, 0.0], [5.0, 0.0, 0.0]];
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = base
+            .iter()
+            .zip(off)
+            .flat_map(|(&p, o)| [p, [o, 0.0, 10.0]])
+            .collect();
+        let weights =
+            weights.map(|w| Net::new(3, 2, w.iter().flat_map(|&x| [x, x]).collect()).unwrap());
+        NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), weights).unwrap()
+    }
+
+    /// The pin's `a_spline_side_that_closes_to_a_point_within_the_tolerance_is_made_an_exact_pole`:
+    /// a side whose control points all lie within the accuracy of their centroid, not one
+    /// point, becomes that point, the surface moving by at most the farthest any moved; with
+    /// a face vertex within the accuracy of all of them, the vertex. A side already one point
+    /// (or one to rounding), one spread wider than the accuracy, and a sliver no wider than
+    /// ten accuracies anywhere are left as they are; a rational side keeps its weights.
+    #[test]
+    fn a_spline_side_that_closes_to_a_point_within_the_accuracy_is_made_an_exact_pole() {
+        let tol = accuracy(1e-3);
+        let off: [f64; 3] = [2e-4, -1e-4, 5e-5];
+        let apex = [(off[0] + off[1] + off[2]) / 3.0, 0.0, 10.0];
+        let far = off.iter().map(|o| (o - apex[0]).abs()).fold(0.0, f64::max);
+        let (pole, moved) = poles_within(fan(off, None), tol, &[]).unwrap();
+        assert_eq!(moved, Some(Length::from_mm(far)));
+        let (p, was) = (pole.points(), fan(off, None));
+        for i in 0..3 {
+            assert_eq!(p.get(i, 1), Some(&apex));
+            assert_eq!(p.get(i, 0), was.points().get(i, 0), "the other side stays");
+        }
+        assert!(pole.boundary_collapsed(Boundary::VMax, 0.0).unwrap());
+        let mut most = 0.0_f64;
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let uv = [f64::from(i) / 20.0, f64::from(j) / 20.0];
+                let at =
+                    |s: &NurbsSurface<3>| Point3::from(s.point(uv, [Approach::Below; 2]).unwrap());
+                most = most.max(at(&was).distance(at(&pole)));
+            }
+        }
+        assert!(
+            most <= far * (1.0 + 1e-12),
+            "moved {most}, farthest control point {far}"
+        );
+        // A vertex at the apex is the pole; one farther than the accuracy is not.
+        let vertex = Point3::new(0.0, 0.0, 10.0);
+        let (at_vertex, _) =
+            poles_within(fan(off, None), tol, &[Point3::new(5.0, 0.0, 0.0), vertex]).unwrap();
+        assert!((0..3).all(|i| at_vertex.points().get(i, 1) == Some(&[0.0, 0.0, 10.0])));
+        let (off_vertex, _) =
+            poles_within(fan(off, None), tol, &[Point3::new(0.0, 0.0, 10.01)]).unwrap();
+        assert!((0..3).all(|i| off_vertex.points().get(i, 1) == Some(&apex)));
+        assert_eq!(
+            poles_within(fan([0.0; 3], None), tol, &[]).unwrap().1,
+            None,
+            "already a pole"
+        );
+        let ulp = f64::from_bits(10.0_f64.to_bits() + 1);
+        let mut rounding = fan([0.0; 3], None).points().clone();
+        rounding.row_mut(1).unwrap()[1][2] = ulp;
+        let rounding = fan([0.0; 3], None).with_points(rounding).unwrap();
+        assert_eq!(
+            poles_within(rounding, tol, &[]).unwrap().1,
+            None,
+            "one to rounding"
+        );
+        let spread = poles_within(fan([2e-3, 0.0, 0.0], None), tol, &[])
+            .unwrap()
+            .1;
+        assert_eq!(spread, None, "farther from a point than the accuracy");
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let sliver = NurbsSurface::new(
+            u.clone(),
+            u,
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 10.0],
+                    [5e-3, 0.0, 0.0],
+                    [5e-4, 0.0, 10.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            poles_within(sliver, tol, &[]).unwrap().1,
+            None,
+            "a sliver is thin, not collapsed"
+        );
+        let weights = [1.0, 0.5, 2.0];
+        let (rational, _) = poles_within(fan(off, Some(weights)), tol, &[]).unwrap();
+        for (i, w) in weights.iter().enumerate() {
+            assert_eq!(
+                rational.weights().unwrap().get(i, 1),
+                Some(w),
+                "the weight stays"
+            );
+            assert_eq!(rational.points().get(i, 1), Some(&apex));
+        }
     }
 
     // ---- SP2b: quadrics written as other kinds (74 §38)
