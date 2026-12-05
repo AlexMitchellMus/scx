@@ -37263,6 +37263,28 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+
+
+## sweep-surf1 port slice 2 as built (12-05): a planar face's free-form edge read span by span
+
+**Pin.** `prism::read::read_pieces` with `each_span` (`span_by_span`): a curve of several Bezier spans that is no line or arc is read as one segment per span, each a line where it lies along its chord, else the free-form segment it is. The pin's sheet regions (`prism::sheet`) and sections read with `each_span`; its planar measure (booleans) reads without it.
+
+**Port.** `scx_planar::sketch_projection::edge_segments`: the one segment `edge_segment` reads, or else, for a polynomial curve of degree at most 3 and several spans, one segment per Bezier span (`scx_nurbs::bezier::bezier_spans`). Each span is a line where `Curve::line_within` proves it, else its cubic (a lower degree raised exactly). Each segment starts where the one before ended. A span lying within the zone of its start is left out, as the pin leaves out a span whose ends meet. A span whose ends meet but whose hull reaches farther (a loop) is refused, where the pin drops it on its ends alone. `scx_make::sweep_solid::face_region` (sheet regions: sweep_solid's planar prism, sweep_selected's face prism, the revolved and turn routes) now reads with it. `scx_boolean::planar` keeps `edge_segment`, as the pin's measure does. Its `OperandCubic` also maps a cubic to the whole edge interval.
+
+**Mapping.** `prism::read::read_pieces -> scx_planar::edge_segment + edge_segments (partial: a rational span that is no circle; scx's Segment has no conic kind)`. `span_by_span` is covered by `edge_segments`.
+
+**Tests.**
+- scx-planar `edge_segment`:
+  - `two_polynomial_spans_read_as_two_cubics`: the two-span half of the pin's `a_short_piece_of_a_large_polynomial_spline_stays_free_form`, the de Casteljau halves, each exact to 1e-12.
+  - `several_spans_read_one_by_one`: a simple knot's spans are exact; a straight middle span is a line; a degree-1 polyline is its lines.
+  - `one_span_reads_as_edge_segment_reads_it`.
+  - `what_spans_do_not_read_is_not_read`: rational halves, a loop span, out of plane.
+- scx-make `planar_free_form_edges::a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism`: the bulged prism with its top cubic held as two spans (a knot inserted), its top face slid up 3. The volume is (100 + 153/10) x 8. Before, refused `Unsupported`.
+- No test removed.
+
+**Cost.** No corpus case runs sweep_solid's face reading (the booleans corpus reads through `scx_boolean::planar`, which is unchanged), so case-cost is skipped. A face that read before reads through the same `edge_segment` first.
+
+sampled: none. retries: RD3 (PF1207), the pin's fallback from the whole-edge read to the span-by-span read. slow-downs: none known (a face that read before takes the same first read); not measured: no corpus case. solidcore bugs: none.
 ## area-blend-roll5 slice 1 as built (12-05): the revolved roll-over proved, not sampled (RollSections)
 
 - Row: the three remaining `Owed::RollSections` hits (`roll_over_narrow`: a lone arc round and a tangent chain's arc link, each rolling off a band of a cylinder left by a round beyond, the other face a plane square to the cylinder's axis).
