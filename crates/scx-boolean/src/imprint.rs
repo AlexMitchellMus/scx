@@ -902,19 +902,19 @@ impl Build<'_> {
         }
     }
 
-    /// The coincidence of the draft's `edge` with `operand`'s face `f`.
+    /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
+    /// end vertices record ([`ends_gap`]).
     fn met(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> f64 {
-        let acc = self
-            .draft
-            .edge(edge)
-            .and_then(|v| crate::geom::recorded(v.accuracy()));
+        let view = self.draft.edge(edge);
+        let acc = view.and_then(|v| crate::geom::recorded(v.accuracy()));
+        let ends = ends_gap(&self.draft, [edge]);
         let side = if operand == Side::A.operand() {
             Side::A
         } else {
             Side::B
         };
         let face = self.ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
-        self.ops.coincidence(acc, face)
+        self.ops.coincidence(acc, face) + ends
     }
 
     /// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
@@ -1936,6 +1936,23 @@ pub(crate) fn pole_use(
         .map_err(draft_defect)?;
     seen.insert((again, forward));
     Ok(again)
+}
+
+/// The largest gap the end vertices of the draft's `edges` record. A merged point's gap is
+/// how far its places stand from its vertex, so a piece of the draft between merged points
+/// lies on a face within the coincidence plus that gap, as stage 4 reads such a piece
+/// (`faceface`'s window spans, `reach + gap`). The loop writer (`Build::met`) and the
+/// lone-piece test (`classify::lies_on`) hold it to the same reach (PF1156: a screw edge's
+/// end merged with a block's corner 1.000001e-5 off, the vertex 5e-6 from each, so the piece
+/// between runs out to 1.0000005e-5 from the block's face).
+pub(crate) fn ends_gap(draft: &Draft, edges: impl IntoIterator<Item = EdgeId>) -> f64 {
+    edges
+        .into_iter()
+        .filter_map(|e| draft.edge(e))
+        .flat_map(|v| v.geometry().ends)
+        .filter_map(|x| crate::geom::recorded(draft.vertex(x)?.accuracy()))
+        .map(|a| a.length().mm())
+        .fold(0.0, f64::max)
 }
 
 /// A fit's budget running out is the Boolean's, and a stop its cancel; a refusal of kind
