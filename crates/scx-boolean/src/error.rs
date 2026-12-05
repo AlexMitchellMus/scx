@@ -240,7 +240,8 @@ pub enum BooleanUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// An edge of a planar Boolean's operand that is neither a line nor a circle.
+    /// An edge of a planar Boolean's operand that is not a line, a circle, an ellipse or a
+    /// free-form (NURBS) edge read exactly as one line, arc or cubic (`edge_segment`).
     PlanarEdge {
         /// The operand.
         operand: Operand,
@@ -647,7 +648,7 @@ impl fmt::Display for BooleanError {
                 write!(f, "{operand}: {face}: its loops are not a planar region")
             }
             Self::Unsupported(BooleanUnsupported::PlanarEdge { operand, edge }) => {
-                write!(f, "{operand}: {edge}: neither a line nor a circle")
+                write!(f, "{operand}: {edge}: not read exactly as a line, an arc, an ellipse arc or a cubic")
             }
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => {
                 f.write_str("the planar Boolean's crossings or result cannot be settled")
