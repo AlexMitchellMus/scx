@@ -24327,6 +24327,28 @@ No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
 
+
+## blend-corners port slice 4 as built (2026-12-05)
+
+Area builder blend-corners, branch `area-blend-corners-4`. The pin's End refusal where the round's rail passes over the end face it should end on (SolidCraft #19454).
+
+**The refusal** (`scx-blend` `runout/over_end.rs`, `runout::over_end_fit`; the pin's `end::largest_ball_ending_on_end_face`). A run-out rail that does not meet its end face `E`'s surface at all, where `E` falls away under the round, refused as `geom_run_out` (unsupported). As the pin, it now refuses as `GeomError::PassesOverEndFace` (refused) naming `fits`: the curve `C` where `E`'s surface crosses the rail's support `F` is walked from the vertex (steps of a forty-eighth of the blended edge's length, at most 96, each point Newton-solved on both surfaces), the ball touching `F` on `C` and the other support continued is measured at each point, the walk ends where `C` leaves `F` (bisection to the rim) or comes back onto the other support, and the largest ball is refined by golden section, less the fit margin. Where the walk does not see all of `C`, or a ball reaches the round's size, the end refuses as before.
+
+**Order, as the pin.** A rail whose trace crossed nothing is searched again for a crossing with `E`'s surface over its whole trace (`runout::meets_end_surface`, the pin's `rail_crossing_nearest`); none found (the pin's vertices failing), it is judged by the largest ball only. A rail that crossed the side edge's line past its far end, or crested short of it, or one the search finds on `E`'s surface (the pin's edges failing) is judged first by the side-edge radius (slice 3), then by the largest ball. A crest end whose cap fails (`crest_at` refused, the pin's `cap_end_whose_rail_misses_side_edge` refusing) is judged the same way, as the pin asks the largest ball after any End failure (`session::end_passing_over_end_face`). The shared judgement is `geom::end_fit`. As the pin (`constant_offsets` is `None` for a constant-distance solver), a chamfer is not judged by the largest ball.
+
+**Rim test.** A point of `C` is on `F`'s rim only where its foot on one of `F`'s edges lies within that edge's own span: an arc edge's circle runs on past it.
+
+**Left (partial).** The pin asks after every End failure on an end face and names the least fit over every such End of the blend; scx asks only at the two run-out sites above, and names that End's own fit.
+
+**Corpus.** Fillets and blend replay: no row moves (no corpus End passes over its end face).
+
+**Cost.** `case-cost` base `d032cab7b` against the tip: 980 cases, total 4728.1 against 4728.2 Ginstr (ratio 1.000), no case over threshold. The first cut asked every missed rail's whole-trace search for `E`'s surface up front and cost `1080-chamfer-sloped-basin-1-mm-rim-half-its-width` 1.25 times; the search is now asked only where a side-edge radius is named (`end_fit`'s `meets`, lazily), and that case is back to its base.
+
+**Ledger.** `end::largest_ball_ending_on_end_face` partial, target `scx_blend::runout::over_end_fit + GeomError::PassesOverEndFace`.
+
+**Tests.** `run_out::a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it`: the slant wall with the bar's end a convex cylinder of radius 10.5; the round of radius 2 has its wall rail above the cylinder's top line and is refused with fits 0.49 (the rail at the top line, 0.5, less a thousand of the zone). The fillets test names a `PassesOverEndFace` refusal's fit. `bend_ends::a_rim_runs_on_at_most_its_own_length`: at 4.35 against 3.0 the circular round's rail now passes over its end face and is refused as `PassesOverEndFace` with a fit under its radius, which the test accepts beside the run-out it took before (the pin refuses there too). None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## io port slice 15 as built (PF11, part 1)
 
 The pin's #23038 coil spring wire (`a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire`)
