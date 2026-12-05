@@ -35242,4 +35242,23 @@ The last arm of the pin's `fillet_cliff_overflow::continued_surface` continues a
 - **Cost** (instructions:u, op alone, one pinned core, best of 3, main b177146ef against this branch, same host). Refused r 4: 716960 -> 720000 (+0.42%); r 3: 740877 -> 743718 (+0.38%); r 2.5: 717140 -> 719801 (+0.37%); r 2 (Leaves): 390526672 -> 390529764; r 1.5 (Leaves): 293209034 -> 293211923; r 1 (built): 1762377679 -> 1762377191. The WIP took 32.7 s at r 4. case-cost (fillets, booleans, blend_replay): ratio 1.000, no case over threshold. No pin comparison: no built case changes.
 - Ledger: `continued_surface` stays partial; its note names the cone arm's recognition, the fold refusal and the region left.
 
+## surf4 port slice 1 as built (12-05): closed iso lines in subdivide_face
+
+**Row.** The brep rows `subdivide_face_at_knots` and `subdivide_face_body` (`brep::p10`) were partial: an iso line that closes on itself across a seam (a cylinder's circle at one height, either circle of a torus) was refused `SubdivideUnsupported::ClosedIso` before the imprint, where the pin cuts the face along it (`merge_curves_on_surface` takes the closed line).
+
+**Cause.** `subdivide_face` gave every iso line to `imprint_curves` as `Cut::over(iso, domain)`. With an interval the uv route reads the curve as open. Its two ends meet the seam at one point in space, which `note` merges into one mark, recorded once, so nothing was kept between the marks and the line "missed" the face (or dangled where another line crossed it).
+
+**Built.** Each iso line goes in as `Cut::whole(iso)`. The iso curve's own domain is the whole domain across, so an open line is cut exactly as before. A line whose ends are one point (within the coincidence, the imprint's own rule) is a closed cut: the imprint cuts it at its start on the seam. That gives one closed edge, or one edge between each two lines it crosses. `SubdivideUnsupported` had no other variant, so it is removed with `SubdivideError::Unsupported`. No other scx code calls `subdivide_face`, so no corpus case reaches the change.
+
+**Tests** (`scx-local` `subdivide`):
+- `given_knots_on_a_cylinder`, changed. The height cut that was `ClosedIso` now gives two faces of 50 pi each, with the circle's vertex on the seam at (5, 0, 5). Height plus angle gives four faces with the area kept. The check classes the body Solid.
+- `given_knots_on_a_torus_cut_both_closed_directions`, new. One line of either direction gives 2 faces, one of each 4, two of each 9, with the area kept and the body Solid. A meridian at a quarter turn cuts off a quarter of the area.
+- No test removed. The pin has no closed-iso test (its `subdivide_face_v_knots.rs` cases are open sheets and `.smb` files).
+
+**Left.** A sphere face is not cut, whatever the line: an open meridian and a closed latitude are both `Imprint(Unsupported(Cut(Undecided)))`. This is the imprint's uv route on a face bounded by pole point uses (scx-boolean `imprint_curves`), not the subdivision. It has been reported to the coordinator.
+
+**Ledger.** `subdivide_face_at_knots` and `subdivide_face_body` are now ported. Also in this slice:
+- `knot_lines::derivative_jumps` is replaced by `scx_surface::fit_pcurve::fit_pcurve`, like its PT69 siblings.
+- The 26 `geom::bore_copies` and `geom::section_reach` rows (num, PF856) have their note changed to "deferred (app-level)". Their only callers are the app crates feature-holes and feature-drawing.
+
 sampled: none. solidcore bugs: none.
