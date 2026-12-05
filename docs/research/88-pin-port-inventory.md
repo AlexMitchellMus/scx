@@ -26551,3 +26551,25 @@ Either way, a face whose growth is beyond its reach is `InsufficientReach`, befo
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-removal port slice 11 as built (2026-12-05): the round ends and the band measure their growth
+
+`grown_reach` now covers two more closures:
+- **Round ends** (`round_ends`, the pin's `remove_round_junction` for a strip with its ball corners). Each run's face grows over its rails' added parts and to the new edges it takes: A and B to their meet line, each Xi and Yi to their section.
+- **Band** (`band`, LO14, closed or open). Each run's face grows over its spokes' added parts and to its own new edge. The cap grows to every side's new edge.
+
+Both take the rails' and spokes' parts from the shared `growth` rule, so the round ends' patch box now drops a growth within the tolerance, as the collapse's and the band's already did. A band found but grown beyond the reach is `InsufficientReach`. `banded` passes that refusal through rather than keeping the gap's earlier cause, since the band did close the gap.
+
+The mouths and the cap rim still refuse a given reach (`DeleteUnsupported::Reach`). Slice 12 ports their measure, following the pin's `ext_surface_rebuild`.
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the round ends and the band.
+
+**Tests.**
+- `scx-local` `delete`, `a_step_s_band_grows_within_its_reach`: the closed band of the stepped prism.
+  - Reach 1.5 on the top and 2.5 on a wall builds the prism.
+  - Top reach 0.5 is `InsufficientReach`, needing 1 (the step's rim to the prism's).
+  - Wall reach 1.5 needs 2 (the step's floor to the top).
+- Round ends: no unit test with a reach. The strip is built only in the difftest replay (test-gaps row).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
