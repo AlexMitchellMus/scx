@@ -24052,6 +24052,43 @@ case ruled 11-30 until merged points record a spread; the pin builds it.
 **Ledger.** `coincident_edges::within`, `joins`, `topology_intersector::p1::MateMap::forget`: not-ported -> replaced. `api_brep::solid_result_holds` stays partial, its note now naming the #24264 tests.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
+
+## boolean port slice 7 as built (12-05): the face-pair prune reads a reversed cone the right way up; #25328 ported (PF112)
+
+**Case.** #25328 (PF112) is a bored and coned body turned about z, cut by a ball-ended hole whose
+ball touches, or cuts a hair across, the circle where the bore turns into the cone. Porting
+it found a wrong result well away from the touch. A ball poking through the body's inside cone
+face (a reversed cone, whose `v` runs down its frame's z) was left uncut. The cut, union and
+intersection came back as if the ball missed the body (an overlap of 6.0504007412 lost), and
+the hole's cut gave `Defect::Seeds`.
+
+**Cause and fix.** `scx_boolean::faceface::level_range`, the enclosure behind the face-pair
+prune `apart`, measured a cone's height along its frame's z. The cone's points run along that
+z times the sense (`Axes::new`), so a reversed cone was read as its mirror about its frame's xy
+plane, and the pair was proved apart. The height is now taken along z times the sense. No pin
+key: this is scx's own prune (the pin's twin is its box and surface tests in
+`boolean::apart`, which read the cone through its own evaluator).
+
+**Pin route (#25328).** The pin gives a proto vertex that took in two points of one face across
+its seam a definition on the seam edge (`topology_intersector::seam_straddle`, with
+`proto_topology::p2::note_if_across_seam` and `params_across_seam`, and
+`topology_intersector::p2::edge_within`). scx merges points by place. Here the touch and every
+lift below it build. A ball lifted past the touch (d 1e-10 to 1e-9) is `TouchSpread`, the typed
+case ruled 11-30, until merged points record a spread (60 §3.1). Those keys stay not-ported,
+their notes naming the test.
+
+**Result changes.** None in the count files (booleans, fillets, blend, offset, defeature, cadir
+and sketch replays unchanged). Every face pair against a reversed cone now goes on past the
+prune where the cone reaches the other face.
+
+**Tests.** Added: `scx-make revolve_sheet_tp::a_ball_through_a_reversed_cone_face_cuts_its_wall`
+(cut, union and intersection against the quadrature truth) and
+`a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch` (the pin's test:
+d <= 0 one valid solid with the touch's volume, d > 0 `TouchSpread`). None removed.
+
+**Ledger.** The six seam-straddle keys stay not-ported, their notes now naming the test.
+
+**Sampled.** No new site. **Solidcore bugs:** none.
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
