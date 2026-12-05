@@ -1256,7 +1256,7 @@ fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
 /// 1e-9 relative; the two intersections `w & t` and `t & w` are one volume. A wedge whose
 /// cut scx refuses is listed with the failures.
 #[test]
-#[ignore = "Open: the target's groove cylinder against each wedge's cylinder: wedges 1, 2, 3, 6, 7, 8 SsiPair Cylinder-Cylinder Unresolved; wedges 0, 4, 5, 9 a traced section starts at no merged point (spread_end finds no touch: LooseSection, refused as Nurbs at the wedge's foot edge)"]
+#[ignore = "Open: wedges 0, 1, 2 Subtract refused ThinWall (the groove face against the target's face 0/1); wedges 3-9 SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim)"]
 fn a_wedge_less_a_grooved_target_keeps_its_volume() {
     let (target, wedges) = wedge_operands();
     let zone = scx_testkit::bodies::check::Tolerance {

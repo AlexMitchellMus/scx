@@ -168,7 +168,7 @@ use scx_surface::{Pole, Surface};
 use super::coincide;
 use super::flat::FlatEdges;
 use super::implicit::Implicit;
-use super::lens::{Around, Lenses, seam_loops, seams, shallow};
+use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
@@ -2131,6 +2131,113 @@ fn proved(
 
 /// A run's vertices as a branch reads them (module docs), oriented along `n_a x n_b`, and its
 /// ends; `None` when it has no length.
+/// An open thin lens at a crossing node (row PF1093 rule 2): the node `n`, the two branches
+/// that end at it (its only ends, each running on to a rim), and the one branch that runs
+/// rim to rim across the same two rims; `None` when the traced curves hold no such shape.
+/// The two branches at the node and the third bound a sliver between the rims.
+fn lens_node(traced: &Traced) -> Option<(usize, [usize; 3])> {
+    let rim_of = |e: End| match e {
+        End::Rim(r) => Some(r),
+        End::Node(_) => None,
+    };
+    for (n, node) in traced.nodes.iter().enumerate() {
+        if node.kind != NodeKind::Crossing {
+            continue;
+        }
+        // The branches with an end at `n`, and each one's other end's rim.
+        let mut at = Vec::new();
+        for (k, b) in traced.branches.iter().enumerate() {
+            if let Ends::Open { start, end } = b.ends {
+                for (here, other) in [(start, end), (end, start)] {
+                    if here == End::Node(n) {
+                        at.push((k, rim_of(other)));
+                    }
+                }
+            }
+        }
+        let [(x, Some(rx)), (y, Some(ry))] = at[..] else {
+            continue;
+        };
+        if x == y {
+            continue;
+        }
+        let across: Vec<usize> = (0..traced.branches.len())
+            .filter(|&k| {
+                k != x
+                    && k != y
+                    && traced.branches.get(k).is_some_and(|b| match b.ends {
+                        Ends::Open {
+                            start: End::Rim(a),
+                            end: End::Rim(c),
+                        } => (a, c) == (rx, ry) || (a, c) == (ry, rx),
+                        _ => false,
+                    })
+            })
+            .collect();
+        if let [l] = across[..] {
+            return Some((n, [x, y, l]));
+        }
+    }
+    None
+}
+
+/// Answers the open lens `found` ([`lens_node`]) by its rim-to-rim branch alone when the
+/// region its three branches span, with a margin, is proved within the coincidence on the
+/// side between them and meets no other branch or touch ([`open_lens`]): the sliver between
+/// the curves then lies on both surfaces within the coincidence, the thin-lens claim of a
+/// closed loop (SS4) made for one the rims cut open. The two branches at the node and the
+/// node go; the kept branch's ends are rim ends, as the topology takes them. Returns whether
+/// it was answered; a lens not proved keeps every curve.
+fn merge_lens(
+    traced: &mut Traced,
+    hulls: &mut Vec<Option<Extent2d>>,
+    (n, own): (usize, [usize; 3]),
+    around: &Around<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let Some(b) = own
+        .iter()
+        .map(|&k| hulls.get(k).copied().flatten())
+        .try_fold(None::<Extent2d>, |acc, h| {
+            let h = h?;
+            Some(Some(acc.map_or(h, |a| a.union(h))))
+        })
+        .flatten()
+    else {
+        return Ok(false);
+    };
+    if !open_lens(&own, b, hulls, around, budget, stop)? {
+        return Ok(false);
+    }
+    let [x, y, _] = own;
+    let mut k = 0;
+    traced.branches.retain(|_| {
+        k += 1;
+        k - 1 != x && k - 1 != y
+    });
+    let mut k = 0;
+    hulls.retain(|_| {
+        k += 1;
+        k - 1 != x && k - 1 != y
+    });
+    traced.nodes.remove(n);
+    let renumber = |e: &mut End| {
+        if let End::Node(m) = e
+            && *m > n
+        {
+            *m -= 1;
+        }
+    };
+    for b in &mut traced.branches {
+        if let Ends::Open { start, end } = &mut b.ends {
+            renumber(start);
+            renumber(end);
+        }
+    }
+    Ok(true)
+}
+
 fn prepared(
     out: &Out<'_>,
     run: Vec<Placed>,
@@ -2974,6 +3081,8 @@ pub(super) fn traced(
         ..Traced::default()
     };
     let mut crossings = BTreeMap::new();
+    // Each branch's vertex box in the net side's uv, for the open lens below.
+    let mut hulls: Vec<Option<Extent2d>> = Vec::new();
     // The chains of a seam loop proved a touch are answered by that touch.
     let mut joined = vec![false; chains.len()];
     for (l, uv) in loops.iter().zip(&lenses.joined) {
@@ -3011,12 +3120,15 @@ pub(super) fn traced(
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 continue;
             };
+            let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             if let Some(b) = proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
                 traced.branches.push(b);
+                hulls.push(hull);
             } else if let Some(b) =
                 branch(&out, vs, ends, closed, chain, CurveBound::ToIntersection)?
             {
                 traced.branches.push(b);
+                hulls.push(hull);
             }
         }
     }
@@ -3029,11 +3141,18 @@ pub(super) fn traced(
         {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
             let built = match prepared(&out, run, cuts, closed) {
-                Some((vs, ends)) => branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?,
+                Some((vs, ends)) => {
+                    let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
+                    branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
+                        .map(|b| (b, hull))
+                }
                 None => None,
             };
             match built {
-                Some(b) => traced.branches.push(b),
+                Some((b, hull)) => {
+                    traced.branches.push(b);
+                    hulls.push(hull);
+                }
                 // A floor of no length in space (along a pole's row) is a touch there.
                 None => {
                     if let Some((p, uv, q)) = first
@@ -3045,6 +3164,23 @@ pub(super) fn traced(
                         });
                     }
                 }
+            }
+        }
+    }
+    if overlaps.is_empty() {
+        let around = Around {
+            ns,
+            ne,
+            form: &form,
+            pieces: &pieces,
+            near: &near,
+            overlaps: false,
+            tol,
+            seams,
+        };
+        while let Some(n) = lens_node(&traced) {
+            if !merge_lens(&mut traced, &mut hulls, n, &around, budget, stop)? {
+                break;
             }
         }
     }

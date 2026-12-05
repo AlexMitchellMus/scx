@@ -263,3 +263,32 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
     );
     assert!(at.iter().all(|p| p.y <= 0.5), "{at:?}");
 }
+
+/// One rim edge's field, its Bernstein coefficients exact.
+fn edge(c: &[f64]) -> Bounded {
+    Bounded {
+        f: Bernstein2::new(c.len() - 1, 0, c.to_vec()).unwrap(),
+        err: 0.0,
+    }
+}
+
+/// Row PF1093 rule 1: an edge whose field has simple zeros farther apart than the
+/// coincidence is crossed there, at any scale of the field; a double zero, zeros closer than
+/// the coincidence, or a field of zero all along it are not proved, and the edge keeps its
+/// refusal.
+#[test]
+fn rim_edge_crossed_only_at_simple_zeros_apart() {
+    for scale in SCALES {
+        // (t - 0.3)(t - 0.7), then (t - 0.4)^2, each times `scale` (zeros off the halving
+        // points).
+        let two = edge(&[0.21 * scale, -0.29 * scale, 0.21 * scale]);
+        assert!(crossed(&two, 1.0, 1e-3), "{scale}");
+        assert!(!crossed(&two, 1.0, 0.5), "{scale}: zeros 0.4 apart");
+        let double = edge(&[0.16 * scale, -0.24 * scale, 0.36 * scale]);
+        assert!(!crossed(&double, 1.0, 1e-3), "{scale}: a double zero");
+        // Signed all along: no zero, so nothing runs along the edge either.
+        let signed = edge(&[scale, 0.5 * scale, scale]);
+        assert!(crossed(&signed, 1.0, 1e-3), "{scale}");
+    }
+    assert!(!crossed(&edge(&[0.0, 0.0, 0.0]), 1.0, 1e-3));
+}
