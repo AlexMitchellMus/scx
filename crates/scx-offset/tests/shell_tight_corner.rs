@@ -29,7 +29,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetSheetsError, Route, offset_sheets, shell};
+use scx_offset::{Join, Route, offset_sheets, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -292,13 +292,15 @@ fn tight_corner_parts_shell_in_both_directions() {
 
 /// The pin's `tight_corner_face_offsets_in_both_directions`: a tight-corner patch copied out
 /// at 0 is the same patch on both parts, an open sheet that checks clean. Offset across its
-/// pole (at -0.5 and 0.5) the patch is a defined offset, whose edges need curves on it: that
-/// is refused by name until row PF1107 fits them (the pin's `offset_surface_rail`), when
-/// this test takes the pin's area checks (the two areas bracket the copy's; concave at -0.5
-/// matches convex at 0.5 and the other way round).
+/// pole (at -0.5 and 0.5) the patch is a defined offset whose edges are the certified fits of
+/// their images (row PF1107, the pin's `offset_surface_rail`): each sheet checks clean, the
+/// two areas bracket the copy's, each reads back from its record clean and with its area,
+/// and the concave part at -0.5 matches the convex one at 0.5 and the other way round (the
+/// same patch, its normal turned).
 #[test]
 fn tight_corner_face_offsets_in_both_directions() {
     let mut base = Vec::new();
+    let mut offsets = Vec::new();
     for b in [concave(), convex()] {
         let patch = b
             .faces()
@@ -315,16 +317,45 @@ fn tight_corner_face_offsets_in_both_directions() {
         let at0 = surface_area(&body);
         assert!(at0 > 1.0, "{at0}");
         base.push(at0);
-        for d in [-0.5, 0.5] {
+        let mut pair = [0.0; 2];
+        for (k, d) in [-0.5, 0.5].into_iter().enumerate() {
+            let made = sheet(d).unwrap_or_else(|e| panic!("offset {d}: {e}"));
+            assert!(!made.closed);
+            assert_eq!(made.faces[0].offset.offset.route, Route::Defined);
+            let body = made.done.body;
+            let found = with_cx(|cx| scx_check::check(&body, cx, Scope::Import).unwrap());
+            assert_eq!(found.class, Class::Sheet, "offset {d}");
+            assert!(found.list.is_empty(), "offset {d}: {:?}", found.list);
+            let a = surface_area(&body);
+            assert!(a > 0.5, "offset {d}: {a}");
+            // The pin's read-back: the sheet's record reads back clean and with its area.
+            let bytes = scx_record::encode(&body).unwrap();
+            let back =
+                scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default())
+                    .unwrap_or_else(|e| panic!("offset {d}: read back {e}"));
+            let found = with_cx(|cx| scx_check::check(&back, cx, Scope::Import).unwrap());
             assert!(
-                matches!(
-                    sheet(d),
-                    Err(OffsetSheetsError::NeedsEdgeCurves { face, route: Route::Defined })
-                        if face == patch
-                ),
-                "offset {d}"
+                found.list.is_empty(),
+                "offset {d} read back: {:?}",
+                found.list
             );
+            assert!(rel(surface_area(&back), a) < 1e-6, "offset {d} read back");
+            pair[k] = a;
         }
+        assert!(
+            pair[0] != pair[1] && (pair[0] - at0) * (pair[1] - at0) < 0.0,
+            "{pair:?} against {at0}"
+        );
+        offsets.push(pair);
     }
     assert!(rel(base[0], base[1]) < 1e-7, "{base:?}");
+    let [[k_in, k_out], [c_in, c_out]] = [offsets[0], offsets[1]];
+    assert!(
+        rel(k_in, c_out) < 1e-6,
+        "concave(-0.5) {k_in} against convex(0.5) {c_out}"
+    );
+    assert!(
+        rel(k_out, c_in) < 1e-6,
+        "concave(0.5) {k_out} against convex(-0.5) {c_in}"
+    );
 }

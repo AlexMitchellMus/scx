@@ -168,6 +168,10 @@ pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
         geom::Curve::BSpline(b) => Curve::Nurbs(std::sync::Arc::new(nurbs_curve(b)?)),
         geom::Curve::Polyline(p) => Curve::Nurbs(std::sync::Arc::new(polyline(p)?)),
         geom::Curve::OffsetCurve3d { .. } => return Err(NotMade::Waits(Waits::OffsetCurve)),
+        geom::Curve::Replica {
+            parent,
+            transformation,
+        } => replica_curve(&curve(parent)?, transformation)?,
         _ => return Err(NotMade::Waits(Waits::OtherCurve)),
     })
 }
@@ -651,8 +655,53 @@ pub(crate) fn cornered(
             exact(spindle(&made)?)
         }
         geom::Surface::RectangularTrimmed { .. } => Err(NotMade::Waits(Waits::TrimmedSurface)),
+        geom::Surface::Replica {
+            parent,
+            transformation,
+        } => replica_surface(parent, transformation, rec, corners),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
+}
+
+/// A `CURVE_REPLICA`'s curve (the pin's `topology::replicate`): `parent` moved by the
+/// operator, its exact image ([`Curve::transformed`]: a circle stays a circle under a
+/// similarity and is an ellipse otherwise, a NURBS curve has its points moved). An edge is
+/// bounded by its vertices, so the image's parameter need not be the parent's; only its
+/// direction must be kept, so an image the map runs backwards is reversed. A mirror is exact
+/// for a curve, so it is taken (the pin refuses it).
+fn replica_curve(parent: &Curve, o: &scx_p21::product::Operator) -> Result<Curve, NotMade> {
+    let a = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
+    let (image, shift) = parent.transformed(&a).map_err(curve_err)?;
+    Ok(if shift.stretch() < 0.0 {
+        image.reversed()
+    } else {
+        image
+    })
+}
+
+/// A `SURFACE_REPLICA`'s surface (the pin's `read::replicate_surface`): `parent` moved by the
+/// operator, its exact image ([`Surface::transformed`]). The image's sense is the map's
+/// composed with the parent's, decided by the sign of the map's determinant
+/// ([`Frame::transformed`]), so a mirror turns the normal with the replica's own `S_u x S_v`.
+/// A plane takes any regular map; a cylinder, cone, sphere, torus or revolution a similarity
+/// (a scale too, which the pin refuses for a plane, a cylinder or a cone because its pcurves
+/// would no longer fit; scx reads no pcurves). Any other map, or a singular one, is refused
+/// with the kernel's cause. `corners` are the face's vertices, taken back into the parent's
+/// space for its own reading; a recognized parent's deviation is scaled by the map's largest
+/// stretch.
+fn replica_surface(
+    parent: &geom::Surface,
+    o: &scx_p21::product::Operator,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+) -> Result<(Surface, Option<Length>), NotMade> {
+    let a = crate::products::operator(o).ok_or(NotMade::Bad(GeomCause::Placement))?;
+    let back = a.inverse().ok_or(NotMade::Bad(GeomCause::Placement))?;
+    let local: Vec<Point3> = corners.iter().map(|&p| back.apply(p)).collect();
+    let (s, deviation) = cornered(parent, rec, &local)?;
+    let (image, _) = s.transformed(&a).map_err(surface_err)?;
+    let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
+    Ok((image, deviation.map(|d| Length::from_mm(d.mm() * stretch))))
 }
 
 /// The surface of a spindle torus's part: its revolution's exact NURBS form over the part

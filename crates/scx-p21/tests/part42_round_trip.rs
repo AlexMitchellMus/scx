@@ -20,6 +20,7 @@ use scx_p21::error::{NoPart42Form, Refusal, Unwritable};
 use scx_p21::part42::geom::*;
 use scx_p21::part42::read::Reader;
 use scx_p21::part42::write;
+use scx_p21::product::Operator;
 use scx_p21::units::Units;
 use scx_p21::{Exchange, Header, P21Error, Writer, parse};
 
@@ -182,6 +183,30 @@ fn every_curve_kind() {
             self_intersect: Logical::False,
             ref_direction: [0.0, 0.0, 2.0],
         },
+        Curve::Replica {
+            parent: line(),
+            transformation: Operator {
+                axis1: Some([0.0, 1.0, 0.0]),
+                axis2: None,
+                axis3: Some([0.0, 0.0, -1.0]),
+                origin: [1.0, -2.0, 3.5],
+                scale: Some(2.0),
+                scale2: None,
+                scale3: None,
+            },
+        },
+        Curve::Replica {
+            parent: line(),
+            transformation: Operator {
+                axis1: None,
+                axis2: None,
+                axis3: None,
+                origin: [0.0; 3],
+                scale: Some(1.0),
+                scale2: Some(0.5),
+                scale3: None,
+            },
+        },
     ];
     for kind in [
         SurfaceCurveKind::Surface,
@@ -301,6 +326,18 @@ fn every_surface_kind() {
             v2: 2.5,
             u_sense: true,
             v_sense: false,
+        },
+        Surface::Replica {
+            parent: plane(),
+            transformation: Operator {
+                axis1: Some([0.0, 1.0, 0.0]),
+                axis2: None,
+                axis3: Some([0.0, 0.0, -1.0]),
+                origin: [1.0, -2.0, 3.5],
+                scale: Some(2.0),
+                scale2: None,
+                scale3: None,
+            },
         },
     ];
     for s in &ss {

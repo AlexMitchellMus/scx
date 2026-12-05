@@ -18,8 +18,10 @@
 //! come apart, and a set of faces that closes up is a solid.
 //!
 //! A face whose offset is the [`Defined`](Route::Defined) or [`Identity`](Route::Identity)
-//! route, and an edge whose image is neither a line nor a circle, are refused by name:
-//! their edges need a curve-on-surface kind or a certified fit (research 77, `PK2`'s Open).
+//! route is on a procedural offset: each edge's image is the certified cubic fit of
+//! `t -> S(map(p(t)))` over its pcurve `p`, and the pcurve under the map is kept (the pin's
+//! `offset_surface_rail`, row PF1107; [`rail`]). An edge of a closed-form offset whose image
+//! is neither a line nor a circle is refused by name.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,8 +31,8 @@ use core::fmt;
 use scx_brep::op::{Cx, Done, Outcome};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
-    FaceRecord, FinishCause, LoopRecord, Operand, Origin, PcurveWriteError, RegionId, ShellRecord,
-    TableFull, UseGeom, VertexId, VertexRecord,
+    FaceRecord, FinishCause, Given, LoopRecord, Operand, Origin, PcurveWriteError, RegionId,
+    ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
@@ -47,6 +49,10 @@ use scx_surface::{Surface, revolution_axis};
 use crate::error::OffsetFacesError;
 use crate::faces::{FaceOffset, offset_surfaces};
 use crate::surface::Route;
+
+mod rail;
+
+pub use rail::Rail;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
 /// axis, on it, through the apex, in a meridian plane), relative to its size (at least 1 mm).
@@ -113,6 +119,8 @@ pub enum EdgeImage {
     /// The edge has a curve but its use on the face is a point, so there is no pcurve to carry:
     /// the source body's record is broken.
     NoPcurve,
+    /// On a procedural offset, the edge's image has no certified fit ([`Rail`]).
+    Rail(Rail),
 }
 
 /// Why faces have no offset body ([`offset_sheets`]).
@@ -128,8 +136,9 @@ pub enum OffsetSheetsError {
     },
     /// A face has no offset surface ([`offset_surfaces`]).
     Faces(OffsetFacesError),
-    /// The face's offset is a [`Route::Defined`] or [`Route::Identity`] surface: its edges
-    /// need a curve on the surface (research 77, `PK2`'s Open).
+    /// The face's offset is a revolution of a fitted meridian ([`Route::Revolved`]) on which
+    /// an edge's pcurve needs a fit past the resolution: its edges need a curve on the surface
+    /// (research 77, `PK2`'s Open).
     NeedsEdgeCurves {
         /// The face.
         face: FaceId,
@@ -250,6 +259,20 @@ impl fmt::Display for OffsetSheetsError {
                 EdgeImage::NoPcurve => {
                     write!(f, "an edge of a face: no pcurve to carry")
                 }
+                EdgeImage::Rail(r) => match r {
+                    Rail::NotProcedural => {
+                        f.write_str("an edge of a face: the offset is not procedural")
+                    }
+                    Rail::Unmapped => f.write_str(
+                        "an edge of a face: its pcurve has no image under the offset's uv map",
+                    ),
+                    Rail::Unproven { bound, ended } => write!(
+                        f,
+                        "an edge of a face: its image's fit ends {bound} mm off, past the aim \
+                         ({ended})"
+                    ),
+                    Rail::Fit(e) => write!(f, "an edge of a face: its image's fit: {e}"),
+                },
             },
             Self::Pcurves { .. } => {
                 write!(f, "a face has no exact pcurves on the offset surface")
@@ -323,7 +346,7 @@ pub fn offset_sheets(
     let mut sheets = Vec::with_capacity(made.len());
     let mut sheet_faces = Vec::with_capacity(made.len());
     for m in &made {
-        let (sheet, face) = sheet_of(body, m, *cx.doc, &mut budget, cx.stop)?;
+        let (sheet, face) = sheet_of(body, m, aim, *cx.doc, &mut budget, cx.stop)?;
         sheets.push(sheet);
         sheet_faces.push(face);
     }
@@ -374,17 +397,12 @@ fn result_face(changes: &Changes, i: usize, sheet_face: FaceId) -> Option<FaceId
 fn sheet_of(
     body: &Brep,
     made: &FaceOffset,
+    aim: f64,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Brep, FaceId), OffsetSheetsError> {
     let route = made.offset.route;
-    if matches!(route, Route::Defined | Route::Identity) {
-        return Err(OffsetSheetsError::NeedsEdgeCurves {
-            face: made.face,
-            route,
-        });
-    }
     let source = body.face(made.face).ok_or_else(absent)?;
     let rec = source.record();
     let mut sheet = Sheet {
@@ -392,6 +410,8 @@ fn sheet_of(
         draft: Draft::new(),
         vertices: BTreeMap::new(),
         edges: BTreeMap::new(),
+        rails: matches!(route, Route::Defined | Route::Identity).then_some(aim),
+        given: Vec::new(),
     };
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
     let mut loops: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(rec.loops.len());
@@ -401,8 +421,11 @@ fn sheet_of(
         let mut kept = Vec::with_capacity(lp.uses.len());
         for u in &lp.uses {
             let edge = match sheet.edges.get(&u.edge) {
-                Some(&e) => e,
-                None => sheet.edge_of(made, u)?,
+                Some(&e) => {
+                    sheet.again(made, u, e)?;
+                    e
+                }
+                None => sheet.edge_of(made, u, budget, stop)?,
             };
             uses.push((edge, u.sense));
             let mut moved = EdgeUse::new(edge, u.sense, u.geom.clone());
@@ -418,7 +441,13 @@ fn sheet_of(
     let records = if route == Route::Unmoved {
         copied
     } else {
-        let written = if route == Route::Revolved {
+        let written = if sheet.rails.is_some() {
+            // A procedural offset: every curve edge's use takes its rail's pcurve and record.
+            sheet
+                .draft
+                .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop)
+                .map(|(records, _)| records)
+        } else if route == Route::Revolved {
             // A fitted meridian's revolution: an edge on it is in no closed form.
             let fitted = sheet
                 .draft
@@ -457,6 +486,10 @@ struct Sheet<'b> {
     draft: Draft,
     vertices: BTreeMap<VertexId, VertexId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+    /// On a procedural offset, the aim its edges' images are fitted to ([`rail`]).
+    rails: Option<f64>,
+    /// On a procedural offset, each curve edge's use with its pcurve under the uv map.
+    given: Vec<Given>,
 }
 
 impl Sheet<'_> {
@@ -472,7 +505,13 @@ impl Sheet<'_> {
 
     /// The draft's edge for the source edge `use`d, moved with the surface: the source's
     /// own for a distance of zero, else its image.
-    fn edge_of(&mut self, made: &FaceOffset, u: &EdgeUse) -> Result<EdgeId, OffsetSheetsError> {
+    fn edge_of(
+        &mut self,
+        made: &FaceOffset,
+        u: &EdgeUse,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<EdgeId, OffsetSheetsError> {
         let geom = self.body.edge(u.edge).ok_or_else(absent)?.geometry();
         let fail = |why| OffsetSheetsError::Edge {
             face: made.face,
@@ -502,6 +541,43 @@ impl Sheet<'_> {
                 };
                 let v = self.vertex(geom.ends[0], at)?;
                 EdgeGeom::new(EdgeShape::Collapsed, [v, v])
+            }
+            (EdgeShape::Curve { interval, .. }, UseGeom::Pcurve { curve: pc, .. })
+                if let Some(aim) = self.rails =>
+            {
+                let fit = rail::image(
+                    &made.offset.surface,
+                    &made.offset.map,
+                    pc,
+                    *interval,
+                    aim,
+                    budget,
+                    stop,
+                )
+                .map_err(|r| fail(EdgeImage::Rail(r)))?;
+                let ends = [
+                    fit.curve.point(interval.min()),
+                    fit.curve.point(interval.max()),
+                ];
+                let (a, b) = (geom.ends[0], geom.ends[1]);
+                let va = self.vertex(a, ends[0])?;
+                let vb = if a == b { va } else { self.vertex(b, ends[1])? };
+                let id = self.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: fit.curve,
+                        interval: *interval,
+                    },
+                    [va, vb],
+                ))?;
+                self.given.push(Given {
+                    edge: id,
+                    sense: u.sense,
+                    pcurve: fit.pcurve,
+                    interval: *interval,
+                    bound: Some(fit.recorded),
+                });
+                self.edges.insert(u.edge, id);
+                return Ok(id);
             }
             (EdgeShape::Curve { curve, interval }, use_geom) => {
                 let (shape, ends) = if moved {
@@ -542,6 +618,37 @@ impl Sheet<'_> {
         let id = self.draft.add_edge(new)?;
         self.edges.insert(u.edge, id);
         Ok(id)
+    }
+
+    /// A second use of a source edge whose image `edge` is made (a seam's other side): on a
+    /// procedural offset its own pcurve under the uv map, with no record, so the writer
+    /// finds that pcurve's own gap from the image (the rail was fitted to the first use's).
+    fn again(
+        &mut self,
+        made: &FaceOffset,
+        u: &EdgeUse,
+        edge: EdgeId,
+    ) -> Result<(), OffsetSheetsError> {
+        if self.rails.is_none() {
+            return Ok(());
+        }
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            return Ok(());
+        };
+        let pcurve =
+            crate::smooth::mapped(curve, &made.offset.map).ok_or(OffsetSheetsError::Edge {
+                face: made.face,
+                edge: u.edge,
+                why: EdgeImage::Rail(Rail::Unmapped),
+            })?;
+        self.given.push(Given {
+            edge,
+            sense: u.sense,
+            pcurve,
+            interval: *interval,
+            bound: None,
+        });
+        Ok(())
     }
 
     /// Where a vertex goes: the image's end for a moved face, the source's own point else.

@@ -823,3 +823,76 @@ fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
         Err(SurfaceError::NotExtendable { .. })
     ));
 }
+
+/// The pin's `a_huge_sheet_extends_ruled_on_every_side_rational_or_not` (#13714, the
+/// coordinate-wise ruled bound, pin PF57's first half): a bilinear sheet about 1 across,
+/// polynomial and rational with every weight 1, extended Ruled by 5e8 past each side in turn,
+/// each side after the others' growth. Every side extends; the result is the bilinear closed
+/// form over the new box, and each side's reach at the face's middle is the distance asked
+/// (its isos are straight), neither read from the extension's own measure. Bounded at the
+/// largest coordinate's size, the later sides were refused `NotExact` in the pin.
+#[test]
+fn a_huge_sheet_extends_ruled_on_every_side_rational_or_not() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0625],
+        [1.0, 1.0, 0.1875],
+    ];
+    let closed = |u: f64, v: f64| {
+        let w = [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * (1.0 - v), u * v];
+        let c = |i: usize| w.iter().zip(&p).map(|(w, q)| w * q[i]).sum::<f64>();
+        Point3::new(c(0), c(1), c(2))
+    };
+    let d = 5e8;
+    for rational in [false, true] {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let weights = rational.then(|| Net::new(2, 2, vec![1.0; 4]).unwrap());
+        let n = NurbsSurface::new(
+            knots(),
+            knots(),
+            Net::new(2, 2, p.to_vec()).unwrap(),
+            weights,
+        )
+        .unwrap();
+        let mut s = Surface::Nurbs(Arc::new(n));
+        let mut dom = boxed(0.0, 0.0, 1.0, 1.0);
+        for side in [
+            Boundary::UMin,
+            Boundary::UMax,
+            Boundary::VMin,
+            Boundary::VMax,
+        ] {
+            let e = extend_by_distance(&s, dom, side, d, ContinueAs::Ruled)
+                .unwrap_or_else(|e| panic!("rational {rational} {side:?}: {e:?}"));
+            s = e.extended.surface;
+            dom = e.to;
+        }
+        let at = |a: f64, b: f64| {
+            Point2::new(
+                dom.min().x + a * (dom.max().x - dom.min().x),
+                dom.min().y + b * (dom.max().y - dom.min().y),
+            )
+        };
+        for (a, b) in [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5), (0.03, 0.97)] {
+            let uv = at(a, b);
+            let (got, want) = (s.point(uv), closed(uv.x, uv.y));
+            assert!(
+                got.distance(want) <= 1e-12 * want.to_vec().length().max(1.0),
+                "rational {rational} {uv:?}: {got:?} vs {want:?}"
+            );
+        }
+        let across = [
+            closed(dom.min().x, 0.5).distance(closed(0.0, 0.5)),
+            closed(dom.max().x, 0.5).distance(closed(1.0, 0.5)),
+            closed(0.5, dom.min().y).distance(closed(0.5, 0.0)),
+            closed(0.5, dom.max().y).distance(closed(0.5, 1.0)),
+        ];
+        for l in across {
+            assert!(
+                (l - d).abs() <= 1e-9 * d,
+                "rational {rational}: across {l} vs {d}"
+            );
+        }
+    }
+}

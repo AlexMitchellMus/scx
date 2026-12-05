@@ -62,6 +62,7 @@ const T: &str = "issue_3218_defeature_limits.rs";
 const F: &str = "fillet_removal_check.rs";
 const X: &str = "issue_3093_extrusion_defeature.rs";
 const G: &str = "fork_52bfef0_ring_fillet_removal.rs";
+const W: &str = "wr605_ring_fillet_fixtures.rs";
 
 // ---------------------------------------------------------------------------------------
 // Outcomes
@@ -2400,6 +2401,60 @@ fn glue_cases(cs: &mut Vec<Case>) {
     );
 }
 
+/// `wr605_ring_fillet_fixtures.rs`: the ring fillets of the upstream fixtures, converted once
+/// with the pin (`defillet`, `nurb_fillet`), face by the pin's face list.
+fn fixture_cases(cs: &mut Vec<Case>) {
+    // The cube [0, 2]^3 and the boss r 1/2 up to z 3, its root's round off: 8 + pi/4.
+    case(
+        cs,
+        id(W, "defillet_ring_fillet_removal_leaves_cube_and_boss", ""),
+        || {
+            let (b, f) = converted("defillet")?;
+            let gone = [picked_face(&f, 8)?];
+            Ok(judge(
+                delete(&b, &gone),
+                &Want::vol(8.0 + PI / 4.0).faces(b.faces().len() - 1),
+            ))
+        },
+    );
+    // A B-spline round r 1/5 between a B-spline extrusion's wall and z = 0, round a closed
+    // profile, with no closed form. The pin's test asks one face fewer, one solid, and a volume
+    // strictly below the input's; it took about 0.17 away.
+    case(
+        cs,
+        id(W, "nurb_fillet_ring_fillet_removal_takes_material_away", ""),
+        || {
+            let (b, f) = converted("nurb_fillet")?;
+            let before = volume(&b).map_err(|e| unsup("volume_before", e))?;
+            let gone = [picked_face(&f, 18)?];
+            let n = b.faces().len() - 1;
+            let r = delete(&b, &gone);
+            if let Ok(done) = &r {
+                match volume(done) {
+                    Ok(after) if after < before => {}
+                    Ok(after) => {
+                        return Ok(Out::Differs(format!(
+                            "volume_not_below_{:.6}_got_{:.6}",
+                            before, after
+                        )));
+                    }
+                    Err(e) => return Ok(Out::Differs(format!("volume_{e}").replace(' ', "_"))),
+                }
+            }
+            // PF1129: scx refuses PatchIntersectsFace where the pin builds.
+            Ok(
+                match judge(
+                    r,
+                    &Want::default().faces(n).note("volume_below_the_input_s"),
+                ) {
+                    Out::Differs(why) => Out::Differs(format!("{why}_PF1129")),
+                    other => other,
+                },
+            )
+        },
+    );
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cs = Vec::new();
     deleted_cases(&mut cs);
@@ -2409,6 +2464,7 @@ fn all_cases() -> Vec<Case> {
     ring_cases(&mut cs);
     hang_cases(&mut cs);
     glue_cases(&mut cs);
+    fixture_cases(&mut cs);
     cs.sort_by(|a, b| a.id.cmp(&b.id));
     cs
 }
