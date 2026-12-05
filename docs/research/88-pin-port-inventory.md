@@ -27817,3 +27817,36 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+## offset port slice 15 as built (2026-12-05): a chamfer moved to or past its line is deleted before the offset (`empty::collapsed`)
+
+**The pin.** `offset_executive/empty.rs` removes, after the offset, every plane face whose straight edges' control hull is collinear within the tolerance: a face the offset shrank to a line (`collapsed`, `remove`). Before this slice scx resolved such faces only through the winding route on all-plane bodies. A chamfer on a body with a curved face, moved in to or past its line, was refused `TopologyChanges`.
+
+**Built** (`scx_offset::lens`, the route slice 14 decides up front in `join::joined`):
+- **A strip** (`strip_of`): a plane face of one loop of four edges to four distinct faces, every edge convex. A chamfer across an edge is one, its ends lying on the faces at the edge's ends. For each opposite pair of plane neighbours whose meet is a line square to the face's normal `n`, `line_top` gives the line's height along `n` from a point of it: `(c1 (m2 × u) + c2 (u × m1)) / |u|²` with `u = m1 × m2`.
+- **The test, for lenses and strips alike.** Before the move, the meet lies beyond the face (the face cuts it off). Neighbours that part towards the face do not qualify, so a top between sides that widen upwards keeps the face-by-face offset. Once moved, the meet is at most the moved plane's height plus the resolution. A face moved exactly to its line or point (the pin's `collapsed`) therefore goes, as does one moved past it. Slice 14's lens used a strict test; it now takes the same one.
+- Convexity (`convex_along` on every edge) is read last, only on a face that passes the closed form.
+- The face is deleted (`scx_local::delete_faces`; a chamfer closes by the four-run collapse to the sharp edge) and the rest offset. `Lens::inside` certifies the result against the moved plane. A refusal names the face.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty::collapsed -> scx_offset::lens::empty (partial: a plane strip or lens moved to its line or point, or past it, decided in closed form before the offset; other collapsed shapes not built)`
+- `solidcore::offset::offset_executive::empty::remove -> scx_offset::lens::empty (partial: the face deleted from the input before the offset, the result checked inside its moved plane)`
+- `solidcore::offset::offset_executive::empty_lens::lens -> scx_offset::lens::lens_of and strip_of (partial: plane faces of two or four edges)`
+
+**Tests** (`scx-offset` `offset_topology.rs`):
+- `a_chamfer_moved_in_past_its_offset_goes`, new. The body is a block 40 x 30 x 10 with the edge at `y = 30, z = 10` chamfered by `y + z = 39` and a hole of radius 5 through it. Every face is moved in by `d` = `1/(2 − √2)` (the chamfer's offset is exactly a line), 1.8, 2 and 3. The test checks the volume against `(40 − 2d)(30 − 2d)(10 − 2d) − π(5 + d)²(10 − 2d)`, seven faces, Solid, and equal bytes on a second run. Before, it was refused `TopologyChanges`.
+- `a_chamfer_moved_in_short_of_its_offset_stays`, new: at `d = 1` the result has eight faces and is Solid.
+- `a_rim_cut_lens_moved_in_past_its_offset_goes` also takes `d = 1/(2 − √2)`, where the lens's offset is a point.
+- No test removed.
+
+**Cost** (measured locally, `scx-offset` suite single-threaded, side-channel timing).
+- `lens::empty` ran 1398 times, taking 4.6 ms in all and at most 0.040 ms per call. It reads each plane face's loop, then at most two closed forms.
+- With convexity now read last, only the 16 faces that pass read it (slice 14 read 162). All 16 took the route: the new and extended tests' 8 offsets, each run twice.
+- Every other offset is unchanged.
+
+**Not built.** These keep the face-by-face offset or its refusal:
+- a strip or lens on a curved face, or a concave one;
+- neighbour pairs other than two planes, or a cylinder and a plane across its axis;
+- more than one such face at once;
+- a collapsed face of other shapes.
+
+**Sampled.** None. **Solidcore bugs.** None.
