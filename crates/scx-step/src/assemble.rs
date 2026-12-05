@@ -22,12 +22,14 @@
 //!    and each vertex against each edge end, is enclosed: within the zone it is `None`;
 //!    beyond, the entity records the certified upper bound, and where that is past the
 //!    source's stated uncertainty (or the zone when it states none) a [`Raise`] is recorded.
-//!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess.
+//!    A gap the budget leaves straddling is [`BuildError::Undecided`]: never a guess. A gap
+//!    past what the pin's record takes is [`BuildError::PastTolerance`], held until the
+//!    records finish (a loop that does not close is refused first, as the pin reads it).
 //! 3. **Faces.** Loops are given relative to the surface's natural normal and written by
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
-//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]); one whose
-//!    edge is off the face past the zone waits ([`Waits::PcurveFit`], 74 §67). A face
+//!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]), an edge off
+//!    the face past the zone too; a fit that fails waits ([`Waits::PcurveFit`]). A face
 //!    with an outer bound, or on a plane, whose loops prove to bound the region from inside
 //!    is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
 //!    bounds a region is put first.
@@ -46,8 +48,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
-    FaceSide, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked,
-    UseProof, VertexId, VertexRecord, Written,
+    FaceSide, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    Tracked, UseProof, VertexId, VertexRecord, Written,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_mass::{Sign, volume_sign};
@@ -73,6 +75,56 @@ mod seam;
 mod touching;
 
 type Result<T> = core::result::Result<T, BuildError>;
+
+/// The largest tolerance the pin's record takes (its `MAX_TOLERANCE`), in mm: a gap whose
+/// margin passes it, and the edge's or vertex's own allowance, is refused
+/// ([`BuildError::PastTolerance`]).
+pub(crate) const MAX_TOLERANCE: f64 = 1.0;
+/// The pin's margin over a vertex's gap from its edge's curve (its `VERTEX_GAP_MARGIN`).
+const VERTEX_GAP_MARGIN: f64 = 1.5;
+/// The pin's margin over an edge's gap from a spline face (its `EDGE_GAP_MARGIN`): where its
+/// full margin, [`SURFACE_GAP_MARGIN`], would pass [`MAX_TOLERANCE`], the pin covers the gap
+/// with this one, so it refuses only past this.
+const EDGE_GAP_MARGIN: f64 = 1.5;
+/// The pin's margin over an edge's gap from a face whose nearest point is in closed form (a
+/// plane, cylinder, cone, sphere or torus: its `SURFACE_GAP_MARGIN`, `measure_edges`).
+const SURFACE_GAP_MARGIN: f64 = 3.0;
+
+/// The margin the pin covers an edge's gap from `surface` with before it refuses it.
+fn edge_gap_margin(surface: &Surface) -> f64 {
+    match surface {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => SURFACE_GAP_MARGIN,
+        _ => EDGE_GAP_MARGIN,
+    }
+}
+
+/// Holds [`BuildError::PastTolerance`] in `held` (the first one only) where `margin` times
+/// `gap` passes both `allowance` and [`MAX_TOLERANCE`]: the pin's `cover_edge` and
+/// `raise_vertex` refuse such a gap ("an edge lies {gap} mm off the face's surface", "a
+/// vertex lies {gap} mm off its curve"). It is held, not returned: the pin reads a loop's
+/// topology before it measures a gap, so a refusal of the records (a loop that does not
+/// close) comes first, and the held one is the body's only where the records finish
+/// ([`Assembler::finish`]).
+fn hold_tolerance(
+    held: &mut Option<BuildError>,
+    entity: u64,
+    kind: GapKind,
+    gap: f64,
+    margin: f64,
+    allowance: f64,
+) {
+    if held.is_none() && margin * gap > allowance.max(MAX_TOLERANCE) {
+        *held = Some(BuildError::PastTolerance {
+            entity,
+            gap: kind,
+            by: gap,
+        });
+    }
+}
 
 /// `uses` run the other way: reversed in order, each sense turned.
 pub(crate) fn reversed(uses: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
@@ -253,6 +305,9 @@ pub struct Assembler<'a> {
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
     proofs: Vec<UseProof>,
+    /// The first gap past what the pin's record takes ([`hold_tolerance`]) or edge past its
+    /// patch ([`BuildError::PastPatch`]): the body's refusal once its records finish.
+    held: Option<BuildError>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -303,6 +358,7 @@ impl<'a> Assembler<'a> {
             local: Vec::new(),
             near: BTreeMap::new(),
             proofs: Vec::new(),
+            held: None,
         }
     }
 
@@ -548,6 +604,9 @@ impl<'a> Assembler<'a> {
         )?;
         self.orient(&shells)?;
         let body = self.finish_draft(&shells, &mut budget, cx.stop)?;
+        if let Some(e) = self.held.take() {
+            return Err(e);
+        }
         let parts = Assembled {
             recognized: self.recognized,
             raised: self.raised,
@@ -677,7 +736,7 @@ impl<'a> Assembler<'a> {
         let mut off: BTreeMap<usize, Vec<extend::Off>> = BTreeMap::new();
         for ((entity, id, curve, interval, _), per) in edges.iter().zip(&found) {
             for &(fi, g) in per {
-                if g.is_some()
+                if let Some(g) = g
                     && matches!(
                         self.faces.get(fi).map(|f| &f.surface),
                         Some(Surface::Nurbs(_))
@@ -685,12 +744,19 @@ impl<'a> Assembler<'a> {
                 {
                     off.entry(fi)
                         .or_default()
-                        .push((*entity, *id, curve.clone(), *interval));
+                        .push((*entity, *id, curve.clone(), *interval, g));
                 }
             }
         }
         for (fi, list) in off {
-            if let Some(s) = self.continued_patch(fi, &list, budget, stop)? {
+            let continued = match self.continued_patch(fi, &list, budget, stop) {
+                Err(e @ BuildError::PastPatch { .. }) => {
+                    self.held.get_or_insert(e);
+                    None
+                }
+                r => r?,
+            };
+            if let Some(s) = continued {
                 if let Some(f) = self.faces.get_mut(fi) {
                     f.surface = s;
                 }
@@ -707,6 +773,19 @@ impl<'a> Assembler<'a> {
             }
         }
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
+            for &(fi, g) in &per {
+                if let (Some(g), Some(f)) = (g, self.faces.get(fi)) {
+                    let margin = edge_gap_margin(&f.surface);
+                    hold_tolerance(
+                        &mut self.held,
+                        entity,
+                        GapKind::EdgeToFace,
+                        g,
+                        margin,
+                        allowance,
+                    );
+                }
+            }
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
@@ -765,6 +844,15 @@ impl<'a> Assembler<'a> {
             }
         }
         for (v, (entity, g, end)) in worst {
+            // The pin's `raise_vertex`: against its largest tolerance alone.
+            hold_tolerance(
+                &mut self.held,
+                entity,
+                GapKind::VertexToEdge,
+                g,
+                VERTEX_GAP_MARGIN,
+                0.0,
+            );
             let rec = self.record(
                 entity,
                 GapKind::VertexToEdge,
@@ -835,7 +923,6 @@ impl<'a> Assembler<'a> {
         doc: Document,
         ends: &BTreeMap<EdgeId, [VertexId; 2]>,
         face: &mut FaceIn,
-        entity: &BTreeMap<EdgeId, u64>,
         near: &[OnSurface],
         fit: &mut Fit<'_>,
     ) -> Result<Written> {
@@ -858,7 +945,7 @@ impl<'a> Assembler<'a> {
                 face.loops.iter().map(|l| reversed(l)).collect()
             };
             let written = if fitting {
-                let given = Self::givens(draft, doc, &face.surface, &about, entity, fit)?;
+                let given = Self::givens(draft, doc, &face.surface, &about, fit);
                 draft.fitted_loops_proved(
                     &face.surface,
                     &about,
@@ -915,6 +1002,14 @@ impl<'a> Assembler<'a> {
                             entity: face.entity,
                             waits: Waits::PcurveFit,
                         },
+                        // A fit that fails waits for the fitter, as the pin's fit refusal
+                        // does; a stop stays the caller's.
+                        PcurveWriteError::Fit { cause, .. } if cause != FitCause::Stopped => {
+                            BuildError::Pending {
+                                entity: face.entity,
+                                waits: Waits::PcurveFit,
+                            }
+                        }
                         cause => BuildError::Pcurve {
                             face: face.entity,
                             cause,
@@ -928,22 +1023,15 @@ impl<'a> Assembler<'a> {
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
     /// face, the uv line a use's curve lies along where one is certified within the zone
     /// (an iso line of a loft's or a skin's net, whose edge shares the surface's parameter);
-    /// the rest are fitted.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::Pending`] ([`Waits::PcurveFit`]) for a use left to the fitter whose edge
-    /// is off the face past the zone (its accuracy recorded by the gaps): the fitter's
-    /// certificate aims at the zone plus that accuracy, which no fit of an off-surface edge
-    /// has been seen to reach (74 §67), so it is not run.
+    /// the rest are fitted, an edge off the face past the zone too, as the pin fits it (its
+    /// gap, past what the pin takes, was refused by the gaps).
     fn givens(
         draft: &Draft,
         doc: Document,
         surface: &Surface,
         about: &[Vec<(EdgeId, Sense)>],
-        entity: &BTreeMap<EdgeId, u64>,
         fit: &mut Fit<'_>,
-    ) -> Result<Vec<Given>> {
+    ) -> Vec<Given> {
         let res = doc.resolution();
         let zone = res.zone().mm();
         let mut out: Vec<Given> = Vec::new();
@@ -974,20 +1062,13 @@ impl<'a> Assembler<'a> {
                     interval: *interval,
                     bound: None,
                 });
-                continue;
-            }
-            if view.accuracy().is_some() {
-                return Err(BuildError::Pending {
-                    entity: entity.get(&e).copied().unwrap_or(0),
-                    waits: Waits::PcurveFit,
-                });
             }
         }
         if let Surface::Nurbs(n) = surface {
             let segments = pole_segments(draft, n, about, &out);
             out.extend(segments);
         }
-        Ok(out)
+        out
     }
 
     /// The first joint of loop `lp` (index of the use after it, and its vertex) at a pole of
@@ -1043,15 +1124,7 @@ impl<'a> Assembler<'a> {
                 mut records,
                 mut fitted,
                 mut proofs,
-            } = Self::records(
-                &mut self.draft,
-                *self.doc,
-                &ends,
-                f,
-                &entity,
-                near,
-                &mut fit,
-            )?;
+            } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
             if f.bounded
                 && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                     == Some(false)
@@ -1061,20 +1134,21 @@ impl<'a> Assembler<'a> {
                     records,
                     fitted,
                     proofs,
-                } = Self::records(
-                    &mut self.draft,
-                    *self.doc,
-                    &ends,
-                    f,
-                    &entity,
-                    near,
-                    &mut fit,
-                )?;
+                } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
             }
             self.proofs.append(&mut proofs);
             for u in fitted {
                 let edge = entity.get(&u.edge).copied().unwrap_or(0);
+                // The pin's `raise_edges`: the gap of the pcurve's image from its edge.
+                hold_tolerance(
+                    &mut self.held,
+                    edge,
+                    GapKind::PcurveToEdge,
+                    u.bound,
+                    EDGE_GAP_MARGIN,
+                    allowance,
+                );
                 self.notes.push(Note::Fitted {
                     face: f.entity,
                     edge,

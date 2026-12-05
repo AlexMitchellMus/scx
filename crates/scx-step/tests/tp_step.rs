@@ -26,7 +26,9 @@ use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
-use scx_step::{BuildError, Built, Note, ReadOptions, SolidOrSheet, Waits, build, import, read};
+use scx_step::{
+    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
+};
 
 type V = [f64; 3];
 
@@ -1534,10 +1536,10 @@ fn ids_in(text: &str) -> Vec<u64> {
 /// A wedge of a cylinder 10 mm in radius and 5 mm high, from -120 to 180 degrees, whose one top
 /// corner is written 8 um off the cylinder and 0.1 um low, under an uncertainty of 0.02 mm. The
 /// gap is inside the uncertainty, but the edge from that corner is a line 8 um skew to every
-/// ruling of the cylinder, so it has no closed-form pcurve there: the build waits by name for
-/// the step-5 pcurve fitter (`PcurveFit`, SP5) and builds nothing, never a pcurve by guess.
+/// ruling of the cylinder, so it has no closed-form pcurve there: its pcurve is fitted, its
+/// certified bound within the uncertainty, as the pin fits it.
 #[test]
-fn a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit() {
+fn a_line_a_hair_skew_to_its_cylinders_ruling_is_fitted() {
     let (r, h): (f64, f64) = (10.0, 5.0);
     let (from, to) = (-2.0 * PI / 3.0, PI);
     let (off, below, past) = (0.008, 1e-4, 1e-4);
@@ -1616,25 +1618,42 @@ fn a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit() {
     ];
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('wedge',#{shell})"));
-    let e = try_built(&w.file_in(&[solid], 2e-2, false)).unwrap_err();
+    let s = try_built(&w.file_in(&[solid], 2e-2, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert!(
+        s.notes.iter().any(|n| matches!(
+            n,
+            Note::Fitted { edge, bound, .. } if *edge == e_q && *bound <= 2e-2
+        )),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// A corner written 0.5 mm off the lines through it, under an uncertainty of 0.1 um, is not
+/// refused for its size: the build raises the vertex's accuracy to the certified gap, which
+/// encloses the 0.5 mm, records the raise, and notes that it is past the accuracy ratio. At
+/// 5 mm off, 1.5 times the gap passes the largest tolerance a record takes (1 mm), and the
+/// body is refused, as the pin's `raise_vertex` refuses it.
+#[test]
+fn a_vertex_far_off_its_edges_is_raised_and_noted_up_to_the_largest_tolerance() {
+    let e = try_built(&cube(BoxStyle {
+        off_vertex: Some(5.0),
+        ..Default::default()
+    }))
+    .unwrap_err();
     assert!(
         matches!(
             e,
-            BuildError::Pending {
-                waits: Waits::PcurveFit,
+            BuildError::PastTolerance {
+                gap: GapKind::VertexToEdge,
                 ..
             }
         ),
         "{e:?}"
     );
-}
-
-/// A corner written 5 mm off the lines through it, under an uncertainty of 0.1 um, is not
-/// refused for its size: the build raises the vertex's accuracy to the certified gap, which
-/// encloses the 5 mm, records the raise, and notes that it is past the accuracy ratio.
-#[test]
-fn a_vertex_far_off_its_edges_is_raised_and_noted_not_refused() {
-    let off = 5.0;
+    let off = 0.5;
     let s = try_built(&cube(BoxStyle {
         off_vertex: Some(off),
         ..Default::default()
@@ -2161,7 +2180,6 @@ fn two_bound_coil_wire(pitch: f64, spans: usize, scale: f64, z_cut: f64) -> Exch
 /// iso line; where the surface lies off the loops' vertices by more than the uncertainty the
 /// seam still starts at each vertex's foot on the surface.
 #[test]
-#[ignore = "Open #23038: the ring and cut lie off the closed spline surface, and an edge off its face waits for the pcurve fit (74 67.2 #2, step_waits_pcurve_fit)"]
 fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     let mut failed = Vec::new();
     for (pitch, spans, scale, z_cut) in [
