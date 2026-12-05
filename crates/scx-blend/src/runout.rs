@@ -368,7 +368,8 @@ pub(crate) fn crossing(
     };
     let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
-    let mut lo = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
+    let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
+    let mut lo = first;
     let mut hi = None;
     // the sample nearest the edge, for a rail that touches it without crossing
     let mut near = (0, lo.1.abs());
@@ -383,6 +384,21 @@ pub(crate) fn crossing(
             near = (i, g.abs());
         }
         lo = (t, g);
+    }
+    // a side nearest the edge where the scan starts, short of the rail's other end: the
+    // crossing lies further inside the vertex than the trace ran past it (an end face slanted
+    // back over the run), the first one met going back from there toward that end
+    if hi.is_none() && near.0 == 0 && start != inner {
+        lo = first;
+        for i in 1..=SCAN {
+            let t = start + (inner - start) * (i as f64 / SCAN as f64);
+            let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+            if g == 0.0 || (g > 0.0) != (lo.1 > 0.0) {
+                hi = Some((t, g));
+                break;
+            }
+            lo = (t, g);
+        }
     }
     let mut touches = hi.is_none();
     let t = match hi {

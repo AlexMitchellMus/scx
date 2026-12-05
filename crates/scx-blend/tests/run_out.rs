@@ -277,11 +277,15 @@ fn slant(k: f64) -> (Brep, Result<Blended, InsertError>) {
 /// would end further on is traced on to it within the edge's range past the vertex, where the
 /// secant through its sides owes the crossing (to `k = 9`, 18 mm on; the pin builds to `k = 7`
 /// and fails `k = 8`, "Vertex Computation Failure", where the volume is the same closed form).
-/// One the slant takes back past the trace's other end is refused (the pin builds `k = -3.1`).
+/// One the slant takes back further inside the vertex than the trace ran past it is found going
+/// back from there (`k = -3.1`, as the pin, to `k = -5`, 10 mm inside; at `k = -6` the slant
+/// meets the wall's end).
 #[test]
 fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() {
     let area = 4.0 * (1.0 - FRAC_PI_4);
-    for k in [-2.0, -1.0, 0.0, 1.0, 3.5, 5.0, 6.0, 7.0, 8.0, 9.0] {
+    for k in [
+        -5.0, -4.0, -3.1, -2.0, -1.0, 0.0, 1.0, 3.5, 5.0, 6.0, 7.0, 8.0, 9.0,
+    ] {
         let (body, got) = slant(k);
         let out = got.unwrap().done.body;
         let owed = scx_brep::op::sampled_warnings(&out);
@@ -290,18 +294,6 @@ fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() 
         let got = vol(&out) - vol(&body);
         assert!((got - want).abs() <= 1e-9 * want, "k {k}: {got} vs {want}");
     }
-    let (_, got) = slant(-3.1);
-    assert!(
-        matches!(
-            got,
-            Err(InsertError::Geom {
-                cause: GeomError::RunOut { .. },
-                ..
-            })
-        ),
-        "{:?}",
-        got.err()
-    );
 }
 
 /// The slant's wall with the bar's end a convex cylinder of radius 10.5 about `(40, 0)`
