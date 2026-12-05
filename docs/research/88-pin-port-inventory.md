@@ -34717,3 +34717,13 @@ Ledger:
 - `face_sweep_same`: replaced by `revolve`'s end face.
 
 Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+## io6 port slice 2 as built (12-05): PF58 triage, the far-from-origin cavity (#23916)
+
+PF58's five pin PRs on current main:
+- #24235 (a face winding past 64 turns): covered, `a_cylinder_face_that_winds_150_turns_is_read` (tp_step).
+- #24219 (STEP part, an inside-out outer shell read facing out): covered, `an_inside_out_outer_shell_is_read_facing_out` (tp_step). Its stitch part (sheets sewn across a wide gap pass the check on their edge tolerances, `solidcore-ops` stitch.rs) and its eval part (`collapse`, `pole_if_certified`) are not io files: left in PF58 for the stitch/surface owners.
+- #24191 (a smooth trim on a cylinder or cone keeps its joints smooth on the form's height): not needed; it is `joint_groups`/`onto_form`, which move a form pcurve's control points, and scx has no form pcurves (ledger `joint_groups` not-needed).
+- #23916 (BREP_WITH_VOIDS void orientation far from the origin, #23913): ported as a test. scx decides a shell's side by `scx_mass::volume_sign` (certified, not a world-origin quadrature), so the case needs no code: `write.rs a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation` writes the pin's cylinder (r 2.25, h 5, at (500, 400, 300)) less its cavity (r 1.2, h 3, aligned or leaning 7:24), flips the void's `ORIENTED_CLOSED_SHELL` flag or not, reads it back and asserts one solid of volume `pi (2.25^2 5 - 1.2^2 3)` within the pin's 1e-4.
+- #24097 (a Boundary Surface side from a collapsed corner gets its real gap, `curve_surface_gap`): kernel gap code (scx-surface `gap.rs`), not io: left in PF58.
+
+Test-only, plus the ledger move of `swept::map_surface_in` to ported (PF121 closed); no corpus code changed. Sampled: none. Solidcore bugs: none.

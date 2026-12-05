@@ -1165,3 +1165,68 @@ fn a_spindle_torus_part_is_written_as_its_degenerate_torus() {
         }
     }
 }
+
+/// The pin's `a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation` (#23916,
+/// #23913, PF58): a cylinder (radius 2.25, height 5) at (500, 400, 300) less a cylindrical
+/// cavity (radius 1.2, height 3) centred in it, its axis along the outer one's or leaning
+/// 7:24, written and read back with the void's `ORIENTED_CLOSED_SHELL` flag as written or
+/// flipped: one solid whose volume is the closed form `pi (2.25^2 5 - 1.2^2 3)`, never the
+/// outer volume plus the void's.
+#[test]
+fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
+    let o = [500.0, 400.0, 300.0];
+    let expected = PI * (2.25 * 2.25 * 5.0 - 1.2 * 1.2 * 3.0);
+    let outer = scx_make::cylinder(&at(o), mm(2.25), mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    for tilted in [false, true] {
+        // The cavity's centre stays at the outer cylinder's (500, 400, 302.5), its base half
+        // its height behind along its axis.
+        let place = if tilted {
+            frame(
+                [499.58, 400.0, 301.06],
+                [0.28, 0.0, 0.96],
+                [0.96, 0.0, -0.28],
+            )
+        } else {
+            frame([500.0, 400.0, 301.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+        };
+        let cavity = scx_make::cylinder(&place, mm(1.2), mm(3.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        let body = run(|cx| boolean(&outer, &cavity, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let w = written(&body, "far_cavity");
+        assert!(w.text.contains("ORIENTED_CLOSED_SHELL"), "tilted={tilted}");
+        for flip in [false, true] {
+            let text = if flip {
+                w.text
+                    .lines()
+                    .map(|l| {
+                        if !l.contains("ORIENTED_CLOSED_SHELL") {
+                            return l.to_owned();
+                        }
+                        if l.contains(".T.)") {
+                            l.replace(".T.)", ".F.)")
+                        } else {
+                            l.replace(".F.)", ".T.)")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                w.text.clone()
+            };
+            let (_, imp) = read_back(&text);
+            let case = format!("tilted={tilted} flip={flip}");
+            assert!(imp.unbuilt.is_empty(), "{case}: {:?}", imp.unbuilt);
+            assert_eq!(imp.built.len(), 1, "{case}");
+            let v = measure(&imp.built[0].body).0;
+            assert!(
+                (v - expected).abs() <= 1e-4,
+                "{case}: volume {v} != {expected}"
+            );
+        }
+    }
+}
