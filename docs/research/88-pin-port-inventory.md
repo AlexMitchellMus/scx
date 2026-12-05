@@ -31297,3 +31297,61 @@ The two pin answers that lose material are `bug:kept-hole-in-rim-band-loses-void
 **Tests** (`scx-blend/tests/keep_features.rs`, new, each a sound solid, the same twice, its volume against the closed form to 1e-9 and its face count): `a_hole_in_a_rim_round_s_band_is_kept`, `bosses_in_a_rim_round_s_band_are_kept` (cylinder, cone, box), `a_boss_in_a_concave_round_s_band_stands_through_it`, and `a_hole_in_a_concave_round_s_band_is_refused`. The pin has no tests for these kinds; none removed.
 
 sampled: none.
+
+## offset-collapse port slice 4 as built (12-05): a rebuild round neighbours joined by kept edges (PF1090, part 3, MixedLoops)
+
+**Before.** Slice 2's rebuild (`scx_local` `delete::rebuild`) took a piece only when every cycle was a plane's whole outer loop. The all-round L block (30 x 10 x 10 and 10 x 30 x 10 joined, every edge rounded by 1) collapses 29 faces inward: 17 convex rounds, 2 tori and 10 balls. Its concave inside round does not collapse. That leaves 7 cycles: six whole plane loops, and one round the kept group {inner side, inside round, inner side}, which two kept tangent edges join. The deletion refused `MixedLoops`, so every inward shell of the block past its rounds refused.
+
+**The pin.** It builds the shells at -1, -1.5 and -2 (47 faces, check valid): 1862.7518928, 2629.2303213 and 3274.0306524.
+
+**Truth.** The closed form matches the pin to 1e-15.
+- The body is its core grown by 1 (Steiner on intrinsic volumes). The core is the L inset by 1, with its inside corner rounded by 2. Its reach is 2, so the formula holds. It is a prism with profile area `388 - pi`, perimeter `108 + pi` and height 8, so V = 4941.6191516. scx's blended body has the same volume.
+- The cavity is the L inset by `t`, with its inside round grown to `1 + t`: `(2(30-2t)(10-2t) - (10-2t)^2 + (1-pi/4)(1+t)^2)(10-2t)`.
+
+**Built.** `delete::rebuild` reads every cycle as runs, each of one neighbour `n` beside one neighbour `m` across a deleted face.
+- A junction between two runs of one neighbour is the point of three planes, as before.
+- A junction between two neighbours must be the end of the one kept edge between them, with the same face across both runs. That end moves to where the kept edge crosses the face across (`Work::hit`), and the edge takes its new interval.
+- Two planes meet on a line. Any other pair meets on the piece of their section (`Work::section_of`) through both ends, taking the arc whose middle is nearest the old run's. Here the top and bottom meet the inside round on quarter circles.
+- Whole loops are replaced as before. A loop with kept edges has each run's uses taken out, and its new edge put in their place (`LoopEdit`).
+
+**Decided on shape.** The rebuild applies or not from the topology and the surfaces' kinds alone (`rebuild::shape`), before any geometry is built. After that, what does not close is a refusal (`GapDoesNotClose`, `Interacting`). The new hook in `delete::close` sits before the multi-cycle `banded` fallback.
+
+**Not built.** A non-plane neighbour whose whole loop goes, a vertex of three faces that are not all planes and is no kept edge's end, and a NURBS neighbour. These keep their refusals.
+
+**Tests** (`scx-offset` `offset_drop`):
+- `every_convex_round_of_an_l_block_deleted_keeps_its_inside_round`: (501 - pi/4) x 10, with 9 faces, 21 edges and 14 vertices.
+- `an_l_block_rounded_all_round_shelled_past_its_rounds_drops_them`: -1, -1.5 and -2 against the closed form and the pin's volumes.
+
+**Which cases take it** (side-channel print over the `scx-local`, `scx-blend` and `scx-offset` suites):
+- the two new tests;
+- five that the band fallback built before:
+  - `draft_standing`: the mitred block, the three boss-on-a-rounded-top cases, and the notched rounds;
+  - `pin_move_pm1_5c::mitred_rounds_a_notch_cuts_follow_the_top`;
+  - `identify::the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns_removed_back_to_the_block`.
+- Their assertions hold unchanged.
+- Five more cases reach the shape test and get `None`, then go on as before.
+
+**Cost** (`perf stat -e instructions:u`, best of 3, one pinned core). For the L block, op only (a probe that builds the body, less the build alone):
+
+| Op | Before | After | Pin |
+|---|---|---|---|
+| delete the convex rounds | 51.3M, refused | 4.1M | – |
+| shell -1 | 200.7M, refused | 196.8M | 16914.7M |
+| shell -1.5 | 200.7M, refused | 171.2M | 15850.2M |
+| shell -2 | 200.7M, refused | 171.2M | 16112.2M |
+
+The cases that moved off the band fallback, whole test:
+
+| Test | Before | After |
+|---|---|---|
+| `a_blocks_mitred_rounds_follow_its_drafted_sides` | 207.5M | 208.8M |
+| `a_boss_on_a_rounded_top_edge_stays_on_the_top_while_the_sides_under_it_draft` | 2494.7M | 2496.9M |
+| `a_boss_the_round_never_reaches_stays_on_the_top` | 549.5M | 561.6M |
+| `a_boss_the_round_reaches_only_once_the_sides_lean_in_stays_on_the_top` | 1536.8M | 1440.9M |
+| `rounds_cut_by_notches_that_touch_or_overlap_are_exact_or_refused` | 5008.1M | 5005.1M |
+| `mitred_rounds_a_notch_cuts_follow_the_top` | 1136.0M | 1095.1M |
+| `the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns_removed_back_to_the_block` | 19.3M | 19.6M |
+
+Shape-test misses cost under 0.01%: `holes_into_a_rim_round_are_exact_or_refused` 29810.0M -> 29807.4M, `a_boss_root_ring_round_comes_off_to_the_cube_and_boss` 204.1M -> 204.1M.
+
+**Sampled.** None. **Solidcore bugs.** None.
