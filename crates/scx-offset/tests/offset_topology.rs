@@ -260,17 +260,16 @@ fn a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body() {
     }
 }
 
-/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z - x = 29`: a
-/// lens face of a line on the top and an ellipse arc on the cylinder.
-fn rim_cut() -> Brep {
+/// A cylinder of radius 10 and height 20 whose top rim is cut by the plane `z ∓ x = 29`
+/// (`side` the sign of `x` at the cut): a lens face of a line on the top and an ellipse arc
+/// on the cylinder, which at `+x` the cylinder's seam splits.
+fn rim_cut_at(side: f64) -> Brep {
     let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    // Across the rim away from the cylinder's seam (at `+x`), which the lens then does not
-    // cut.
-    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
-    let corner = Point3::new(-14.5, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
+    let n = Vec3::new(side, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, -side) * core::f64::consts::FRAC_1_SQRT_2;
+    let corner = Point3::new(14.5 * side, 0.0, 14.5) - u * 50.0 - Vec3::Y * 50.0;
     let cutter = scx_make::block(
         &Frame::new(corner, n, u).unwrap(),
         [mm(100.0), mm(100.0), mm(50.0)],
@@ -281,6 +280,11 @@ fn rim_cut() -> Brep {
     with_cx(|cx| scx_boolean::boolean(&cylinder, &cutter, scx_boolean::BooleanOp::Subtract, cx))
         .unwrap()
         .body
+}
+
+/// [`rim_cut_at`] away from the cylinder's seam.
+fn rim_cut() -> Brep {
+    rim_cut_at(-1.0)
 }
 
 /// The rim-cut cylinder moved in by `d` past `1 / (2 - √2)`: the lens's offset plane
@@ -295,6 +299,20 @@ fn a_rim_cut_lens_moved_in_past_its_offset_goes() {
     // At `1 / (2 - √2)` the lens's offset is a point, gone too (the pin's
     // `empty::collapsed`).
     for d in [1.0 / (2.0 - core::f64::consts::SQRT_2), 1.8, 2.0, 3.0] {
+        let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+}
+
+/// The lens across the cylinder's seam (three edges, the seam's vertex inside its run on
+/// the cylinder) goes the same way.
+#[test]
+fn a_rim_cut_lens_across_the_seam_moved_in_past_its_offset_goes() {
+    let b = rim_cut_at(1.0);
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [1.8, 2.0, 3.0] {
         let want = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
         let done = offset(&b, &all(&faces, -d), want);
         assert_eq!(done.faces().len(), 3);

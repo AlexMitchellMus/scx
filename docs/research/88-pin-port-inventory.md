@@ -28426,3 +28426,29 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+## offset port slice 17 as built (2026-12-05): an empty lens across a neighbour's seam
+
+**Before.** A rim cut across a cylinder's seam made a lens of three edges: the seam's top vertex split the ellipse arc on the cylinder. `scx_offset::lens::lens_of` needed two edges, and `scx_local::delete::lens::close` refused a vertex inside a run (`NeighbourCount { count: 2 }`), so the offset was refused `TopologyChanges`.
+
+**Built.**
+- `lens_of` reads the loop as two runs of edges, one on each neighbour, in turn. Its two corners are where only the three faces meet. Any vertex inside a run is where only the lens and that run's face meet, which is on that face's own seam.
+- `delete::lens::across_seam` handles one vertex inside a run, whose only edge off the gap is its face's own seam (both fins on that face). The rim left is one edge, the spoke at both junctions.
+  - The seam runs on along its curve to its hit with the other neighbour (`Work::hit`), and that point must lie on the spoke's curve within the tolerance.
+  - The spoke runs on round its whole period, ending there and holding its old run.
+  - Both junctions merge into the seam's vertex, which takes the point.
+  - Both runs' bounds leave their loops.
+  - Each piece is a curve the body already has, run on, apart from the one hit.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty_lens::lens -> scx_offset::lens::lens_of (partial: two runs, seam vertices inside them)`
+- `solidcore::offset::offset_executive::empty_lens::delete_offset_faces -> scx_local::delete::lens::across_seam (partial: one seam vertex inside a run)`
+
+**Tests.**
+- `scx-offset` `offset_topology.rs`: `rim_cut` becomes `rim_cut_at(side)`, and `rim_cut()` keeps the old side. New: `a_rim_cut_lens_across_the_seam_moved_in_past_its_offset_goes`, at `d` = 1.8, 2 and 3. It checks the volume against `π(10 − d)²(20 − 2d)`, three faces, Solid and equal bytes. Before, this was refused `TopologyChanges`.
+- `scx-local` `delete_gaps.rs`: `a_rim_cut_lens_across_the_seam_is_refused` is **removed on purpose**. It proved only that the case was still refused `NeighbourCount { count: 2 }`. Its replacement, `a_rim_cut_lens_across_the_seam_deleted_gives_the_shaft`, holds the same body to `π·10²·20`, three faces, Solid and equal bytes.
+
+Cost: the scx-offset suite makes 1433 `lens::empty` calls, 8.0 ms in all, at most 0.039 ms each; 30 reach the convex read and are routed (slice 16: 1419 calls, 24 routed).
+
+**Not built.** More than one vertex inside the runs, a seam vertex whose seam hits the other neighbour off the rim's curve, and spokes on two curves. These keep `NeighbourCount { count: 2 }`.
+
+**Sampled.** None. **Solidcore bugs.** None.
