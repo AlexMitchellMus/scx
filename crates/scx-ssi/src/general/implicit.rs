@@ -31,6 +31,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
+use super::axial::Axial;
 use super::net::{Net, scale_inexact, up};
 
 /// The canonical shape, in local coordinates.
@@ -54,6 +55,36 @@ pub struct Implicit {
     shape: Shape,
     /// `|M M^T - I|`, the largest entry, an upper bound.
     eta: f64,
+}
+
+impl Implicit {
+    /// The form as an [`Axial`]: a cylinder or cone about its frame's sensed z row, a sphere
+    /// about its origin; `None` for a plane or a torus.
+    #[must_use]
+    pub fn axial(&self) -> Option<Axial> {
+        let [ox, oy, oz] = self.origin;
+        let [zx, zy, zz] = self.rows[2];
+        let (origin, axis) = (Vec3::new(ox, oy, oz), Vec3::new(zx, zy, zz));
+        match self.shape {
+            Shape::Cylinder { r } => Some(Axial::Cone {
+                origin,
+                axis,
+                radius: r,
+                slope: 0.0,
+            }),
+            Shape::Cone { r, k } => Some(Axial::Cone {
+                origin,
+                axis,
+                radius: r,
+                slope: k,
+            }),
+            Shape::Sphere { r } => Some(Axial::Sphere {
+                centre: origin,
+                radius: r,
+            }),
+            Shape::Plane | Shape::Torus { .. } => None,
+        }
+    }
 }
 
 impl Implicit {

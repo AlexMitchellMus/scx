@@ -30001,3 +30001,24 @@ pieces, so the face left kept both pieces and the pole edge, and its loop was op
   `a_round_on_a_spheres_rim_turned_a_little_builds`; it is not this row's.
 - Cost: across the fillet corpus and blend replay, `short_of_rails` runs once and never takes
   the over-the-top branch.
+## offset-loops port slice 4 as built (2026-12-05): reach R2, certified quadric meetings
+
+This is the first slice of the approved reach plan (R2, R1, R3, R4, R5, R6; coord notes area-offset-loops-handoff). The pin's `reach/quadric.rs` and `quadric_pair` are ported into scx's interval tools as `scx_ssi::general::axial`. No new enclosure type is added: a point moving along an edge is a `Vec3<Jet2>` (`scx_num::jet::Jet2`, the value and its rate), and Newton and Krawczyk are `scx_algo::krawczyk`'s.
+
+- `Axial` is a cone (a cylinder at slope zero) or a sphere, held by its stored axis. It comes from `Implicit::axial`: the form's sensed z row, its radius and slope. Its equation `|v|^2 - z^2 - (r + t z)^2` carries the axis's small defect from unit length exactly (`norm_defect`, an `Expansion` read once; exactly zero for a cardinal axis).
+- `meet` proves one meeting of two quadrics in every section of a piece of edge (`Section::edge`) or at a corner (`Section::corner`). It returns the distance enclosed and whether the crossing is transverse. A meeting on a cone's other nappe, or one not proved, is no meeting.
+- `Radical`: two cylinders on one axis direction, or a cone and a cylinder shown on one axis line (in error-free arithmetic), meet where one of them meets a plane, in closed form. This includes a round tangent to a bore, which `meet` cannot prove, and a countersink's cone past its apex.
+- `quadric_pair`: spheres about one centre, and cones on one axis direction at one slope, are one surface or apart, decided once.
+- The pin's `apart_near` and `plane_apart_near` are already `scx_local::draft::Round::clear` (PF111). They are mapped there, not ported twice. `value_and_gradient` stays not-needed (no caller in the pin). `gradient_at` stays mapped to the draft's carrier normal.
+
+Nothing reads `axial` yet. The local reach still sizes its margin from stations (Owed `ReachSampled`) until R1 (edge pieces) and R3 (corners) call it, so this slice adds no work at run time.
+
+**Ledger.** Moved to ported: `quadric::{values, enclosed, norm_defect, evaluate, Radical::of, Radical::cone_and_cylinder, Radical::over, on_one_line, Section::edge, Section::corner, Section::equations, meet, on_nappe, gradient, apart_near}`, `quadric_pair` and `mean_value` (17 rows).
+
+**Tests.** Added in `scx-ssi` `general::axial::tests`:
+- ported from the pin: `a_quadric_meeting_on_the_wrong_cone_nappe_is_not_certified`, `a_round_tangent_to_a_bore_meets_it_on_their_radical_plane`, `a_countersinks_cone_meets_its_hole_past_its_apex_in_closed_form`, `a_rotated_quadric_corner_far_from_the_origin_keeps_its_distance_enclosure`, `parallel_quadrics_are_one_or_apart`;
+- new: `a_cardinal_axis_has_no_defect_and_a_rounded_one_keeps_its_small_value`, `a_cones_value_gradient_and_nappe`, `the_mean_value_form_is_the_tighter`.
+
+The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
+
+**Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
