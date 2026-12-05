@@ -104,7 +104,6 @@ fn march_past(
         unrolled: [None, None],
         swapped: [None, None],
         sampled: run.sampled,
-        kept: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from

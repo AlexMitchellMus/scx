@@ -18,8 +18,10 @@ use scx_surface::{Plane, Surface};
 
 use super::super::rim_curves::trace;
 use super::super::rims::normal;
-use super::super::{Branch, End, Ends, OnSurface, Rim, Traced, intersect, intersect_sampled};
-use super::rims::{Patch, TOL, floor, frames, line, near, patch, place, res, wall};
+use super::super::{
+    Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled,
+};
+use super::rims::{Patch, TOL, floor, fold, frames, line, near, patch, place, res, wall};
 use super::tpipe;
 use crate::SsiError;
 use crate::analytic::Contact;
@@ -523,4 +525,55 @@ fn pieces_of_one_bowl_that_meet_in_a_corner_touch() {
             assert!(near(p.point, place(f, [0.0; 3]), TOL));
         },
     );
+}
+
+/// The fold's crossing (`y = (5 - x) / 5` on the floor) is marched from the point where the
+/// sheet comes back through the shared side, as the pin traces from its start there (row
+/// PF1053): the side, and the crossing from `(5, 0, 0)` to `(0, 1, 0)`.
+#[test]
+fn a_crossing_from_where_a_sheet_folds_back_through_a_shared_side_is_found() {
+    each(1, fold, |f, t| {
+        assert_eq!(t.branches.len(), 2, "{t:?}");
+        assert!(t.touches.is_empty(), "{t:?}");
+        let b = &t.branches[0];
+        ends_at(b, place(f, [5.0, 0.0, 0.0]), place(f, [0.0, 1.0, 0.0]), TOL);
+        assert_eq!(b.contact(), Contact::Transversal);
+    });
+}
+
+/// A sheet whose side lies on a floor, crossing it there, and which crosses the floor again
+/// along `x = 6` (`z = y (x - 6) / 5`): that line runs into the side. It is marched from the
+/// sheet's far side to a node on the side, which is cut there in two (row PF1053, the stretch
+/// as a seed for an exit).
+#[test]
+fn a_crossing_that_runs_into_a_side_ends_at_a_node_that_cuts_it() {
+    for f in frames() {
+        let a = floor(&f, [-1.0, 12.0], [-4.0, 6.0], 0.0);
+        let b = patch(&f, [0.0, 10.0], [0.0, 4.0], |i, j| {
+            let (x, y) = (line([0.0, 10.0], i), line([0.0, 4.0], j));
+            [x, y, y * (x - 6.0) / 5.0]
+        });
+        for (pair, t) in [([&a, &b], ask(&a, &b)), ([&b, &a], ask(&b, &a))] {
+            let t = t.unwrap();
+            for br in &t.branches {
+                holds(pair, br);
+            }
+            assert!(t.touches.is_empty(), "{t:?}");
+            let [node] = &t.nodes[..] else {
+                panic!("{:?}", t.nodes);
+            };
+            assert_eq!(node.kind, NodeKind::Stretch);
+            assert!(
+                near(node.point, place(&f, [6.0, 0.0, 0.0]), TOL),
+                "{node:?}"
+            );
+            assert_eq!(t.branches.len(), 3, "{t:?}");
+            for br in &t.branches {
+                let Ends::Open { start, end } = br.ends else {
+                    panic!("{:?}", br.ends);
+                };
+                assert!(start == End::Node(0) || end == End::Node(0), "{br:?}");
+            }
+        }
+    }
 }

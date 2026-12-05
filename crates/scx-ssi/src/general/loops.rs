@@ -295,6 +295,9 @@ pub enum Site {
     },
     /// On the ray from a critical point, along the first surface's `u`.
     Ray,
+    /// Inside both pieces of a pair the survey left undecided, by the pin's local solve from
+    /// their middles ([`interior::start`](super::interior::start)).
+    Interior,
 }
 
 /// An edge of a piece, in seed order.
@@ -351,10 +354,44 @@ impl<'s> Survey<'s> {
     ///
     /// As [`Survey::examine`].
     pub fn plans(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Plan>, SsiError> {
+        self.planned(None, budget, stop)
+    }
+
+    /// [`Survey::plans`], with each pair whose examination refuses [`SsiError::Unresolved`]
+    /// set aside whole, in order, instead of refusing the survey (row PF1053 step 2: the pin
+    /// searches such pairs from their middles, [`interior`](super::interior)).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Survey::plans`] but [`SsiError::Unresolved`] from a pair.
+    pub fn plans_beside(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Plan>, Vec<PiecePair>), SsiError> {
+        let mut aside = Vec::new();
+        let plans = self.planned(Some(&mut aside), budget, stop)?;
+        Ok((plans, aside))
+    }
+
+    /// The plans, with the undecided pairs in `aside` when it is given.
+    fn planned(
+        &self,
+        mut aside: Option<&mut Vec<PiecePair>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Plan>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         for &pair in self.found.pairs() {
-            for mut plan in self.examine(pair, budget, stop)? {
+            let plans = match (self.examine(pair, budget, stop), aside.as_deref_mut()) {
+                (Err(SsiError::Unresolved { .. }), Some(a)) => {
+                    a.push(pair);
+                    continue;
+                }
+                (r, _) => r?,
+            };
+            for mut plan in plans {
                 plan.seeds.retain(|s| {
                     !out.iter()
                         .any(|p| p.seeds.iter().any(|o| o.same_as(s, tol)))

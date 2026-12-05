@@ -493,6 +493,9 @@ impl fmt::Display for DeleteRefusal {
             }
             Self::BadReach { .. } => "a reach is not a length of zero or more",
             Self::LoopNotPlanar { .. } => "a gap cycle a planar cap is asked for lies in no plane",
+            Self::LoopDoesNotSplit { .. } => {
+                "a feature's loop edge does not part its faces from the rest of the body"
+            }
         })
     }
 }

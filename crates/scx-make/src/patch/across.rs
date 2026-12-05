@@ -55,8 +55,8 @@
 //! | `network::EndCondition::derivatives_framed` | `Held::targets`, `crossing` whole |
 //! | `network::EndCondition::scale` | `Held::scale` whole |
 //! | `network::end_frame`, `boundary_network::EdgeFaces::frame` | `FaceAlong::frame` partial: the foot by [`Surface::invert`], `II` by [`Surface::normal_curvature`] |
-//! | `network::fit_direction` | `fit_across` partial: no end derivatives (the fits here take none; the G2 end floor and the lean rules belong to fitted curves) |
-//! | `network::Mesh` (`parts`, `interval`, `at`, `breaks`, `width`, `split`, `grade`) | `Mesh` whole (`grade` without the G2 end floor, as above) |
+//! | `network::fit_direction` | `fit_across`, replaced: the fits here are of fields, free at the ends as the pin's; its end derivatives, G2 end floor and lean rules act only on refitted curves, and every curve stays exact here |
+//! | `network::Mesh` (`parts`, `interval`, `at`, `breaks`, `width`, `split`, `grade`) | `Mesh` whole (`grade`'s G2 end floor guards refitted curves only, as above) |
 //! | `network::breaks_at`, `network::breaks_at_joint` | `breaks_at`, `breaks_at_joint` whole for fields (the curve-tangent branch: curves are exact here) |
 //! | `network::not_fitted`, `network::named` | replaced by [`PatchUnsupported::AcrossFit`] (no fitted curve to name a joint or a lean of) |
 //! | `network::network_surface` (u-curves only, conditioned) | [`loft_curves_across`] whole |

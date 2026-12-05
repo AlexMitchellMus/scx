@@ -24,6 +24,9 @@
 //! | a projected `Single` maximum's feasible witnesses and corner bounds | the ranges' corners are the first points evaluated; every bound is proved |
 //! | `dist_tol` | the tolerance the answer is proved within |
 //! | `Normalize`, `AtDistance`, the projected and directed operations with `All` (`FindCcNormalEnfo`'s equations, its Newton solve and the pin's line test) | [`Curve::pair_zeros`] with [`PairEquations`]: every answer, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
+//! | `ProjectedTangency`'s squared crosses `|f′ × v|²`, `|g′ × v|²` (each answer a double zero) and its `ProjectedGapShort` refusal | [`PairEquations::Tangent`]: the signed crosses, so an answer is a simple zero the Krawczyk test can prove; a crossing seen along the view is an answer |
+//! | `SignedPivotMinimize`'s second equation, `r_f cos α_f = ±r_g cos α_g` with the sign from the tangents' sides | [`PairEquations::Pivot`]: the tangents' angles to the radii equal modulo a half turn (`σ_A κ_B = σ_B κ_A`), the stationary pairs of the angle turned; the pin's also holds at mirrored angles |
+//! | a line of answers (the pin's `RangeOfValues`) | a stretch, [`PairZero::to`] |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -39,6 +42,7 @@ use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
 
 mod extremes;
+mod stretch;
 
 pub use extremes::PairExtreme;
 
@@ -390,6 +394,26 @@ pub enum PairEquations {
         /// The direction the gap is measured along (`opt_vectors[1]`).
         along: Vec3,
     },
+    /// The pairs joined by a line tangent to both curves seen along `view`: each tangent is
+    /// parallel to the gap seen along the view, `(A′ × N)·W = (B′ × N)·W = 0` (the pin's
+    /// `ProjectedTangency`). A crossing seen along the view (the gap's shadow nought, where
+    /// the pin refuses with `ProjectedGapShort`) is one.
+    Tangent {
+        /// The view (`opt_vectors[0]`).
+        view: Vec3,
+    },
+    /// The pairs where turning about `pivot` (an axis along `view`) brings one curve to
+    /// touch the other: as far from the axis, `|N × (A − P)|² = |N × (B − P)|²`, with the
+    /// two tangents at the same angle to the radii, `σ_A κ_B − σ_B κ_A = 0` where
+    /// `σ = ((X − P) × X′)·N` and `κ = (N × (X − P))·(N × X′)` (the pin's
+    /// `SignedPivotMinimize`: the stationary pairs of the angle turned). A point on the
+    /// axis is one with any point of the other curve on it.
+    Pivot {
+        /// The axis direction (`opt_vectors[0]`).
+        view: Vec3,
+        /// A point of the axis (`opt_vectors[1]`).
+        pivot: Point3,
+    },
 }
 
 /// One answer of [`Curve::pair_zeros`].
@@ -399,10 +423,16 @@ pub struct PairZero {
     pub at: [f64; 2],
     /// The ranges the answer is known within: one of each curve.
     pub within: [Extent1d; 2],
-    /// Whether exactly one answer is proved within `within` (`at` then polished to it);
-    /// otherwise one is not ruled out there, and each curve's points over its range spread
-    /// less than the tolerance.
+    /// For one answer, whether exactly one is proved within `within` (`at` then polished to
+    /// it); otherwise one is not ruled out there, and each curve's points over its range
+    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`).
     pub proved: bool,
+    /// For a stretch of answers, its other end (`at` is its first): a curve of parameters
+    /// from `at` to `to`, one curve's parameter running over its range and the other's a
+    /// function of it, on which the first equation holds and the second is within the
+    /// tolerance (as [`Curve::pair_zeros`] scales it). Its ends are known within the
+    /// tolerance. `None` for one answer.
+    pub to: Option<[f64; 2]>,
 }
 
 impl Curve {
@@ -418,8 +448,10 @@ impl Curve {
     /// second.
     ///
     /// Two curves with a line of answers (concentric circles in one plane for the common
-    /// normals, parallel stretches) have answers no pair of ranges can isolate: the search
-    /// then runs out of its budget.
+    /// normals, parallel stretches) are answered as stretches ([`PairZero::to`]): a pair the
+    /// test cannot settle is tested as a stretch first. Answers filling a whole area (both
+    /// equations zero everywhere there) have no stretch: the search then runs out of its
+    /// budget.
     ///
     /// # Errors
     ///
@@ -469,6 +501,7 @@ fn zero_search(
     }
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut pieces = Vec::new();
     while let Some((ranges, limits)) = stack.pop() {
         if !keep(ranges) {
             continue;
@@ -492,11 +525,19 @@ fn zero_search(
                         at,
                         within,
                         proved: true,
+                        to: None,
                     });
                 }
             }
-            Normal::Small => near.push(ranges),
+            Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
+                Some(piece) => pieces.push(piece),
+                None => near.push(ranges),
+            },
             Normal::Split(spread) => {
+                if let Some(piece) = stretch::stretch(sys, ranges, limits, tol) {
+                    pieces.push(piece);
+                    continue;
+                }
                 charge(budget, stop)?;
                 match halves(ranges, spread) {
                     Some([lo, hi]) => {
@@ -509,7 +550,7 @@ fn zero_search(
         }
     }
     let mut out = proved;
-    out.extend(joined(near));
+    out.extend(stretch::settle(pieces, joined(near)));
     out.sort_by(|p, q| {
         p.at[0]
             .total_cmp(&q.at[0])
@@ -634,6 +675,12 @@ impl<'a> Sys<'a> {
             {
                 return Err(PropertyError::Parallel);
             }
+            PairEquations::Tangent { view } if !usable(view) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Pivot { view, pivot } if !(usable(view) && pivot.is_finite()) => {
+                return Err(PropertyError::Parallel);
+            }
             _ => {}
         }
         Ok(Self { curves, equations })
@@ -713,6 +760,21 @@ impl<'a> Sys<'a> {
                 let v = ivl3(along.cross(normal));
                 let wv = w[0].scale(v[0]).add(w[1].scale(v[1])).add(w[2].scale(v[2]));
                 [ddot(dcross(a1, n), b1), wv]
+            }
+            PairEquations::Tangent { view } => {
+                let n = ivl3(view);
+                [ddot(dcross(a1, n), w), ddot(dcross(b1, n), w)]
+            }
+            PairEquations::Pivot { view, pivot } => {
+                let (n, c) = (ivl3(view), ivl3(pivot - Point3::ORIGIN));
+                let ra = in_s(sub(pt(a.point), c), vc(a.d[0]));
+                let rb = in_t(sub(pt(b.point), c), vc(b.d[0]));
+                let (na, nb) = (dcross(ra, n), dcross(rb, n));
+                let (ta, tb) = (dcross(a1, n), dcross(b1, n));
+                // σ = (R × X′)·N = (X′ × N)·R; κ = (R × N)·(X′ × N).
+                let (sa, sb) = (ddot(ta, ra), ddot(tb, rb));
+                let (ka, kb) = (ddot(na, ta), ddot(nb, tb));
+                [ddot(na, na).sub(ddot(nb, nb)), sa.mul(kb).sub(sb.mul(ka))]
             }
         };
         ([e0.v, e1.v], [[e0.s, e0.t], [e1.s, e1.t]])
@@ -955,6 +1017,7 @@ fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
                 at: [within[0].mid(), within[1].mid()],
                 within,
                 proved: false,
+                to: None,
             });
         }
     }

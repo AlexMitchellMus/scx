@@ -657,6 +657,54 @@ fn executive(
     });
 }
 
+/// `fillet1019`'s volume with its top round taken off, from the pin's model of it
+/// (`issue_3218_defeature_limits.rs`, `Model`, `expected`): the frustum of the four walls
+/// drafted in by `t` from the `2W` square at `z = 0` to height `H`, less the bottom round's gap
+/// (`v3`) and the corner round's (`v6`), with their overlap (`v36`) put back. Each gap is
+/// integrated across the x- wall by the midpoint rule.
+fn fillet1019_without_top() -> f64 {
+    let (w, h, top, r) = (25.4_f64, 25.4_f64, 23.177_787_946_441_534_f64, 5.08_f64);
+    let t = (w - top) / h;
+    let s2 = 1.0 + t * t;
+    let s = s2.sqrt();
+    let d2 = 1.0 + 2.0 * t * t;
+    let cx3 = -w + t * r + r * s;
+    let ax = -w + r * s;
+    let g = t * t / s2;
+    // the bottom gap's height along x = c + t z
+    let h3 = |c: f64| {
+        let e = (c - cx3).min(0.0);
+        let b = r - t * e;
+        let disc = b * b - s2 * e * e;
+        e * e / (b + disc.max(0.0).sqrt())
+    };
+    // the corner gap's length along y at x = c
+    let lambda = |c: f64| {
+        let x = c - ax;
+        let a = (-(r * s)).max(x / g);
+        let b = g * x;
+        let q2 = 1.0 - t * t / d2;
+        let q1 = -(2.0 * t * t * x / d2);
+        let q0 = x * x * q2 - r * r;
+        let root = (q1 * q1 - 4.0 * q2 * q0).max(0.0).sqrt();
+        let (y_minus, y_plus) = ((-q1 - root) / (2.0 * q2), (-q1 + root) / (2.0 * q2));
+        (b.min(y_minus) - a).max(0.0) + (b - a.max(y_plus)).max(0.0)
+    };
+    let integral = |hi: f64, f: &dyn Fn(f64) -> f64| {
+        let n = 20_000;
+        let step = (hi + w) / f64::from(n);
+        (0..n)
+            .map(|i| f(-w + (f64::from(i) + 0.5) * step))
+            .sum::<f64>()
+            * step
+    };
+    let frustum = 4.0 * (w.powi(3) - (w - t * h).powi(3)) / (3.0 * t);
+    let v3 = integral(cx3, &|c| 2.0 * w * h3(c) - t * h3(c).powi(2));
+    let v6 = h * integral(ax, &lambda);
+    let v36 = integral(cx3, &|c| lambda(c) * h3(c));
+    frustum - v3 - v6 + v36
+}
+
 // ---------------------------------------------------------------------------------------
 // Cases
 
@@ -1830,12 +1878,20 @@ fn limits_cases(cs: &mut Vec<Case>) {
             Ok(judge_kept(r, &[], &Want::refuses()))
         });
     }
+    // an extension by nothing: the fillet's neighbours may not grow, so the gap stays (the pin
+    // refuses it as the extension's, `ExtensionRefused`)
+    case(
+        cs,
+        t("an_extension_by_nothing_is_refused_as_the_extension_s"),
+        || {
+            let (b, f) = converted("box_with_large_fillet")?;
+            let fs = [Feature::extended(vec![picked_face(&f, 6)?]).within(Length::from_mm(0.0))];
+            let r = defeat_features(&b, &fs, &Stop::new());
+            Ok(judge_kept(r, &[], &Want::refuses()))
+        },
+    );
+    // the identity radius is SMLib's vertex tolerance: no scx counterpart
     for (name, why, pin) in [
-        (
-            "an_extension_by_nothing_is_refused_as_the_extension_s",
-            "base_extension_distance_option",
-            "refuses_ExtensionRefused",
-        ),
         (
             "an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius",
             "base_extension_distance_option",
@@ -1872,13 +1928,17 @@ fn limits_cases(cs: &mut Vec<Case>) {
         "base_and_feature_certificates",
         "builds_the_rolling_ball_body",
     );
-    executive(
+    // the top round off: the base the pin's test certifies, held to its model's volume
+    // (`expected(..).without_top`); the pin's feature B-rep has no scx counterpart
+    case(
         cs,
         t("a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body"),
-        "fillet1019",
-        &[8],
-        "base_and_feature_certificates",
-        "builds_the_rolling_ball_body",
+        || {
+            let (b, f) = converted("fillet1019")?;
+            let gone = [picked_face(&f, 8)?];
+            let want = Want::vol(fillet1019_without_top()).faces(8);
+            Ok(judge(delete(&b, &gone), &want))
+        },
     );
     executive(
         cs,
