@@ -20039,6 +20039,18 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 15 as built (12-05): a planar band reads an extrusion from a NURBS net (planar_bands net_extrusion_axis)
+
+Area builder blend-exec, branch `area-blend-exec-15`, on slice 14.
+
+**The case.** A chamfer's band on a planar face keeps its width where the other face is a plane or an extrusion square to the plane. The pin also reads that extrusion from a B-spline other face whose stored net is a constant sweep (`net_extrusion_axis`), including after a record round trip, where a procedural extrusion comes back as a net. scx's `band` took only planes and procedural extrusions, so such a pair named no planar-band fit and the trial builds answered instead.
+
+**Built.** `planar_bands::net_extrusion_axis`: degree 1 with two rows (failing that, two columns), each pair across them of equal weight, and one translation for every pair. The translations are compared exactly on the homogeneous points (`d_i w_0 - d_0 w_i = 0` in `Expansion`), as the pin does. The axis is the first translation over its weight, unitised. `band` gains the `Surface::Nurbs` arm with the pin's parallel check. The pin's non-finite control point error does not arise (a `NurbsSurface` is checked finite when built).
+
+**Tests.** Added `planar_bands::tests::a_net_swept_by_one_translation_names_its_axis`: a net swept across rows, across columns, and rational with equal paired weights names +z; one point an ulp off the translation, unequal paired weights, or a net swept in neither direction names none. No scx body test reaches the NURBS arm through a fit yet (the pin's, the letter-R curved tip, goes through the session fit code). No test was changed or removed.
+
+**Rows.** None change; the bless is clean. **Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-exec port slice 14 as built (12-05): a chamfer chain keeps its planar anchor within tolerance (two_offsets, row NG9)
 
 Area builder blend-exec, branch `area-blend-exec-14`, on slice 13.
@@ -28890,6 +28902,61 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## local-make port slice 26 as built (2026-12-05): guide rails on a free-form path (PF921)
+
+**Scope.** `scx_paths::sweep_point_path` with `PathFrame::Railed`, which `PathSweepCause::Rails` refused before. The pin's `smlib_sweeps::sweep_controlled` places the profile at stations by `sweep_path::controlled_stations` (`railed_stations`, `rail_crossing`) and skins the sections.
+
+**Built.**
+- `scx_make::RailGuide` is the exact sweep's rail law, read once from the path's start. `RailGuide::new` checks the rails and reads the line across at the start. `RailGuide::place` gives the placement at any station from its point and unit tangent. `sweep::railed` now runs on it, so the free-form route and the exact placements share one implementation.
+- The free-form route places each station by the rails in place of the shape laws (`Laws::Railed`). The stations are one per degree of the path's turn, at least a rail's control points less one (`fractions`' rule). The profile must lie square to the path at its start, as for a perpendicular profile.
+- Rails take this route along lines and arcs as well. The exact sweep has no walls for rails: `scx_make::sweep` answers `NeedsKind`, while the pin skins them.
+- `RailFit::Stretch` sizes the section across the rail only, so its sections are affine images of the profile, not similar ones. Each section is now written in a frame on it whose x is the image of the profile's (`Placed::local`), with the profile carried into that frame by the section's map (`mapped`: an arc's image is `Circle::transformed`'s circle or ellipse arc). A whole circle stretched is an ellipse, and a planar section holds that as two halves. So for `Stretch` every section's circles are cut at the seam and the opposite point (`halves`), and the loft pairs the halves. Cutting only the cap would leave its vertex inside the loft's one smooth face edge, which the stitch cannot cut (`NurbsFoot`). The loft route and the cornered route's caps both use `mapped`, which replaces `scaled`.
+- `PathSweepCause::Rails` is removed: nothing produces it now.
+
+**Refused, and gaps left.**
+- Rails along a path with a corner: `Unsupported::RailsAtCorner`, as along lines and arcs. The pin's `cornered_controlled` cuts the rails at the corners (`run_rails`), where each rail must turn with the path.
+- A closed rail round a closed path meets the start's plane at both of its ends. The crossing (`rail::crossing`: the plane met exactly once) reads that as `RailFault::Twice`. The pin walks each rail on from its last crossing (`rail_crossing`'s cursor) and builds it.
+
+**Mapping.**
+- `smlib_sweeps::sweep_controlled` (with rails) -> `scx_paths::path_sweep::sweep_point_path` (partial: no corner; not a closed rail round a closed path).
+- `sweep_path::controlled_stations`, `railed_stations` (rails) -> `scx_make::RailGuide::{new, place}` (whole for the law; the pin's tolerance `max(1e-3, 1e-6 L)` for a rail's ends becomes the resolution, as in `rail::crossing`).
+- `sweep_path::rail_crossing` -> `scx_make::sweep::rail::crossing` (replaced by: Bernstein roots on exact spans, a plane met exactly once, in place of a walk along a polyline).
+
+**Tests** (`scx-paths` `path_sweep.rs`).
+- `rails_size_the_profile_along_a_straight_path`: a straight path, as a line and as a free-form span on the line. One rail from the profile's rim out to twice its radius gives the frustum `70π/3` with `Scale` and `15π` with `Stretch` (each section an ellipse of area `π k`). A ring stretched gives `45π`, its hole's ellipse in halves. Two rails give the frustum to radius 1.5. All to 1e-6, each a valid solid.
+- `a_concentric_rail_carries_the_profile_round_an_arc`: a rail arc concentric with a quarter-circle path, through the profile's rim, carries the profile unsized: a quarter torus `π · 10 · π/2` to 1e-6. Round a whole circle with a whole-circle rail, it is refused `Rail { fault: Twice }` (the gap above).
+- `what_a_free_form_path_refuses_is_named`: a rails case at a corner is now `rails_at_corner`. The old rails case is removed on purpose: it proved that rails along a free-form span were refused `PathSweepCause::Rails`, and such rails now build.
+
+**Cost.** Shaped paths do the same work as before. The loft's and caps' sections go through `mapped`, the same per-segment work as `scaled` plus one `Circle::transformed` per arc. Rails paths were refused before.
+
+**Sampled.** Unchanged: `Owed::PathSkin` covers the rails sections too. **Solidcore bugs.** None new.
+## blend-corners port slice 9 as built (2026-12-05)
+
+#2358 tilted 20 degrees at the radius its refusal names, 0.262514174: refused
+`RibNeedsGeneral` on the cap, now built (11 faces; -0.6356869142 removed, within 4.1e-8 of the
+pin's -0.635686873036 for the same round on the seam turned 170 degrees, the gap scx's 0.2625
+already shows).
+
+- **A rail that crosses the edge and back between two samples** (`scx_blend::runout::crossing`,
+  `runout::least`): just under the radius whose rail touches the rim, the wall's rail crosses
+  the rim and comes back within 0.03 of the overhang's middle, and the run-out's 32-sample scan
+  steps over both crossings. Its touch branch (row `PT10b`) took the least `|side|` by golden
+  section, which with two zeros in the bracket lands on either; here the second, past the
+  middle, which the cap's cut does not reach. The least is now of the signed side (the same
+  search where the rail only touches); where it lies on the other side the rail crosses, and
+  its end is the first crossing, bisected from the sample before. The pin finds the rail's end
+  on the side edge by intersection (`calc_rail_int_edgeuse`), the first along the rail.
+
+Not built: the seam turned 170 degrees at 0.2625 and 0.262514174 stays `PastFace`. The turn
+before the blend (`seam_pieces::off_open_round`, pin #24782) puts the seam at the coarsest
+dyadic turn in the overhang's middle third, 1.25 degrees (0.13) off its middle, and the -y
+End's rail ends past that vertex, on the next rim edge. The pin continues the side edge across
+the seam's vertex (`side_edge_chain_to`, `calc_rail_int_edgeuse`'s continuation, 63c7962) and
+carries the wall's seam across the rail; scx's insert re-ends only the side edge at the end
+vertex, and its turn does not carry a seam across a rail (`seams_back`).
+
+Tests added: `mixed_end_overflow::tilt_20_at_the_named_radius_builds`. Removed: none.
 ## blend-solver port slice 12 as built
 
 **Scope.** In the pin's `spline_seam_in_gap` (#19691), a closed B-spline face whose seam has one end on a rim and the other on a feature of the face. The case here is the floor of a notch cut over the seam. The pin's `turn_seam` carries such a seam to the gap. For a cone, scx's `seam::lift` (#24728) already does this: the end leaves the feature and lands on the rim's arc at the new place.
@@ -29131,6 +29198,144 @@ Cost: one interval comparison on each monotone piece.
 
 Cost: the work added per call is a few dot products and one square root in the cylinder and cone branches. In single-threaded runs of the scx-offset suite, the slice 19 base made 1478 `lens::empty` calls, 10.9 ms in all, at most 0.059 ms each, with 42 convex reads. With the change it made 1486 calls (the new test's), 9.6 ms, at most 0.049 ms each, with 46 convex reads (the new test's 4). The difference is within run-to-run noise.
 
+## tess port slice 4 as built (2026-12-05): pole caps (PT5e), flips in space and the pin's `Crowded` rule (PF919, PF910)
+
+**Scope.** Under a smallest angle (`TessSpec::with_min_angle`) the pin fans each pole's cap from the pole and keeps its triangles Delaunay in space by flips, putting each point at the circumcentre in space and leaving a point that would crowd a corner (`Crowded`). scx exempted the triangles at a pole, triangulated by uv CDT alone and had no crowd rule. A shaped sphere did not end: near the poles uv is far from isometric, so a uv-Delaunay triangle's circumcentre in space can lie almost on a corner, and each round roughly doubled the points (PF919's cause, confirmed: with caps and flips the growth stops). Ported, per the 12-05 ruling: the caps, the ring's halving and off-centre, `Mesh::flip`, and `Crowded`. Unshaped meshing is unchanged (no library code shapes; every unshaped mesh below is the same as main's to the triangle count and units).
+
+**Built.**
+- `cap.rs` (new): the pin's `pole_caps` (`fan_poles`), `ring_turn`, `ring_segments`, `ring_reach`, `ring_too_far`, `ring_off_boundary`, `cap_ring`, `cap_fan`. Run by `curved::refine` once, when shaping and the face has a pole: the ring is placed on the surface evenly round the pole in space, the lattice inside it dropped, and the cap fanned. The fans are kept by refine and appended to each round's triangles; ring sides are held with their depth.
+- `shape.rs`:
+  - `flip_in_space`, the pin's `Mesh::flip`: from every side between two triangles in order, the last first, a side is flipped when the corners facing it see it at more than half a turn together by the pin's margin (`FLIP_MARGIN` 1e-12 of half a turn), unless it is kept (a boundary segment or ring side), its quad is not convex in `uv`, the new side exists already, a triangle has collapsed or the two far corners are one point. At most 8 flips per triangle (`FLIPS_PER_TRIANGLE`, the pin's). Each shaping round's CDT is flipped before its points are asked.
+  - The facing-angle test is the pin's sum of two arctangents in sine-of-the-sum form (`past_half_turn`): the same predicate over the whole range, held to the arctangent sum by `past_half_turn_is_the_pins_sum_of_angles`.
+  - `points`: each sharp triangle's circumcentre in space, carried to `uv` by the triangle's own affine map (the fallback to the `uv` circle's centre is removed: on triangles Delaunay in space it is the pin's point). Ring sides encroach by the pin's lens in space (seen at more than half a turn less twice the angle), boundary segments by their diametral circle as before. A ring side hit is halved in the face (`split_ring`, at most `MOST_RING_SPLITS` 2 and while half the apex angle keeps the angle) or the point moves to its off-centre (`off_centre`).
+  - `Crowded` (`CROWDED` 0.25, the pin's): a point nearer, in space, than a quarter of its triangle's longest side to a corner of the triangle it lands in (the walk `Sides::landed`, the pin's `locate`) or of that triangle's neighbours, or to a point the round has taken, is not added that round. This replaces main's exact-duplicate check, which it covers.
+- `curved.rs`, `face.rs`: `Split` carries a fraction (halving a ring side's edge at 0.5, a ring too far at `RING_ROOM`); `drop` and `split` keep the fans and ring depths.
+
+**Differs from the pin.**
+- `cap_fan` fans each ring segment from its nearest run point, not in even shares: scx certifies every triangle in `uv`, and an even share from the first copy spans the face's width there.
+- `ring_too_far` asks the edges' cut (scx shares an edge between its faces and cuts it for both) rather than moving the ring.
+- scx shapes in rounds over a fresh CDT, the pin inserts one point at a time. So `Crowded` also holds a point against the round's own points, and the flips run on each round's CDT.
+
+**The sphere (PT5e).** The pin's `a_sphere_on_the_mesh_path_keeps_its_angle_at_its_poles` (radius 10, chord 0.01, sides at most 2, 25 degrees; the pin asks 20 degrees anywhere and nothing unshaped) is ported as `a_sphere_keeps_its_angle_at_its_poles`, at 0.05 and 0.01. Main does not end it. Now, at 0.01: 12,534 triangles, 28 at the poles, their sharpest 25.71 degrees, the rest's 25.03; unshaped empty. At 0.05: 2,542 triangles, 25.69 and 25.02.
+
+**PF910's table, again (PF919).** The 22 face entries where the prototype rule fell short of solidcore (every one meets 0.2 rad in solidcore), meshed at angle 0.2 on 3e7 units, main (30df998e) and this branch:
+
+| Body | Chord | Entry | PF910's held rule, rad | main, rad | now, rad | solidcore, rad |
+|---|---|---|---|---|---|---|
+| `22186-free-caps-on-a-through-opening#0` | 0.005 | eight faces | 0.1989 | none under 0.2 | none under 0.2 | 0.2021 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 0.005 | f6, f10, f11, f12 | 0.1983, 0.0937, 0.1987, 0.1532 | none under 0.2 | none under 0.2 | none under 0.2 |
+| same | 0.02 | f6, f11, f12 | 0.1818, 0.1751, 0.1749 | none under 0.2 | none under 0.2 | none under 0.2 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | f1 | 0.1538 | over 0.2 | over 0.2 | 0.2390 |
+| same | 0.02 | f1 | 0.1811 | over 0.2 | over 0.2 | 0.2733 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | f9 | 0.1475 | 0.1601 | 0.1601 | over 0.2 |
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | 0.005 | f9 | 0.1583 | over 0.2 | over 0.2 | 0.2097 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 0.005 | f7 | 0.1762 | over 0.2 | over 0.2 | 0.2315 |
+| `report-peg-front-curvature-round-r2#3` | 0.005 | f7 | 0.1695 | over 0.2 | over 0.2 | 0.2188 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 0.005 | f9 | 0.1891 | over 0.2 | over 0.2 | 0.2014 |
+
+Every shaped mesh of these bodies and the three that ran out, main against now (triangles, the mesh's sharpest triangle anywhere, the faces named unshaped, units):
+
+| Body | Chord | Triangles, main / now | Sharpest, main / now | Unshaped, main / now | Units, main / now |
+|---|---|---|---|---|---|
+| `22186-free-caps-on-a-through-opening#0` | 0.005 | 2,074 / 2,154 | 0.1701 / 0.2041 | none / none | 54,113 / 89,352 |
+| `22186-free-caps-on-a-through-opening#0` | 0.02 | 602 / 714 | 0.2142 / 0.2121 | none / none | 8,732 / 13,659 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 0.005 | 3,200 / 3,122 | 0.2004 / 0.2004 | none / none | 173,518 / 161,047 |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 0.02 | 1,488 / 1,426 | 0.2008 / 0.2008 | none / none | 67,240 / 65,917 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | 1,832 / 1,704 | 0.1282 / 0.1282 | f4 0.1850, f5 0.1282 / f4 0.1850, f5 0.1282 | 507,217 / 494,220 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.02 | 908 / 894 | 0.1560 / 0.1560 | f4 0.1560 / f4 0.1560 | 219,962 / 206,094 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | 598 / 590 | 0.0711 / 0.0711 | f9 0.1601 / f9 0.1601 | 107,442 / 105,129 |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.02 | 388 / 376 | 0.1357 / 0.0981 | f9 0.1357 / f9 0.0981 | 70,563 / 66,857 |
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | 0.005 | 2,276 / 2,256 | 0.2002 / 0.2002 | none / none | 97,759 / 98,118 |
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | 0.02 | 878 / 862 | 0.2001 / 0.2001 | none / none | 48,715 / 37,417 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 0.005 | 1,436 / 1,430 | 0.2025 / 0.2025 | none / none | 80,175 / 80,636 |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 0.02 | 556 / 544 | 0.2011 / 0.2011 | none / none | 18,699 / 18,952 |
+| `report-peg-front-curvature-round-r2#3` | 0.005 | 1,662 / 1,656 | 0.2003 / 0.2003 | none / none | 116,155 / 119,043 |
+| `report-peg-front-curvature-round-r2#3` | 0.02 | 610 / 596 | 0.2049 / 0.2042 | none / none | 28,350 / 28,342 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 0.005 | 14,116 / 13,938 | 0.2002 / 0.2002 | none / none | 1,976,955 / 2,034,620 |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 0.02 | 16,370 / 16,062 | 0.2000 / 0.2000 | none / none | 2,444,713 / 2,429,113 |
+| `cov-junction-tee-equal-round#3` | 0.005 | Exhausted / 1,234 | - / 0.1175 | - / f5 0.1573 | 30,000,408 / 104,955 |
+| `cov-junction-tee-equal-round#3` | 0.02 | 536 / 528 | 0.0587 / 0.1174 | f7 0.1308 / none | 128,774 / 49,728 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 0.005 | Exhausted / 1,908 | - / 0.1088 | - / f5 0.1888, f7 0.1088 | 30,000,081 / 163,267 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 0.02 | Exhausted / 842 | - / 0.1248 | - / none | 30,000,679 / 69,297 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 0.005 | Exhausted / 806 | - / 0.0449 | - / f9 0.0449 | 30,000,237 / 61,438 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 0.02 | 388 / 382 | 0.0426 / 0.0516 | f9 0.0426 / f9 0.0516 | 30,378 / 29,647 |
+
+Unshaped meshes of all eleven bodies are the same as main's (triangles and units).
+
+**What ends them.** With `Crowded` made inert (a temporary build, not committed) the meshes of `1207`, the tee and `22186` are the same to the triangle: after the flips no point here comes within a quarter side of a corner, and the flips alone end the tee. `Crowded` is kept as the pin's rule, which costs nothing where it does not act. Two entries are left under 0.2 on cases solidcore meets: `1207` f9 is 0.1601 at 0.005, as on main, and 0.0981 at 0.02, where main had 0.1357. That drop comes with the flips, not `Crowded`. It is not traced yet: PF1096. The cone-cylinder ball's f4 and f5 (unchanged) and the r5 peg's f9 (0.0449 and 0.0516 now; main 0.0426 at 0.02) stay under 0.2. solidcore's values for those faces were not part of PF910's comparison.
+
+PF910's held rule left 22 entries under 0.2 that solidcore meets; with flips, 21 of them meet it now. The 22nd, `1207` f9 at 0.005, is at 0.1601 as on main. The tee ends at both chords, with no face under 0.2 at 0.02 and f5 at 0.1573 at 0.005; its sharpest triangle is 0.1175 rad, solidcore's 0.117 (PF919's case, `a_round_with_a_sharp_tip_is_shaped_to_an_end`). The pinched tee and the r5 peg end where main runs out of 3e7 units.
+
+**Narrow.** The pin's `narrower_than` stays unported: with flips and `Crowded` every case above ends without it.
+
+**Cost.** Instructions:u, one pinned core, main (30df998e) against this branch.
+- The four scx-tess programs: `curved` 53,689,677,062 and 53,629,205,473 (-0.11%), `plan` 1,994,600,667 and 1,991,771,410 (-0.14%), `truth` 13,627,899,097 and 13,605,145,763 (-0.17%), `mend` 2,566,768,325 and 2,853,714,306 (+11.2%).
+- `mend` shapes its tangled bodies at 0.2, so it pays for the flips on each round's CDT and for the different points that follow. Two changes on this branch already cut it from +20.5% to +11.2%: Fibonacci hashing of the side keys in place of std's keyed hash, and the facing angles' test by the sine of their sum in place of two arctangents.
+- `shape` gains the sphere: 6.7 s in the test profile, nearly all of it at chord 0.01.
+- One program per body: build it, then mesh it at 0.005 and 0.02, shaped and not.
+
+| Body | main | now | |
+|---|---|---|---|
+| `22186-free-caps-on-a-through-opening#0` | 1,732,756,488 | 2,226,906,868 | +28.5% |
+| `cov-fillet-g2-oblique-three-edge-corner#3` | 5,922,234,894 | 5,947,049,944 | +0.4% |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 21,901,083,668 | 22,172,652,172 | +1.2% |
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 107,447,472,790 | 107,499,045,888 | +0.05% |
+| `cov-fillet-section-curvature-pipe-on-plate-r2#3` | 1,173,387,189 | 1,202,576,522 | +2.5% |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature#3` | 1,418,746,067 | 1,484,570,048 | +4.6% |
+| `report-peg-front-curvature-round-r2#3` | 1,886,716,788 | 1,992,024,312 | +5.6% |
+| `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit#3` | 15,294,413,685 | 17,961,795,192 | +17.4% |
+| `cov-junction-tee-equal-round#3` | 60,783,975,544 | 12,943,479,996 | -78.7% |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 120,779,663,756 | 25,427,224,965 | -78.9% |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 64,182,584,816 | 15,367,152,451 | -76.1% |
+
+Where the added work goes, and whether the pin does it:
+- **Points the pin also adds.** `22186` at 0.005 had its sharpest triangle at 0.1701 on main, under the 0.2 asked; now it meets 0.2 (0.2041), as solidcore does (0.2021). That takes 80 and 112 more triangles and 35,000 and 5,000 more units at the two chords.
+- **Flips the pin skips.** The pin flips its mesh once whole (at most 8 per triangle), then only round each point it puts in (at most 256). scx makes each shaping round's triangulation afresh by CDT in `uv`, so every round's flips are flipped again from the start, and every side is tested again. That is the work in `477` (14,000 to 16,000 triangles over its rounds) and most of `mend`'s. Keeping the flipped triangulation from round to round would take it away. That is the pin's in-place mesh (`Mesh::insert`, still `replaced` by the CDT); it is not part of this slice.
+Unshaped meshing is unchanged.
+
+**Ledger.** `shape::Mesh::flip`, `Mesh::locate`, `Mesh::across`, `Mesh::collapsed`, `shape::encroaches`, `shape::off_centre`, `shape::split_ring`, `mesher::pole_caps`, `ring_turn`, `ring_segments`, `ring_reach`, `ring_too_far`, `ring_off_boundary`, `cap_ring`, `cap_fan` ported; `shape::shape` notes `Crowded`; `narrower_than` stays not-ported (PF919, above).
+
+**Tests.** New: the 8 `cap` unit tests (fans even, more copies than inner points, a run bending toward its ring, a ring of one segment, nearest-point fan, the ring moved only off a boundary it meets, even round the pole in 3D, the angle and a quarter turn kept); `a_side_not_delaunay_in_space_is_flipped_unless_kept`, `past_half_turn_is_the_pins_sum_of_angles`, `a_corner_crowds_a_point_within_a_quarter_of_the_longest_side`, `a_point_crowded_by_one_of_its_round_waits`, `the_walk_lands_where_the_point_is` (`shape.rs`); `a_sphere_keeps_its_angle_at_its_poles` (`tests/shape.rs`); `a_round_with_a_sharp_tip_is_shaped_to_an_end` (difftest `t_fillets/deviation.rs`). Changed: `a_round_charges_what_its_circumcentres_are_held_against` charges the walk too (9 units, was 7). The pin's torus and rounded-edge mesh-path tests are not ported (no such bodies in scx-tess's tests; logged as a test gap). No test removed.
+## offset-gaps port slice 5 as built (2026-12-05): seam proofs into a collapsed side (PF971, part 1)
+
+**Scope.** This is the first part of PF971, the offset of a patch that closes to a pole. The pin's `tight_corner_filleted_parts_shell_in_both_directions` shells a box whose upright edges are rounded 2 and whose top edges are rounded 5. Each top corner is bridged by a rational biquadratic patch, the tight corner (PF102), whose v = 1 side collapses to a point. Before scx offset the patch, the shell's blend reading (`scx_local::blend::identify`) never finished:
+- On each r2 cylinder it spent 316 s and ran a 2e7 budget out.
+- With no budget it ran past 14 minutes.
+
+The cause was the 5-degree tangency proof of the eight rails between the r5 cylinders and the patches, each running into the pole (`scx_surface::seam_angle`). Each stayed undecided at [0, 0.2256] rad and spent 2e6 units in 20 to 84 s. The patch's normal at the pole is one line (-z, every u within 1.4e-6 at v = 1 - 1e-6): the true angle is about 0.
+
+**The fault.** Fact 3 of `gap/seam.rs` (the cones near a collapsed side, `apex_cones`) enclosed `M = S_st x S_t` over 32 fixed parts along the side. The interval hull's error over a part does not shrink as the seam's pieces shrink, so every part's cone stayed about 12.9 degrees wide at every scale. The search cut the pieces beside the pole until the budget ran out.
+
+**Built** (`scx-surface/src/gap/seam.rs`, `gap.rs`, `gap/nurbs.rs`):
+- **The cuts.** `apex_cones` now halves a part whose cone is wider than half the seam's aim (the two sides share it). It stops when the last halving no longer halved the part's excess over that target.
+  - The hull's error is first order in the part's width, plus a floor from the strip's depth. While the floor is under the target, halving the width halves the excess exactly, so the cuts reach the target in one halving per halving of the excess. Where the floor is above the target, they stop at once: the stopping rule is read from the geometry, not from a count.
+  - Each halving is charged one budget unit and polls the stop flag. To carry them, `Field::over` (the search's piece bound) now takes the budget and stop and returns `Result<f64, Short>`. The other six fields' bounds do no work and moved unchanged into a `piece` method each.
+  - The starting parts are the 32 of before (`APEX_PARTS`) and the C1 breaks. No new constant.
+- **The typed route up front.** `apexes` now marks each collapsed side `regular` from the net alone (`apex_regular`). At the side, `S_t = f (C - A)` with `f > 0`, and `M = f^2 C' x (C - A)`, where `C` is the rational curve of the row beside the side.
+  - `C - A` lies in the cone of the `q_k - A`.
+  - `C'` lies in the cone of the row's consecutive differences: a rational B-spline's derivative is a nonnegative combination of them.
+  - The side is regular where every `(q_{k+1} - q_k) x (q_j - A)` has a positive dot product with their sum (outward rounded), and the weights are positive.
+  - Where a seam's correspondence reaches a side that is not regular, the proof returns `Short::DegenerateApex` (`gap_degenerate_apex`, kind Unsupported) the first time it needs fact 3 there. It does not search until the budget runs out.
+
+**Costs** on the tight-corner box:
+- Each of the eight pole rails now closes at [0, 0.0773] in about 11,100 to 11,600 units and 0.07 s. Before, each spent more than 2e6 units over 20 to 84 s and stayed undecided.
+- `identify` on every round face of both pin bodies now takes 0.3 to 0.75 s, each returning its chain. Before, one r2 cylinder spent 316 s and exhausted 2e7 units.
+- The other four rails per box (patch to r2 cylinder, 662 to 969 units) are unchanged.
+
+**What the shell does now.** It reaches the patch's offset and refuses it as `NoNormal` at the pole (`at (0, 1)`), in 2.5 to 7 s. That is part 2 of PF971: the pin's factored normal (`sheets.rs`, `factored_reduced_normal`, `detect_pole`, `ErrorForms::new_pole`). The sheets.rs rows stay not-ported until it lands.
+
+**Callers of an undecided rail** (asked by the coordinator). `scx_local::blend::nurbs::tangent` answers false on any error, and `tangent_of` records that as `NotAFillet::TangencyUndecided`, distinct from `NotTangent`. Its readers in `blend.rs` treat both alike:
+- the cylinder's rails (`if let Err(why) = self.tangent(e)?`: the face is not a round);
+- a ball's rounds (`BallOffRound`);
+- `joins` (the chain stops at the edge).
+
+In each, an undecided rail ends the chain, so a shell offsets those faces one by one rather than as a blend. That is safe, but the face misses the blend route. This slice does not widen it: on these bodies no rail is undecided any more.
+
+**Tests.**
+- `scx-surface` `gap/seam/tests.rs`: `an_apex_is_regular_only_where_its_normal_has_a_limit` (a triangle's apex is regular; a quadratic net whose beside-row starts at the apex is not). The existing seam tests carry the new `over` and `both_cones` signatures.
+- `scx-offset/tests/shell_tight_corner.rs`, new: the pin's two bodies, built with the pin's picks; `a_tight_corner_patch_reads_as_a_round` (each patch is found in a chain with its cylinder, within 5e6 units). The pin's shell volumes and areas come with part 2.
+- No tests removed.
+
 **Sampled.** None. **Solidcore bugs.** None.
 
 
@@ -29167,3 +29372,27 @@ Cost: the work added per call is a few dot products and one square root in the c
 Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form`. Removed: none.
 
 **Sampled.** None. **Solidcore bugs.** bug:shell-rib-at-its-width-relate-conflict (new).
+## fillet-corner port slice 1 as built (12-05): a sphere's seam inside a closed round's band (PF1)
+
+**Scope.** The join.rs rows `seams_short_of_rails` and `seam_point_farthest_from_plane` (#21940). A whole closed rim of a sphere on a plate, rounded, meets itself at one vertex (a Join). Where the sphere's seam runs from that vertex to a pole and lies wholly inside the band the round takes off the sphere, the pin drops the seam, its pole and the pole's collapsed edge with the band. scx refused every such round `AtSeam` (the 24 cases of turns 5e-4 to 0.23 rad, nub and socket, both ways).
+
+**Built.** `scx_blend::short_seam` (new):
+- `short_seams` is read in `plan::corner_at` for a Join of one closed blended edge whose one other edge is such a seam. The checks: both fins on the round's sphere support, the other support a plane, the far vertex reached only by collapsed edges, and the seam inside the band. The seam then leaves the corner's others, and the corner carries it (`Corner::short_seams`).
+- `Insert::drop_short_seams` (insert.rs, its own function, run after the rolls are cleared) takes the seam's and the collapsed edges' uses out of the sphere's loops and removes them and the pole.
+- **Decided in closed form, not bisected.** The pin bisects the ball touching the sphere and the plane along the seam (`ball_touching_with`, 100 steps). The largest such ball sits at the seam's point farthest from the plane (`farthest_from_plane`, the pin's closed form). The seam is inside the band exactly where the round's ball touching the sphere there reaches past the plane, `|n . (p + R m - o)| < R`. That is one comparison. A point on the plane, within the body's zone, is not inside (the pin's `on_g`).
+- **Supports.** Sphere against plane only, as in the pin: `seams_short_of_rails` reads no other pair. A seam running over the sphere's top reaches the contact line and stays a side edge.
+
+**Tests.**
+- `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds` (was ignored) builds turns 3e-5 to 0.23 rad, both ways, nub and socket. Each gives a sound solid whose volume changes within 1e-9 of the ring's closed form.
+- `short_seam` unit tests: the pin's closed-form test, and an arc with no plane.
+- Still ignored, `..._turned_a_little_or_a_quarter_about_z_builds`:
+  - At 1e-5 rad the Boolean keeps the ball's great circle through both poles as the rim, two edges with collapsed edges at the poles, and the plan does not join them there (Read Collapsed).
+  - The quarter-about-z socket is refused `TooLarge` (fits 0.098 at 0.1 rad), where the pin builds it.
+  - Both are left for a later slice.
+
+**Cost.**
+- Case-cost over the fillets, booleans and blend_replay corpora: no case over threshold, total ratio 1.000.
+- Op-only cost on one host (instructions:u, one pinned core, best of 3): turned 0.1 rad, pin 8.58G vs scx 7.7M (Union) and pin 6.45G vs scx 9.3M (Subtract); turned 0.01 rad, pin 9.29G vs 7.5M and pin 6.96G vs 9.0M.
+- On main these cases were refused.
+
+Sampled: none. Solidcore bugs: none.

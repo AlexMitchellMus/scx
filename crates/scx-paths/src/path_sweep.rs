@@ -53,6 +53,18 @@
 //!   there, and the profile placed by the laws must come back onto itself across it
 //!   (`Refusal::ClosedTurned`).
 //!
+//! - **Guide rails** (`scx_make::PathFrame::Railed`) place the profile at the stations as the
+//!   exact sweep's law does (`scx_make::RailGuide`, the pin's `controlled_stations`): the
+//!   station's plane square to the path meets each rail once, and the profile follows and is
+//!   sized by the line across to the rail, or between the two. They take this route along lines
+//!   and arcs as well (the exact sweep has no walls for rails), with at least a rail's control
+//!   points less one stations. A rail that only stretches the profile across
+//!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
+//!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
+//!   a whole circle is cut in halves at its seam and the opposite point in every section, so
+//!   the loft pairs the halves. Rails along a path with a corner are
+//!   `Unsupported::RailsAtCorner`, as along lines and arcs.
+//!
 //! The answer is [`Basis::Sampled`] with [`Owed::PathSkin`]: nothing bounds the integrated
 //! frame's drift or the skin between stations (the pin's sweep returns no bound either).
 //!
@@ -63,7 +75,7 @@
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
 //! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
-//! | guide rails on a free-form path (`smlib_sweeps::sweep_controlled`) | [`PathSweepCause::Rails`] (Open) |
+//! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner `Unsupported::RailsAtCorner` (the pin's `run_rails` cuts rails turning with the path there) |
 
 use core::f64::consts::TAU;
 use std::sync::Arc;
@@ -75,8 +87,8 @@ use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PatchSide, PathFrame,
-    Placement, Refusal, Shape, Station, corner_turn, is_smooth_joint, placement_at,
-    placement_at_corner, profile_reach, sheet,
+    Placement, RailFit, RailGuide, Refusal, Shape, Station, Stop, Unsupported, corner_turn,
+    is_smooth_joint, placement_at, placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
@@ -119,8 +131,6 @@ pub enum PathSweepCause {
     Path(PathCause),
     /// The path has this many segments: none, or more than [`MAX_PATH_SEGMENTS`].
     Segments(usize),
-    /// Guide rails along a free-form path.
-    Rails,
     /// A profile segment other than a line, arc or circle with an end scale.
     Segment,
     /// A station's placement gives no frame (axes not finite or degenerate).
@@ -131,8 +141,9 @@ pub enum PathSweepCause {
     Boolean(BooleanError),
     /// Stitching a closed or cornered path's sheets into a solid failed.
     Stitch(StitchError),
-    /// An open cornered path's end cap: the region scaled by the end scale is not a region
-    /// at the resolution.
+    /// An open cornered path's end cap, the region carried by the end section's map, or the
+    /// region with its circles cut in halves for rails that stretch it, is not a region at the
+    /// resolution.
     Cap(PlanarError),
 }
 
@@ -141,7 +152,7 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.kind(),
             Self::Segments(_) => ErrorKind::Refused,
-            Self::Rails | Self::Segment => ErrorKind::Unsupported,
+            Self::Segment => ErrorKind::Unsupported,
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -154,7 +165,6 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.name(),
             Self::Segments(_) => "segments",
-            Self::Rails => "rails",
             Self::Segment => "segment",
             Self::Station => "station",
             Self::Make(e) => e.name(),
@@ -194,11 +204,12 @@ pub struct PathSwept {
 /// # Errors
 ///
 /// [`PathSweepCause::Path`] for a path that does not convert, [`PathSweepCause::Segments`]
-/// for none or more than [`MAX_PATH_SEGMENTS`]; along lines and arcs, `scx_make::sweep`'s
-/// refusals as [`PathSweepCause::Make`]; along a free-form path, [`PathSweepCause::Rails`],
-/// `Refusal::MitresMeet`, `Refusal::Placement` and the laws' refusals
-/// (`scx_make::placement_at`), [`PathSweepCause::Segment`], the loft's refusals, and
-/// [`PathSweepCause::Boolean`] for a hole; along a closed or cornered one,
+/// for none or more than [`MAX_PATH_SEGMENTS`]; along lines and arcs by shape laws,
+/// `scx_make::sweep`'s refusals as [`PathSweepCause::Make`]; along a free-form path or by
+/// rails, `Refusal::MitresMeet`, `Refusal::Placement` and the laws' or the rails' refusals
+/// (`scx_make::placement_at`, `scx_make::RailGuide`), `Unsupported::RailsAtCorner` for rails
+/// along a path with a corner, [`PathSweepCause::Segment`], the loft's refusals, and
+/// [`PathSweepCause::Boolean`] for a hole; along a closed or cornered one or by rails,
 /// `Refusal::ClosedTurned`, [`PathSweepCause::Stitch`] and [`PathSweepCause::Cap`] too.
 pub fn sweep_point_path(
     region: &Region,
@@ -213,7 +224,8 @@ pub fn sweep_point_path(
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
         return Err(PathSweepCause::Segments(segs.len()));
     }
-    if !segs.iter().any(|s| matches!(s, PathSeg::Bezier(_))) {
+    let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
+    if let (false, PathFrame::Shaped(_)) = (free, frame) {
         let p = scx_make::sweep_path(&path.pieces()?, region, doc.resolution())
             .map_err(PathCause::from)?;
         let made = scx_make::sweep(region, plane, &p, frame, cx)?;
@@ -225,17 +237,37 @@ pub fn sweep_point_path(
             },
         });
     }
-    let PathFrame::Shaped(shape) = frame else {
-        return Err(PathSweepCause::Rails);
-    };
     let res = doc.resolution();
     let zone = res.zone().mm();
     let reach = profile_reach(region);
-    let walk = Walk::new(&segs, res, reach * shape.end_scale.max(1.0))?;
+    let start = segs
+        .first()
+        .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?)))
+        .ok_or(PathCause::Interval)?;
+    let (laws, most) = match frame {
+        PathFrame::Shaped(shape) => (Laws::Shaped(shape), shape.end_scale.max(1.0)),
+        PathFrame::Railed { rails, fit } => {
+            (Laws::Railed(RailGuide::new(rails, *fit, start, zone)?), 1.0)
+        }
+    };
+    let walk = Walk::new(&segs, res, reach * most)?;
+    if matches!(laws, Laws::Railed(_)) && !walk.corners.is_empty() {
+        return Err(MakeError::Unsupported(Unsupported::RailsAtCorner).into());
+    }
+    // a circle stretched across is an ellipse, which a section holds as two halves: every
+    // section's circle is cut there, so the loft pairs them
+    let halved;
+    let region = match &laws {
+        Laws::Railed(guide) if guide.fit() == RailFit::Stretch => {
+            halved = halves(region, res)?;
+            &halved
+        }
+        _ => region,
+    };
     let loops: Vec<&[Segment]> = core::iter::once(region.outer().segments())
         .chain(region.holes().iter().map(scx_planar::Loop::segments))
         .collect();
-    let mut runs = walk.stations(plane, shape, zone, reach, &loops)?;
+    let mut runs = walk.stations(plane, &laws, zone, reach, &loops)?;
     if walk.closed && !walk.closes_on_corner() {
         close(&mut runs, &loops, zone)?;
     }
@@ -268,8 +300,8 @@ fn lofted(
         let sections = run
             .iter()
             .map(|p| {
-                let (f, k) = p.square()?;
-                Ok(Section::new(f, scaled(segments, k)?))
+                let (f, map) = p.local()?;
+                Ok(Section::new(f, mapped(segments, &map)?))
             })
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
         Ok(cx
@@ -327,37 +359,73 @@ fn stitched(
     Ok(stitched.done.body)
 }
 
-/// The planar face closing an open path's end: the region placed at its (square) section.
+/// The planar face closing an open cornered path's end: the region carried onto its (square)
+/// section ([`Placed::local`]).
 fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweepCause> {
-    let (f, k) = end.square()?;
-    let placed = if k == 1.0 {
-        region.clone()
-    } else {
-        let holes = region
-            .holes()
-            .iter()
-            .map(|h| scaled(h.segments(), k))
-            .collect::<Result<Vec<_>, _>>()?;
-        Region::new(
-            scaled(region.outer().segments(), k)?,
-            holes,
-            cx.doc.resolution(),
-        )
-        .map_err(PathSweepCause::Cap)?
-    };
+    let (f, map) = end.local()?;
+    let holes = region
+        .holes()
+        .iter()
+        .map(|h| mapped(h.segments(), &map))
+        .collect::<Result<Vec<_>, _>>()?;
+    let placed = Region::new(
+        mapped(region.outer().segments(), &map)?,
+        holes,
+        cx.doc.resolution(),
+    )
+    .map_err(PathSweepCause::Cap)?;
     Ok(sheet(&[placed], &f, cx)?.body)
 }
 
-/// `segments` scaled by `k` about the plane's origin.
-fn scaled(segments: &[Segment], k: f64) -> Result<Vec<Segment>, PathSweepCause> {
-    if k == 1.0 {
-        return Ok(segments.to_vec());
-    }
-    let p = |q: Point2| Point2::new(q.x * k, q.y * k);
-    segments
-        .iter()
-        .map(|s| match *s {
-            Segment::Line { start, end } => Ok(Segment::Line {
+/// `segments` carried by `map`, an affine map of their plane (`z` kept): an arc's image is
+/// the circle's or ellipse's `Circle::transformed` gives; a whole circle's must be a circle
+/// (one stretched is cut in halves first, `halves`).
+fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepCause> {
+    let make = |e: CurveError| PathSweepCause::Make(e.into());
+    let flat = |q: Point2| Point3::new(q.x, q.y, 0.0);
+    let p = |q: Point2| {
+        let r = map.apply(flat(q));
+        Point2::new(r.x, r.y)
+    };
+    // the image of the circle about `centre` through `from`, run in `sense`
+    let image = |centre: Point2, from: Point2, sense: Sense| -> Result<Curve, PathSweepCause> {
+        let frame = Frame::new(
+            flat(centre),
+            Vec3::new(0.0, 0.0, 1.0),
+            flat(from) - flat(centre),
+        )
+        .ok_or(PathSweepCause::Station)?;
+        let radius = Length::from_mm(centre.distance(from));
+        let circle = Circle::new(frame, radius, sense).map_err(make)?;
+        Ok(circle.transformed(map).map_err(make)?.0)
+    };
+    let arc = |curve: &Curve, start: Point2, end: Point2| -> Result<Segment, PathSweepCause> {
+        let centre = |f: &Frame| Point2::new(f.origin().x, f.origin().y);
+        match curve {
+            Curve::Circle(c) => Ok(Segment::Arc {
+                centre: centre(c.frame()),
+                start,
+                end,
+                sense: c.sense(),
+            }),
+            Curve::Ellipse(e) => {
+                let x = e.frame().x().as_vec() * e.semi_x().mm();
+                Ok(Segment::Ellipse {
+                    centre: centre(e.frame()),
+                    major: scx_num::vector2d::Vec2::new(x.x, x.y),
+                    ratio: e.semi_y().mm() / e.semi_x().mm(),
+                    start,
+                    end,
+                    sense: e.sense(),
+                })
+            }
+            _ => Err(PathSweepCause::Segment),
+        }
+    };
+    let mut out = Vec::with_capacity(segments.len());
+    for s in segments {
+        match *s {
+            Segment::Line { start, end } => out.push(Segment::Line {
                 start: p(start),
                 end: p(end),
             }),
@@ -366,24 +434,63 @@ fn scaled(segments: &[Segment], k: f64) -> Result<Vec<Segment>, PathSweepCause> 
                 start,
                 end,
                 sense,
-            } => Ok(Segment::Arc {
-                centre: p(centre),
-                start: p(start),
-                end: p(end),
-                sense,
-            }),
+            } => out.push(arc(&image(centre, start, sense)?, p(start), p(end))?),
             Segment::Circle {
                 centre,
                 radius,
                 sense,
-            } => Ok(Segment::Circle {
-                centre: p(centre),
-                radius: radius * k,
-                sense,
-            }),
-            _ => Err(PathSweepCause::Segment),
-        })
-        .collect()
+            } => {
+                let seam = Point2::new(centre.x + radius, centre.y);
+                let Curve::Circle(c) = image(centre, seam, sense)? else {
+                    return Err(PathSweepCause::Segment);
+                };
+                out.push(Segment::Circle {
+                    centre: p(centre),
+                    radius: c.radius().mm(),
+                    sense,
+                });
+            }
+            _ => return Err(PathSweepCause::Segment),
+        }
+    }
+    Ok(out)
+}
+
+/// `region` with each whole circle as its two halves from its seam.
+fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
+    let split = |segments: &[Segment]| -> Vec<Segment> {
+        segments
+            .iter()
+            .flat_map(|s| match *s {
+                Segment::Circle {
+                    centre,
+                    radius,
+                    sense,
+                } => {
+                    let seam = Point2::new(centre.x + radius, centre.y);
+                    let far = Point2::new(centre.x - radius, centre.y);
+                    vec![
+                        Segment::arc(centre, seam, far, sense),
+                        Segment::arc(centre, far, seam, sense),
+                    ]
+                }
+                other => vec![other],
+            })
+            .collect()
+    };
+    Region::new(
+        split(region.outer().segments()),
+        region.holes().iter().map(|h| split(h.segments())).collect(),
+        res,
+    )
+    .map_err(PathSweepCause::Cap)
+}
+
+/// What places the profile at a free-form path's stations: the shape laws, or guide rails
+/// read from the path's start.
+enum Laws<'a> {
+    Shaped(&'a Shape),
+    Railed(RailGuide<'a>),
 }
 
 /// A free-form path's segments with their lengths, its corners, and whether it ends where it
@@ -503,7 +610,7 @@ impl<'a> Walk<'a> {
     fn stations(
         &self,
         plane: &Frame,
-        shape: &Shape,
+        laws: &Laws<'_>,
         zone: f64,
         reach: f64,
         loops: &[&[Segment]],
@@ -512,17 +619,27 @@ impl<'a> Walk<'a> {
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
         let offset = plane.origin().distance(p0);
         let tilt = (plane.z().as_vec() - t0v).length();
-        let square = !matches!(shape.orientation, scx_make::Orientation::Parallel { .. });
+        let square = !matches!(
+            laws,
+            Laws::Shaped(Shape {
+                orientation: scx_make::Orientation::Parallel { .. },
+                ..
+            })
+        );
         if !(offset <= zone && (!square || tilt <= G1_TANGENTS)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }
-        let turn = shape.twist.abs() + self.turn();
-        let by_turn = (turn.to_degrees()).ceil();
+        let (twist, rail_points) = match laws {
+            Laws::Shaped(shape) => (shape.twist.abs(), 0),
+            Laws::Railed(guide) => (0.0, guide.control_points()),
+        };
+        let by_turn = ((twist + self.turn()).to_degrees()).ceil();
         let n = if by_turn.is_finite() && by_turn >= 0.0 {
             by_turn as usize
         } else {
             MAX_SKIN_STATIONS
         }
+        .max(rail_points.saturating_sub(1))
         .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
         let joints = self.joints();
         let mut at: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
@@ -621,8 +738,13 @@ impl<'a> Walk<'a> {
             })
         };
         let square = |c: &CurveStation| -> Result<Placed, PathSweepCause> {
-            let station = place(c, c.tangent, c.normal.as_vec())?;
-            let placed = placement_at(&station, plane.z(), shape, (p0, t0), c.param)?;
+            let placed = match laws {
+                Laws::Shaped(shape) => {
+                    let station = place(c, c.tangent, c.normal.as_vec())?;
+                    placement_at(&station, plane.z(), shape, (p0, t0), c.param)?
+                }
+                Laws::Railed(guide) => guide.place((c.at, c.tangent), Stop::At(c.param))?,
+            };
             Ok(Placed::of(&placed, plane, c.param, c.tangent.as_vec()))
         };
         let mut runs = vec![Vec::new()];
@@ -640,6 +762,9 @@ impl<'a> Walk<'a> {
             };
             // the leaving station is the mitre's too
             skip = true;
+            let Laws::Shaped(shape) = laws else {
+                return Err(MakeError::Unsupported(Unsupported::RailsAtCorner).into());
+            };
             let leaving = chain.get(i + 1).ok_or(PathSweepCause::Station)?;
             let bisector = unit(half.apply(c.tangent.as_vec()))?;
             let station = place(c, bisector, half.apply(c.normal.as_vec()))?;
@@ -788,11 +913,19 @@ impl Placed {
         self.origin + self.x * q.x + self.y * q.y
     }
 
-    /// A square section's frame and scale.
-    fn square(&self) -> Result<(Frame, f64), PathSweepCause> {
+    /// A frame on the section, its x the image of the profile's, and the map of the profile's
+    /// plane into that frame's own (`z` kept): a scaling for a square section.
+    fn local(&self) -> Result<(Frame, Affine), PathSweepCause> {
         let f =
             Frame::new(self.origin, self.x.cross(self.y), self.x).ok_or(PathSweepCause::Station)?;
-        Ok((f, self.x.length()))
+        let (fx, fy) = (f.x().as_vec(), f.y().as_vec());
+        let map = Affine::from_axes(
+            Vec3::new(self.x.length(), 0.0, 0.0),
+            Vec3::new(self.y.dot(fx), self.y.dot(fy), 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Point3::new(0.0, 0.0, 0.0),
+        );
+        Ok((f, map))
     }
 
     /// The map of the profile's plane (`x`, `y` of the world) onto the section.

@@ -222,6 +222,10 @@ pub enum Short {
     /// A search inside the gap's (the nearest point of a NURBS surface) failed: the
     /// kernel's own fault.
     Defect(&'static str),
+    /// A seam reaches a side of a NURBS surface collapsed to a point where the net does not
+    /// prove the normal has a limit along it (its `S_t` or `S_st × S_t` may vanish there):
+    /// the seam's angle at that point is not bounded by the proof ([`seam_angle`]).
+    DegenerateApex,
 }
 
 impl fmt::Display for Short {
@@ -233,6 +237,9 @@ impl fmt::Display for Short {
                 "the pieces that keep the bracket open cannot be cut finer in floating point",
             ),
             Self::Defect(what) => write!(f, "the search failed inside: {what}"),
+            Self::DegenerateApex => f.write_str(
+                "the seam reaches a collapsed side whose normal the net does not prove has a limit",
+            ),
         }
     }
 }
@@ -278,7 +285,7 @@ impl GapError {
                 ..
             } => ErrorKind::Cancelled,
             Self::Undecided {
-                why: Short::Precision,
+                why: Short::Precision | Short::DegenerateApex,
                 ..
             }
             | Self::Procedural => ErrorKind::Unsupported,
@@ -307,6 +314,10 @@ impl GapError {
                 ..
             } => "gap_precision",
             Self::Undecided {
+                why: Short::DegenerateApex,
+                ..
+            } => "gap_degenerate_apex",
+            Self::Undecided {
                 why: Short::Defect(_),
                 ..
             } => "gap_defect",
@@ -325,6 +336,7 @@ impl fmt::Display for GapError {
                     Short::Exhausted(_) => "the budget ran out",
                     Short::Stopped => "it was stopped",
                     Short::Precision => "floating point cannot cut finer",
+                    Short::DegenerateApex => "a collapsed side's normal has no proved limit",
                     Short::Defect(reason) => reason,
                 };
                 write!(
@@ -364,7 +376,16 @@ fn jets3(p: Point3<Ivl>, d1: Vec3<Ivl>, d2: Vec3<Ivl>) -> [Jet2; 3] {
 trait Field {
     type Mark: Copy;
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, Self::Mark), Short>;
-    fn over(&self, a: (f64, Self::Mark), b: (f64, Self::Mark)) -> f64;
+    /// An upper bound on `d` over the piece `[a, b]` (infinite where none is proved), or
+    /// why the field cannot bound it: a field whose bound does work of its own charges
+    /// `budget` and polls `stop`.
+    fn over(
+        &self,
+        a: (f64, Self::Mark),
+        b: (f64, Self::Mark),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Short>;
     /// As [`Field::at`] at `t` strictly between the evaluated points `a` and `b`, whose
     /// marks a field with a search of its own at a point may start that search from.
     fn between(
@@ -460,11 +481,16 @@ fn search_from<F: Field, C: AsRef<[f64]>>(
             marks.push((t, m));
         }
         for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
-            heap.push(Piece {
-                upper: field.over(a, b),
-                a,
-                b,
-            });
+            let upper = field
+                .over(a, b, budget, stop)
+                .map_err(|why| GapError::Undecided {
+                    reached: Bracket {
+                        lower: lower.0,
+                        upper: f64::INFINITY,
+                    },
+                    why,
+                })?;
+            heap.push(Piece { upper, a, b });
         }
     }
     loop {
@@ -503,7 +529,7 @@ fn search_from<F: Field, C: AsRef<[f64]>>(
         }
         upper_pts = upper_pts.max(bm.upper);
         for (x, y) in [(p.a, (m, mark)), ((m, mark), p.b)] {
-            let upper = field.over(x, y);
+            let upper = field.over(x, y, budget, stop).map_err(undecided)?;
             if upper > lower.0 {
                 heap.push(Piece { upper, a: x, b: y });
             }
@@ -973,7 +999,14 @@ impl Field for ToSurface<'_> {
         Ok((bracket_of(&self.kind.dist(&self.src.loc(Ivl::from(t)))), ()))
     }
 
-    fn over(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl ToSurface<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
         let h = b - a;
         let d = |t: Ivl| self.kind.dist(&self.src.loc(t));
         match (d(Ivl::from(a)), d(Ivl::from(b)), d(Ivl::new(a, b))) {
@@ -1461,7 +1494,14 @@ impl Field for PcurveField<'_> {
         ))
     }
 
-    fn over(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
+    fn over(&self, a: (f64, Ivl), b: (f64, Ivl), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl PcurveField<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
         let i = Ivl::new(a, b);
         if let Some(lift) = &self.lift {
             let bound = round_up(vector_bound(lift.jets(i), (ga, gb), b - a) + lift.pad);
@@ -1726,7 +1766,14 @@ impl Field for Nearest<'_> {
 
     /// `-` a lower bound on `d` over the piece: the chord bound on `q = d^2` from below,
     /// `min q >= min(q(a), q(b)) - h^2/8 sup |q''|`, and the box's distance, the larger.
-    fn over(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
+    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl Nearest<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
         let h = b - a;
         let (qi, di) = self.q(Ivl::new(a, b));
         let ends = self.q(Ivl::from(a)).0.f.lo.min(self.q(Ivl::from(b)).0.f.lo);
@@ -1986,7 +2033,14 @@ impl Field for CurveCurve<'_> {
 
     /// The smallest of three correspondences' bounds: `s` linear between the ends'
     /// nearest parameters (where `b` has no knot between them), and `s` held at either.
-    fn over(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> f64 {
+    fn over(&self, a: (f64, f64), b: (f64, f64), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+        Ok(self.piece(a, b))
+    }
+}
+
+impl CurveCurve<'_> {
+    /// [`Field::over`]'s bound, which does no work to charge.
+    fn piece(&self, (ta, sa): (f64, f64), (tb, sb): (f64, f64)) -> f64 {
         let h = tb - ta;
         let aj = self.a.jet_over::<Ivl, 2>(Ivl::new(ta, tb), Approach::Above);
         let a = jets3(aj.point, aj.d[0], aj.d[1]);

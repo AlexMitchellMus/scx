@@ -26,7 +26,7 @@ use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, triangulate};
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Corners, Held, Lines, Points, Rules, SLACK, curved_face, folds, gather, refine,
+    Corners, Held, Lines, Points, Rules, SLACK, Split, curved_face, folds, gather, refine,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
@@ -569,21 +569,28 @@ fn rounds<T>(
     }
 }
 
-/// The wireframe segments named in `splits` (mesh index pairs, emptied), each to be cut at its
-/// middle parameter.
-fn halves(wire: &Mesh, splits: &mut Vec<[u32; 2]>) -> Vec<Cut> {
-    splits.sort_unstable();
-    splits.dedup();
+/// The wireframe segments named in `splits` (emptied), each cut at its fraction: the first
+/// asked of a segment, read the way its polyline runs.
+fn halves(wire: &Mesh, splits: &mut Vec<Split>) -> Vec<Cut> {
+    let key = |s: &Split| (s.ends[0].min(s.ends[1]), s.ends[0].max(s.ends[1]));
+    splits.sort_by_key(key);
+    splits.dedup_by_key(|s| key(s));
     let mut cuts = Vec::with_capacity(splits.len());
     for (line, l) in wire.edges.iter().enumerate() {
         for (segment, w) in l.points.windows(2).enumerate() {
             if let [p, q] = *w
-                && splits.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                && let Ok(k) = splits.binary_search_by_key(&(p.min(q), p.max(q)), key)
+                && let Some(split) = splits.get(k)
             {
+                let at = if split.ends == [p, q] {
+                    split.at
+                } else {
+                    1.0 - split.at
+                };
                 cuts.push(Cut {
                     line,
                     segment,
-                    at: 0.5,
+                    at,
                     vertex: None,
                 });
             }
