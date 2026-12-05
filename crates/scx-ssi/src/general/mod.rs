@@ -285,7 +285,7 @@ fn traced_here(
 ) -> Result<Traced, SsiError> {
     // NURBS against NURBS is marched in one order of the operands, so that either order
     // gives the same bits; the field path is symmetric by its own choice of side.
-    let swap = field::field_side([a, b], [ae, be]).is_none() && key(b, be) < key(a, ae);
+    let swap = field::field_side([a, b], [ae, be], 0.0).is_none() && key(b, be) < key(a, ae);
     let [acc_a, acc_b] = acc;
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc_b, acc_a])

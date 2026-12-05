@@ -147,6 +147,7 @@
 //! zero-width piece along the edge where they abut (the field side's extent grown by the
 //! uv distance its derivative bound gives the coincidence, then clamped back into it).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -330,8 +331,15 @@ pub(super) fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
 
 /// The field side and its form: of the sides with an implicit form, the one whose field
 /// has the least degree (`k` times the other side's degrees); on a tie the form of least
-/// degree `k`, then the first. `None` when neither side has a form.
-pub(crate) fn field_side(s: [&Surface; 2], e: [&Extent2d; 2]) -> Option<(usize, Implicit)> {
+/// degree `k`, then the side whose partner, the net side, has the smaller box (its longest
+/// side), so the choice depends on the pair, not on the order of the operands (row PF1148);
+/// on boxes whose sizes are within `zone` of each other, the first. `None` when neither side
+/// has a form (whatever `zone`).
+pub(crate) fn field_side(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    zone: f64,
+) -> Option<(usize, Implicit)> {
     let [a, b] = s;
     let [ae, be] = e;
     let cost = |form: Option<Implicit>, other: &Surface, ext: &Extent2d| {
@@ -343,15 +351,26 @@ pub(crate) fn field_side(s: [&Surface; 2], e: [&Extent2d; 2]) -> Option<(usize, 
         })
     };
     match (cost(Implicit::of(a), b, be), cost(Implicit::of(b), a, ae)) {
-        (Some((x, f)), Some((y, g))) => Some(if (y, g.degree()) < (x, f.degree()) {
-            (1, g)
-        } else {
-            (0, f)
-        }),
+        (Some((x, f)), Some((y, g))) => {
+            let order = (y, g.degree()).cmp(&(x, f.degree()));
+            let second = order == Ordering::Less
+                || (order == Ordering::Equal && net_before((a, ae), (b, be), zone));
+            Some(if second { (1, g) } else { (0, f) })
+        }
         (Some((_, f)), None) => Some((0, f)),
         (None, Some((_, g))) => Some((1, g)),
         (None, None) => None,
     }
+}
+
+/// Whether `a` is the better net side than `b`, on a tie of the field's cost: the side of
+/// the smaller box (its longest side, a side with no box the larger). Sizes within `zone`
+/// of each other keep the operands' order (`b` the net side): two equal cylinders, say,
+/// whose boxes differ only by rounding, where neither side is the better net.
+fn net_before((a, ae): (&Surface, &Extent2d), (b, be): (&Surface, &Extent2d), zone: f64) -> bool {
+    let size = |s: &Surface, e: &Extent2d| s.box_over(*e).map_or(f64::INFINITY, |x| x.max_length());
+    let (x, y) = (size(a, ae), size(b, be));
+    y - x > zone
 }
 
 // ---------------------------------------------------------------------------------------
@@ -446,7 +465,11 @@ enum PieceOut {
 
 /// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
 /// the trace has taken [`SHARE`] squares and the piece looks like one
-/// ([`valley::likely`]), else when the trace refuses. The floors are proved by themselves
+/// ([`valley::likely`]), else when the trace refuses. A piece whose trace has met a proved
+/// saddle of the field by then (a square it splits or takes as a node whose Hessian is
+/// indefinite, where branches cross) is no tangency there: its floors would take a crossing
+/// pair for one contact, off the branches by the band's width, so it is traced on (row
+/// `PF1148`: a sliver piece beside a knot through a crossing node). The floors are proved by themselves
 /// (`valley`'s docs), so they answer the piece whatever the trace would have come to: two
 /// crossings it might have followed to their ends are then one contact, the surfaces being
 /// within the tolerance between them. Where they are not proved, the trace goes on from
@@ -464,7 +487,8 @@ fn trace_or_floors<'a>(
     let floors = |budget: &mut Budget| {
         valley::piece(&cell.uv, &cell.g, wk, &margins(), budget, stop).map_err(Halt::Rule)
     };
-    let tried = paused && valley::likely(&cell.g, wk, cell.rules.b.coincident);
+    let tried =
+        paused && !trace.met_saddle() && valley::likely(&cell.g, wk, cell.rules.b.coincident);
     if tried && let Some(f) = floors(budget)? {
         return Ok(PieceOut::Floors(f));
     }
@@ -2790,7 +2814,8 @@ pub(crate) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
-    let Some((f, form)) = field_side(surfaces, extents) else {
+    let tol = found.tolerance();
+    let Some((f, form)) = field_side(surfaces, extents, tol) else {
         return Ok(None);
     };
     let nside = 1 - f;
@@ -2800,7 +2825,6 @@ pub(crate) fn trace(
     } else {
         (sb, sa, eb, ea)
     };
-    let tol = found.tolerance();
     if coincide::routed([ns, fs], ne, &form, tol, budget, stop)?
         && let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)?
     {
