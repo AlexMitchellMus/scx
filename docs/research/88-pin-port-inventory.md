@@ -37228,6 +37228,7 @@ Branch `area-offset-gaps13-2`. Ruled 12-05 (coordinator): fix at the source, in 
 - **Ledger.** No pin function: the pin keeps the faces apart, so there is no pin code to map; this is scx's own
   merge.
 - sampled: none. retries: none (a loop rewrite chosen from the topology, no refusal caught). solidcore bugs: none.
+- slow-downs: none (case-cost 980 cases 4543.5 -> 4543.6 Ginstr, no case over 1.2x, no status change).
 
 ## offset-gaps port slice 16 as built (2026-12-05): the bridge decided first, and a concave round bridged (PF771, part 3)
 
@@ -37258,3 +37259,4 @@ Branch `area-offset-gaps13-3` (offset-gaps13), on slice 15.
   unchanged; the concave case is new (0.12 G, refused before).
 - **Ledger.** No pin function moved (the pin's `reach::opening` rows already map to `shell_bridged`).
 - sampled: none. retries: none added; one removed (PF1221 G4). solidcore bugs: none.
+- slow-downs: none (the shell_open_smooth tests per test above; case-cost 980 cases 4543.9 -> 4543.6 Ginstr, no case over 1.2x, no status change, so no corpus case changes route).
