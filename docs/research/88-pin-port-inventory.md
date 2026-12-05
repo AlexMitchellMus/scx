@@ -28442,3 +28442,33 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+
+## io port slice 24 as built
+
+- **Before.** A B-spline surface whose first and last control lines along one parameter lie within the file's accuracy of each other, but not exactly, read as an open surface. A face on it with a seam (the line at the knots' start used both ways) waited for a pcurve fit (`Waits::PcurveFit`): its seam's two uses fell on two ends that are not one.
+- **Now.** `geom::closed_within` (the pin's `topology::closed_within`) closes it. The two end lines become their mean, in homogeneous form, before the surface's periods are proved.
+  - **When.** Only where:
+    - the lines meet along one parameter alone;
+    - their gap is above zero and at most the accuracy;
+    - the surface is wider than ten times the accuracy across that parameter (the pin's rule);
+    - the move is within the accuracy. The move is half the gap, plus half the end weights' difference times the net's size over its least weight.
+    A surface already closed to rounding keeps its own net.
+  - **Record.** The move is the face's `Note::Recognized` deviation and `Recognition` record, the surface built on being not exactly the one the file wrote. Where a quadric is then recognised, the two bounds add.
+  - **Departure.** The pin closes only surfaces written clamped. scx clamps every written surface first (`nurbs`), so an unclamped one whose clamped ends meet within the accuracy is closed too. Its clamped end lines are the surface's ends, the same case.
+- **Tests (added).**
+  - `geom::tests::a_spline_surface_whose_ends_meet_within_the_accuracy_is_closed` (pin `a_spline_surface_whose_ends_meet_within_the_tolerance_is_closed`): a square degree-1 tube whose last row is 1e-5 off its first, in an accuracy of 1e-3.
+    - Closed with period 4 in u, none in v; both rows equal their mean; moved by 5e-6.
+    - One closed exactly keeps its period with no move; one 1e-2 apart and one whose end weights differ (2 against 1) stay open.
+  - `tp_step::a_spline_side_whose_ends_meet_within_the_accuracy_is_closed`: that tube's side with a seam and two plane caps, as a solid in a file of 1e-3, its columns 0 and 1e-4 apart.
+    - The near one builds with the exact one's counts and findings (the degree-1 corners' crease, `Sampled`, in both), a `Recognized` note of 5e-5, and a volume within the side's area times that of the exact one's 500.
+    - It waited (`PcurveFit`) before.
+  - `tp_step::a_wavy_spline_prism_with_its_seam_gets_no_other` (pin, same name): a prism on a closed quintic through 121 points of a wavy outline, its side's seam in the loop.
+    - Built with no findings and no seam added: counts [2, 2, 3, 3, 2] and volume 5 times the cap's area (exact Gauss) to 1e-9.
+    - It already read; the test ports the pin's.
+  - `tp_step::a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads` (from pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`): a tetrahedron with one face a degree-1 spline whose apex side is 2e-4 off its vertex, in a file of 1e-3.
+    - Built, the spline recognised as its plane (one `Recognized` note under 1e-12), counts [4, 6, 4], volume 1000/6 to 1e-9.
+    - It already read; scx recognises the plane instead of making the pole exact (`topology::poles_within` stays partial).
+- **Ledger.** `topology::closed_within` moves to ported (target `scx_step::geom::closed_within`).
+- **Cost.** One pass over the control net per written B-spline surface (box, three lines each way). Where it closes, one net rebuild. Closure proof as before.
+- **Sampled.** None. The bound is the convex-hull bound on the move, exact.
+- **Solidcore bugs.** None.
