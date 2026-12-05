@@ -24376,6 +24376,57 @@ removed.
 
 **Sampled.** No new site. **Solidcore bugs:** none.
 
+## boolean port slice 12 as built (12-05): a proved dip ends a section at its tangent point (#18064 witness); a NURBS sphere's sections
+
+**Mapping.** `solidcore::intersect::curve_class::witness` (`tangency_point`, `carrier`,
+`meet`, `line_circle`, `on_stretch`, `stretch_points`, `analytic`, `finite`, `wrap`,
+`z_tolerance`) -> `scx_boolean::faceface::spread_end` and the `Spread` it returns, with the
+spread recorded on the merged point in `faceface::stage`; the lying-span touch rule
+(`touch_end`) now also drops a kept piece.
+
+**Pin route.** A face/face curve that approaches a boundary edge without crossing it and ends
+at the edge's end vertex touches the edge there, but the curve classifier's band sees a range.
+The pin's witness intersects the other face's surface with the edge's other faces in closed
+form (lines and circles only) and, when every point of that on the range's stretch is the end
+vertex, takes the range for the one contact there (WR-647 part A, #18064).
+
+**As built.** scx met the same case as the typed refusal `TouchSpread`: a kept section piece
+open at an end in the dip of an edge beside a tangent merged point (04 11-30, waiting on merged
+points that record a spread, 60 §3.1). Now `spread_end` proves the dip: the edge's whole
+stretch from the point to the foot of the open end within the coincidence (plus the point's
+gap) of the other side's surface, by `curve_surface_gap` (certified; NURBS surfaces too, where
+the pin's witness needs analytic ones). Proved, the dip is a touch by the depth rule, so the
+piece ends at the tangent point and the point records the distance to the open end as its gap
+(the vertex made there records it as its accuracy). Unproved, it stays `TouchSpread`. The span
+of the dipping edge on the other face, open at one end and at the tangent point at the other,
+is the same touch from the edge's side and is dropped whether it runs along the face's boundary
+(as before) or inside it (it was `Defect(LooseSpan)`). No width cap: the proof bounds the dip.
+
+**Result changes.** Pin cases that were refused now build, valid, with their closed-form
+volumes: #18064's insert joined into its bin at both control points, the slender cone wall
+(slope 0.01) cut 0.3 to 0.03 of the zone inside its rim, and the ball-ended hole lifted a hair
+past the touch (d 1e-10 to 1e-9). The four sphere-and-box edge placements in `api_cases`
+stay `TouchSpread` (their dips are not proved). The count files are unchanged.
+
+**Cost.** `curve_surface_gap` runs only where the answer was `TouchSpread`; no path that
+succeeded before does more work.
+
+**Tests.** Added: `scx-make insert_tangent_floor::an_insert_whose_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin`
+and `an_insert_whose_flatter_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin`
+(the pin's #18064 tests: valid, the closed-form volume to 1e-9; one edge and vertex more than
+the pin's counts, where the insert's own subtraction ends its top/side curve 0.004 short of the
+floor corner within 2e-8), and `section_nurbs::a_plane_through_a_nurbs_sphere_cuts_its_circle`
+(a sphere held as NURBS cut by three level planes and a tilted one: valid one-face sheets,
+every edge within 8e-8 of the truth circle). Changed: `revolve_sheet_tp::a_cut_at_the_rim_of_a_cone_wall_at_any_slope_leaves_its_volume`
+and `a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch` expect the
+former `TouchSpread` placements to build with the volume (the ball's lifts within
+`16 pi d` of the touch's). None removed.
+
+**Ledger.** The ten `curve_class::witness` partial rows move to replaced.
+
+**Sampled.** No new site (the midpoint read stays a prefilter; acceptance is the certified
+gap). **Solidcore bugs:** none.
+
 ## record-small port slice 10 as built (12-05): a loop's reach along a direction, and simple loops
 
 **Order change.** The coordinator moved the taper rows (PF866, `wall_of`, `wall_distance`, `drafted_extrusion`, `recertify_wall`, `missing_knots`) to the offset builder (`area-offset-6`). Nothing of them was written here.
