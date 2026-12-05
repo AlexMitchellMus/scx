@@ -23,6 +23,8 @@
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
+//! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
+//! | line on a procedural revolution of a line (the generator turned: a hyperboloid's or cone's ruling) | [`Line2`]: `u` fixed, `v` affine in `t` (row PF1135) |
 //!
 //! A circle is tried as a parallel or a meridian when its axis and centre are within
 //! `1e-6` (relative) of that configuration, an ellipse on a cylinder as a section when its
@@ -67,13 +69,14 @@ use scx_num::frame::{Frame2, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::chart_check::{Verdict, certify};
 use crate::common::Axes;
 use crate::invert::Closest;
-use crate::{Cone, Plane, Pole, Surface};
+use crate::procedural::TURN;
+use crate::{Cone, Definition, Generator, Plane, Pole, Procedural, Revolution, Surface};
 
 /// The parameters the lifting check samples, ends included.
 const SAMPLES: usize = 9;
@@ -466,6 +469,15 @@ pub fn pcurve_standing(
     // curve through the definition; otherwise no closed form, as before.
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface)
         && let Some(pc) = iso_line(c, s.net(), points[0], over, tol)
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
+    // A rim or a turned generator line on a procedural revolution (row PF1135): the closed
+    // forms of [`on_revolution`], when they lift onto the curve; otherwise no closed form, as
+    // before.
+    if let Surface::Procedural(s) = surface
+        && let Some(pc) = on_revolution(curve, s, &points, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -1474,6 +1486,151 @@ fn parallel(
     let start = place(alpha, s, over.min(), arcs, window);
     let line = AngleLine2::new(arcs, AngleAxis::U, start, s, v_of(h, rho), 0.0).ok()?;
     Some(Curve2::AngleLine(line))
+}
+
+/// A circle or line on a procedural revolution in closed form (row PF1135); `None` for
+/// any other curve or surface, and where the curve is not of these. The caller's lifting
+/// check decides.
+///
+/// - A circle about the axis (a rim) is a [`parallel`] at the generator's `v` that turns to
+///   it: an [`AngleLine2`] in `u`, whose arc map is the revolution's turn parameter, so one
+///   pcurve covers any part of the turn (no quarter-arc pieces). The angle is measured from
+///   the radial direction of the generator's point at that `v`, where `u` is 0 (a skew
+///   generator's points start at different azimuths).
+/// - A line on a revolution of a line (a hyperboloid's or cone's ruling, the generator
+///   turned) is a [`Line2`] at fixed `u`, `v` affine in `t`: [`turned_generator`].
+fn on_revolution(
+    curve: &Curve,
+    s: &Procedural,
+    points: &[Point3; SAMPLES],
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let Definition::Revolution(r) = s.definition() else {
+        return None;
+    };
+    let window = s.domain().u;
+    match curve {
+        Curve::Circle(c) => {
+            let (o, z) = (r.origin(), r.axis().as_vec());
+            let h = (c.frame().origin() - o).dot(z);
+            let rho = c.radius().mm();
+            rim_params(r, h, rho).into_iter().flatten().find_map(|v| {
+                // The generator's point at `v` is the surface's at `u = 0`.
+                let w = s.point(Point2::new(0.0, v)) - o;
+                let rg = w - z * w.dot(z);
+                if (w.dot(z) - h).abs() > tol || (rg.length() - rho).abs() > tol {
+                    return None;
+                }
+                let x = rg.normalized()?.as_vec();
+                let axes = Axes {
+                    o,
+                    x,
+                    y: z.cross(x),
+                    z,
+                };
+                parallel(c, &axes, over, TURN, window, |_, _| v, NEAR)
+            })
+        }
+        Curve::Line(l) => turned_generator(l, r, points, window),
+        _ => None,
+    }
+}
+
+/// The generator parameters a rim at height `h` and radius `rho` about the axis may be at:
+/// the range's ends (a revolved sheet's rims), and for a line generator the exact roots
+/// (a rim cut across the face): the height's root for a generator steeper than it is wide,
+/// else the radius's two roots. A conic's or NURBS generator's rims inside the range have
+/// no closed root here.
+fn rim_params(r: &Revolution, h: f64, rho: f64) -> [Option<f64>; 4] {
+    let range = r.range();
+    let mut out = [Some(range.min()), Some(range.max()), None, None];
+    let Generator::Line {
+        origin: g,
+        direction: d,
+    } = r.generator()
+    else {
+        return out;
+    };
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    let w0 = g - o;
+    let (dz, dr) = (d.dot(z), d - z * d.dot(z));
+    if dr.length() <= dz.abs() {
+        out[2] = Some((h - w0.dot(z)) / dz);
+    } else {
+        // |r0 + dr v|^2 = rho^2.
+        let r0 = w0 - z * w0.dot(z);
+        let (a, b, c) = (
+            dr.length_squared(),
+            r0.dot(dr),
+            r0.length_squared() - rho * rho,
+        );
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let q = disc.sqrt();
+            out[2] = Some((-b - q) / a);
+            out[3] = Some((-b + q) / a);
+        }
+    }
+    out
+}
+
+/// A line on a revolution of a line, at fixed `u`: the generator `G + D v` turned by the
+/// angle that takes it onto the line, `v` affine in `t`. The angle is the azimuth from
+/// `D`'s part square to the axis to the line direction's (or half a turn more, where the
+/// line runs against the generator), or, for a generator steeper than it is wide, the
+/// azimuth from the generator's point to the line's at the same height, at the sample
+/// farthest from the axis (as [`ruling`] reads a cone's). Of the candidates, the one whose
+/// line turned back lies nearest the generator is kept; the lifting check decides.
+fn turned_generator(
+    l: &scx_curve::Line,
+    r: &Revolution,
+    points: &[Point3; SAMPLES],
+    window: ParamDomain,
+) -> Option<Curve2> {
+    let Generator::Line {
+        origin: g,
+        direction: d,
+    } = r.generator()
+    else {
+        return None;
+    };
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    let radial = |w: Vec3| w - z * w.dot(z);
+    let azimuth = |a: Vec3, b: Vec3| fmath::atan2(z.dot(a.cross(b)), a.dot(b));
+    let (dz, dr) = (d.dot(z), radial(d));
+    let e = l.direction();
+    let phis = if dr.length() >= dz.abs() {
+        let phi = azimuth(dr, radial(e));
+        [phi, phi + PI]
+    } else {
+        let p = points
+            .iter()
+            .copied()
+            .max_by(|a, b| radial(*a - o).length().total_cmp(&radial(*b - o).length()))?;
+        let v = (p - g).dot(z) / dz;
+        let phi = azimuth(radial(g + d * v - o), radial(p - o));
+        [phi, phi]
+    };
+    let dd = d.length_squared();
+    phis.into_iter()
+        .map(|phi| {
+            let u = in_window(TURN.parameter(phi), window);
+            // Turned back by `u`, as the surface turns forward (`TURN`'s cosine and sine).
+            let (c, s) = TURN.trig::<0>(u, Approach::Above).value;
+            let back = |w: Vec3| {
+                let rw = radial(w);
+                w + rw * (c - 1.0) - z.cross(rw) * s
+            };
+            let q = o + back(l.origin() - o);
+            let v0 = (q - g).dot(d) / dd;
+            let rate = back(e).dot(d) / dd;
+            let miss = (q - (g + d * v0)).length() + (back(e) - d * rate).length();
+            (u, v0, rate, miss)
+        })
+        .min_by(|a, b| a.3.total_cmp(&b.3))
+        .and_then(|(u, v0, rate, _)| Line2::new(Point2::new(u, v0), Vec2::new(0.0, rate)).ok())
+        .map(Curve2::Line)
 }
 
 /// A plane's oblique section of a cylinder (an ellipse whose centre is on the axis): `u` the
@@ -2720,5 +2877,155 @@ mod tests {
         let axis = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
         let e = pcurve_of_projection(&axis, &tiny, span(0.0, 1.0), r, within).unwrap_err();
         assert_eq!(e.name(), "pcurve_no_closed_form", "{e}");
+    }
+
+    // ---- row PF1135: rims and turned generator lines on a procedural revolution
+
+    /// A skew line about a tilted axis (a hyperboloid of one sheet), as procedural's tests.
+    fn hyperboloid() -> Surface {
+        let r = crate::Revolution::new(
+            &Curve::Line(
+                scx_curve::Line::through(Point3::new(1.0, 2.0, 3.0), Point3::new(-1.0, 5.0, 4.0))
+                    .unwrap(),
+            ),
+            span(-0.5, 2.0),
+            Point3::new(0.5, 0.25, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        )
+        .unwrap();
+        Surface::Procedural(crate::Procedural::new(r).unwrap().into())
+    }
+
+    fn revolution(s: &Surface) -> &crate::Revolution {
+        let Surface::Procedural(p) = s else {
+            unreachable!()
+        };
+        let crate::Definition::Revolution(r) = p.definition() else {
+            unreachable!()
+        };
+        r
+    }
+
+    /// The rim of `s` through its point at `(0, v)`, its frame's `x` at angle `start` from
+    /// the generator's radial direction and its turn `sense` about the axis.
+    fn rim(s: &Surface, v: f64, start: f64, sense: Sense) -> Curve {
+        let r = revolution(s);
+        let (o, z) = (r.origin(), r.axis().as_vec());
+        let w = s.point(Point2::new(0.0, v)) - o;
+        let h = w.dot(z);
+        let rg = w - z * h;
+        let x0 = rg.normalized().unwrap().as_vec();
+        let y0 = z.cross(x0);
+        let x = x0 * start.cos() + y0 * start.sin();
+        let fz = match sense {
+            Sense::Forward => z,
+            Sense::Reversed => -z,
+        };
+        let f = Frame::new(o + z * h, fz, x).unwrap();
+        Curve::Circle(Circle::new(f, mm(rg.length()), Sense::Forward).unwrap())
+    }
+
+    #[test]
+    fn a_rim_of_a_revolution_is_an_angle_line_over_any_part_of_the_turn() {
+        let s = hyperboloid();
+        // The range's ends (a revolved sheet's rims) and a rim cut inside it.
+        for v in [-0.5, 2.0, 0.7] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for start in [0.0, 1.1, -2.5] {
+                    let c = rim(&s, v, start, sense);
+                    for over in [
+                        span(0.0, TAU),
+                        span(0.3, 2.0),
+                        span(-1.0, 4.0),
+                        span(5.0, 7.5),
+                    ] {
+                        let pc = exact(&c, &s, over, 10.0);
+                        assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+                        let u0 = pc.point(over.min()).x;
+                        // In the window, to the seam's rounding (as a cylinder's parallel).
+                        assert!((-1e-12..=1.0).contains(&u0), "window: {u0}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_turned_generator_line_of_a_revolution_is_a_line_at_fixed_u() {
+        let s = hyperboloid();
+        for u in [0.0, 0.13, 0.5, 0.97] {
+            for (v0, v1) in [(-0.5, 2.0), (1.5, 0.1), (0.2, 0.25)] {
+                let (a, b) = (s.point(Point2::new(u, v0)), s.point(Point2::new(u, v1)));
+                let l = Curve::Line(scx_curve::Line::through(a, b).unwrap());
+                let pc = exact(&l, &s, span(0.0, 1.0), 10.0);
+                let Curve2::Line(pl) = pc else {
+                    panic!("{pc:?}")
+                };
+                assert_eq!(pl.direction().x, 0.0);
+                // At u, or a whole turn aside at the seam's rounding.
+                let off = pl.origin().x - u;
+                assert!((off - off.round()).abs() <= 1e-12, "{u}: {pl:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_steep_generator_turned_reads_its_angle_from_the_height() {
+        // A line much steeper than it is wide about z (a narrow cone's ruling, apex off the
+        // range), and a generator square to the axis (a flat ring).
+        let gens = [
+            (Point3::new(1.0, 0.0, 0.0), Point3::new(1.2, 0.3, 5.0)),
+            (Point3::new(1.0, 0.5, 0.0), Point3::new(3.0, 0.5, 0.0)),
+        ];
+        for (p, q) in gens {
+            let g = Curve::Line(scx_curve::Line::through(p, q).unwrap());
+            let r = crate::Revolution::new(&g, span(0.0, 1.0), Point3::ORIGIN, Vec3::Z).unwrap();
+            let s = Surface::Procedural(crate::Procedural::new(r).unwrap().into());
+            for u in [0.2, 0.75] {
+                let (a, b) = (s.point(Point2::new(u, 0.9)), s.point(Point2::new(u, 0.1)));
+                let l = Curve::Line(scx_curve::Line::through(a, b).unwrap());
+                assert!(matches!(exact(&l, &s, span(0.0, 1.0), 5.0), Curve2::Line(_)));
+            }
+            for v in [0.0, 1.0, 0.4] {
+                let c = rim(&s, v, 0.4, Sense::Forward);
+                let pc = exact(&c, &s, span(0.0, TAU), 5.0);
+                assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ellipse_generators_rims_are_angle_lines_at_its_ends() {
+        // A quarter ellipse in the xz half-plane about z: rims at its two ends.
+        let f = Frame::new(Point3::new(3.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let e = Curve::Ellipse(scx_curve::Ellipse::new(f, mm(1.0), mm(2.0), Sense::Forward).unwrap());
+        let r = crate::Revolution::new(&e, span(0.0, FRAC_PI_2), Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(crate::Procedural::new(r).unwrap().into());
+        for v in [0.0, 0.25] {
+            let c = rim(&s, v, 0.0, Sense::Forward);
+            let pc = exact(&c, &s, span(0.5, 6.0), 5.0);
+            assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+        }
+    }
+
+    #[test]
+    fn curves_off_a_revolution_have_no_closed_form() {
+        let s = hyperboloid();
+        // A circle about the axis off the surface, and a line through two surface points
+        // at different u (a chord, not a ruling).
+        let r = revolution(&s);
+        let (o, z) = (r.origin(), r.axis().as_vec());
+        let f = Frame::new(o + z * 3.0, z, z.cross(Vec3::X)).unwrap();
+        let off = Curve::Circle(Circle::new(f, mm(0.5), Sense::Forward).unwrap());
+        let chord = Curve::Line(
+            scx_curve::Line::through(
+                s.point(Point2::new(0.1, 0.0)),
+                s.point(Point2::new(0.4, 1.0)),
+            )
+            .unwrap(),
+        );
+        for c in [off, chord] {
+            assert!(pcurve_of(&c, &s, span(0.0, 1.0), res(1e-9)).is_err());
+        }
     }
 }
