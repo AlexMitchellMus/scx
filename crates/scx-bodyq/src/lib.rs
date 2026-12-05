@@ -182,9 +182,9 @@ pub use joint::{
     leaving, pose_moved, turn_at,
 };
 pub use measure::{
-    ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT, SquareFaceLevel,
-    classify_with_normals, distance_across_surface, edge_points, face_normal_at, face_plane_normal,
-    face_square_level, levels_along, material_sides_at,
+    AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
+    SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
+    face_normal_at, face_plane_normal, face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
