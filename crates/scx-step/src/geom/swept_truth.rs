@@ -32,10 +32,10 @@ use scx_p21::part42::geom;
 use scx_p21::part42::read::Reader;
 use scx_p21::units::Units;
 use scx_p21::{Exchange, parse};
-use scx_surface::{ProceduralError, Surface, SurfaceError};
+use scx_surface::{OffsetError, ProceduralError, Surface, SurfaceError};
 
 use super::swept::{extrusion, revolution};
-use super::{NotMade, Recognize, surface};
+use super::{NotMade, Recognize, cornered};
 use crate::{GeomCause, Waits};
 
 const MM: Units = Units { len: 1.0, ang: 1.0 };
@@ -183,9 +183,18 @@ fn made(
     s: &geom::Surface,
     procedural: Option<&Extent3d>,
 ) -> Result<(Surface, Option<Length>), NotMade> {
+    made_within(s, procedural, ACC)
+}
+
+/// [`made`] at the accuracy `acc`.
+fn made_within(
+    s: &geom::Surface,
+    procedural: Option<&Extent3d>,
+    acc: f64,
+) -> Result<(Surface, Option<Length>), NotMade> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut rec = Recognize {
-        accuracy: Accuracy::new(Length::from_mm(ACC)).unwrap(),
+        accuracy: Accuracy::new(Length::from_mm(acc)).unwrap(),
         budget: &mut budget,
         stop: &stop,
     };
@@ -196,7 +205,7 @@ fn made(
         geom::Surface::Extrusion { profile, vector } => {
             extrusion(profile, vector, &mut rec, procedural)
         }
-        other => surface(other, &mut rec),
+        other => cornered(other, &mut rec, &[], procedural),
     }
 }
 
@@ -840,4 +849,96 @@ fn an_ellipse_extruded_askew_is_its_exact_extrusion() {
         },
         1e-9,
     );
+}
+
+/// The pin's `offset_of_a_spline_is_its_certified_offset`, its sweep: an `OFFSET_SURFACE` of
+/// the ellipse (9 by 4) extruded along z is the certified offset of the extrusion's exact net
+/// over the box the face needs, grown by the distance (io5 slice 2, the pin's `swept::offset`
+/// of the spline `map_surface_in` reads the sweep as). Out along STEP's normal `G' x A` by
+/// the pin's 2.5, and in by 1.5, every point `S + d N` of the standard over the pin's
+/// parameters lies on it within the file's accuracy (the pin's `1e-6`), with that normal;
+/// with no box it waits for one, as the extrusion does.
+///
+/// The pin's other distance, 2.5 in, passes the centre of curvature at the ends of the major
+/// axis (radius `4^2 / 9 = 16 / 9`, inside the pin's parameters at `u = 0`), so the offset
+/// folds there: it is refused as self-intersecting, where the pin builds it
+/// (`bug:step-offset-past-curvature`).
+#[test]
+fn an_offset_of_an_extruded_ellipse_is_its_certified_offset() {
+    const TOL: f64 = 1e-6;
+    let file = |d: f64| {
+        let mut w = W::default();
+        let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let e = w.add(format!("ELLIPSE('',#{place},9.,4.)"));
+        let ex = w.extruded(e, Vec3::Z, 1.0);
+        let id = w.offset(ex, d);
+        w.read(id, MM)
+    };
+    let bx = box_around(Point3::new(0.0, 0.0, 2.0), 13.0);
+    assert!(matches!(
+        made_within(&file(-2.5), Some(&bx), TOL),
+        Err(NotMade::Bad(GeomCause::Offset(OffsetError::Definition(
+            ProceduralError::SelfIntersecting { .. }
+        ))))
+    ));
+    for d in [2.5, -1.5] {
+        let read = file(d);
+        assert_eq!(
+            made_within(&read, None, TOL),
+            Err(NotMade::Waits(Waits::Extrusion))
+        );
+        let pts: Vec<(Point3, Vec3)> = (0..=8)
+            .flat_map(|i| (0..=8).map(move |j| (f64::from(i), f64::from(j))))
+            .map(|(i, j)| {
+                let (u, v) = (-1.0 + 3.0 * i / 8.0, 4.0 * j / 8.0);
+                let (sn, cs) = fmath::sin_cos(u);
+                let n = Vec3::new(-9.0 * sn, 4.0 * cs, 0.0).cross(Vec3::Z);
+                let q = Point3::new(9.0 * cs, 4.0 * sn, v);
+                (q + n * (d / n.length()), n)
+            })
+            .collect();
+        let bx = Extent3d::hull(pts.iter().map(|&(p, _)| p)).unwrap();
+        let (s, dev) = made_within(&read, Some(&bx), TOL).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(kind(&s), "nurbs", "{d}");
+        assert!(dev.is_some_and(|b| b.mm() <= TOL), "{d}: {dev:?}");
+        for &(p, n) in &pts {
+            on(&s, p, n, TOL);
+        }
+    }
+}
+
+/// An `OFFSET_SURFACE` of a B-spline profile revolved (the pin's `swept::offset` of the
+/// revolution `map_surface_in` reads) is the revolution of its offset meridian, whole round
+/// its axis, for a caller with a box: either way along STEP's normal, every point
+/// `S + d N` of the standard lies on it within the accuracy, with that normal. With no box
+/// it waits, as the revolution does; a basis recognised within a deviation still waits
+/// ([`an_offset_of_a_revolved_quadric_is_its_closed_form`]).
+#[test]
+fn an_offset_of_a_revolved_spline_is_the_revolution_of_its_offset_meridian() {
+    let a = ax();
+    let p = [
+        a.at(4.0, 0.0, 0.0),
+        a.at(6.0, 0.0, 2.0),
+        a.at(5.0, 0.0, 5.0),
+    ];
+    let g = bezier_g(p);
+    for d in [0.5, -0.5] {
+        let mut w = W::default();
+        let k = w.bezier(&p);
+        let rev = w.revolved(k, &a);
+        let id = w.offset(rev, d);
+        let read = w.read(id, MM);
+        assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
+        let (s, dev) =
+            made(&read, Some(&box_around(a.c, 20.0))).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(kind(&s), "procedural", "{d}");
+        assert!(dev.is_some_and(|b| b.mm() <= ACC), "{d}: {dev:?}");
+        for t in [0.0, 0.2, 0.5, 0.9, 1.0] {
+            let (q, tq) = g(t);
+            for k in 0..12 {
+                let (at, n) = revolved(&a, q, tq, f64::from(k) * PI / 6.0 + 0.1);
+                on(&s, at + n * (d / n.length()), n, ACC);
+            }
+        }
+    }
 }

@@ -570,8 +570,16 @@ fn the_coil_union_has_its_truth_volume() {
 /// at pitch 2.7 inside the skirt, cut to `2 <= z <= 8.8`, all united at once. The ridge
 /// runs past the skirt's inner wall (radius 13.85) to 14, so its flanks meet that wall along
 /// exact helices (`PF19-a4`), each a row of the flank's net inside its span; the flank's
-/// pcurve of such a helix is that row's line (`PF104`). The volume and area are the case's
-/// closed form, within the relative `1e-6` of [`assert_cut`].
+/// pcurve of such a helix is that row's line (`PF104`). The volume is the case's closed form
+/// within the relative `1e-6` of [`assert_cut`].
+///
+/// The area (`PF502`): the integration is converged (the same to 1e-13 at accuracies 1e-9
+/// and 1e-13), and what is left of the closed form is the body's own geometry. The thread's
+/// two end faces (`z = 2`, `z = 8.8`) are bounded by the plane's sections of the flanks,
+/// Archimedean spirals that are NURBS fits certified to about `4e-7` (Krawczyk), about 19
+/// long each: each end face is within `2 * 19 * 4e-7` of its closed form
+/// `2 pi / p * int r w(r) dr` over `12.8 <= r <= 13.85`, and the whole area within `1e-8`
+/// relative (found `1.0e-9`; scx-bench had `2.5e-8` on 12-03).
 #[test]
 fn a_knurled_cap_unites_with_its_inner_thread() {
     let doc = Document::default();
@@ -667,7 +675,38 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
     .unwrap_or_else(|e| panic!("{e:?}"))
     .value;
     let want = 4_019.180_497_004_964_3;
-    assert!((a - want).abs() <= 1e-6 * want, "area {a}, want {want}");
+    assert!((a - want).abs() <= 1e-8 * want, "area {a}, want {want}");
+    // The end faces: the section across the ridge at radius r spans 2 pi w(r) / p of turn.
+    let s3 = 3f64.sqrt();
+    let prim = |r: f64| 0.675 * r * r / 2.0 + (2.0 / s3) * (r * r * r / 3.0 - 12.8 * r * r / 2.0);
+    let end = 2.0 * PI / 2.7 * (prim(13.85) - prim(12.8));
+    let ends: Vec<f64> = cap
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(p) if {
+                let z = p.frame().origin().z;
+                z == 2.0 || z == 8.8
+            })
+        })
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    for e in ends {
+        assert!(
+            (e - end).abs() <= 2.0 * 19.0 * 4e-7,
+            "end face {e}, want {end}"
+        );
+    }
 }
 
 /// A cut that cannot be closed is refused by name and never answers the body unchanged (the

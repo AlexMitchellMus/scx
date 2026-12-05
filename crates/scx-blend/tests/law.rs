@@ -717,9 +717,9 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
         )
         .unwrap(),
     );
-    for (size, each, cone) in [
-        (&cross, CIRCLE * 10.0 * 4.0 / 3.0, false),
-        (&ball, envelope_area(0.2) * 8.0 / 0.6, true),
+    for (size, each) in [
+        (&cross, CIRCLE * 10.0 * 4.0 / 3.0),
+        (&ball, envelope_area(0.2) * 8.0 / 0.6),
     ] {
         for n in [2, 3] {
             let asks: Vec<BlendAsk> = edges[..n]
@@ -728,9 +728,7 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
                 .collect();
             let out = solid(run(&body, &asks).unwrap().done.body);
             removes(&body, &out, n as f64 * each);
-            if !cone {
-                meshes(&out, &[0.002]);
-            }
+            meshes(&out, &[0.002]);
         }
     }
     // laws steep enough at the vertex for the rails to cross on the shared top there: 1.2 and
@@ -928,9 +926,7 @@ fn solid(body: Brep) -> Brep {
 
 /// The pin's `collapsed_taper_mesh_stays_accurate_as_tolerance_decreases`: a body with a
 /// round that closes to a point meshes closed and manifold, its volume within the chord
-/// times its area of the body's own, at each chord. Not asked of a rolling ball's cone: the
-/// mesher refuses some chords on a cone face that ends in an ellipse, whether or not the law
-/// is zero at its end (row `PF713`).
+/// times its area of the body's own, at each chord.
 fn meshes(body: &Brep, chords: &[f64]) {
     let exact = volume(
         body,
@@ -1806,5 +1802,30 @@ fn a_linear_law_on_a_plates_edge_past_its_top_is_trimmed() {
             l,
         );
         assert!((v - pin).abs() < 1e-9, "{l:?}: {v} vs the pin's {pin}");
+    }
+}
+
+/// A rolling ball's cone that ends in an ellipse (row PF713): the round of a linear law along
+/// the 20 mm top edge of the 10 x 20 x 30 block, from 4 to 0 (the cone to the corner), to 0.5
+/// and to 2, meshes closed and manifold within the chord at each chord. The end ellipse was
+/// sampled within the chord by its own bound and past it by the cone's, which no point inside
+/// a triangle on it could mend: the mesher refused it (`Refinement`, `Duplicate`).
+#[test]
+fn a_rolling_ball_cone_ending_in_an_ellipse_meshes_at_each_chord() {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, [mm(10.0), mm(20.0), mm(30.0)], &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, Point3::new(10.0, 10.0, 30.0));
+    let from = vertex_at(&body, Point3::new(10.0, 0.0, 30.0));
+    for values in [[4.0, 0.0], [4.0, 0.5], [4.0, 2.0]] {
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::RollingBall,
+            &values.map(mm),
+            from,
+        );
+        let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
+        meshes(&solid(got.done.body), &[0.002, 0.001, 0.0005, 0.0002]);
     }
 }

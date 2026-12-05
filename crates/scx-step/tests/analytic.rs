@@ -532,6 +532,125 @@ fn a_face_on_an_offset_of_a_spline_is_built() {
     near(vol(&s), 6000.0);
 }
 
+/// A cylinder of radius 5 about z from 0 to 5 whose side lies on an `OFFSET_SURFACE` of a
+/// procedural revolution (io5 slice 2, the pin's `swept::offset` of the spline its
+/// `map_surface_in` reads a sweep as): the straight quadratic B-spline at radius 3 revolved,
+/// offset 2 out, and the one at radius 7 offset 2 in (STEP's normal `S_angle x S_profile`
+/// points out from the axis for a profile running up). The side is built on the revolution of
+/// the offset meridian whole round the axis (the offset of a revolution, by its kind), noted
+/// as a recognition within the file's accuracy, and the solid closes with its volume `125 pi`.
+/// The seam is written as the offset profile, a straight quadratic B-spline at radius 5, which
+/// is a copy of the meridian within the accuracy, so its pcurve is the meridian's
+/// (`scx_surface::pcurve_of`); a seam written as a `LINE` would need a pcurve fit on a
+/// procedural face, which is not built (`fit_pcurve_procedural_face`, as for any revolution
+/// of a spline).
+#[test]
+fn a_side_on_an_offset_of_a_revolved_spline_is_built() {
+    for (r, d) in [(3.0, 2.0), (7.0, -2.0)] {
+        let mut w = W::default();
+        let (pb, pt) = ([5.0, 0.0, 0.0], [5.0, 0.0, 5.0]);
+        let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+        let ps = [[r, 0.0, 0.0], [r, 0.0, 2.5], [r, 0.0, 5.0]].map(|p| w.pt(p));
+        let k = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            ps[0], ps[1], ps[2]
+        ));
+        let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+        let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+        let rev = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+        let side_surface = w.add(format!("OFFSET_SURFACE('',#{rev},{},.F.)", real(d)));
+        let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+        let kt = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+        let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+        let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+        let qs = [[5.0, 0.0, 0.0], [5.0, 0.0, 2.5], [5.0, 0.0, 5.0]].map(|p| w.pt(p));
+        let q = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            qs[0], qs[1], qs[2]
+        ));
+        let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{q},.T.)"));
+        let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+        let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        let side = w.face(&[bound], side_surface, true);
+        let ob = w.oe(cb, false);
+        let bottom_bound = w.bound(&[ob], true, true);
+        let bottom_plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let bottom = w.face(&[bottom_bound], bottom_plane, false);
+        let ot = w.oe(ct, true);
+        let top_bound = w.bound(&[ot], true, true);
+        let top_plane = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let top = w.face(&[top_bound], top_plane, true);
+        let shell = closed_shell(&mut w, &[bottom, side, top]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        let s =
+            try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{r} {d}: {e} ({})", e.name()));
+        assert_eq!(s.findings.class, Class::Solid, "{r} {d}");
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::Recognized { face, .. } if *face == side)),
+            "{r} {d}: {:?}",
+            s.notes
+        );
+        let v = vol(&s);
+        let want = 125.0 * PI;
+        assert!((v - want).abs() <= 1e-6 * want, "{r} {d}: {v} vs {want}");
+    }
+}
+
+/// [`a_face_on_an_offset_of_a_spline_is_built`] with the sheet a `SURFACE_OF_LINEAR_EXTRUSION`
+/// of a straight cubic B-spline along x at z = 28, extruded along y (STEP's normal `G' x A`
+/// is +z), offset 2 up (io5 slice 2): the face is built on the certified offset of the
+/// extrusion's exact net over the face's box grown by the distance, noted as a recognition,
+/// and the cube closes with its volume.
+#[test]
+fn a_face_on_an_offset_of_an_extruded_spline_is_built() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let top = faces[5];
+    let ids: Vec<u64> = (0..4)
+        .map(|i| w.pt([-5.0 + 20.0 * f64::from(i) / 3.0, 0.0, 28.0]))
+        .collect();
+    let profile = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.)",
+        list(&ids)
+    ));
+    let y = w.dir([0.0, 1.0, 0.0]);
+    let vector = w.add(format!("VECTOR('',#{y},1.)"));
+    let sheet = w.add(format!(
+        "SURFACE_OF_LINEAR_EXTRUSION('',#{profile},#{vector})"
+    ));
+    let off = w.add(format!("OFFSET_SURFACE('',#{sheet},2.,.F.)"));
+    let line =
+        w.s.lines()
+            .find(|l| l.starts_with(&format!("#{top}=")))
+            .unwrap()
+            .to_string();
+    let (head, plane) = line.trim_end_matches(",.T.);").rsplit_once(',').unwrap();
+    assert!(plane.starts_with('#'), "{line}");
+    w.s = w.s.replace(&line, &format!("{head},#{off},.T.);"));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    assert_eq!(s.findings.class, Class::Solid);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::Recognized { face, deviation } if *face == top && *deviation <= 1e-7)),
+        "{:?}",
+        s.notes
+    );
+    near(vol(&s), 6000.0);
+}
+
 /// The pin turned these without saying which entity; the build keeps the loops and the
 /// vertices and names each entity it turned.
 #[test]

@@ -146,6 +146,7 @@ mod sub_reach;
 mod swept_turn;
 mod taken_whole;
 mod tangent_rollover;
+mod tangent_round_fit;
 mod tangent_seam_line;
 mod too_large;
 mod touching_pipes;

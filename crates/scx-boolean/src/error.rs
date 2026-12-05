@@ -56,6 +56,25 @@ pub enum BooleanRefusal {
         /// The two vertices.
         vertices: [VertexId; 2],
     },
+    /// Two vertices of the other operand, farther apart than coincidence, were joined through
+    /// a chain of contacts, and splitting the chain at them (PT62) would cut `at` of this
+    /// operand twice within its coincidence: one vertex at two places, or two points of one
+    /// edge or face within the reach of each other. A sliver no body holds.
+    ChainCutTwice {
+        /// The operand.
+        operand: Operand,
+        /// The entity.
+        at: Entity,
+    },
+    /// A contact of a chain of the other operand's vertices (PT62) lies on face `at` of this
+    /// operand, and every vertex of the chain is proved farther from `at`'s surface than
+    /// their coincidence (the pin's incidence test, #20780): no vertex can hold the contact.
+    ChainContactUnplaced {
+        /// The operand.
+        operand: Operand,
+        /// The face.
+        at: Entity,
+    },
     /// The operand was finished under another resolution than the operation's document:
     /// it belongs to another document (72 §12.4 row 4: one operation, one document).
     OtherDocument {
@@ -148,15 +167,6 @@ pub enum BooleanUnsupported {
         operand: Operand,
         /// The face or edge.
         at: Entity,
-    },
-    /// Two vertices of one operand, farther apart than coincidence, joined through a chain
-    /// of points each within coincidence of the next: the merged point has no one operand
-    /// vertex to be (the 11-27 merged-points row's chain case). The lower id first.
-    Chain {
-        /// The operand.
-        operand: Operand,
-        /// The two vertices.
-        vertices: [VertexId; 2],
     },
     /// A pair of analytic faces whose surfaces meet in a curve with no closed form here
     /// (72 §5.2, a quartic say): step 5's marcher answers it. The faces are `a`'s, then
@@ -446,6 +456,8 @@ impl BooleanError {
         match &mut self {
             Self::Refused(
                 BooleanRefusal::VerticesWithinCoincidence { operand, .. }
+                | BooleanRefusal::ChainCutTwice { operand, .. }
+                | BooleanRefusal::ChainContactUnplaced { operand, .. }
                 | BooleanRefusal::OtherDocument { operand }
                 | BooleanRefusal::NotCoplanarSheet { operand, .. }
                 | BooleanRefusal::BadProfile { operand, .. }
@@ -453,7 +465,6 @@ impl BooleanError {
             )
             | Self::Unsupported(
                 BooleanUnsupported::Nurbs { operand, .. }
-                | BooleanUnsupported::Chain { operand, .. }
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::WireInFaceShell { operand, .. }
@@ -500,6 +511,8 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::VerticesWithinCoincidence { .. }) => {
                 "vertices_within_coincidence"
             }
+            Self::Refused(BooleanRefusal::ChainCutTwice { .. }) => "chain_cut_twice",
+            Self::Refused(BooleanRefusal::ChainContactUnplaced { .. }) => "chain_contact_unplaced",
             Self::Refused(BooleanRefusal::OtherDocument { .. }) => "other_document",
             Self::Refused(BooleanRefusal::NotCoplanarSheet { .. }) => "not_coplanar_sheet",
             Self::Refused(BooleanRefusal::BadProfile { .. }) => "bad_profile",
@@ -524,7 +537,6 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Dropped(_)) => "dropped_unsupported",
             Self::Unsupported(BooleanUnsupported::Interference(_)) => "interference_unsupported",
             Self::Unsupported(BooleanUnsupported::Nurbs { .. }) => "nurbs",
-            Self::Unsupported(BooleanUnsupported::Chain { .. }) => "chain",
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
@@ -619,6 +631,12 @@ impl fmt::Display for BooleanError {
                 operand,
                 vertices: [v, w],
             }) => write!(f, "{operand}: {v} and {w} lie within coincidence"),
+            Self::Refused(BooleanRefusal::ChainCutTwice { operand, at }) => {
+                write!(f, "{operand}: {at}: cut twice within coincidence by a split chain")
+            }
+            Self::Refused(BooleanRefusal::ChainContactUnplaced { operand, at }) => {
+                write!(f, "{operand}: {at}: no vertex of a split chain lies on its surface")
+            }
             Self::Refused(BooleanRefusal::OtherDocument { operand }) => {
                 write!(f, "{operand}: finished under another document's resolution")
             }
@@ -805,10 +823,6 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
             }
-            Self::Unsupported(BooleanUnsupported::Chain {
-                operand,
-                vertices: [v, w],
-            }) => write!(f, "{operand}: {v} and {w} are joined by a chain of points"),
             Self::Unsupported(BooleanUnsupported::SsiPair {
                 a,
                 b,

@@ -343,6 +343,26 @@ fn a_small_hole_into_the_rim_round_follows_the_top_up() {
     close("small hole", vol(&got), want, 1e-9);
 }
 
+/// #24678 (#18277's script, the hole off the cylinder's seam): the part above with the hole
+/// turned about the axis by -0.6131, pi/2 and pi, its tool from z 2 to the top. The round's
+/// seam stays in the face; the volume is the one above.
+#[test]
+fn a_small_hole_into_the_rim_round_off_its_seam_follows_the_top_up() {
+    let (c, h) = (0.85, 0.12);
+    let gap = round_gap(1.0, 0.1, 0.9, c + h, |rho| {
+        2.0 * fmath::acos(((rho * rho + c * c - h * h) / (2.0 * c * rho)).clamp(-1.0, 1.0))
+    });
+    let want = rim_rounded_volume(1.0, 3.8, 0.1) - (PI * h * h * 1.8 - gap);
+    for at in [-0.6131, PI / 2.0, PI] {
+        let part = rim_rounded(1.0, 3.0, 0.1);
+        let centre = [c * fmath::cos(at), c * fmath::sin(at), 2.0];
+        let body = op(&part, &cylinder(centre, h, 1.0), BooleanOp::Subtract);
+        let case = format!("hole at {at}");
+        let got = top_moved(&body, 3.0, 0.8, &case);
+        close(&case, vol(&got), want, 1e-9);
+    }
+}
+
 /// `b` turned and moved in space; its ids stay.
 fn turned(b: &Brep) -> Brep {
     let at = Point3::new(3.0, -7.0, 11.0);
@@ -388,6 +408,20 @@ fn both_ways(b: &Brep, z: f64, d: f64) -> Result<f64, OffsetError> {
     flat
 }
 
+/// The top of `b`, at `z`, moved by `d`, and the same turned in space: both build, to the
+/// same volume (PF808: a plane face is held in its own plane, not only in its box along the
+/// axes, so the heal names no face the turned box meets and the face does not).
+fn turned_too(b: &Brep, z: f64, d: f64) -> f64 {
+    let top = flat_at(b, z);
+    let [flat, askew] = [b.clone(), turned(b)].map(|b| {
+        let d = with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx)).unwrap();
+        assert_eq!(class(&d.body), Class::Solid);
+        vol(&d.body)
+    });
+    close("turned", askew, flat, 1e-9);
+    flat
+}
+
 /// The piece of the top front edge of a block 10 high from `x0` to `x1`, rounded by `r`.
 fn piece(r: f64, x0: f64, x1: f64) -> (f64, [Point3; 2]) {
     (r, [Point3::new(x0, 0.0, 10.0), Point3::new(x1, 0.0, 10.0)])
@@ -421,7 +455,7 @@ fn each_piece_of_a_parted_edge_keeps_its_round_or_stays_sharp() {
             .collect();
         // 30 x 20 x 12 less the notch, 6 x 4 and 8 deep.
         let want = 7200.0 - 192.0 - 12.0 * (off(r0) + off(r1));
-        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        let got = turned_too(&rounds(cut.clone(), &at), 10.0, 2.0);
         close("parted edge", got, want, 1e-9);
     }
 }
@@ -443,7 +477,7 @@ fn three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds() {
             piece(r[2], 22.0, 30.0),
         ];
         let want = 7200.0 - 256.0 - 8.0 * off(r[0]) - 6.0 * off(r[1]) - 8.0 * off(r[2]);
-        let got = both_ways(&rounds(cut.clone(), &at), 10.0, 2.0).unwrap();
+        let got = turned_too(&rounds(cut.clone(), &at), 10.0, 2.0);
         close("three pieces", got, want, 1e-9);
     }
     let round = op(
@@ -463,7 +497,7 @@ fn three_pieces_and_pieces_ending_on_one_wall_keep_their_rounds() {
         tall,
         &[up(piece(1.0, 0.0, 12.0)), up(piece(2.0, 18.0, 30.0))],
     );
-    let got = both_ways(&body, 10.0, 2.0).unwrap();
+    let got = turned_too(&body, 10.0, 2.0);
     close("one wall", got, vol(&tall), 1e-9);
 }
 
