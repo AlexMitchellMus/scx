@@ -38668,3 +38668,31 @@ Branch `area-sweep-surf4-1`. `scx_planar::profiles::part` (the run of a general 
 - Ledger: none (no pin function moves; PF1264 is a pin-fix row).
 - Cost: not measured by case-cost: every path a corpus case reaches does the same arithmetic as before (cubic and ellipse parts unchanged; the parabola cubic is the same expression moved into `Segment::parabola`); only a hyperbola part that computes weight 1, which no corpus case has, changes.
 - retries: none (one `unwrap_or` fallback removed). slow-downs: none (no added work). sampled: none. solidcore bugs: none.
+
+## boolean finish6 slice 1 as built (12-05): a loft cut by a box and its halves united (PF935)
+
+**Case.** The loft of circles of radius 5, 4 and 5 at heights 0, 5 and 10 (one wall net that closes round the tube, with a period in u), cut by the box from `(0.3, -8, -1)` of size `(9, 16, 12)`. The two halves are united, in both orders. The pin builds every step. Halves: 5F/9E/6V, 270.3777864927273, and 4F/6E/4V, 322.33602748454695. Unions: 5F/9E/6V, 592.713813977274(3, 4). Main refused both unions on the pair of the halves' walls (`SsiPair [Nurbs, Nurbs]`, Unresolved, size 1e-5).
+
+**First gap: two patches of one net.** The two walls are patches of the same net. The plane `x = 0.3` is not a line of constant u on the loft, so the windows overlap in thin strips each side of the cut. The rims and region path (PF694) left those strips undecided. The pin's `base_coincidence_check` first asks whether the two surfaces are one (`core::ptr::eq`), and if they are, it takes them as coincident. Now `scx_ssi::analytic::intersect` answers two NURBS surfaces that are one net (the same `Arc`, or equal by value: knots, points, weights and period) in closed form, `overlap::one_net`. It returns the uv rectangles both extents share, one per turn that meets, trying shifts of minus one, zero and plus one period on a periodic direction. They come back as `Intersection::Coincident`. If no rectangle has width, the answer is `Closed::General` and the general path runs as before. A net that crosses itself is not looked for, as in the pin.
+
+**Second gap: a face read a turn past the net's domain.** The half whose wall runs on across the net's seam has its uv box below the domain's start (u in [-0.25, 0.25] about the seam, pieces cut at the copies' knot lines). The field path's `Net::of` asked `Surface::to_nurbs` for such pieces, and a NURBS restriction refused anything outside the knots, so the wall against the other half's cut plane was Unresolved. `scx_surface::to_nurbs::restrict` now reads a window that lies past the domain in a direction with a period, within one copy (`turned`). It restricts the domain's own piece, moved back by the whole periods, then moves its knots forward again, with the ends exactly the window's own. So the piece's points are the net's at every uv, to the rounding of the shift. A window across a copy's end is still refused, and so is a net with no period.
+
+**After.** Both unions of the row's box build: 3F/5E/4V, valid. The volume is 592.7138139772742 in one order and 592.7138139815504 in the other (7e-12 relative), and the halves add up to the loft. scx's union has fewer faces than the pin's 5F/9E/6V because the two wall pieces of one net merge back into one face. That is equally correct: the loft itself is 3F. The same holds for the box at `x = 1`.
+
+**Not yet (PF1267, ssi area).** Three of the six boxes probed still stop, each at a plane cut against the wall where the plane contains the wall's boundary curve and meets a cap circle at the window's corner. The boxes are at `x = 0` (the plane holds the seam-side iso lines), `x = 1, y = 1` and `x = 1, z = 4`. Each stops as Unresolved, size 0, at that corner, in the field path's touch stage. The rims fallback leaves those sides undecided. The box `z` 3 to 6 builds (4F/5E/3V on the pin).
+
+**Count rows moved.** In the defeature replay, `feature_executive/upstream::add_by_faces_extrusion`, `multi_feature_adv_extrusion` and `multi_feature_extrusion` now build their first two features. They still match the pin's volume, and they now stop at feature 2 rather than feature 0, both as `Boolean:Unsupported:SsiPair`.
+
+**Mapping.**
+- `solidcore::surface::surface::p8::Surface::base_coincidence_check` (partial) -> also `scx_ssi::analytic::overlap::one_net`, its first test (one surface). Ledger note updated.
+- No pin twin for `turned`: it serves scx's reading of a face's box past a periodic net's seam.
+
+**Tests.** Added:
+- scx-ssi `analytic::tests::patches_of_one_net_are_coincident_over_the_rectangle_both_reach` (touching windows and a net of another radius give General).
+- `analytic::tests::patches_of_one_periodic_net_share_the_rectangle_a_turn_over`.
+- scx-surface `closed_nets::a_closed_net_restricts_to_a_window_a_turn_past_its_domain` (windows before, at and past the domain; across the seam refused; no period refused).
+- scx-make `loft_cut_rejoined::a_loft_cut_by_a_box_is_whole_again_when_its_halves_unite` (the row's box and `x = 1`; halves add up, unions in both orders, contract).
+
+None removed.
+
+sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
