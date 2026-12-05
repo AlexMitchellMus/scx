@@ -955,6 +955,16 @@ pub fn blend_with(
     {
         return Err(refused);
     }
+    // a convex polygon face its blends take whole, refused naming the depth that leaves some
+    // of it (pin #2401, `refuse_polygons_taken_whole`)
+    if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
+        return Err(refused);
+    }
+    // a straight edge its corners take whole, refused naming the length that leaves some
+    // of it (the fork's a3d6d81, `corner_takes_per_radius`)
+    if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
+        return Err(refused);
+    }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
     if let Some(kept) = crate::keep_features::ahead(body, asks, cx)? {
@@ -1777,7 +1787,7 @@ fn edge_fit(
 
 /// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with
 /// the edge's reading; `None` where the edge does not read or has no curve.
-fn edge_ball<'b>(
+pub(crate) fn edge_ball<'b>(
     body: &'b Brep,
     e: EdgeId,
     own: f64,
@@ -8268,7 +8278,7 @@ impl Insert<'_> {
             (p, q)
         };
         self.ridge(keep, gone, budget)?;
-        let beside = self.merge_edge(face, gone, keep)?;
+        let beside = self.merge_edge(face, gone, keep, budget)?;
         touched.extend(beside);
         new_edges.push(keep);
         Ok(())
@@ -8551,7 +8561,7 @@ impl Insert<'_> {
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
             self.gone.push(face);
-            let beside = self.merge_edge(face, gone, keep)?;
+            let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.push(keep);
         }
@@ -8884,12 +8894,15 @@ impl Insert<'_> {
 
     /// Merges edge `gone` into `keep` (one curve, the same ends): each use of `gone` becomes
     /// one of `keep` in the same direction, its pcurve `keep`'s on that face moved by whole
-    /// periods to start where the old one did. Gives the faces changed.
+    /// periods to start where the old one did. Gives the faces changed. The direction is
+    /// found by the foot of `gone`'s middle on `keep` within its interval, a B-spline's too
+    /// (row `PF959`).
     fn merge_edge(
         &mut self,
         consumed: FaceId,
         gone: EdgeId,
         keep: EdgeId,
+        budget: &mut Budget,
     ) -> Result<Vec<FaceId>, InsertError> {
         let bad = InsertError::Loop { face: consumed };
         let Some(EdgeShape::Curve { curve, interval }) =
@@ -8913,8 +8926,8 @@ impl Insert<'_> {
         // the direction `gone` runs against `keep`'s, at `gone`'s middle
         let t = gone_interval.mid();
         let p = gone_curve.point(t);
-        let along = match curve.invert(p, Some(&interval)) {
-            Ok(Inversion::Inside(foot)) => foot.at,
+        let along = match invert_on(&curve, &interval, p, budget, self.stop)? {
+            Some(Inversion::Inside(foot)) => foot.at,
             _ => return Err(bad),
         };
         let (Some(dg), Some(dk)) = (
@@ -8933,7 +8946,13 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            let pc = pcurve_of(&curve, &surface, interval, self.res).map_err(|_| lost.clone())?;
+            // a B-spline rail on a procedural round: fitted on the round's net (row PF959)
+            let pc = match pcurve_of(&curve, &surface, interval, self.res) {
+                Ok(pc) => pc,
+                Err(_) => self
+                    .on_net_within(&curve, &surface, interval, budget)?
+                    .ok_or_else(|| lost.clone())?,
+            };
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
             let ok = self

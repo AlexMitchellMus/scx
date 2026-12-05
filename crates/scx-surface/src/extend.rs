@@ -28,6 +28,7 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -35,6 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::arc_length::AtLength;
 use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 
+use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
 mod mirror;
@@ -467,4 +469,117 @@ pub fn extend_by_distance(
         }
     }
     Err(SurfaceError::NotReached { distance })
+}
+
+/// An offset surface continued past side `side` of its face box `dom` by `distance` (the
+/// pin's `offset_extended`): its base continued past the same side by
+/// [`extend_by_distance`] (over the base's uv, each direction negated where the offset runs
+/// against its base), and offset again by the same distance, its net fitted within the
+/// offset's own aim over the grown box. The result is the offset of that base, so it is exact
+/// by construction as the pin's is.
+///
+/// The joints are the base's, in the offset's uv, with the base's continuity across them (the
+/// offset's normal and principal curvatures follow the base's, so the offset is as
+/// geometrically smooth there; its fitted net is a refit, not continued).
+///
+/// The bounds are the base's, as the pin's: `bound` holds the length across measured on the
+/// base (the offset's own length across differs from it by the offset's curvature term, which
+/// is not measured), `extension` and `source` the base's construction bounds. The new net has
+/// its own certified bound ([`crate::Offset::bound`]) and proof.
+///
+/// # Errors
+///
+/// [`SurfaceError::NotExtendable`] for a surface that is not an offset; those of
+/// [`extend_by_distance`] on the base (a base that is not a NURBS surface among them); and
+/// [`SurfaceError::Procedural`] with those of [`crate::Offset::new`] (a fold over the grown
+/// box, the fit's budget and stop) and of the placement.
+pub fn extend_offset_by_distance(
+    surface: &Surface,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByDistance> {
+    let not_offset = || SurfaceError::NotExtendable {
+        axis: match side {
+            Boundary::UMin | Boundary::UMax => ParamAxis::U,
+            Boundary::VMin | Boundary::VMax => ParamAxis::V,
+        },
+        kind: "surface other than an offset one, by an offset's base",
+    };
+    let Surface::Procedural(p) = surface else {
+        return Err(not_offset());
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return Err(not_offset());
+    };
+    let flip = o.flip();
+    let base_dom = flipped(dom, flip);
+    let base_side = match (side, flip) {
+        (Boundary::UMin, [true, _]) => Boundary::UMax,
+        (Boundary::UMax, [true, _]) => Boundary::UMin,
+        (Boundary::VMin, [_, true]) => Boundary::VMax,
+        (Boundary::VMax, [_, true]) => Boundary::VMin,
+        (s, _) => s,
+    };
+    let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
+    let mut grown = Offset::new(
+        base.extended.surface.clone(),
+        o.distance(),
+        base.to,
+        o.aim(),
+        budget,
+        stop,
+    )
+    .map_err(SurfaceError::Procedural)?;
+    for (axis, f) in [ParamAxis::U, ParamAxis::V].into_iter().zip(flip) {
+        if f {
+            grown = grown.reversed(axis);
+        }
+    }
+    let grown = grown.transformed(o.place())?;
+    let made = Procedural::new(grown).map_err(SurfaceError::Procedural)?;
+    let to = flipped(base.to, flip);
+    Ok(ByDistance {
+        extended: Extended {
+            surface: Surface::Procedural(Arc::new(made)),
+            joints: base
+                .extended
+                .joints
+                .into_iter()
+                .map(|j| {
+                    let f = match j.axis {
+                        ParamAxis::U => flip[0],
+                        ParamAxis::V => flip[1],
+                    };
+                    Joint {
+                        at: if f { -j.at } else { j.at },
+                        ..j
+                    }
+                })
+                .collect(),
+        },
+        to,
+        bound: base.bound,
+        extension: base.extension,
+        source: base.source,
+    })
+}
+
+/// `b` with each direction negated where `flip` says.
+fn flipped(b: Extent2d, flip: [bool; 2]) -> Extent2d {
+    let (lo, hi) = (b.min(), b.max());
+    let u = if flip[0] {
+        [-hi.x, -lo.x]
+    } else {
+        [lo.x, hi.x]
+    };
+    let v = if flip[1] {
+        [-hi.y, -lo.y]
+    } else {
+        [lo.y, hi.y]
+    };
+    Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap_or(b)
 }
