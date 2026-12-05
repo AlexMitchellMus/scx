@@ -1,0 +1,342 @@
+// Written for solidcorex. Apache-2.0.
+//! A solid closed from given faces, each a surface and one loop of exact edges (row `PT17`):
+//! the region a crease-style Boolean takes away or adds where the region is no sweep (the
+//! round on a cone wall; a curved law's region at a cliff).
+//!
+//! The caller gives every vertex, every edge (an exact curve over its interval between two
+//! vertices) and every face's loop, each use with its pcurve where the caller knows it (a
+//! rail's own on its support, an iso-line on the round's net) or none, where the exact
+//! writer's closed form is asked ([`pcurve_of`]: a line or conic on a plane, a ruling or a
+//! curve through an analytic surface's chart). Nothing is fitted here.
+//!
+//! The caller need not orient anything: each loop is turned to run counter-clockwise in its
+//! surface's uv (the face's front on the side of the normal), read from the signed area of
+//! its pcurves, and each face's front is the outside where its normal points away from a
+//! point the caller gives inside the solid. The draft's finish checks the rest (every edge
+//! used twice, in opposite turns, every pcurve on its surface and at its vertices).
+
+use std::sync::Arc;
+
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
+    LoopRecord, RegionId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
+};
+use scx_curve::{Curve, Curve2};
+use scx_num::cert::Recorded;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::{Surface, pcurve_of};
+
+/// The samples of each use a loop's turn in uv is read at.
+const TURN_SAMPLES: usize = 16;
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+/// An edge of a [`closed_region`]: an exact curve over `over`, from vertex `ends[0]` to
+/// `ends[1]` (indices into the vertices), with the accuracy it records, if any.
+#[derive(Debug, Clone)]
+pub(crate) struct RegionEdge {
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    pub(crate) ends: [usize; 2],
+    pub(crate) accuracy: Option<Arc<Recorded>>,
+}
+
+/// A use of an edge in a face's loop: the edge (an index into the edges), the way the loop
+/// runs it, its pcurve on the face's surface over the edge's interval (`None`: the exact
+/// writer's closed form, [`pcurve_of`]) and the use's record.
+#[derive(Debug, Clone)]
+pub(crate) struct RegionUse {
+    pub(crate) edge: usize,
+    pub(crate) sense: Sense,
+    pub(crate) pcurve: Option<Curve2>,
+    pub(crate) bound: Option<Arc<Recorded>>,
+}
+
+/// A face of a [`closed_region`]: its surface and its one loop, in order (either turn).
+#[derive(Debug, Clone)]
+pub(crate) struct RegionFace {
+    pub(crate) surface: Surface,
+    pub(crate) uses: Vec<RegionUse>,
+}
+
+/// A use placed in the draft: its edge, the edge's interval, the way the loop runs it, its
+/// pcurve and its record.
+type Placed = (EdgeId, Extent1d, Sense, Curve2, Option<Arc<Recorded>>);
+
+/// Why a [`closed_region`] is not written.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RegionError {
+    /// A use names no edge, or an edge no vertex.
+    Index,
+    /// The exact writer has no closed form for edge `edge` on face `face` (indices), or the
+    /// curve leaves the surface.
+    Pcurve { face: usize, edge: usize },
+    /// The loop of face `face` has no turn in uv (its samples enclose no area), or no normal
+    /// where its front is read.
+    Turn { face: usize },
+    /// The draft does not finish.
+    Finish(FinishCause),
+    /// A table is full.
+    Full(TableFull),
+}
+
+impl From<TableFull> for RegionError {
+    fn from(e: TableFull) -> Self {
+        Self::Full(e)
+    }
+}
+
+/// The solid bounded by `faces` (the module docs), its faces' ids in `faces`' order.
+/// `inside` is a point inside the solid, off every face.
+///
+/// # Errors
+///
+/// [`RegionError`], each variant as it says.
+pub(crate) fn closed_region(
+    vertices: &[Point3],
+    edges: Vec<RegionEdge>,
+    faces: Vec<RegionFace>,
+    inside: Point3,
+    doc: Document,
+) -> Result<(Brep, Vec<FaceId>), RegionError> {
+    let mut draft = Draft::new();
+    let outside = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+    let region = draft.add_region(true)?;
+    let solid = draft.add_shell(ShellRecord::new(region))?;
+    let vs: Vec<VertexId> = vertices
+        .iter()
+        .map(|p| draft.add_vertex(VertexRecord::new(*p)))
+        .collect::<Result<_, _>>()?;
+    let mut ids: Vec<(EdgeId, Extent1d, Curve)> = Vec::with_capacity(edges.len());
+    for e in edges {
+        let (Some(&a), Some(&b)) = (vs.get(e.ends[0]), vs.get(e.ends[1])) else {
+            return Err(RegionError::Index);
+        };
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: e.curve.clone(),
+                interval: e.over,
+            },
+            [a, b],
+        );
+        g.accuracy = e.accuracy;
+        ids.push((draft.add_edge(g)?, e.over, e.curve));
+    }
+    let res = doc.resolution();
+    let mut out = Vec::with_capacity(faces.len());
+    for (i, f) in faces.into_iter().enumerate() {
+        // each use with its pcurve, given or the exact writer's
+        let mut uses: Vec<Placed> = Vec::with_capacity(f.uses.len());
+        for u in f.uses {
+            let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
+            let (id, over) = (*id, *over);
+            let pcurve = match u.pcurve {
+                Some(c) => c,
+                None => {
+                    pcurve_of(curve, &f.surface, over, res).map_err(|_| RegionError::Pcurve {
+                        face: i,
+                        edge: u.edge,
+                    })?
+                }
+            };
+            uses.push((id, over, u.sense, pcurve, u.bound));
+        }
+        let turn = RegionError::Turn { face: i };
+        let uses = counter_clockwise(uses).ok_or_else(|| turn.clone())?;
+        // the front is the outside where the surface's normal points away from `inside`
+        let (_, over, _, first, _) = uses.first().ok_or_else(|| turn.clone())?;
+        let at = first.point(over.mid());
+        let n = Vec3::from(f.surface.normal(at, ABOVE).ok_or(turn)?);
+        let sides = if n.dot(inside - f.surface.point(at)) < 0.0 {
+            [outside, solid]
+        } else {
+            [solid, outside]
+        };
+        let records = uses
+            .into_iter()
+            .map(|(edge, interval, sense, curve, bound)| {
+                let mut u = EdgeUse::new(edge, sense, UseGeom::Pcurve { curve, interval });
+                u.bound = bound;
+                u
+            })
+            .collect();
+        out.push(draft.add_face(FaceRecord::new(
+            f.surface,
+            sides,
+            vec![LoopRecord::new(records)],
+        ))?);
+    }
+    match draft.finish(&doc) {
+        Ok((body, _)) => Ok((body, out)),
+        Err(un) => Err(RegionError::Finish(un.cause)),
+    }
+}
+
+/// The loop `uses` turned to run counter-clockwise in uv: the signed area of the polygon
+/// through its pcurves' samples, the loop reversed where it is negative. `None` where the
+/// area is zero or not finite.
+fn counter_clockwise(uses: Vec<Placed>) -> Option<Vec<Placed>> {
+    let mut ring: Vec<Point2> = Vec::with_capacity(uses.len() * TURN_SAMPLES);
+    for (_, o, sense, curve, _) in &uses {
+        for i in 0..TURN_SAMPLES {
+            let s = i as f64 / TURN_SAMPLES as f64;
+            let s = if *sense == Sense::Forward { s } else { 1.0 - s };
+            ring.push(curve.point(o.min() + (o.max() - o.min()) * s));
+        }
+    }
+    let area: f64 = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(u, w)| u.x * w.y - w.x * u.y)
+        .sum();
+    if !area.is_finite() || area == 0.0 {
+        return None;
+    }
+    if area > 0.0 {
+        return Some(uses);
+    }
+    Some(
+        uses.into_iter()
+            .rev()
+            .map(|(e, o, s, c, b)| (e, o, s.reversed(), c, b))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_curve::Line;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// The corners of the unit tetrahedron, its six edges (as vertex pairs) and its four
+    /// faces (as edge rings, each edge with the way the ring runs it).
+    const CORNERS: [[f64; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    const EDGES: [[usize; 2]; 6] = [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]];
+
+    /// A face's ring: (edge, forward) in order, and three corners for its plane.
+    type Ring = ([(usize, bool); 3], [usize; 3]);
+
+    fn plane(a: Point3, b: Point3, c: Point3) -> Surface {
+        let z = (b - a).cross(c - a);
+        Surface::Plane(Plane::new(Frame::new(a, z, b - a).unwrap()))
+    }
+
+    /// The tetrahedron by [`closed_region`], each face's ring given in the turn `turns[i]`
+    /// says (true: as listed), every pcurve left to the exact writer.
+    fn tetrahedron(turns: [bool; 4]) -> Result<(Brep, Vec<FaceId>), RegionError> {
+        let p: Vec<Point3> = CORNERS
+            .iter()
+            .map(|c| Point3::new(c[0], c[1], c[2]))
+            .collect();
+        let edges = EDGES
+            .iter()
+            .map(|&[a, b]| RegionEdge {
+                curve: Curve::Line(Line::through(p[a], p[b]).unwrap()),
+                over: Extent1d::new(0.0, 1.0).unwrap(),
+                ends: [a, b],
+                accuracy: None,
+            })
+            .collect();
+        // each ring: (edge, forward) in order, and three corners for its plane
+        let rings: [Ring; 4] = [
+            ([(0, true), (1, true), (2, true)], [0, 1, 2]),
+            ([(0, true), (4, true), (3, false)], [0, 1, 3]),
+            ([(1, true), (5, true), (4, false)], [1, 2, 3]),
+            ([(2, true), (3, true), (5, false)], [2, 0, 3]),
+        ];
+        let faces = rings
+            .iter()
+            .zip(turns)
+            .map(|((ring, [a, b, c]), as_listed)| {
+                let mut uses: Vec<RegionUse> = ring
+                    .iter()
+                    .map(|&(edge, forward)| RegionUse {
+                        edge,
+                        sense: if forward {
+                            Sense::Forward
+                        } else {
+                            Sense::Reversed
+                        },
+                        pcurve: None,
+                        bound: None,
+                    })
+                    .collect();
+                if !as_listed {
+                    uses.reverse();
+                    for u in &mut uses {
+                        u.sense = u.sense.reversed();
+                    }
+                }
+                RegionFace {
+                    surface: plane(p[*a], p[*b], p[*c]),
+                    uses,
+                }
+            })
+            .collect();
+        closed_region(
+            &p,
+            edges,
+            faces,
+            Point3::new(0.1, 0.1, 0.1),
+            Document::default(),
+        )
+    }
+
+    fn volume(body: &Brep) -> f64 {
+        scx_mass::volume(
+            body,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    }
+
+    #[test]
+    fn a_tetrahedron_closes_whatever_turn_its_rings_are_given_in() {
+        for turns in [[true; 4], [false; 4], [true, false, true, false]] {
+            let (body, faces) = tetrahedron(turns).unwrap();
+            assert_eq!(faces.len(), 4);
+            assert_eq!(body.faces().count(), 4);
+            assert_eq!(body.edges().count(), 6);
+            let v = volume(&body);
+            assert!((v - 1.0 / 6.0).abs() < 1e-12, "{turns:?}: {v}");
+        }
+    }
+
+    #[test]
+    fn a_use_naming_no_edge_is_refused() {
+        let p = [Point3::new(0.0, 0.0, 0.0)];
+        let faces = vec![RegionFace {
+            surface: plane(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ),
+            uses: vec![RegionUse {
+                edge: 3,
+                sense: Sense::Forward,
+                pcurve: None,
+                bound: None,
+            }],
+        }];
+        let got = closed_region(&p, Vec::new(), faces, p[0], Document::default());
+        assert_eq!(got.err(), Some(RegionError::Index));
+    }
+}
