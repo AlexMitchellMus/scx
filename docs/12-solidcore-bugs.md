@@ -178,6 +178,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`signed-pivot-mirror-pairs`](#signed-pivot-mirror-pairs): the least angle to turn one curve about a pivot until it touches another may be taken at a pair that does not touch.
 - [`signed-angle-candidates-only`](#signed-angle-candidates-only): the least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.
 - [`slant-run-out-far-past-vertex-fails`](#slant-run-out-far-past-vertex-fails): a round whose rail ends on its side edge's line far past the vertex fails, though nearer ends build.
+- [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 
 ## Wrong solids
 
@@ -1481,6 +1482,11 @@ Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 
 - scx builds k = 7, 8 and 9 to that closed form with nothing owed (`crates/scx-blend/tests/run_out.rs`, `a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced`).
 
 Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 17". Current pin.
+
+
+### `cone-wall-round-curves-fail-check`
+
+**A round along a ruling of a cone, wide enough for its rail to leave the cone over the far side edge, is built at the right volume but fails the pin's own check.** The body is the trapezoid (0, 0) (5, 0) (10, 10) (0, 10), turned TURN rad about y, with its ruling (5, 0, 0)-(10, 10, 0) between the cone and the start cap rounded r. The pin (its `blend`, every upstream fix) returns Ok for TURN 0.2 r 1.2, 1.5, 2; 0.3 r 1.5, 2; 0.4 r 1.8, 2, 2.5; 0.6 r 2, 3. Its `check(All)` finds four failures on each: B-spline curves with coincident inner control points (test 15) and a 2D curve with a near-cusp (test 13). The volumes match a separate integration within its 1e-4 resolution (0.2 r 1.5: 50.877664 against 50.87780; 0.4 r 2: 100.739469 against 100.74050). That integration is the body less the corner under the envelope of the balls whose centres run where the offset plane meets the offset cone, continued past both faces. Where the rail stays on the cone (0.2 r 1, 0.4 r 1.5), the pin's body is valid at the same truth. At 0.4 r 3 and 4, where the centres fold back on the edge itself, the pin collapses to 4 faces and fails the check too; scx refuses those `ConeWall` `Folds`. scx refuses all of these today (`RollWhy::ConeWall`; with `Folds` where the centres fold within the reach), and will build them by the stitched cone-wall region, passing `scx_check` at the truth (row `PF1174`, ruling (a), research 88 "PF1174 as built"). Evidence: a pin probe on the pin's `blend` and research 88. Current pin.
 
 ## Fixed in solidcore
 

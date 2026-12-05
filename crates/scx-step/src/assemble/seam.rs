@@ -1147,7 +1147,7 @@ impl Assembler<'_> {
     }
 
     fn seam_face(&mut self, fi: usize, work: &mut Work<'_>) -> Result<()> {
-        if self.complete_slit(fi)? {
+        if self.complete_slit(fi, work)? {
             return Ok(());
         }
         // A band round a closed spline bounded by its own seam off the spline's start: the
