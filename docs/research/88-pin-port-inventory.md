@@ -37203,3 +37203,28 @@ Through stations (several sections) the walls are a general skin, as in `loft()`
 Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
+
+## offset-gaps port slice 15 as built (2026-12-05): a dome of two half balls (PF771, part 2)
+
+Branch `area-offset-gaps13-2`. Ruled 12-05 (coordinator): fix at the source, in scx-boolean's merged-face loops.
+
+- **Case.** #25032's capsule with its dome made of two half balls, each its own sphere: the cylinder r 5, 10 high,
+  joined to the ball r 5 about (0, 0, 10) cut by `x < 0`, then to the same ball cut by `x > 0`; shelled open at the
+  dome. The pin (an ops probe of the same body; its union keeps three sphere faces) builds 124π at 1 mm and
+  662π/3 at 2 mm, the closed forms. scx refused both thicknesses at both seams with
+  `Boolean(Unsupported(HornPole))` in the shell's imprint.
+- **Cause.** scx's union joins the halves into one face on one sphere, and that face's loop passed the pole three
+  times in a row (three collapsed edges at one vertex), which the imprint's pole rule refuses. In
+  `scx_boolean::build`'s merged-face loops, a twin on a collapsed edge was skipped before the branch meant to keep
+  a shared pole edge as one use, so that branch never ran.
+- **Fix.** (1) A collapsed edge both pieces bound reaches that branch (one use where the walk crosses it).
+  (2) Two passes of one pole in a row, each piece's own collapsed edge, become one pass on the first's edge; the
+  loops are made again from the edges and the other edge, bounding no face, goes. A loop that is only pole
+  uses is left alone. Decided from the topology alone; no tolerance.
+- **Result.** The capsule's dome is one face passing the pole once; both shells build at the closed forms, both
+  seams.
+- **Tests.** scx-offset `shell_open_smooth.rs`: `a_dome_of_two_half_balls_opens_as_one_does` (t 1 and 2, both
+  seams, 124π and 662π/3). scx-boolean tests unchanged and passing (698).
+- **Ledger.** No pin function: the pin keeps the faces apart, so there is no pin code to map; this is scx's own
+  merge.
+- sampled: none. retries: none (a loop rewrite chosen from the topology, no refusal caught). solidcore bugs: none.
