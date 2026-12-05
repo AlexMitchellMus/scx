@@ -164,7 +164,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::blend::{Blend, Section, Support};
+use scx_surface::blend::{Blend, ExactRound, Law, LawRound, Measure, Section, Support, linear};
 use scx_surface::{Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
@@ -172,7 +172,7 @@ use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
-    PlanError, RollWhy, Size,
+    PlanError, RollWhy, Size, law_at_wedge,
 };
 
 /// Why a crease trim the checks took did not finish.
@@ -256,12 +256,48 @@ struct Round {
     /// order: the round stands on it continued past its face (the pin's `continued_surface`,
     /// row `PT17`). Either, or both.
     walls: [Option<Wall>; 2],
+    /// A linear radius law's round ([`Taper`], row `PF1092`): `feet` and `circle` are then
+    /// those at the edge's start, scaled along the edge about the cone's apex.
+    taper: Option<Taper>,
+}
+
+/// The round of a linear radius law between two planes along a straight edge (row
+/// `PF1092`): the pin's round is the union of its balls (WR-685), the cone through their
+/// touch circles ([`scx_surface::blend::Blend::exact`], row `BL56c`). The balls' centres run
+/// on a line that meets the edge where the law is zero, the cone's apex, so every section
+/// square to the edge is the start's scaled about that point: by `1 + grow x` at `x` along
+/// the edge.
+#[derive(Clone, Copy)]
+struct Taper {
+    /// The section's scale per unit length along the edge, past 1 at the start.
+    grow: f64,
+    /// The edge's length.
+    len: f64,
+    /// The round's cone.
+    cone: scx_surface::Cone,
 }
 
 impl Round {
     /// Whether either support is a [`Wall`].
     fn walled(&self) -> bool {
         self.walls.iter().any(Option::is_some)
+    }
+
+    /// How much larger than at the start the section is at `x` along the edge.
+    fn scale(&self, x: f64) -> f64 {
+        self.taper.map_or(1.0, |t| 1.0 + t.grow * x)
+    }
+
+    /// Rail `k`: its point at the edge's start and its direction per unit length along the
+    /// edge (the foot's scaled copy runs on with the section).
+    fn rail(&self, k: usize) -> (Point3, Vec3) {
+        let foot = self
+            .feet
+            .get(k)
+            .copied()
+            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+        let grow = self.taper.map_or(0.0, |t| t.grow);
+        (self.start + foot, self.dir + foot * grow)
     }
 }
 
@@ -309,8 +345,17 @@ impl Turned {
 /// `v`, the feet and the circle's centre there.
 fn at_end(r: &Round, v: VertexId) -> (Vec3, [Vec3; 2], Option<(Vec3, f64)>) {
     let Some(t) = r.turned else {
-        let d = if r.ends[0] == v { r.dir } else { -r.dir };
-        return (d, r.feet, r.circle);
+        let (d, x) = if r.ends[0] == v {
+            (r.dir, 0.0)
+        } else {
+            (-r.dir, r.taper.map_or(0.0, |t| t.len))
+        };
+        let k = r.scale(x);
+        return (
+            d,
+            r.feet.map(|f| f * k),
+            r.circle.map(|(c, rad)| (c * k, rad * k)),
+        );
     };
     let angle = t.angle(r, v);
     let dir = t.turn(r.dir, angle);
@@ -625,6 +670,11 @@ fn prepare(
             }
             rounds.push(r);
         }
+    }
+    // a law's round is taken alone and away (row `PF1092`): its region is not compared with
+    // another's, mitred, or added
+    if rounds.iter().any(|r| r.taper.is_some()) && (rounds.len() > 1 || fill) {
+        return Err(refuse(RollWhy::Section));
     }
     // entered by [`meet`]'s test, the regions are taken away in the body's order of their
     // edges, whatever the order of the asks
@@ -1127,8 +1177,75 @@ fn section(
         Section::Chord => false,
         _ => return Ok(Err(RollWhy::Section)),
     };
-    let Ok(at) = ask.size.at_wedge(edge, reading.faces, wedge, ask.section) else {
+    let len = (curve.point(interval.max()) - curve.point(interval.min())).length();
+    // a radius law (row `PF1092`): one whose value does not vary is its constant size; a
+    // linear one of the pin's round (the union of its balls) on a straight edge between
+    // planes is its cone ([`Taper`]), on the spine's parameter (the length from the edge's
+    // start). Any other law stays refused.
+    let mut law = None;
+    let constant;
+    let size = match &ask.size {
+        Size::Law(l) => {
+            let ends = [e.start().id(), e.end().id()];
+            let span = interval.max() - interval.min();
+            let on_spine = l
+                .on(edge, [interval.min(), interval.max()], ends)
+                .ok()
+                .filter(|_| len > 0.0)
+                .and_then(|x| {
+                    let k = span / len;
+                    Law::new(
+                        x.measure(),
+                        x.round(),
+                        x.values(),
+                        (x.origin() - interval.min()) / k,
+                        x.scale() * k,
+                    )
+                    .ok()
+                });
+            let Some(x) = on_spine else {
+                return Ok(Err(RollWhy::Section));
+            };
+            if x.varies() {
+                if !(turned.is_none()
+                    && walls.iter().all(Option::is_none)
+                    && ask.section == Section::Circle
+                    && x.measure() == Measure::Radius
+                    && x.round() == LawRound::RollingBall
+                    && linear(x.values()))
+                {
+                    return Ok(Err(RollWhy::Section));
+                }
+                law = Some(x);
+                &ask.size
+            } else {
+                let v = Length::from_mm(x.values().first().copied().unwrap_or(0.0));
+                constant = match x.measure() {
+                    Measure::Radius => Size::Radius(v),
+                    Measure::ChordWidth => Size::ChordWidth(v),
+                };
+                &constant
+            }
+        }
+        size => size,
+    };
+    let at = match law {
+        Some(x) => law_at_wedge(x, edge, 0.0, wedge),
+        None => size.at_wedge(edge, reading.faces, wedge, ask.section),
+    };
+    let Ok(at) = at else {
         return Ok(Err(RollWhy::Section));
+    };
+    // the section's growth per unit length: the law's value at the edge's end over its start's
+    let grow = match law {
+        Some(x) => {
+            let (r0, r1) = (x.at(0.0), x.at(len));
+            if !(r0 > 0.0 && r1 > 0.0) {
+                return Ok(Err(RollWhy::Section));
+            }
+            (r1 / r0 - 1.0) / len
+        }
+        None => 0.0,
     };
     let [sa, sb] = at.setbacks;
     // the directions into the faces, read at the edge's middle, carried to its start: a
@@ -1189,13 +1306,20 @@ fn section(
             return Ok(Err(RollWhy::Section));
         }
     }
-    let blend = if off {
-        let reach = 2.0 * sa.max(sb) + at.offsets[0].max(at.offsets[1]);
+    let blend = if off || law.is_some() {
+        let most = 1.0_f64.max(1.0 + grow * len);
+        let reach = most * (2.0 * sa.max(sb) + at.offsets[0].max(at.offsets[1]));
         let (sides, _) = decide_sides(body, edge, &reading, at.offsets[0].max(at.offsets[1]))
             .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
         let rails: Vec<Option<(Curve, Option<Extent1d>)>> = feet
             .iter()
-            .map(|foot| rail(curve, *interval, start, dir, *foot, reach, turned))
+            .map(|foot| match law {
+                // the rail is the foot's scaled copy, a line through the cone's apex
+                Some(_) => Line::new(start + *foot, dir + *foot * grow)
+                    .ok()
+                    .map(|l| (Curve::Line(l), Extent1d::new(-reach, len + reach))),
+                None => rail(curve, *interval, start, dir, *foot, reach, turned),
+            })
             .collect();
         let mut supports = Vec::with_capacity(2);
         for ((s, rail), side) in on.iter().zip(rails).zip(sides) {
@@ -1225,6 +1349,14 @@ fn section(
     } else {
         None
     };
+    let taper = match (law, &blend) {
+        (None, _) => None,
+        (Some(_), Some(b)) => match b.exact() {
+            Some(ExactRound::Cone(cone)) => Some(Taper { grow, len, cone }),
+            _ => return Ok(Err(RollWhy::NotExact)),
+        },
+        (Some(_), None) => return Ok(Err(RollWhy::NotExact)),
+    };
     Ok(Ok(Round {
         chain,
         edge,
@@ -1238,6 +1370,7 @@ fn section(
         blend,
         turned,
         walls,
+        taper,
     }))
 }
 
@@ -1575,7 +1708,11 @@ fn end_cut(
         .iter()
         .find(|o| o.edge != r.edge && o.chain == r.chain && o.ends.contains(&v));
     let corner = plan.corner(v);
+    // a law's round is cut on its end faces' planes only: a mitre, a gap, a run-out's cap,
+    // a curved end face or a run-on past it compare sections of one size
+    let law = r.taper.is_some();
     match corner.map(crate::Corner::kind) {
+        Some(CornerKind::Turn) | None if law => Err(RollWhy::Section),
         Some(CornerKind::Turn) | None => {
             let Some(o) = other.or_else(|| {
                 let c = corner?;
@@ -1631,6 +1768,11 @@ fn end_cut(
                     let n: Vec3 = p.frame().z().into();
                     (0..2).any(|k| runs_into(body, r, k, &es, at, (*g, n), tol))
                 });
+            // a run-out's cap on the end face's plane holds any section; a rail run on into
+            // the end face, or a curved end face, compares sections of one size
+            if law && (into || p.is_none()) {
+                return Err(RollWhy::Section);
+            }
             if kind == EndKind::RunsOut && !into {
                 return ran_out(body, r, (v, at), *g);
             }
@@ -1754,12 +1896,11 @@ fn line_cap(
     if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
         return Err(RollWhy::Corner { vertex: v });
     }
-    let dn = n.dot(r.dir);
     let mut runs_on = false;
     let mut cliff = None;
-    for (k, foot) in r.feet.into_iter().enumerate() {
-        let o = r.start + foot;
-        let q = o + r.dir * (n.dot(at - o) / dn);
+    for k in 0..2 {
+        let (o, rd) = r.rail(k);
+        let q = o + rd * (n.dot(at - o) / n.dot(rd));
         if on_end(body, r, es, q, tol)
             || left(plan, r, k, o, at, d, tol)
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
@@ -1784,8 +1925,9 @@ fn line_cap(
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
-    // smooth vertex (a shallow crease) ends on the plane through the crease instead
-    if r.circle.is_some() && smooth(body, r, es, v, d) {
+    // smooth vertex (a shallow crease) ends on the plane through the crease instead (a
+    // law's round, whose section changes along the edge, runs on)
+    if r.taper.is_none() && r.circle.is_some() && smooth(body, r, es, v, d) {
         return crease_end(r, es, body, at, (g, d, n), tol).ok_or(RollWhy::Cap { vertex: v });
     }
     run_on(r, body, v, at, g)
@@ -1859,7 +2001,9 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     let Some(b) = body.bounding_box() else {
         return Err(cap);
     };
-    let size = r.feet[0].length().max(r.feet[1].length());
+    // a law's section at its larger end
+    let most = r.taper.map_or(1.0, |t| r.scale(t.len).max(1.0));
+    let size = most * r.feet[0].length().max(r.feet[1].length());
     let reach = (at - b.mid()).length() + (b.max() - b.min()).length() + 2.0 * size + 1.0;
     if !reach.is_finite() {
         return Err(cap);
@@ -2057,11 +2201,13 @@ fn off_cliff(
     (o, q): (Point3, Point3),
     tol: f64,
 ) -> bool {
-    let uu = r.dir.dot(r.dir);
+    // along the rail through `o` and `q` (a law's leans with its section)
+    let rd = if r.taper.is_some() { q - o } else { r.dir };
+    let uu = rd.dot(rd);
     if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return false;
     }
-    let pv = o + r.dir * ((at - o).dot(r.dir) / uu);
+    let pv = o + rd * ((at - o).dot(rd) / uu);
     es.iter().filter(|e| **e != r.edge).any(|e| {
         let Some(edge) = body.edge(*e) else {
             return false;
@@ -2355,7 +2501,9 @@ fn left(plan: &Plan, r: &Round, k: usize, o: Point3, at: Point3, d: Vec3, tol: f
         Overflow::Off { chain, face: f, .. } if *chain == r.chain => face == Some(*f),
         Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
             let w = leave.point - o;
-            let off = w - r.dir * w.dot(r.dir);
+            let (_, rd) = r.rail(k);
+            let u = unit(rd).unwrap_or(r.dir);
+            let off = w - u * w.dot(u);
             off.dot(off).sqrt() <= tol + leave.bound && (leave.point - at).dot(d) > tol
         }
         _ => false,
@@ -2642,6 +2790,9 @@ fn region(
     cuts: &[Cut; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
+    if let Some(t) = r.taper {
+        return cone_region(r, &t, cuts, cx);
+    }
     let doc = cx.doc;
     let [fa, fb] = r.feet;
     let size = fa.length().max(fb.length());
@@ -2775,6 +2926,143 @@ fn region(
     };
     let id = round.id();
     Ok(Ok((w, id)))
+}
+
+/// The apex of `c`, the unit axis from it along the nappe that holds `c`'s circle, and the
+/// radius's growth per unit length along that axis.
+fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
+    let k = c.slope();
+    if !(k.is_finite() && k != 0.0) {
+        return None;
+    }
+    let va = -c.radius().mm() / k;
+    let apex = c.point(Point2::new(0.0, va));
+    let v1 = va + k.signum();
+    let on_axis = c.point(Point2::new(0.0, v1)) + (c.point(Point2::new(0.5, v1)) - Point3::ORIGIN);
+    let mid = Point3::ORIGIN + (on_axis - Point3::ORIGIN) * 0.5;
+    Some((apex, unit(mid - apex)?, k.abs()))
+}
+
+/// A linear law's round's region (row `PF1092`, [`Taper`]): in each section square to the
+/// edge, the triangle of a point just outside the corner (back off both supports by a
+/// twentieth of the section's size, as [`region`]'s slab) and the two points where the
+/// chord through the feet meets the sides continued past the corner, less the round's cone;
+/// cut at both ends. The section scales about the apex along the edge, so each side of the
+/// triangle sweeps a plane. The chord's plane crosses the cone along the two rails; the
+/// sides stand off the supports, clear of the cone (it touches each support along its rail
+/// from the corner's side), so the Boolean meets no tangency. What the triangle has off the
+/// supports lies outside the corner, where the body has nothing for the region to take.
+fn cone_region(
+    r: &Round,
+    t: &Taper,
+    cuts: &[Cut; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Check<(Brep, FaceId)>, CreaseError> {
+    let doc = cx.doc;
+    let [fa, fb] = r.feet;
+    let (sa, sb) = (fa.length(), fb.length());
+    let (Some(ua), Some(ub)) = (unit(fa), unit(fb)) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    if !(sa > 0.0 && sb > 0.0) {
+        return Ok(Err(RollWhy::Section));
+    }
+    let Some((apex, w, k)) = apex_axis(&t.cone) else {
+        return Ok(Err(RollWhy::NotExact));
+    };
+    // the corner point stays on the apex's far side along the cone's axis (a steep law leans
+    // the axis towards the corner): within half the way there
+    let base = (r.start - apex).dot(w);
+    let lean = (ua + ub).dot(w);
+    let mut e = 0.05 * sa.max(sb);
+    if lean > 0.0 {
+        e = e.min(0.5 * base / lean);
+    }
+    if e.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Ok(Err(RollWhy::Section));
+    }
+    let tri = [
+        (ua + ub) * -e,
+        ua * (sa * (1.0 + e / sb)) - ub * e,
+        ub * (sb * (1.0 + e / sa)) - ua * e,
+    ];
+    // each corner's line along the edge, from the start, and where each end plane cuts it
+    let mut corners = Vec::with_capacity(6);
+    for c in cuts {
+        for w in tri {
+            let (o, d) = (r.start + w, r.dir + w * t.grow);
+            let den = d.dot(c.normal);
+            let x = (c.at - o).dot(c.normal) / den;
+            if !(den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0) {
+                return Ok(Err(RollWhy::Short { edge: r.edge }));
+            }
+            corners.push(o + d * x);
+        }
+    }
+    // the start cut keeps what is past it along the edge, the end cut what is before it
+    for j in 0..3 {
+        let (Some(p0), Some(p1)) = (corners.get(j), corners.get(j + 3)) else {
+            return Ok(Err(RollWhy::Short { edge: r.edge }));
+        };
+        if (*p1 - *p0).dot(r.dir).partial_cmp(&e) != Some(std::cmp::Ordering::Greater) {
+            return Ok(Err(RollWhy::Short { edge: r.edge }));
+        }
+    }
+    let rings = oriented(
+        &corners,
+        vec![
+            vec![0, 1, 2],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ],
+    );
+    let slab = polyhedron(&corners, &rings, cx)
+        .map_err(CreaseError::Make)?
+        .body;
+    // the cone, solid, between two planes square to its axis on either side of the slab
+    let (lo, hi) = corners
+        .iter()
+        .map(|p| (*p - apex).dot(w))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
+            (lo.min(h), hi.max(h))
+        });
+    if !(lo > 0.0 && hi.is_finite()) {
+        return Ok(Err(RollWhy::Section));
+    }
+    let (h0, h1) = (0.5 * lo, 2.0 * hi - 0.5 * lo);
+    let across = if w.dot(r.dir).abs() < 0.9 { r.dir } else { ua };
+    let Some(x) = unit(across - w * across.dot(w)) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let Some(frame) = Frame::new(apex, x.cross(w), x) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let (p0, p1) = (Point2::new(0.0, h0), Point2::new(0.0, h1));
+    let (q0, q1) = (Point2::new(h0 * k, h0), Point2::new(h1 * k, h1));
+    let segs = vec![
+        Segment::line(p0, q0),
+        Segment::line(q0, q1),
+        Segment::line(q1, p1),
+        Segment::line(p1, p0),
+    ];
+    let reg =
+        Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
+    let solid = revolve(&reg, &frame, Turn::Full, cx)
+        .map_err(CreaseError::Make)?
+        .body;
+    let w_body = boolean(&slab, &solid, BooleanOp::Subtract, cx)
+        .map_err(CreaseError::Boolean)?
+        .body;
+    let round = w_body
+        .faces()
+        .find(|f| on_round(r, f.surface(), doc.resolution().approx().mm()));
+    let Some(round) = round else {
+        return Err(CreaseError::NoRound);
+    };
+    let id = round.id();
+    Ok(Ok((w_body, id)))
 }
 
 /// The turned round `r`'s region (module docs): its section, in the plane through the axis
@@ -2930,6 +3218,21 @@ fn turned_region(
 /// Whether `s` is `r`'s round: its cylinder, or its chord's plane.
 fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
     let [fa, fb] = r.feet;
+    if let Some(t) = r.taper {
+        // a law's cone: the same apex, axis and opening
+        let Surface::Cone(k) = s else {
+            return false;
+        };
+        return match (apex_axis(k), apex_axis(&t.cone)) {
+            (Some((a, w, m)), Some((b, v, n))) => {
+                (a - b).length() <= tol
+                    && w.cross(v).length() <= 1e-9
+                    && w.dot(v) > 0.0
+                    && (m - n).abs() <= 1e-9 * n.max(1.0)
+            }
+            _ => false,
+        };
+    }
     match (s, r.circle) {
         (Surface::Cylinder(cy), Some((c, rad))) => {
             let axis: Vec3 = cy.frame().z().into();
@@ -3061,6 +3364,7 @@ mod tests {
             blend: None,
             turned: None,
             walls: [None; 2],
+            taper: None,
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
