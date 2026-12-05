@@ -25,7 +25,9 @@ use crate::tag::{SlotKind, Tag};
 ///   is still read, its net built again; later ones write only the new one.
 /// - 4: adds the directions a NURBS surface repeats in (row PF717), a tag before its form.
 ///   Earlier versions wrote none, so their closed nets read back without a period.
-pub const FORMAT_VERSION: u16 = 4;
+/// - 5: adds the offset sheet's surface kind (pin `OffsetDefinition::to_record`). Earlier
+///   versions wrote none (an offset was `NoRecord`), so their layout is the same.
+pub const FORMAT_VERSION: u16 = 5;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

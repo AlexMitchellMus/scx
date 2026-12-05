@@ -31514,6 +31514,44 @@ Shape-test misses cost under 0.01%: `holes_into_a_rim_round_are_exact_or_refused
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## surface port slice 22 as built (12-05): the offset sheet's record
+
+Row `surface::offset_definition::OffsetDefinition::to_record`: ported as scx-record's offset surface kind (`scx_record` `offset.rs`, format version 5), read back through the new `scx_surface::Offset::from_written`.
+
+- **Why.** scx_offset makes a `Definition::Offset` for a NURBS face's offset (77 PK2), and scx-record refused it (`WriteCause::NoRecord`), so a thickened or shelled free-form body could not be saved.
+- **The record.** It holds:
+  - the two reversals;
+  - the base, written as its own surface record (an analytic base stays analytic, a blend face or another offset nests);
+  - the distance, the aim, the stated bound, and why the fit stopped (`Ended`);
+  - the placement (12 numbers);
+  - the net, at the base's parameters and already placed.
+- **Writing and reading.** The writer undoes the reversals with `Procedural::reversed`, which is an exact involution, and the reader applies them again. So the face read back is the face written, to the bit, in both encodings.
+- **Differences from the pin.**
+  - The pin writes the base's NURBS form and a parameter map. scx writes the base itself, and the map is the reversals.
+  - The pin's record loses the definition under a non-uniform scale. scx keeps it: its `place` is the exact image under any affine map.
+- **Reading proves again.** `Offset::from_written` generalises `Offset::from_net`, which now delegates to it, to a placed net:
+  - the stated bound is proved against `place(B + d N)` through `net_bound`, and the fold check runs over the net's box, as the pin's recertify on read does;
+  - the written `ended` can only withhold a certificate, never grant one;
+  - a net or a distance moved off the definition past the bound is refused (`ProceduralError::NotAsStated`).
+- **Other rows:**
+  - `sheet_bound`: replaced by `approximate::net_bound`, the pin's `proved_net_bound` at the identity map.
+  - `remember_offset_sheet_proof` and `offset_proof_record`: not needed. They are the pin's proof memo, like `proof_key` and `remember_proof` (perf only, same answers).
+  - `BlendOffsetRecord::validate`: duplicate of `scx_import_sc::record::validate::blend::blend_offset`.
+- **Tests** (`crates/scx-record/tests/offset.rs`), all comparing bits:
+  - `a_nurbs_offset_round_trips_reversed_and_moved`: a free-form base, as made, reversed in u, in v and in both, and moved;
+  - `an_analytic_base_reads_back_analytic`: a cylinder base;
+  - `a_nested_offset_round_trips`;
+  - `a_net_off_its_definition_is_refused`.
+- **Pin tests ported** (pin `offset_definition.rs`):
+  - `a_read_sheet_is_certified_again_and_a_moved_one_is_refused` became `a_read_sheet_keeps_its_bound_and_a_moved_one_is_refused`: the bound to the bit, plus a control point and the distance each moved by 1e-3;
+  - `a_reversed_sheet_on_a_base_knotted_at_a_third_goes_round` became `a_reversed_sheet_on_a_knotted_base_round_trips`;
+  - `the_definition_follows_a_motion_and_a_uniform_scale` and `a_non_uniform_scale_drops_the_definition` became `a_scaled_sheet_round_trips_uniform_or_not` (scx keeps the definition under both);
+  - the two weight tests became `a_rational_net_is_read_by_the_surface_it_is`. A net with every weight one reads back with its bound. Every weight two is the same surface: the pin refuses it (its certificate takes polynomial nets only), scx reads it (truth over pin). One changed weight is refused (`NotAsStated`);
+  - `an_offset_by_zero_is_refused_when_read`: not portable. scx's `Offset` holds a zero distance, and the pin record's zero distance is refused where pin records are read (`scx_import_sc`, `OffsetDistance`);
+  - `a_certified_sheet_keeps_its_offset_definition`: already covered by scx-surface's offset tests (`offset/tests.rs`).
+- Format version tests now read `FORMAT_VERSION` instead of a literal 4 (scx-record blend, sweep, roundtrip and corrupt tests; scx-fates record).
+- sampled: none (the read proof is certified).
+- solidcore bugs: none.
 ## io3 port slice 1 as built (12-05)
 
 PF1122 and PF1121: two VERTEX_POINTs at one point, and an edge shorter than the zone.
