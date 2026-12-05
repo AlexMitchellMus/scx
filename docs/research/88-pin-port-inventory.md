@@ -2247,7 +2247,7 @@ A reach on a support whose closure does not measure its extension (any non-ring 
 `DeleteUnsupported::Reach`. A negative, NaN or infinite reach is `DeleteRefusal::BadReach`.
 
 **Pin mapping.**
-- `blend/feature_executive/annular.rs::Closure::of` (the reach check of the annular ring) -> `scx_local::reach::ring` (whole for rings; other closures `DeleteUnsupported::Reach`)
+- `blend/feature_executive/annular.rs::Closure::of` (the reach check of the annular ring) -> `scx_local::reach::ring` (whole for coaxial rings; other rings and closures measure their growth, `grown_reach`)
 - `error/defeature.rs::DefeatureFailure::InsufficientAnnularReach` -> `scx_local::DeleteRefusal::InsufficientReach` + `SupportReach` (whole; keyed by face, not loop order)
 - `Feature::set_base_ext_dists` -> `scx_local::delete_faces_within`'s `reach` argument (replaced: an argument, not a setter)
 - `offset/offset_executive/reach.rs::{extension_reach, extended_by_margin, shortest_across}` (the row's pin file; 5,988 lines) -> `scx_offset::meets::grown` (replaced by scx's own extension policy, not ported). This is the offset's margin for extending surfaces, not the defeature reach. It is **Open** as its own row (see Open).
@@ -29744,3 +29744,20 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-removal port slice 13 as built
+
+The pin's open-base tests are ported: `wr_656_defeature_open_base.rs`, the `defillet_face8` case of `wr605_ring_fillet_fixtures.rs`, `defeature_imprint_without_vertex_sector.rs`, and `defeature_glue_failure_goes_on.rs`. They showed a gap: `defeature` gives every feature the pin's automatic reach, and a ring whose supports are not two coaxial cylinders or cones was then refused `DeleteUnsupported::Reach`. Two such rings were refused: a cylinder's rim round (plane and cylinder) and a boss's root round. The pin builds both. Its annular closure (`annular::Closure::of`) takes only the coaxial pair. Every other ring goes through `ext_surface_rebuild`, which extends the supports by the reach.
+
+- `reach::ring` keeps the annular rule for coaxial pairs, including the pin's `InsufficientAnnularReach` split. It now reports when it does not decide: the supports are not coaxial, or their meet lies outside the gap.
+- `ring` and `ring_chain` then measure each support's growth with `grown_reach` (the new `ring_grown`). Each support is measured from its rails to the new closed edge, and over the added parts of the spokes it holds.
+- `DeleteUnsupported::Reach` is removed. Every closure now measures its growth, or, for the cap rim, needs none.
+- Tests, in scx-blend `tests/open_base.rs`:
+  - Each of a box's six faces is refused `GapDoesNotClose`, and the box is unchanged.
+  - A plate's hole wall comes off to the plate (6000).
+  - A rounded box's corner ball comes off. Its closed form is the box less the edge and corner gaps, with the bare corner's gap `r^3 (sqrt 2 - 1)` from the tricylinder; that is the pin's measured 5574.29843.
+  - A cylinder's rim round comes off to its closed form.
+  - The defillet cube-and-boss root round comes off to `8 + pi/4`, both by `blend::remove` and by `defeature`.
+  - The defillet top face (two cycles): the pin refuses `NotEnclosed`. scx builds nothing either but names it `MixedLoops` (unsupported); this is in coord/test-gaps.
+- Replay: `fillet1019` face 2 (the glue test) is a new case. It is refused by name (`GapDoesNotClose`, `NoMeet`), as the pin refuses.
+- Not ported: `nurb_fillet.smb` (not converted).
