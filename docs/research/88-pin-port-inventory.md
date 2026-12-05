@@ -35987,3 +35987,49 @@ The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang abo
   - `fillet_tangent_rollover::planar_section -> replaced by trace::contact + tangent_roll::prismatic_direction`.
   - `fillet_tangent_rollover::prismatic_profile -> replaced by tangent_roll::prismatic_direction + uv_rate` (exact kinds only; a recorded NURBS pair goes to the sections).
 - Tests: unit `tangent_roll::tests::a_roll_between_two_planes_is_proved_in_closed_form` (the L step rolling onto its rim at r 1.1/1.5/3 with no sampled side; r 0.8 not rolled), `uv_moves_straight_along_a_prismatic_surface`. Pin #18411 tests ported in `tests/pocket_rims.rs`: `the_pocket_rim_area_oracle_agrees_with_a_polygon`, `pocket_rim_rounds_meeting_another_round_build_sound_or_are_refused` (scx refuses each, as the pin does), and `both_pocket_rims_roll_onto_their_floor_rounds_in_one_fillet` (each rim alone and both in one blend: sound, face count, the radius-2.5 cylinder, volume against the closed-form section area), ignored as Open (PF1186): the pin builds it, scx refuses. The roll itself is decided the same on main and here; the refusal is at the rolled round's ends at the pocket's end walls (first `Corner End(RunsOut)`: `runout::shape` does not take the rolled-off wall as standing for the support; mended locally, it then refuses `Unrolled` overflow `Cap` at the next vertex). PF1186 is the next slice. #18830/#19242 (slots beside a hole's seam) not ported in this slice: they need a hole-with-slots body (left in coord/test-gaps.md). No test removed.
+
+
+## PF1160 as built (12-05)
+
+**Was.** A 0.3 round on the short arc where a revolved wedge's end cap meets a ring's torus band (#17715, the pin's `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`) refused with Corner{V4, End(AtSmooth)}: the cap plane had no trace (Overflow::Off), and with the trace the 180 degree end ran out with no end face.
+
+**Built** (scx-blend):
+- `plan`: a concave one-link open chain off a plane face, its other support curved, is traced with that plane continued (BL16r's `traced_past`), only where the plane face closes to a cusp at an end of the edge (`closes_to_a_cusp`): another edge of that face leaves the vertex along the blended edge, the exact end tangents' angle within the resolution zone over the longer edge's chord (sine times chord within the zone, no new constant). The route is decided from these tangents before it is picked. The peg's concave arc (fillets `report-peg-concave-chamfer-d2#3`, `report-peg-front-and-concave-chamfers-together-d2#3`, rails_cross's two peg tests) meets the plane's other edges at an angle and keeps its route; the first cut of this slice caught it and landed it worse (RibTrace).
+- `plan::past_tangent_seam` (pin `p2::run_tangent_seam_on_in_its_surface`): a rail leaving past the continuation of a tangent seam between its support and the end face runs out there at once. The checks are: the seam meets its faces tangentially (`corner::tangent_at`); its curve is a line, circle or ellipse; the leave's foot lies past the edge; the continuation is certified on the support (`curve_surface_gap`); and the rail lies on both sides of it. `past_end_face` now returns `Past::{Plane, Seam}`. Only a plane past still waits for the BL23 retry.
+- `runout::crossing`: for a past-traced rail, the crossing is looked for back toward the other end of the rail where its side is nearest. In a run traced past a face (`Run::past`), a crossing on a tangent seam's own curve past the vertex is beyond the end face (scoped to such runs: unscoped it moved turned_over_sides' `a_seam_down_a_cusp_is_turned_out_of_the_way` foot chamfer, whose rail ends on the wall's tangent seam as row PF1014 has it), so the rib is marched on the extended face (TB16, `rib_march::from_tangent_end`). The pin's `trim_runs_on_in` (a uv trim run on to the domain boundary) is replaced by inverting the seam's own curve in closed form.
+- `corner::section_spoke`: the section box is as wide across as along. Before, the cap plane's section of the torus at the 210 degree end was clipped into two pieces, and the spoke fell back to a chord. The pin's `end_cap` lean exemption was already in `corner::held`.
+
+**Truth.** The round adds 0.036962. The pin built 0.03695, and integrating independently gives 0.0367..0.0374 (the test's bounds).
+
+**Tests.** smooth_end_crease.rs `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds` (Solid, contract, added volume). Removed on purpose: `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_is_refused_at_its_smooth_end`, which asserted the old AtSmooth refusal. The pin's unit test `a_tangent_seam_s_trim_runs_on_to_the_boundary_at_its_own_rate` is not portable (scx has no uv trim run-on).
+
+**Checks (12-05, blend-misc9).** rails_cross, turned_over_sides, smooth_end_crease and tangent_rollover pass; the fillets corpus with the peg cases holds its counts; blend_replay `tangent_rollover` fin_top cases are built truth again (the first cut's 1.1e-10 on `#-0.62_0.5` came from the unscoped seam crossing).
+
+sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed::RibTangentEnd). solidcore bugs: none.
+## blend-exec7 port slice 1 as built (12-05): the BallsFold onset (p3 `refuse_irregular_balls`)
+
+**What the pin does.** `ball_regular::ball_is_regular` scans a rolling-ball law's run at 32 stations. At the first station whose touch circle's arc is not progressive (`judge_ball_at`), it bisects 40 times between that station and the one before for the onset, and `p3::refuse_irregular_balls` refuses NoRoom `BallsFold`, naming the radius there.
+
+**What scx did before** (blend-exec5 slice 1). `Blend::balls_fold` did the pin's scan and 40 bisections, then certified spans (depth 24). A span still unproved at the floor was refused at its middle's radius.
+
+**What scx does now** (coordinator rulings 12-05, D').
+- The scan stays: the pin's 32 stations, sampled, refused under `Owed::BallsFold`.
+- The onset is a bracketed Illinois solve on the same closed form (`fold_onset`), about a dozen evaluations in place of 40 bisections. A step that would leave the bracket halves it instead (the bisection safeguard, so it is not a retry). The radius named is the one at the end whose progress is nearer zero.
+- When the scan finds no fold, the certified spans run as on main, left to right; an unproved span is split to depth 24 and never passed as clear. At the floor the middle is read. Not above zero there, it is the first fold: every span before it is proved. Its onset is solved from the span's start. Otherwise it is refused as before (undecided). A building round never reaches the floor, so it pays nothing new.
+- **Owed: a certified first fold before a scan-found station.** It was built and measured first (certified spans before any scan, the middle read on every unproved span). The fold test cost 143.4M -> 5786.7M (40x). The span bound only proves spans of about 2^-10 of the run near the onset: about 3700 `progress_over` calls on 2, 2, 40, 3, 2. So a dip between two stations before a station the scan finds folding is not named, as in the pin. It stays owed under `Owed::BallsFold`. The scan's cost on building rounds (33 stations) remains.
+
+**Mapping.** `ball_regular::ball_is_regular` -> `scx_surface::blend::Blend::balls_fold` (whole: scan, Illinois onset, certified spans, first fold at the floor). `p3::refuse_irregular_balls` (BallsFold part) -> the same, refused in `scx_blend::trace` (partial: PF117 is still open on the row). Ledger notes updated.
+
+**Tests.**
+- New: `scx-surface` `blend::net::tests::a_folds_onset_does_not_hang_on_the_scans_stations`. The cubic law 2, 2, 40, 3 over 20 between two square planes (fold near radius 17.86) names the same radius to 1e-9 from runs started at 0, 0.3, 1.1 and 2.7, so wherever the scan's stations fall. The law 2, 3, 3, 2 is certified clear.
+- Unchanged and passing: `scx-blend` `law::folding_balls_are_refused_naming_the_radius` (19.6356317 and 7.8386732, within 1e-6 of the pin) and `law::a_progressive_spline_rolling_ball_law_is_its_balls_envelope`.
+- None removed. A narrow-bump law test (a law bump of 1/50 of the run) was tried and left out: it runs about 750G instructions on main (the bump's pieces), too slow for the suite. Logged in test-gaps.md.
+
+**Cost** (`instructions:u`, best of 3, one pinned core, the whole test in the dev-profile test binary):
+
+| case | main | branch |
+|---|---|---|
+| fold test: 2, 2, 40, 3, 2 and 2, 2, 13.2, 3, 2 (refused) | 143.45M | 97.02M (0.68x) |
+| 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
+
+sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
