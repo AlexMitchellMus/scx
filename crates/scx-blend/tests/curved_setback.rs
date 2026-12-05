@@ -20,8 +20,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Corner, CurvedFace, InsertError, SectionForm, SetBack, SetbackError,
-    SetbackWhy, Size, SpringForm, plan, setback_fill, setback_hole, setbacks,
+    BlendAsk, BlendOptions, Corner, CurvedFace, CurvedFillWhy, FillError, InsertError, SectionForm,
+    SetBack, SetbackError, Size, SpringForm, plan, setback_fill, setback_hole, setbacks,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, PlainCx};
@@ -369,11 +369,13 @@ fn d_prism_fill_is_g1_beside_the_cylinder() {
     assert!(fill.is_g1());
 }
 
-/// The blend pass keeps the answer it had at the D prism's corner: the rounds there are of
-/// unequal sizes, refused at the ball corner (row `BL14g`) before any setback is asked, while
-/// the setback hole itself is built.
+/// The blend pass builds the D prism's corner only where its fill is certified (#2343), as
+/// the pin's is: the hole is made and filled G1, but the G1 fill bends both ways in its
+/// first patch (beside the top and the chord's round, no curved face), so it is refused,
+/// typed. The pin's fill is shaped to its convexity rows (its QP), which the G1 fill does
+/// not do yet.
 #[test]
-fn d_prism_blend_pass_keeps_its_answer() {
+fn d_prism_blend_pass_refuses_a_fill_not_certified() {
     let prism = Prism::new(0.0);
     let hole = setback_hole(
         &prism.body,
@@ -390,8 +392,8 @@ fn d_prism_blend_pass_keeps_its_answer() {
     assert!(
         matches!(
             e,
-            InsertError::ViaSetback {
-                why: SetbackWhy::UnequalSizes,
+            InsertError::Fill {
+                cause: FillError::Curved(CurvedFillWhy::Bent { patch: 0 }),
                 ..
             }
         ),

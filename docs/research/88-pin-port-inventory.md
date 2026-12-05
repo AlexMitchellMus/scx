@@ -27912,6 +27912,40 @@ isolated case.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-setback port slice 3 as built (12-05): the curved fill's certificate
+
+**Scope.** The coordinator's ruling on #2343, third step: the acceptance conditions the pin's curved fill must meet before it builds, ported as certificates on the patch `n_sided_tangent` makes (`curved.rs` `net_monotone`, `containment_curved`, `certified_sign` and the `k = 0` convexity rows of `graph_g1_curved`). The normal-field certificate for faces bending against the fill (`k < 0`: `normal_field`, `t_det_with`, `no_more_concave_net`) is not in this slice.
+
+**Built** (`scx-blend` `corner/curved/certify.rs`, new):
+- Every patch must be one rational Bezier span of positive weights whose net never turns back (`scx_surface::net_turns_back`, the pin's test #5).
+- **Contained.** Each face's implicit form at the patch, about the vertex, signed to be non-negative on the fill's side: a plane's `U . n`; a cylinder's or cone's `|U - h z|^2 - (r w + k h)^2` (its radius proved positive over the patch first); a sphere's `|U|^2 - r^2 w^2`. Where the patch lies on the face along a side (the spring's half, G1 to it), the form's two outer lines of coefficients are rounding (1e-11 of its scale): they are zeroed and the form divided by the square of that side's distance, exactly in Bernstein form. The rest is decided by Bernstein coefficients, halved up to 6 times, to 1e-12 of its scale. The side is found from the form itself, not from the fill's layout.
+- **Bent one way** (ruling (a) at `k = 0`). `l`, `m`, `n`, `o` of the homogeneous patch (as the planar order-2 certificate); `o` proved one-signed, then `s l`, `s n`, `l n - m^2` not negative. The axis is the faces' outward normals at the vertex summed, into the material at a convex corner. Along a side on a plane, `l` and `m` (or `n` and `m`) are zeroed there.
+- A corner where a curved face bends against the fill (`k < 0`) is refused before any patch is read.
+- Typed: `FillError::Curved(CurvedFillWhy)`, with `ConcaveFace`, `NoAxis`, `Span`, `TurnsBack`, `Outside` and `Bent`, each naming its patch or face.
+- `corner_fill` (the blend pass) builds a fill beside curved faces only where it is certified. The gate that refused such corners as `NotPlanar` is gone. `setback_fill` stays the G1 fill (as between planes).
+
+**Finding.** The D prism's G1 fill is refused `Bent { patch: 0 }`. It bends both ways in a patch beside the top plane and the chord's round, where no curved face touches it. Sampled `l` is -0.41 of its scale there, refuted, not undecided. Growing the setbacks (1.06 to 2.5 times) makes it worse. The cause is the n-sided Coons construction, whose curvature across its sides is unconstrained. The pin shapes its net to its convexity rows (a QP). Ruled (coordinator, 12-05): slice 4 ports that QP as `n_sided_tangent`'s one shape step, for the curved and the planar G1 fills alike.
+
+**Tests.**
+- `corner/curved/certify/tests.rs` (the pin's `containment_curved` cases, closed form):
+  - `a_patch_past_a_bore_or_a_countersink_is_not_contained`;
+  - `a_column_on_a_sphere_is_divided_off` (tangent outside, tangent inside, outside but not tangent: contained, where the pin refuses it as not G1);
+  - `a_convex_quarter_cylinder_bends_one_way`;
+  - `zero_side_zeroes_that_side`.
+- `curved_setback.rs`: `d_prism_blend_pass_refuses_a_fill_not_certified` (was `d_prism_blend_pass_keeps_its_answer`: the answer is now the typed refusal, the hole made and filled first).
+- No test removed.
+
+**Ledger.** Mine:
+- `curved::net_monotone`, `containment_curved` and `certified_sign` ported to `scx_blend::corner::curved::certify`;
+- `net_contained` replaced (the exact containment of the patch).
+
+blend-corners' (moved with the coordinator's OK):
+- `blend_corner::setback::corner_quadrics` and `curved_least` ported to `scx_blend::corner::curved`;
+- `along_edge` and `set_backs` notes name the curved branch.
+
+**Cost.** None at a planar corner. At a curved corner the blend pass now makes the G1 fill and certifies it. The certificate's largest polynomial is the discriminant, degrees (28, 28) for a (4, 4) patch and about (26, 110) for a (4, 14) one, halved at most 6 times.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-corners port slice 7 as built (2026-12-05)
 
 tangency-solidcore#2358 (the boss tilted 20 degrees, its root rounded just under the bound
