@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, SetbackWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, SetbackWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -928,7 +928,9 @@ fn rounds_across_a_wide_face_are_proved_apart() {
 }
 
 /// A 10 x 1.5 x 5 block, its four top edges blended at 2: the long sides' rounds mirror the
-/// short sides' at every corner, and overlap each other over the top.
+/// short sides' at every corner, and overlap each other over the top. The four take the
+/// top whole, so the refusal names its depth, 0.75 less the fit margin (the pin's #2401
+/// `polygon_fit`, decided before the corners).
 #[test]
 fn rounds_mirrored_at_their_corners_that_overlap_across_are_refused() {
     let ring = |z| rect([0.0, 10.0], [0.0, 1.5], z);
@@ -947,16 +949,11 @@ fn rounds_mirrored_at_their_corners_that_overlap_across_are_refused() {
     ];
     for sec in [Section::Chord, Section::Circle] {
         let err = run(&body, edges.clone(), 2.0, sec).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                InsertError::Unrolled {
-                    why: RollWhy::Interacts { .. },
-                    ..
-                }
-            ),
-            "{err:?}"
-        );
+        let InsertError::TooLarge { fits, .. } = err else {
+            panic!("{err:?}");
+        };
+        let margin = 1000.0 * body.resolution().zone().mm();
+        assert!((fits - (0.75 - margin)).abs() <= 1e-9, "{fits}");
     }
 }
 

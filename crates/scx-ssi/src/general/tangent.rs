@@ -10,10 +10,12 @@
 //!    A seed more than a hundredth of the model size from the other surface, or whose normals
 //!    are more than 10 degrees apart, is passed over; one on a curve found already too.
 //! 2. Each is solved to a contact point ([`Tracer::solve_free`]) and probed for the directions
-//!    the contact goes on in ([`Tracer::probe`]). One or two directions: a curve through it,
-//!    marched both ways ([`Tracer::march`]) until it closes or reaches the rim. More: a tangent
-//!    node ([`NodeKind::Tangent`]), each branch marched from it. None: a touch, or a contact
-//!    crossing curves meet at. It is a crossing node ([`NodeKind::Crossing`]) where the probe
+//!    the contact goes on in ([`Tracer::probe_wide`]: the pin's probe on a circle chosen past
+//!    the band where the surfaces are within the coincidence, so that a curve of contacts of
+//!    order 4 is told from a coincident patch; row PF1072). One or two directions: a curve
+//!    through it, marched both ways ([`Tracer::march`]) until it closes or reaches the rim.
+//!    More: a tangent node ([`NodeKind::Tangent`]), each branch marched from it. None: a
+//!    touch, or a contact crossing curves meet at. It is a crossing node ([`NodeKind::Crossing`]) where the probe
 //!    in the crossing mode ([`Tracer::crossing`]) finds two or more directions not along one
 //!    line and the surfaces meet there ([`Tracer::meets`]).
 //! 3. Where two curves come within the node reach of each other away from a node, the contact
@@ -327,7 +329,7 @@ fn runs(
         contacts.push(p.p);
         // `None`: the surfaces coincide about `p`, which is no tangent curve; seeds elsewhere
         // may still give one. No direction: a touch, or a contact crossing branches meet at.
-        let Some(dirs) = tr.probe(&p) else {
+        let Some(dirs) = tr.probe_wide(&p) else {
             continue;
         };
         let (d0, d1) = match dirs.as_slice() {

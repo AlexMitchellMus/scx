@@ -17,13 +17,16 @@ use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
-use scx_ssi::general::{CriticalKind, Loops, Plan, Seed, Site, Survey, intersect};
+use scx_ssi::general::{
+    CriticalKind, Loops, Plan, Seed, Site, Survey, intersect, intersect_sampled,
+};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::ssi_truth::{self as truth, Truth};
 
@@ -459,7 +462,7 @@ fn a_contact_of_order_two_along_a_line_is_a_valley_refused_as_untraced() {
 }
 
 #[test]
-fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
+fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled() {
     // z = (x - 1/2)^4 on the plane z = 0: they touch along x = 1/2, z = 0, where the
     // relative form vanishes (the Bernstein coefficients of (x - 1/2)^4 are +-1/16). The pin
     // answers two touches, at the line's ends on the strip's sides (bug:flat-contact-misread).
@@ -489,6 +492,44 @@ fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
     // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
+    // Sampled, the tangent pass traces the line from side to side (row PF1072): its probe's
+    // circle is chosen past the band where the surfaces are within the coincidence.
+    let mut ends: Vec<[u64; 3]> = Vec::new();
+    for (a, b) in [(&quartic, &plane), (&plane, &quartic)] {
+        let (got, owed) = intersect_sampled(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(),
+            res(),
+            mm(5e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(owed, Some(Owed::TangentTrace));
+        assert!(got.touches.is_empty(), "{got:?}");
+        let [br] = got.branches.as_slice() else {
+            panic!("{got:?}");
+        };
+        let d = br.curve.domain();
+        let mut ys = Vec::new();
+        for i in 0..=16 {
+            let t = d.min() + (d.max() - d.min()) * f64::from(i) / 16.0;
+            let q = br.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+            assert!((q[0] - 0.5).abs() <= 1e-2 && q[2].abs() <= 1e-9, "{q:?}");
+            ys.push(q[1]);
+        }
+        let (lo, hi) = ys
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &y| {
+                (l.min(y), h.max(y))
+            });
+        assert!(lo <= 1e-6 && hi >= 1.0 - 1e-6, "{ys:?}");
+        ends.push([lo.to_bits(), hi.to_bits(), d.max().to_bits()]);
+    }
+    assert_eq!(ends[0], ends[1]);
 }
 
 #[test]

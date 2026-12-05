@@ -43,6 +43,15 @@ use crate::error::SsiError;
 /// The directions `probe` tries on its circle (the pin's `PROBE_DIRS`).
 const PROBE_DIRS: usize = 24;
 
+/// The least damping of [`Tracer::solve`] (row PF1072). The pin's is `1e-12`, which a solve
+/// reaches after fifteen successful steps, past those a regular contact takes. Across a curve of
+/// contacts of order 4 the residual is cubic, its curvature `(12 l w^2)^2` at a distance `w`
+/// from the curve, and a damping of `1e-12` stalls each solve about `1e-3` from it (200
+/// iterations later): the next step's solve then moves back by more than its own length and
+/// the march stops halfway along. Down to `1e-30` the steps stay Gauss-Newton's, which
+/// converge there by a third each.
+const LAMBDA_FLOOR: f64 = 1e-30;
+
 /// One surface at a parameter, with what the solver reads (the pin's `TcSrfEval`).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::general) struct Eval {
@@ -146,6 +155,17 @@ pub(in crate::general) struct Tracer<'a> {
 fn unit(v: Vec3) -> Vec3 {
     let l = v.length();
     if l > 0.0 { v * (1.0 / l) } else { v }
+}
+
+/// Two unit vectors spanning the plane normal to the unit `n`.
+fn plane_axes(n: Vec3) -> (Vec3, Vec3) {
+    let a = if n.x.abs() < 0.6 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let e1 = unit(a - n * n.dot(a));
+    (e1, n.cross(e1))
 }
 
 /// `x + f dx`, component by component.
@@ -316,9 +336,10 @@ impl<'a> Tracer<'a> {
         Some(Residual { r, j, e })
     }
 
-    /// Levenberg-Marquardt on the residual from `x`, then the pin's acceptance: a gap of at
-    /// most a tenth of the tolerance, in the tangent mode normals within `1e-8`, the plane and the held
-    /// parameters kept (the pin's `solve`). `None` where it is not accepted.
+    /// Levenberg-Marquardt on the residual from `x` (damping down to [`LAMBDA_FLOOR`]), then the
+    /// pin's acceptance: a gap of at most a tenth of the tolerance, in the tangent mode normals
+    /// within `1e-8`, the plane and the held parameters kept (the pin's `solve`). `None` where
+    /// it is not accepted.
     fn solve(&self, x: [f64; 4], hold: &Hold) -> Option<Contact> {
         let mut x = self.clamp(x);
         let mut cur = self.residual(&x, hold)?;
@@ -369,7 +390,7 @@ impl<'a> Tracer<'a> {
                     x = xt;
                     cur = trial;
                     cost = cost_t;
-                    lambda = (lambda / 4.0).max(1e-12);
+                    lambda = (lambda / 4.0).max(LAMBDA_FLOOR);
                     stepped = true;
                     converged = step < 1e-15;
                     break;
@@ -792,19 +813,59 @@ impl<'a> Tracer<'a> {
     /// regular. In the crossing mode a direction counts only where the surfaces meet
     /// ([`Tracer::meets`]), not where they are only within the tolerance of each other.
     pub(in crate::general) fn probe(&self, p: &Contact) -> Option<Vec<Vec3>> {
+        self.probe_at(p, 2e-3 * self.size)
+    }
+
+    /// [`Tracer::probe`] on a circle whose radius is chosen once, before probing, from the
+    /// gap on the pin's circle (row PF1072): the largest height between the surfaces at the
+    /// 24 points a first-order step of the pin's radius `r0` reaches. A gap of `tol` or more
+    /// there leaves the pin's circle. Below it the circle lies inside the band where the
+    /// surfaces are within `tol` of each other, and a contact of order `k` leaves the band at
+    /// `r0 (tol / g)^(1/k)`; this takes `k = 4`, the least order of a contact whose relative
+    /// form vanishes (a valley's height is even past its form), and probes on twice that. At
+    /// a contact of order 2 whose gap there is below `tol / 16`, and where the surfaces show
+    /// no gap at all, the circle is still inside the band and the probe finds them
+    /// coinciding, as the pin's does.
+    pub(in crate::general) fn probe_wide(&self, p: &Contact) -> Option<Vec<Vec3>> {
+        let r0 = 2e-3 * self.size;
+        let g = self.gap_around(p, r0);
+        let r = if g >= self.tol || g <= 0.0 {
+            r0
+        } else {
+            2.0 * r0 * (self.tol / g).sqrt().sqrt()
+        };
+        self.probe_at(p, r)
+    }
+
+    /// The largest height between the surfaces, along `p`'s normal, at the points a
+    /// first-order step of length `r` in each of the probe's directions reaches in both
+    /// parameter planes.
+    fn gap_around(&self, p: &Contact, r: f64) -> f64 {
+        let n = p.n[0];
+        let (e1, e2) = plane_axes(n);
+        let step = core::f64::consts::TAU / PROBE_DIRS as f64;
+        let mut g = 0.0_f64;
+        for jj in 0..PROBE_DIRS {
+            let (sin, cos) = fmath::sin_cos(step * jj as f64);
+            let d = e1 * cos + e2 * sin;
+            let Some(duv) = self.drop_dir(&p.x, d) else {
+                continue;
+            };
+            if let Some([ea, eb]) = self.evals(&ahead(&p.x, &duv, r)) {
+                g = g.max(n.dot(eb.p - ea.p).abs());
+            }
+        }
+        g
+    }
+
+    /// [`Tracer::probe`] on a circle of radius `r`.
+    fn probe_at(&self, p: &Contact, r: f64) -> Option<Vec<Vec3>> {
         let [ua, ub] = p.uv();
         if !self.regular_at(0, ua) || !self.regular_at(1, ub) {
             return Some(Vec::new());
         }
         let n = p.n[0];
-        let a = if n.x.abs() < 0.6 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        };
-        let e1 = unit(a - n * n.dot(a));
-        let e2 = n.cross(e1);
-        let r = 2e-3 * self.size;
+        let (e1, e2) = plane_axes(n);
         let mut hits: Vec<Vec3> = Vec::new();
         let mut along = [false; PROBE_DIRS];
         let step = core::f64::consts::TAU / PROBE_DIRS as f64;
