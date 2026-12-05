@@ -34904,3 +34904,20 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+
+## fillet-corner6 port slice 1 as built (12-05): join.rs rolled_sides, topology.rs, the pin's nx1 side-edge tests
+
+**Mapping.**
+- `topology::join::rolled_sides` -> replaced by `scx_blend::trace::centre::crossing_ball` (the plain join's rolled side, PF1006/PF1017). Its cliff-join arm cannot fire under `cliff::tangent`'s gates: the edges between the blends there are the sharp lines between the planes `S` and `W`, and no rail rolls over a sharp edge (two planes that meet smoothly are one plane); `L`'s side has no edge between the blends; a closed edge's join has one solver, where the pin returns early. Its arm in `join_rail_misses_side_edge` goes with that row (PF1138). If `cliff::tangent` is widened past planes, this arm needs a second look.
+- `topology::FilletCorner::make_nx2_corner_topology` -> replaced by scx's Turn routes: three edges (the rail-by-rail mitre, a mixed-convexity face corner mitred as one convexity, WR-642/WR-634) is `corner::mitre` and turn.rs; four edges (the regular bevel) is `turn::crossed` (88 PF35); two edges on tangent faces (#16654's pinch) builds (fillets `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2`, census Turn x2); Swept and Mixed go to their own rows (ported); the mixed 4x2 and the old Nx2 class are not needed (04 row 112); more than four edges is `InsertError::Corner` by name.
+- `topology::nx1_end::variable_radius_at_vertex` -> replaced by `EdgeLaw::zero_end` (the law's own end value; scx laws are never extended, so the pin's cached-extension bug has no counterpart).
+- `topology::FilletCorner::make_nx1_corner_topology` stays partial. Its branches were checked against the pin's tests that reach them (below). What is left are three refusals where the pin builds, now rows PF1167-PF1169, and the multi-neighbour end faces (PT15b).
+
+**Tests** (tests/nx1_side_edges.rs, the pin's tests ported):
+- `wr_468_overhanging_boss_fork_parity.rs` (WR-457, WR-499): `an_overhanging_boss_on_a_rounded_block_rounds_to_its_closed_form` (the pin's closed form, 1e-7) and `a_boss_over_a_wall_rounds_to_the_pins_volume` (18807.824471783, 1e-9). Both build.
+- `issue_418_fillet_edge_on_tangent_seam.rs` (#418, #17605): both slot rounds (on and 0.5 off the seam) build to the closed form; `a_slot_edge_round_beside_a_notch_round_on_the_round_end` builds all 8 cases (foot/head, sizes 1 and 2, both edge orders) to the closed form. The chamfer cases are refused `Corner End(RunsOut)`: `a_slot_edge_chamfer_beside_a_notch_chamfer_is_refused_today` holds that refusal (PF1169).
+- `fork_856b54e_tangent_end.rs` (WR-600): `a_concave_round_ends_at_its_tangent_ends` builds to the closed form (1e-5). The concave chamfer is refused `FaceClosesToPoint` (PF1168), and the front chamfer and round are refused `ViaSetback End(OnEndFace) Crowded` (PF1167). Tests `a_concave_chamfer_at_its_tangent_ends_is_refused_today` and `a_front_blend_at_its_tangent_end_is_refused_today` hold those refusals. Each doc comment states the truth, for the row that builds it.
+- `fillet_variable_radius_closes_onto_vertex.rs`: `a_taper_closing_to_a_point_rounds_the_wedge` builds (sound, smaller, tip vertex kept). `linear_radius_to_zero_closes_a_box_round_to_the_corner` is already covered by law.rs `a_rolling_ball_law_zero_at_an_end_is_its_cone_to_the_corner`. `law_reads_its_curve_inside_its_domain` is not portable, because scx laws are never extended.
+- `fork_cd47efd_tangent_end_rib_sqrt_s.rs` (a Gⁿ front round's end rib at the tangent end) is not ported: it is the PF1167 front edge, refused before any rib.
+
+None removed. Test and ledger only; no corpus code changed (no CI, no case-cost). Sampled: none. Solidcore bugs: none.
