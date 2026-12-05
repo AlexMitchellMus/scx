@@ -26645,6 +26645,18 @@ Tests:
 
 **Sampled.** `FootNet`'s owed proof no longer lists the sagitta's bound. The check stations still sample the toes and the section (unchanged). **Solidcore bugs.** None.
 
+### blend-feet port slice 29 as built (12-05): a tangent cliff written as a NURBS plane (PT17, `plane_of`)
+
+The pin reads a planar B-spline face as its plane where its cliff overflow cuts a run at an open end (`fillet_cliff_overflow::plane_of`, WR-635): a loft's flat wall as the cliff. scx's cliff shapes (`scx_blend::cliff::tangent`, `square`) take planes. So a cliff join that no shape takes (`CornerRoute::Unsupported { event: Join(Cliff) }`) now goes to row BL60's flattening (`scx_blend::flat::corner_flats`, `flattens`): the NURBS faces at its vertex proved planes (`Flats::at_vertex`, the same certificate as BL60 and PF835) are put on their planes, and the body is blended again. Where no face is proved, or the flattened body is not built, the refusal stands. A cliff join with no NURBS face is refused as before, after one read of the faces at its vertex.
+
+Ledger: `plane_of` partial -> ported (`scx_blend::flat::corner_flats`). The rest of `fillet_cliff_overflow` (the continued surface for non-plane cliffs) stays as it was.
+
+Tests: `closed_cliff::a_closed_chamfer_is_cut_by_a_tangent_cliff_written_as_nurbs` added. It takes the closed shoulder with its side `x = R` written as the bilinear patch on its corners (d 0.5, 0.75, 1). Each chamfer is built to the closed form of the plane side to 1e-9, with the same vertices, and leaves no NURBS face. Before, it was refused as a cliff join. None removed.
+
+**Corpus.** No change: case-cost over the fillets, blend_replay and booleans corpora (980 cases) gives net 4655.7 Ginstr at base and 4655.3 at head, ratio 1.000, with no case over the threshold.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
