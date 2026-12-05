@@ -9,7 +9,7 @@ use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector3d::Point3;
 
-use super::{PairEquations, Seen, dot, ivl3, pt, vc};
+use super::{PairEquations, Seen, dot, ivl3, pt, square_pair, vc};
 
 /// A value with enclosed derivatives in `s` and `t`.
 pub(super) trait Diff: Copy {
@@ -229,6 +229,13 @@ pub(super) fn lift<D: Diff>(x: &Derivs, k: usize, by_s: bool, less: [Ivl; 3]) ->
     })
 }
 
+/// `v·c` for a fixed `c`.
+fn along<D: Diff>(v: [D; 3], c: [Ivl; 3]) -> D {
+    let [v0, v1, v2] = v;
+    let [c0, c1, c2] = c;
+    v0.scale(c0).add(v1.scale(c1)).add(v2.scale(c2))
+}
+
 /// The two equations of `equations` at the curves' derivatives `a` (in `s`) and `b` (in
 /// `t`): `W = A − B` the gap.
 pub(super) fn equations<D: Diff>(equations: PairEquations, a: &Derivs, b: &Derivs) -> [D; 2] {
@@ -268,6 +275,26 @@ pub(super) fn equations<D: Diff>(equations: PairEquations, a: &Derivs, b: &Deriv
             let (sa, sb) = (ddot(ta, ra), ddot(tb, rb));
             let (ka, kb) = (ddot(na, ta), ddot(nb, tb));
             [ddot(na, na).sub(ddot(nb, nb)), sa.mul(kb).sub(sb.mul(ka))]
+        }
+        PairEquations::Crossing { view } => {
+            let (u, v) = square_pair(view);
+            [along(w, ivl3(u)), along(w, ivl3(v))]
+        }
+        PairEquations::Sighted { eye, normal } => {
+            let (u, v) = square_pair(normal);
+            let e = ivl3(eye - Point3::ORIGIN);
+            let ra = lift::<D>(a, 0, true, e);
+            let rb = lift::<D>(b, 0, false, e);
+            // (R_A × R_B)·U = (R_B × U)·R_A
+            [ddot(dcross(rb, ivl3(u)), ra), ddot(dcross(rb, ivl3(v)), ra)]
+        }
+        PairEquations::Turned { point, axis } => {
+            let (n, c) = (ivl3(axis), ivl3(point - Point3::ORIGIN));
+            let (na, nb) = (
+                dcross(lift::<D>(a, 0, true, c), n),
+                dcross(lift::<D>(b, 0, false, c), n),
+            );
+            [along(w, n), ddot(na, na).sub(ddot(nb, nb))]
         }
     }
 }

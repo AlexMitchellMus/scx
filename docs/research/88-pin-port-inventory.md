@@ -23150,6 +23150,28 @@ The certificates' pin caller, `contacts_seen_through_tolerance`, stays not porte
 Tests (`one_run_truth.rs`, new, closed forms): `a_circle_bends_away_from_its_tangent_line`, `a_line_crossing_a_circle_moves_through_its_quadratic_once`, `two_lines_prove_nothing`, `a_line_touching_a_circle_is_proved_one_meeting` (both ways round, `proved` and one point at the top), `bad_ranges_prove_nothing`. The pin has no unit tests of these certificates. None removed.
 
 sampled: none. solidcore bugs: none.
+
+## curve port slice 20 as built
+
+The rest of the pin's `global_curve_solve`: its projected intersects, which the pin runs through `CciGlobalSolver` on `ProjectedCurve`s of the two curves (`curve/curve/p7.rs`, the parallel, rotation and perspective projections). Here they are three more `PairEquations` for `Curve::pair_zeros`, written on the curves themselves, so there are no projected copies of the curves and no projected boxes. `pair_zeros` answers points and stretches (a line of answers, where the curves overlap in view) as for the other equations.
+
+- **Crossing** `{ view }` (`ProjectedIntersect`, parallel): `W·U = W·V = 0` for `W = B − A` and `U`, `V` square to the view and to each other.
+- **Sighted** `{ eye, normal }` (`PerspectiveIntersect`): the two points are on one line through the eye, `((A − E) × (B − E))·U = ·V = 0` with `U`, `V` square to the plane's normal. The plane's point does not move where two points meet in it, so it is not asked for.
+- **Turned** `{ point, axis }` (`RotatedProjectedIntersect`): equal height along the axis and equal distance from it, `W·N = 0` and `|N × (A − P)|² = |N × (B − P)|²`. The pin's x axis only places the projected plane and is not asked for.
+
+The stretch test scales each equation by its size along the curves (`|U|`, `|V|`; the eye's distances; `|N|` and `|N|²` times the radii), as for the other equations. An unusable view, eye, normal, point or axis is refused (`Parallel`), as before.
+
+Cost: new equations only; no caller's work changes. The new tests take 1.8 s with the rest of `pair_zeros_truth.rs`.
+
+Mapping:
+
+- `solidcore::curve::curve::p9::Curve::global_curve_solve` -> `scx_curve::pair::Curve::pair_extreme` and friends (now ported: slices 11-20)
+- `solidcore::curve::curve::p7::CciGlobalSolver::local_solve_branch` -> `scx_curve::pair::Curve::pair_zeros` (ported: projected pairs; plain pairs are `Curve::meetings`)
+- `CciGlobalSolver::new`, `with_curves`, `new_solution` -> replaced (the `pair_zeros` call and its `Zero` answers)
+
+Tests (`pair_zeros_truth.rs`, closed forms): `skew_segments_cross_once_in_view`, `a_circle_crosses_a_line_twice_in_view`, `segments_overlapping_in_view_are_a_stretch`, `segments_seen_from_an_eye_meet_on_one_ray`, `segments_turned_together_about_an_axis`, and bad views, eyes, normals and axes in `bad_equations_are_refused`. The pin has no unit tests of the projected intersects. None removed.
+
+sampled: none. solidcore bugs: none.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
