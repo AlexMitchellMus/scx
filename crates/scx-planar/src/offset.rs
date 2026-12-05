@@ -1943,10 +1943,12 @@ fn sigma(s: Sense) -> f64 {
 fn carrier(seg: &Segment) -> Carrier {
     match *seg {
         // A general segment is not reached (`offset_within` stops at one): its chord.
-        Segment::Line { start, end }
-        | Segment::Ellipse { start, end, .. }
-        | Segment::Cubic { start, end, .. } => {
-            let (a, b) = (V::of(start), V::of(end));
+        Segment::Line { .. }
+        | Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => {
+            let (a, b) = (V::of(seg.start()), V::of(seg.end()));
             let n = b.sub(a).unit().perp();
             Carrier::Line { n, c: n.dot(a) }
         }
@@ -1995,9 +1997,10 @@ fn tangent_at(seg: &Segment, at_end: bool) -> V {
         }
         Segment::Circle { sense, .. } => V::new(0.0, sigma(sense)),
         // Not reached: `offset_within` stops at a general segment.
-        Segment::Ellipse { start, end, .. } | Segment::Cubic { start, end, .. } => {
-            V::of(end).sub(V::of(start)).unit()
-        }
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => V::of(seg.end()).sub(V::of(seg.start())).unit(),
     }
 }
 
@@ -2027,7 +2030,10 @@ fn extent(segs: &[Segment]) -> (f64, f64) {
                 grow(centre.x, centre.y, V::of(start).sub(V::of(centre)).norm());
             }
             Segment::Circle { centre, radius, .. } => grow(centre.x, centre.y, radius),
-            Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+            Segment::Ellipse { .. }
+            | Segment::Cubic { .. }
+            | Segment::Hyperbola { .. }
+            | Segment::Bezier(_) => {
                 let q = crate::general::bbox(s);
                 grow(q[0], q[2], 0.0);
                 grow(q[1], q[3], 0.0);

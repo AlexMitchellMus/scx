@@ -38391,6 +38391,47 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
 - Mapping: no pin function maps one to one (the pin's SMLib trace finds boundary crossings by sampling). No ledger keys.
 - Tests: run_out `the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net` (replaces the WIP's `..._rounds_as_the_pin`, which never landed). Also the leave::iso unit test for lines of constant u/v.
 - sampled: none. retries: none (the `seams` gate is a route chosen up front; the first-pass `continue` reads no crossing, as the analytic double root does). slow-downs: see the slice report (case-cost). solidcore bugs: none.
+## sweep-surf3 port slice 2 as built (12-05): hyperbola arcs, parabolas and Béziers past degree 3
+
+- What the pin does: `prism::read::free_form` reads one rational quadratic span of any
+  middle weight as its `Seg2::Conic`, and one polynomial span of up to `MAX_BEZIER_DEGREE`
+  as its `Seg2::Bezier`; `span_by_span` does the same span by span.
+- scx (design approved by the coordinator): `scx_planar::Segment` gains `Hyperbola { start,
+  apex, end, weight > 1 }` and `Bezier(profile::Bezier)` for degree 4 to 9. One form per
+  curve: `Segment::bezier` refuses four control points or fewer (a cubic is `Cubic`), and
+  `Segment::hyperbola` refuses a weight at or below 1. A parabola (weight 1) is the
+  polynomial quadratic of the same control points, raised exactly to `Cubic`.
+- Region support: exact area (a conic segment's closed form `chord + f(w) triangle`, and
+  Bernstein product integrals for a Bézier), interval point and derivative
+  (`Param::Bernstein`), the turn certificate (legs turning less than half a turn), tangent
+  cones, halving and parts (homogeneous de Casteljau), collapse, contact, offset carriers
+  and joins.
+- Reading: `conic_segment` (weight past 1 -> `Hyperbola`, weight 1 -> `Cubic`) and
+  `bezier_segment` (degree 4 to 9) in `edge_segment` and `span_by_span`.
+- Wildcard audit outside scx-planar: handled in scx-make `extrude` (exact NURBS walls),
+  scx-taper `generator` (drafted walls), scx-paths `PathSeg::of_segment`, scx-local loop
+  hulls, scx-plastic emboss reach and outline speed bound. Refused typed in scx-frames
+  `corners` (`General`, was a silent straight read), revolve (`Unsupported::Segment`), loft
+  (`UnsupportedSegment`; section pieces `Degenerate`), path sweep, project, teeth view
+  (`NotDrawable`), screw. scx-boolean's planar read filters the new kinds out (refused by
+  name). The rest is not reachable: a new kind is made only by these reads or by a caller.
+- Mapping: `read_pieces`, `free_form -> sketch_projection::edge_segment + conic_segment +
+  bezier_segment` (partial: an ellipse within `conic_ellipse`'s margin below weight 1 stays
+  unread, as before).
+- Tests: scx-planar `conic_bezier` (6 tests: reads, exact areas against Green's integral
+  including weights just past 1, where the closed form cancels and a series is used,
+  constructor refusals, span by span); scx-make `a_hyperbola_arc_and_a_bezier_extrude`;
+  scx-taper `a_hyperbola_arc_or_a_bezier_profile_matches_its_offset_integral`; scx-paths
+  `a_hyperbola_arc_and_a_bezier_carry_onto_their_plane`; scx-frames
+  `a_hyperbola_or_bezier_outline_is_refused_by_name`. Removed on purpose: the hyperbola
+  refusal assertions in `what_is_not_one_segment_is_not_read` and
+  `what_spans_do_not_read_is_not_read`, which proved a refusal the pin does not make.
+- Cost: `Segment` grows from 80 to about 192 bytes (a Bézier's ten control points held
+  inline, `Segment` being `Copy`; `// perf:` at the variant), and `Param` from 128 to about
+  184; case-cost against 5fc2695d6: net 4559.2 vs 4559.3 Ginstr, ratio 1.000, no case
+  over threshold.
+- sampled: none. retries: none new (span by span stays `Owed::PinRetry`, RD3). solidcore
+  bugs: none.
 
 ## blend-session7 port slice 3 as built (12-05): offset's extrusion axis by `ruling_pairs`
 

@@ -804,7 +804,10 @@ fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) 
             }
         }
         // No atoms: [`boolean`] refuses an operand with one (`GeneralCurve`).
-        Segment::Ellipse { .. } | Segment::Cubic { .. } => {}
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => {}
     }
 }
 
@@ -1740,7 +1743,10 @@ fn loop_area(segs: &[Segment]) -> f64 {
             Segment::Circle { radius, sense, .. } => {
                 a += sense.sign() * PI * radius * radius;
             }
-            Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+            Segment::Ellipse { .. }
+            | Segment::Cubic { .. }
+            | Segment::Hyperbola { .. }
+            | Segment::Bezier(_) => {
                 a += crate::general::area_term(s, Point2::new(0.0, 0.0)).0;
             }
         }
@@ -1769,7 +1775,10 @@ fn probe(s: &Segment) -> Point2 {
             on(centre, r, a0 + sense.sign() * 0.5 * phi)
         }
         Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
-        Segment::Ellipse { .. } | Segment::Cubic { .. } => crate::general::Param::of(s).at(0.5),
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => crate::general::Param::of(s).at(0.5),
     }
 }
 
@@ -2144,6 +2153,9 @@ fn holds(seg: &Segment, p: Point2, zone: f64) -> bool {
                 && place_along(geo, start, end, p) <= place_along(geo, start, end, end)
         }
         Segment::Circle { centre, radius, .. } => (dist(centre, p) - radius).abs() <= zone,
-        Segment::Ellipse { .. } | Segment::Cubic { .. } => false,
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => false,
     }
 }

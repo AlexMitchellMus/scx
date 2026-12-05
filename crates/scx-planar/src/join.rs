@@ -156,6 +156,15 @@ fn with_start(s: Segment, p: Point2) -> Segment {
             ..
         } => Segment::ellipse(centre, major, ratio, [p, end], sense),
         Segment::Cubic { c1, c2, end, .. } => Segment::cubic(p, c1, c2, end),
+        Segment::Hyperbola {
+            apex, end, weight, ..
+        } => Segment::Hyperbola {
+            start: p,
+            apex,
+            end,
+            weight,
+        },
+        Segment::Bezier(b) => Segment::Bezier(b.reversed().with_end(p).reversed()),
         other => other,
     }
 }
@@ -177,7 +186,7 @@ fn with_end(s: Segment, p: Point2) -> Segment {
             sense,
             ..
         } => Segment::ellipse(centre, major, ratio, [start, p], sense),
-        Segment::Cubic { start, c1, c2, .. } => Segment::cubic(start, c1, c2, p),
+        Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => s.with_end(p),
         other => other,
     }
 }
