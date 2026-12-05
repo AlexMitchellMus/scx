@@ -730,3 +730,98 @@ fn a_round_capped_at_a_smooth_vertex_does_not_run_on_into_the_part() {
         );
     }
 }
+
+/// The edge of `body` passing nearest `at` (sampled along each edge).
+fn edge_through(body: &Brep, at: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (0..=200)
+                .map(|k| interval.min() + interval.length() * f64::from(k) / 200.0)
+                .map(|t| (curve.point(t) - at).length())
+                .fold(f64::INFINITY, f64::min);
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge through {at:?}");
+    best.1.unwrap()
+}
+
+/// The pin's #2364 plate (`issue_2364_round_ending_in_an_earlier_round`): a plate 10 high
+/// whose far end is a quarter arc wall of radius 21, with an upright edge at its tip. One top
+/// edge (the arc's or the back's) is rounded 2, then the tip's upright edge is rounded 2. The
+/// upright round's top End runs onto the earlier round, which runs on tangentially into the
+/// top past the side edge: the pin's `end_face_runs_on_past_side_edge`. Here the End is cut
+/// by the earlier round's face (`OnEndFace`), and the volumes are the pin's. Rounding the arc
+/// edge and the tip together gives the pin's volume too. Rounding the back edge and the tip
+/// together is refused at their shared vertex (`CornerSolve`), where the pin builds
+/// 9428.557343079308; that gap is recorded in `coord/test-gaps.md`.
+#[test]
+fn a_round_ending_in_an_earlier_round_matches_the_pin() {
+    let w = 41.0 + 1.0 / 6.0;
+    let body = extrude(
+        vec![
+            Segment::line(q(0.0, -21.0), q(w, -21.0)),
+            Segment::arc(
+                q(w + 21.0, -21.0),
+                q(w, -21.0),
+                q(w + 21.0, 0.0),
+                Sense::Reversed,
+            ),
+            Segment::line(q(w + 21.0, 0.0), q(0.0, 0.0)),
+            Segment::line(q(0.0, 0.0), q(0.0, -21.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let a = 0.75 * PI;
+    let arc_top = p(
+        w + 21.0 + 21.0 * fmath::cos(a),
+        -21.0 + 21.0 * fmath::sin(a),
+        10.0,
+    );
+    let tip = p(w + 21.0, 0.0, 5.0);
+    let ask = |edges: Vec<EdgeId>| BlendAsk {
+        edges,
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let close = |got: f64, want: f64, what: &str| {
+        assert!((got - want).abs() <= 1e-9 * want, "{what}: {got} vs {want}");
+    };
+    for (name, first, in_turn) in [
+        ("arc", arc_top, 9452.927854311902),
+        ("back", p(0.5 * (w + 21.0), 0.0, 10.0), 9428.557343079310),
+    ] {
+        let one = run(&body, &[ask(vec![edge_through(&body, first)])])
+            .unwrap()
+            .done
+            .body;
+        let asks = [ask(vec![edge_through(&one, tip)])];
+        let pl = plan(
+            &one,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        for k in pl.corners() {
+            let route = classify(&one, &pl, &asks, k, &scx_blend::BlendOptions::default());
+            assert!(
+                matches!(
+                    route,
+                    CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace))
+                ),
+                "{name}: {route:?}"
+            );
+        }
+        let out = run(&one, &asks).unwrap().done.body;
+        close(vol(&out), in_turn, name);
+    }
+    let both = ask(vec![edge_through(&body, arc_top), edge_through(&body, tip)]);
+    let out = run(&body, &[both]).unwrap().done.body;
+    close(vol(&out), 9452.927854285643, "arc together");
+}

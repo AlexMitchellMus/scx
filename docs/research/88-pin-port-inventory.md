@@ -29858,6 +29858,27 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 13 (2026-12-05): a round ending in an earlier round (#2364)
+
+The pin's `end_face_runs_on_past_side_edge` lets an End take no single end face where the end face G runs on tangentially past the side edge's far end into a face H that also bounds the rail's face. The global merge then cuts the round on G and H as one smooth surface. scx had no test for this case.
+
+**The probe.** The pin's plate from `issue_2364_round_ending_in_an_earlier_round`: 10 high, its far end a quarter arc wall of radius 21, with an upright edge at the tip. First the arc's top edge or the back's top edge is rounded 2, then the upright edge is rounded 2.
+
+**Results:**
+
+| case | scx | pin |
+|---|---|---|
+| arc, in turn | 9452.927854047934 | 9452.927854311902 |
+| arc, together | 9452.927854047640 | 9452.927854285643 |
+| back, in turn | 9428.557342809940 | 9428.557343079310 |
+| back, together | refused, `CornerSolve { cause: Shape }` | 9428.557343079308 |
+
+- In turn, both of the upright round's Ends route `OnEndFace`: the top End is cut by the earlier round's face, which runs on into the top. So scx needs no separate run-on test, and the row is recorded as not needed.
+- The three cases that build agree within 3e-11 relative.
+- The back-together refusal is at the vertex the two rounds share with the arc's top edge. That is a corner solve, not an End, so it is listed in the test gaps.
+
+**Test.** `run_out.rs a_round_ending_in_an_earlier_round_matches_the_pin` checks the routes and the three volumes.
+
 ## blend-corner-ends slice 12 (2026-12-05): the torus-side rounds build (PF1136)
 
 Slice 10 routed both Ends of the arc-walled block's front round to their caps. The rounds then stopped at the rib with `RibNeedsGeneral`.
