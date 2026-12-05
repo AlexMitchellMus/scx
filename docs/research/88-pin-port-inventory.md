@@ -34253,3 +34253,18 @@ sampled: none new (`bend_side` is certified). solidcore bugs: none.
 **Not covered.** The surfaces are 4e-6 apart at the bulge, so a touch there is within the tolerance. The fitted step now refuses rather than move the touch onto the patch's side. Answering it on the side would be a rim-touch claim, which is left (test-gaps).
 
 sampled: FittedForm (137), no new site. solidcore bugs: none.
+
+## PF fixes 4 slice 3 as built (12-05): PF827, edits that keep a net's parameters keep its period
+
+**Was.** `NurbsSurface::insert_knot`, `elevate` and `split` rebuilt the net through `edit_lines`, which records no period, so a closed net with its period lost it on any of these edits; `coarsened` said "no period is recorded".
+
+**Now.**
+- `insert_knot` and `elevate`: the same surface on the same parameters, so the period goes with it (`with_periods_of`, as `transformed` and `reversed` already do).
+- `split`: each piece keeps the other direction's period; along the split direction it ends at `t` and has none.
+- `coarsened`: the merged net is near the surface, not its image, so each period the surface had is kept only where `with_period` proves it again on the merged net.
+
+Callers reached: `matching.rs` (compatible surfaces), `extend_side.rs`, `skin/strips.rs`, and `scx-tess` `grid.rs` (`coarsened`). The offset net's closure and the tess face read up to its net's end (the rest of PF827) are not in this slice.
+
+**Tests.** `closure::edits_that_keep_the_parameters_keep_the_period` (scx-nurbs-surface): the periodic cylinder after a knot inserted and the degree raised in each direction keeps its period, reads the other copy past the cut and the same surface as before; split across v keeps u's period, split across u has none; a net without a period has none after. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
