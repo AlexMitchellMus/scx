@@ -1926,15 +1926,15 @@ fn a_spline_extruded_builds_its_prism() {
 /// the quadratic B-spline from (4, 0, 0) over (6, 0, 2) to (5, 0, 5) revolved about z, its seam
 /// the profile itself, closed by two discs. The side is the procedural revolution of the whole
 /// spline (ruled 12-05), so the volume is `pi int x(t)^2 z'(t) dt` of the profile. Its edges'
-/// gaps to the side read the revolution's certified net (io4 slice 2); its seam, the profile
-/// at `u = 0`, has no closed-form pcurve on the procedural revolution yet (the iso line of a
-/// NURBS generator), so it waits there, typed.
+/// gaps to the side read the revolution's certified net (io4 slice 2) and its seam, the profile
+/// at `u = 0`, is the generator's meridian pcurve (brepmake slice 5); the shell's volume sign
+/// then refuses the procedural face, typed, until the padded net sign lands (io4 slice 3).
 #[test]
 fn a_spline_revolved_builds_its_solid_of_revolution() {
     let Err(e) = try_built(&revolved(false)) else {
-        panic!("waits for its seam's pcurve");
+        panic!("waits for the procedural volume sign");
     };
-    assert_eq!(e.name(), "step_waits_pcurve_fit", "{e}");
+    assert_eq!(e.name(), "procedural_gap", "{e}");
     let _ = spline_revolved_volume();
 }
 
