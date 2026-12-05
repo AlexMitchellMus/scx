@@ -29858,6 +29858,71 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 13 (2026-12-05): a round ending in an earlier round (#2364)
+
+The pin's `end_face_runs_on_past_side_edge` lets an End take no single end face where the end face G runs on tangentially past the side edge's far end into a face H that also bounds the rail's face. The global merge then cuts the round on G and H as one smooth surface. scx had no test for this case.
+
+**The probe.** The pin's plate from `issue_2364_round_ending_in_an_earlier_round`: 10 high, its far end a quarter arc wall of radius 21, with an upright edge at the tip. First the arc's top edge or the back's top edge is rounded 2, then the upright edge is rounded 2.
+
+**Results:**
+
+| case | scx | pin |
+|---|---|---|
+| arc, in turn | 9452.927854047934 | 9452.927854311902 |
+| arc, together | 9452.927854047640 | 9452.927854285643 |
+| back, in turn | 9428.557342809940 | 9428.557343079310 |
+| back, together | refused, `CornerSolve { cause: Shape }` | 9428.557343079308 |
+
+- In turn, both of the upright round's Ends route `OnEndFace`: the top End is cut by the earlier round's face, which runs on into the top. So scx needs no separate run-on test, and the row is recorded as not needed.
+- The three cases that build agree within 3e-11 relative.
+- The back-together refusal is at the vertex the two rounds share with the arc's top edge. That is a corner solve, not an End, so it is listed in the test gaps.
+
+**Test.** `run_out.rs a_round_ending_in_an_earlier_round_matches_the_pin` checks the routes and the three volumes.
+
+## blend-corner-ends slice 12 (2026-12-05): the torus-side rounds build (PF1136)
+
+Slice 10 routed both Ends of the arc-walled block's front round to their caps. The rounds then stopped at the rib with `RibNeedsGeneral`.
+
+**The cause.** The section piece was not clipped. The round's own net was too short:
+- The End is a `Square` end (row PF973): the cap is on the plane square to the edge.
+- The net was built over the rails' leave parameters (`along`).
+- The cap plane's cut of the round bulges past `along` near the torus rail. At `c = 0`, r 1, the general trace left the net's domain at `u = along.min`, `v = 0.9952`, short of the rail end at `v = 1`.
+- The run's spans were already traced past `along` to the run's limit, so `trace::past_end` had nothing more to march, and the net stayed at `along`.
+
+**The fix.** It landed on main with PF1087 (b) while this slice was in hand. A `Square` end runs the net ahead, and where `run_on` marches nothing, the net covers the run's own spans as far as the pin's extension, half the run's span (`spans_on`). This slice's own fix was the same idea without the half-span cap. It was dropped on rebase.
+
+**Results against the pin** (r 1, r 0.5; each a solid):
+
+| c | scx | pin |
+|---|---|---|
+| 0 | 1756.046429834599, 1756.835573258252 | 1756.046429831446, 1756.835573258348 |
+| 1 | 1557.958155048299, 1558.891705885133 | 1557.958155047649, 1558.891705886627 |
+| 3 | 1165.748785231700, 1167.119156178265 | 1165.748785233005, 1167.119156179866 |
+
+All agree to within 1.4e-12 relative.
+
+**Mass at 1e-12.** At `c > 0`, the mass integrator's step control does not settle on the trimmed torus face at a relative accuracy of 1e-12 (`StepControl`), except at c 3 r 0.5. It does settle at 1e-11 and coarser, to the same value. The face's edges lie on the torus within 4e-8, and their pcurves are smooth. This is a limit of scx-mass, not of the body. The test reads the volumes at 1e-11.
+
+**The grazing gap.** Without the half-span cap (this slice's first fix), c 1 r 1 still refused. The cap plane meets the net at a grazing angle near the torus rail end: `x` varies about 2e-5 over `v` 0.97 to 1.0. The general trace returned two branches with a gap of 0.037 mm between them, both ends at `u = 1.04100018`. With main's capped net the case builds, so the gap is latent (scx-ssi).
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` checks the pin's volumes and the solid class at every `c`.
+
+## blend-corner-ends slice 10 (2026-12-05): lean-0 case 2 routed to its cap
+
+This is the second lean-0 case at an End at a smooth vertex. The next edge leaves the vertex along the cap's plane (`lean` zero) and is not in the plane. On the arc-walled block at `c = 0`, that edge is the top's circle on the torus.
+
+**Before.** `cap_by` refused it. After PF1131, the plane's section of the torus through the knot line traces certified.
+
+**The change.** `corner::bends_off` decides this case by the second order of the first-order lean test: the edge's second derivative at the vertex must lean along the plane's normal by more than `LEAN` of its length. Where it does, the spoke is a `Lean`: the plane's section, traced and proved on its support by `spokes_hold`. Where it bends the other way, the end is still refused.
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` now expects both Ends at every `c` to be routed to their cap.
+
+**Still open (geometry, not the route).** The rounds themselves stop at the rib with `GeomError::RibNeedsGeneral`, at `c = 0` as at `c = 1` and `c = 3`, for r 1 and r 0.5:
+- In `cut_through_on`, the cap plane's cut of the second round is one NURBS piece.
+- That piece reaches the rail end on the front plane, but stops short of the rail end on the torus.
+- At `c = 0` it misses by 6.8e-3 for r 1 and by 4.1e-4 for r 0.5, against a reach of about 2e-5.
+- The pin's uncut volumes, 1756.046429831 (r 1) and 1756.835573258 (r 0.5), wait on that rib.
+
 ## blend-corner-ends slice 8 (2026-12-05): run on into the part only past the vertex
 
 The pin refuses a blend run on into the part (#21936, `fit_of_end_into_the_part` and `run_on_into_the_part`) only at an End on its end face where `blend_runs_out_past_vertex` holds. Two things must both be true for that:
