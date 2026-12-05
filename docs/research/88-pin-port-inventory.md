@@ -32357,3 +32357,29 @@ Sampled: none. Solidcore bugs: none.
 **Cost.** `seam_iso` runs only for a `Curve::Nurbs` spoke whose two fins are on one face, before any tracing. A count printed from it during the whole scx-local and scx-blend test suites gave 0 calls in every existing test and 2 in the new one (one per turn). Where it applies, it costs one pass over the control points and one foot, in place of a trace. Existing cases do no added work.
 
 **Sampled.** None: the closed form is exact. **Solidcore bugs.** None.
+
+### blend-feet port slice 33 as built (12-05): chords on a cylinder wall (PT17, `continued_surface`)
+
+**Before.** The crease trim took a cylinder wall along a straight edge (slice 30) for a circular round only. A chamfer on the wall's edge was refused (`NotPlane`) wherever its foot ran past the wall, and a chord width took its ball off the wedge at the edge, so its feet past the wall lay the wrong distance apart (bar, width 3: 284.525 against the pin's 287.621).
+
+**Built.** `scx_blend::crease`:
+- A wall takes `Section::Chord`. `walled` places the meet of the two offsets (a ball's radius twice, or a chamfer's two offsets), its feet dropped onto the plane and the wall's circle; a chord's middle is the line between them.
+- `wall_width`: the chord width's ball on a wall is the one whose feet lie the width apart, bisected on that distance (it grows with the radius) to adjacent floats. This is the pin's answer, computed directly. A width no fitting ball reaches is refused (`Section`).
+
+**Mapping.** `fillet_cliff_overflow::continued_surface`: the note is updated. Two walls, and cone, sphere and torus walls, are still left (PT17).
+
+**Tests.** In `scx-blend` `cylinder_cliff.rs`:
+- `a_chamfer_on_a_cylinder_wall_ends_on_the_wall`: the bar (equal chamfer 1.5, 1.9, 3, 4) and the bored bar (3, 4), with the foot on the wall and past the bottom. Each is checked as a sound solid, against its closed form (Green's theorem over the section) and against the pin's volume, both to 1e-9 relative.
+- `a_chord_width_on_a_cylinder_wall_puts_its_feet_that_far_apart`: the same bodies at widths 1.5, 1.9, 3, 4 and 3, 4. The ball is bisected independently in the test, and the volume is checked against its closed form and the pin's.
+
+All 12 match the pin to 1e-12. No test was removed or changed.
+
+**Cost** (instructions:u, one core). Against the pin's blend op over the same 6 cases (probe, build excluded):
+- chamfer: scx's whole test is 0.24G, including building the bodies, checking and volume; the pin's op alone is 1.69G.
+- chord width: scx 4.38G against the pin's 1.40G.
+
+Most of the chord-width cost is `scx_surface::blend::net`. In the profile it comes from the on-face widths 1.5 and 1.9, which take the existing insert path: `closed.rs` has no closed form for a chord width with a circular section, so it fits a net. Those cases built the same way before this slice. Giving the crease path's own blend a constant radius changed nothing (4.38G both ways), so it was left as it was. A follow-up candidate: a chord width on a constant section (planes, or a cylinder wall along a line) is a constant radius, so it has a closed form.
+
+The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` runs only for a chord width on a wall.
+
+**Sampled.** No new site. **Solidcore bugs.** None. The pin's volumes match to 1e-12.
