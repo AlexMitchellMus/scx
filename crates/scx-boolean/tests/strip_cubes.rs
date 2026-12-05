@@ -276,12 +276,12 @@ fn a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The union of the same: one solid. Ignored (PF1074): the hole's edge crosses B's face at a
-/// small angle, within reach on both sides of the crossing, and gets a lying piece only on
-/// the wedge side (`faceface::stretch`); on the gap side nothing is imprinted up to the next
-/// merged point, so A's gap-strip piece never forms and the union fails (`Defect(Build)`).
+/// The union of the same: one solid (PF1074 part 2). B's bottom (or top) edge crosses A's
+/// face y = 20 at 0.1 rad, within reach of it on both sides of the crossing: from B's corner
+/// to the crossing (the wedge side, where a dropped section gives the stretch) and from the
+/// crossing to the hole's edge 5e-5 on (the gap side, `faceface::crossing_runs`). Without
+/// the gap side's lying piece A's gap strip never formed (`Defect(Build)`).
 #[test]
-#[ignore = "PF1074: no lying piece on the gap side of a small-angle crossing"]
 fn a_wider_box_with_a_hole_or_notch_unions_to_one_solid() {
     let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
         .into_iter()

@@ -1370,28 +1370,69 @@ impl<'a> Cuts<'a> {
     }
 }
 
-/// Whether `p` lies on an edge `q` lies on, as an end of it, or (where `line`) as any point
-/// of it: beside where `q` meets that edge, `p` bounds the strip there. On a line where two
+/// Whether `p` is a vertex of one side on an edge of the other that `q` lies on too: an
+/// edge's end beside where `q` meets that edge.
+fn end_on_one_edge(p: &Point, q: &Point) -> bool {
+    let [pa, pb] = &p.on;
+    let [qa, qb] = &q.on;
+    [(pa, pb, qb), (pb, pa, qa)]
+        .into_iter()
+        .any(|(own, ps, qs)| {
+            own.iter().any(|a| matches!(*a, On::Vertex(_)))
+                && ps.iter().any(|a| {
+                    let On::Edge { edge, .. } = *a else {
+                        return false;
+                    };
+                    qs.iter()
+                        .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
+                })
+        })
+}
+
+/// Whether `p` stands beside `q`'s cut: [`end_on_one_edge`], or `p` lies on an edge `q` lies
+/// on, as an end of it, or (where `line`) as any point of it: beside where `q` meets that
+/// edge, `p` bounds the strip there. On a line where two
 /// planes cross, every point within the reach of both lies in the band about the line an
 /// oblique cut reads, and an edge crossing the band meets the line once, so a point of it in
 /// the band is that meeting as an edge's end is.
+///
+/// Only where `q` crosses a face of the other side inside it and `p` is a contact of that
+/// face too ([`touches`]): the edge's stretch between the two then lies on that face, which
+/// imprints it ([`crossing_runs`]), and `p` stands beside `q`'s cut. Where `q` is on an edge
+/// of the other side, the section ends there on that edge for its own reason, and a vertex
+/// `p` past it on the face is a corner of its own that the section must reach
+/// (booleans/21687-insert-intersect-chamfered-block-corner#7: a corner 1.5e-4 along the
+/// edge from where the section meets both sides' edges).
 fn on_edge_of(ops: Operands<'_>, p: &Point, q: &Point, line: bool) -> bool {
-    [Side::A, Side::B]
-        .into_iter()
-        .zip(p.on.iter().zip(&q.on))
-        .any(|(side, (ps, qs))| {
-            qs.iter().any(|b| {
-                let On::Edge { edge, .. } = *b else {
-                    return false;
-                };
-                let ends = ops.of(side).edge(edge).map(Edge::ends);
-                ps.iter().any(|a| match *a {
-                    On::Vertex(v) => ends.is_some_and(|ends| ends.contains(&v)),
-                    On::Edge { edge: e, .. } => line && e == edge,
-                    On::Face { .. } => false,
-                })
+    end_on_one_edge(p, q)
+        || [Side::A, Side::B]
+            .into_iter()
+            .zip(p.on.iter().zip(&q.on))
+            .any(|(side, (ps, qs))| {
+                // q crosses a face of the other side inside it, and p is a contact of that face
+                let other = side.other();
+                let k = usize::from(other == Side::B);
+                let on_one_face = q.on.get(k).into_iter().flatten().any(|o| {
+                    let On::Face { face, .. } = *o else {
+                        return false;
+                    };
+                    ops.of(other)
+                        .face(face)
+                        .is_some_and(|face| touches(Of { side: other, face }, &p.on))
+                });
+                on_one_face
+                    && qs.iter().any(|b| {
+                        let On::Edge { edge, .. } = *b else {
+                            return false;
+                        };
+                        let ends = ops.of(side).edge(edge).map(Edge::ends);
+                        ps.iter().any(|a| match *a {
+                            On::Vertex(v) => ends.is_some_and(|ends| ends.contains(&v)),
+                            On::Edge { edge: e, .. } => line && e == edge,
+                            On::Face { .. } => false,
+                        })
+                    })
             })
-        })
 }
 
 /// How far off a curve, in units of a point's distance from both surfaces, a cut is looked
@@ -2812,6 +2853,18 @@ fn pairs(
                 (&found.spans, &mut beside, spreads),
             )?;
         }
+        crossing_runs(
+            ops,
+            &ix,
+            [&found.points, added],
+            &near,
+            &of,
+            &found.spans,
+            worst,
+            budget,
+            stop,
+            &mut beside,
+        )?;
 
         for &p in &found_here.points {
             // Kept when on both faces and inside one: a point on both boundaries is where
@@ -3409,6 +3462,144 @@ fn stretch(
         // Both of its ends are points: nothing is read by a window's end.
         read: reach,
     }))
+}
+
+/// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
+/// is an edge of one face of `of` crossing the other face, and the edge stays within the
+/// coincidence of that face's surface from the crossing to the next point on the edge, either
+/// way, the window between the two lies on the face as a span does.
+///
+/// Stage 2 reads an edge that crosses a surface at a small angle as a crossing, not as a span,
+/// though it stays within coincidence of the surface for a while on either side. A section
+/// piece dropped along the edge gives one side its stretch ([`stretch`]); the other side, a
+/// gap where no section runs (WR-614: a box's edge crossing the other box's face at 0.1 rad up
+/// to the edge of a hole 5e-5 on), is left with nothing imprinted, and the face across the
+/// gap never forms. The window is proved, never sampled: the next point is within the
+/// coincidence of the face (a point on it, or on one of its edges or vertices: a contact of
+/// the face), and the edge's whole stretch between the two is within the coincidence and the
+/// larger of the two points' gaps of the face's surface ([`curve_surface_gap`]). Stage 2's spans answer for the edge where
+/// there is one; [`lying`] judges each window's pieces against the face.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn crossing_runs(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    spans: &[Span],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Vec<Span>,
+) -> Result<(), BooleanError> {
+    for &i in near {
+        let Some(q) = merged(points, i) else {
+            continue;
+        };
+        for (k, mine) in of.iter().enumerate() {
+            let other = of[1 - k];
+            let side = mine.side;
+            let crosses =
+                q.on.get(usize::from(other.side == Side::B))
+                    .is_some_and(|on| {
+                        on.iter()
+                            .any(|o| matches!(*o, On::Face { face, .. } if face == other.face.id()))
+                    });
+            if !crosses {
+                continue;
+            }
+            let edges = q.on.get(usize::from(side == Side::B)).into_iter().flatten();
+            for &on in edges {
+                let On::Edge { edge: e, t: tq } = on else {
+                    continue;
+                };
+                let face = other.face.id();
+                if spans
+                    .binary_search_by_key(&(side, e, face), |s| (s.side, s.edge, s.face))
+                    .is_ok()
+                {
+                    continue;
+                }
+                let Some(ed) = ops.of(side).edge(e) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                    continue;
+                };
+                let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+                let mut cuts = ix.along(side, ed, interval);
+                cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+                let Some(at) = cuts.iter().position(|&(_, j)| j == i) else {
+                    continue;
+                };
+                let before = at.checked_sub(1).and_then(|b| cuts.get(b));
+                for &(tn, j) in before.into_iter().chain(cuts.get(at + 1)) {
+                    let Some(n) = merged(points, j) else {
+                        continue;
+                    };
+                    if !touches(other, &n.on) {
+                        continue;
+                    }
+                    let within = reach + q.gap.max(n.gap);
+                    let Some(over) = Extent1d::new(tq.min(tn), tq.max(tn)) else {
+                        continue;
+                    };
+                    // the window's middle first: one foot turns away an edge that leaves the
+                    // surface between two crossings
+                    let mid = curve.point(over.mid());
+                    if face_foot(other.face, other.side, mid, budget, stop)?.distance > within {
+                        continue;
+                    }
+                    let proved = match curve_surface_gap(
+                        curve,
+                        &over,
+                        other.face.surface(),
+                        Aim::Against(within),
+                        budget,
+                        stop,
+                    ) {
+                        Ok(gap) => gap.exceeds(within) == Some(false),
+                        Err(GapError::Undecided {
+                            why: Short::Stopped,
+                            ..
+                        }) => return Err(BooleanError::Cancelled),
+                        Err(_) => false,
+                    };
+                    if proved {
+                        out.push(Span {
+                            side,
+                            edge: e,
+                            face,
+                            t: over,
+                            ranged: false,
+                            read: reach,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a merged point's entities `on` (both sides') name the face `of`, an edge of its
+/// loops or a vertex of one: a contact of that face.
+fn touches(of: Of<'_>, on: &[Vec<On>; 2]) -> bool {
+    let Some(on) = on.get(usize::from(of.side == Side::B)) else {
+        return false;
+    };
+    let id = of.face.id();
+    let edges = || {
+        of.face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(Use::edge)
+    };
+    on.iter().any(|o| match *o {
+        On::Face { face, .. } => face == id,
+        On::Edge { edge, .. } => edges().any(|e| e.id() == edge),
+        On::Vertex(v) => edges().any(|e| e.ends().contains(&v)),
+    })
 }
 
 /// The poles of `s` the body's check holds pcurves to: a sphere's two, a cone's apex, a
