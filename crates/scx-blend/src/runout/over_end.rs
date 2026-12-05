@@ -14,7 +14,10 @@
 //! `C` is walked from the vertex in steps of a forty-eighth of the blended edge's length, at
 //! most [`WALK_STEPS`], each point solved on both surfaces. The rail is judged only where
 //! the walk comes to `C`'s end on `F`: `C` leaves `F` across its rim (the last point on `F`
-//! found by bisection, on the rim) or comes back onto `G`. Where the ball at a point is the
+//! found by bisection) or comes back onto `G`. Where that last point lies within the zone of
+//! one of `F`'s edges, `C`'s end is the point where that edge's curve meets `E`'s surface,
+//! the certified crossing nearest it (PF1210; the pin keeps the bisected point, up to the
+//! zone off the rim, which names a fit up to a third of the zone large). Where the ball at a point is the
 //! round's (its rail does end on `E`), the steps run out, or a solve fails inside `F`, the
 //! walk has not seen all of `C` and nothing is judged. The largest ball walked is refined by
 //! golden section over the two steps about it. Between the points walked the ball is not
@@ -24,6 +27,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide, VertexId};
 use scx_curve::{CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -59,12 +63,25 @@ enum AtC {
     Unknown,
 }
 
+/// Where a point of `F`'s surface lies against the face `F`, short of off it.
+#[derive(Clone, Copy)]
+enum OnF {
+    /// Inside it.
+    Inside,
+    /// On its rim, within the zone of one of its edges.
+    NearEdge,
+    /// On its rim where its region cannot tell, no edge within the zone.
+    Near,
+}
+
 /// The walk's surfaces, faces and tolerances.
 struct Walk<'a> {
     body: &'a Brep,
     f: &'a Surface,
     e: &'a Surface,
     face: FaceId,
+    /// The end face `E`.
+    end: FaceId,
     pair: Pair<'a>,
     tol: f64,
     zone: f64,
@@ -104,38 +121,116 @@ impl Walk<'_> {
         Ok(None)
     }
 
-    /// Where a point of `F`'s surface lies against the face `F`: `None` off it, `Some(true)`
-    /// on its rim (within the zone of one of its edges, or where its region cannot tell),
-    /// `Some(false)` inside it.
-    fn on_face(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<bool>, Missed> {
+    /// Whether `p` lies within the zone of an edge of shape `shape`, its foot over the edge's
+    /// own span only (an arc's circle runs on past it).
+    fn near_edge(
+        &self,
+        shape: &EdgeShape,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Missed> {
+        let EdgeShape::Curve { curve, interval } = shape else {
+            return Ok(false);
+        };
+        match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(Inversion::Inside(foot)) => {
+                Ok(foot.distance <= self.zone && interval.contains_value(foot.at, 0.0))
+            }
+            Ok(_) => Ok(false),
+            Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(Missed::Stopped),
+            Err(_) => Err(Missed::Unread),
+        }
+    }
+
+    /// Where a point of `F`'s surface lies against the face `F`: `None` off it.
+    fn on_face(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<OnF>, Missed> {
         let Some(face) = self.body.face(self.face) else {
             return Ok(None);
         };
         for u in face.uses() {
-            let edge = u.edge();
-            let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                continue;
-            };
-            // the foot over the edge's own span only: an arc's circle runs on past it
-            match curve.invert_within(p, Some(interval), budget, stop) {
-                Ok(Inversion::Inside(foot))
-                    if foot.distance <= self.zone && interval.contains_value(foot.at, 0.0) =>
-                {
-                    return Ok(Some(true));
-                }
-                Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
-                Err(CurveError::Stopped) => return Err(Missed::Stopped),
-                Err(_) => return Err(Missed::Unread),
-                Ok(_) => {}
+            if self.near_edge(u.edge().shape(), p, budget, stop)? {
+                return Ok(Some(OnF::NearEdge));
             }
         }
         let (uv, _) = foot_on(self.f, p, budget, stop)?;
         Ok(match crate::trace::side_on(face, uv, None) {
-            Ok(UvSide::Inside) => Some(false),
-            Ok(UvSide::Near) => Some(true),
+            Ok(UvSide::Inside) => Some(OnF::Inside),
+            Ok(UvSide::Near) => Some(OnF::Near),
             Ok(UvSide::Outside) => None,
             Err(_) => return Err(Missed::Unread),
         })
+    }
+
+    /// `C`'s end on `F`'s rim from `q`, the last point of `C` on `F` found by bisection,
+    /// within the zone of one of `F`'s edges (PF1210): the certified crossing of `E`'s surface
+    /// with the curves of the edges of `F` within the zone of `q` (more than one at a
+    /// vertex), nearest `q`. Such a crossing lies on `F`, which the edge bounds, and on `E`,
+    /// so on `C`; it lies within the walk's step `step` of `q`, as `C` crosses the rim within
+    /// the step that left `F`. A crossing not certified, or none there, is
+    /// [`Missed::Unread`]: never `q` itself.
+    fn on_rim(
+        &self,
+        q: Point3,
+        step: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Point3, Missed> {
+        let (Some(face), Some(end)) = (self.body.face(self.face), self.body.face(self.end)) else {
+            return Err(Missed::Unread);
+        };
+        let res = self.body.resolution();
+        let mut nearest: Option<(f64, Point3)> = None;
+        for u in face.uses() {
+            let edge = u.edge();
+            if !self.near_edge(edge.shape(), q, budget, stop)? {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            // `E`'s uv over the edge and `q`, as geom's `meets` lays it: a NURBS surface's
+            // domain, else the face's box with the feet of the edge's ends, middle and `q`,
+            // padded
+            let on = if let Surface::Nurbs(n) = self.e {
+                n.domain()
+            } else {
+                let mut feet = Vec::with_capacity(4);
+                for p in [
+                    curve.point(interval.min()),
+                    curve.point(interval.mid()),
+                    curve.point(interval.max()),
+                    q,
+                ] {
+                    feet.push(foot_on(self.e, p, budget, stop)?.0);
+                }
+                Extent2d::hull(feet)
+                    .map(|b| end.uv_box().map_or(b, |a| a.union(b)))
+                    .and_then(|b| crate::geom::padded(&b))
+                    .ok_or(Missed::Unread)?
+            };
+            let hits =
+                match scx_surface::intersect_curve(curve, interval, self.e, &on, res, budget, stop)
+                {
+                    Ok(hits) => hits,
+                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                        return Err(Missed::Exhausted(x));
+                    }
+                    Err(scx_surface::SurfaceError::Stopped) => return Err(Missed::Stopped),
+                    Err(_) => return Err(Missed::Unread),
+                };
+            for h in hits {
+                // an edge on `E` over a stretch (`Overlap`) is `C` along the rim: no one end
+                if let scx_surface::CurveSurfaceHit::Point { point, .. } = h {
+                    let d = (point - q).length();
+                    if d <= step && nearest.is_none_or(|(n, _)| d < n) {
+                        nearest = Some((d, point));
+                    }
+                }
+            }
+        }
+        nearest.map(|(_, p)| p).ok_or(Missed::Unread)
     }
 
     /// The ball touching `F` at `p` and `G`, judged up to the round's and the margin.
@@ -227,6 +322,7 @@ pub(crate) fn fit(
         f: sf.surface(),
         e: end.surface(),
         face: support,
+        end: f,
         pair: Pair {
             f: sf,
             g: sg.surface(),
@@ -294,7 +390,7 @@ pub(crate) fn fit(
         for _ in 0..SOLVE_STEPS {
             let mid = 0.5 * (lo + hi);
             let on = match walk.on_both(p + (off - p) * mid, budget, stop)? {
-                Some((q, _)) => walk.on_face(q, budget, stop)?.map(|rim| (q, rim)),
+                Some((q, _)) => walk.on_face(q, budget, stop)?.map(|on| (q, on)),
                 None => None,
             };
             if on.is_some() {
@@ -304,17 +400,30 @@ pub(crate) fn fit(
                 hi = mid;
             }
         }
+        // C's end within the zone of a rim edge: the edge's exact crossing with E (PF1210)
+        let last = match last {
+            Some((q, OnF::NearEdge)) => Some((
+                walk.on_rim(q, (off - p).length(), budget, stop)?,
+                OnF::NearEdge,
+            )),
+            other => other,
+        };
         match last {
-            Some((q, rim)) => match walk.ball(q, budget, stop)? {
+            Some((q, on)) => match walk.ball(q, budget, stop)? {
                 AtC::Reaches => return Ok(None),
                 AtC::Radius(rho) => {
                     walked.push((q, rho));
-                    ended = rim;
+                    ended = !matches!(on, OnF::Inside);
                 }
                 AtC::OnOtherFace => ended = true,
                 AtC::Unknown => {}
             },
-            None => ended = walk.on_face(p, budget, stop)? == Some(true),
+            None => {
+                ended = matches!(
+                    walk.on_face(p, budget, stop)?,
+                    Some(OnF::NearEdge | OnF::Near)
+                );
+            }
         }
     }
     // a walk that ran out of steps, or stopped inside F, has not seen all of C

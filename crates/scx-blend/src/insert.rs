@@ -73,7 +73,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Outcome, Report, sampled_warnings};
+use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
@@ -1037,6 +1037,10 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
+    // before anything reads it (row `PF1211`)
+    let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
+    let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
@@ -1373,6 +1377,7 @@ fn full_round_in_turns(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let mark = cx.scratch.owed_mark();
     let Some((radius, shorts)) = full_round_shorts(body, asks, opts, cx)? else {
         return Ok(None);
     };
@@ -1460,9 +1465,16 @@ fn full_round_in_turns(
         .done
         .changes
         .then(done.done.changes, &done.done.body, |o| o);
-    let report = reported(&done.done.body, work);
+    // the pin's full round in turns, tried after the blend's refusal (RD10, PF1205)
+    let mut body = done.done.body;
+    for m in &made {
+        cx.scratch
+            .owe(Owed::PinRetry, Some(scx_brep::Entity::Face(m.face)));
+    }
+    let _ = record_owed(&mut body, cx.scratch, mark);
+    let report = reported(&body, work);
     Ok(Some(Blended {
-        done: Done::new(done.done.body, changes, report),
+        done: Done::new(body, changes, report),
         made,
         fills,
     }))
@@ -5687,7 +5699,17 @@ impl Insert<'_> {
                     }
                     // a piece to its run's own end (row PF1002): the seam it rolled on over
                     // now ends where the rails cross it, the part past them taken
-                    if let Some((seam, v)) = self.end_seam(f.edge())
+                    // (the end the piece runs to: its end that is not the seam's)
+                    let own = self.draft.edge(f.edge()).map(scx_brep::Edge::ends);
+                    let to = own.and_then(|own| {
+                        f.ends()
+                            .iter()
+                            .zip(own)
+                            .find(|(end, _)| !matches!(end, FaceEnd::Seam { .. }))
+                            .map(|(_, v)| v)
+                    });
+                    if let Some(v) = to
+                        && let Some(seam) = self.end_seam(f.edge(), v)
                         && self.draft.edge(seam).is_some_and(|x| x.ends().contains(&v))
                     {
                         self.reend(seam, v, v, budget)?;
@@ -5860,16 +5882,21 @@ impl Insert<'_> {
             .any(|(end, v)| matches!(end, FaceEnd::Seam { vertex, .. } if *vertex != v))
     }
 
-    /// The seam a roll-on's piece to its run's own end on `e` rolled on over (row `PF1002`,
-    /// [`crate::trace::Toward::End`]), and the vertex it rolled on toward.
-    fn end_seam(&self, e: EdgeId) -> Option<(EdgeId, VertexId)> {
+    /// The seam a roll-on's piece to its run's own end `v` on `e` rolled on over (row
+    /// `PF1002`, [`crate::trace::Toward::End`]). A link may roll on at both its ends (row
+    /// `PF1157`), each piece over its own crossing toward its own end.
+    fn end_seam(&self, e: EdgeId, v: VertexId) -> Option<EdgeId> {
         let planned = corner::planned_of(self.plan, e)?;
         let runs = planned.trace()?.runs();
         planned
             .seams()
             .iter()
-            .find(|s| s.next.is_none() && runs.get(s.run).is_some_and(|r| r.edge() == e))
-            .map(|s| (s.boundary, s.at.vertex))
+            .find(|s| {
+                s.next.is_none()
+                    && s.at.vertex == v
+                    && runs.get(s.run).is_some_and(|r| r.edge() == e)
+            })
+            .map(|s| s.boundary)
     }
 
     /// Row `PF1157`: where a chain's run at its end `v` rolled on part way along its link
@@ -5891,9 +5918,9 @@ impl Insert<'_> {
             .map(scx_brep::Edge::id)
             .collect();
         let seam = at_v.iter().find_map(|&e| {
-            let (seam, to) = self.end_seam(e)?;
+            let seam = self.end_seam(e, v)?;
             let ends = self.draft.edge(seam)?.ends();
-            (to == v && !ends.contains(&v) && ends.contains(&w)).then_some(seam)
+            (!ends.contains(&v) && ends.contains(&w)).then_some(seam)
         })?;
         let mut others = self
             .draft

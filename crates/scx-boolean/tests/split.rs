@@ -20,8 +20,7 @@ use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Sides, SplitRefusal,
-    SplitUnsupported, Tool, boolean, section, split,
+    BooleanError, BooleanOp, BooleanRefusal, Sides, SplitRefusal, Tool, boolean, section, split,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
@@ -34,7 +33,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceKind, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
@@ -374,21 +373,6 @@ fn refusals() {
     assert_eq!(
         cut(&sheet, &Tool::Surface(&x)).unwrap_err(),
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid))
-    );
-    // A horn torus waits (a sphere, once refused here, is split below).
-    let horn = Surface::Torus(
-        Torus::horn(
-            frame([5.0; 3], [0.0, 0.0, 1.0]),
-            Length::from_mm(4.0),
-            Sense::Forward,
-        )
-        .unwrap(),
-    );
-    assert_eq!(
-        cut(&body, &Tool::Surface(&horn)).unwrap_err(),
-        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Torus
-        )))
     );
     // A solid is no sheet; a face the sheet lacks.
     let other = cuboid([20.0; 3], [30.0; 3], doc);
@@ -886,23 +870,6 @@ fn a_box_by_half_a_nurbs_cylinder_is_split_as_by_the_cylinder() {
 }
 
 #[test]
-fn a_closed_tube_tool_is_not_answered() {
-    // A tube closed round its seam, as a NURBS image or a procedural extrusion: the sheet of
-    // its whole domain meets itself at the seam, which this route does not write.
-    let doc = Document::default();
-    let body = cuboid([0.0; 3], [10.0; 3], doc);
-    for (tool, kind) in [
-        (nurbs_tube(), SurfaceKind::Nurbs),
-        (extruded_tube(), SurfaceKind::Procedural),
-    ] {
-        assert_eq!(
-            cut(&body, &Tool::Surface(&tool)).unwrap_err(),
-            BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(kind)))
-        );
-    }
-}
-
-#[test]
 fn a_curved_nurbs_tool_ending_inside_does_not_divide() {
     // PF1191: the r 3 cylinder about the vertical through (5, 5) as its NURBS image over a
     // third and over half a turn (u is arc length): each runs through the top and the bottom
@@ -923,4 +890,108 @@ fn a_curved_nurbs_tool_ending_inside_does_not_divide() {
             "u to {hi}"
         );
     }
+}
+
+#[test]
+fn a_box_by_a_closed_tube_tool_is_split_into_core_and_rest() {
+    // A tube closed round its seam, as a NURBS image or a procedural extrusion (written on
+    // its exact image): the sheet of its whole domain is seamed, one edge used twice, as a
+    // cylinder's face is, and it splits the box as the quadric cylinder does: the core
+    // (90 pi, behind the outward normal) and the rest in front.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let core = 90.0 * PI;
+    for tool in [nurbs_tube(), extruded_tube()] {
+        let s = cut(&body, &Tool::Surface(&tool)).unwrap();
+        sound(&body, &s);
+        assert_eq!((s.back.len(), s.front.len()), (1, 1));
+        close(side_volume(&s.done.body, &s.back), core);
+        close(side_volume(&s.done.body, &s.front), 1000.0 - core);
+    }
+}
+
+#[test]
+fn a_closed_tube_ending_inside_does_not_divide() {
+    // The r3 tube about (5, 5) over z in 5..20: it runs out through the top but its lower
+    // ring stands inside the box, so it nicks the body and divides nothing.
+    let Surface::Cylinder(c) =
+        cylinder_along([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], 3.0, Sense::Forward)
+    else {
+        unreachable!()
+    };
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 5.0, 6.0 * PI, 20.0).unwrap();
+    let tube = Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    assert_eq!(
+        cut(&body, &Tool::Surface(&tube)).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide))
+    );
+}
+
+#[test]
+fn a_box_by_a_whole_nurbs_torus() {
+    // A ring torus R 6, r 2 about z as its NURBS image over its whole domain, closed both
+    // ways: a sheet with two seams, each one edge used twice, that bounds the ring. Inside
+    // the box it is the ring behind and the rest in front; cut at its equator by the box's
+    // top, half the ring behind.
+    let ring = |o: [f64; 3]| {
+        let t = Torus::new(
+            frame(o, [0.0, 0.0, 1.0]),
+            Length::from_mm(6.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let d = Surface::Torus(t).domain();
+        let span = |p: &scx_num::domain::ParamDomain| match *p {
+            scx_num::domain::ParamDomain::Periodic { period, base, .. } => (base, base + period),
+            _ => unreachable!(),
+        };
+        let ((u0, u1), (v0, v1)) = (span(&d.u), span(&d.v));
+        let over = scx_num::extent2d::Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(t.to_nurbs(&over).unwrap()))
+    };
+    let full = 2.0 * PI * PI * 6.0 * 4.0;
+    let body = cuboid([-10.0; 3], [10.0; 3], Document::default());
+    let s = cut(&body, &Tool::Surface(&ring([0.0; 3]))).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), full);
+    let body = cuboid(
+        [-10.0, -10.0, -10.0],
+        [10.0, 10.0, 0.0],
+        Document::default(),
+    );
+    let s = cut(&body, &Tool::Surface(&ring([0.0; 3]))).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), full / 2.0);
+}
+
+#[test]
+fn a_box_by_a_horn_torus() {
+    // The horn torus of radius r = 5 about z, its pole at the origin, as a tool: the sheet of
+    // its exact image over the whole domain, the pole an iso-line collapsed inside the face.
+    // Wholly inside the box, the solid it bounds is behind (2 pi^2 r^3); with the box's top
+    // at z = 1, the part of it below: each strip of the tube's section has its centroid at
+    // r from the axis (Pappus), so 2 pi r times the disc's area below z = 1.
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let body = cuboid([-20.0; 3], [20.0; 3], Document::default());
+    let s = cut(&body, &Tool::Surface(&horn)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 2.0 * PI * PI * 125.0);
+    let body = cuboid(
+        [-20.0, -20.0, -20.0],
+        [20.0, 20.0, 1.0],
+        Document::default(),
+    );
+    let s = cut(&body, &Tool::Surface(&horn)).unwrap();
+    sound(&body, &s);
+    let below = 12.5 * PI + 24f64.sqrt() + 25.0 * scx_num::fmath::asin(0.2);
+    close(side_volume(&s.done.body, &s.back), 10.0 * PI * below);
 }
