@@ -24327,6 +24327,68 @@ No tests were added or removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## io port slice 15 as built (PF11, part 1)
+
+The pin's #23038 coil spring wire (`a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire`)
+had three causes in scx before the fit refusal. This slice ports the pin's rule for each. The
+test stays ignored: its ring and cut lie off the surface, and such an edge still waits for the
+pcurve fit (74 67.2 #2). Slice 16 takes that rule.
+
+1. **Unclamped spline surfaces are read clamped** (the pin's `assembly::spline_surface`,
+   `clamped_lines`, `clamped`). A closed surface written periodically, on uniform knots with
+   its first rows repeated at its end, is read on end knots of full multiplicity over the
+   same domain, by knot insertion at the domain's ends. Its end rows then meet, so
+   `with_periods` proves its period, as the pin's seam pass takes it. Before this, scx kept the
+   written knots, and `closed_to` (clamped knots only) gave the coil's surface no period, so
+   the seam pass skipped the face and its loop came out a whole period open.
+   `NurbsSurface::clamped` (in `scx-nurbs-surface` `iges.rs`) is the existing IGES clamp
+   (`N_IgesClampSrf`) on the surface's own entity, so it adds no second clamp. Its weights are
+   convex combinations of the written ones, so they stay positive. Continuing each end by its
+   end piece and cutting there, the way `NurbsCurve::clamped` does it, gave a zero weight on a
+   rational surface.
+2. **A spline seam's vertex reach** (the pin's `seams::seam_start`). The band seam takes the
+   second loop's vertex as on the iso line through the first loop's vertex when it is within
+   the zone of it, or, on a NURBS face, within that vertex's own distance from the surface,
+   capped at the pin's `MAX_TOLERANCE` (1 mm, ported as a constant with its pin name). A
+   surface a little off its edges puts each vertex that far off every iso line, and the loop
+   then crossed the line 0.0015 mm from the vertex: a split there left an edge shorter than its
+   accuracy (`edge_too_short`). Analytic faces keep the zone, as the pin's ruled and revolved
+   seams do.
+3. **A split vertex is measured** (the pin raises the vertex a seam ends at). A vertex the seam
+   pass makes by splitting an edge now joins the vertices the gaps step measures, so a seam
+   that ends on the surface beside an edge off it raises the vertex to the gap. Before, the
+   vertex kept the zone (`edge_end_off_vertex`, 1.26e-4 mm on the 22-span coil).
+
+With 1-3 and the fit refusal bypassed (an experiment only), all five coil cases match their
+volume to 1 %. Without 1-3, two of them did.
+
+Tests added:
+- `scx-nurbs-surface` `edit::tests::clamping_keeps_the_surface_on_its_domain`: a cubic by
+  quadratic surface unclamped at all four ends, polynomial and rational. It is clamped with
+  its domain kept, it is the same surface (1e-12), and clamping it again changes nothing.
+- `scx-step` `geom::tests::a_periodic_bspline_surface_is_read_clamped_and_closed`: a wavy tube
+  written periodically is read clamped, is the written surface at 51 points (1e-12), and has
+  its period 8. The written, unclamped net has none.
+
+Changed: the coil test's ignore reason, which now names the fit refusal. Removed: none. Parts
+2 and 3 only act where a vertex or a split edge is off a NURBS surface. Every such case here
+also has an edge off the surface, which waits on the fit refusal, so the coil test exercises
+them once slice 16 un-ignores it.
+
+Mapping: pin `solidcore_step::assembly::{spline_surface, clamped_lines}` -> `scx_step::geom::nurbs`
+and `scx_nurbs_surface::NurbsSurface::clamped` (ported). `clamped` is partial: a read B-spline
+curve keeps its written knots (`spline_curve` partial, owed). `seams::Assembly::seam_start`
+(its vertex reach) -> `scx_step::assemble::seam::Assembler::band` (still partial: the line at
+the first knot is not ported).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** Counted over the 824 tests of `scx-step`, `scx-difftest`, `scx-iges` and `scx-cadir`:
+- 1 surface was clamped on read (the new geom test). A clamped surface costs one
+  `is_clamped` check per direction.
+- The band's vertex check ran 11 times. On a NURBS face that adds one vertex read and one
+  distance; none of the 11 was widened.
+- No seam split happened on an off-surface edge.
 ## nurbs port slice 16 as built
 
 Parity fix for slice 14's averaging finding (coordinator 12-05: a different knot vector is a
@@ -24444,6 +24506,19 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
 
+## offset port slice 7 as built (2026-12-05): a reversed cone's side in the term reading (PF1061)
+
+`scx_offset::terms::side_of` read a cone's side as the round of radius `r0 + k v` along its frame's z. A cone's `v` runs along that z times its sense, so a reversed cone (as a mirror or an imported record gives one) was read as its mirror about the frame's origin. The side's axis is now the frame's z times the sense. The certificate (`T - body` empty, `body - union T` empty) refused the misread sides, so the earlier result was a refusal (`TopologyChanges`), not a wrong body.
+
+The other cone reads in scx-offset were checked. They use only the axis line (`thick_section`, `regions`, `bridge`, `thin`, `sheets` `about_axis`), already apply the sense (`closes`, `sheets` apex, `surface` offset, `round` apex), or read radii at `v` (independent of the axis direction).
+
+**Cost.** One sign per cone side. No path changes for a cone of forward sense.
+
+**Mapping.** None: the term reading is scx's own (research 80 `OF15`), with no pin key.
+
+**Tests.** `offset_reshaped` `a_mirrored_slotted_frustum_with_a_reversed_cone_shells_as_its_mirror` checks the slotted frustum mirrored through z = 10, whose cone is reversed. For walls 1 and 0.1 it is held to the closed-form volume, is solid with stable records, and matches the mirrored independent construction in area and volume. Without the fix it is refused `TopologyChanges`. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## blend-removal port slice 5 as built (2026-12-05): the feature executive's turns and planar caps (PT1700)
 
 Area port (blend-removal), PT1700 under ruling (a): the pin's `FeatureExecutive::do_defeature` and its `PlanarCap` rebuild go into `delete_faces`' design. There is still one closure; the executive is a driver over it.
