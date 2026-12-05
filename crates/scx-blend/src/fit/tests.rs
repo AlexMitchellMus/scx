@@ -68,6 +68,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         3.0,
         [1.0, 1.0],
         None,
+        None,
         &mut budget,
         &stop,
     )
@@ -80,4 +81,44 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
     let at = site.at.unwrap();
     assert!(at.y.abs() < 1e-9 && (at.z - 10.0).abs() < 1e-9, "{at:?}");
     assert!((0.0..=30.0).contains(&at.x), "{at:?}");
+}
+
+/// The pin's `only` (`LargestSizeOnItsFaces(pOnly)`): sized on the top alone, the round 3 on
+/// the wall's top back edge is bound at 2 as on both faces; on the side alone, whose far edge
+/// (z = 0) lies past twice the round, nothing bounds it.
+#[test]
+fn only_one_face_sizes_only_the_rail_on_it() {
+    let b = wall();
+    let e = edge_at(&b, Point3::new(15.0, 2.0, 10.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    let top = b
+        .edge(edge_at(&b, Point3::new(15.0, 0.0, 10.0)))
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| ball.faces.contains(f))
+        .unwrap();
+    let side = *ball.faces.iter().find(|f| **f != top).unwrap();
+    let mut sized = |only| {
+        largest_size_on_its_faces(
+            &b,
+            e,
+            &ball,
+            FitKind::Radius,
+            3.0,
+            [1.0, 1.0],
+            None,
+            Some(only),
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+    };
+    let (fit, site) = sized(top).unwrap();
+    assert!((fit - 2.0).abs() < 1e-6, "{fit}");
+    assert_eq!(site.face, top);
+    assert!(sized(side).is_none());
 }
