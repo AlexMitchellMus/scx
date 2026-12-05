@@ -36223,7 +36223,7 @@ Removed: none. Sampled: none. Solidcore bugs: none.
 
 **Tests.**
 - Pin `a_spline_sheet_is_cut_by_strips_inside_it`: ported (scx-make `split_spline_face`; four plane-strip sheets cut a square out of a cubic NURBS face; counts [2, 8, 8] and the areas add up, as in the pin).
-- Pin corpus `corpus_split_along_plane_of_a_face` (3447), `corpus_split_body_by_its_own_face_extended` (4654) and `corpus_split_cup_by_extended_spline_surface` (3830): ported in scx-difftest `t_split_cases` (case files copied into ops-data). Both sides' volume and area are checked against the rig's (3830's volume against the pin's own). Counts are not compared, because two rig counts are taken after a later merge.
+- Pin corpus `corpus_split_along_plane_of_a_face` (3447), `corpus_split_body_by_its_own_face_extended` (4654) and `corpus_split_cup_by_extended_spline_surface` (3830): ported in scx-difftest `t_split_cases` (case files synced into kernel_cases/booleans by `cargo xtask sync-pin-cases`). Both sides' volume and area are checked against the rig's (3830's volume against the pin's own). Counts are not compared, because two rig counts are taken after a later merge.
 - New closed-form tests:
   - scx-boolean `split`: a box by a flat NURBS patch (600/400 and the half-space oracle); a patch ending inside does not divide; a box by half a NURBS cylinder split as by the whole quadric cylinder (to 1e-6); a box by a procedural wall (an extruded line, 400/600); a whole-turn NURBS tube and an extruded circle refused as `SplitUnsupported::Surface`.
   - `split_faces`: a top face cut by an upright NURBS patch (40/60), and the same patch stopping short.
