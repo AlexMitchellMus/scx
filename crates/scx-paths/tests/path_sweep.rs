@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -22,6 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_paths::{
     Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier, sweep_point_path,
 };
@@ -342,7 +344,7 @@ fn what_a_free_form_path_refuses_is_named() {
     )
     .unwrap_err();
     assert_eq!(e.name(), "placement", "{e:?}");
-    // Rails along a path with a corner.
+    // A rail that does not turn with a path's corner.
     let corner = PointPath {
         pieces: vec![
             PathPiece::Segs(vec![PathSeg::Bezier(span)]),
@@ -361,7 +363,9 @@ fn what_a_free_form_path_refuses_is_named() {
         RailFit::Scale,
     )
     .unwrap_err();
-    assert_eq!(e.name(), "rails_at_corner", "{e:?}");
+    // a straight rail along a path with a corner: it does not turn with the path there (the
+    // pin's `run_rails`, "the guide rails have to turn with it")
+    assert_eq!(e.name(), "sweep_law", "{e:?}");
 }
 
 fn railed(
@@ -385,6 +389,112 @@ fn railed(
         )
         .map(|m| (m.body, m.faces.basis, m.faces.stations))
     })
+}
+
+/// A polyline rail (a degree 1 NURBS curve through the points).
+fn polyline_rail(at: &[Point3]) -> Rail {
+    let n = at.len();
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(|i| i as f64));
+    knots.push((n - 1) as f64);
+    let points = at.iter().map(|q| [q.x, q.y, q.z]).collect();
+    let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+    Rail::Nurbs(Arc::new(c))
+}
+
+/// The pin's `a_parallel_rail_along_a_polyline_turns_with_its_corners` (`run_rails`): a
+/// quarter circle of radius 30 drawn as a 9-point polyline, its 7 corners mitred, and a rail
+/// 5 mm out along the same angles (radius 35), which turns with the path at each corner, in
+/// the plane halving it. Every run's rail chord is parallel to its path chord, so the rail
+/// keeps the r5 circle: a mitred tube, volume `pi r^2 L` over the polyline's length (what the
+/// outer side of a mitre gains the inner loses). The pin draws the profile square to the arc's
+/// start, tilted d/2 off the first chord (an oblique cylinder); scx takes a profile square to
+/// the path where it starts (`Refusal::Placement` otherwise), so here it is square to the
+/// first chord. A second rail-cut case: an L path whose rail is offset along the corner's axis.
+#[test]
+fn a_parallel_rail_along_a_polyline_turns_with_its_corners() {
+    let n = 8;
+    let arc = |radius: f64| -> Vec<Point3> {
+        (0..=n)
+            .map(|i| {
+                let a = PI / 2.0 * f64::from(i) / f64::from(n);
+                p3(30.0 - radius * fmath::cos(a), 0.0, radius * fmath::sin(a))
+            })
+            .collect()
+    };
+    let path_points = arc(30.0);
+    let path = PointPath {
+        pieces: vec![PathPiece::Polyline(path_points.clone())],
+    };
+    let first = path_points[1] - path_points[0];
+    let (b, basis, _) = railed(
+        &circle(5.0),
+        &plane(Point3::ORIGIN, first),
+        &path,
+        &Rails::One(polyline_rail(&arc(35.0))),
+        RailFit::Scale,
+    )
+    .unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&b);
+    let d = PI / 2.0 / f64::from(n);
+    let length = f64::from(n) * 60.0 * fmath::sin(d / 2.0);
+    near(volume(&b), PI * 25.0 * length, 1e-6, "mitred polyline tube");
+    // An L: up 10, then along x 10; the rail 2 out along the corner's axis (y), turning with it.
+    let ell = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0),
+            p3(10.0, 0.0, 10.0),
+        ])],
+    };
+    let rail = polyline_rail(&[p3(0.0, 2.0, 0.0), p3(0.0, 2.0, 10.0), p3(10.0, 2.0, 10.0)]);
+    let (b, _, _) = railed(
+        &circle(2.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &ell,
+        &Rails::One(rail.clone()),
+        RailFit::Scale,
+    )
+    .unwrap();
+    solid(&b);
+    near(volume(&b), PI * 4.0 * 20.0, 1e-6, "mitred L tube");
+    // A rail that does not turn with the path at its corner (straight on), and rails along a
+    // closed path closing on a corner, are refused by name (the pin's `run_rails`).
+    let straight = polyline_rail(&[p3(0.0, 2.0, 0.0), p3(0.0, 2.0, 20.0)]);
+    let fault = |e: PathSweepCause| match e {
+        PathSweepCause::Make(scx_make::MakeError::Refused(scx_make::Refusal::Law(
+            scx_make::LawFault::Rail { fault, .. },
+        ))) => fault,
+        other => panic!("{other:?}"),
+    };
+    let e = railed(
+        &circle(2.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &ell,
+        &Rails::One(straight),
+        RailFit::Scale,
+    )
+    .unwrap_err();
+    assert_eq!(fault(e), scx_make::RailFault::NoCorner);
+    let ring = PointPath {
+        pieces: vec![PathPiece::Polyline(vec![
+            p3(0.0, 0.0, 0.0),
+            p3(0.0, 0.0, 10.0),
+            p3(10.0, 0.0, 10.0),
+            p3(10.0, 0.0, 0.0),
+            p3(0.0, 0.0, 0.0),
+        ])],
+    };
+    let e = railed(
+        &circle(2.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &ring,
+        &Rails::One(rail),
+        RailFit::Scale,
+    )
+    .unwrap_err();
+    assert_eq!(fault(e), scx_make::RailFault::ClosingCorner);
 }
 
 /// The pin's `sweep_controlled` with guide rails (`controlled_stations`): along a straight

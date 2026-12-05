@@ -29,7 +29,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
 
-use crate::frames::Rotation;
+use crate::frames::{Corner, Rotation};
 
 /// A guide rail.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,6 +75,13 @@ pub enum RailFault {
     InPlane,
     /// It runs too near the station's plane to tell where it crosses.
     TooNear,
+    /// It does not turn with the path at a corner: it needs a corner of its own there, in the
+    /// plane halving the path's corner, by the same turn about the same axis (the pin's
+    /// `run_rails`).
+    NoCorner,
+    /// The path is closed and turns at its closing corner: a rail runs from the path's start to
+    /// its end, so it cannot be cut there (the pin's `run_rails`).
+    ClosingCorner,
 }
 
 impl RailFault {
@@ -88,6 +95,8 @@ impl RailFault {
             Self::Twice => "twice",
             Self::InPlane => "in_plane",
             Self::TooNear => "too_near",
+            Self::NoCorner => "no_corner",
+            Self::ClosingCorner => "closing_corner",
         }
     }
 
@@ -99,6 +108,12 @@ impl RailFault {
             Self::Twice => "crosses the station's plane more than once",
             Self::InPlane => "lies in the station's plane",
             Self::TooNear => "runs too near the station's plane to tell where it crosses",
+            Self::NoCorner => {
+                "has no corner of its own in the plane halving the path's corner, by its turn"
+            }
+            Self::ClosingCorner => {
+                "runs from start to end, so it cannot turn at the closing corner"
+            }
         }
     }
 }
@@ -118,7 +133,7 @@ fn hom(p: Point3, w: f64) -> [f64; 4] {
 impl Rail {
     /// The rail's control points' count in its NURBS form: the skin's least station count
     /// follows it (the pin's `fractions`).
-    pub(crate) fn control_points(&self) -> usize {
+    pub fn control_points(&self) -> usize {
         match self {
             Self::Line { .. } => 2,
             Self::Arc { angle, .. } => 2 * quarters(*angle) + 1,
@@ -360,5 +375,113 @@ pub(crate) fn crossing_at(
         }
         [] => Err(RailFault::Short),
         _ => Err(RailFault::Twice),
+    }
+}
+
+/// How far a rail's own corner may lie from the plane halving the path's corner, relative to
+/// the rail's length, and at least [`CORNER_PLANE_FLOOR`] (mm): the pin's `run_rails`
+/// (`size * 1e-6`, at least `1e-6`).
+const CORNER_PLANE: f64 = 1e-6;
+/// The floor of [`CORNER_PLANE`]'s distance (mm), the pin's.
+const CORNER_PLANE_FLOOR: f64 = 1e-6;
+/// How far a rail's turn at its corner may differ from the path's (radians), the pin's
+/// `run_rails` `1e-3`.
+const CORNER_TURN: f64 = 1e-3;
+/// How far the axis of a rail's turn may lean from the path's, as `1 - cos`: the pin's
+/// `run_rails` `1e-6`.
+const CORNER_AXIS: f64 = 1e-6;
+
+impl Rail {
+    /// The rail cut at its own corner where the path turns at `corner` (the pin's `run_rails`):
+    /// the rail up to that corner and the rail on from it. The corner is the first control
+    /// point of a polyline (a degree 1 NURBS rail; the pin's rails are polylines) that lies in
+    /// the plane halving the path's corner and where the rail turns by the path's turn about its
+    /// axis, each within the pin's tolerances. `None` where there is none: a line, an arc or a
+    /// curve of higher degree has no corner to cut.
+    fn cut_at(&self, corner: &Corner) -> Option<(Self, Self)> {
+        let Self::Nurbs(c) = self else {
+            return None;
+        };
+        if c.degree() != 1 {
+            return None;
+        }
+        let (from, to) = (corner.from.as_vec(), corner.to.as_vec());
+        let m = (from + to).normalized()?;
+        let k = from.cross(to).normalized()?;
+        let points = c.points();
+        let at = |i: usize| points.get(i).copied().map(Point3::from_array);
+        let size: f64 = points
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => Point3::from_array(*a).distance(Point3::from_array(*b)),
+                _ => 0.0,
+            })
+            .sum();
+        let tol = (size * CORNER_PLANE).max(CORNER_PLANE_FLOOR);
+        let turns_here = |j: usize| -> Option<bool> {
+            let (p, q, r) = (at(j.checked_sub(1)?)?, at(j)?, at(j + 1)?);
+            let (d1, d2) = ((q - p).normalized()?, (r - q).normalized()?);
+            let cross = d1.cross(*d2);
+            let turn = fmath::atan2(cross.length(), d1.dot(*d2));
+            let axis = cross.normalized()?;
+            Some(
+                (q - corner.at).dot(m.as_vec()).abs() <= tol
+                    && (turn - corner.angle).abs() <= CORNER_TURN
+                    && axis.dot(*k) > 1.0 - CORNER_AXIS,
+            )
+        };
+        let j = (1..points.len().saturating_sub(1)).find(|&j| turns_here(j) == Some(true))?;
+        let knots = c.knots();
+        let split = *knots.get(j + 1)?;
+        let weights = c.weights();
+        let piece = |knots: Vec<f64>, range: core::ops::Range<usize>| -> Option<Self> {
+            let kv = scx_nurbs::KnotVector::new(1, knots).ok()?;
+            let w = weights.map(|w| w.get(range.clone()).map(<[f64]>::to_vec));
+            let w = match w {
+                Some(None) => return None,
+                Some(Some(w)) => Some(w),
+                None => None,
+            };
+            let curve = NurbsCurve::new(kv, points.get(range)?.to_vec(), w).ok()?;
+            Some(Self::Nurbs(Arc::new(curve)))
+        };
+        let mut head = knots.get(..=j + 1)?.to_vec();
+        head.push(split);
+        let mut tail = vec![split];
+        tail.extend_from_slice(knots.get(j + 1..)?);
+        Some((piece(head, 0..j + 1)?, piece(tail, j..points.len())?))
+    }
+}
+
+impl super::Rails {
+    /// The rails cut where the path turns at its `j`th corner `corner` (the pin's `run_rails`):
+    /// each rail must turn with the path there ([`Rail::cut_at`]); the rails up to the corner
+    /// and the rails on from it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Law`](crate::Refusal::Law) with [`RailFault::NoCorner`] for a rail that does
+    /// not turn with the path there.
+    pub fn cut_at(&self, corner: &Corner, j: usize) -> Result<(Self, Self), crate::MakeError> {
+        let cut = |rail: usize, r: &Rail| {
+            r.cut_at(corner)
+                .ok_or(crate::MakeError::Refused(crate::Refusal::Law(
+                    super::LawFault::Rail {
+                        rail,
+                        stop: crate::frames::Stop::Corner(j),
+                        fault: RailFault::NoCorner,
+                    },
+                )))
+        };
+        Ok(match self {
+            Self::One(a) => {
+                let (a0, a1) = cut(0, a)?;
+                (Self::One(a0), Self::One(a1))
+            }
+            Self::Two(a, b) => {
+                let ((a0, a1), (b0, b1)) = (cut(0, a)?, cut(1, b)?);
+                (Self::Two(a0, b0), Self::Two(a1, b1))
+            }
+        })
     }
 }
