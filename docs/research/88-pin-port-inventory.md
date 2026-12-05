@@ -31622,3 +31622,7 @@ sampled: none. solidcore bugs: none.
 - `turn::turn_copy_tests::an_end_a_turn_away_moves_to_the_copy_beside_the_other` tests three cases: the case's own `u` values, no copy in a narrow box, and any copy when there is no box.
 
 **Cost** (`instructions:u`, release, one pinned core, best of 3; the op is the run that blends less the run that only builds the prism and picks its edges). The pin, through the uncommitted probe: 14.15 G per blend (28.30 G for two). scx, through an uncommitted test probe: 3.62 G. blend-setback measured the pin at 18.55 G on a different host.
+
+## blend-corners4 slice 3 as built (12-05): p7 onto_seam not needed (ledger only)
+
+`solidcore::intersect::curve_class::p7::onto_seam` (#21421) is marked not needed. The pin moves a fillet's vertex onto the nearer face seam, within the vertex's tolerance, so that its Level 2 seam check ("Face Near missing Seam", a vertex 1000 EFF_ZERO or more off a seam) reports no near miss. That is SMLib tolerance glue. scx keeps no vertex tolerance and has no near-miss seam rule. An edge that ends at a seam is re-ended at its own foot there (`insert` `reend`, a closed-form invert). A rail that crosses seams is cut where it crosses them (`reend_across_seams`, `seam_crossings`). #21421's input, the WR459 sphere rows (an exact sphere's seam with B-spline seams 2^-20 off it), is in no scx case. It is listed in coord/test-gaps.md to replay when a case carries it.
