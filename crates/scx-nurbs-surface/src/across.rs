@@ -38,15 +38,17 @@
 //! span with an end of multiplicity below `p` counts in the coefficients' ratio
 //! (`decomposed_window`). A span both of whose ends are joints forms only the coefficients 0
 //! and 1, exact. The pin's `form_of` (an analytic kind's NURBS form, a blend's net) is the
-//! caller's here: this measures a [`NurbsSurface`].
+//! caller's here: this measures a [`NurbsSurface`]. [`NurbsSurface::side_diameter`] (whether
+//! a side collapses to a point) reads the same pieces.
 //!
 //! | solidcore at the pin (`surface/side.rs`) | here |
 //! |---|---|
 //! | `BoxSide`, `is_u`, `is_high`, `point`, `at`, `param` | [`Boundary`] and private `side_line` |
 //! | `Across`, `Bracket::mid` | [`Across`], [`Across::mid`] |
 //! | `Surface::length_across_side` | [`NurbsSurface::length_across_side`] |
+//! | `Surface::side_diameter` and its `Bracket` | [`NurbsSurface::side_diameter`], [`SideDiameter`] |
 //! | `joint_column`, `Window`, `support_meets`, `heaviest_column`, `resolution_of`, `differenced` | the same private names |
-//! | `Rounding::local`, `with_ratio_in`, `homogeneous`, `weight`, `knot_window`, `extraction_window`, `decomposed_window` | the same private names (`decomposed_window` for the blossomed spans, above) |
+//! | `Rounding::local`, `of`, `with_ratio_in`, `homogeneous`, `weight`, `point`, `knot_window`, `extraction_window`, `decomposed_window` | the same private names (`decomposed_window` for the blossomed spans, above) |
 //! | `PieceBounds::of`, `moved`, `cut`, `iso_pieces`, `euclid` | the same private names |
 //! | `MAX_LEAVES`, `NotConverged` past it | [`MAX_LEAVES`], [`AcrossError::Leaves`] |
 
@@ -116,7 +118,18 @@ impl Across {
     };
 }
 
-/// Why a length across a side has no enclosure.
+/// The diameter of a side ([`NurbsSurface::side_diameter`]) as a certified enclosure: the
+/// side collapses to a point within `tol` where `upper <= tol`, and does not where `lower >
+/// tol` (the pin's `Bracket` from `side_diameter`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SideDiameter {
+    /// A proved lower bound.
+    pub lower: f64,
+    /// A proved upper bound.
+    pub upper: f64,
+}
+
+/// Why a length across a side, or a side's diameter, has no enclosure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum AcrossError {
@@ -133,6 +146,8 @@ pub enum AcrossError {
     },
     /// The leaves passed [`MAX_LEAVES`] (the pin's `NotConverged`).
     Leaves,
+    /// The side whose diameter is asked has no extent along it.
+    NoExtent,
     /// The net's resolution, rounding, differences or reference point is not finite.
     NotBounded,
     /// The iso curve or the differenced net could not be made.
@@ -158,6 +173,7 @@ impl AcrossError {
             Self::Rel { .. } => "across_rel",
             Self::Outside { .. } => "across_outside",
             Self::Leaves => "across_leaves",
+            Self::NoExtent => "across_no_extent",
             Self::NotBounded => "across_not_bounded",
             Self::Surface(e) => e.name(),
         }
@@ -170,6 +186,7 @@ impl fmt::Display for AcrossError {
             Self::Rel { rel } => write!(f, "a share of {rel} is not in (0, 1)"),
             Self::Outside { at } => write!(f, "the parameter {at} is outside the surface's domain"),
             Self::Leaves => write!(f, "the length needs more than {MAX_LEAVES} leaves"),
+            Self::NoExtent => f.write_str("the side has no extent"),
             Self::NotBounded => f.write_str("the net's rounding is not bounded"),
             Self::Surface(e) => write!(f, "the iso curve across is not made: {e}"),
         }
@@ -478,11 +495,14 @@ fn decomposed_window(kv: &[f64], a: f64, b: f64, p: usize) -> (f64, f64) {
 /// of (`|da| <= gamma_3 (|t| + |u_i| + |u_j|) / (u_j - u_i)`) and whose result rounds by
 /// `gamma_3`, so a level moves a coordinate by at most `gamma_3 (1 + 6 K / S) 2 M`, `K` the
 /// largest knot, `S` the least span, `M` the net's largest coordinate. The weight's move is
-/// the same with `M` the largest weight.
+/// the same with `M` the largest weight. `L` levels move a coordinate by `L` of these; the
+/// Euclidean point `H / w` then by `sqrt3 (2 L c' + u) M_H w_max / w_min^2`.
 #[derive(Debug, Clone, Copy)]
 struct Rounding {
     /// The relative move of one level.
     level: f64,
+    /// `M_H w_max / w_min^2`.
+    scale: f64,
     /// The net's largest homogeneous point coordinate (`x, y, z`).
     homogeneous: f64,
     /// The net's largest weight.
@@ -511,6 +531,25 @@ impl Rounding {
         Self::with_ratio_in(s, ratio, &|i, j| window.keeps(i, j))
     }
 
+    /// The rounding of the whole net, every knot read (the least span of either direction),
+    /// with the parameters `extra` among the knots.
+    fn of(s: &NurbsSurface<3>, extra: &[f64]) -> Result<Self, AcrossError> {
+        let (mut kmax, mut smin) = (0.0_f64, f64::INFINITY);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let kv = s.knots(axis);
+            for (&a, &b) in kv.iter().zip(kv.iter().skip(1)) {
+                kmax = kmax.max(a.abs()).max(b.abs());
+                if b > a {
+                    smin = smin.min(b - a);
+                }
+            }
+        }
+        for &x in extra {
+            kmax = kmax.max(x.abs());
+        }
+        Self::with_ratio_in(s, kmax / smin, &|_, _| true)
+    }
+
     /// The rounding of a net whose coefficients' knots and parameters are at most `ratio`
     /// times the least span they divide by, over the control points `keep` names.
     fn with_ratio_in(
@@ -518,17 +557,20 @@ impl Rounding {
         ratio: f64,
         keep: &dyn Fn(usize, usize) -> bool,
     ) -> Result<Self, AcrossError> {
-        let (mut h, mut wmax) = (0.0_f64, 0.0_f64);
+        let (mut h, mut wmin, mut wmax) = (0.0_f64, f64::INFINITY, 0.0_f64);
         for (i, j, [x, y, z, w]) in net_points(s) {
             if keep(i, j) {
                 h = h.max(x.abs()).max(y.abs()).max(z.abs());
+                wmin = wmin.min(w);
                 wmax = wmax.max(w);
             }
         }
         let level = gamma(3) * (1.0 + 6.0 * ratio) * 2.0;
-        if level.is_finite() && h.is_finite() && wmax.is_finite() {
+        let scale = h * wmax / (wmin * wmin);
+        if level.is_finite() && scale.is_finite() && wmax.is_finite() {
             Ok(Self {
                 level,
+                scale,
                 homogeneous: h,
                 weights: wmax,
             })
@@ -547,6 +589,12 @@ impl Rounding {
     #[allow(clippy::cast_precision_loss)] // a count of levels
     fn weight(self, levels: usize) -> f64 {
         (1.0 + 1e-12) * (2.0 * levels as f64 * self.level + f64::EPSILON) * self.weights
+    }
+
+    /// The Euclidean error of a point after `levels` levels.
+    #[allow(clippy::cast_precision_loss)] // a count of levels
+    fn point(self, levels: usize) -> f64 {
+        3f64.sqrt() * (1.0 + 1e-12) * (2.0 * levels as f64 * self.level + f64::EPSILON) * self.scale
     }
 }
 
@@ -762,6 +810,81 @@ fn side_line(dom: &Extent2d, side: Boundary) -> (f64, f64, bool) {
 }
 
 impl NurbsSurface<3> {
+    /// The diameter of side `side` of the box `dom`, as an enclosure (the pin's
+    /// `Surface::side_diameter`).
+    ///
+    /// - **Upper:** the diameter of the control points of the side's iso curve, its Bezier
+    ///   pieces cut to the side: a rational curve with positive weights lies in their hull. At
+    ///   a pole the row collapses, so the bound is at rounding level.
+    /// - **Lower:** the largest distance between the curve's points at the pieces' ends and
+    ///   at the side's middle.
+    ///
+    /// Both are widened by the rounding of making the pieces (`Rounding`, sized on the whole
+    /// net).
+    ///
+    /// # Errors
+    ///
+    /// [`AcrossError::Outside`] for a side reaching past the domain; [`AcrossError::NotBounded`]
+    /// for a net whose rounding overflows; those of [`NurbsSurface::iso`] as
+    /// [`AcrossError::Surface`].
+    pub fn side_diameter(
+        &self,
+        dom: &Extent2d,
+        side: Boundary,
+    ) -> Result<SideDiameter, AcrossError> {
+        let (fixed, _, is_u) = side_line(dom, side);
+        let (from, to) = if is_u {
+            (dom.y_min(), dom.y_max())
+        } else {
+            (dom.x_min(), dom.x_max())
+        };
+        let (h_axis, a_axis) = if is_u {
+            (ParamAxis::U, ParamAxis::V)
+        } else {
+            (ParamAxis::V, ParamAxis::U)
+        };
+        for (x, axis) in [(fixed, h_axis), (from, a_axis), (to, a_axis)] {
+            let (a, b) = self.knot_vector(axis).ends();
+            if !(x >= a && x <= b) {
+                return Err(AcrossError::Outside { at: x });
+            }
+        }
+        let mid = 0.5 * (from + to);
+        let rounding = Rounding::of(self, &[fixed, from, to])?;
+        let mut pieces = Vec::new();
+        let mut levels = 0;
+        for (a, b) in [(from, mid), (mid, to)] {
+            let (p, l) = iso_pieces(self, !is_u, fixed, a, b)?;
+            pieces.extend(p);
+            levels = levels.max(l);
+        }
+        let ends: Vec<[f64; 3]> = pieces
+            .iter()
+            .flat_map(|p| [p.first(), p.last()])
+            .flatten()
+            .map(|h| euclid(*h))
+            .collect();
+        let hull: Vec<[f64; 3]> = pieces.iter().flatten().map(|h| euclid(*h)).collect();
+        if hull.is_empty() {
+            return Err(AcrossError::NoExtent);
+        }
+        let diameter = |pts: &[[f64; 3]]| {
+            let mut d = 0.0_f64;
+            for (i, a) in pts.iter().enumerate() {
+                for b in pts.iter().skip(i + 1) {
+                    d = d.max(distance(*a, *b));
+                }
+            }
+            d
+        };
+        let e = 2.0 * rounding.point(levels);
+        let (dl, du) = (diameter(&ends), diameter(&hull));
+        Ok(SideDiameter {
+            lower: (dl * (1.0 - gamma(6)) - e).max(0.0),
+            upper: du * (1.0 + gamma(6)) + e,
+        })
+    }
+
     /// The length of the iso curve through the middle of side `side` of the box `dom`, from
     /// the side across it to the end of the surface's domain: how far the surface runs past
     /// the side. As an enclosure whose width is about `rel` times the length, plus rounding
