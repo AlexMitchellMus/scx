@@ -589,18 +589,18 @@ fn spline_cylinder_as(extruded: bool) -> (Brep, scx_brep::FaceId) {
     (made.body, face)
 }
 
-/// `turned` is `b` again: [`valid`] with the same [`measure`]s ([`agree`]) for the B-spline
-/// wall. On the extruded wall the check leaves the radial order at the procedural face's
+/// `turned` is `b` again: [`valid`] with the same [`measure`]s ([`agree`], the same counts
+/// where `counts`) for the B-spline wall. On the extruded wall the check leaves the radial order at the procedural face's
 /// edges undecided (`Enclosure`) on the input as well, so there each finds nothing wrong
-/// and leaves no more undecided than the input, and the volume and area agree within the
+/// and leaves no more undecided than the input and the edges it gained, and the volume and area agree within the
 /// mass errors.
-fn same_wall(b: &Brep, turned: &Brep, extruded: bool) -> Result<(), String> {
+fn same_wall(b: &Brep, turned: &Brep, extruded: bool, counts: bool) -> Result<(), String> {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_mass::{MassSpec, RelAccuracy};
     use scx_num::budget::Budget;
     if !extruded {
         valid(turned)?;
-        agree(&measure(b)?, &measure(turned)?, 0.0, true)?;
+        agree(&measure(b)?, &measure(turned)?, 0.0, counts)?;
         return Ok(());
     }
     let judge = |body: &Brep| -> Result<(usize, scx_mass::Mass), String> {
@@ -623,8 +623,13 @@ fn same_wall(b: &Brep, turned: &Brep, extruded: bool) -> Result<(), String> {
         Ok((found.undecided.len(), m))
     };
     let ((was, a), (now, t)) = (judge(b)?, judge(turned)?);
-    if now > was {
-        return Err(format!("{now} undecided, the input {was}"));
+    // One undecided order per edge of the procedural face at most: a lifted seam's end
+    // splits a rim's arc, one edge more.
+    let grown = turned.edges().count().saturating_sub(b.edges().count());
+    if now > was + grown || (counts && grown > 0) {
+        return Err(format!(
+            "{now} undecided, the input {was}, {grown} edges more"
+        ));
     }
     if (a.volume - t.volume).abs() > a.error.volume + t.error.volume
         || (a.area - t.area).abs() > a.error.area + t.error.area
@@ -674,7 +679,7 @@ fn moves_in_the_parameter_and_back(extruded: bool) {
     let (turned, changes) = d
         .finish_checking_all(&doc())
         .unwrap_or_else(|u| panic!("{}", u.cause));
-    same_wall(&b, &turned, extruded).unwrap();
+    same_wall(&b, &turned, extruded, true).unwrap();
     assert_eq!(
         matches!(
             turned.face(face).unwrap().surface(),
@@ -824,7 +829,7 @@ fn slides_clear_and_back(extruded: bool) {
         let (turned, _) = d
             .finish_checking_all(&doc())
             .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
-        same_wall(&b, &turned, extruded).unwrap_or_else(|e| panic!("{what}: {e}"));
+        same_wall(&b, &turned, extruded, true).unwrap_or_else(|e| panic!("{what}: {e}"));
         let ids = |b: &Brep| {
             let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
             let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
@@ -861,4 +866,75 @@ fn a_closed_spline_walls_seam_is_not_slid_past_its_arcs() {
     let refused = turn_seam(&mut d, face, &room, &doc()).unwrap_err();
     assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
     assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
+}
+
+/// #19691 with #24728's lift: a closed B-spline wall whose seam ends on the floor of a notch
+/// cut over it (the notch at 0 or 3 degrees either way, alone or with a second at 180) moves
+/// off the floor onto the top rim's arc at its new place, as a cone's seam leaves a dip. The
+/// body stays valid with the same measures and its seam clear; the turn back carries the
+/// end back to the floor and joins the rim's arc again: the input's ids and measures, the
+/// seam on the floor. [`Region::Loops`] still refuses such a face.
+#[test]
+fn a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back() {
+    lifts_onto_the_rim_and_back(false);
+}
+
+/// [`a_closed_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back`] on the
+/// extruded wall.
+#[test]
+fn an_extruded_spline_walls_seam_on_a_notch_floor_lifts_onto_the_rim_and_back() {
+    lifts_onto_the_rim_and_back(true);
+}
+
+fn lifts_onto_the_rim_and_back(extruded: bool) {
+    let ids = |b: &Brep| {
+        let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+        let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+        (edges, vertices)
+    };
+    for at in [vec![0.0], vec![3.0], vec![-3.0], vec![0.0, 180.0]] {
+        let what = format!("notches at {at:?}, extruded {extruded}");
+        let (b, face) = notched_spline_as(extruded, &at);
+        assert!(
+            matches!(
+                seam_room(&b, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}"
+        );
+        let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(matches!(room, SeamRoom::Turn { .. }), "{what}: {room:?}");
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(t.lifted() && t.slid() && !t.carried_whole(), "{what}");
+        let (turned, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        same_wall(&b, &turned, extruded, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(
+            matches!(
+                seam_room(&turned, face, &Region::Features),
+                Ok(SeamRoom::Clear { .. })
+            ),
+            "{what}"
+        );
+        let mut d = turned.edit();
+        assert_eq!(
+            turn_back(&mut d, &[t], &doc()).unwrap().back,
+            vec![face],
+            "{what}"
+        );
+        let (back, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        same_wall(&b, &back, extruded, true).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(ids(&back), ids(&b), "{what}");
+        assert!(
+            matches!(
+                seam_room(&back, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}: the seam is back on the floor"
+        );
+    }
 }

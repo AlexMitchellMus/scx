@@ -675,21 +675,30 @@ fn made<X>(r: Result<scx_make::Made<X>, scx_make::MakeError>) -> Result<Brep, St
     })
 }
 
-/// An `extrude` step: the profile's lines along `direction` by `distance`, no draft.
+/// An `extrude` step: the profile's lines, or one whole circle, along `direction` by
+/// `distance`, no draft. A line profile is framed on its first line; a circle on its centre
+/// and its own reference direction.
 fn extrude_step(params: &Json, doc: &Document) -> Result<Brep, String> {
-    let line = &params["profile"][0]["line"];
-    let (Some(d), Some(len), Some(first), Some(end)) = (
-        vector(&params["direction"]),
-        params["distance"].as_f64(),
-        point(&line["start"]),
-        point(&line["end"]),
-    ) else {
+    let first_piece = &params["profile"][0];
+    let (Some(d), Some(len)) = (vector(&params["direction"]), params["distance"].as_f64()) else {
         return Err("unsupported extrude params".into());
+    };
+    let (origin, x) = if let Some(arc) = first_piece.get("arc") {
+        let (Some(c), Some(x)) = (point(&arc["center"]), vector(&arc["reference"])) else {
+            return Err("unsupported extrude params".into());
+        };
+        (c, x)
+    } else {
+        let line = &first_piece["line"];
+        let (Some(first), Some(end)) = (point(&line["start"]), point(&line["end"])) else {
+            return Err("unsupported extrude params".into());
+        };
+        (first, end - first)
     };
     if params["draft"].as_f64().unwrap_or(0.0) != 0.0 || params["cap"].as_bool() == Some(false) {
         return Err("unsupported extrude draft or open".into());
     }
-    let frame = Frame::new(first, d, end - first).ok_or("input extrude frame")?;
+    let frame = Frame::new(origin, d, x).ok_or("input extrude frame")?;
     let segs = profile(params, &frame)?;
     made(scx_make::extrude(
         &region(segs, doc)?,

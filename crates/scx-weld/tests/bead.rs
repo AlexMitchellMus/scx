@@ -937,6 +937,53 @@ fn rounded_ends_take_two_thirds_of_their_zone() {
     close(volume(&b.done.body), 12.5 * (15.0 - 10.0 / 3.0), 3e-4);
 }
 
+/// A rounded end's toes follow a round of the bead's reach (#18495, the pin's
+/// `a_rounded_end_shrinks_the_section_to_the_tip_in_a_round`): on the square corner (legs 5,
+/// the reach R = 5), each toe on the floor at its distance `d` from the edge, `b` back from
+/// where its zone's full section stands, keeps `d^2 + b^2 = R^2`. The span (0.1, 0.6) of the
+/// 30 long edge runs z 3 to 18, so the zones are z 3 to 8 and 13 to 18. Checked at 41 points
+/// of each toe edge on the floor within a zone, to twice the zones' fit (0.01 mm, sampled).
+#[test]
+fn a_rounded_end_s_toes_follow_a_round_of_its_reach() {
+    let reach = 5.0;
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let b = along(crown, &[(0.1, 0.6)], [BeadEnd::Round; 2]).unwrap();
+        assert_solid(&b.done.body);
+        let mut checked = 0;
+        for e in b.done.body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let at = |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / 40.0);
+            // a toe on the floor y = 0: not the root edge x = 0, nor a seam across at one z
+            let (a, b) = (at(0), at(40));
+            if !(0..=40).all(|i| at(i).y.abs() < 1e-6)
+                || (0..=40).all(|i| at(i).x < 1e-6)
+                || (a.z - b.z).abs() < 1e-6
+            {
+                continue;
+            }
+            for i in 0..=40 {
+                let q = at(i);
+                let back = if q.z > 3.0 && q.z < 8.0 {
+                    8.0 - q.z
+                } else if q.z > 13.0 && q.z < 18.0 {
+                    q.z - 13.0
+                } else {
+                    continue;
+                };
+                checked += 1;
+                let off = (q.x * q.x + back * back).sqrt() - reach;
+                assert!(
+                    off.abs() <= 2.0 * 0.01,
+                    "{crown:?}: toe {q:?} is {off} off the round"
+                );
+            }
+        }
+        assert!(checked > 20, "{crown:?}: {checked} toe points in the zones");
+    }
+}
+
 #[test]
 fn mixed_ends_cap_only_the_square_one() {
     let b = along(
