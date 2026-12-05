@@ -36892,3 +36892,26 @@ sampled: none. retries: RD4 (PF1208), the pin's back-off on an ask whose net is 
 **Cost.** Op-only, as instructions:u on one pinned core, best of 3, for whole test functions: `closed_cliff::a_closed_chamfer_is_cut_twice_by_its_tangent_cliff` 231,205,389 -> 231,207,040 (+0.0007%); `cliff_joins::a_shoulder_chamfer_is_cut_by_both_tangent_walls` 335,322,300 -> 335,324,686 (+0.0007%). The pin's op on the NURBS-rim body was not measured: the body is constructed, and the pin has no recording of it. case-cost: see the slice report.
 
 retries: none. The new check is `.is_some()` on a proof inside a `matches!` guard, which is a route test, not a fallback. sampled: none. solidcore bugs: none.
+## boolean8 port slice 1 as built (12-05): PF1167/PF1168, a merged cylinder's seam run on to its boundary
+
+**Pin route.** The pin's `boolean_post_process` calls `complete_merged_face_seam` (WR-599, fork 16bf1cb) after each face merge: a merged face on a periodic surface whose seam is crossed or missing gets the seam added across it by `split_at_seam`, and the boundary edges it crosses are split. In the peg union (a bar 40 x 16 x 10 with a half-round end R 8, and a disc R 8 x 10 standing on it about the same axis), the disc's seam at (48, 8) ends at z 10, where the disc met the bar. scx's `build::splice` found the walked loops winding and kept the first inside edge that closed them as a slit, E4: the quarter arc at z 10 from the front vertex (40, 0, 10) to the seam's foot. The blends at that vertex then saw a cut edge inside the cylinder. The front chamfer and round were refused `ViaSetback End(OnEndFace) Crowded` (PF1167), and the concave chamfer `AtSmooth` (PF1168).
+
+**scx.** `scx-boolean` `build::run_on::plan`, called by `splice` once both walks wind and before any slit is tried. It applies when all of these hold:
+- the survivor is a cylinder;
+- the group holds exactly one seam (an edge one face uses twice), a line along the axis;
+- exactly one end of the seam is inside the group (every other edge there is an inside edge).
+
+The seam's own ruling half-plane is crossed with the group's boundary edges by the certified count of `scx_brep::seam::crossings` (made `pub`; visibility only). The nearest crossing past the inner end must be strictly inside its edge and more than a zone from any other crossing. Its edge is split with `Draft::split_edge`, and a line edge from there to the inner end is added. That edge cuts the face it crosses into two loops, which `spliced` walks in place of the face's own (`Cut`). The run-on is passed as a kept edge, so the exact writer writes the loops. `join_edges` then joins the run-on and the seam into one edge, from z 0 to 20. A group that is not this shape (cylinder, one seam, one inner end: topology and the seam's line only) goes on to the slits as before, a route chosen up front. A group of this shape whose run-on is not proved (an uncertified count, two crossings within the zone, the nearest at an edge's end, no one face to cut) is refused `Winds`, as its walk was, with no slits tried. A writer refusal of the run-on's own pcurve is returned as splice's refusal. No retry and no fallback is added. The walk before it (seams dropped, then kept, then slits) is main's, unchanged.
+
+**Results.**
+- The peg has 7 faces, as the pin's `wr599_full_turn_wall_takes_in_the_half_round`, with one seam (48, 8, 0)-(48, 8, 20) and the bottom arc split at (48, 8, 0).
+- The front chamfer builds to the closed form (9341.798376870891), and so does the front round (9383.622472402).
+- The concave chamfer builds to the pin's `concave_volume(|r| 10 - r)` (9457.585731695).
+
+**Left** (ledger `complete_merged_face_seam` stays partial): the other periodic kinds (cone, sphere, torus); a seam with both ends inside the group; a crossing at an existing vertex.
+
+**Tests.**
+- scx-blend `nx1_side_edges::the_pegs_union_runs_the_disc_seam_down_the_whole_cylinder` is new. It ports the pin's fork 16bf1cb test.
+- `a_front_blend_ends_at_its_tangent_end` and `a_concave_chamfer_ends_at_its_tangent_ends` replace the two `..._is_refused_today` tests on purpose: those held the refusals this slice clears.
+
+sampled: none. retries: none. solidcore bugs: none.

@@ -58,6 +58,8 @@ use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
+mod run_on;
+
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 const SAME_UV: f64 = 1e-7;
 
@@ -723,6 +725,7 @@ fn merge(
         groups.entry(set.root(f)).or_default().push(f);
     }
     let mut absorbed = Absorbed::new();
+    let zone = ops.a.resolution().zone().mm();
     for faces in groups.into_values().filter(|g| g.len() > 1) {
         stop.check()?;
         // A plane before a NURBS face lying in it, then a face of `a`, then the first.
@@ -738,7 +741,7 @@ fn merge(
                 (!plane, !of_a)
             })
             .ok_or_else(defect)?;
-        let loops = splice(m, &faces, survivor, kept, doc, budget, stop)?;
+        let loops = splice(m, &faces, survivor, kept, doc, zone, budget, stop)?;
         for &f in &faces {
             if f != survivor {
                 m.draft.merge_face(f, survivor).ok_or_else(defect)?;
@@ -839,6 +842,10 @@ type At = (FaceId, usize, usize);
 /// (BO22: a ruling cut through a periodic face rim to rim, the pieces joined again): then
 /// the seam stays and the pieces' own pcurves are kept.
 ///
+/// Where the group's one seam ends inside it (a disc standing on a bar's round end, `PF1167`),
+/// it is run on to the group's boundary first, as the pin completes a merged face's seam
+/// ([`run_on`]); slits are tried only where that shape is not met.
+///
 /// Where the edges inside close round the surface (two bands of a cylinder meeting along a
 /// whole circle, their seams at different places), removing them all leaves each
 /// band's loop winding alone. Edges inside then stay as slits, each used both ways, so the
@@ -846,26 +853,63 @@ type At = (FaceId, usize, usize);
 /// order whose loops close (at most [`SLIT_PAIRS`] edges inside are tried in pairs). The
 /// face covers the same points, and every loop is still written and checked by the exact
 /// writer, so slits that do not close them are refused like any other.
+#[allow(clippy::too_many_arguments)]
 fn splice(
     m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
     doc: Document,
+    zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
-    let r = match spliced(m, faces, survivor, kept, doc, false, &[], budget, stop)? {
+    let r = match spliced(
+        m,
+        faces,
+        survivor,
+        kept,
+        doc,
+        false,
+        &[],
+        None,
+        budget,
+        stop,
+    )? {
         Err(PcurveWriteError::Winds { .. }) => {
-            spliced(m, faces, survivor, kept, doc, true, &[], budget, stop)?
+            spliced(m, faces, survivor, kept, doc, true, &[], None, budget, stop)?
         }
         r => r,
     };
     let Err(PcurveWriteError::Winds { .. }) = r else {
         return r.map_err(refused);
     };
+    // The pin's route where it applies (`complete_merged_face_seam`): the seam run on to the
+    // group's boundary, decided before any slit is tried.
+    match run_on::plan(m, faces, survivor, zone, doc)? {
+        run_on::Route::NotShape => {}
+        run_on::Route::Unproved => return r.map_err(refused),
+        run_on::Route::Cut(cut) => {
+            budget.charge(1)?;
+            let cut = cut.map_err(refused)?;
+            let slits = [cut.edge];
+            return spliced(
+                m,
+                faces,
+                survivor,
+                kept,
+                doc,
+                true,
+                &slits,
+                Some(&cut),
+                budget,
+                stop,
+            )?
+            .map_err(refused);
+        }
+    }
     let edges = inside(m, faces);
     let singles = edges.iter().map(|&e| vec![e]);
     let pairs = edges
@@ -875,7 +919,9 @@ fn splice(
         .flat_map(|(i, &e)| edges.iter().skip(i + 1).map(move |&d| vec![e, d]));
     for slits in singles.chain(pairs) {
         budget.charge(1)?;
-        match spliced(m, faces, survivor, kept, doc, true, &slits, budget, stop)? {
+        match spliced(
+            m, faces, survivor, kept, doc, true, &slits, None, budget, stop,
+        )? {
             Err(PcurveWriteError::Winds { .. }) => {}
             r => return r.map_err(refused),
         }
@@ -918,6 +964,7 @@ fn spliced(
     doc: Document,
     seams: bool,
     slits: &[EdgeId],
+    cut: Option<&run_on::Cut>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Vec<LoopRecord>, PcurveWriteError>, BooleanError> {
@@ -929,22 +976,24 @@ fn spliced(
         let first = owners.next();
         owners.all(|o| Some(o) == first)
     };
+    // A face's loops: as the draft holds them, or as the seam's run-on cuts them.
+    let loops_of = |f: FaceId| -> Option<&[LoopRecord]> {
+        match cut {
+            Some(c) if c.face == f => Some(c.loops.as_slice()),
+            _ => m.draft.face(f).map(|v| v.record().loops.as_slice()),
+        }
+    };
     let mut lens: BTreeMap<(FaceId, usize), usize> = BTreeMap::new();
     let mut by_edge: BTreeMap<EdgeId, Vec<At>> = BTreeMap::new();
     for &f in faces {
-        let view = m.draft.face(f).ok_or_else(defect)?;
-        for (l, lp) in view.record().loops.iter().enumerate() {
+        for (l, lp) in loops_of(f).ok_or_else(defect)?.iter().enumerate() {
             lens.insert((f, l), lp.uses.len());
             for (p, u) in lp.uses.iter().enumerate() {
                 by_edge.entry(u.edge).or_default().push((f, l, p));
             }
         }
     }
-    let record = |at: At| {
-        m.draft
-            .face(at.0)
-            .and_then(|v| v.record().loops.get(at.1)?.uses.get(at.2).cloned())
-    };
+    let record = |at: At| loops_of(at.0).and_then(|ls| ls.get(at.1)?.uses.get(at.2).cloned());
     let surface = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
     // Faces of one surface, turned alike, share their uv: a kept seam's two uses stay at their
     // places, which no writer could tell apart from the edge alone.
