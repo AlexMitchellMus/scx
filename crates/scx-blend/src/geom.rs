@@ -3692,7 +3692,7 @@ impl Ctx<'_> {
             } else {
                 s - interval.min()
             };
-            if !(left > 0.0) {
+            if !(left > 0.0) && !self.ends_across_seams(x.id(), v, p, reach, budget)? {
                 return Err(GeomError::PastFace {
                     edge: self.edge(),
                     face: f,
@@ -3701,6 +3701,47 @@ impl Ctx<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a rail end `p` past the far end of side edge `x` at `v` lies on an edge that
+    /// continues `x` across seams' vertices ([`crate::chain::side_chain`]; the pin's
+    /// `calc_rail_int_edgeuse` continued by `side_edgeuse_across_seam_vertex`, the fork's
+    /// 63c7962): a seam is the surface's parameterisation, so the rail ends on the next
+    /// edge of the same two faces, which insert re-ends there.
+    fn ends_across_seams(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        p: [Point3; 2],
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let Ok(steps) = crate::chain::side_chain(self.body, x, v) else {
+            return Ok(false);
+        };
+        for s in steps {
+            let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+                self.body.edge(s.next).map(scx_brep::Edge::shape)
+            else {
+                return Ok(false);
+            };
+            for &q in &p {
+                let foot = match curve.invert_within(q, None, budget, self.stop) {
+                    Ok(inv) => *inv.foot(),
+                    Err(CurveError::Exhausted(e)) => return Err(GeomError::Exhausted(e)),
+                    Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => continue,
+                };
+                let mut at = foot.at;
+                if let Some(per) = curve.domain().period() {
+                    at += per * ((interval.mid() - at) / per).round();
+                }
+                if foot.distance <= reach && interval.contains_value(at, 0.0) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
@@ -4134,7 +4175,9 @@ impl Ctx<'_> {
                     })
                     .collect())
             }
-            Closed::Solved(Intersection::Empty | Intersection::Coincident(_)) => Err(general),
+            Closed::Solved(
+                Intersection::Empty | Intersection::Coincident(_) | Intersection::Mixed { .. },
+            ) => Err(general),
             _ => {
                 let within = self.res.approx();
                 let traced = scx_ssi::general::intersect(

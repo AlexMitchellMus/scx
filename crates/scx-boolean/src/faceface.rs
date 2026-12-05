@@ -1712,6 +1712,8 @@ impl Found {
                     .collect(),
                 Vec::new(),
             ),
+            // Among the rest, `Intersection::Mixed` (an extrusion partly in a plane) is not
+            // read yet (PF1071).
             _ => return None,
         };
         Some(Self {
