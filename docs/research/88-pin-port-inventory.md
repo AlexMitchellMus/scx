@@ -32294,3 +32294,48 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-exec4 port slice 1 as built (12-05): PF1087 (b), b27's partial roll-over built
+
+Area builder blend-exec4, branch `area-blend-exec4-1`, on main (blend-exec3 slice 1 merged). Fuzz body b27, edge 28 (#14846), below the past-an-end cutoff. Every radius of the pin's b27 tests now builds a valid solid of the pin's volume (to 1e-4, measured on the pin with `blend_ordered` of edge 28 alone).
+
+| r | main | this slice | volume here | pin volume |
+|---|---|---|---|---|
+| cutoff - 1e-2 | RollOn | built | 5568.8798 | 5568.8798 |
+| 1.9505 | Corner End AtSmooth(22) | built | 5568.8199 | 5568.8199 |
+| 1.95 | Corner | built | 5568.8230 | 5568.8230 |
+| 1.948 | Corner | built | 5568.8352 | 5568.8351 |
+| 1.945 | Corner | built | 5568.8535 | 5568.8535 |
+| 1.94 | RollOn | built | 5568.8840 | 5568.8840 |
+| 1.9 | RollOn | built | 5569.1279 | 5569.1279 |
+| 1.7 | RollOn | built | 5570.3406 | 5570.3406 |
+| 1.6 | Corner (Overflow::Off) | built | 5570.9393 | 5570.9393 |
+| 1.5 | Corner (Overflow::Off) | built | 5571.5301 | 5571.5301 |
+
+**What was built, in the pin's order.**
+- *The extension on the centre curve* (`trace::open_centre_spine`, `past`). A run started on the centre curve marches the centre curve on past each open end by the WR-609 reach, the two fronts in turns, both stopping where they come within a step and a half of each other: on b27 the centre curve closes, and the gap between the ends is shared, as the pin's fix for #15905 keeps it ("each end keeps what it keeps when the extension past the end closes"). The spine leaves and reaches its ends along the centre curve's own tangents (the forced edge-plane tangents folded its planes near tb). `Centres::lims` carries how far the spine is the centre curve; the run marches to them.
+- *The start from an end section* (`trace::end_on_faces`, `trace::rolls_across`; pin `c3_trace_start`). Where the middle station (on the edge's planes, or on the centre spine where the edge's middle plane holds no section) has a foot off its face across a smooth seam of that face (the face's edge nearest the foot meets the face beyond tangentially), and an open end's section in the edge's own plane, solved from the edge's point there, has both feet on their faces, the run starts on the centre curve from that end, as the pin traces from its first section. Decided from the stations before any march. A foot off across a sharp edge stays the overflow's (`over_ledge::a_base_wider_on_both_sides` keeps its route). 1.5, 1.6, 1.94 and the sliver take this start.
+- *The split at the edge-20 crossing* needed nothing new: the run's rail on the R3 round leaves its face across edge 20, and the existing roll-on piece (`roll_on`, `Toward::End`) carries the round on with the plane z = 7.5 as support to W (vertex 14), whose End cap is the square cut.
+- *V's End cap* (vertex 17, edge 22). The rail on the R3 round crosses V's plane well back along the extension, about 60 degrees round the round (the pin's test comment). `plan::onto_ends` now counts a rail that leaves its face only past the End's plane as capped (`past_end_plane`), and `corner::cap_by` finds a crossing its moves do not settle by bracketing it in the run's own certified spans and refining by regula falsi (`corner::crossing_in_spans`). The square cut's box reaches the rail ends' chord (the cut bows out of the box the two ends span), and the net of a Square end covers the run's own spans by up to half its length (`geom::spans_on`, the pin's `surface_extension_factor`), since `run_on` has nothing to march there.
+- Removed: `trace::rolls_over` (slice exec3-1's refusal by name before the march) and `Centres::feet`.
+
+**Mapping.**
+- `fillet_solver::p4::c3_trace_start -> scx_blend::trace::end_on_faces` (whole: the first section start; the TANGENT reversal and WR-603 chord are the march's own start rules).
+- `fillet_solver::p5::recovery::Recovery::segments` (tangent hit mid-link) -> `scx_blend::trace::rolls_across` + the existing `roll_on` piece (already mapped `ported`; no ledger change).
+- The pin's trace extension to closure -> `scx_blend::trace::open_centre_spine` (`past`) (covered by the ledger's existing `trace` rows).
+
+**Cost** (instructions:u, one pinned core, best of 3, op only: the run less the body's load; scx in the difftest build, pin in release): load of b27 subtracted (scx 47.1M, pin 15.2M).
+
+| r | pin (built) | scx main | scx this slice | this slice / pin |
+|---|---|---|---|---|
+| 1.9 | 5186M | 4.2M (refused) | 17081M | 3.3x |
+| 1.94 | 5423M | refused | 17485M | 3.2x |
+| 1.7 | 5959M | refused | 14549M | 2.4x |
+| 1.5 | 7286M | 3.2M (refused) | 12728M | 1.7x |
+| 3 (past an end, refused) | - | 18.38M | 18.38M | same |
+| 1.0 (Stalled, refused) | - | 13033M | 13117M | +0.6% |
+
+Built, scx is 1.7x to 3.3x the pin's op-only cost, over the 1.5x bar. About half of it is the march's certification of the net series (`system_series` / `feet_series` under the run's certified spans); clamping the march to the spine's own limits (`Centres::lims`) took about 35% off the probe and is in. The rest needs the march's certification made cheaper, which is general work beyond this slice: a docs/13 entry and a post-parity row are suggested in the slice report. r = 1.0's stall was already 13G on main (its own slow case); this slice adds 0.6% to it (the new end checks before the stall).
+
+**Tests.** Ported from the pin's `tangent_rollover.rs`: `t_past_end::the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end` (now builds, was "not refused past an end"), `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`. Each asserts the full check finds nothing, the volume falls below the input's, and the pin's volume within 1e-3; the pin's rails-on-faces check (1e-5) is not ported (test-gaps). Removed on purpose: `a_round_partly_between_the_ends_starts_where_a_section_is_proved`, which asserted the `RollOn` refusal these radii now build past. Not yet ported: `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`, `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end`.
+
+**Sampled:** none. **Solidcore bugs:** none.

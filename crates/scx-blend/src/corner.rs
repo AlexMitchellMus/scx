@@ -2319,6 +2319,66 @@ fn proved_in_plane(curve: &Curve, over: Extent1d, point: Point3, m: Vec3, tol: f
     }
 }
 
+/// Where [`station_on`]'s moves do not settle (row `PF1087`: on a centre-curve spine the rail
+/// on a convex round crosses the End's plane well back along the run's extension, some 60
+/// degrees round the round from the vertex, and the plane's distance is not monotone on the
+/// way): the crossing of the plane through `at` with normal `m` in the run's `spans` nearest
+/// the vertex's `t0`, bracketed by a span whose ends lie on either side and refined in it by
+/// regula falsi (Illinois). The spans are the march's own certified steps, so a crossing
+/// shows as a change of side between two span ends. `None` where no span brackets one or the
+/// refinement does not come within `tol`.
+fn crossing_in_spans(
+    rail: impl Fn(f64) -> Point3,
+    (at, m): (Point3, Vec3),
+    t0: f64,
+    spans: &[scx_surface::blend::RailSpan],
+    tol: f64,
+) -> Option<f64> {
+    let off = |t: f64| (rail(t) - at).dot(m);
+    let gap = |[a, b]: [f64; 2]| {
+        if t0 < a {
+            a - t0
+        } else if t0 > b {
+            t0 - b
+        } else {
+            0.0
+        }
+    };
+    let [mut a, mut b] = spans
+        .iter()
+        .map(scx_surface::blend::RailSpan::t)
+        .filter(|&[a, b]| off(a) * off(b) <= 0.0)
+        .min_by(|x, y| gap(*x).total_cmp(&gap(*y)))?;
+    let (mut fa, mut fb) = (off(a), off(b));
+    // a bisection halves the bracket each move: a double's 52 bits and more settle it
+    for _ in 0..2 * STATION_STEPS {
+        if fa.abs() <= tol {
+            return Some(a);
+        }
+        if fb.abs() <= tol {
+            return Some(b);
+        }
+        let c = if fb == fa {
+            0.5 * (a + b)
+        } else {
+            b - fb * (b - a) / (fb - fa)
+        };
+        let c = if c > a.min(b) && c < a.max(b) {
+            c
+        } else {
+            0.5 * (a + b)
+        };
+        let fc = off(c);
+        if fc * fb < 0.0 {
+            (a, fa) = (b, fb);
+        } else {
+            fa *= 0.5;
+        }
+        (b, fb) = (c, fc);
+    }
+    None
+}
+
 /// The most moves [`station_on`] makes.
 const STATION_STEPS: usize = 32;
 
@@ -2352,11 +2412,12 @@ pub(crate) fn cap_by(
     // the edge's direction out through the vertex
     let out = Vec3::from(curve.tangent_dir(t, side)?) * sign;
     let point = body.vertex(v)?.point();
+    let rate = curve.jet::<1>(t, side).d[0];
     let along = match &on {
         CapOn::Square => None,
         // a crease of a support at the vertex that leans over the round is held by the cap
         // (the pin's `end_cap`), the rails crossing that plane as on a slanted one (PF973)
-        CapOn::Held => held(body, run, e, v, out, tol).map(|m| (m, curve.jet::<1>(t, side).d[0])),
+        CapOn::Held => held(body, run, e, v, out, tol).map(|m| (m, rate)),
         CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
     };
     // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
@@ -2377,8 +2438,10 @@ pub(crate) fn cap_by(
             // off it (a cylinder that runs on at a slant, row PF973), the rail's crossing of
             // it, the spine run at its rate there; a foot the plane holds stays at the vertex
             None if (rail(t) - point).dot(out).abs() <= tol => t,
-            None => station_on(rail, (point, out), t, curve.jet::<1>(t, side).d[0], tol)?,
-            Some((m, d)) => station_on(rail, (point, m), t, d, tol)?,
+            None => station_on(rail, (point, out), t, rate, tol)
+                .or_else(|| crossing_in_spans(rail, (point, out), t, run.spans(), tol))?,
+            Some((m, d)) => station_on(rail, (point, m), t, d, tol)
+                .or_else(|| crossing_in_spans(rail, (point, m), t, run.spans(), tol))?,
         };
         let foot = rail(t);
         let w = foot - point;

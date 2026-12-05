@@ -681,13 +681,15 @@ fn onto_ends(
     };
     let mut more = Vec::new();
     // the rails that leave their faces exactly at an End's plane (the pin's
-    // #2406 bottom End): the cap cuts them where they reach their seam, nothing rolls on
+    // #2406 bottom End): the cap cuts them where they reach their seam, nothing rolls on;
+    // and those that leave only past the End's plane (a run on the centre curve marched past
+    // the end, row `PF1087`): the cap cuts them before they leave
     let mut capped = Vec::new();
     for l in ls {
         if l.smooth()
             && smooth.get(l.end()) == Some(&true)
             && let Some(&v) = vertices.get(l.end())
-            && at_cap(body, run, v, &l)
+            && (at_cap(body, run, v, &l) || past_end_plane(body, run, v, &l))
         {
             capped.push((l.end(), l.rail()));
         }
@@ -828,6 +830,16 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     at_v(l.edge())
         && ahead_of_cap(body, run, v, l)
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
+}
+
+/// Whether the smooth crossing `l` of a rail of `run` over a seam at the smooth vertex `v`
+/// lies past the End's plane there, by more than the approximation tolerance: the cap cuts
+/// the rail before it leaves its face (row `PF1087`).
+fn past_end_plane(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    let at_v = |x: EdgeId| body.edge(x).is_some_and(|g| g.ends().contains(&v));
+    at_v(l.edge())
+        && ahead_of_cap(body, run, v, l)
+            .is_some_and(|ahead| ahead < -body.resolution().approx().mm())
 }
 
 /// How far the crossing `l` of a rail of `run` lies ahead of the End's plane at `v`, square
