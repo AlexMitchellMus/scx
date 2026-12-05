@@ -32855,6 +32855,7 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+
 ## blend-feet port slice 35 as built (12-05)
 
 **What.** The pin's face pair for a weld bead (`bead_pair`, `blend/foot_blend/bead_end.rs`). Before this, scx read an edge's two faces and refused any edge with more than two as `NotTwoFaces`. Now `Joint` takes the pair: `along` (the first leg's face, as before) and a new `across` (the second's).
