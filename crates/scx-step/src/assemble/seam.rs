@@ -1202,6 +1202,134 @@ impl Assembler<'_> {
         Ok(None)
     }
 
+    /// Where loop `l` meets the iso line `k = c` (modulo the period `pk`): a use's vertex
+    /// whose foot is within the zone of the line on the surface, or within the vertex's own
+    /// distance from the surface (the pin's `seam_start` tolerance, as [`Self::band`] reads a
+    /// vertex on a line), else the loop's first crossing of the line, as the use, the curve's
+    /// parameter and the lifted point on the line.
+    #[allow(clippy::too_many_arguments)]
+    fn on_line<'l>(
+        &self,
+        surface: &Surface,
+        l: &'l Lifted,
+        k: usize,
+        c: f64,
+        pk: f64,
+        pers: [Option<f64>; 2],
+        work: &mut Work<'_>,
+    ) -> Option<(&'l Use, Option<f64>, Point2)> {
+        let zone = self.doc.resolution().zone().mm();
+        for u in &l.uses {
+            let Some(p) = u.first() else { continue };
+            let line = c + ((co(p, k) - c) / pk).round() * pk;
+            let on = with(p, k, line);
+            let foot = surface.point(p);
+            let off = self.point_of(u.start).map_or(0.0, |q| (q - foot).length());
+            let reach = zone.max(off).min(MAX_TOLERANCE);
+            if (surface.point(on) - foot).length() <= reach {
+                return Some((u, None, on));
+            }
+        }
+        for u in &l.uses {
+            let Some(t) = crossing(u, k, c, pk) else {
+                continue;
+            };
+            let (t, at) = if u.exact {
+                (t, u.at(t))
+            } else {
+                match self.foot_crossing(surface, u, k, c, t, pers, work) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            };
+            let line = c + ((co(at, k) - c) / pk).round() * pk;
+            return Some((u, Some(t), with(at, k, line)));
+        }
+        None
+    }
+
+    /// The vertex at the curve parameter `t` of `edge`: an end's within rounding of it, else
+    /// a new one the edge is split at.
+    fn vertex_at(&mut self, edge: EdgeId, t: f64) -> Result<Option<VertexId>> {
+        let Some(e) = self.edge_in(edge) else {
+            return Ok(None);
+        };
+        let (iv, [e0, e1]) = (e.interval, e.ends);
+        let eps = 1e-9 * iv.length();
+        if (t - iv.min()).abs() <= eps {
+            return Ok(Some(e0));
+        }
+        if (t - iv.max()).abs() <= eps {
+            return Ok(Some(e1));
+        }
+        Ok(self.split(edge, t)?.map(|(v, _)| v))
+    }
+
+    /// [`Self::band`]'s seam on the iso line `k = c`: from where loop `a` meets it to where
+    /// loop `b` does, along the face's `side`, each loop split there where it has no vertex;
+    /// `None`, nothing split, where a loop misses the line or another loop blocks it.
+    #[allow(clippy::too_many_arguments)]
+    fn band_at_line(
+        &mut self,
+        surface: &Surface,
+        lifted: &[Lifted],
+        [a, b]: [usize; 2],
+        k: usize,
+        c: f64,
+        side: f64,
+        pers: [Option<f64>; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Seam>> {
+        let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
+            return Ok(None);
+        };
+        let Some(pk) = pers.get(k).copied().flatten() else {
+            return Ok(None);
+        };
+        let ps = pers.get(1 - k).copied().flatten();
+        let (Some((ua, ta, pa)), Some((ub, tb, pb))) = (
+            self.on_line(surface, la, k, c, pk, pers, work),
+            self.on_line(surface, lb, k, c, pk, pers, work),
+        ) else {
+            return Ok(None);
+        };
+        let mut d = (co(pb, 1 - k) - co(pa, 1 - k)) * side;
+        if let Some(ps) = ps {
+            d = d.rem_euclid(ps);
+        }
+        if d.is_nan()
+            || d <= 0.0
+            || Self::blocked(lifted, k, co(pa, k), co(pa, 1 - k), side, d, pers)
+        {
+            return Ok(None);
+        }
+        let end = with(pa, 1 - k, co(pa, 1 - k) + d * side);
+        let Some((curve, interval)) = seam_curve(surface, pa, end) else {
+            return Ok(None);
+        };
+        let ((ea, sa), (eb, sb)) = ((ua.edge, ua.start), (ub.edge, ub.start));
+        let va = match ta {
+            None => Some(sa),
+            Some(t) => self.vertex_at(ea, t)?,
+        };
+        let vb = match tb {
+            None => Some(sb),
+            Some(t) => self.vertex_at(eb, t)?,
+        };
+        let (Some(va), Some(vb)) = (va, vb) else {
+            return Ok(None);
+        };
+        Ok(Some(Seam {
+            a: Some(a),
+            va,
+            b: Some(b),
+            vb,
+            curve,
+            interval,
+            owed: None,
+        }))
+    }
+
     /// Two loops winding once each, opposite ways in one direction: a seam along an iso line
     /// from a vertex of the first to the second, split at the crossing where it has no
     /// vertex there.
@@ -1240,6 +1368,19 @@ impl Assembler<'_> {
             }
             (d > 0.0).then_some(d)
         };
+        // On a NURBS face, the pin's spline seam (`band_seam` `Kind::Iso`, `seam_start`,
+        // PF1068): the form's own start line in the winding direction, both loops starting
+        // there, split where they have no vertex on it. A seam elsewhere leaves a use running
+        // across the period's end of the form, which its pcurve cannot follow.
+        if let Surface::Nurbs(n) = surface {
+            let axis = if k == 0 { ParamAxis::U } else { ParamAxis::V };
+            let c = n.knot_vector(axis).ends().0;
+            if let Some(seam) =
+                self.band_at_line(surface, lifted, [a, b], k, c, side, pers, work)?
+            {
+                return Ok(Some(seam));
+            }
+        }
         // First a vertex of the second loop on the iso line through a vertex of the first: within
         // the zone of it, or within the vertex's own distance from the surface of its foot (the
         // pin's `seam_start`): a surface a little off its edges puts each loop's vertex that far

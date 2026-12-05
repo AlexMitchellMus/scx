@@ -1981,11 +1981,10 @@ fn spindle_torus_band(major: f64, minor: f64, at: f64) {
 }
 
 /// Pin `a_band_round_a_spindle_torus_gets_its_seam_on_a_quarter_line`: the pin end's radii,
-/// both circles' vertices off the quarter lines (at 0.5 and 0.3 rad).
+/// both circles' vertices off the quarter lines (at 0.5 and 0.3 rad), so the seam lies on the
+/// form's start line with both circles split there (PF1068); a seam at a vertex left the
+/// widest circle's use across the period's end, where its pcurve fit missed.
 #[test]
-#[ignore = "owed: the widest circle runs along the form's v knot line across the u period's \
-            end from its vertex; its pcurve fit misses (fit_pcurve_missed) and the face waits \
-            step_waits_pcurve_fit"]
 fn a_band_round_a_spindle_torus_is_its_apple_band() {
     spindle_torus_band(0.84455, 1.905, 0.5);
 }
