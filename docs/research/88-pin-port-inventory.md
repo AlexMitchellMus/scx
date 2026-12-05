@@ -37995,3 +37995,18 @@ In each of the first three, a boundary vertex lies on the ruling: a rim circle e
 - `a_front_blend_ends_at_its_tangent_end` and `a_concave_chamfer_ends_at_its_tangent_ends` replace the two `..._is_refused_today` tests on purpose: those held the refusals this slice clears.
 
 sampled: none. retries: none. solidcore bugs: none.
+
+## blend-partials1 port slice 1 as built (2026-12-05)
+
+Rows from the blend partials 1 worklist (owner list approved by the coordinator 12-05).
+
+- `tangent_rollover::carried -> scx_blend::tangent_roll::decide` (partial). The pin tries each side's tangent far edges alone, then both rolled sides together, and rolls neither where they don't carry the ball together (`rails_wholly_past`). A lone straight round between prismatic faces is decided by the closed form instead (`tangent_rollover_supports`), which rolls each side on its own with no joint test. scx decides each side on its own on both paths, and the trace proves the rails.
+  - New test `tangent_rollover::a_round_rolls_over_both_strips_at_once_inside_both_rims`: a 3 x 3 bar, its two far edges rounded 2, the corner edge rounded. At 1.2 both sides roll inside both rims. The round builds at 68.849033180594, the pin's volume and its closed form (Green's theorem on the corner, strips, rim arcs and ball arc). The chamfer builds at 59.190913877720, the pin's volume. At 1.3, 1.4 and 1.6 (past 2 - sqrt(2)/2), each side alone would roll but no ball touches both rims. The pin refuses (Fillet Surface Computation Failure), and scx refuses at the trace's first station (Station Undecided).
+  - Left: the sampled path's joint fallback. On a ring (outer radius 10, inner 7, height 3, inner top and outer bottom rims rounded 2, the outer top edge rounded 1.2 to 1.45) the pin refuses every size (corner geometry failure, or TooLarge RailLeavesFace naming 0.99). scx refuses too (Unrolled, or Station). No case is known where the pin builds after the joint fallback rolls neither side.
+- `tangent_rollover::end_inset_clear_of -> scx_blend::trace::Tracer::exit + crate::leave + the plan's overflow refusal` (replaced). The pin proves the rolled rail inside the face beyond after the trace. scx classifies the rail's span cells against that face as it marches, and refuses a rail that leaves it as an overflow. No constructed case reaches the refusal side (test-gaps.md).
+- `join::largest_ball_on_side_edge`, `join::far_end_on_face`, `join::FilletCorner::join_rail_misses_side_edge` (ported; truth over pin, coordinator 12-05). The pin refuses #17224 at r 6 with JoinRailMissesSideEdge, naming about 3.72, the largest ball touching the cylinder's seam. That seam is no edge of the solid. The round exists, and scx builds it at the opening's independent volume (`knife_tip_loop::a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`). The refusal is not ported.
+- `certified_line::shared_memo`, `<NetMemo as Clone>::clone`, `LineNet::partials`: post-parity (perf). The ledger target says so.
+- PF1157's chamfer rolling part way is already tested: `tangent_rollover::a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way` (area-blend-roll4 slice 3, merged), with the pin's volumes.
+- Pin probe: a scratch binary on the pin's ops API (`make_box`, `blend`, `make_cylinder`, `boolean`).
+- Tests added: 1. Tests removed: none.
+- sampled: none. retries: none. slow-downs: none (test and ledger only; no corpus code changed). solidcore bugs: none.
