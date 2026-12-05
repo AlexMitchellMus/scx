@@ -1,0 +1,536 @@
+// Written for solidcorex. Apache-2.0.
+//! A closed B-spline face's seam, placed in the widest gap its loops leave in `u` and moved
+//! there (the pin's `blend::chain_seams::spline_seam_in_gap`, `widest_gap_middle` and
+//! `pcurve_u`, with `surface::spline_seam::spline_seam_at`; SolidCraft #19691).
+//!
+//! No rotation is the identity on a B-spline's point set, so the seam is moved in the
+//! parameter instead: the net is cut at the new place and joined the other way round on the
+//! old seam ([`NurbsSurface::seam_moved`]), its `u` domain `[t, t + L]` for the period `L`.
+//! The point set is the same, to the rounding of the knot insertion.
+//!
+//! **The gap.** Each use of the face's edges, but its seam and the rims the seam ends on, is
+//! read by its pcurve's `u` range ([`Curve2::extent_over`]: each side the `u` of a point of
+//! the pcurve, the search proving nothing lies more than a tolerance past it), widened by
+//! that tolerance, as an arc of the [`Hull`] in turns of the period from the seam. The seam
+//! goes where [`place`] puts it for any closed face: the coarsest dyadic turn in the middle
+//! third of the widest gap. The pin takes the gap's middle and counts only the gaps inside
+//! the domain; the hull's gap across the seam is the seam's own place ([`SeamRoom::Clear`]).
+//!
+//! **The move.** A face that does not wrap (no seam edge) gets the moved surface and its
+//! pcurves moved by whole periods into `[t, t + L]`: ids and topology stay. A face that
+//! wraps has one seam edge, each end on a closed rim of the face that runs along a `v` iso
+//! line (a horizontal line in `uv`) and holds no other edge there. The seam becomes the moved
+//! net's iso line at `t` between the rims' `v`, its vertices move with it, and each rim
+//! becomes the moved net's iso line at its `v`, started at the new vertex; their pcurves on
+//! the face are those iso lines, and every face that uses a rim has its pcurves written again
+//! by the exact writer. Every other pcurve of the face moves by whole periods
+//! ([`shifted`](crate::pcurve::shifted)) and keeps its recorded bound. Every id is kept.
+//!
+//! **Refused** ([`SeamError::SeamShape`]): a face with more than one seam edge, a seam
+//! that ends on anything but such a rim (a broken rim, a pole), and a net closed in `v` too.
+//! A pcurve the new seam would cross is [`SeamError::Crossing`].
+//!
+//! **Back.** [`turn_back`](super::turn_back) restores each record the move wrote, bit for
+//! bit, where the face's uses are as the move left them.
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line2};
+use scx_num::cert::Recorded;
+use scx_num::extent1d::Extent1d;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::Surface;
+
+use super::{FaceRead, Hull, Kept, Region, SeamError, SeamRoom, Turned, Wedge, place};
+use crate::document::Document;
+use crate::draft::Draft;
+use crate::id::{EdgeId, FaceId, VertexId};
+use crate::pcurve::shifted;
+use crate::record::{EdgeShape, FaceRecord, UseGeom};
+
+/// The relative tolerance of a pcurve's `u` range, of the period.
+const SPAN_TOL: f64 = 1e-9;
+
+/// A face's closed B-spline: its net, where its `u` domain starts, and its period there.
+pub(super) struct Closed {
+    net: Arc<NurbsSurface<3>>,
+    start: f64,
+    period: f64,
+}
+
+/// The closed B-spline under `surface`: a net with a period in `u` and none in `v`.
+pub(super) fn closed(surface: &Surface) -> Option<Closed> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let period = n.period(ParamAxis::U)?;
+    if n.period(ParamAxis::V).is_some() {
+        return None;
+    }
+    Some(Closed {
+        start: n.domain().x_min(),
+        period,
+        net: Arc::clone(n),
+    })
+}
+
+/// One use of the face, by loop and place in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct At {
+    lp: usize,
+    k: usize,
+}
+
+/// A rim the seam ends on: its edge, the `v` of its iso line, and whether it runs with `u`.
+struct Rim {
+    edge: EdgeId,
+    at: At,
+    v: f64,
+    with_u: bool,
+}
+
+/// A face's edges sorted for the move.
+struct Wrap {
+    /// The seam edge, its two uses and its ends' rims; `None` for a face that does not wrap.
+    seam: Option<(EdgeId, [At; 2], [Rim; 2])>,
+    /// Every other use, with its edge.
+    rest: Vec<(EdgeId, At)>,
+}
+
+fn geom(rec: &FaceRecord, at: At) -> Option<&UseGeom> {
+    rec.loops
+        .get(at.lp)
+        .and_then(|l| l.uses.get(at.k))
+        .map(|u| &u.geom)
+}
+
+/// The `v` of a horizontal line pcurve, and whether it runs with `u`.
+fn iso_v(g: &UseGeom) -> Option<(f64, bool)> {
+    match g {
+        UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            ..
+        } if l.direction().y == 0.0 && l.direction().x != 0.0 => {
+            Some((l.origin().y, l.direction().x > 0.0))
+        }
+        _ => None,
+    }
+}
+
+/// The face's layout ([`Wrap`]), refusing what the move cannot carry (module docs). `edges`
+/// are the body's edges with their ends.
+fn wrap(
+    read: &FaceRead,
+    rec: &FaceRecord,
+    face: FaceId,
+    edges: impl Iterator<Item = (EdgeId, [VertexId; 2])>,
+) -> Result<Wrap, SeamError> {
+    let mut uses: Vec<(EdgeId, At)> = Vec::new();
+    for (lp, l) in rec.loops.iter().enumerate() {
+        for (k, u) in l.uses.iter().enumerate() {
+            uses.push((u.edge, At { lp, k }));
+        }
+    }
+    let seams: Vec<_> = read.edges.iter().filter(|e| e.uses >= 2).collect();
+    let Some(seam) = seams.first() else {
+        return Ok(Wrap {
+            seam: None,
+            rest: uses,
+        });
+    };
+    let shape = |edge| SeamError::SeamShape { face, edge };
+    if let Some(e) = seams.get(1) {
+        return Err(shape(e.id));
+    }
+    let seam_uses: Vec<At> = uses
+        .iter()
+        .filter(|(e, _)| *e == seam.id)
+        .map(|&(_, at)| at)
+        .collect();
+    let [s0, s1] = seam_uses[..] else {
+        return Err(shape(seam.id));
+    };
+    if seam.ends[0] == seam.ends[1] {
+        return Err(shape(seam.id));
+    }
+    let all: Vec<(EdgeId, [VertexId; 2])> = edges.collect();
+    let rim_at = |v: VertexId| -> Result<Rim, SeamError> {
+        let mut at_v = all
+            .iter()
+            .filter(|(id, ends)| *id != seam.id && ends.contains(&v));
+        let Some(&(id, ends)) = at_v.next() else {
+            return Err(shape(seam.id));
+        };
+        if at_v.next().is_some() || ends != [v, v] {
+            return Err(shape(id));
+        }
+        let mut on_face = uses.iter().filter(|(e, _)| *e == id);
+        let (Some(&(_, at)), None) = (on_face.next(), on_face.next()) else {
+            return Err(shape(id));
+        };
+        let (rv, with_u) = geom(rec, at).and_then(iso_v).ok_or_else(|| shape(id))?;
+        Ok(Rim {
+            edge: id,
+            at,
+            v: rv,
+            with_u,
+        })
+    };
+    let rims = [rim_at(seam.ends[0])?, rim_at(seam.ends[1])?];
+    if rims[0].edge == rims[1].edge || rims[0].v == rims[1].v {
+        return Err(shape(seam.id));
+    }
+    let rest = uses
+        .iter()
+        .filter(|(e, _)| *e != seam.id && *e != rims[0].edge && *e != rims[1].edge)
+        .copied()
+        .collect();
+    Ok(Wrap {
+        seam: Some((seam.id, [s0, s1], rims)),
+        rest,
+    })
+}
+
+/// The `u` range of a use's image, each side widened by `tol` past the proved range.
+fn span(g: &UseGeom, tol: f64) -> Option<(f64, f64)> {
+    match g {
+        UseGeom::Pcurve { curve, interval } => {
+            let e = curve.extent_over(interval.min(), interval.max(), tol)?;
+            Some((e.x_min() - tol, e.x_max() + tol))
+        }
+        UseGeom::Point(p) => Some((p.x - tol, p.x + tol)),
+    }
+}
+
+/// [`super::seam_room`] for a closed B-spline face (module docs): [`Region::Loops`] and
+/// [`Region::Features`] are the face's uses but its seam and rims; a footprint or band,
+/// which the pin reads only on a surface with an axis, is [`SeamError::ClosedBSpline`].
+pub(super) fn room(
+    read: &FaceRead,
+    rec: &FaceRecord,
+    c: &Closed,
+    face: FaceId,
+    region: &Region,
+    edges: impl Iterator<Item = (EdgeId, [VertexId; 2])>,
+) -> Result<SeamRoom, SeamError> {
+    if !matches!(region, Region::Loops | Region::Features) {
+        return Err(SeamError::ClosedBSpline { face });
+    }
+    let w = wrap(read, rec, face, edges)?;
+    let tol = SPAN_TOL * c.period;
+    let mut hull = Hull::new();
+    for &(_, at) in &w.rest {
+        let Some((lo, hi)) = geom(rec, at).and_then(|g| span(g, tol)) else {
+            return Err(SeamError::NoGap { face });
+        };
+        let start = ((lo - c.start) / c.period).rem_euclid(1.0);
+        let width = (hi - lo) / c.period;
+        hull.push((
+            Wedge::Arc {
+                start,
+                width,
+                widen: SPAN_TOL,
+            },
+            None,
+        ));
+    }
+    place(&hull, face)
+}
+
+/// What [`turn_back`](super::turn_back) restores of a moved B-spline face: each use the
+/// move wrote, by place, with its image and bound before and its image after.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Back {
+    uses: Vec<Undo>,
+}
+
+/// One use the move wrote: its loop and place, its image and bound before, its image after.
+type Undo = (usize, usize, UseGeom, Option<Arc<Recorded>>, UseGeom);
+
+fn line(origin: Point2, dir: Vec2, face: FaceId, edge: EdgeId) -> Result<Curve2, SeamError> {
+    Line2::new(origin, dir)
+        .map(Curve2::Line)
+        .map_err(|_| SeamError::SeamShape { face, edge })
+}
+
+/// [`super::turn_seam`] for a closed B-spline face, moved by `by` turns of its period
+/// (module docs). All or nothing.
+pub(super) fn turn(
+    draft: &mut Draft,
+    face: FaceId,
+    read: FaceRead,
+    c: &Closed,
+    by: f64,
+    doc: Document,
+) -> Result<Turned, SeamError> {
+    let rec = draft
+        .face(face)
+        .ok_or_else(|| SeamError::Absent {
+            entity: face.into(),
+        })?
+        .record()
+        .clone();
+    let w = wrap(&read, &rec, face, draft.edges().map(|e| (e.id(), e.ends())))?;
+    let net_err = |cause| SeamError::Spline { face, cause };
+    let moved = c
+        .net
+        .seam_moved(ParamAxis::U, c.start + by * c.period)
+        .map_err(net_err)?;
+    let period = c.period;
+    let t = moved.domain().x_min();
+    let mut writes: Vec<(At, UseGeom)> = Vec::new();
+    let mut edges: Vec<(EdgeId, EdgeShape, EdgeShape)> = Vec::new();
+    let mut vertices: Vec<(VertexId, Point3, Point3)> = Vec::new();
+    let mut neighbours: Vec<FaceId> = Vec::new();
+    for &(edge, at) in &w.rest {
+        let Some(g) = geom(&rec, at) else { continue };
+        let (lo, hi) = span(g, 0.0).ok_or(SeamError::Crossing { face, edge })?;
+        let m = ((t - lo) / period).ceil();
+        if !(lo + m * period >= t && hi + m * period <= t + period) {
+            return Err(SeamError::Crossing { face, edge });
+        }
+        if m == 0.0 {
+            continue;
+        }
+        let now = match g {
+            UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {
+                curve: shifted(curve, [m, 0.0], [Some(period), None])
+                    .ok_or(SeamError::SeamShape { face, edge })?,
+                interval: *interval,
+            },
+            UseGeom::Point(p) => UseGeom::Point(Point2::new(p.x + m * period, p.y)),
+        };
+        writes.push((at, now));
+    }
+    if let Some((seam, seam_uses, rims)) = &w.seam {
+        let iso = moved.iso(ParamAxis::U, t).map_err(net_err)?;
+        let shape_err = || SeamError::SeamShape { face, edge: *seam };
+        let (v0, v1) = (rims[0].v, rims[1].v);
+        let dom = iso.domain();
+        if !(dom.contains_value(v0, 0.0) && dom.contains_value(v1, 0.0)) {
+            return Err(shape_err());
+        }
+        let up = v0 < v1;
+        let (curve, interval, dir) = if up {
+            (iso, Extent1d::new(v0, v1), 1.0)
+        } else {
+            (iso.reversed(), Extent1d::new(-v0, -v1), -1.0)
+        };
+        let interval = interval.ok_or_else(shape_err)?;
+        let curve = Curve::Nurbs(Arc::new(curve));
+        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        let before = draft
+            .edge(*seam)
+            .and_then(|e| e.shape().cloned())
+            .ok_or(SeamError::Pending { edge: *seam })?;
+        let seam_ends = draft
+            .edge(*seam)
+            .map(crate::view::Edge::ends)
+            .ok_or_else(shape_err)?;
+        for (v, p) in seam_ends.into_iter().zip(ends) {
+            let was = draft
+                .vertex(v)
+                .map(|x| x.record().point)
+                .ok_or_else(|| SeamError::Absent { entity: v.into() })?;
+            vertices.push((v, was, p));
+        }
+        edges.push((*seam, before, EdgeShape::Curve { curve, interval }));
+        // The use nearer the old domain's start goes to the new start.
+        for &at in seam_uses {
+            let u = match geom(&rec, at) {
+                Some(UseGeom::Pcurve { curve, interval }) => {
+                    curve.point(0.5 * (interval.min() + interval.max())).x
+                }
+                _ => return Err(shape_err()),
+            };
+            let at_u = if u - c.start < c.start + period - u {
+                t
+            } else {
+                t + period
+            };
+            let pc = line(Point2::new(at_u, 0.0), Vec2::new(0.0, dir), face, *seam)?;
+            writes.push((
+                at,
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ));
+        }
+        for rim in rims {
+            let iso = moved.iso(ParamAxis::V, rim.v).map_err(net_err)?;
+            let err = || SeamError::SeamShape {
+                face,
+                edge: rim.edge,
+            };
+            let (curve, interval, dir) = if rim.with_u {
+                (iso, Extent1d::new(t, t + period), 1.0)
+            } else {
+                (iso.reversed(), Extent1d::new(-(t + period), -t), -1.0)
+            };
+            let interval = interval.ok_or_else(err)?;
+            let before = draft
+                .edge(rim.edge)
+                .and_then(|e| e.shape().cloned())
+                .ok_or(SeamError::Pending { edge: rim.edge })?;
+            if let Some(e) = draft.edge(rim.edge) {
+                for f in e.fins().map(|f| f.face) {
+                    if f != face && !neighbours.contains(&f) {
+                        neighbours.push(f);
+                    }
+                }
+            }
+            edges.push((
+                rim.edge,
+                before,
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(curve)),
+                    interval,
+                },
+            ));
+            let pc = line(Point2::new(0.0, rim.v), Vec2::new(dir, 0.0), face, rim.edge)?;
+            writes.push((
+                rim.at,
+                UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                },
+            ));
+        }
+    }
+    let now = Surface::Nurbs(Arc::new(moved));
+    let mut back = Back { uses: Vec::new() };
+    for (at, after) in &writes {
+        let Some(u) = rec.loops.get(at.lp).and_then(|l| l.uses.get(at.k)) else {
+            continue;
+        };
+        back.uses
+            .push((at.lp, at.k, u.geom.clone(), u.bound.clone(), after.clone()));
+    }
+    let backup = draft.clone();
+    let shapes: Vec<_> = edges.iter().map(|(id, _, s)| (*id, s.clone())).collect();
+    let points: Vec<_> = vertices.iter().map(|&(id, _, p)| (id, p)).collect();
+    let wrapped_edges: Vec<EdgeId> = edges.iter().map(|(id, _, _)| *id).collect();
+    write(
+        draft,
+        face,
+        now.clone(),
+        &shapes,
+        &points,
+        writes
+            .iter()
+            .map(|(at, g)| {
+                // The seam's and rims' new images are exact iso lines: no bound.
+                let exact = rec
+                    .loops
+                    .get(at.lp)
+                    .and_then(|l| l.uses.get(at.k))
+                    .is_some_and(|u| wrapped_edges.contains(&u.edge));
+                (at.lp, at.k, g.clone(), exact.then_some(None))
+            })
+            .collect(),
+    );
+    for &f in &neighbours {
+        if let Err(cause) = draft.write_pcurves(f, &doc) {
+            *draft = backup;
+            return Err(SeamError::Pcurves { face: f, cause });
+        }
+    }
+    Ok(Turned {
+        face,
+        by,
+        was: read.surface,
+        now,
+        edges,
+        vertices,
+        neighbours,
+        joins: Vec::new(),
+        carried_whole: false,
+        slid: false,
+        lifted: None,
+        spline: Some(back),
+    })
+}
+
+/// A use's new image, and its new bound where it changes (`Some(None)`: none).
+type UseWrite = (usize, usize, UseGeom, Option<Option<Arc<Recorded>>>);
+
+/// Writes the face's surface and uses, the edges' shapes and the vertices' points.
+fn write(
+    draft: &mut Draft,
+    face: FaceId,
+    surface: Surface,
+    shapes: &[(EdgeId, EdgeShape)],
+    points: &[(VertexId, Point3)],
+    uses: Vec<UseWrite>,
+) {
+    for (id, s) in shapes {
+        if let Some(g) = draft.edge_mut(*id) {
+            g.shape = s.clone();
+        }
+    }
+    for &(id, p) in points {
+        if let Some(v) = draft.vertex_mut(id) {
+            v.point = p;
+        }
+    }
+    draft.edit_face(face, |r| {
+        r.surface = surface;
+        for (lp, k, g, bound) in uses {
+            if let Some(u) = r.loops.get_mut(lp).and_then(|l| l.uses.get_mut(k)) {
+                u.geom = g;
+                if let Some(b) = bound {
+                    u.bound = b;
+                }
+            }
+        }
+    });
+}
+
+/// Whether a moved face can go back: every use the move wrote is as it left it.
+pub(super) fn plan_back(draft: &Draft, face: FaceId, back: &Back) -> Result<(), Kept> {
+    let Some(f) = draft.face(face) else {
+        return Err(Kept::Replaced);
+    };
+    let rec = f.record();
+    let same = back.uses.iter().all(|(lp, k, _, _, after)| {
+        rec.loops
+            .get(*lp)
+            .and_then(|l| l.uses.get(*k))
+            .is_some_and(|u| u.geom == *after)
+    });
+    if same { Ok(()) } else { Err(Kept::Moved) }
+}
+
+/// Moves `t`'s face back ([`plan_back`] held): every record as it was before the move, and
+/// the rims' other faces' pcurves written again. All or nothing.
+pub(super) fn write_back(
+    draft: &mut Draft,
+    t: &Turned,
+    back: &Back,
+    doc: Document,
+) -> Result<(), SeamError> {
+    let backup = draft.clone();
+    let shapes: Vec<_> = t.edges.iter().map(|(id, s, _)| (*id, s.clone())).collect();
+    let points: Vec<_> = t.vertices.iter().map(|&(id, p, _)| (id, p)).collect();
+    write(
+        draft,
+        t.face,
+        t.was.clone(),
+        &shapes,
+        &points,
+        back.uses
+            .iter()
+            .map(|(lp, k, g, b, _)| (*lp, *k, g.clone(), Some(b.clone())))
+            .collect(),
+    );
+    for &f in &t.neighbours {
+        if let Err(cause) = draft.write_pcurves(f, &doc) {
+            *draft = backup;
+            return Err(SeamError::Pcurves { face: f, cause });
+        }
+    }
+    Ok(())
+}
