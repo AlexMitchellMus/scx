@@ -23,6 +23,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
+- [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
@@ -251,6 +252,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: for `s` up to 2e-5 the cavity is too big by 0.5 `s` at wall 0.5 and by 0.18 `s` at wall 0.9. It is exact at walls 1.0 and 1.2, and from 2.1e-5 up.
 - scx: right for every `s` over its coincidence distance of 1e-5 (PF744). Up to that it may read the two tops as one, and is then out by at most `s` times the area that moves.
 - Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_stepped_boss_shells_to_its_step_at_every_wall`; research 88, "PF744 as built".
+- Seen: current pin.
+
+### `shell-rib-at-its-width-relate-conflict`
+
+**A chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.**
+
+- Input: a 20 x 20 x 14 base with a rib 1 wide along its x = 0 side up to z = 20, chamfered from (0, 19) to (1, 20) in x, z, 20 long in y (#16395, 5710). Shelled inward by a wall `t`, open at the outer side x = 0 or at the rib's inner side x = 1.
+- Truth: the closed form. The cavity is the base's with the rib's below the chamfer's inset while `t < 1`; from `t = 1` the rib holds none. At `t = 1` it is 5710 - 18 x 19 x 12 = 1606 open at x = 0, and 5710 - 18 x 18 x 12 = 1822 open at x = 1, where the rib's walls meet and shut the base's cavity off as an enclosed void.
+- solidcore: builds 0.4, 0.5, 0.9 and 2 at the truth. At exactly 1, open at either side, it fails in `boolean::topology_intersector::p1::relate` with `RelateConflict` on an edge where the rib's offset walls meet in one plane. Why was not traced. No pin test shells this rib at 1.
+- scx: builds every wall, 1 included, at the truth (relative 1e-9).
+- Evidence: `crates/scx-offset/tests/pin_move_pm1_3b.rs`, `a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form`; research 88, "offset-loops port slice 2 as built".
 - Seen: current pin.
 
 ### `distance-angle-chamfer-foot-on-tangent-plane`
