@@ -251,3 +251,37 @@ fn a_ruled_net_pairs_its_rows_or_columns() {
         .collect();
     assert_eq!(net(3, bent, None).ruling_pairs(), None);
 }
+/// A net swept by one translation to within a tolerance names its direction where the exact
+/// test does not (row PF117: a loft's rational net carries rounding): a pair off by an ulp, or
+/// by less than the tolerance, still names it; a pair off by more, unequal paired weights, or
+/// a net swept in neither direction names none.
+#[test]
+fn a_net_swept_to_within_a_tolerance_names_its_axis() {
+    let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
+    let up = |p: [f64; 3]| [p[0], p[1], p[2] + 3.0];
+    let rows: Vec<[f64; 3]> = base
+        .iter()
+        .copied()
+        .chain(base.iter().map(|&p| up(p)))
+        .collect();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let tol = 1e-9;
+    assert_eq!(net(2, rows.clone(), None).extrusion_within(tol), Some(z));
+    let w = vec![1.0, 0.5, 1.0, 1.0, 0.5, 1.0];
+    let mut off = rows.clone();
+    off[4][2] = f64::from_bits(off[4][2].to_bits() + 1);
+    assert_eq!(net(2, off.clone(), Some(w.clone())).extrusion_axis(), None);
+    assert_eq!(net(2, off, Some(w)).extrusion_within(tol), Some(z));
+    let mut near = rows.clone();
+    near[4][0] += 0.5 * tol;
+    assert_eq!(net(2, near, None).extrusion_within(tol), Some(z));
+    let mut far = rows.clone();
+    far[4][0] += 2.0 * tol;
+    assert_eq!(net(2, far, None).extrusion_within(tol), None);
+    let unequal = vec![1.0, 0.5, 1.0, 1.0, 0.7, 1.0];
+    assert_eq!(net(2, rows, Some(unequal)).extrusion_within(tol), None);
+    let bent: Vec<[f64; 3]> = (0_u8..9)
+        .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
+        .collect();
+    assert_eq!(net(3, bent, None).extrusion_within(tol), None);
+}

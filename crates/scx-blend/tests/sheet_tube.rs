@@ -344,34 +344,68 @@ fn arc_top_tube() -> Brep {
     })
 }
 
-/// Row BCE4-2 (open): an open corner whose free edges lie on no one plane, the line along `y`
-/// on the wall `x = 0` and the arc on the wall `y = 0` ([`arc_top_tube`]). The pin's
-/// `calc_fillet_end_with_lookup` ends the round on its uv conic or Hermite between the rails'
-/// ends, the free edges' tangents dropped into uv, lifted: it builds the round (area
-/// 5428.6091070493285, round face 34.683727021693464) and the chamfer (5424.642248415284,
-/// bevel 30.716868387649072) from 5436.476090008061. scx does not build that end yet and
-/// refuses both `OpenOffSection`, typed, at the corner's top end; this test pins the input
-/// and the refusal until the pin's end is ported (then it asserts the pin's areas).
+/// Rows BCE4-2, BCE5-1: an open corner whose free edges lie on no one plane, the line along
+/// `y` on the wall `x = 0` and the arc on the wall `y = 0` ([`arc_top_tube`]), ends as the
+/// pin's `calc_fillet_end_with_lookup` ends it: on its uv conic between the rails' crossings of
+/// the free edges, leaving each along its free edge's tangent dropped into uv. On the chamfer
+/// (a plane, its uv affine) the conic is the parabola from `(0, -2, 10)` to `(2, 0, z_a)` (`z_a`
+/// the arc's height at `x = 2`) through the tangent lines' crossing; on the round (a cylinder
+/// whose quarter arc runs from rail to rail, as the pin's fillet surface does) the parabola in
+/// uv, its image fitted. Both areas are the pin's: the round 5428.6091070493285 (its face
+/// 34.683727021693464), the chamfer 5424.642248415284 (its bevel 30.716868387649072, which the
+/// parabola's closed form gives: the chord's trapezoid less two thirds of the triangle with
+/// the crossing), from 5436.476090008061. The sheet checks as a sheet.
 #[test]
-fn an_open_corner_whose_free_edges_lie_on_no_one_plane_refuses_off_its_section() {
+fn an_open_corner_whose_free_edges_lie_on_no_one_plane_ends_on_the_pins_conic() {
     let input = arc_top_tube();
     let given = area_of(&input);
     assert!(rel(given, 5436.476090008061) < 1e-9, "{given}");
-    for (size, section) in [
-        (Size::Radius(mm(2.0)), Section::Circle),
-        (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord),
+    // the bevel by the parabola's closed form, in the plane's (width, height): from (0, 10) to
+    // (2 sqrt 2, z_a), the crossing at height 10, where the arc's tangent line meets it
+    let za = -20.0 + (2500.0_f64 - 38.0 * 38.0).sqrt();
+    let w = 2.0 * SQRT_2;
+    let slope = 38.0 / (2500.0_f64 - 38.0 * 38.0).sqrt();
+    let back = (za - 10.0) / slope * SQRT_2 / 2.0;
+    let bevel = w * (10.0 + za) / 2.0 - 2.0 / 3.0 * 0.5 * (za - 10.0) * (w - back);
+    assert!(rel(bevel, 30.716868387649072) < 1e-11, "{bevel}");
+    for (size, section, total, face) in [
+        (
+            Size::Radius(mm(2.0)),
+            Section::Circle,
+            5428.6091070493285,
+            34.683727021693464,
+        ),
+        (
+            Size::Chamfer(Chamfer::Equal(mm(2.0))),
+            Section::Chord,
+            5424.642248415284,
+            bevel,
+        ),
     ] {
-        let got = blended(&input, size.clone(), section);
+        let b =
+            blended(&input, size.clone(), section).unwrap_or_else(|e| panic!("{size:?}: {e:?}"));
+        assert_eq!(b.faces().len(), input.faces().len() + 1, "{size:?}");
+        let got = area_of(&b);
+        assert!(rel(got, total) < 1e-9, "{size:?}: {got} want {total}");
+        let added: Vec<_> = b.faces().filter(|f| input.face(f.id()).is_none()).collect();
+        assert_eq!(added.len(), 1, "{size:?}");
+        let new = face_area(
+            added[0],
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(rel(new, face) < 1e-8, "{size:?}: face {new} want {face}");
+        let report = with_cx(|cx| scx_check::check(&b, cx, scx_check::Scope::Full).unwrap());
+        assert_eq!(report.class, scx_check::Class::Sheet, "{size:?}");
         assert!(
-            matches!(
-                got,
-                Err(scx_blend::InsertError::Geom {
-                    cause: scx_blend::GeomError::OpenOffSection { .. },
-                    ..
-                })
-            ),
-            "{size:?}: {:?}",
-            got.err()
+            report.is_clean(),
+            "{size:?}: {:?} {:?}",
+            report.list,
+            report.undecided
         );
     }
 }

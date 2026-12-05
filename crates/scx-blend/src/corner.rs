@@ -86,6 +86,7 @@ pub use swept::SweptRefusal;
 pub(crate) use swept::swept_turn;
 
 use crate::mixed::MixedError;
+use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
@@ -1999,6 +2000,12 @@ pub(crate) struct Cap {
     pub(crate) wall: Option<FaceId>,
     /// Its sides: support 0's, turned where support 0's front is the solid's.
     pub(crate) sides: [ShellId; 2],
+    /// The proofs owed for retries taken on the way to it, each kind once, for the caller
+    /// holding `cx` to note on its operation ([`crate::retried`]): [`Owed::ScxRetry`] where
+    /// a spoke's foot is the rail's crossing in the run's spans after [`station_on`]'s moves
+    /// did not settle ([`cap_by`], RD50), [`Owed::PinRetry`] where a held cap read a refused
+    /// foot as no crease ([`held`], RD19). Empty where none was taken.
+    pub(crate) retried: Vec<Owed>,
 }
 
 /// The cap where the round of `e` ends at the smooth vertex `v` (row `BL10`), its spokes in
@@ -2157,97 +2164,118 @@ pub(crate) struct EndPlane {
 /// than the pin's tangency, and leans over the round by more than the tolerance at the rail's
 /// distance from `e`; the cap holds the point where the rail meets it. One such end: the plane
 /// through it otherwise square to `e`; two: the plane through both. `None` where none, the cap
-/// square to `e`.
-fn held(body: &Brep, run: &Run, e: EdgeId, v: VertexId, out: Vec3, tol: f64) -> Option<Vec3> {
-    let point = body.vertex(v)?.point();
-    let edge = body.edge(e)?;
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return None;
-    };
-    let t = if edge.start().id() == v {
-        interval.min()
-    } else {
-        interval.max()
-    };
-    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-    let [s0, s1] = run.blend().supports();
-    let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
-    // the round's radius at the vertex, and the angle past which a face's end is a crease;
-    // the pin's tangency where the section has none
-    let crease_sin = match run
-        .blend()
-        .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
-    {
-        Ok(st) if st.radius() > 0.0 => fmath::sin((tol / st.radius()).min(FRAC_PI_2)),
-        _ => PIN_TANGENCY_SIN,
-    };
-    let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
-    let onto = -out;
-    let mut held: Vec<Vec3> = Vec::new();
-    for (k, &face) in run.faces().iter().enumerate() {
-        // the rail's distance from the edge at the vertex
-        let reach = (*feet.get(k)? - point).length();
-        for x in body.vertex(v)?.edges() {
-            if x.id() == e || !x.fins().any(|f| f.face == face) {
-                continue;
-            }
-            let EdgeShape::Curve { curve, interval } = x.shape() else {
-                continue;
-            };
-            let at = if x.start().id() == v {
-                interval.min()
-            } else {
-                interval.max()
-            };
-            let crease = match crate::chain::read(body, x.id(), at, budget, stop) {
-                Ok(r) => {
-                    let [n0, n1] = r.n;
-                    n0.cross(n1).length() > crease_sin * n0.length() * n1.length()
+/// square to `e`. A face whose foot at `v` is refused reads as no crease, as the pin reads
+/// it (RD19): the answer is then handed up owing [`Owed::PinRetry`].
+fn held(
+    body: &Brep,
+    run: &Run,
+    e: EdgeId,
+    v: VertexId,
+    out: Vec3,
+    tol: f64,
+) -> Retried<Option<Vec3>> {
+    let mut retried = None;
+    let value = (|| {
+        let point = body.vertex(v)?.point();
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            return None;
+        };
+        let t = if edge.start().id() == v {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let [s0, s1] = run.blend().supports();
+        let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
+        // the round's radius at the vertex, and the angle past which a face's end is a crease;
+        // the pin's tangency where the section has none
+        let crease_sin = match run
+            .blend()
+            .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+        {
+            Ok(st) if st.radius() > 0.0 => fmath::sin((tol / st.radius()).min(FRAC_PI_2)),
+            _ => PIN_TANGENCY_SIN,
+        };
+        let cos = (1.0 - PIN_TANGENCY_SIN * PIN_TANGENCY_SIN).sqrt();
+        let onto = -out;
+        let mut held: Vec<Vec3> = Vec::new();
+        for (k, &face) in run.faces().iter().enumerate() {
+            // the rail's distance from the edge at the vertex
+            let reach = (*feet.get(k)? - point).length();
+            for x in body.vertex(v)?.edges() {
+                if x.id() == e || !x.fins().any(|f| f.face == face) {
+                    continue;
                 }
-                Err(_) => false,
-            };
-            if !crease {
-                continue;
-            }
-            let Some(d) = crate::runout::leaving(body, x.id(), v) else {
-                continue;
-            };
-            let lean = d.dot(onto);
-            // tangent to the edge's line: the edge the round runs on into, or a face's end
-            // closing to a cusp, which no rail reaches
-            if lean.abs() >= cos {
-                continue;
-            }
-            // the square plane's trace stays on the face, or the plane holding the end meets
-            // it at the rail's distance within the tolerance of the square one
-            let side = (1.0 - lean * lean).sqrt();
-            if lean <= 0.0 || reach * lean <= tol * side {
-                continue;
-            }
-            // where the rail meets the face's end: the end at the rail's distance from the edge
-            let near = point + d * (reach / side);
-            let met = curve.invert(near, Some(interval)).ok()?.foot().point;
-            let dir = (met - point).normalized().map_or(d, |u| *u);
-            if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
-                held.push(dir);
+                let EdgeShape::Curve { curve, interval } = x.shape() else {
+                    continue;
+                };
+                let at = if x.start().id() == v {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                let crease = match crate::chain::read(body, x.id(), at, budget, stop) {
+                    Ok(r) => {
+                        let [n0, n1] = r.n;
+                        n0.cross(n1).length() > crease_sin * n0.length() * n1.length()
+                    }
+                    // Retry, declared (RD19, PF1205): a face whose foot is refused is read as no
+                    // crease, as the pin's `is_crease_at` reads a failed callee as `FALSE`
+                    // (`or_false`); the cap is handed up owing [`Owed::PinRetry`]
+                    Err(TraceError::NoFoot { .. }) => {
+                        retried = Some(Owed::PinRetry);
+                        false
+                    }
+                    // an edge of no two faces, or no curve, has no crease to read (decided by
+                    // its topology); the budget is unlimited and the stop never set
+                    Err(_) => false,
+                };
+                if !crease {
+                    continue;
+                }
+                let Some(d) = crate::runout::leaving(body, x.id(), v) else {
+                    continue;
+                };
+                let lean = d.dot(onto);
+                // tangent to the edge's line: the edge the round runs on into, or a face's end
+                // closing to a cusp, which no rail reaches
+                if lean.abs() >= cos {
+                    continue;
+                }
+                // the square plane's trace stays on the face, or the plane holding the end meets
+                // it at the rail's distance within the tolerance of the square one
+                let side = (1.0 - lean * lean).sqrt();
+                if lean <= 0.0 || reach * lean <= tol * side {
+                    continue;
+                }
+                // where the rail meets the face's end: the end at the rail's distance from the edge
+                let near = point + d * (reach / side);
+                let met = curve.invert(near, Some(interval)).ok()?.foot().point;
+                let dir = (met - point).normalized().map_or(d, |u| *u);
+                if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
+                    held.push(dir);
+                }
             }
         }
-    }
-    let tangent = out;
-    let through = match held.as_slice() {
-        [] => return None,
-        [d] => tangent - *d * tangent.dot(*d),
-        [d0, d1, ..] => {
-            let both = d0.cross(*d1);
-            if both.length() <= 1e-12 {
-                tangent - *d0 * tangent.dot(*d0)
-            } else {
-                both
+        let tangent = out;
+        let through = match held.as_slice() {
+            [] => return None,
+            [d] => tangent - *d * tangent.dot(*d),
+            [d0, d1, ..] => {
+                let both = d0.cross(*d1);
+                if both.length() <= 1e-12 {
+                    tangent - *d0 * tangent.dot(*d0)
+                } else {
+                    both
+                }
             }
-        }
-    };
-    let n = *through.normalized()?;
-    Some(if n.dot(out) < 0.0 { -n } else { n })
+        };
+        let n = *through.normalized()?;
+        Some(if n.dot(out) < 0.0 { -n } else { n })
+    })();
+    Retried { value, retried }
 }
 
 /// The spine parameter where `rail` crosses the plane through `at` with normal `m`, from the
@@ -2426,26 +2454,68 @@ pub(crate) fn crossing_in_spans(
     None
 }
 
-/// The plane an open end's free edges lie in, and each rail's spine parameter where it
-/// crosses it (row `BCE3-1`, the pin's `calc_fillet_end` where its end curve is planar): at
-/// the open vertex `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one
-/// free edge there (an edge of one fin, on that support), and both edges proved within `tol`
-/// of one plane ([`scx_curve::plane_of`]), as the edges a planar cap left when it was taken
-/// off. The round cut by that plane is then the end: its ends are the rails' crossings of the
-/// plane, which lie on the free edges, and it leaves each there along its free edge, since the
-/// round is tangent to its support along the rail. `None` where a support has no one free
-/// edge at `v`, the edges single out no plane, or a rail does not cross it.
-pub(crate) fn open_cut(
+/// How an open end whose free edges leave the vertex's section is ended ([`open_end`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OpenEnd {
+    /// Both free edges on one plane (row `BCE3-1`): the round cut by that plane, and each
+    /// rail's spine parameter where it crosses it.
+    Cut(Frame, [f64; 2]),
+    /// On no one plane (row `BCE5-1`, the pin's `calc_fillet_end_with_lookup`): the pin's uv
+    /// conic or Hermite between the rails' crossings of their free edges. Each rail's spine
+    /// parameter there, and its free edge's unit tangent there, pointing along the edge
+    /// toward the vertex.
+    Hermite([f64; 2], [Vec3; 2]),
+}
+
+impl OpenEnd {
+    /// Each rail's spine parameter where it ends.
+    pub(crate) const fn ts(&self) -> [f64; 2] {
+        match self {
+            Self::Cut(_, ts) | Self::Hermite(ts, _) => *ts,
+        }
+    }
+}
+
+/// The end of an open end whose free edges leave the vertex's section: at the open vertex
+/// `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one free edge there (an
+/// edge of one fin, on that support). The route is decided once, from the edges:
+///
+/// - both edges proved within `tol` of one plane ([`scx_curve::plane_of`]), as the edges a
+///   planar cap left when it was taken off (row `BCE3-1`, the pin's `calc_fillet_end` where
+///   its end curve is planar): the round cut by that plane is the end. Its ends are the
+///   rails' crossings of the plane, which lie on the free edges, and it leaves each there
+///   along its free edge, since the round is tangent to its support along the rail
+///   ([`OpenEnd::Cut`]). The pin's own end there is its uv curve, off the plane
+///   (`docs/12-solidcore-bugs.md`, `open-end-off-its-cap-plane`).
+/// - on no one plane (row `BCE5-1`): the pin's end, its uv conic or Hermite between the
+///   rails' crossings of their free edges ([`OpenEnd::Hermite`]). Each rail's crossing is the
+///   root of its side of the free edge ([`crate::runout::across`]), the pin's fillet vertex
+///   on its side edge: sought past the vertex's section out to where the trace stopped,
+///   then back toward the spine's middle.
+///
+/// `None` where a support has no one free edge at `v`, the plane test is not decided, a rail
+/// does not cross the plane, or a rail's crossing of its free edge is not found there.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`](crate::GeomError::Exhausted) and
+/// [`GeomError::Stopped`](crate::GeomError::Stopped).
+pub(crate) fn open_end(
     body: &Brep,
     run: &Run,
-    e: EdgeId,
-    v: VertexId,
+    (e, v, end): (EdgeId, VertexId, usize),
     tol: f64,
-) -> Option<(Frame, [f64; 2])> {
-    let vertex = body.vertex(v)?;
-    let edge = body.edge(e)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OpenEnd>, crate::GeomError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
+        return Ok(None);
     };
     let (t, side) = if edge.start().id() == v {
         (interval.min(), Approach::Above)
@@ -2453,32 +2523,118 @@ pub(crate) fn open_cut(
         (interval.max(), Approach::Below)
     };
     let mut pieces = Vec::with_capacity(2);
+    let mut toward = Vec::with_capacity(2);
     for face in run.faces() {
         let mut free = vertex.edges().filter(|x| {
             x.id() != e && x.fins().nth(1).is_none() && x.fins().any(|f| f.face == face)
         });
-        let x = free.next()?;
-        if free.next().is_some() {
-            return None;
-        }
-        let (c, [a, b]) = crate::chain::curve_of(body, x.id()).ok()?;
-        pieces.push((c, Extent1d::new(a, b)?));
+        let (Some(x), None) = (free.next(), free.next()) else {
+            return Ok(None);
+        };
+        let Ok((c, [a, b])) = crate::chain::curve_of(body, x.id()) else {
+            return Ok(None);
+        };
+        let Some(over) = Extent1d::new(a, b) else {
+            return Ok(None);
+        };
+        pieces.push((c, over));
+        // the edge's parameter runs toward `v` where `v` is its end
+        toward.push(if x.end().id() == v { 1.0 } else { -1.0 });
     }
-    let plane = scx_curve::plane_of::plane_of(&pieces, tol).ok()??;
+    let Ok(plane) = scx_curve::plane_of::plane_of(&pieces, tol) else {
+        return Ok(None);
+    };
+    let Some(plane) = plane else {
+        let mid = 0.5 * (interval.min() + interval.max());
+        return hermite_ends(run, (end, t, mid), &pieces, &toward, budget, stop);
+    };
     let n = Vec3::from(plane.normal);
     let point = vertex.point();
     let rate = curve.jet::<1>(t, side).d[0];
     let mut ts = [t; 2];
     for (slot, s) in ts.iter_mut().zip(run.blend().supports()) {
         let rail = |t: f64| s.surface().point(s.rail().point(t));
-        *slot = station_on(rail, (point, n), t, rate, tol)?;
+        let Some(at) = station_on(rail, (point, n), t, rate, tol) else {
+            return Ok(None);
+        };
+        *slot = at;
     }
     let hint = if n.cross(Vec3::X).length() > 0.5 {
         Vec3::X
     } else {
         Vec3::Y
     };
-    Some((Frame::new(point, n, hint)?, ts))
+    Ok(Frame::new(point, n, hint).map(|f| OpenEnd::Cut(f, ts)))
+}
+
+/// [`OpenEnd::Hermite`] at `run`'s end `end`: each rail's crossing of its free edge
+/// (`pieces`, in support order, `toward` the sign that turns each edge's own direction toward
+/// the vertex) inside the bracket where its trace left its face, and the edge's tangent there.
+fn hermite_ends(
+    run: &Run,
+    (end, tv, mid): (usize, f64, f64),
+    pieces: &[(&Curve, Extent1d)],
+    toward: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OpenEnd>, crate::GeomError> {
+    let mut ts = [0.0; 2];
+    let mut dirs = [Vec3::ZERO; 2];
+    let rails = run
+        .blend()
+        .supports()
+        .iter()
+        .zip(run.ends())
+        .zip(pieces)
+        .zip(toward);
+    for ((((s, traced), (c, _)), sign), (t, dir)) in rails.zip(ts.iter_mut().zip(&mut dirs)) {
+        // a stated search, not a retry: past the vertex first, out to where the trace
+        // stopped; then back toward the spine's middle, for a rail that leaves its face short
+        // of the vertex's section. Only `NoCrossing` (the side read with one sign at both
+        // ends of a bracket, decided) moves on to the next bracket; `Unread` (undecided) and
+        // the variants `across` never gives refuse the end. No pin twin: the pin reads the
+        // fillet edge's end vertex its trim already made.
+        let reached = match traced.get(end) {
+            Some(TraceEnd::Boundary { bracket: [_, out] }) => *out,
+            Some(TraceEnd::RunsOut { t }) => *t,
+            _ => return Ok(None),
+        };
+        let mut found = None;
+        for bracket in [[tv, reached], [mid, tv]] {
+            match crate::runout::across(s, c, bracket, budget, stop) {
+                Ok(t) => {
+                    found = Some(t);
+                    break;
+                }
+                Err(crate::runout::Missed::NoCrossing) => {}
+                Err(crate::runout::Missed::Exhausted(x)) => {
+                    return Err(crate::GeomError::Exhausted(x));
+                }
+                Err(crate::runout::Missed::Stopped) => return Err(crate::GeomError::Stopped),
+                Err(
+                    crate::runout::Missed::Unread
+                    | crate::runout::Missed::PastFar(_)
+                    | crate::runout::Missed::Crest(_),
+                ) => return Ok(None),
+            }
+        }
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        *t = found;
+        let p = s.surface().point(s.rail().point(*t));
+        let foot = match c.invert_within(p, None, budget, stop) {
+            Ok(i) => i.foot().at,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(crate::GeomError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(crate::GeomError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let Some(tau) = c.tangent_dir(foot, Approach::Above) else {
+            return Ok(None);
+        };
+        *dir = Vec3::from(tau) * *sign;
+    }
+    Ok(Some(OpenEnd::Hermite(ts, dirs)))
 }
 
 /// Whether the curve `nc`, leaving its vertex at `nt` (from `side`) along a plane square to
@@ -2525,11 +2681,17 @@ pub(crate) fn cap_by(
     let out = Vec3::from(curve.tangent_dir(t, side)?) * sign;
     let point = body.vertex(v)?.point();
     let rate = curve.jet::<1>(t, side).d[0];
+    // the proofs owed for the retries taken on the way (the field's docs)
+    let mut retried = Vec::new();
     let along = match &on {
         CapOn::Square => None,
         // a crease of a support at the vertex that leans over the round is held by the cap
         // (the pin's `end_cap`), the rails crossing that plane as on a slanted one (PF973)
-        CapOn::Held => held(body, run, e, v, out, tol).map(|m| (m, rate)),
+        CapOn::Held => {
+            let h = held(body, run, e, v, out, tol);
+            retried.extend(h.retried);
+            h.value.map(|m| (m, rate))
+        }
         CapOn::End(p) => Some((p.out, straight_rate(curve, *interval, tol)?)),
     };
     // a collapsed edge at the vertex (a sphere's pole, row PF974) has no direction the cap
@@ -2550,10 +2712,17 @@ pub(crate) fn cap_by(
             // off it (a cylinder that runs on at a slant, row PF973), the rail's crossing of
             // it, the spine run at its rate there; a foot the plane holds stays at the vertex
             None if (rail(t) - point).dot(out).abs() <= tol => t,
-            None => station_on(rail, (point, out), t, rate, tol)
-                .or_else(|| crossing_in_spans(rail, (point, out), t, run.spans(), tol))?,
-            Some((m, d)) => station_on(rail, (point, m), t, d, tol)
-                .or_else(|| crossing_in_spans(rail, (point, m), t, run.spans(), tol))?,
+            None => station_on(rail, (point, out), t, rate, tol).or_else(|| {
+                // Retry, declared (RD50, PF1205; scx's own, [`Owed::ScxRetry`]): where the
+                // moves do not settle, the crossing in the run's spans (row PF1087)
+                retried.push(Owed::ScxRetry);
+                crossing_in_spans(rail, (point, out), t, run.spans(), tol)
+            })?,
+            Some((m, d)) => station_on(rail, (point, m), t, d, tol).or_else(|| {
+                // Retry, declared (RD50, PF1205; scx's own, [`Owed::ScxRetry`]), as above
+                retried.push(Owed::ScxRetry);
+                crossing_in_spans(rail, (point, m), t, run.spans(), tol)
+            })?,
         };
         let foot = rail(t);
         let w = foot - point;
@@ -2653,6 +2822,11 @@ pub(crate) fn cap_by(
         },
         wall: None,
         sides,
+        retried: {
+            retried.sort();
+            retried.dedup();
+            retried
+        },
     })
 }
 
@@ -4168,6 +4342,9 @@ fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, C
 /// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
 /// the one ellipse they meet in there; two plane rounds of unequal radii on one support,
 /// whose axes pass apart, on their intersection ([`crate::turn::exact_mitre`], row `PF933`).
+/// Answers the proof owed where two nets' mitre is the march's after the intersector declined
+/// ([`crate::turn::net_mitre`], [`Owed::ScxRetry`], RD48), for the caller to note on its
+/// operation; `None` otherwise.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mitre(
     body: &Brep,
@@ -4177,14 +4354,14 @@ pub(crate) fn mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), CornerError> {
+) -> Result<Option<Owed>, CornerError> {
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
         return Err(CornerError::Faces);
     };
     let (a, b) = (*a, *b);
     if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
-        return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res);
+        return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res).map(|()| None);
     }
     // two nets (chamfers or chords on curved supports, row `BL9n`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
@@ -4204,14 +4381,16 @@ pub(crate) fn mitre(
         if crate::turn::round_and_net(all, [a, b])? && plane_shared(body, all, [a, b])? {
             return crate::turn::net_side_turn(body, all, v, [a, b], reach, res, budget, stop);
         }
-        return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
+            .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
     // `NP1`)
     if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
         && (crate::turn::chamfered([&ea, &eb]) || curved_shared(body, all, [a, b])?)
     {
-        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+            .map(|()| None);
     }
     // a cylinder and a torus on one plane support (row `BL54d`); where their side rails
     // leave apart, the torus cut by the cylinder's side face ([`crate::turn::exact_turn`])
@@ -4223,9 +4402,11 @@ pub(crate) fn mitre(
         if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
             && !((xa - xb).length() <= reach)
         {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+                .map(|()| None);
         }
-        return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
+            .map(|()| None);
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
@@ -4242,7 +4423,8 @@ pub(crate) fn mitre(
         // apart and they meet in a quartic, not an ellipse; the pin's mitre, the two
         // surfaces' intersection
         if shares_support(all, [a, b])? {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+                .map(|()| None);
         }
         return Err(CornerError::AxesApart { gap });
     }
@@ -4295,7 +4477,7 @@ pub(crate) fn mitre(
             }
         }
         let ellipse = plane_cut(m, n, ua, r, ca.frame().x().as_vec())?;
-        return ends_rounded(all, v, [a, b], &ellipse, pairs[0].0, pairs[1].0, res);
+        return ends_rounded(all, v, [a, b], &ellipse, pairs[0].0, pairs[1].0, res).map(|()| None);
     };
     let gap = (shared.0 - shared.1).length();
     if !(gap <= reach) {
@@ -4320,9 +4502,10 @@ pub(crate) fn mitre(
             res,
             budget,
             stop,
-        );
+        )
+        .map(|()| None);
     }
-    ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res)
+    ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res).map(|()| None)
 }
 
 /// Ends both rounds of a mitre at `v` on the one arc of `ellipse` from `p` to `q`, the

@@ -968,8 +968,8 @@ fn a_box_by_a_whole_nurbs_torus() {
 
 #[test]
 fn a_box_by_a_horn_torus() {
-    // The horn torus of radius r = 5 about z, its pole at the origin, as a tool: the sheet of
-    // its exact image over the whole domain, the pole an iso-line collapsed inside the face.
+    // The horn torus of radius r = 5 about z, its pole at the origin, as a tool: the solid it
+    // bounds, two faces from the outer equator to the pole, above and below it.
     // Wholly inside the box, the solid it bounds is behind (2 pi^2 r^3); with the box's top
     // at z = 1, the part of it below: each strip of the tube's section has its centroid at
     // r from the axis (Pappus), so 2 pi r times the disc's area below z = 1.
@@ -994,4 +994,39 @@ fn a_box_by_a_horn_torus() {
     sound(&body, &s);
     let below = 12.5 * PI + 24f64.sqrt() + 25.0 * scx_num::fmath::asin(0.2);
     close(side_volume(&s.done.body, &s.back), 10.0 * PI * below);
+}
+
+#[test]
+fn a_box_by_a_horn_torus_whose_pole_is_on_its_top() {
+    // PF1249: the box's top at z = 0 runs through the horn torus's pole and along its equator
+    // (radius 2r): the plane meets the tube in the equator circle and the lone pole point. The
+    // tool still divides the box: behind it the lower half of the solid it bounds, pi^2 r^3.
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let body = cuboid(
+        [-20.0, -20.0, -20.0],
+        [20.0, 20.0, 0.0],
+        Document::default(),
+    );
+    let s = cut(&body, &Tool::Surface(&horn)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), PI * PI * 125.0);
+    // Reversed, its normal points into the solid it bounds, which is then in front.
+    let inward = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Reversed,
+        )
+        .unwrap(),
+    );
+    let s = cut(&body, &Tool::Surface(&inward)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.front), PI * PI * 125.0);
 }

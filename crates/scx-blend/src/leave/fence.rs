@@ -15,6 +15,7 @@
 //! | plane | line in the plane | the plane through the line holding the plane's normal |
 //! | plane | circle in the plane | the cylinder through the circle, about the plane's normal |
 //! | torus | circle about its axis | the cylinder through the circle about the axis, or the plane square to the axis through it: whichever the torus's normal there is nearer square to |
+//! | NURBS extrusion | a ruling (line along the sweep) | the plane through the line holding the support's normal along it ([`ruling_normal`]) |
 //!
 //! The fence meets the support exactly in the edge's line or circle, so a certified
 //! crossing of the fence by the rail (which lies on the support) is a crossing of that line
@@ -31,15 +32,28 @@
 //! (a round's rim along a plane it is tangent to, #24995's notch through a rounded rim) has the
 //! coaxial cylinder or plane through it for its fence, where the caller reads seams: each
 //! meets the torus in that circle and at most one other about the axis, which step 4 passes
-//! over as off the edge's span. Any other support or edge (another curved support, a NURBS or conic edge)
-//! has no fence here and the crossing stays undecided.
+//! over as off the edge's span. A NURBS support whose net is an extrusion, a lofted wall
+//! between two equal sections ([`scx_nurbs_surface::NurbsSurface::extrusion_within`] the
+//! edge's accuracy: a loft's rational
+//! net carries rounding that the exact test refuses) has one normal all along each of its
+//! rulings, `C'(u) x a` for the surface `C(u) + v a`: the
+//! plane through a ruling holding that normal meets the support in the ruling and in the
+//! rulings where the section crosses the plane again, which step 4 passes over as off the
+//! edge's span (row `PF117`, #25646's leaning slot, its end arc's rail crossing the smooth
+//! ruling onto the side wall). The caller reads that normal ([`ruling_normal`]) and passes it
+//! in. Any other support or edge (another curved support, a NURBS or conic edge) has no fence
+//! here and the crossing stays undecided.
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
-use scx_surface::{Cylinder, Plane, Surface, Torus};
+use scx_surface::{Cylinder, Plane, Surface, SurfaceError, Torus};
 
 use super::Candidate;
+use crate::TraceError;
 
 /// How far from square to the plane's normal (a sine) a line's direction, or from along
 /// it a circle's axis, may be and the edge still lie in the plane. The edge's own accuracy
@@ -47,13 +61,27 @@ use super::Candidate;
 const ALONG: f64 = 1e-9;
 
 /// The fence of candidate `c`'s edge on `support` (module docs), or `None` where there is
-/// none.
-pub(super) fn fence(support: &Surface, c: &Candidate<'_>, seams: bool) -> Option<Implicit> {
+/// none. `ruling` is a NURBS extrusion support's normal along `c`'s line, where the caller
+/// read one ([`ruling_normal`]); it is not read for any other support.
+pub(super) fn fence(
+    support: &Surface,
+    c: &Candidate<'_>,
+    seams: bool,
+    ruling: Option<Vec3>,
+) -> Option<Implicit> {
     if let Surface::Cylinder(k) = support {
         return seams.then(|| ruling_fence(k, c)).flatten();
     }
     if let Surface::Torus(t) = support {
         return seams.then(|| parallel_fence(t, c)).flatten();
+    }
+    if let Surface::Nurbs(_) = support {
+        // the plane through the ruling holding the normal, as a plane support's line below
+        let n = ruling?;
+        let l = c.curve.as_line()?;
+        let d = l.direction().normalized()?.as_vec();
+        let f = Frame::new(l.origin(), d.cross(n), n)?;
+        return Implicit::of(&Surface::Plane(Plane::new(f)));
     }
     let Surface::Plane(p) = support else {
         return None;
@@ -140,4 +168,60 @@ fn ruling_fence(k: &Cylinder, c: &Candidate<'_>) -> Option<Implicit> {
     let n = a.cross(radial / radial.length());
     let plane = Frame::new(o, n, a)?;
     Implicit::of(&Surface::Plane(Plane::new(plane)))
+}
+
+/// A NURBS support's one normal along candidate `c`'s edge, where the support's net is an
+/// extrusion to the edge's accuracy ([`scx_nurbs_surface::NurbsSurface::extrusion_within`]) and the
+/// edge is a line
+/// along its sweep lying on it to the edge's accuracy: a ruling, along which the normal
+/// `C'(u) x a` of the surface `C(u) + v a` does not change (module docs, row `PF117`). Read
+/// at the foot of the edge's midpoint, from the side of the section's domain the foot is
+/// in; `None` for any other support or edge, or where the foot has no normal.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from the foot's search; any other
+/// failure of the search is `None` (no fence: the crossing stays undecided).
+pub(super) fn ruling_normal(
+    support: &Surface,
+    c: &Candidate<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, TraceError> {
+    let Surface::Nurbs(net) = support else {
+        return Ok(None);
+    };
+    let (Some(a), Some(l)) = (net.extrusion_within(c.accuracy), c.curve.as_line()) else {
+        return Ok(None);
+    };
+    let Some(d) = l.direction().normalized() else {
+        return Ok(None);
+    };
+    if d.as_vec().cross(a).length() > ALONG {
+        return Ok(None);
+    }
+    let [(_, p), (_, q)] = c.ends;
+    let mid = p + (q - p) * 0.5;
+    let foot = match support.invert(mid, None, None, budget, stop) {
+        Ok(i) => i.into_foot(),
+        Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    if !(foot.distance <= c.accuracy) {
+        return Ok(None);
+    }
+    let domain = net.domain();
+    let side = |x: f64, mid: f64| {
+        if x < mid {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let m = domain.mid();
+    let sides = [side(foot.at.x, m.x), side(foot.at.y, m.y)];
+    Ok(support
+        .normal(foot.at, sides)
+        .map(scx_num::math::UnitVec3::as_vec))
 }

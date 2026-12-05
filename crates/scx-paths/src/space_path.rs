@@ -19,7 +19,7 @@
 //! |---|---|
 //! | `SpaceBezier` and its methods | [`SpaceBezier`] (whole) |
 //! | `PathSeg::{Line, Arc, Bezier}` and `start, end, tangents, length, along, reversed, mapped` | [`PathSeg`] (whole) |
-//! | `PathSeg::Curve { plane, seg }`, `of_sketch`, `space_bezier` | [`PathSeg::of_segment`]: a sketch line, arc or cubic carried onto its plane; the others are the segment kinds `scx_planar` has not (conic, Bezier of degree 4 to 9) |
+//! | `PathSeg::Curve { plane, seg }`, `of_sketch`, `space_bezier` | [`PathSeg::of_segment`]: a sketch line, arc, cubic, hyperbola arc or Bezier carried onto its plane; an ellipse arc takes its edge's curve |
 //! | `catmull_rom::{is_closed, spans, samples, beziers}` | [`catmull_rom`] (whole) |
 
 use core::f64::consts::TAU;
@@ -488,8 +488,8 @@ impl PathSeg {
     }
 
     /// A sketch segment of `frame`'s plane as the path segment that is the same curve: a line, an
-    /// arc about the plane's normal, a whole circle as one turn, a cubic as its Bezier span.
-    /// `None` for an ellipse (use the edge's curve instead).
+    /// arc about the plane's normal, a whole circle as one turn, a cubic, a hyperbola arc or a
+    /// Bezier as its Bezier span. `None` for an ellipse (use the edge's curve instead).
     #[must_use]
     pub fn of_segment(frame: &Frame, s: &Segment) -> Option<Self> {
         let w = |p: scx_num::vector2d::Point2| {
@@ -533,6 +533,20 @@ impl PathSeg {
             },
             Segment::Cubic { start, c1, c2, end } => {
                 Self::Bezier(SpaceBezier::cubic([w(start), w(c1), w(c2), w(end)])?)
+            }
+            Segment::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => Self::Bezier(SpaceBezier::weighted(&[
+                (w(start), 1.0),
+                (w(apex), weight),
+                (w(end), 1.0),
+            ])?),
+            Segment::Bezier(b) => {
+                let ctrl: Vec<(Point3, f64)> = b.controls().iter().map(|&q| (w(q), 1.0)).collect();
+                Self::Bezier(SpaceBezier::weighted(&ctrl)?)
             }
             _ => return None,
         })

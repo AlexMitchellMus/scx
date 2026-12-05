@@ -677,14 +677,19 @@ fn cubic_spans(n: &NurbsCurve<2>, a: f64, b: f64) -> Option<Vec<Segment>> {
     Some(out)
 }
 
-/// Points whose hull holds segment `seg`, in its order from start to end: a line's and a
-/// cubic's control points; an arc's ends with, for each piece of at most a quarter turn, the
+/// Points whose hull holds segment `seg`, in its order from start to end: a line's, a
+/// cubic's, a hyperbola arc's and a Bézier's control points; an arc's ends with, for each piece of at most a quarter turn, the
 /// meeting of its end tangents and its end (each piece lies in that triangle). `None` for
 /// any other kind.
 fn hull(seg: &Segment) -> Option<Vec<Point2>> {
     match *seg {
         Segment::Line { start, end } => Some(vec![start, end]),
         Segment::Cubic { start, c1, c2, end } => Some(vec![start, c1, c2, end]),
+        // a hyperbola arc's weight is positive, so it lies in its control triangle
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => Some(vec![start, apex, end]),
+        Segment::Bezier(b) => Some(b.controls().to_vec()),
         Segment::Arc {
             centre,
             start,
@@ -872,6 +877,10 @@ fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
             ..
         } => round(centre, major.length() * ratio.max(1.0)),
         Segment::Cubic { start, c1, c2, end } => pts(&[start, c1, c2, end]),
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => pts(&[start, apex, end]),
+        Segment::Bezier(b) => pts(b.controls()),
         // A kind this box does not know: the whole plane, so nothing is cleared by it.
         _ => [
             f64::NEG_INFINITY,
