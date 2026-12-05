@@ -477,3 +477,34 @@ fn overlaps_found_are_proved_along_their_paired_ends() {
         }
     }
 }
+
+/// #24794 (the pin's `goes_away_between`): a curve that passes a point once a turn crosses
+/// there once a turn. A circle over three turns crosses a chord six times; two crossings two
+/// turns apart are the same point of it, and its point half way between them is that point
+/// too, so a third look ([`Curve::meetings`]' `one_contact`, at 0.456789 of the way, as the
+/// pin) tells the passes apart.
+#[test]
+fn a_circle_over_three_turns_crosses_a_chord_once_a_turn_each_side() {
+    for f in homes() {
+        let (l, c) = (
+            line(&f, [-20.0, 8.0], [20.0, 8.0]),
+            circle(&f, [0.0, 0.0], 10.0),
+        );
+        let up = fmath::asin(0.8);
+        let want: Vec<f64> = (0..3)
+            .flat_map(|k| [up, PI - up].map(|s| s + TAU * f64::from(k)))
+            .collect();
+        let got = ask(&c, e(0.0, 3.0 * TAU), &l, e(0.0, 1.0));
+        assert_eq!(got.meets.len(), 6, "{got:?}");
+        for (m, s) in got.meets.iter().zip(&want) {
+            close(point(m)[0], *s, 1e-9);
+            close(
+                point(m)[1],
+                if (*s % TAU) < FRAC_PI_2 { 0.65 } else { 0.35 },
+                1e-9,
+            );
+        }
+        let back = ask(&l, e(0.0, 1.0), &c, e(0.0, 3.0 * TAU));
+        assert_eq!(back.meets.len(), 6, "{back:?}");
+    }
+}

@@ -31706,6 +31706,7 @@ Ledger and test only: 31 keys of `surface::procedural_blend::{convert, record, c
   - `p2::Surface::set_foot_blend_definition`: the pin keeps a weld foot blend's definition on its certified net. scx_weld's crown is a plain NURBS fitted to the sampled foot (Owed `FootNet`), so this waits on the weld area porting the certified foot net.
 - sampled: none.
 - solidcore bugs: none.
+
 ## io3 port slice 1 as built (12-05)
 
 PF1122 and PF1121: two VERTEX_POINTs at one point, and an edge shorter than the zone.
@@ -31747,6 +31748,17 @@ Over the 60 tp_step tests the two runs share, the total is 0.99956x main. No tes
 - Removed on purpose: `a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined`. It proved the R3 refusal that PF1122 re-ruled.
 
 sampled: none. solidcore bugs: none.
+## curve2 port slice 2 as built (12-05): two passes of a curve that goes round are two meetings (#24794)
+
+**Before.** `Curve::meetings` takes two meetings for one (`Search::one_contact`) when each curve's points half way between them and at the far one are within the reach of the first. A curve that goes round twice between two meetings is back at its start half way, so those two passes were taken for one. A circle over three turns against a chord gave four crossings, not six, and said they were proved: the crossings two turns apart were dropped as copies of the first turn's.
+
+**Built.** `one_contact` also looks at 0.456789 of the way (`AWAY`, the pin's `goes_away_between` fraction, #24794): a point there off the first by more than the reach is a second pass. The seam of a closed range is still one meeting: the two names of a seam point are compared as one point (`Ranged::names`), which the pin does by leaving out the two ends of the whole domain. Cost: one more curve point per comparison of two found meetings, and none in the proved places.
+
+**Mapping.** `solidcore::curve::curve::p8::goes_away_between -> scx_curve::meetings::Curve::meetings` (whole, in `Search::one_contact`). `solidcore::curve::composite_curve::p2::offset_curve_has_outside_point -> scx_taper::extrude::extrude` (replaced, PF93 #23641): its one caller is `create_offsets_of_many_curves`, replaced in slice 1; a `DraftWall` is exact over its generator's range, so no fitted offset can leave it.
+
+**Tests.** `scx-curve` `meetings.rs`: `a_circle_over_three_turns_crosses_a_chord_once_a_turn_each_side` (six crossings at the closed-form parameters, both ways round; four before). The pin PR has no unit test of `goes_away_between` (its case is the offset of #24794, a PF88 item owned by offset). No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## io3 port slice 2 as built (12-05)
 
@@ -31960,3 +31972,41 @@ sampled: none. solidcore bugs: none.
 **Ledger.** No rows move: these are tests and data.
 
 **Cost.** None: tests and data only. **Sampled.** None. **Solidcore bugs.** None.
+## surface port slice 24 as built (12-05): extrusion in a plane, flat stretches and folds
+
+Rows of `surface::surf_of_extrusion::plane_patch`, in `scx_ssi::analytic::extruded`.
+
+- **`flat_stretches_shorter_than`: ported as `flat_runs`.** A run of pieces along the sweep (a parallelogram of no area) used to make `region` decline. Now a run between pieces with area is left out when it spans less than the sweep: its image lies on the edges its neighbours share with it. A longer run declines, as in the pin. A run at a range end also declines (Open): the surfaces share a line there that pieces with area cannot hold, and the pin answers it with the end's directrix.
+- **Fix found while porting (truth):** `region` kept only pieces whose parallelogram turns counter-clockwise in the plane's uv (signed area > 0).
+  - A sweep running back over its generator (E against the generator's turn) came back only through the touching pass. That pass also takes in pieces that merely touch the extent.
+  - A generator folded back across the sweep lost the backward leg: two legs of bases 2 and 1 gave 2, where truth is 3.
+  - Pieces now keep either turn, which `Overlap` allows.
+- **`carried`'s `near`:** now the ruled net's offset `off`, the pin's `curve_source_deviation` (the curve's distance to the asked surface). This is zero for an extrusion's own sweep, so no answer changes there.
+- **Other rows:**
+  - `plane_deviation`: replaced by `generator_bound`;
+  - `Plane::curve_deviation`: replaced by each answer's construction bound;
+  - `chord`: replaced by `clip`;
+  - `bisect`: not needed (no monotone-sweep breaks are searched; pieces are clipped exactly).
+  - The module doc table names each.
+- **Tests** (`extruded/tests.rs`), truth from closed-form areas:
+  - `a_sweep_turned_back_on_its_generator_covers_its_square` (area 1; a touching extent gives no-width pieces both ways);
+  - `a_generator_folded_back_across_the_sweep_keeps_both_legs` (3 in the plane's uv, 2 in the surface's);
+  - `a_flat_stretch_shorter_than_the_sweep_is_its_neighbours_edges` (pin `flat_stretch_shorter_than_the_sweep_gives_its_copies`: area 2, the edges at x = 1 meeting along the step);
+  - `a_flat_stretch_as_long_as_the_sweep_or_at_an_end_stays_general` (pin `flat_stretch_longer_than_the_sweep_declines`, plus equal length and either end).
+- sampled: none.
+- solidcore bugs: none.
+- **Re-checked: `extend::Surface::extended_by_distance_at`** (still partial).
+  - Its `at` side (the length measured at the picked face inside a grown box) serves only the pin ops' extension of a sheet of several faces on one surface.
+  - `scx_local::extend` requires the face to be its surface's whole box, so `at` is `dom` there. The `at` argument lands with that local-make path, together with local-make calling `extend_offset_by_distance`.
+  - The blend arm stays with the blend area.
+
+## surface port slice 25 as built (12-05): the pin's #13714 test (PF57 surface half)
+
+PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded coordinate by coordinate) is already in scx: `scx_nurbs_surface::extend_exact`'s `Local::ruled` and `exact_leg` carry the pin's fix. Its pin test had not been ported.
+
+- New test `scx-surface all extend::a_huge_sheet_extends_ruled_on_every_side_rational_or_not`. It is the pin's test of the same name, with the four sides extended one after another by `extend_by_distance`:
+  - polynomial and rational (unit weights), Ruled by 5e8 on every side;
+  - the result is checked against the bilinear closed form, and each side's reach at the middle against the distance asked.
+- PF57's second half (#24203, a network cross curve) is local-make's PF1056.
+- sampled: none.
+- solidcore bugs: none.
