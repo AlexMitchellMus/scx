@@ -25290,3 +25290,48 @@ A feature with no reach grows without bound, where the pin's automatic distance 
 **Tests.** `scx-local` `defeature`: the square groove with a reach of a quarter is refused `InsufficientReach`; with a reach of two it comes off to the shaft. The replay case `an_extension_by_nothing_is_refused_as_the_extension_s` now runs a reach of nothing and reads `Unsupported:Delete:Reach`. Removed: none.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## nurbs port slice 21 as built
+
+The pin's edge trim, `BSplineCurve::trim` / `trim_with_zone_tol` / `trim_with_zone_tol_impl`
+(`b_spline_curve_n_lib`), is `scx_nurbs::zone_trim`: `NurbsCurve::<3>::zone_trimmed` for a
+model curve and `NurbsCurve::<2>::zone_trimmed` for a UV curve, each returning `ZoneTrimmed`
+(the curve, the range the pin leaves its interval, and `exact`, the pin's
+`trim_with_zone_tol_observed` evidence), and `zone_range` for `TrimMode::IntervalOnly`.
+`NurbsCurve::trimmed` stays the exact cut.
+
+- Steps as the pin: a range holding the domain leaves the curve; ends outside the domain
+  within 100 scaled zeros clamp, further out refuse; ends within 100 scaled zeros of a knot
+  move to it (the requested range kept when that collapses it); a rational model curve's end
+  in a pole span moves to the span's interior knot, the nearer first (`knot_within_pole`,
+  #2090, #2424), unless the curve is within the zone of a point; then short end spans (under
+  the zone mapped to the parameter) are cleaned: a model curve's degenerate runs removed
+  unless it is rational with no pole end (WR-575), a UV curve's pole end spans only, run by
+  run (#2129, #21524).
+- `NurbsCurve::without_runs` (slice 10) now keeps the curve's end control point when a run
+  touches an end, as the pin's `remove_segs` does: a model curve still ends at its vertex,
+  and a UV curve's next span can become a pole and go (the pin's
+  `uv_trim_removes_the_whole_run_of_pole_spans_at_an_end`).
+- The pin's `trim_gap` (`b_spline_curve::p3`) is `scx_curve::close_gap` (`GapFix`,
+  `GapClosed`): the nearest ends, the continuations by 3% of the domain along the tangent
+  (`extended_linearly`, the pin's `G1`), met by `Curve::meetings` at five times the squared
+  gap, the first point meeting cut by `zone_range`, the end control points moved (weight 1).
+  Its kernel caller, `crvs_cleanup`, is replaced (scx chains loops by topology), so it is
+  reached by its tests only.
+- Truth over the pin: rational means weighted (the pin reads the first weight, so its
+  `short_span_arc` fixture is polynomial there; the tests here use the polynomial curve); the
+  mapped zone is read at an end after it is clamped into the domain.
+- Ledger: `BSplineCurve::{trim, trim_with_zone_tol, trim_with_zone_tol_impl,
+  trim_with_zone_tol_observed}`, `knot_within_pole`, `short_end_span_is_pole`,
+  `without_pole_end_spans`, `end_span_is_pole` replaced/partial to ported (`zone_trim`);
+  `BSplineCurve::{trim_gap, trim_gap_intersection}` partial to ported (`close_gap`);
+  `remove_segs` note.
+- Tests added: `scx-nurbs` tests/zone_trim.rs (15: the pin's knots_edit_and_trim trim part,
+  trim_uses_caller_zone_tolerance (as the model trim with a small zone), wr_575 keep /
+  nearer end / split inside a short span / non-rational removed / circle pieces tile,
+  issue_2090, issue_2424, uv keeps short spans, model removes them, uv pole end keeps its
+  other end (with the #21524 partner bound, sampled), uv removes the whole pole run, interval
+  only, source evidence, physical cleanup); `scx-curve` tests/close_gap.rs (3: the pin's
+  trim_gap_early_exits, a gap closed at a corner, parallel ends apart). Removed: none.
+- Sampled: none (the partner bound in a test is sampled; coord test-gaps). Solidcore bugs:
+  none.
