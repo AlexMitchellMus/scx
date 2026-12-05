@@ -27049,3 +27049,26 @@ The mouths and the cap rim still refuse a given reach (`DeleteUnsupported::Reach
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-removal port slice 12 as built (2026-12-05): the mouths measure their growth, the cap rim needs none
+
+The pin's `ext_surface_rebuild` extends each face along the loop by the extension distance when the loop runs on its outer loop (`extended_sides` by `ext`). A face whose loop edges are an inner loop gets no extension: the face is taken with that loop as its outer loop. Two closures still refused a given reach. Now:
+- **Mouths** (`mouths::ring`, #23106, a rim round with holes through it). A, T and the hole walls are outer-loop faces the pin extends, so the reach is measured (`grown_mouths` through `grown_reach`):
+  - The side and the top grow from their rails to the new sharp ring.
+  - Each wall grows from its runs to its new mouth's arcs.
+  - Each face grows over the added parts of the seams and corners it holds.
+- **Cap rim** (`cap_rim`, #23121). The plane's face grows over a footprint inside its own outer loop. The pin's plane extension widens the plane in its own domain (`extended_sides` keeps a plane a plane), and the footprint already lies in that domain, so the pin checks no reach there. Parity: any reach is enough.
+
+The blanket refusal (`unmeasured_reach`) is gone. `DeleteUnsupported::Reach` remains for a ring whose supports are not coaxial cylinders or cones (`reach.rs`).
+
+`farthest` gains a second bound for any piece. The squared distance to a set, less the squared norm, is concave. So over a span `h` either side of its middle, with speed at most `v` and second derivative at most `a` (`enclose_derivs_over`), the squared distance is at most `far^2 + 2 |(p - q).C'(mid)| h + (far a + v^2) h^2`, where `q` is the nearest foot. A ring beside the rail it grew from keeps its distance, and the box bound halved it to the tolerance (minutes). This bound halves it to about the square root of the tolerance (milliseconds).
+
+**Mapping.**
+- `extension_distance`: still ported. Its note covers every closure.
+
+**Tests.** `scx-local` `delete`, `a_bitten_rim_round_s_faces_grow_within_their_reach`: the #23106 rim round bitten by a hole.
+- Reach 2.5 on the side and the top builds the sharp rim.
+- Side reach 1.5 is `InsufficientReach`, needing 2. So is top reach 1.5.
+- The cap rim's any-reach has no unit test with a reach (test-gaps row).
+
+**Sampled.** None. **Solidcore bugs.** None.
+

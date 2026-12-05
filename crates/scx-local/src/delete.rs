@@ -265,8 +265,8 @@ pub enum DeleteUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// A reach is given a face whose growth this closure does not measure: other than a
-    /// ring of coaxial cylinders and cones meeting inside the gap, or a collapse (`PT39`).
+    /// A reach is given a ring's support whose growth is not measured: the supports are not
+    /// coaxial cylinders or cones meeting inside the gap (`PT39`).
     Reach {
         /// The face.
         face: FaceId,
@@ -326,7 +326,7 @@ pub fn delete_faces(
 /// Those of [`delete_faces`]; [`DeleteRefusal::InsufficientReach`] with a reach that is
 /// enough, [`DeleteRefusal::BadReach`] for a negative or not finite reach,
 /// [`LocalRefusal::NoFace`] for a reach on a face not in `body`, and
-/// [`DeleteUnsupported::Reach`] where the closure does not measure its growth.
+/// [`DeleteUnsupported::Reach`] for a ring whose supports are not coaxial cylinders or cones.
 pub fn delete_faces_within(
     body: &Brep,
     faces: &[FaceId],
@@ -1626,13 +1626,7 @@ fn close(
             return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
         }
     }
-    // The mouths and the cap rim do not measure how far their neighbours grow: a strict reach
-    // refuses them, any other is not for them.
-    let faces_of = cycles.iter().flatten().map(|b| b.face);
-    let unmeasured: Vec<FaceId> = faces_of.collect();
-    let unmeasured = || unmeasured_reach(&unmeasured, (reach, strict));
-    if let Some(r) = mouths::ring(work, faces, cycles, &rails, plan)? {
-        unmeasured()?;
+    if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
         return Ok(r);
     }
     let [c] = cycles else {
@@ -1644,8 +1638,9 @@ fn close(
     if let Some(patch) = round_ends(work, faces, c, reach, plan)? {
         return Ok(Reach::whole(patch));
     }
+    // The cap rim's face grows over a footprint inside its own outer loop: the pin extends no
+    // surface there, so it checks no reach (any reach is enough).
     if let Some(patch) = cap_rim(work, faces, c, plan)? {
-        unmeasured()?;
         return Ok(Reach::whole(patch));
     }
     match collapse(work, faces, c, (reach, strict), plan) {
@@ -1657,18 +1652,6 @@ fn close(
             banded(work, faces, cycles, reach, plan, e.into())
         }
         r => r.map(Reach::whole),
-    }
-}
-
-/// [`DeleteUnsupported::Reach`] for the first of `faces` a strict reach is given: the closure
-/// does not measure its neighbours' growth.
-fn unmeasured_reach(
-    faces: &[FaceId],
-    (reach, strict): (&BTreeMap<FaceId, Length>, bool),
-) -> Result<(), LocalError> {
-    match faces.iter().find(|f| strict && reach.contains_key(f)) {
-        Some(&face) => Err(DeleteUnsupported::Reach { face }.into()),
-        None => Ok(()),
     }
 }
 
@@ -3200,7 +3183,10 @@ fn grown_reach(
 /// span whose box is within the tolerance is not halved (its bound is its middle's distance).
 /// A straight piece against a straight run is bounded by its ends instead (distance to a
 /// convex set is convex along a line), so a piece that keeps its distance, as a collapse's new
-/// edge beside the old one does, is decided at once rather than halved to the tolerance.
+/// edge beside the old one does, is decided at once rather than halved to the tolerance. Any
+/// piece is also bounded to second order about its middle (the squared distance less the
+/// squared norm is concave), so one that keeps its distance on a curve, as a ring beside the
+/// rail it grew from, is halved only to the square root of the tolerance.
 ///
 /// [`Curve::invert_within`]: scx_curve::Curve::invert_within
 fn farthest(
@@ -3218,27 +3204,47 @@ fn farthest(
         whole: bool,
     }
     let tol = work.tol;
-    // The distance from `p` to each old run, in `old`'s order.
+    // The distance from `p` to each old run, in `old`'s order, with its foot.
     let feet = |work: &mut Work<'_, '_>, p: Point3| {
         let mut d = Vec::with_capacity(old.len());
         for (c, ivl) in old {
             work.calls += 1;
             let foot = work.foot_within(c, p, Some(ivl))?;
-            d.push(foot.foot().distance);
+            d.push((foot.foot().distance, foot.foot().point));
         }
         Ok::<_, LocalError>(d)
     };
-    let nearest = |d: &[f64]| d.iter().copied().fold(f64::INFINITY, f64::min);
+    let nearest = |d: &[(f64, Point3)]| d.iter().map(|x| x.0).fold(f64::INFINITY, f64::min);
     let straight = old.iter().any(|(c, _)| matches!(c, Curve::Line(_)));
     let span = |work: &mut Work<'_, '_>, piece: usize, lo: f64, hi: f64| {
         let (curve, _, _) = nth(pieces, piece)?;
         let mid = 0.5 * (lo + hi);
-        let mut far = nearest(&feet(work, curve.point(mid))?);
-        if !far.is_finite() {
+        let p = curve.point(mid);
+        let at_mid = feet(work, p)?;
+        let mut far = nearest(&at_mid);
+        let Some(&(_, q)) = at_mid.iter().find(|x| x.0 == far) else {
             return Err::<Span, LocalError>(LocalDefect::Boundary.into());
-        }
+        };
         let size = enclose(curve, lo, hi)?.size().length();
-        let mut bound = far + size;
+        // The squared distance less the squared norm is concave (the distance to any set), so
+        // over the span, `h` either side of the middle, with the curve's speed at most `v` and
+        // its second derivative at most `a`, the squared distance is at most
+        // `far^2 + 2 |(p - q).C'(mid)| h + (far a + v^2) h^2`: second order where the
+        // distance keeps still, as a ring beside a ring.
+        let jet = curve.enclose_derivs_over::<2>(Ivl::new(lo, hi));
+        let mag = |v: &scx_num::vector3d::Vec3<Ivl>| {
+            let [x, y, z] = [v.x.mag(), v.y.mag(), v.z.mag()];
+            (x * x + y * y + z * z).sqrt()
+        };
+        let (v, a) = (mag(&jet.d[0]), mag(&jet.d[1]));
+        let slope = (p - q).dot(curve.jet::<1>(mid, Approach::Above).d[0]).abs();
+        let h = 0.5 * (hi - lo);
+        let second = (far * far + 2.0 * slope * h + (far * a + v * v) * h * h).sqrt();
+        let mut bound = if second.is_finite() {
+            (far + size).min(second)
+        } else {
+            far + size
+        };
         // A line's distance to a straight run (a convex set) is convex along it, so the
         // greater of its ends' distances to any one straight run bounds the span.
         if straight && matches!(curve, Curve::Line(_)) {
@@ -3249,7 +3255,7 @@ fn farthest(
                 .iter()
                 .zip(a.iter().zip(&b))
                 .filter(|((c, _), _)| matches!(c, Curve::Line(_)))
-                .map(|(_, (x, y))| x.max(*y))
+                .map(|(_, (x, y))| x.0.max(y.0))
                 .fold(f64::INFINITY, f64::min);
             bound = bound.min(ends);
         }
