@@ -30434,3 +30434,38 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+
+## make-primitives port slice 6 as built (12-05): a capped skin through plane faces with holes
+
+**Before.** `loft_capped` (slice 4) took one closed loop per section. The pin's skin primitive turns each closed planar profile into a plane face (`planar_faces_with_edges`), which may have holes. `create_skin_from_faces_traced` lofts every loop of those faces, the holes paired by order. The end caps are then faces bounded by every loop, and the whole is stitched. The app's `loft_regions` (#2435) relies on this. scx had no loft with holes.
+
+**Built (scx-make `loft/sheet.rs`).**
+- `loft_capped_loops(sections, degree, cx)`. Each section is its outer loop and then its holes, each given curve by curve.
+- Each loop goes through slice 4's `chains`, `capped` and `rows`, so it is the same skin `loft_sheet` makes. A hole's sections are wound the other way from its own travel, all of them together.
+- `written` writes every loop's grid into one `Assembly`. Each end is one plane face whose rings are the outer loop's end row and each hole's: one solid, with no Boolean and no stitch.
+- `loft_capped` is now the one-loop case (one implementation).
+- `LoftCapped` gains `holes: Vec<LoftSheet>`: each hole's walls, traced by section and curve within the hole.
+- Fixed in passing: the last cap's frame took its x hint from the second row, not the last one. It now takes it from the last row; the plane is the same.
+
+**The contract: holes pair by order.** Hole `k` of a section is lofted to hole `k` of the next, as in the pin. The caller decides the order, and the app pairs holes by position before it calls. This is the contract, not a departure. Nothing proves that two loops' walls stay apart between sections. That is the caller's to keep, as in the pin; walls that meet leave no valid body.
+
+**Refusals, decided before any skin.**
+- `LoftRefusal::Loops { section, count }` (new, `loft_loops`): a section with no loops, or with not as many as the first.
+- `CapOffPlane { end }`: a hole with a control point more than the zone off its outer loop's cap plane.
+- `CapOpen`: a section that is a point in any loop, where there are holes.
+
+**Mapping.**
+- `p2::skin::{create_skin_primitive, create_skin_primitive_traced, create_skin_primitive_with_ends, skin_primitive_internal, skin_with_scratch} -> scx_make::loft::loft_capped_loops (ported)`
+- `p3::construct::create_skin_from_faces_traced -> scx_make::loft (ported; a face with holes is loft_capped_loops)`
+
+**Tests (scx-make `tests/loft_capped.rs`).** Closed forms, each body checked clean and a solid:
+- `a_loft_through_rings_keeps_its_passage`: the app's tapered round passage, pi 30/3 ((400+280+196) - (144+96+64)) to 1e-9. Every winding, either way along. Each cap has two loops.
+- `a_loft_through_square_rings_narrows_both_walls_together`: half-widths 20, 12, 20 about a hole half as wide, 26496.
+- `holes_pair_by_order`: two holes, (1600 - 34 pi) 20.
+- `lofts_with_holes_are_refused_up_front`.
+- Removed: none.
+
+**Cost.** `perf stat -e instructions:u`, release, one process per test, the 186 scx-make loft tests and the 16 path_sweep tests (both use `written`), slice 5 against this branch: total -0.03%. The largest rises are in untouched code: +2.7% for `loft_slab_tp::a_small_end_section_moved_off_centre...` and +1.9% for `loft_connectors::the_edges...`. Their profiles show the same hot functions (`loft::free::Free::nearest`, `scx_curve::hull::blossoms`) inlined differently. That is the crate's codegen moving, not added work, and the result is the same with the skins made before the assembly.
+
+**Sampled.** None. **Solidcore bugs.** None.
