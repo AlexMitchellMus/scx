@@ -106,6 +106,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
 mod continued;
+mod flip;
 mod nodes;
 mod reach;
 mod split;
@@ -622,6 +623,7 @@ fn replace_core(
     for s in &plan.splits {
         split::build(&mut draft, s)?;
     }
+    flip::build(&mut draft, &plan.reshape)?;
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
@@ -1047,6 +1049,8 @@ struct Plan {
     dropped: BTreeSet<EdgeId>,
     /// The vertices split ([`split`], row `LO15`).
     splits: Vec<split::Split>,
+    /// The edges squeezed out or flipped ([`flip`]).
+    reshape: flip::Reshape,
 }
 
 /// How a moved vertex is placed.
@@ -1391,28 +1395,48 @@ impl Work<'_, '_> {
             };
             vertices.insert(v, p);
         }
+        // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
+        // A vertex a split places is decided there: no edge it ends is squeezed or flipped.
+        let fixed: BTreeSet<VertexId> = splits.iter().map(|s| s.v).collect();
+        let reshape = self.reshape(&changed, &mut vertices, &fixed)?;
+        let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
         let mut faces: BTreeSet<FaceId> = self.new.keys().copied().collect();
         for &e in &touched {
             faces.extend(self.around(e)?);
-            if collapsed.contains(&e) {
+            if collapsed.contains(&e) || gone.contains(&e) {
                 continue;
             }
+            let old = body
+                .edge(e)
+                .ok_or_else(|| absent(e.into()))?
+                .geometry()
+                .ends;
+            let now = reshape.ends(e, old);
             // An edge that now ends at a split's new vertex is met there.
             let moved_end: Vec<&split::Split> =
                 splits.iter().filter(|s| s.far.contains(&e)).collect();
-            let new = if moved_end.is_empty() {
+            let new = if moved_end.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
+                // An edge rewired to another vertex is met at that vertex's place.
                 let mut at = vertices.clone();
                 for s in moved_end {
                     at.insert(s.v, s.b);
+                }
+                for (o, n) in old.iter().zip(now) {
+                    if *o != n
+                        && let Some(&p) = vertices.get(&n)
+                    {
+                        at.insert(*o, p);
+                    }
                 }
                 self.edge(e, curves.get(&e), &at)?
             };
             edges.insert(e, new);
         }
+        dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
         }
@@ -1422,6 +1446,7 @@ impl Work<'_, '_> {
             faces,
             dropped,
             splits,
+            reshape,
         })
     }
 

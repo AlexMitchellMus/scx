@@ -674,6 +674,20 @@ impl Assembler<'_> {
             .collect();
         let domain = surface.domain();
         let pers = [domain.u.period(), domain.v.period()];
+        // A NURBS surface closed round v alone with a side in u that is one point (the pin's
+        // `spline_axis` pole of a spline closed in v): the same surface with u and v exchanged
+        // (exactly, its normal turned, so the face's side turned with it), whose poles are at
+        // its ends in v as [`nurbs_poles`] names them.
+        if let (Surface::Nurbs(n), [None, Some(_)]) = (&surface, pers)
+            && (surface.collapsed_side(Boundary::UMin) || surface.collapsed_side(Boundary::UMax))
+        {
+            let swapped = Surface::Nurbs(Arc::new(n.swapped()));
+            if let Some(g) = self.faces.get_mut(fi) {
+                g.surface = swapped;
+                g.natural = !g.natural;
+            }
+            return self.seam_face(fi, work);
+        }
         if pers == [None, None] || twice {
             return if points.is_empty() {
                 Ok(())

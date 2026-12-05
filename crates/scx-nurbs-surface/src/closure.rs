@@ -1120,17 +1120,52 @@ fn knot_samples(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
     out
 }
 
-/// Whether the iso line of `s` along `axis` at `across` is degenerate: its control points
-/// all within `EFF_ZERO` of the first, or it cannot be made.
+/// Whether the iso line of `s` along `axis` at `across` is degenerate (the pin's
+/// `BSplineCurve::is_degenerate` at its default `SM_EFF_ZERO`, `sm_IsNCrvDegenerate`): the box
+/// of its control points no wider than `EFF_ZERO (1 + m)`, `m` the box's largest absolute
+/// coordinate, so a pole far from the origin is one at the rounding of its place (PF1069); or
+/// the line cannot be made.
 fn degenerate(s: &NurbsSurface<3>, axis: ParamAxis, across: f64) -> bool {
     s.iso(other(axis), across).map_or(true, |c| {
-        let pts = c.points();
-        let first = pts.first().copied().map(Vec3::from_array);
-        first.is_none_or(|f| {
-            pts.iter()
-                .all(|p| (Vec3::from_array(*p) - f).length_squared() <= EFF_ZERO * EFF_ZERO)
-        })
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in c.points() {
+            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
+                *l = l.min(x);
+                *h = h.max(x);
+            }
+        }
+        let m = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
+        let tol = EFF_ZERO * (1.0 + m);
+        // (no control point: every comparison is with an infinity, and fails)
+        lo.iter().zip(&hi).all(|(l, h)| h - l <= tol)
     })
+}
+
+/// The values of `axis`'s other direction at which [`knot_joins`] reads the iso lines along
+/// `axis`, in order: the samples of the other direction (its breakpoints, the middle added to
+/// a single span, five fixed fractions of its domain where there are more than five), a
+/// degenerate line (a pole row) skipped and, while no line has been read, the one halfway back
+/// to the previous sample tried in its place (the pin's `calculate_continuities`).
+#[must_use]
+pub fn join_lines(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
+    let samples = knot_samples(s, axis);
+    let mut out = Vec::with_capacity(samples.len());
+    let mut prev: Option<f64> = None;
+    for t in samples {
+        let mut across = t;
+        if degenerate(s, axis, across) {
+            let retry = prev.filter(|_| out.is_empty()).map(|p| 0.5 * (p + t));
+            prev = Some(t);
+            match retry {
+                Some(r) if !degenerate(s, axis, r) => across = r,
+                _ => continue,
+            }
+        } else {
+            prev = Some(t);
+        }
+        out.push(across);
+    }
+    out
 }
 
 /// The unit normal `Su x Sv` at `uv` from the side `side` in both coordinates.
@@ -1146,10 +1181,9 @@ fn normal(s: &NurbsSurface<3>, uv: [f64; 2], side: Approach) -> Option<Vec3> {
 /// How smoothly `s` joins across each interior knot of `axis` (the pin's
 /// `calculate_continuities`).
 ///
-/// The iso lines along `axis` are read at the other direction's breakpoints (the middle too
-/// when it has one span; five fixed fractions, `0, 0.345, 0.5, 0.845, 1`, of its domain when
-/// it has more than five). A degenerate line (a pole row) is skipped; while no line has been
-/// read, the one halfway back to the previous sample is tried in its place. Across each
+/// The iso lines along `axis` are read at [`join_lines`] (the other direction's breakpoints,
+/// the middle too when it has one span, five fixed fractions, `0, 0.345, 0.5, 0.845, 1`, of
+/// its domain when it has more than five; a degenerate line skipped). Across each
 /// interior knot the line's two one-sided jets give its [`join`] at [`JOIN_ANGLE_DEG`]; a
 /// line kinked there (below geometric G1) whose surface normals on the two sides are within
 /// one degree is a herringbone, not a crease, and joins at geometric G1. A knot's join is the
@@ -1169,22 +1203,7 @@ pub fn knot_joins(s: &NurbsSurface<3>, axis: ParamAxis) -> KnotJoins {
         .collect();
     let mut at_knots: Vec<(f64, Option<Join>)> = knots.iter().map(|&k| (k, None)).collect();
     let mut seen = vec![false; at_knots.len()];
-    let samples = knot_samples(s, axis);
-    let mut read_any = false;
-    let mut prev: Option<f64> = None;
-    for &t in &samples {
-        let mut across = t;
-        if degenerate(s, axis, across) {
-            let retry = prev.filter(|_| !read_any).map(|p| 0.5 * (p + t));
-            prev = Some(t);
-            match retry {
-                Some(r) if !degenerate(s, axis, r) => across = r,
-                _ => continue,
-            }
-        } else {
-            prev = Some(t);
-        }
-        read_any = true;
+    for across in join_lines(s, axis) {
         for ((k, slot), seen) in at_knots.iter_mut().zip(&mut seen) {
             let uv = at(axis, *k, across);
             let ends = end_along(s, axis, uv, Approach::Below).zip(end_along(

@@ -304,3 +304,31 @@ fn ring_tori_and_the_horns_lemon_are_refused() {
     );
     assert!((area - 4.0 * PI * PI * 2.0 * 2.0).abs() <= 1e-12);
 }
+
+/// PF1069: the NURBS form of an apple at 1e4 from the origin, its tube well past a horn, has no
+/// crease. The u lines at the apex are points up to the rounding of the far-off centre, so
+/// their tangents are noise; the health check skips them, as the pin's `CalculateContinuities`
+/// skips a degenerate iso line, and reads the smooth revolution elsewhere.
+#[test]
+fn an_apple_far_off_has_no_crease_at_its_apex() {
+    let far = Frame::new(
+        Point3::new(0.0, 0.0, 1e4),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for (major, minor) in [(1.3, 2.0), (0.5, 2.0), (1.3, 1.3 + 1e-9)] {
+        for p in [TorusPart::Apple, TorusPart::Lemon] {
+            let Ok(s) = SpindlePart::new(&far, mm(major), mm(minor), p) else {
+                continue;
+            };
+            let flaws = crate::health::nurbs_health(&s.to_nurbs().unwrap()).flaws;
+            assert!(
+                !flaws
+                    .iter()
+                    .any(|f| matches!(f, crate::health::Flaw::Crease { .. })),
+                "{major} {minor} {p:?}: {flaws:?}"
+            );
+        }
+    }
+}
