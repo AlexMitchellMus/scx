@@ -4097,3 +4097,211 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
         }
     }
 }
+
+/// The pin's `an_inside_out_outer_shell_is_read_facing_out` (#21738): a closed shell written
+/// consistently but facing inward (the outer shell given through an `ORIENTED_CLOSED_SHELL`
+/// with orientation `.F.`) is turned outward, and noted: the block builds with its volume
+/// (which `volume` refuses for a shell facing in).
+#[test]
+fn an_inside_out_outer_shell_is_read_facing_out() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let oriented = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{oriented})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    let v = vol(&s);
+    assert!((v - 6000.0).abs() < 1e-9 * 6000.0, "{v}");
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::TurnedShell { .. })),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// The pin's `plate_with_a_hole_touching_an_edge`: a plate 10 mm deep and 5 mm thick whose
+/// side at x = 10 leans out to x = 15 at its bottom, with a through hole of radius 2 about
+/// (8, 5). The hole's top rim touches the top face's edge x = 10 at the one point (10, 5, 5),
+/// where the rim's vertex is a vertex of that edge too; the leaning side runs clear of the hole
+/// below it. The top face is written with the hole as a bound of its own, as a boolean writes
+/// it.
+fn plate_with_a_hole_touching_an_edge() -> Exchange {
+    let mut w = W::default();
+    let at = |w: &mut W, p: V| (w.vertex(p), p);
+    let [a0, b0, c0, d0] = [
+        [0.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        [15.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ]
+    .map(|p| at(&mut w, p));
+    let [a, b, c, d] = [
+        [0.0, 0.0, 5.0],
+        [10.0, 0.0, 5.0],
+        [10.0, 10.0, 5.0],
+        [0.0, 10.0, 5.0],
+    ]
+    .map(|p| at(&mut w, p));
+    let (touch, under) = (at(&mut w, [10.0, 5.0, 5.0]), at(&mut w, [10.0, 5.0, 0.0]));
+    let line = |w: &mut W, p: (u64, V), q: (u64, V)| w.line_edge(p, q, true);
+    let bottom = [
+        line(&mut w, a0, b0),
+        line(&mut w, b0, c0),
+        line(&mut w, c0, d0),
+        line(&mut w, d0, a0),
+    ];
+    let top = [
+        line(&mut w, a, b),
+        line(&mut w, b, touch),
+        line(&mut w, touch, c),
+        line(&mut w, c, d),
+        line(&mut w, d, a),
+    ];
+    let up = [
+        line(&mut w, a0, a),
+        line(&mut w, b0, b),
+        line(&mut w, c0, c),
+        line(&mut w, d0, d),
+    ];
+    let rim = |w: &mut W, v: u64, h: f64| {
+        let k = w.circle([8.0, 5.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 2.0);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let rims = [rim(&mut w, under.0, 0.0), rim(&mut w, touch.0, 5.0)];
+    let seam = line(&mut w, under, touch);
+    let axis = w.axis([8.0, 5.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},2.)"));
+    let wall = side(
+        &mut w,
+        &Cyl {
+            circles: rims,
+            seam,
+            surface,
+        },
+        false,
+    );
+    // Each face's outer bound counter-clockwise about its outward normal, then its hole.
+    let face = |w: &mut W, uses: &[(u64, bool)], hole: Option<(u64, bool)>, o: V, z: V, x: V| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, forward)| w.oe(e, forward)).collect();
+        let mut bounds = vec![w.bound(&oes, false, true)];
+        if let Some((e, forward)) = hole {
+            let oe = w.oe(e, forward);
+            bounds.push(w.bound(&[oe], false, true));
+        }
+        let plane = w.plane(o, z, x);
+        w.face(&bounds, plane, true)
+    };
+    let lean = 0.5_f64.sqrt();
+    let faces = [
+        face(
+            &mut w,
+            &[
+                (top[0], true),
+                (top[1], true),
+                (top[2], true),
+                (top[3], true),
+                (top[4], true),
+            ],
+            Some((rims[1], false)),
+            a.1,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[3], false),
+                (bottom[2], false),
+                (bottom[1], false),
+                (bottom[0], false),
+            ],
+            Some((rims[0], true)),
+            a0.1,
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[0], true),
+                (up[1], true),
+                (top[0], false),
+                (up[0], false),
+            ],
+            None,
+            a0.1,
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (up[3], true),
+                (top[3], false),
+                (up[2], false),
+                (bottom[2], true),
+            ],
+            None,
+            d0.1,
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (up[0], true),
+                (top[4], false),
+                (up[3], false),
+                (bottom[3], true),
+            ],
+            None,
+            a0.1,
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        face(
+            &mut w,
+            &[
+                (bottom[1], true),
+                (up[2], true),
+                (top[2], false),
+                (top[1], false),
+                (up[1], false),
+            ],
+            None,
+            b0.1,
+            [lean, 0.0, lean],
+            [0.0, 1.0, 0.0],
+        ),
+        wall,
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('plate',#{shell})"));
+    w.file(&[solid])
+}
+
+/// The pin's `a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop`
+/// (solidcraft#19165, a part from OpenCascade's booleans): the plate whose hole's top rim
+/// touches the top face's outer edge at one vertex builds as the closed solid it is written
+/// as, with no findings: its faces, edges and vertices, and its volume, the leaning prism less
+/// the hole, 10 x (10 + 15) / 2 x 5 - pi 2^2 x 5.
+#[test]
+fn a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop() {
+    let s = built(&plate_with_a_hole_touching_an_edge());
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    let [regions, shells, faces, edges, vertices] = counts(&s);
+    assert_eq!([regions, shells, faces, edges, vertices], [2, 2, 7, 16, 10]);
+    let want = 625.0 - 20.0 * PI;
+    let v = vol(&s);
+    assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}

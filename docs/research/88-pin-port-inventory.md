@@ -30498,3 +30498,10 @@ Tests:
 **Cost.** None (no code change).
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## io-2 port slice 5 as built (12-05): two pin tests ported by name
+
+Tests only, no code change; both passed when added.
+- `tp_step` `an_inside_out_outer_shell_is_read_facing_out` (pin, same name, #21738): a block whose outer shell comes through an `ORIENTED_CLOSED_SHELL` with orientation `.F.` builds as a solid, counts [2, 2, 6, 12, 8], volume 6000 (which `volume` refuses for a shell facing in), with `Note::TurnedShell`.
+- `tp_step` `a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop` (pin, same name, with its `plate_with_a_hole_touching_an_edge`; solidcraft#19165): the leaning plate whose hole's top rim touches the top face's outer edge at one vertex builds with no findings, counts [2, 2, 7, 16, 10], volume 625 - 20 pi to 1e-8. The pin's checks on its own record layout (the six-use loop through the vertex twice) are not ported; the scx body check passes the built body (no findings).
+- No tests removed. **Cost.** None. **Sampled.** None. **Solidcore bugs.** None.
