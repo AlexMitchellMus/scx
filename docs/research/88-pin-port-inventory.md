@@ -27327,5 +27327,40 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Cost.** The two programs that mesh the most curved faces, one core, instructions:u: `curved` 53,805,323,703 on the base, 53,695,351,902 here (-0.2%); `plan` 2,002,920,617 and 1,994,751,847 (-0.4%).
 
 **Ledger.** `iso::isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` ported.
+## offset port slice 14 as built (2026-12-05): an empty lens on a cylinder's rim is deleted before the offset (`empty_lens`)
+
+**The pin.** `offset_executive/empty_lens.rs` finds a lens: a face of one loop of two edges, each edge shared with one neighbour, whose two vertices are where only the three faces meet. Where neither edge's offset is reached, the lens's offset is empty. The pin mates the neighbours' offsets across it and deletes the lens's offset faces (`delete_offset_faces`). Before this slice scx dropped only a lens of planes, through the winding route. A cylinder cut across its rim by a plane and moved in past `1/(2 − √2)` was refused `TopologyChanges`.
+
+**Built.** The route is decided up front from geometry, in `join::joined` before the face-by-face join (`Join::Extend`):
+- `scx_offset::lens::lens_of`, the pin's `lens`: a plane face with that loop, both edges convex along their length.
+- `scx_offset::lens::empty`: the lens's offset is empty where the moved neighbours' meet `C' = N1' ∩ N2'` lies wholly on the inner side of the lens's moved plane `P'`. This is decided in closed form for a cylinder and a plane across its axis. `C'` is then the circle of the moved radius in the moved plane, and its greatest height along the lens's outward normal `n` is `n·c + r' |n − (n·a)a|`. The route is taken where that is below `P'`'s height by more than the resolution. For a cylinder of radius 10 and height 20 cut by `z − x = 29`, all moved in by `d`, that is `d > 1/(2 − √2)`.
+- The lens is deleted from the input (`scx_local::delete_faces`) and the rest is offset.
+- `Lens::inside` then checks that every result face's extent along `n` is at most `P'`'s height. A face's extent is read from its edges for a plane, cylinder or cone, from its ball for a sphere, and from its net for a NURBS face. A refused deletion or an offset not shown inside is `TopologyChanges` naming the lens. There is no retry.
+
+**Built in scx-local.** `delete::lens::close` handles a two-run gap cycle, hooked at the neighbour-count dispatch in `collapse`. Each junction carries one spoke between the two neighbours. Where the two spokes are two edges of one periodic curve (the rest of the rim, split at the seam's vertex), the first spoke runs on along the curve to the second's junction and merges into it. Nothing is computed but that foot. One spoke at both junctions, a lens across a neighbour's seam, and spokes on two curves are still refused `NeighbourCount { count: 2 }`.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty_lens::lens -> scx_offset::lens::lens_of (partial: plane lenses with convex edges)`
+- `solidcore::offset::offset_executive::empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty (partial: decided before the offset, in closed form for a cylinder and a plane across its axis; the result checked inside)`
+- `solidcore::offset::offset_executive::empty_lens::delete_offset_faces -> scx_local::delete::lens::close (partial: the lens deleted from the input, its neighbours closing along one rim curve)`
+
+**Tests.**
+- `scx-offset` `offset_topology.rs` gains `a_rim_cut_lens_moved_in_past_its_offset_goes`. At `d` = 1.8, 2 and 3 it checks the volume against `π(10 − d)²(20 − 2d)`, three faces, Solid, and equal bytes on a second run. Before, this was refused.
+- It also gains `a_rim_cut_lens_moved_in_short_of_its_offset_stays`: at `d = 1` the lens's offset is a face of the result (four faces, Solid), as before.
+- `scx-local` `delete_gaps.rs` gains `a_rim_cut_lens_deleted_gives_the_shaft`: `π·10²·20`, three faces, Solid, equal bytes.
+- It also gains `a_rim_cut_lens_across_the_seam_is_refused`, which checks that the case is still `NeighbourCount { count: 2 }`.
+- No test removed.
+
+**Cost** (measured locally, `scx-offset` suite single-threaded, side-channel timing).
+- `lens::empty` ran 1377 times, taking 3.4 ms in all and at most 0.057 ms per call.
+- 81 faces passed the loop test and had their two edges' convexity read (162 reads). 6 calls took the route, all of them the new test's.
+- Every other offset is unchanged.
+
+**Not built.** These keep the face-by-face offset or its refusal:
+- a lens on a curved face;
+- a concave lens;
+- a lens across a neighbour's seam;
+- neighbour pairs other than a cylinder and a plane across its axis;
+- more than one lens.
 
 **Sampled.** None. **Solidcore bugs.** None.
