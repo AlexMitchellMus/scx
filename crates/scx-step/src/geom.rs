@@ -295,6 +295,17 @@ pub(crate) fn surface(
         geom::Surface::Sphere { position, radius } => exact(Surface::Sphere(
             Sphere::new(placed(position)?, mm(*radius), Sense::Forward).map_err(surface_err)?,
         )),
+        // A torus of equal radii is the horn torus, its tube touching its axis at the centre
+        // (the pin's `conic_side_arc`): the touch is the radii being equal, never worked out
+        // from the circle's centre, which off the origin misses by a unit in the last place.
+        geom::Surface::Torus {
+            position,
+            major_radius,
+            minor_radius,
+        } if major_radius == minor_radius => exact(Surface::Torus(
+            Torus::horn(placed(position)?, mm(*minor_radius), Sense::Forward)
+                .map_err(surface_err)?,
+        )),
         geom::Surface::Torus {
             position,
             major_radius,

@@ -1775,30 +1775,104 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
     }
 }
 
-/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; scx
-/// refuses that surface as self-intersecting by design (`geom_truth`'s horn-or-spindle test)
-/// and reads the horn only from `DEGENERATE_TOROIDAL_SURFACE`, outer part.
-#[test]
-fn a_full_horn_torus_written_as_a_plain_toroidal_surface_is_refused() {
+/// A spike on a disk (the pin's `torus_spike`): the part of a horn torus (both radii `r`, its
+/// centre `c`) from the circle a tube radius below `c` up to the pole at `c`, where the tube
+/// touches the axis, its face bounded by that circle and a `VERTEX_LOOP` at the pole, closed
+/// by the disk in the circle. The torus is written as a plain `TOROIDAL_SURFACE` of equal
+/// radii, as the pin reads it, or with `degenerate` as the `DEGENERATE_TOROIDAL_SURFACE` (outer
+/// part) scx writes. Built, with no findings.
+fn horn_torus_spike(c: V, r: f64, degenerate: bool) -> Built {
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let below = [c[0], c[1], c[2] - r];
     let mut w = W::default();
-    let f = horn_torus_face(
-        &mut w,
+    let v = w.vertex([c[0] + r, c[1], c[2] - r]);
+    let k = w.circle(below, z, x, r);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+    let apex = w.vertex(c);
+    let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
+    let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
+    let a = w.axis(c, z, x);
+    let torus = if degenerate {
+        w.add(format!(
+            "DEGENERATE_TOROIDAL_SURFACE('',#{a},{},{},.T.)",
+            real(r),
+            real(r)
+        ))
+    } else {
+        w.add(format!("TOROIDAL_SURFACE('',#{a},{},{})", real(r), real(r)))
+    };
+    // The torus's normal points out of its tube, into the spike: the face is its other side.
+    let o = w.oe(rim, true);
+    let bound = w.bound(&[o], false, true);
+    let side = w.face(&[point, bound], torus, false);
+    let plane = w.plane(below, z, x);
+    let o = w.oe(rim, false);
+    let bound = w.bound(&[o], false, true);
+    let disk = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[side, disk]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('spike',#{shell})"));
+    built(&w.file(&[solid]))
+}
+
+/// Pin `a_horn_torus_face_to_its_pole_has_a_form_that_ends_on_the_pole`: a horn torus face
+/// that reaches its pole, the torus off the origin as far as 1e6, is read as the horn (its
+/// radii equal), its face ending on the pole. The solid has the volume under the tube's
+/// quarter arc, `pi r^3 (5/3 - pi/2)` (truth: the disk's cylinder less the tube's quarter
+/// revolved, Pappus). Both STEP forms of the horn read the same.
+#[test]
+fn a_horn_torus_face_to_its_pole_is_the_spike_under_its_quarter_arc() {
+    let r: f64 = 1.3;
+    let want = PI * r * r * r * (5.0 / 3.0 - 0.5 * PI);
+    for c in [
         [0.0; 3],
-        [0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0],
-        5.0,
-        0.0,
-        Some(0.0),
-        0.0,
-        false,
-        true,
-    );
-    let shell = closed_shell(&mut w, &[f]);
-    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
-    let e = try_built(&w.file_in(&[solid], 1e-7, false))
-        .map(|_| ())
-        .unwrap_err();
-    assert_eq!(e.name(), "step_bad_geometry", "{e}");
+        [137.3, 23.7, 17.9],
+        [44.58, -23.18, 17.91],
+        [3.3, 3.3, 3.3],
+        [1e3, 1e3, 1e3],
+        [0.0, 0.0, 1e6],
+    ] {
+        for degenerate in [false, true] {
+            let s = horn_torus_spike(c, r, degenerate);
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{c:?} {degenerate}");
+            assert!(
+                (vol(&s) - want).abs() <= 1e-5 * want,
+                "{c:?} {degenerate}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; the pin
+/// reads it, its radii equal, as the horn ([`horn_torus_spike`]), and so does scx. Bounded by
+/// its meridian and a parallel, the full horn reads as the degenerate form does (both wait on
+/// the pole split, the ignored full-horn tests): the same surface, not a refusal of its
+/// geometry.
+#[test]
+fn a_full_horn_torus_written_as_a_plain_toroidal_surface_reads_as_the_horn() {
+    let outcome = |degenerate: bool| {
+        let mut w = W::default();
+        let f = horn_torus_face(
+            &mut w,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            5.0,
+            0.0,
+            Some(0.0),
+            0.0,
+            degenerate,
+            true,
+        );
+        let shell = closed_shell(&mut w, &[f]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+        try_built(&w.file_in(&[solid], 1e-7, false))
+            .map(|s| vol(&s))
+            .map_err(|e| e.name())
+    };
+    let plain = outcome(false);
+    assert_ne!(plain, Err("step_bad_geometry"));
+    assert_eq!(plain, outcome(true));
 }
 
 /// Pin #23153: a full horn torus bounded by its meridian slit alone, starting at the outer
