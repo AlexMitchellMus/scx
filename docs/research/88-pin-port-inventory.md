@@ -34987,3 +34987,14 @@ Past the reach (1.001e-5) the overlap wedge is thicker than the reach and the in
 **Tests.** `strip_cubes`: the narrow and wide tests take the offsets 1e-5 and 9.99e-6, the hole/notch tests (both) 1e-5, the NURBS-edge test 9.99e-6. The pin's unit tests of the strip-ends functions (`a_bowed_boundary_is_no_strip_side`, `a_straight_spline_or_line_is_a_strip_side`, `the_strip_closes_at_its_innermost_sides`, `a_contact_reaches_an_edge_end_the_band_accepts_at_its_extreme`) are not portable: they test the strip-side reading that scx replaces; the integration tests cover the behaviour. None removed.
 
 sampled: none. solidcore bugs: none.
+
+### surface generators port slice 1 as built (12-05): the hyperbola seam
+
+Ruled 12-05 (coordinator, revising (b)): the generator stays the hyperbola's exact rational spline, so `to_nurbs` stays exact and the face writes back as it reads. The seam gets its own `Curve2` kind instead.
+
+- `scx_curve::Boosts`: the pin's piece rule (`ceil(width / step)` pieces, at most 64) and the spline built from it (`Boosts::spline`, each piece from `Curve::nurbs_form`). `scx_step::geom::swept::open_nurbs` now calls it, so the read spline and the seam share one break rule. `Boosts::of_spline` recognises such a spline from its knots.
+- `scx_curve::BoostLine2`: `v = boost(t)` at fixed `u` (or the other way round), the boost on each piece `m + (h / tanh(h/2)) tanh((t - m)/2)`. Exact point, jets (the `tanh` recursion, chain rule), interval enclosures joined across the pieces, reversal, shift, restrict, extent (monotone: its ends), and a closed-form foot at no rate (other rates refuse `Unsupported::BoostLineInversion`).
+- `scx_surface::pcurve::meridians`: a hyperbola on a Revolution of such a spline gives both senses' boost lines at the azimuth; the lifting check picks one. Rims keep their closed roots (`span_heights` on the degree-2 spline).
+- The kind is carried everywhere a `Curve2` is matched: brep content words, record tag `boost_line` (format version 7), the draft transform, seam iso and period shifts, the seam turn count.
+
+**Tests.** Added: the scx-curve `boost_line` tests (piece count, spline at the map is the hyperbola, chain-rule jets, interval enclosure, foreign splines, points and feet); the record round trip covers the kind; `a_hyperbola_revolved_builds_its_hyperboloid_band` (scx-step: reads, builds with no findings, volume against the closed form, and writes back). None removed. **Sampled.** None. **Solidcore bugs.** None.

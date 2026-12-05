@@ -8,7 +8,8 @@
 //! wants the range itself (a face restored to its loops' span), each side is found as the
 //! largest value of one coordinate:
 //!
-//! - **Closed form** for a line (its ends), a circle and an ellipse: a coordinate is
+//! - **Closed form** for a line and a boost line (their ends: each coordinate is monotone),
+//!   a circle and an ellipse: a coordinate is
 //!   `o + a cos t + b sin t`, stationary only at `atan2(b, a) + k pi`, so its extremes over
 //!   `[lo, hi]` are among the ends and those angles in range.
 //! - **Certified search** for every other kind (parabola, hyperbola, NURBS, the angle
@@ -49,7 +50,9 @@ impl Curve2 {
         let ends = [self.point(lo), self.point(hi)];
         let mut sides = [0.0; 4];
         let closed = match self {
-            Self::Line(_) => Some([Vec::new(), Vec::new()]),
+            // Both coordinates monotone in `t` (the spline's map increases, the other is
+            // affine): the ends.
+            Self::Line(_) | Self::BoostLine(_) => Some([Vec::new(), Vec::new()]),
             Self::Circle(c) => {
                 let r = c.radius().mm();
                 Some(stationary(c.frame(), r, r * c.sense().sign(), lo, hi))
