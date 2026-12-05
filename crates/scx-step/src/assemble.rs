@@ -415,6 +415,31 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
+    /// period; either way on an open curve) is certified no longer than `limit` (mm): the
+    /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
+    /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
+    /// curve to a foot's error.
+    pub fn length_at_most(
+        curve: &Curve,
+        ends: [Point3; 2],
+        limit: f64,
+        curve_entity: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<bool> {
+        let t0 = Self::foot(curve, ends[0], curve_entity, budget, stop).ok()?;
+        let mut t1 = Self::foot(curve, ends[1], curve_entity, budget, stop).ok()?;
+        if let Some(period) = curve.domain().period() {
+            t1 = t0 + (t1 - t0).rem_euclid(period);
+        }
+        let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
+        curve
+            .length_at_most(piece, limit, SEAM_PIECE_PIECES)
+            .ok()
+            .flatten()
+    }
+
     /// A closed edge (its one vertex `p` at both ends) on a curve over `whole` whose ends do
     /// not meet: a full turn written as a curve that runs on past it (a periodic curve
     /// unrolled, as a record keeps a turn whose seam moved), so the curve passes the vertex

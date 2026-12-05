@@ -33,6 +33,7 @@ mod consumed;
 mod corner;
 mod crease_pieces;
 mod crowded_ball;
+mod curved_apex;
 mod curved_setback;
 mod cusp_chain;
 mod cylinder_cliff;
