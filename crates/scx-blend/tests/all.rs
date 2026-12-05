@@ -32,6 +32,7 @@ mod cliff_section_end;
 mod closed_cliff;
 mod closing_on_a_seam;
 mod cone_chamfer;
+mod cone_wall;
 mod consumed;
 mod corner;
 mod crease_pieces;

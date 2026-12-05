@@ -172,7 +172,7 @@ use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
-    PlanError, RollWhy, Size, law_at_wedge,
+    PlanError, RollWhy, Size, WallCause, law_at_wedge,
 };
 
 /// Why a crease trim the checks took did not finish.
@@ -1135,6 +1135,7 @@ fn section(
     // `flat`), or for a circle one about its axis
     let mut on = Vec::with_capacity(2);
     let mut walls = [None; 2];
+    let mut cone = None;
     for (k, f) in reading.faces.into_iter().enumerate() {
         let s = match turned {
             None => match flats.plane(body, f, chain, budget, cx)? {
@@ -1149,6 +1150,15 @@ fn section(
                             *walls.get_mut(k)? = Some(Wall { k, centre, radius });
                             Some(s.clone())
                         })
+                    }
+                    // a cone holding the edge as a ruling, under a round: a cone wall, the
+                    // other support a plane ([`cone_wall`])
+                    Some(s @ Surface::Cone(c))
+                        if matches!(ask.section, Section::Circle)
+                            && ruling(c, curve, *interval, tol) =>
+                    {
+                        cone = Some((k, f, *c));
+                        Some(s.clone())
                     }
                     _ => None,
                 },
@@ -1169,6 +1179,23 @@ fn section(
             return Ok(Err(RollWhy::NotPlane { face: f }));
         };
         on.push(s);
+    }
+    if let Some((k, f, c)) = cone {
+        let [n0, n1] = reading.n;
+        let wall = OnCone {
+            face: f,
+            cone: c,
+            plane: if k == 0 { n1 } else { n0 },
+            start,
+            dir,
+            len: (curve.point(interval.max()) - curve.point(interval.min())).length(),
+            span: [interval.min(), interval.max()],
+            into: reading.into,
+        };
+        return match on.get(1 - k) {
+            Some(Surface::Plane(_)) => Ok(Err(cone_wall(ask, edge, reading.faces, &wall))),
+            _ => Ok(Err(RollWhy::NotPlane { face: f })),
+        };
     }
     let [ia, ib] = reading.into;
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
@@ -1371,6 +1398,161 @@ fn section(
         turned,
         walls,
         taper,
+    }))
+}
+
+/// Whether the edge `curve` over `interval` is a ruling of `cone`: its two ends and its
+/// middle within `tol` of the cone's nappe (a line meets a cone in at most two points unless
+/// it lies on it, and a line on a cone is a ruling). A point's distance from the nappe, where
+/// the nappe's radius at its height is not negative, is its meridian distance from the
+/// generator, `|rho - (r0 + k h)| / sqrt(1 + k^2)`, in closed form.
+fn ruling(cone: &scx_surface::Cone, curve: &Curve, interval: Extent1d, tol: f64) -> bool {
+    let frame = cone.frame();
+    let z: Vec3 = frame.z().into();
+    let z = z * cone.sense().sign();
+    let (r0, k) = (cone.radius().mm(), cone.slope());
+    let slant = (1.0 + k * k).sqrt();
+    matches!(curve, Curve::Line(_))
+        && [interval.min(), interval.mid(), interval.max()]
+            .into_iter()
+            .all(|t| {
+                let q = curve.point(t) - frame.origin();
+                let h = q.dot(z);
+                let rho = (q - z * h).length();
+                let at = r0 + k * h;
+                at >= 0.0 && (rho - at).abs() <= tol * slant
+            })
+}
+
+/// A straight edge between a plane and a cone holding it as a ruling ([`cone_wall`]).
+struct OnCone {
+    /// The cone's face.
+    face: FaceId,
+    /// Its cone.
+    cone: scx_surface::Cone,
+    /// The plane's normal at the edge (either way).
+    plane: Vec3,
+    /// The edge's start and unit direction.
+    start: Point3,
+    dir: Vec3,
+    /// Its length, and its parameter at each end.
+    len: f64,
+    span: [f64; 2],
+    /// The directions into the two faces, square to the edge.
+    into: [Vec3; 2],
+}
+
+/// The refusal of a round on the plane and the cone wall along the straight `edge`
+/// ([`RollWhy::ConeWall`]). The ball's centres lie on the plane offset by its radius and the
+/// cone offset by it (the same axis and half-angle), whose meet is a conic, a hyperbola for
+/// an edge on a ruling, in a plane holding the edge's direction. Where that conic's station
+/// along the edge is least or greatest within the run the trace marches, the edge
+/// lengthened by the WR-609 reach past each end (twice the setback plus the radius), the
+/// centres fold back there and no ball touches both faces beyond: the refusal is
+/// [`WallCause::Folds`] at once, decided before any march. Otherwise there is no cause:
+/// only the region (a pipe about the hyperbola, stitched rather than extruded) is not built.
+/// Nothing is traced for the refusal; the region's build traces the run.
+fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) -> RollWhy {
+    let face = wall.face;
+    let Size::Radius(r) = ask.size else {
+        return RollWhy::NotPlane { face };
+    };
+    let [ia, ib] = wall.into;
+    let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
+    let Ok(at) = ask.size.at_wedge(edge, faces, wedge, ask.section) else {
+        return RollWhy::Section;
+    };
+    let Some(bis) = unit(ia + ib) else {
+        return RollWhy::Section;
+    };
+    let reach = 2.0 * at.setbacks[0].max(at.setbacks[1]) + at.offsets[0].max(at.offsets[1]);
+    if let Some(u) = folds(wall, bis, r.mm())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|&(u, least)| {
+            if least {
+                u > -reach
+            } else {
+                u < wall.len + reach
+            }
+        })
+        .map(|(u, _)| u)
+    {
+        let [t0, t1] = wall.span;
+        return RollWhy::ConeWall {
+            face,
+            cause: Some(WallCause::Folds {
+                t: t0 + (t1 - t0) * u / wall.len,
+            }),
+        };
+    }
+    RollWhy::ConeWall { face, cause: None }
+}
+
+/// The stations along the edge of `wall` (from its start) where the centres of a ball of
+/// radius `r` fold back, each with whether it is the least station on its branch (no ball
+/// before it) or the greatest (none after). The ball lies toward `bis`, between the faces.
+///
+/// In the offset plane, `c = c0 + u d + v e` (`d` the edge's direction, `e` square to it),
+/// the offset cone (`rho = r_off + k h`, radius at height `h` along the axis) is the conic
+/// `g(u, v) = |q|^2 - h^2 - (r_off + k h)^2 = 0`, `q = c - O`, on its nappe
+/// `r_off + k h > 0`. The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a
+/// quadratic in one unknown, solved in closed form. `None` where the conic has no such line.
+fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
+    let cone = &wall.cone;
+    let frame = cone.frame();
+    let z: Vec3 = frame.z().into();
+    let z = z * cone.sense().sign();
+    let o = frame.origin();
+    let k = cone.slope();
+    let kk = 1.0 + k * k;
+    let side = |n: Vec3| if bis.dot(n) < 0.0 { -1.0 } else { 1.0 };
+    // the cone's outward normal at the edge's middle: `w - k z`, `w` radial
+    let mid = wall.start + wall.dir * (0.5 * wall.len) - o;
+    let w = unit(mid - z * mid.dot(z))?;
+    let r_off = cone.radius().mm() + side(w - z * k) * r * kk.sqrt();
+    let np = unit(wall.plane)?;
+    let d = wall.dir;
+    let e = unit(np.cross(d))?;
+    let q0 = wall.start + np * (side(np) * r) - o;
+    let (h0, hd, he) = (q0.dot(z), d.dot(z), e.dot(z));
+    let m = h0 * kk + k * r_off;
+    // g = A u^2 + 2 B u v + C v^2 + 2 D u + 2 E v + F
+    let (a, b, c) = (1.0 - kk * hd * hd, -kk * hd * he, 1.0 - kk * he * he);
+    let (dl, el) = (q0.dot(d) - hd * m, q0.dot(e) - he * m);
+    let at0 = r_off + k * h0;
+    let f = q0.dot(q0) - h0 * h0 - at0 * at0;
+    let g =
+        |u: f64, v: f64| a * u * u + 2.0 * b * u * v + c * v * v + 2.0 * dl * u + 2.0 * el * v + f;
+    // dg/dv = 0: B u + C v + E = 0, through p0 along (-C, B)
+    let nn = b * b + c * c;
+    if nn.is_nan() || nn <= 0.0 {
+        return None;
+    }
+    let (pu, pv) = (-el * b / nn, -el * c / nn);
+    let (wu, wv) = (-c, b);
+    // g(p0 + s w) = qa s^2 + 2 qb s + qc
+    let qa = a * wu * wu + 2.0 * b * wu * wv + c * wv * wv;
+    let qb = wu * (a * pu + b * pv + dl) + wv * (b * pu + c * pv + el);
+    let qc = g(pu, pv);
+    let roots = if qa == 0.0 {
+        [(qb != 0.0).then(|| -qc / (2.0 * qb)), None]
+    } else {
+        let disc = qb * qb - qa * qc;
+        if disc < 0.0 {
+            return Some([None; 2]);
+        }
+        let sq = disc.sqrt();
+        [Some((-qb - sq) / qa), Some((-qb + sq) / qa)]
+    };
+    Some(roots.map(|s| {
+        let s = s?;
+        let (u, v) = (pu + s * wu, pv + s * wv);
+        // on the nappe the ball's cone offset lies on, and a true turn of the station there
+        let on = r_off + k * (h0 + u * hd + v * he) > 0.0;
+        let gu = a * u + b * v + dl;
+        (on && gu != 0.0).then_some((u, -c / gu > 0.0))
     }))
 }
 

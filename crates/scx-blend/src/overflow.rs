@@ -81,9 +81,31 @@ use crate::{
 /// The share of each side an end face's box is widened by before its cut.
 const PAD: f64 = 0.25;
 
+/// Why the round on a cone wall does not run ([`RollWhy::ConeWall`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum WallCause {
+    /// The ball's centres (on the hyperbola where the offset plane meets the offset cone)
+    /// fold back along the edge at its parameter `t`, within the run the trace would march
+    /// (the edge and the reach past each end): no ball touches both faces beyond `t`.
+    /// Decided in closed form before any march.
+    Folds {
+        /// The edge's parameter at the fold (it may lie past an end, within the reach).
+        t: f64,
+    },
+}
+
+impl fmt::Display for WallCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Folds { t } => write!(f, "the ball's centres fold back along the edge at {t}"),
+        }
+    }
+}
+
 /// Why an overflow is not built yet (every one is row `BL16`'s, named for the step that
 /// takes it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum RollWhy {
     /// A rail leaves its face partway along the edge ([`Overflow::Leaves`]): the face across
@@ -99,6 +121,19 @@ pub enum RollWhy {
     NotPlane {
         /// The face.
         face: FaceId,
+    },
+    /// The face beyond a straight edge the ball rolls past is a cone holding the edge as one
+    /// of its rulings (the pin's `continued_surface` continuing the cone as itself, row
+    /// `PT17`). The round there is a pipe about a hyperbola (the offset plane meeting the
+    /// offset cone), so its section changes along the edge and the crease region is no
+    /// extrusion: it is not built. `cause` is why the round's run on the cone continued past
+    /// its face does not hold, decided in closed form before any march ([`WallCause`]);
+    /// `None` where the centres do not fold within the run and only the region is missing.
+    ConeWall {
+        /// The cone's face.
+        face: FaceId,
+        /// Why the round's run on the continued cone does not hold, if it does not.
+        cause: Option<WallCause>,
     },
     /// An edge the roll trims or checks against is not a line.
     NotLine {
@@ -211,6 +246,17 @@ impl fmt::Display for RollWhy {
             Self::Chain => write!(f, "the chain is more than one edge"),
             Self::Concave => write!(f, "the chain is concave"),
             Self::NotPlane { .. } => write!(f, "the face is not a plane"),
+            Self::ConeWall {
+                cause: Some(cause), ..
+            } => {
+                write!(
+                    f,
+                    "the round on the cone wall along the edge does not run: {cause}"
+                )
+            }
+            Self::ConeWall { cause: None, .. } => {
+                write!(f, "the round on the cone wall along the edge is not built")
+            }
             Self::NotLine { .. } => write!(f, "the edge is not a line"),
             Self::NotStrip { .. } => write!(f, "the face is not a strip along the edge"),
             Self::Crowded { .. } => {

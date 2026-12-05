@@ -1,0 +1,167 @@
+// Written for solidcorex. Apache-2.0.
+//! A round along a ruling of a cone, past the cone's face: the cone wall (the pin's
+//! `continued_surface` continuing a cone as itself, row `PT17`).
+//!
+//! The trapezoid (0, 0) (5, 0) (10, 10) (0, 10) turned 0.4 rad about y: the slanted side is
+//! a cone (apex (0, -10, 0), radius `5 + y / 2`, half-angle `a` with `tan a = 1/2`), the
+//! side at angle 0 the plane z = 0 through the axis, and the edge between them the ruling
+//! (5, 0, 0)-(10, 10, 0). A round of radius `r` on that edge has its ball's centre `r` off
+//! the plane (z = r) and `r` inside the cone: on the offset cone, radius `a0 + y'/2` with
+//! `a0 = 5 - r sqrt(5) / 2`. Their meet is the hyperbola `x^2 + r^2 = (a0 + y'/2)^2`, and the
+//! station along the edge of its point (the plane square to the edge through it),
+//! `125 t = 5 (x - 5) + 10 y'`, is least at `x = -r / sqrt(15)`:
+//! `t* = ((5 sqrt(15) + 10 sqrt(5)) r - 125) / 125`. Before `t*` no ball touches both faces:
+//! the centres fold back along the edge.
+//! The round past the cone's face is a pipe about that hyperbola, not built: the refusal is
+//! [`RollWhy::ConeWall`], with the fold as its cause, decided in closed form before any
+//! march (a trace marching down the edge stalls just short of it).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, WallCause, blend};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_make::{Turn, revolve};
+use scx_num::budget::Stop;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+/// The trapezoid turned 0.4 rad, its ruling edge and the cone's face.
+fn wedge(doc: Document) -> (Brep, EdgeId, FaceId) {
+    let c = [(0.0, 0.0), (5.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    let segs = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| Segment::line(Point2::new(ax, ay), Point2::new(bx, by)))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let turn = Turn::Partial { from: 0.0, to: 0.4 };
+    let body = revolve(&region, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let q = Point3::new(7.5, 5.0, 0.0);
+    let edge = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let cone = edge
+        .fins()
+        .map(|f| f.face)
+        .find(|f| matches!(body.face(*f).unwrap().surface(), Surface::Cone(_)))
+        .unwrap();
+    (body.clone(), edge.id(), cone)
+}
+
+/// The station along the edge where the ball's centres fold back.
+fn fold(r: f64) -> f64 {
+    ((5.0 * 15.0f64.sqrt() + 10.0 * 5.0f64.sqrt()) * r - 125.0) / 125.0
+}
+
+fn round(doc: Document, body: &Brep, edge: EdgeId, r: f64) -> Result<(), InsertError> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    blend(body, &[ask], &mut cx).map(|_| ())
+}
+
+#[test]
+fn the_fold_lies_where_its_tangent_turns_square_to_the_edge() {
+    // the station 5 (x - 5) + 10 y' along the hyperbola, sampled: least at the closed form
+    for r in [2.0, 4.0] {
+        let a0 = 5.0 - r * 5.0f64.sqrt() / 2.0;
+        let station = |x: f64| (5.0 * (x - 5.0) + 20.0 * ((x * x + r * r).sqrt() - a0)) / 125.0;
+        let least = (-4000..=4000)
+            .map(|i| station(f64::from(i) * 1e-3))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (least - fold(r)).abs() < 1e-6,
+            "r {r}: {least} against {}",
+            fold(r)
+        );
+    }
+}
+
+#[test]
+fn a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold() {
+    let doc = Document::default();
+    let (body, edge, cone) = wedge(doc);
+    let EdgeShape::Curve { interval, .. } = body.edge(edge).unwrap().shape() else {
+        panic!("the ruling has a curve");
+    };
+    let (t0, t1) = (interval.min(), interval.max());
+    // r 4 folds on the edge itself, r 3 at its start, r 2.5 in the reach past its start;
+    // smaller balls leave the cone partway over its far side edge (`Overflow::Leaves`), not
+    // this refusal
+    for r in [4.0, 3.0, 2.5] {
+        let got = round(doc, &body, edge, r).unwrap_err();
+        let InsertError::Unrolled { overflow, why } = &got else {
+            panic!("r {r}: {got:?}");
+        };
+        assert!(
+            matches!(**overflow, Overflow::Off { face, .. } if face == cone),
+            "r {r}: {got:?}"
+        );
+        let RollWhy::ConeWall {
+            face,
+            cause: Some(WallCause::Folds { t }),
+        } = *why
+        else {
+            panic!("r {r}: {got:?}");
+        };
+        assert_eq!(face, cone);
+        // decided in closed form before any march, at the fold itself
+        let station = (t - t0) / (t1 - t0);
+        assert!(
+            (station - fold(r)).abs() < 1e-9,
+            "r {r}: folds at {station}, the closed form {}",
+            fold(r)
+        );
+    }
+}
+
+#[test]
+fn smaller_rounds_on_the_cone_wall_keep_their_answers() {
+    let doc = Document::default();
+    let (body, edge, _) = wedge(doc);
+    // r 1 stays within the cone's face and builds
+    round(doc, &body, edge, 1.0).unwrap();
+    // r 1.5 and 2 leave the cone partway over its far side edge; the crease names the cone
+    // wall beyond: r 2's centres fold within the reach past the edge's start, r 1.5's fold
+    // lies beyond it (only the region is missing)
+    let EdgeShape::Curve { interval, .. } = body.edge(edge).unwrap().shape() else {
+        panic!("the ruling has a curve");
+    };
+    let (t0, t1) = (interval.min(), interval.max());
+    for (r, folds) in [(1.5, false), (2.0, true)] {
+        let got = round(doc, &body, edge, r).unwrap_err();
+        let InsertError::Unrolled { overflow, why } = &got else {
+            panic!("r {r}: {got:?}");
+        };
+        assert!(
+            matches!(**overflow, Overflow::Leaves { .. }),
+            "r {r}: {got:?}"
+        );
+        match *why {
+            RollWhy::ConeWall { cause: None, .. } if !folds => {}
+            RollWhy::ConeWall {
+                cause: Some(WallCause::Folds { t }),
+                ..
+            } if folds => assert!(((t - t0) / (t1 - t0) - fold(r)).abs() < 1e-9, "r {r}: {t}"),
+            _ => panic!("r {r}: {got:?}"),
+        }
+    }
+}
