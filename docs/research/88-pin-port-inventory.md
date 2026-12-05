@@ -28537,6 +28537,83 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+
+## io port slice 24 as built
+
+- **Before.** A B-spline surface whose first and last control lines along one parameter lie within the file's accuracy of each other, but not exactly, read as an open surface. A face on it with a seam (the line at the knots' start used both ways) waited for a pcurve fit (`Waits::PcurveFit`): its seam's two uses fell on two ends that are not one.
+- **Now.** `geom::closed_within` (the pin's `topology::closed_within`) closes it. The two end lines become their mean, in homogeneous form, before the surface's periods are proved.
+  - **When.** Only where:
+    - the lines meet along one parameter alone;
+    - their gap is above zero and at most the accuracy;
+    - the surface is wider than ten times the accuracy across that parameter (the pin's rule);
+    - the move is within the accuracy. The move is half the gap, plus half the end weights' difference times the net's size over its least weight.
+    A surface already closed to rounding keeps its own net.
+  - **Record.** The move is the face's `Note::Recognized` deviation and `Recognition` record, the surface built on being not exactly the one the file wrote. Where a quadric is then recognised, the two bounds add.
+  - **Departure.** The pin closes only surfaces written clamped. scx clamps every written surface first (`nurbs`), so an unclamped one whose clamped ends meet within the accuracy is closed too. Its clamped end lines are the surface's ends, the same case.
+- **Tests (added).**
+  - `geom::tests::a_spline_surface_whose_ends_meet_within_the_accuracy_is_closed` (pin `a_spline_surface_whose_ends_meet_within_the_tolerance_is_closed`): a square degree-1 tube whose last row is 1e-5 off its first, in an accuracy of 1e-3.
+    - Closed with period 4 in u, none in v; both rows equal their mean; moved by 5e-6.
+    - One closed exactly keeps its period with no move; one 1e-2 apart and one whose end weights differ (2 against 1) stay open.
+  - `tp_step::a_spline_side_whose_ends_meet_within_the_accuracy_is_closed`: that tube's side with a seam and two plane caps, as a solid in a file of 1e-3, its columns 0 and 1e-4 apart.
+    - The near one builds with the exact one's counts and findings (the degree-1 corners' crease, `Sampled`, in both), a `Recognized` note of 5e-5, and a volume within the side's area times that of the exact one's 500.
+    - It waited (`PcurveFit`) before.
+  - `tp_step::a_wavy_spline_prism_with_its_seam_gets_no_other` (pin, same name): a prism on a closed quintic through 121 points of a wavy outline, its side's seam in the loop.
+    - Built with no findings and no seam added: counts [2, 2, 3, 3, 2] and volume 5 times the cap's area (exact Gauss) to 1e-9.
+    - It already read; the test ports the pin's.
+  - `tp_step::a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads` (from pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`): a tetrahedron with one face a degree-1 spline whose apex side is 2e-4 off its vertex, in a file of 1e-3.
+    - Built, the spline recognised as its plane (one `Recognized` note under 1e-12), counts [4, 6, 4], volume 1000/6 to 1e-9.
+    - It already read; scx recognises the plane instead of making the pole exact (`topology::poles_within` stays partial).
+- **Ledger.** `topology::closed_within` moves to ported (target `scx_step::geom::closed_within`).
+- **Cost.** One pass over the control net per written B-spline surface (box, three lines each way). Where it closes, one net rebuild. Closure proof as before.
+- **Sampled.** None. The bound is the convex-hull bound on the move, exact.
+- **Solidcore bugs.** None.
+## brep port slice 29 as built
+
+`topology::brep::p10::point_from_solution` (partial → ported, `scx_local::project_trim::faces_to_delete`).
+When a face's votes tie and the line through the reference point along the direction misses it, the pin minimises the distance from the face to that line. It uses `shape_curve_solve` over a segment four bounding-sphere radii long, and the side of the point it finds judges the face. scx already took the hit point, and the boundary point of a plane face. It refused other faces with `LineMisses`.
+
+scx now reads the minimum exactly (`nearest_on_face`). Seen along the direction, the line is a point `q` outside the face's image, so the image's nearest point is on its boundary. That boundary is made of edge images and folds, where the surface turns square to the direction. The candidates are the feet of `q` on each edge image, plus the feet on each fold:
+
+- **Cylinder:** the two rulings `o ± r·unit(a × d)`.
+- **Cone:** the two rulings where `D · d = k (Z · d)`. The normal along the ruling at `D` lies along `D − kZ`.
+- **Sphere:** the point of the great circle square to `d` that faces `q`.
+
+A fold foot counts only if it is on the face (`face_contains`). The answer is the least of these distances, which is the global minimum without a search. A cylinder along the direction has no fold. Neither has a cone whose nappe the direction runs inside: its apex is a collapsed edge of any face that holds it.
+
+Tie rule: feet within the coincidence of the least distance decide together. If they agree on a side, or all lie under the curve, that decides the face. If they disagree, the face is `ProjectTrimUnsupported::NearestTies`. The pin answers with whichever foot its search finds, so the result would depend on search order, not on the geometry. Points one behind the other along the direction always agree, because they are seen as one point. None of the new tests reaches a tie.
+
+Torus and NURBS faces stay `LineMisses`. Their folds are not read here.
+
+Tests, in scx-local `tests/project_trim.rs`, each checked against a closed form. Each one refused with `LineMisses` before this slice.
+- `a_wall_the_line_misses_goes_by_its_nearest_fold`: a cylinder cut to its middle; the wall goes by its ruling at `x = -5`. Keeping leaves area 125π; deleting leaves 25π.
+- `a_cone_walls_nearest_fold_point_can_lie_across_the_curve`: a frustum whose nearest ruling foot lies below the curve while the reference is above it, so keeping takes the wall away (one face, 4π).
+- `a_spheres_half_with_no_vote_goes_by_its_silhouette`: a ball cut at its equator. Each reference keeps its own half (50π).
+## blend-corners port slice 8 as built (2026-12-05)
+
+The pin's D prism with curved setbacks (a cylinder r 10 cut flat at x = 4, the chord edge
+rounded r 2 and the arc edge r 3): the far vertex (4, -sqrt 84, 10), where the two rounds turn
+across the sharp flat/cylinder edge, was refused `ViaSetback { Turn(Mitre), NotPlanar }`. It now
+builds (6 faces, solid), its volume within 1e-7 relative of the integrated truth
+`7 D(10,4) + int_7^10 D(10 - w_t(z), 4 - w_c(z)) dz`, `D(R,a)` the disc less its segment.
+
+- **A torus round cut off its axis** (`scx_blend::turn::exact_side_turn`, `Cut::Marched`):
+  the deeper round runs on, cut by the shallower round's side plane. `side_cut` has a closed
+  form only for a cylinder, or a torus whose axis lies in the plane; the torus off its axis was
+  refused. It is now the pin's march of the round and the side face (`corner::side_march`, the
+  pin's `rib_march::between`), sampled, `Owed::SideFaceTurn`; the rail stops where it first
+  meets the side face (`first_meeting`, isolated hits). Pin: `calc_fillet_int_side_face` (the
+  rail and cut met by SMLib intersection, any surface).
+- **The other order for a sliver**: when the marched cut leaves the vertex within reach of the
+  shallow round's side rail end, the order is swapped (the near-ties on the upright arcs).
+- **Cylinder and torus apart** (`corner::mitre`): a cylinder and torus round whose side ends
+  are apart go to `exact_mitre` (and so `exact_side_turn`), not `plane_mitre`, which needs them
+  to close at one point. `exact_turn` also takes a flat shared support whose torus round is cut
+  by the cylinder's side plane.
+
+Tests added: `arc_upright_turn::the_d_prism_chord_and_arc_turn_across_the_upright`,
+`arc_upright_turn::a_torus_cut_off_its_axis_is_marched`. Removed, on purpose:
+`arc_upright_turn::a_torus_cut_off_its_axis_is_refused` (it proved the refusal; the same cases
+now build and are judged against truth).
 ## offset port slice 17 as built (2026-12-05): an empty lens across a neighbour's seam
 
 **Before.** A rim cut across a cylinder's seam made a lens of three edges: the seam's top vertex split the ellipse arc on the cylinder. `scx_offset::lens::lens_of` needed two edges, and `scx_local::delete::lens::close` refused a vertex inside a run (`NeighbourCount { count: 2 }`), so the offset was refused `TopologyChanges`.
@@ -28635,6 +28712,41 @@ by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_to
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
 
+## local-make port slice 24 as built (2026-12-05): corners between free-form runs (PF921)
+
+`scx_paths::sweep_point_path` sweeps a region along a free-form path with corners, where it refused `PathSweepCause::Corner`. A joint is a corner by the exact sweep's one rule, `scx_make::is_smooth_joint`, for the profile's reach (`scx_make::profile_reach`) times its largest scale. The closing join of a closed path stays `Corner { join: last }`.
+
+- **Departure from the pin.** The pin's curve sweep skins the one B-spline through the corner, rounding it (`sweep_scale` has no mitre). Here the walls meet on the corner's mitre, as the exact sweep's do along lines and arcs.
+- **The mitre.** `scx_make::placement_at_corner` (new, the exact sweep's `law` with the corner) places the section half turned and stretched by `Corner::stretch` onto the bisecting plane. `scx_surface::frames::corner_turn` (new, split out of `meet`) gives the corner and its whole and half rotations. The frame chain keeps the arriving and the leaving station at a corner, with the leaving frame turned by the whole rotation; a closed path's closing turn is spread over both.
+- **Runs.** The path is cut at its corners. Each run is lofted as a sheet (`loft_sheet`) from its start or mitre to its next mitre or end. Neighbouring runs share the one mitre section, so their sheets' edges are one.
+- **Ramps.** The mitre moves each profile point along the path from the square section at the corner, affinely in the point. Square stations within `RAMP` (2) times the largest such move are slid the same way, less the farther they are, so each row of the skin reaches the mitre at an even pace. Why 2: a row's slide falls by at most the largest move over `RAMP` times that move, so it changes at most half as fast as the path runs, and every row runs at between half and one and a half times the path's speed. None turns back. With 1 a row could stop where its slide ends; more than 2 only spreads the slide over more stations. Without this a cubic row through an uneven step turns back (the check's `Folds`). On a straight run the slid sections stay on the walls, so the volumes there are exact. A run shorter than its two ends' moves is `Refusal::MitresMeet` (the exact sweep's refusal, the run's first segment as the piece).
+- **Sections.** Each loop is placed in rational form: a circle's NURBS form in the profile plane with its control points carried by the section's affine map. Every section of a loop then shares knots and weights, and the loft pairs images of one profile point (a stretched circle's own ellipse starts its angle elsewhere).
+- **One joining route.** Every loop's sheets of every run, and an open path's two end caps (`scx_make::sheet`, the region scaled by the end scale), are stitched into one solid by `scx_stitch::stitch(Want::Solid)`. The closed route of slice 23 uses it too, so a hole's tube round a closed path is a cavity of the solid, not a Boolean. An open path with no corner keeps the loft and Boolean route. `PathSweepCause::Cap` names a scaled cap region that is not a region.
+- **Mapping.**
+  - `construct::curve_sweep`: partial, corners mitred (a departure). Left: a closed path's closing corner.
+  - `cornered::*`, `smooth_runs`: unchanged (the exact sweep's).
+- **Tests.** `crates/scx-paths/tests/path_sweep.rs`, judged by area times length (a mitre on a profile centred on the path gains on the outer side what it loses on the inner):
+  - `a_corner_between_free_form_runs_is_mitred`: a span, then a line at a right angle. Circle and square to 1e-6, a square with a round hole to 1e-3, each a valid Solid.
+  - `a_closed_path_with_corners_mitres_each`: a 10 by 10 square loop started mid-side with a straight span side. Square to 1e-6, circle to 1e-3.
+  - `a_corner_with_an_end_scale_caps_each_end_at_its_scale`: end scale 1.5 through a corner.
+  - `what_a_free_form_path_refuses_is_named`: the span-then-line corner refusal is gone, replaced by a hairpin whose middle run is shorter than its mitres (`mitres_meet`).
+
+**Sampled.** Unchanged: `Owed::PathSkin`. The slide of the ramped stations on a curved run is part of the skin between stations. **Solidcore bugs.** None new.
+
+## local-make port slice 25 as built (2026-12-05): a closed free-form path closing on a corner (PF921)
+
+`scx_paths::sweep_point_path` sweeps a closed free-form path whose closing join is a corner, where it refused `PathSweepCause::Corner`. That variant is gone: nothing gives it now.
+
+- **The closing corner.** The frame chain ends with the arriving station and a leaving one, its frame turned by the corner's whole rotation onto the start's tangent. The closing turn is then spread over the path as a smooth closed path's is (`spread_closing`). The closing mitre (`placement_at_corner` at the end) ends the last run and starts the first, in place of the square start section. The first run's ramp slides towards it as any mitre's.
+- **The check.** The profile placed by the laws at the start and at the end (the leaving station) must agree within the zone, or it is `Refusal::ClosedTurned`, as for a smooth closed path.
+- **Mapping.** `construct::curve_sweep`: ported. Rails stay with `create_curve_sweep` (partial).
+- **Tests** (`crates/scx-paths/tests/path_sweep.rs`): `a_closed_path_closing_on_a_corner_mitres_there`.
+  - Up a line, then a span over and back, arriving square to it: circle and square to 1e-6, each a valid Solid. A twist law of 0.3 rad is `closed_turned`.
+  - A 10 by 10 square loop started at a corner: square to 1e-6.
+  - `what_a_free_form_path_refuses_is_named` loses its closing-corner refusal.
+- **Found, not fixed.** A free-form span that bends tighter than the profile's reach folds its walls. A tighter version of the test's loop does this with a 0.5 profile; the check reports `Folds` and the mass integration fails. Neither the free-form route nor the pin refuses a fold from curvature; left for a follow-up row.
+
+**Sampled.** Unchanged: `Owed::PathSkin`. **Solidcore bugs.** None new.
 ## bodyq port slice 15 as built (2026-12-05): the washer's exact truth and the sampled seam reading
 
 **Washer truth (#13685).** BR27 ported the pin's tube certificate (`tangent_edge::{tube_regularity, tube_run, tube_bounds}` as `scx_bodyq::tube::tube_regularity`) and added the washer outset to scx-offset `tests/offset_round.rs`, with volumes recorded from scx. This slice replaces those constants with the exact volume (`washer_outset`). Within `d` of a solid of revolution is, in each half-plane through the axis, within `d` of the section or its mirror. The section is convex, so its dilation is the section, a rectangle per edge and a sector per vertex. Below `sqrt(2)` only the ridge's sector crosses the axis, and the mirror of the crossing part lies inside it, so Pappus over the dilation less the crossing segment is exact. scx is within 2.1e-15 (relative) of it at 0.75, 1.1, 1.25 and 1.3.
@@ -28728,3 +28840,12 @@ Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
 
 - sampled: none new.
 - solidcore bugs: none.
+## make-primitives port slice 2 as built (12-05)
+
+The first half of the staged taper (coordinator ruling 12-05): `scx_planar::Offset::past`, the regions an offset's section becomes at its first event when walls meet and the section goes on. No taper change yet. The stage loop, the writer and the taper's tests are slice 3, which also marks the `p2::taper::surface_intersection_method` row replaced.
+- At the event height (TA1's event, not a second finder), every moved piece is taken as `piece_at` gives it. A piece within the resolution of its start (a wall's length vanishing, an arc's radius reaching 0) is left out. The rest go through the planar arrangement `boolean` uses (`directed_regions`, new in boolean.rs): atoms, certified cuts with touches decided, groups, selection of what has material on one side only, tracing and regions. A stretch where two pieces run along each other in opposite directions has material on neither side and is dropped, so a closing neck goes. Every event within the resolution of the first is taken at once.
+- Each segment of the result names the moved pieces it lies on (`Above::sources`, `PlanRef` into `Offset::plan`). Pieces on one line that the event joins (a dumbbell bulb's side once the neck is gone) are one segment with both pieces, so the next stage carries each wall on the surface it had below.
+- Unsupported (typed `PastError`): a loop pinched at a point (a disc hole touching the outer side), which no `Region` holds, and a corner parting (`Apart`). A hole meeting its outer loop along a stretch opens into it and is built.
+- Departure from the pin: the pin answers a wall collision with ruled surfaces of the untrimmed offsets, merged and united (`surface_intersection_method`). scx continues from the exact section above the event. It is recorded here and in the slice 3 row.
+
+Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishing, a V notch's tip splitting the base, the dumbbell neck dropped with joined sides, an arc reaching 0, four arcs at once, a hole opening into the outer loop, and refusals (closes, no event, apart, pinch). The pin has no test of this path to port. Sampled: none. Solidcore bugs: none. Cost: a new entry point only; `offset_within` keeps the region's resolution (one copy), and no existing path calls `past`.

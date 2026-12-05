@@ -40,12 +40,17 @@ use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
 use crate::region::Region;
 use crate::segment::Segment;
+
+mod past;
+
+pub use past::{Above, PastError, PlanRef};
 
 /// The draft: an angle from the vertical, positive inward (the region narrows as it
 /// rises), negative outward. Only `|angle| < 90°` is a draft.
@@ -329,6 +334,7 @@ impl core::error::Error for OffsetError {}
 pub struct Offset {
     slope: f64,
     tol: f64,
+    res: Resolution,
     scale: f64,
     rings: Vec<Ring>,
     pieces: Vec<Piece>,
@@ -364,6 +370,7 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
     let mut o = Offset {
         slope: draft.slope(),
         tol,
+        res: region.resolution(),
         scale: scale.max(tol),
         rings: Vec::new(),
         pieces: Vec::new(),
