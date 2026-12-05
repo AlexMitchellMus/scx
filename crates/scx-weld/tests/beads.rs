@@ -1419,6 +1419,30 @@ fn a_bead_body_runs_round_a_tube_joint() {
     );
 }
 
+/// A crown too large for the tee names the lower end of its bound enclosed over the whole
+/// joint (the pin's `bound_over`), and a bead at it builds: concave and convex, legs 4. The
+/// pin's `the_bound_enclosed_over_a_joint_is_below_the_bound_at_every_parameter` (its tee),
+/// through the refusal; its check against the bound at 2001 parameters reads the foot blend's
+/// own bound, which scx does not expose, and the rod's case is `bead`'s
+/// `rod_bead_sagitta_past_its_bound_names_the_fit`.
+#[test]
+fn a_crown_too_large_for_a_tee_names_the_bound_enclosed_over_it() {
+    let (part, es) = branch_on_main();
+    let js: Vec<Joint> = es.iter().map(|&e| joint(e, 4.0, 4.0)).collect();
+    for crown in [Crown::Concave as fn(Length) -> Crown, Crown::Convex] {
+        let err = run_welds(&part, &js, crown(mm(5.0))).unwrap_err();
+        let fit = err
+            .largest_sagitta(mm(1e-5))
+            .unwrap_or_else(|| panic!("{err:?}"))
+            .mm();
+        assert!(fit > 0.0 && fit < 5.0, "{fit}");
+        let welds =
+            run_welds(&part, &js, crown(mm(fit))).unwrap_or_else(|e| panic!("{fit}: {e:?}"));
+        assert_eq!(welds.len(), 1);
+        println!("tee fit {fit}");
+    }
+}
+
 /// The joint's three edges at `leg` along the main tube's face (`main`) or the branch's.
 fn tee_welds(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Result<Vec<Weld>, BeadsError> {
     run_welds(part, &tee_joints(part, es, main, leg), Crown::Flat)

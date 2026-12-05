@@ -29,7 +29,8 @@
 //! vertices. It sizes the continuation and nothing else: every section the replacement
 //! cuts on the continued surface is certified over the domain it has, and an edge or
 //! vertex that runs past it is the gap refusal. A short margin costs a refusal, never a
-//! wrong body (as `PT80`'s offset margin, 04 12-02), so no `Basis` is recorded.
+//! wrong body (as `PT80`'s offset margin, 04 12-02). The margin's basis is
+//! [`MARGIN_BASIS`](scx_surface::MARGIN_BASIS), owed `ReachSampled`: no entity records it.
 //! Beyond `f`'s domain its surface is read through its inversion (the foot at the boundary
 //! and its tangent plane): first order past the patch, the continuation's second ask
 //! ([`extend_by_margin`]) covering rows that narrow.
