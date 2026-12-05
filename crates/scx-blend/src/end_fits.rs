@@ -18,7 +18,9 @@
 //! face meets the rib where it meets that surface: [`scx_surface::intersect_curve`] answers
 //! it, certified, with no sampling. An edge that crosses the rib, touches it, has a vertex on
 //! it or runs along it is each a contact, where the trimmed face would lie on an edge it does
-//! not share. A contact within the reach of the rib's own ends is the end's, not one.
+//! not share. A contact within the reach of the rib's own ends is the end's, not one; so is
+//! one within the reach of a turned-back end's `W` ([`crate::turned_back`]), which stays a
+//! vertex of the end on its cap edge (row `PF1117`).
 //!
 //! **Not asked.** An edge of the end face that is a support's too: the blend meets a support
 //! only along its rail, so such an edge meets the rib at its ends, and a rail that leaves its
@@ -71,7 +73,7 @@ pub(crate) fn overflow(
 ) -> Result<Option<Overflow>, InsertError> {
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
-            for end in blend.ends() {
+            for (k, end) in blend.ends().iter().enumerate() {
                 let (vertex, cuts) = match end {
                     FaceEnd::Cut { vertex, face, rib } => (*vertex, vec![(*face, rib)]),
                     FaceEnd::Cuts {
@@ -101,9 +103,21 @@ pub(crate) fn overflow(
                     if near.is_empty() && face.loops().len() < 2 {
                         continue;
                     }
-                    let Some(at) = At::new(body, blend, rib, along, v.point(), reach, res) else {
+                    // a turned-back end (`crate::turned_back`) keeps its side edge's far vertex
+                    // `W` on the cap edge, so an edge of the end face ending there meets the
+                    // rib at the end's own vertex (row `PF1117`)
+                    let w = blend
+                        .turned
+                        .get(k)
+                        .copied()
+                        .flatten()
+                        .and_then(|tb| body.vertex(tb.far))
+                        .map(scx_brep::Vertex::point);
+                    let Some(mut at) = At::new(body, blend, rib, along, v.point(), reach, res)
+                    else {
                         continue;
                     };
+                    at.own = w;
                     let met = at.leaves(near, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
@@ -182,6 +196,8 @@ struct At<'a> {
     surface: &'a Surface,
     rib: &'a Rib,
     ends: [Point3; 2],
+    /// A turned-back end's `W`, a vertex of the end too.
+    own: Option<Point3>,
     /// The box of the rib, grown by the reach.
     along: Extent3d,
     /// The box of the rib's pcurve on the blend, padded.
@@ -210,6 +226,7 @@ impl<'a> At<'a> {
             surface: blend.surface(),
             rib,
             ends: [o.min(), o.max()].map(|t| rib.curve().point(t)),
+            own: None,
             along,
             on_blend: padded(&Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)?)?,
             vertex,
@@ -404,9 +421,13 @@ impl<'a> At<'a> {
         Ok(none)
     }
 
-    /// Whether `p` is on the rib, clear of its ends.
+    /// Whether `p` is on the rib, clear of its ends (and of a turned-back end's `W`).
     fn inside(&self, p: Point3, share: &mut Budget, stop: &Stop) -> Result<bool, Unsettled> {
-        Ok(self.ends.iter().all(|e| (*e - p).length() > self.reach)
+        Ok(self
+            .ends
+            .iter()
+            .chain(&self.own)
+            .all(|e| (*e - p).length() > self.reach)
             && near(
                 self.rib.curve(),
                 &self.rib.over(),

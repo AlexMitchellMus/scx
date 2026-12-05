@@ -2929,14 +2929,14 @@ fn worst(span: &RailSpan) -> f64 {
 /// Where a constant round's ball is wider than one of its faces by the face's definition,
 /// that face, the ball's radius and the face's radius, the lesser where both are (the pin's
 /// `ball_wider_than_a_face_along_the_edge`, `narrower_than_the_ball_by_definition` and
-/// `BlendQuadric::narrower_than_a_ball`): a sphere, or a torus by its tube, with the ball's
-/// centre (from the foot at `seeds`, along the normal on the support's side) past its centre
-/// or its tube's circle by more than the tolerance. Such a face curves toward the ball by one
-/// over its radius at every point, so no ball of that radius touches it without cutting into
-/// it, and one of a radius below the face's fits. `None` for any other face or size, for a
-/// ball on the outer side, and for one no wider than the face (as wide collapses its offset,
-/// judged elsewhere). The pin reads a surface of revolution that is a sphere or a torus too;
-/// here a procedural face is not judged.
+/// `BlendQuadric::narrower_than_a_ball`): a sphere, a cylinder, or a torus by its tube, or a
+/// revolution that is one by its definition ([`round_of`]), with the ball's centre (from the
+/// foot at `seeds`, along the normal on the support's side) past its centre, its axis or its
+/// tube's circle by more than the tolerance. Such a face curves toward the ball by one over
+/// its radius at every point, so no ball of that radius touches it without cutting into it,
+/// and one of a radius below the face's fits. `None` for any other face or size, for a ball
+/// on the outer side, and for one no wider than the face (as wide collapses its offset,
+/// judged elsewhere).
 fn wider_than_a_face(
     tracer: &Tracer<'_>,
     faces: [FaceId; 2],
@@ -2956,21 +2956,8 @@ fn wider_than_a_face(
         };
         let p = surface.point(uv);
         let off = n.as_vec() * (s.side().sign() * r);
-        // the face's centre (a sphere's, or the nearest point of a torus's tube circle) and
-        // its radius
-        let (centre, radius) = match surface {
-            Surface::Sphere(x) => (x.frame().origin(), x.radius().mm()),
-            Surface::Torus(x) => {
-                let f = x.frame();
-                let d = p - f.origin();
-                let flat = d - f.z().as_vec() * d.dot(f.z().as_vec());
-                let rho = flat.length();
-                if !(rho > 0.0) {
-                    continue;
-                }
-                (f.origin() + flat * (x.major().mm() / rho), x.minor().mm())
-            }
-            _ => continue,
+        let Some((centre, radius)) = round_of(surface, p, tracer.tol) else {
+            continue;
         };
         let to = centre - p;
         let gap = to.length();
@@ -2984,6 +2971,82 @@ fn wider_than_a_face(
         }
     }
     least
+}
+
+/// The centre nearest `p` and the radius of a face that curves by one over its radius across
+/// it at every point, read from its definition (the pin's `BlendQuadric` kinds `Sphere`,
+/// `Cylinder` and `Torus`, which `narrower_than_a_ball` judges): a sphere's centre, a
+/// cylinder's axis point nearest `p`, the point of a torus's tube circle nearest `p` with its
+/// tube radius. A procedural revolution is read as the one it is by its definition (the pin
+/// reads a surface of revolution through the recognisers of its net): a circle in a plane
+/// through the axis revolved is the sphere of its radius about its centre where that centre
+/// is on the axis, else the torus; a line along the axis revolved is the cylinder. Each test
+/// is to `tol`: the generator within `tol` of that circle or line over its range, so the
+/// revolution is within about `tol` of the quadric. `None` for any other surface, and for
+/// `p` on a cylinder's axis or a torus's.
+fn round_of(surface: &Surface, p: Point3, tol: f64) -> Option<(Point3, f64)> {
+    // the point of the circle about the line through `o` along the unit `z`, of radius
+    // `big`, nearest `p`
+    let on_circle = |o: Point3, z: Vec3, big: f64| {
+        let d = p - o;
+        let flat = d - z * d.dot(z);
+        let rho = flat.length();
+        (rho > 0.0).then(|| o + flat * (big / rho))
+    };
+    let on_axis = |o: Point3, z: Vec3| o + z * (p - o).dot(z);
+    match surface {
+        Surface::Sphere(x) => Some((x.frame().origin(), x.radius().mm())),
+        Surface::Cylinder(x) => {
+            let f = x.frame();
+            Some((on_axis(f.origin(), f.z().as_vec()), x.radius().mm()))
+        }
+        Surface::Torus(x) => {
+            let f = x.frame();
+            let at = on_circle(f.origin(), f.z().as_vec(), x.major().mm())?;
+            Some((at, x.minor().mm()))
+        }
+        Surface::Procedural(s) => {
+            let Definition::Revolution(rev) = s.definition() else {
+                return None;
+            };
+            let (o, z) = (rev.origin(), rev.axis().as_vec());
+            match rev.generator() {
+                scx_surface::Generator::Line { origin, direction } => {
+                    // along the axis over the range: a cylinder
+                    let across = direction.cross(z).length() * rev.range().length();
+                    let radial = origin - on_axis(o, z);
+                    let off = radial - z * radial.dot(z);
+                    let big = off.length();
+                    (across <= tol && big > tol).then(|| (on_axis(o, z), big))
+                }
+                scx_surface::Generator::Conic { origin: c, a, b } => {
+                    // a circle: square semi-diameters of one length
+                    let small = a.length();
+                    let normal = a.cross(b);
+                    let nl = normal.length();
+                    if !((a.length() - b.length()).abs() <= tol
+                        && a.dot(b).abs() <= tol * small
+                        && nl > 0.0)
+                    {
+                        return None;
+                    }
+                    // in a plane through the axis
+                    let n = normal * (1.0 / nl);
+                    if !(n.dot(z).abs() * small <= tol && (c - o).dot(n).abs() <= tol) {
+                        return None;
+                    }
+                    let centre = o + z * (c - o).dot(z);
+                    let big = (c - centre).length();
+                    if big <= tol {
+                        return Some((centre, small));
+                    }
+                    Some((on_circle(centre, z, big)?, small))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The largest principal curvature of `surface` at `uv` toward `to` (positive where the
@@ -4817,6 +4880,58 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
+    /// analytic kinds are ([`round_of`], the pin's `narrower_than_the_ball_by_definition`
+    /// over a surface of revolution); a tilted circle or a slanted line is no such face.
+    #[test]
+    fn a_revolution_is_read_as_its_sphere_torus_or_cylinder() {
+        use scx_curve::{Circle, Line};
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::{Procedural, Revolution};
+        let tol = 1e-7;
+        let rev = |g: Curve, range: Extent1d| {
+            let r = Revolution::new(&g, range, Point3::ORIGIN, Vec3::Z).unwrap();
+            Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+        };
+        let circle = |o: Point3, r: f64, normal: Vec3| {
+            let f = Frame::new(o, normal, Vec3::Z.cross(normal)).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let half =
+            Extent1d::new(-0.5 * core::f64::consts::PI, 0.5 * core::f64::consts::PI).unwrap();
+        let p = Point3::new(1.0, 2.0, 0.5);
+        let near = |a: Point3, b: Point3| (a - b).length() <= 1e-12;
+        // a circle about a point on the axis: the sphere
+        let s = rev(circle(Point3::new(0.0, 0.0, 1.0), 2.0, -Vec3::Y), half);
+        let (c, r) = round_of(&s, p, tol).unwrap();
+        assert!(
+            near(c, Point3::new(0.0, 0.0, 1.0)) && (r - 2.0).abs() <= 1e-12,
+            "{c:?} {r}"
+        );
+        // off the axis: the torus, its tube circle's point nearest p
+        let t = rev(circle(Point3::new(5.0, 0.0, 0.0), 1.5, -Vec3::Y), half);
+        let (c, r) = round_of(&t, p, tol).unwrap();
+        let k = 5.0 / 5.0_f64.sqrt();
+        let want = Point3::new(k, 2.0 * k, 0.0);
+        assert!(near(c, want) && (r - 1.5).abs() <= 1e-12, "{c:?} {r}");
+        // a circle tilted out of the axis's plane is not a torus
+        let tilted = Vec3::new(0.1, -1.0, 0.0);
+        let u = rev(circle(Point3::new(5.0, 0.0, 0.0), 1.5, tilted), half);
+        assert!(round_of(&u, p, tol).is_none());
+        // a line along the axis: the cylinder, its axis point nearest p
+        let along = Curve::Line(Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::Z).unwrap());
+        let cy = rev(along, Extent1d::new(0.0, 4.0).unwrap());
+        let (c, r) = round_of(&cy, p, tol).unwrap();
+        assert!(
+            near(c, Point3::new(0.0, 0.0, 0.5)) && (r - 3.0).abs() <= 1e-12,
+            "{c:?} {r}"
+        );
+        // a slanted line is a cone, not judged
+        let slant =
+            Curve::Line(Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::new(0.2, 0.0, 1.0)).unwrap());
+        assert!(round_of(&rev(slant, Extent1d::new(0.0, 4.0).unwrap()), p, tol).is_none());
+    }
 
     /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
     /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic

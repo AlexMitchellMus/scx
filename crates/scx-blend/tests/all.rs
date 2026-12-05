@@ -110,6 +110,8 @@ mod run_on;
 mod run_out;
 mod seam_band;
 mod seam_neighbour;
+mod seam_spline;
+mod section_ends;
 mod separate_ends;
 mod setback;
 mod setback_fill;

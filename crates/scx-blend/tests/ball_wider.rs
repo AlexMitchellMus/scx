@@ -167,3 +167,33 @@ fn a_ball_wider_than_a_trough_s_tube_is_refused_naming_the_tube() {
     assert!((offset - 2.5).abs() <= 1e-12, "{offset}");
     assert!((fits - 2.0).abs() <= 1e-12, "{fits}");
 }
+
+/// A plate (top at z = 0) with a blind bore of radius `big` about the z axis, its floor at
+/// z = -2: the floor meets the bore's wall in a concave circle of radius `big`.
+fn bore(big: f64) -> (Brep, EdgeId) {
+    let plate = block([-10.0, -10.0, -8.0], [20.0, 20.0, 8.0]);
+    let hole = scx_make::cylinder(
+        &frame([0.0, 0.0, -2.0]),
+        mm(big),
+        mm(3.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = op(&plate, &hole, BooleanOp::Subtract);
+    let e = edge_at(&b, [0.0, big, -2.0]);
+    (b, e)
+}
+
+/// A cylinder is judged as the pin judges it (its `Cone` kind, `BlendQuadric`'s `Cylinder`):
+/// a ball wider than the bore it rolls inside is refused naming the bore's radius.
+#[test]
+fn a_ball_wider_than_a_bore_is_refused_naming_the_bore_s_radius() {
+    let (b, e) = bore(3.0);
+    assert!(run(&b, e, 1.0).is_ok());
+    for r in [3.5, 5.0] {
+        let (offset, fits) = too_tight(run(&b, e, r));
+        assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
+        assert!((fits - 3.0).abs() <= 1e-12, "{r}: {fits}");
+    }
+}
