@@ -28,6 +28,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
+- [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
 - [`blend-separate-ends-turned-fit-short`](#blend-separate-ends-turned-fit-short): two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.
@@ -625,6 +626,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 28077.256661176911 with 9 faces, the step and its fill alone: the boss is gone. A hole of the same footprint under the fill is filled in, with the same volume.
 - scx: keeps the boss (`R0` ∪ (`B` ∩ `C`)), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_boss_in_a_concave_round_s_band_stands_through_it`). The hole under the fill keeps scx's refusal (`Consumed`): it has no one answer (a closed cavity, or filled).
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
+- Seen: current pin.
+
+### `round-end-past-step-gains-volume`
+
+**A round whose end meets a notched step comes out bigger than the body it rounds.**
+
+- Input: a block 40 x 20 x 10 less a step from x = 20 to 41, y = -1 to `a` and z = 10 - `b` to 11, with (`a`, `b`) = (1, 2) or (2, 1). The front top edge (y = 0, z = 10, x from 0 to 20) is rounded at radius 1.5 and ends on the step's wall x = 20.
+- Truth: a convex round only removes material, so the result is at most the block's 7960. The round's section sits inside the block over its whole 20 length, so the result is 7960 - 20 (1 - pi/4) 1.5^2 = 7950.342917 (closed form).
+- solidcore: builds 7980.685835 for (1, 2) and 7970.342917 for (2, 1), 20.7 and 10.3 above the unrounded block. At radius 2.5 and 3, where both rails run past the step's side edges, it also builds (7946.35 / 7922.74 and 7953.17 / 7941.37), and those were not checked.
+- Cause: not found.
+- scx: 7950.342917352886 at radius 1.5 for both, Solid. At 2.5 and 3 it refuses `PastSideEdge` with the least fit, 1.
+- Evidence: `crates/scx-blend/tests/run_out.rs::both_rails_past_their_side_edges_name_the_least_fit`; research 88, "blend-corner-ends port slice 4 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections

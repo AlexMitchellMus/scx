@@ -1651,7 +1651,15 @@ fn ready(
             {
                 let refused = GeomError::RunOut { edge: e, face: f };
                 return Err(
-                    match end_fit(body, run, (e, k, f, v), t_v, |_| Ok(true), budget, stop) {
+                    match end_fit(
+                        body,
+                        run,
+                        (e, k, f, v),
+                        (t_v, end),
+                        |_| Ok(true),
+                        budget,
+                        stop,
+                    ) {
                         Ok(found) => found.unwrap_or(refused),
                         Err(m) => fit_missed(m, refused),
                     },
@@ -1696,6 +1704,7 @@ fn ready(
                     body,
                     run,
                     (e, k, f, v),
+                    end,
                     [t_v, *reached, inner],
                     m,
                     budget,
@@ -1734,7 +1743,7 @@ fn ready(
                         Err(
                             // a crest's rail turned back short of its side edge: the pin's
                             // edges failing, its vertices found
-                            match end_fit(body, run, at, t_v, |_| Ok(true), budget, stop) {
+                            match end_fit(body, run, at, (t_v, end), |_| Ok(true), budget, stop) {
                                 Ok(found) => found.unwrap_or(refused),
                                 Err(m) => fit_missed(m, refused),
                             },
@@ -4994,6 +5003,7 @@ fn missed_end(
     body: &Brep,
     run: &Run,
     at: (EdgeId, usize, FaceId, VertexId),
+    end: usize,
     trace: [f64; 3],
     m: crate::runout::Missed,
     budget: &mut Budget,
@@ -5019,7 +5029,7 @@ fn missed_end(
             Ok(true)
         }
     };
-    let judged = end_fit(body, run, at, t_v, meets, budget, stop);
+    let judged = end_fit(body, run, at, (t_v, end), meets, budget, stop);
     match judged {
         Ok(found) => found.unwrap_or(refused),
         Err(m) => fit_missed(m, refused),
@@ -5045,11 +5055,16 @@ fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
 /// the largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); where it does
 /// (the pin's edges failing), the radius whose rail reaches the side edge's far end
 /// ([`GeomError::PastSideEdge`]), then that largest round. `None` where neither fits.
+///
+/// The side-edge radius is the least over both rails (the pin's `fit_of_end_past_side_edges`,
+/// which sizes the round before it is built): the other rail's counts where it also runs out
+/// at this end (end `end`, at spine parameter `t_v`) past its side edge's far end. A rail that
+/// runs on or rolls on past its side edge instead is not sized, as the pin skips it.
 fn end_fit(
     body: &Brep,
     run: &Run,
     (e, k, f, v): (EdgeId, usize, FaceId, VertexId),
-    t_v: f64,
+    (t_v, end): (f64, usize),
     meets: impl FnOnce(&mut Budget) -> Result<bool, crate::runout::Missed>,
     budget: &mut Budget,
     stop: &Stop,
@@ -5073,6 +5088,18 @@ fn end_fit(
     if let Some(fits) = crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)?
         && meets(budget)?
     {
+        let other = 1 - k;
+        let runs_out = run
+            .ends()
+            .get(other)
+            .and_then(|r| r.get(end))
+            .is_some_and(|x| matches!(x, TraceEnd::RunsOut { .. }));
+        let fits = if runs_out {
+            crate::runout::past_side_fit(body, run, other, f, v, t_v, tol, budget, stop)?
+                .map_or(fits, |o| o.min(fits))
+        } else {
+            fits
+        };
         return Ok(Some(GeomError::PastSideEdge {
             edge: e,
             face: f,

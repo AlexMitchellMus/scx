@@ -392,3 +392,62 @@ fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
     let got = vol(&body) - vol(&out);
     assert!((got - want).abs() <= 1e-9 * vol(&body), "{got} vs {want}");
 }
+
+/// A block 40 x 20 x 10 with a step notched out of its front top edge past `x = 20`, `a`
+/// deep and `b` high: the round in the front top edge ends on the step's wall `x = 20`,
+/// where its top rail's side edge is `a` long and its front rail's is `b` long. Past both
+/// (radius 2.5 and 3 against `a`, `b` of 1 and 2) both rails run out past their side
+/// edges' far ends, and the refusal names the least radius at which a rail reaches one,
+/// `min(a, b)`, whichever rail is traced first (the pin's `fit_of_end_past_side_edges`).
+#[test]
+fn both_rails_past_their_side_edges_name_the_least_fit() {
+    for (a, b) in [(1.0, 2.0), (2.0, 1.0)] {
+        let block = extrude(rect(40.0, 20.0), 0.0, 10.0);
+        let cut = extrude(
+            poly(&[(20.0, -1.0), (41.0, -1.0), (41.0, a), (20.0, a)]),
+            10.0 - b,
+            11.0,
+        );
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&block, &cut, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let e = edge_at(&body, p(10.0, 0.0, 10.0));
+        for r in [2.5, 3.0] {
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let got = run(&body, &[ask]);
+            let Err(InsertError::Geom {
+                cause: GeomError::PastSideEdge { fits, .. },
+                ..
+            }) = got
+            else {
+                panic!("a {a} b {b} r {r}: {:?}", got.err());
+            };
+            assert!(
+                (fits - a.min(b)).abs() <= 1e-6,
+                "a {a} b {b} r {r}: fits {fits}"
+            );
+        }
+        // at 1.5 one rail ends on its side edge and the round is the straight one, its
+        // section swept 20 along the edge (the pin builds more than the block:
+        // `bug:round-end-past-step-gains-volume`)
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(1.5)),
+            section: Section::Circle,
+        };
+        let out = twice(&body, &[ask]);
+        let want = 20.0 * (1.0 - FRAC_PI_4) * 1.5 * 1.5;
+        let got = vol(&body) - vol(&out);
+        assert!(
+            (got - want).abs() <= 1e-9 * vol(&body),
+            "a {a} b {b}: {got} vs {want}"
+        );
+    }
+}

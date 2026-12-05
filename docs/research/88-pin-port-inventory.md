@@ -29838,6 +29838,26 @@ The row stays partial. On a body with a curved face, a split face is still refus
 **Tests.** Added the two above. Removed: none.
 
 **Sampled.** `ReachSampled` (new kind; `MARGIN_BASIS`). **Solidcore bugs.** None.
+## blend-corner-ends port slice 4 as built (2026-12-05): both rails past their side edges name the least fit
+
+**Before.** A run-out End whose rail runs past its side edge's far end is refused `PastSideEdge`, naming the radius at which that rail reaches the far end (`runout::past_side_fit`, the pin's `radius_reaching_side_edge_end`). Where both rails run past, scx named the fit of whichever rail it traced first.
+
+**The pin.** `fit_of_end_past_side_edges` takes the least fit over both side edges. It skips a rail that runs on past its side edge (`end_face_runs_on_past_side_edge`) or rolls on (`rail_rolls_on_past_side_edge`). The executive notes it as the refusal's fit when it is below the fit already found (`p3`, after `creation_end_fit_past_side_edges`).
+
+**Built.** `geom::end_fit` now takes the End's index with its spine parameter. When rail `k` runs past, the other rail's `past_side_fit` counts too if that rail also runs out at the same end, and the refusal names the smaller of the two. A rail that runs on or rolls on past is not a run-out trace end, so it is not sized, as in the pin.
+
+**Test.** `run_out.rs` `both_rails_past_their_side_edges_name_the_least_fit`: a block 40 x 20 x 10 with a step notched out past `x = 20`, `a` deep and `b` high, rounding the front top edge.
+- At r 2.5 and 3, with `(a, b)` of `(1, 2)` and `(2, 1)`, the refusal is `PastSideEdge` with fit `min(a, b)` = 1. Before this slice the `(2, 1)` order named 2.
+- At r 1.5 the round builds Solid, and its volume is the straight round's closed form, `20 (1 - pi/4) r^2` removed.
+
+**The pin on the same bodies.** It builds all six (no refusal), and at r 1.5 its volumes exceed the unrounded block (7960): 7980.685835 for `(1, 2)` and 7970.342917 for `(2, 1)`. A convex round only removes material, so those builds are wrong (`bug:round-end-past-step-gains-volume`). At r 2.5 and 3 it builds 7946.35 / 7922.74 and 7953.17 / 7941.37, which were not checked for validity. scx refuses there (the rails run past the step's edges onto the faces beyond). This is a result gap where the pin is not a usable truth, so the test asserts scx's closed form and refusal.
+
+**Cost.** None on the corpus: `end_fit` runs only on the refusal path, and one more `past_side_fit` (one foot and one section) runs only when both rails run out.
+
+**Mapping.**
+- `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
+- `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
+
 ## blend-corner-ends port slice 2 as built (2026-12-05): a rail stopped on a real edge past its side edge (PF1095)
 
 **Before.** The #2358 boss tilted 40 degrees, seam at 125.13, has its wall split by a real edge at 120 and 240 degrees (the pin's `wall_split`). Past r120 - 1e-5 = 0.583942733779 the wall's rail stops on the split's edge (`TraceEnd::Boundary`, no leave), past the side edge's far end. `runout::shape` took only rails that leave onto the end face or run out, so the End had no route and was refused as `Corner End(RunsOut)`. The pin refuses it as `OverflowsSideEdge` naming 0.583942733779: it does not continue a side edge across a real edge (63c7962).
