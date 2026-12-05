@@ -25297,6 +25297,24 @@ No tests were removed.
 
 **Solidcore bugs.** None.
 
+## offset port slice 9 as built (2026-12-05): a moved plane that lands on a face that stays
+
+**Scope.** The pin's `offset_faces::on_target` and `OffsetFacesExecutive::join_across_closed_walls`, the end of `OffsetFaces` step 4. After the local operation, the pin finds the faces lying on the new surfaces by nine points against the targets (`on_target`). Where a moved face meets a face that stayed on one surface, because the wall between them closed to nothing, the pin removes the edges between them so that one face is left on the plane. scx's passes (slice 5) left this case alone: a floor raised exactly to the top of its step, or a pocket's floor raised to the top, was refused `TopologyChanges`.
+
+**Built.** `scx_offset::passes::landing` runs after the closing events. It applies where every moved plane has a face beside it that closes at the distance itself, within the tolerances, against a face that stays in the moved plane there (`closes_at`'s `meets_staying`). The pin's result there is the face that stays, extended over the moved face's place to its neighbours, which are extended to meet it. That is the body with the moved planes and the faces closing at the distance deleted (`scx_local::delete_faces`). `squeezed` now returns `Squeezed::Landed` for that body, and `join::extend_resolved` gates it and returns it without a move. Where any moved plane meets no face that stays, the route is unchanged. The faces on the new planes need no search in scx: they are the asked faces, known by construction. So `on_target` is replaced, and the pin's `NoEffect` refusal cannot arise.
+
+**Tests.** Both are new in `offset_passes.rs`. Both were refused `TopologyChanges` before.
+- `a_floor_raised_to_the_top_closes_the_wall_and_joins_the_top`: the chamfered step's floor is raised 6, for chamfers of 1 and 2. The chamfer closes first and the wall closes at 6. Checks: volume to closed form, Solid, one face on y = 10, and 7 faces.
+- `a_pocket_floor_raised_to_the_top_fills_the_pocket`: a block's pocket floor is raised by the pocket's depth. Checks: the block less its hole, Solid, one face on the top plane, and 7 faces.
+
+The pin's unit tests of `on_target` itself (`a_net_that_meets_an_offset_at_nine_points_only_is_not_on_it`, `a_face_past_its_target_planes_extent_lies_on_it`, `a_move_onto_the_offset_surface_lies_on_it`) test the search that scx does not need. None was ported.
+
+**Ledger.**
+- `on_target` is replaced by `passes::landing`.
+- `join_across_closed_walls` is now ported, to `passes::landing`. It was wrongly marked ported to `blends::follow`.
+- `move_faces` is now ported, to `passes::squeezed`. It too was wrongly marked ported to `blends::follow`.
+
+**Cost.** One extra `closes_at` for each neighbour of each moved plane, on the body after the events. This happens only where the passes read events at all: every ask is a plane at one distance and the body is outside the winding route. A landing then costs one face deletion and the gate, in place of the move.
 ## brep port slice 20 as built (2026-12-05): the Boolean's touching-solid cleanups mapped
 
 Docs only, 3 `brep::p3` keys. These are the fork's cleanups after a Boolean, which scx does not need.
