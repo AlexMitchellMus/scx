@@ -34399,6 +34399,34 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 **Cost.** Tests only; no op or case cost.
 
 Sampled: none. Solidcore bugs: none.
+
+## fillet-corner5 port slice 1 as built (12-05): the pin's End-at-a-smooth-vertex crease tests (#15437, #17715)
+
+**What.** This slice is tests and ledger only. It ports the pin's End at a smooth vertex tests from `issue_2656_blend_regressions.rs` `crease_end` (tangency-labs/solidcraft#15437) and from `blend.rs` (#17715) into `crates/scx-blend/tests/smooth_end_crease.rs`. The bodies are rebuilt with the testkit's extrude and block, scx_make's revolve and scx_boolean, to the pin tests' closed forms:
+- `a_round_ending_at_a_shallow_crease_is_capped_through_it`: square side, 1e-9.
+- `a_round_ending_at_a_crease_beside_a_drafted_side_is_capped_through_the_crease`: 3 degree draft, 1e-9. This duplicates `overflow::a_round_ending_at_a_shallow_crease_ends_on_the_plane_through_it`, which swaps y and z; both are kept, since this one is the pin's own body.
+- `a_round_ending_at_a_wall_crease_under_a_drafted_top_is_capped_through_it`: 1e-6.
+- `a_cap_turned_through_a_skewed_crease_beside_a_leaning_side_is_the_prism` and `..._beside_a_side_leaning_away_is_the_prism`: 1e-7.
+
+All five build in scx at the pin's tolerances, and each passes the solid check and the contract. `corner::smooth_cap` (`cap_by` with `CapOn::Held`) and `corner::held` (the pin's `end_cap` with `is_crease_at`) give the same caps as the pin.
+
+**#17715 (PF1160).** The pin's `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds` is ported as `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_is_refused_at_its_smooth_end`, which asserts today's refusal:
+- scx answers `Corner { vertex at the 210 degree end, End(AtSmooth) }`.
+- The cause comes earlier. The chain's trace is `StartsOutside { the arc, the wedge cap }`: near the cusp end the cap's rail lies past the plane x = -5, so the plan has no run, and `smooth_cap` (`run_ending`) has nothing to cap.
+- The pin trims the round flush with x = -5 continued, and the band's rail ends on the band's tangent seam with that plane.
+- This is overflow work, not the smooth cap, and it is PF1160 (blend-misc7). At the 210 degree end, the rim circle leans over the round only by rounding. That is the pin's #17715 exemption in `end_cap`, which `corner::held` already ports (`reach * lean <= tol * side`).
+
+**One smooth-vertex cap.** `scx_blend::corner::smooth_cap(body, plan, v, e)` is the one place the cap at a smooth vertex is built. It returns the plane through the vertex with the pin's `end_cap` normal, the spokes to the vertex, and both rails ending on the plane. blend_corner::end's `cap_end_whose_rail_misses_side_edge` (bc-ends) calls it for its crest-at-the-vertex branch, so no second construction is needed. `end_cap_surface` is marked ported to it.
+
+**Mapping.**
+- `end_smooth::end_cap_surface -> scx_blend::corner::smooth_cap` (whole: the plane through the vertex with `held`'s normal; the cap's extent is unbounded in scx, and the pin's tight-box sizing is not needed).
+- `end_smooth::end_cap`, `is_crease_at`: unchanged (ported); the five #15437 tests and the #17715 exemption are now covered.
+
+**Tests.** Six added, none removed.
+
+**Cost.** Tests only; no op or case cost. Clippy on scx-blend `--all-targets -D warnings` passes.
+
+Sampled: none. Solidcore bugs: none.
 ## blend-removal 6 port slice 1 as built (12-05): PF808, a plane face held in its own plane
 
 **The refusal.** The parted edge of `pin_move_pm1_5c.rs` (a 30 x 20 x 10 block, a notch 6 wide and 8 deep through its top front edge, each piece rounded), top moved 2, built along the axes and was refused turned about an oblique axis (`turned()`: axis (0.3, -0.5, 0.8) through (3, -7, 11), angle 0.7) as `Delete(PatchIntersectsFace { face: 0 })`, whenever both pieces were rounded. The offset deletes both rounds and heals. For the first round, the heal's gate (`plan`) took every face whose stored box meets the heal's hull, and found face 0, which is one of the block's far faces. Its stored box follows the axes, so, turned, it spans the whole block and meets the round's hull. Its vertices lie on both sides of the notch wall's plane (a carrier), so `patch_meets` named it. Along the axes its box is a thin slab far from the round.
