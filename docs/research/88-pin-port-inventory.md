@@ -27329,3 +27329,48 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Ledger.** `iso::isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` ported.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## io port slice 22 as built (2026-12-05): the copies of an edge of four uses read as one edge (PF1070)
+
+- **What the writer gives.** IW1 writes an edge of more than two solid uses as one `EDGE_CURVE` for each wedge of material round it. Each copy has the same curve, the same two vertices and two uses. This covers a solid that touches itself along a line.
+- **What the reader did.** It read each copy as an edge of its own, so the wedges met only at the line's end vertices.
+  - A hole tangent to the outline read back with two `VertexNotManifold { pieces: 2 }` findings.
+  - A blind hole tangent to a side read back with one.
+  - The pin's record has the same split shape.
+- **Now.**
+  - **Joining.** `Assembler::add_edge` takes an edge whose curve, interval and two vertices equal an edge already read as a copy of that edge. Equal means the values are equal: no tolerance is used.
+    - Only one copy is joined (an edge of four uses). A third `EDGE_CURVE` on the same line is read apart as before.
+    - Face by face (`join`), each face's edges stay its own and the stitch joins them, as before.
+  - **Wedges.** The reader notes each use of a copy's key (`Assembler::copy_use`, with its face and sense).
+    - After the faces' sides are set, `Assembler::wedges` puts the edge's four fins in radial order: each `EDGE_CURVE`'s two uses are consecutive, opening use first (its side after the fin is the solid's).
+    - Faces tangent along the line (both cases) leave the radial rule's geometry undecided, so the file's wedges decide the order.
+    - Where a shell is turned by its volume sign, the order is reversed with it.
+    - Uses that are not one opening and one closing for each `EDGE_CURVE` wait `NonManifold`, as any edge of more uses did before.
+  - **Orient.** The orientation pass allows two uses for each `EDGE_CURVE` on a joined edge. It does not pair faces across that edge: each wedge keeps the senses the file gives it.
+  - **Lineage.** `Assembled::edges` lists both keys under the one edge.
+  - **Result.** The body read back is the body written: one edge of four uses, no findings, the written edge count.
+    - The check leaves the tangent faces' radial order undecided on the read body, as it does on the body that was written (`RadialOrder ... Tangent` on both).
+- **Two solids meeting along a line.** These are written as two `MANIFOLD_SOLID_BREP`s, one per shell, and read back as two solids. That is what the file says, so it is unchanged.
+- **Departure from the pin, recorded.** The pin reads the copies apart and leaves the pinch. scx reads back the body that was written, which is the more correct answer.
+- **Pin's twin-edge rules.** The pin joins edges written twice on one curve record (`edges_written_twice_on_one_curve_record_are_one_edge`) and keeps apart edges on different records that are 1e-9 apart (`edges_written_twice_on_different_curve_records_are_not_merged`). scx keeps both answers.
+  - scx also joins copies on different records whose curves are equal in every number, which IW1's output needs.
+  - The replay's `edge_written_twice` case now reads by this join and stays `match-truth`.
+- **Owed.**
+  - Copies that another writer gives with curves whose numbers differ (one line written twice from different points) are still read apart. Joining those needs a coincidence proof on the curves.
+  - So are edges of six or more uses, whose wedges' order around the line needs the geometry.
+  - Both are left until a file needs them.
+- **Cost.**
+  - One ordered-map lookup by the two vertices for each `EDGE_CURVE` read, and one insert for each edge made. Only edges on the same two vertices have their intervals and curves compared.
+  - One scan of the (usually empty) copies list for each oriented edge.
+  - Nothing more without a joined edge.
+- **Tests changed.**
+  - `write.rs` `a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary` now takes a plain round trip: no findings and the body's own edge count. It allowed two pinches and one edge more.
+  - `a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary` now takes a plain round trip with the body's own edge count. It allowed one pinch.
+  - The round trip's check now asks for what the body itself has: no findings, and the same kinds of undecided results as the written body's own check (before, it asked for none).
+  - The helper `round_trip_pinched` is removed on purpose: nothing reads back pinched any more.
+  - `a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges` is unchanged (two solids, two `MANIFOLD_SOLID_BREP`s).
+  - scx-difftest `t_step_replay`:
+    - It no longer allows the pinch for a source with an edge of more than two uses.
+    - It allows undecided results only where the source body's own check leaves the same kinds undecided.
+    - The two tangent-hole cases stay `match-truth`.
+
+Sampled: none. Solidcore bugs: none.
