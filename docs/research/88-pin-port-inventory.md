@@ -31941,3 +31941,35 @@ its prism-profile uses (`planar_pieces`, `planar_edges`, `short_line`, `span_by_
 `free_form`) need their own decision.
 
 **Fix on review (12-05).** One implementation per behaviour: the circle route now proves its arcs with `scx_surface::certificate::on_circle` and the new `arc_sweep` (turning one way by `turn_about_axis`, each Bezier span in the half plane about its ends' bisector, halved up to the pin's twelve times), and the private Bernstein certificate in sketch_projection is gone. scx-surface now sits below scx-planar in layers.txt (it depends only on crates above scx-curve). `bezier_spans` moved from scx-local dome into `scx_nurbs::bezier::bezier_spans`. A height off the circle's plane is now part of on_circle's distance, where the old route tested it apart. Tests: 2 added in scx-surface certificate (`an_arcs_sweep_is_its_turn`, `a_long_span_is_halved_and_a_turn_back_is_none`).
+## ops port slice 15 as built (2026-12-05)
+
+The pin's ops `face_surface` chart forwarders, now that the kernel's `eval::planar_tensor`
+has landed as `scx_nurbs_surface::planar_chart`. New module `scx_bodyq::face_chart`:
+
+- `supports_opposed(body, face, support)`: the faces' surface normals, each at `0.37` across
+  its uv box (the pin's probe), point apart. The pin's `SurfaceEval::opposed_to`; where a
+  normal is missing scx answers `None` instead of the pin's `Argument` error.
+- `chart_parameters(body, face, p, near, tol, budget, stop)`: the foot over the whole surface
+  (`Surface::invert`, `near` its warm start), each periodic direction turned by whole periods
+  to lie nearest `near` (the pin's `unwrap`), accepted when within `tol`. The pin's
+  `eval::plan::uv::qualified_parameters`.
+- `rectangular_trim(body, face, span)`: the face's one loop's pcurves as NURBS controls (a
+  line as its ends, a collapsed use as its point; a conic runs along no side) to
+  `planar_chart::rectangular_trim`.
+
+`planar_tensor` stays partial. Its kernel piece is ported. The in-place rewrite of a
+record face into a plane with reprojected pcurves serves only the app's T-spline import,
+which is app-level and deferred, and scx-brep has no in-place surface rewrite: a builder
+writes the plane face directly, as `scx_forms` `quad_cap` does.
+
+**Cost.** These are new entry points only, with no scx caller, so no corpus case's work
+changes.
+
+**Tests.** `crates/scx-bodyq/tests/face_chart.rs` (3): a block's top and bottom supports
+oppose exactly when their plane normals do, and a face never opposes itself; a block face's
+trim runs along its whole uv box, a smaller box is not run along, and a cylinder cap's
+circle is no rectangle; a cylinder wall point has its parameters on the turn (in arc-length
+u) nearest the hint, and a point 1 mm off the wall has none.
+
+**Ledger.** Ops `face_surface::opposed`, `chart_parameters` and `rectangular_trim` are
+ported; `planar_tensor` is partial.

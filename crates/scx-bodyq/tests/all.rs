@@ -19,6 +19,7 @@ mod edge_contacts;
 mod edge_end;
 mod edge_projection;
 mod face_chain;
+mod face_chart;
 mod face_reads;
 mod face_surface;
 mod face_uv;
