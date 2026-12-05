@@ -370,6 +370,16 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Net(NetRefusal::Edit(e))) => {
                 write!(f, "net edit refused: {e}")
             }
+            Self::Refused(LocalRefusal::Net(NetRefusal::Rebuild)) => f.write_str(
+                "rebuild refused: a degree of 0, no spans, a tolerance not finite or \
+                 negative, or too many samples",
+            ),
+            Self::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol })) => {
+                write!(
+                    f,
+                    "rebuild refused: the refit is up to {bound} from the surface, past {tol}"
+                )
+            }
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
