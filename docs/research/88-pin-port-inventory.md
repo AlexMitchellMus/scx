@@ -27213,6 +27213,15 @@ No test removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## local-make port slice 22 as built (2026-12-05): an edge turned over its own face
+
+The pin's `precise_area_holds_its_accuracy` turns box 5's bottom-face edges a quarter turn about z through the origin. The edge along x from the origin sweeps the quarter disc of radius 5 in z = 0, which lies over the bottom face along its whole area. The pin writes both faces uncut (ruled 12-05: a solidcore bug, `bug:edge-sweep-overlaps-its-own-face` in docs/12). scx refuses: `order_fins` cannot order the sector's fin against the face's, because they leave the edge in one direction and bend alike, so `sweep_selected` gives `Boolean(Unsupported(NonManifold))`. That typed refusal is the honest result for now. Merging the sector into its face by the cellular merge would be more correct, and is left to PF881.
+
+**Tests.** New in `scx-make/tests/sweep_selected.rs`: `an_edge_turned_over_its_own_face_is_refused`. Removed: none.
+
+**Mapping, rows, cost.** None changed.
+
+**Sampled.** None. **Solidcore bugs.** New: `edge-sweep-overlaps-its-own-face`.
 ## surface port slice 17 as built (12-05)
 
 **PF1069: no false crease at a far-off pole.** Surface health test 4 (`scx_surface::health::base::crease`, the
