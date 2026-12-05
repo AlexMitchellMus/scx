@@ -2964,16 +2964,8 @@ fn collapse(
             }
             None => ivl,
         };
-        // A growth within the tolerance adds nothing: an end that stays, its parameter read
-        // back a rounding past the old one, would otherwise stretch the box to that far end.
-        let (a, b) = (near.min().min(old.min()), near.max().max(old.max()));
-        for (lo, hi) in [(a, old.min()), (old.max(), b)] {
-            if lo < hi {
-                let part = enclose(&curve, lo, hi)?;
-                if part.max_length() > work.tol {
-                    patch = patch.union(part);
-                }
-            }
+        for part in growth(work, &curve, near, *old)? {
+            patch = patch.union(part);
         }
         plan.spokes.insert(e, (curve, ivl));
     }
@@ -3541,16 +3533,14 @@ fn band(
         let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
             return Err(absent(e.into()));
         };
-        if ivl.min() < old.min() {
-            parts.push(enclose(&curve, ivl.min(), old.min())?);
-        }
-        if ivl.max() > old.max() {
-            parts.push(enclose(&curve, old.max(), ivl.max())?);
-        }
+        parts.extend(growth(work, &curve, ivl, *old)?);
         plan.spokes.insert(e, (curve, ivl));
     }
     for (face, bounds) in found.out.iter().chain([&found.cap]) {
         plan.touched.insert(*face);
+        if let Some(x) = work.wide.get(face) {
+            plan.wide.insert(*face, x.clone());
+        }
         for b in bounds {
             plan.edits
                 .entry((*face, b.lp))
@@ -3634,8 +3624,12 @@ fn band_try(
     }
     for f in &seen {
         let s = work.surface_of(*f)?;
-        if !is_analytic(s) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
+        let nurbs = matches!(s, Surface::Nurbs(_));
+        if !(nurbs || is_analytic(s)) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
             return Ok(None);
+        }
+        if nurbs {
+            continue_nurbs(work, *f)?;
         }
     }
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
@@ -3722,7 +3716,7 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if nth(&spokes, b)?.1.invert(p, None)?.foot().distance > tol {
+            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
                 return Ok(None);
             }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
@@ -3776,14 +3770,20 @@ fn band_try(
         let NewCurve::Pieces(pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
             return Ok(None);
         };
-        let through = pieces.iter().find(|pc| {
-            pc.contact != Contact::Tangent
-                && [pa, pb].iter().all(|&p| {
-                    pc.curve
-                        .invert(p, None)
-                        .is_ok_and(|x| x.foot().distance <= tol)
-                })
-        });
+        // Feet by the operation's inversion, which a traced (NURBS) piece needs.
+        let mut through = None;
+        for pc in &pieces {
+            if pc.contact == Contact::Tangent {
+                continue;
+            }
+            let on = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
+                Ok(work.foot_on(&pc.curve, p)?.foot().distance <= tol)
+            };
+            if on(work, pa)? && on(work, pb)? {
+                through = Some(pc);
+                break;
+            }
+        }
         let Some(pc) = through else {
             return Ok(None);
         };
@@ -4586,6 +4586,27 @@ fn arc(
         }
     }
     Ok(best.map(|(_, c, i)| (c, i)))
+}
+
+/// The boxes of what a spoke gains on `curve` running `new` past its `old` run, at either
+/// end. A growth within the tolerance adds nothing: an end that stays, its parameter read back
+/// a rounding past the old one, would otherwise stretch a box to that far end.
+fn growth(
+    work: &Work<'_, '_>,
+    curve: &Curve,
+    new: Extent1d,
+    old: Extent1d,
+) -> Result<Vec<Extent3d>, LocalError> {
+    let mut out = Vec::new();
+    for (lo, hi) in [(new.min(), old.min()), (old.max(), new.max())] {
+        if lo < hi {
+            let part = enclose(curve, lo, hi)?;
+            if part.max_length() > work.tol {
+                out.push(part);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
