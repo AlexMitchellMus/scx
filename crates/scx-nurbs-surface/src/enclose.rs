@@ -133,6 +133,9 @@ impl<const D: usize> NurbsSurface<D> {
     /// knot's multiplicity is below `continuity` is refused (`continuity = 0` refuses
     /// none: the surface is continuous everywhere).
     ///
+    /// Along a direction with a period, a range on one other copy is read on the domain, a
+    /// whole number of periods over (PF826).
+    ///
     /// Errors as [`NurbsSurface::partials_over_piece`] for the order, the ranges and the
     /// weights; with [`EnclosureCause::BoxOutside`] for a range not inside the domain and
     /// [`EnclosureCause::BelowContinuity`] for a crossed knot line, each direction's checked
@@ -145,9 +148,31 @@ impl<const D: usize> NurbsSurface<D> {
     ) -> Result<SurfaceJet<[Ivl; D], N>> {
         check_order::<N>()?;
         let [u, v] = uv;
+        let (u, v) = (
+            self.on_own_copy(ParamAxis::U, u),
+            self.on_own_copy(ParamAxis::V, v),
+        );
         let us = cuts(ParamAxis::U, self.knot_vector(ParamAxis::U), u, continuity)?;
         let vs = cuts(ParamAxis::V, self.knot_vector(ParamAxis::V), v, continuity)?;
         self.hull_of_parts(us, &vs, about)
+    }
+
+    /// `t` moved by whole periods onto the domain where the surface repeats along `axis` and
+    /// `t` lies on one other copy (PF826): the partials there are the same, as the surface is.
+    /// The range is rounded outward and taken to the cut where it passes it by a rounding only
+    /// ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)). A range on the domain, across a cut (the net need not cross
+    /// it smoothly, and a mean-value form over it would need it to), or of a direction with no
+    /// period, is as given.
+    fn on_own_copy(&self, axis: ParamAxis, t: Ivl) -> Ivl {
+        if self.period(axis).is_none() || !t.is_finite() {
+            return t;
+        }
+        match self.param_domain(axis).wrapped(t.lo, t.hi).as_deref() {
+            Some(&[(lo, hi)]) if self.period(axis).is_some_and(|p| t.hi - t.lo < p) => {
+                Ivl::new(lo, hi)
+            }
+            _ => t,
+        }
     }
 
     /// The hull of the enclosures of the parts `us` by `vs`, each `(range, span)`.

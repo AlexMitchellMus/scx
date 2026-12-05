@@ -896,3 +896,49 @@ fn work_contents_never_reach_the_bases() {
         }
     }
 }
+
+/// PF826: along a direction with a period, a box on another copy of the domain is read on
+/// the domain a whole number of periods over, and its partials are the domain's there. A
+/// box across the cut, or of a surface with no period, is refused as before.
+#[test]
+fn a_box_on_another_copy_is_read_on_the_domain() {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]))
+        .collect();
+    let open = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let closed = open.clone().with_period(ParamAxis::U).unwrap();
+    let v = Ivl::new(0.25, 0.75);
+    let own = closed
+        .partials_over::<2>([Ivl::new(0.5, 1.5), v], 0, About::Middle)
+        .unwrap();
+    for turn in [-2.0, -1.0, 1.0, 3.0] {
+        let u = Ivl::new(0.5 + 3.0 * turn, 1.5 + 3.0 * turn);
+        let there = closed.partials_over::<2>([u, v], 0, About::Middle).unwrap();
+        for (i, k) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1)] {
+            let (a, b) = (own.get(i, k).unwrap(), there.get(i, k).unwrap());
+            for c in 0..3 {
+                assert!(
+                    (a[c].lo - b[c].lo).abs() < 1e-9 && (a[c].hi - b[c].hi).abs() < 1e-9,
+                    "turn {turn}, ({i}, {k})[{c}]: {:?} against {:?}",
+                    b[c],
+                    a[c]
+                );
+            }
+        }
+    }
+    let outside = |s: &NurbsSurface<3>, lo: f64, hi: f64| {
+        matches!(
+            s.partials_over::<1>([Ivl::new(lo, hi), v], 0, About::Middle),
+            Err(NurbsSurfaceError::Enclosure(
+                EnclosureCause::BoxOutside { .. }
+            ))
+        )
+    };
+    assert!(outside(&closed, 2.5, 3.5));
+    assert!(outside(&closed, -1.0, 4.5));
+    assert!(outside(&open, 3.5, 4.5));
+}
