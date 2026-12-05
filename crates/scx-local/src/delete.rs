@@ -2954,10 +2954,8 @@ fn collapse(
     {
         return Err(junction_at(&carried, c.vertex));
     }
-    let run_faces: Vec<FaceId> = runs.iter().map(|r| r.face).collect();
     if kept == k {
-        unmeasured_reach(&run_faces, given)?;
-        return corner(work, faces, &runs, plan);
+        return corner(work, faces, &runs, given.0, plan);
     }
     if kept > 0 {
         let j = runs
@@ -3009,8 +3007,7 @@ fn collapse(
     }
     let cand = match found.len() {
         0 => {
-            unmeasured_reach(&run_faces, given)?;
-            return fuse_pair(work, faces, &runs, &spokes, plan)?.ok_or_else(refuse);
+            return fuse_pair(work, faces, &runs, &spokes, given.0, plan)?.ok_or_else(refuse);
         }
         1 => found.remove(0),
         _ => {
@@ -3115,24 +3112,8 @@ fn collapse_reach(
     if !runs.iter().any(|r| reach.contains_key(&r.face)) {
         return Ok(());
     }
-    let body = work.body;
-    let mut supports = Vec::new();
-    let mut short = false;
+    let mut each = Vec::with_capacity(runs.len());
     for (i, r) in runs.iter().enumerate() {
-        let Some(&available) = reach.get(&r.face) else {
-            continue;
-        };
-        let mut old = Vec::with_capacity(r.bounds.len());
-        for b in &r.bounds {
-            let u = bound_use(body, b)?;
-            let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-            if let EdgeShape::Curve {
-                curve, interval, ..
-            } = &e.geometry().shape
-            {
-                old.push((curve.clone(), *interval));
-            }
-        }
         let mut pieces: Vec<(Curve, f64, f64)> = Vec::new();
         for (e, curve, lo, hi) in grown {
             if work.fins(*e)?.contains(&r.face) {
@@ -3146,10 +3127,50 @@ fn collapse_reach(
                 pieces.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
             }
         }
-        let need = farthest(work, &pieces, &old, available.mm())?;
+        each.push((r.face, bound_curves(work.body, &r.bounds)?, pieces));
+    }
+    grown_reach(work, faces, &each, reach)
+}
+
+/// A face, the old edges it grows from (each curve with its interval), and the parts it grows
+/// to (each curve between two parameters): what [`grown_reach`] measures.
+type Grown = (FaceId, Vec<(Curve, Extent1d)>, Vec<(Curve, f64, f64)>);
+
+/// The curves of the edges `bounds` run on, each with its interval.
+fn bound_curves(body: &Brep, bounds: &[Bound]) -> Result<Vec<(Curve, Extent1d)>, LocalError> {
+    let mut old = Vec::with_capacity(bounds.len());
+    for b in bounds {
+        let u = bound_use(body, b)?;
+        let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        if let EdgeShape::Curve {
+            curve, interval, ..
+        } = &e.geometry().shape
+        {
+            old.push((curve.clone(), *interval));
+        }
+    }
+    Ok(old)
+}
+
+/// [`DeleteRefusal::InsufficientReach`] when a face of `each` given a reach grows beyond it:
+/// each entry is a face, the old edges it grows from, and the parts it grows to ([`farthest`]).
+/// The refusal names every face given a reach, sorted, with what it would need.
+fn grown_reach(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    each: &[Grown],
+    reach: &BTreeMap<FaceId, Length>,
+) -> Result<(), LocalError> {
+    let mut supports = Vec::new();
+    let mut short = false;
+    for (face, old, pieces) in each {
+        let Some(&available) = reach.get(face) else {
+            continue;
+        };
+        let need = farthest(work, pieces, old, available.mm())?;
         short |= need.is_some();
         supports.push(SupportReach {
-            face: r.face,
+            face: *face,
             available: Some(available),
             sufficient: need.map_or(available, Length::from_mm),
         });
@@ -3592,6 +3613,7 @@ fn corner(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
+    reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
     let body = work.body;
@@ -3695,6 +3717,17 @@ fn corner(
         plan.edges.push((curve, ivl, [v, v]));
         made.push(idx);
     }
+    // Each run's face grows from its run to the new edges at its ends.
+    let mut each = Vec::with_capacity(3);
+    for (i, r) in runs.iter().enumerate() {
+        let mut pieces = Vec::with_capacity(2);
+        for idx in [*nth(&made, (i + 2) % 3)?, *nth(&made, i)?] {
+            let (c, ivl, _) = nth(&plan.edges, idx)?;
+            pieces.push((c.clone(), ivl.min(), ivl.max()));
+        }
+        each.push((r.face, bound_curves(body, &r.bounds)?, pieces));
+    }
+    grown_reach(work, faces, &each, reach)?;
     plan.fresh
         .push((t, made.iter().map(|&idx| (idx, 1)).collect()));
     for (i, r) in runs.iter().enumerate() {
@@ -4242,6 +4275,7 @@ fn fuse_pair(
     faces: &[FaceId],
     runs: &[Run],
     spokes: &[(EdgeId, Curve)],
+    reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Option<Extent3d>, LocalError> {
     if runs.len() != 4 {
@@ -4290,6 +4324,21 @@ fn fuse_pair(
         nth(runs, t + 2)?,
         nth(runs, (t + 3) % 4)?,
     );
+    // The side faces grow from their runs to the new edges; the pair, one face once fused,
+    // grows from either run to both.
+    let (pb, pd) = (
+        (eb.0.clone(), eb.1.min(), eb.1.max()),
+        (ed.0.clone(), ed.1.min(), ed.1.max()),
+    );
+    let mut pair = bound_curves(body, &a.bounds)?;
+    pair.extend(bound_curves(body, &c.bounds)?);
+    let each = [
+        (a.face, pair.clone(), vec![pb.clone(), pd.clone()]),
+        (b.face, bound_curves(body, &b.bounds)?, vec![pb.clone()]),
+        (c.face, pair, vec![pb, pd.clone()]),
+        (d.face, bound_curves(body, &d.bounds)?, vec![pd]),
+    ];
+    grown_reach(work, faces, &each, reach)?;
     let patch =
         enclose(&eb.0, eb.1.min(), eb.1.max())?.union(enclose(&ed.0, ed.1.min(), ed.1.max())?);
     let (ib, id) = (plan.edges.len(), plan.edges.len() + 1);
