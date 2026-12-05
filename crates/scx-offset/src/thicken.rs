@@ -930,7 +930,11 @@ impl Read {
                 stop,
             )
             .map_err(|cause| OffsetError::Faces(OffsetFacesError::Face { face: f, cause }))?;
-            let surface = if h != 0.0 && is_spline(face.surface()) {
+            // A revolution's offset is already its fitted net (`Route::Revolved`).
+            let surface = if h != 0.0
+                && is_spline(face.surface())
+                && made.route != crate::surface::Route::Revolved
+            {
                 spline_rim::net_of(&made.surface, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {

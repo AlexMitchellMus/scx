@@ -12,7 +12,8 @@
 //!    cut where they meet the face's boundary or the tool's. A plane is section's block
 //!    ([`section`](crate::section)), so only its face on the plane meets the body; a
 //!    cylinder, cone, sphere or ring torus is one face of its own surface cut down to reach past
-//!    the body (the `quadric` module); a sheet is itself. A surface tool's own seam can fall in a plane of
+//!    the body (the `quadric` module); a NURBS or procedural surface is one face over its own
+//!    domain (the `iso_tool` module), so a cut of it may stop short; a sheet is itself. A surface tool's own seam can fall in a plane of
 //!    the body, where stage 4 keeps it as an edge lying in the face and not as a crossing: it is
 //!    a cut there too.
 //! 2. **Where tools cross.** Two tools' sections on one face are cut where they cross.
@@ -68,9 +69,9 @@ use crate::imprint_curves::{place, segment, touch};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
 use crate::points::Point;
-use crate::quadric;
 use crate::section;
 use crate::split::{SplitRefusal, SplitUnsupported, Tool};
+use crate::{iso_tool, quadric};
 
 /// A closed conic's span is a whole turn when this long.
 const FULL_TURN: f64 = core::f64::consts::TAU - 1e-9;
@@ -364,6 +365,9 @@ fn held<'a>(
             Tool::Surface(by) if quadric::takes(by) => {
                 quadric::sheet(body, by, *cx.doc)?.map(Held::Made)
             }
+            Tool::Surface(by) if iso_tool::takes(by) => {
+                iso_tool::sheet(by, *cx.doc)?.map(|(sheet, _)| Held::Made(sheet))
+            }
             Tool::Surface(other) => {
                 return Err(unsupported(SplitUnsupported::Surface(SurfaceKind::of(
                     other,
@@ -449,7 +453,11 @@ pub(crate) fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> 
 /// form: the parameters (a line's root of its affine distance; a conic's roots of
 /// `c + p cos s + q sin s = 0`, `s = atan2(q, p) +- acos(-c / hypot(p, q))`).
 /// `Meet::Along` when the curve lies in the plane; `None` for a kind with no closed form.
+/// A NURBS section is taken by [`spline_roots`].
 fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Option<Meet<f64>> {
+    if let Curve::Nurbs(spline) = curve {
+        return spline_roots(curve, spline.points(), t, o, n, coin);
+    }
     let (lo, hi) = distance_range(curve, t, o, n)?;
     if lo >= -coin && hi <= coin {
         return Some(Meet::Along);
@@ -478,6 +486,57 @@ fn plane_roots(curve: &Curve, t: Extent1d, o: Point3, n: Vec3, coin: f64) -> Opt
                 out.push(s);
             }
         }
+    }
+    Some(Meet::At(out))
+}
+
+/// Where a NURBS `curve` (control points `points`) over `t` meets the plane through `o`
+/// with unit normal `n`: `Meet::Along` where every control point is within `coin` of the
+/// plane (the curve lies in its hull, its weights positive); otherwise the ends within
+/// `coin`, and, where [`Curve::plane_crossings`] proves one crossing between ends on
+/// opposite sides, that root, found by halving the sign change. `None` where the count is
+/// not proved (more than one crossing, or none proved), as for a kind with no closed form.
+fn spline_roots(
+    curve: &Curve,
+    points: &[[f64; 3]],
+    t: Extent1d,
+    o: Point3,
+    n: Vec3,
+    coin: f64,
+) -> Option<Meet<f64>> {
+    let off = |p: Point3| (p - o).dot(n);
+    if points
+        .iter()
+        .all(|&[x, y, z]| off(Point3::new(x, y, z)).abs() <= coin)
+    {
+        return Some(Meet::Along);
+    }
+    let (a, b) = (t.min(), t.max());
+    let (da, db) = (off(curve.point(a)), off(curve.point(b)));
+    let mut out: Vec<f64> = [(a, da), (b, db)]
+        .iter()
+        .filter(|(_, d)| d.abs() <= coin)
+        .map(|&(s, _)| s)
+        .collect();
+    match curve.plane_crossings(t, o, n)? {
+        0 => {}
+        1 if out.is_empty() && da.signum() != db.signum() => {
+            let (mut lo, mut hi) = (a, b);
+            for _ in 0..200 {
+                let mid = 0.5 * (lo + hi);
+                if mid <= lo || mid >= hi {
+                    break;
+                }
+                if off(curve.point(mid)).signum() == da.signum() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            out.push(0.5 * (lo + hi));
+        }
+        1 if !out.is_empty() => {}
+        _ => return None,
     }
     Some(Meet::At(out))
 }

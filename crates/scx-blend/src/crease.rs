@@ -123,6 +123,14 @@
 //!
 //! **Pieces.** A region that leaves more separate solids than the body had (a boss that
 //! stood on the part cut off alone, a wall cut through) is refused ([`RollWhy::Loose`]).
+//! A region that takes the whole part (a knife edge's chamfer past where its chord keeps
+//! nothing, whose limit [`crate::keeps_nothing`] did not read) is refused
+//! ([`RollWhy::KeepsNothing`]); the insert names the faces' fit.
+//!
+//! **A knife edge on a wall** (row `PF1078`, pin #15250). Where the plane and the wall leave the
+//! edge together (a cusp, no wedge), the ball of the asked size is the trace's cusp seed
+//! ([`crate::trace`]'s `in_cusp`: an equal chamfer's distance), placed off the plane on the
+//! wall's axis side and outside its circle ([`walled`]); `W` is then the wall's section as above.
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
 //! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
@@ -170,6 +178,7 @@ use scx_surface::{Surface, pcurve_of};
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
+use crate::trace::in_cusp;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
     PlanError, RollWhy, Size, WallCause, law_at_wedge,
@@ -916,6 +925,11 @@ fn take(
                 });
             }
         };
+        // a region that takes the whole part keeps nothing (the pin's
+        // `OverflowKeepsNothing`), whatever else it cuts
+        if solids(&done.body) == 0 {
+            return Err(refuse(RollWhy::KeepsNothing { edge: r.edge }));
+        }
         if r.turned.is_some()
             && let Some(face) = strayed(body, plan, r, &done.changes)
         {
@@ -1260,8 +1274,25 @@ fn section(
         Some(x) => law_at_wedge(x, edge, 0.0, wedge),
         None => size.at_wedge(edge, reading.faces, wedge, ask.section),
     };
-    let Ok(at) = at else {
-        return Ok(Err(RollWhy::Section));
+    // a knife edge on a wall (a cusp: the faces leave the edge together, no wedge to read the
+    // size across): the ball of the asked size that fits between the plane and the wall's
+    // circle, as the trace seeds it ([`in_cusp`]), placed on the two by [`walled`]
+    let mut cusp = false;
+    let at = match at {
+        Ok(at) => at,
+        Err(_) if law.is_none() && walls.iter().any(Option::is_some) => {
+            let gap = decide_sides(body, edge, &reading, size.scale().mm())
+                .ok()
+                .and_then(|(_, gap)| gap);
+            match gap.and_then(|gap| in_cusp(size, ask.section, gap)) {
+                Some(at) => {
+                    cusp = true;
+                    at
+                }
+                None => return Ok(Err(RollWhy::Section)),
+            }
+        }
+        Err(_) => return Ok(Err(RollWhy::Section)),
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's
     let grow = match law {
@@ -1316,7 +1347,7 @@ fn section(
             },
             _ => at.offsets,
         };
-        let Some((at_feet, centre)) = walled(walls, [ia, ib], offsets) else {
+        let Some((at_feet, centre)) = walled(walls, [ia, ib], offsets, cusp) else {
             return Ok(Err(RollWhy::Section));
         };
         feet = at_feet;
@@ -1580,10 +1611,15 @@ fn along(cy: &scx_surface::Cylinder, start: Point3, dir: Vec3, tol: f64) -> Opti
 /// centres the one whose foot on the plane is nearest past the edge, as the plane's round's
 /// is; its foot on the wall is on the line from the axis through it. `None` where there is
 /// none (an offset as wide as the wall). On two walls, [`two_walls`].
+///
+/// At a `cusp` (a knife edge: the wall leaves the edge along the plane, so its tangent gives
+/// no side) the centre lies off the plane on the side of the wall's axis, outside its circle
+/// (`R + q`): the material lies between the plane and the circle, which it leaves tangent.
 fn walled(
     walls: [Option<Wall>; 2],
     into: [Vec3; 2],
     offsets: [f64; 2],
+    cusp: bool,
 ) -> Option<([Vec3; 2], Vec3)> {
     let w = match walls {
         [Some(a), Some(b)] => return two_walls([a, b], into, offsets),
@@ -1593,8 +1629,12 @@ fn walled(
     let (k, j) = (w.k, 1 - w.k);
     let (dp, dw) = (*into.get(j)?, *into.get(k)?);
     let (r, q) = (*offsets.get(j)?, *offsets.get(k)?);
-    let n = unit(dw - dp * dw.dot(dp))?;
-    let d = if dp.dot(w.centre) > 0.0 {
+    let n = if cusp {
+        unit(w.centre - dp * w.centre.dot(dp))?
+    } else {
+        unit(dw - dp * dw.dot(dp))?
+    };
+    let d = if !cusp && dp.dot(w.centre) > 0.0 {
         w.radius - q
     } else {
         w.radius + q
@@ -1673,7 +1713,7 @@ fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3;
 /// distance grows with the radius, so the root is bisected between 0 and the first
 /// doubling past it, to adjacent floats. `None` where no ball that fits reaches it.
 fn wall_width(walls: [Option<Wall>; 2], into: [Vec3; 2], width: f64) -> Option<f64> {
-    let apart = |r: f64| walled(walls, into, [r; 2]).map(|([a, b], _)| (a - b).length());
+    let apart = |r: f64| walled(walls, into, [r; 2], false).map(|([a, b], _)| (a - b).length());
     // a radius whose ball does not fit counts as past the root: the bisection then ends on
     // the widest that fits, refused below if it falls short
     let past = |r: f64| apart(r).is_none_or(|d| d >= width);

@@ -740,15 +740,16 @@ pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
     })
 }
 
-/// The angle between the two fins' leaving directions at the middle of a crease (a
-/// [`Fold::Apart`] that is not smooth), in `(TIED, PI - SMOOTH)`; `None` for any other edge.
-pub(crate) fn crease(edge: Edge<'_>, zone: f64) -> Option<f64> {
+/// The angle between the two fins' leaving directions at the middle of a crease or a smooth
+/// joint (a [`Fold::Apart`]), in `(TIED, PI]`; `None` for a fold or an edge whose leaving
+/// cannot be read.
+pub(crate) fn parting(edge: Edge<'_>, zone: f64) -> Option<f64> {
     let (tan, fins) = leavings(edge, zone)?;
     let [a, b] = fins[..] else {
         return None;
     };
     let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d)).abs();
-    (theta > TIED && theta < core::f64::consts::PI - SMOOTH).then_some(theta)
+    (theta > TIED).then_some(theta)
 }
 
 /// How far, in radians, from a straight angle two faces' leaving directions may be for
