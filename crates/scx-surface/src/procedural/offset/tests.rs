@@ -543,6 +543,7 @@ fn box_jets_meet_the_dual_reading() {
                     distance: 0.5,
                     place,
                     flip,
+                    poles: &[],
                 };
                 let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
                 for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
@@ -604,6 +605,7 @@ fn a_nets_offset_is_read_by_its_centred_form() {
         distance: d,
         place: &Affine::IDENTITY,
         flip: [false, false],
+        poles: &[],
     };
     let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
     let holds = |i: Ivl, x: f64| i.lo - 1e-12 <= x && x <= i.hi + 1e-12;
@@ -648,6 +650,7 @@ fn a_nets_offset_is_read_by_its_centred_form() {
             distance: d,
             place: &Affine::IDENTITY,
             flip,
+            poles: &[],
         };
         let over = BoxJet::partials::<3, 3>(&def.jet::<4, 5, 4>(u, v));
         for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 1.0)] {
@@ -1065,4 +1068,111 @@ fn a_closed_chamfers_support_is_only_where_the_pin_makes_one() {
             .unwrap()
             .is_none()
     );
+}
+
+/// A rational net from Cartesian points and weights, rows along `u`.
+fn rational(du: usize, dv: usize, rows: &[&[([f64; 3], f64)]]) -> Surface {
+    let k = |d: usize| {
+        let mut t = vec![0.0; d + 1];
+        t.extend(vec![1.0; d + 1]);
+        KnotVector::new(d, t).unwrap()
+    };
+    let (r, c) = (rows.len(), rows[0].len());
+    let pts = rows
+        .iter()
+        .flat_map(|row| row.iter().map(|&(p, _)| p))
+        .collect();
+    let ws = rows
+        .iter()
+        .flat_map(|row| row.iter().map(|&(_, w)| w))
+        .collect();
+    let n = NurbsSurface::new(
+        k(du),
+        k(dv),
+        Net::new(r, c, pts).unwrap(),
+        Some(Net::new(r, c, ws).unwrap()),
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The pin's smooth order-1 polar cap (`sheets.rs`,
+/// `smooth_order1_pole_patch_is_certified_and_offset`): a rational biquadratic whose `v = 0`
+/// side is one point, its leaving directions in one plane, the tight corner of an r = 2,
+/// R = 5 box. Its offsets within the least radius of curvature (about 1.3406) are certified
+/// both ways, also turned and moved far from the origin; past it inward it folds, at a
+/// witness whose radius of curvature is under the move.
+#[test]
+fn a_smooth_pole_offsets_both_ways_and_folds_past_its_radius() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let rows: [&[([f64; 3], f64)]; 3] = [
+        &[
+            ([5.0, 5.0, 0.0], 1.0),
+            ([0.0, 2.0, 0.0], c),
+            ([0.0, 2.0, 5.0], 1.0),
+        ],
+        &[
+            ([5.0, 5.0, 0.0], c),
+            ([0.0, 0.0, 0.0], c * c),
+            ([0.0, 0.0, 5.0], c),
+        ],
+        &[
+            ([5.0, 5.0, 0.0], 1.0),
+            ([2.0, 0.0, 0.0], c),
+            ([2.0, 0.0, 5.0], 1.0),
+        ],
+    ];
+    let s = rational(2, 2, &rows);
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [-1.3, -1.0, -0.5, 0.5, 1.0, 5.0] {
+        let o = try_offset(&s, d, over, AIM).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.proof(), OffsetProof::Certified, "{d}");
+        assert!(o.bound() <= AIM, "{d}: {}", o.bound());
+    }
+    let e = try_offset(&s, -1.5, over, AIM).unwrap_err();
+    let ProceduralError::SelfIntersecting { radius, .. } = e else {
+        panic!("{e:?}");
+    };
+    // A witness of the fold: a radius of curvature between the least (about 1.3406) and the
+    // move (the pin names its own largest certified distance, between 1.3 and 1.4).
+    assert!(1.34 < radius && radius < 1.5, "{radius}");
+    // Turned 0.9 rad about (1, 2, 3) and moved to (120, -85, 40).
+    let a = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 3.0), 0.9).unwrap();
+    let a = Affine::translation(Vec3::new(120.0, -85.0, 40.0)) * a;
+    let moved: Vec<Vec<([f64; 3], f64)>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&(p, w)| {
+                    let q = a.apply(Point3::new(p[0], p[1], p[2]));
+                    ([q.x, q.y, q.z], w)
+                })
+                .collect()
+        })
+        .collect();
+    let moved: Vec<&[([f64; 3], f64)]> = moved.iter().map(Vec::as_slice).collect();
+    let s = rational(2, 2, &moved);
+    for d in [-1.0, 1.0] {
+        let o = try_offset(&s, d, over, AIM).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.proof(), OffsetProof::Certified, "turned {d}");
+    }
+}
+
+/// The pin's `sharp_cone_pole_is_not_falsely_certified`: a cone's apex, whose leaving
+/// directions span a cone, not a plane, has no factored normal, so neither offset is made
+/// (the pin: not certified outward, folding inward).
+#[test]
+fn a_sharp_pole_is_not_offset() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let rows: [&[([f64; 3], f64)]; 3] = [
+        &[([0.0, 0.0, 0.0], 1.0), ([2.0, 0.0, 2.0], 1.0)],
+        &[([0.0, 0.0, 0.0], c), ([2.0, 2.0, 2.0], c)],
+        &[([0.0, 0.0, 0.0], 1.0), ([0.0, 2.0, 2.0], 1.0)],
+    ];
+    let cone = rational(2, 1, &rows);
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.5, -0.5] {
+        let e = try_offset(&cone, d, over, AIM).unwrap_err();
+        assert!(matches!(e, ProceduralError::NoNormal { .. }), "{d}: {e:?}");
+    }
 }

@@ -40,6 +40,7 @@ use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -250,7 +251,8 @@ pub(crate) fn moved_edges(
         // A loft stores a straight ruling as a net's column: it is read as the line it is.
         let line = curve.as_line().map(Curve::Line);
         let curve = line.as_ref().unwrap_or(curve);
-        if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        let closed = matches!(curve, Curve::Line(_) | Curve::Circle(_));
+        if !closed && !matches!(curve, Curve::Nurbs(_)) {
             continue;
         }
         let uses: Vec<_> = edge.uses().collect();
@@ -299,7 +301,20 @@ pub(crate) fn moved_edges(
                     .is_ok_and(|i| i.foot().distance <= tol)
             })
         };
-        let moved = if alike {
+        let moved = if !closed {
+            // A spline edge (row `PF971`): only a tangent one, on a plane, cylinder or sphere.
+            if alike {
+                let image = |w: &dyn Fn(f64) -> Option<Vec3>, s: &Surface| {
+                    moved_on_quadric(curve, s, inner, w, tol)
+                };
+                wa.as_ref()
+                    .and_then(|w| image(w, oa))
+                    .or_else(|| wb.as_ref().and_then(|w| image(w, ob)))
+                    .filter(|c| on(c, sa, budget) && on(c, sb, budget))
+            } else {
+                None
+            }
+        } else if alike {
             wa.and_then(|w| moved_curve(curve, inner, &w, tol))
                 .filter(|c| on(c, sa, budget) && on(c, sb, budget))
         } else {
@@ -320,6 +335,53 @@ pub(crate) fn moved_edges(
         }
     }
     given
+}
+
+/// A spline edge on a plane, cylinder or sphere `s`, moved by `w` along that surface's normal
+/// (row `PF971`, module docs): such a move is affine (a translation, a scaling square to the
+/// axis about it, a scaling about the centre), read from `w` at the first of `ts`, so the
+/// moved edge is the edge with its control points mapped, exact and at the edge's own
+/// parameter; checked against `w` at `ts` to `tol`. `None` on any other surface.
+fn moved_on_quadric(
+    curve: &Curve,
+    s: &Surface,
+    ts: &[f64],
+    w: &dyn Fn(f64) -> Option<Vec3>,
+    tol: f64,
+) -> Option<Curve> {
+    let &t0 = ts.first()?;
+    let (p0, w0) = (curve.point(t0), w(t0)?);
+    // the ratio of a radius `r` moved by `w0` along `out`, the way from the axis or centre
+    let ratio = |r: f64, out: Vec3| {
+        let ratio = (r + w0.dot(out) / out.length()) / r;
+        (ratio > 0.0 && ratio.is_finite()).then_some(ratio)
+    };
+    let map = match s {
+        Surface::Plane(_) => Affine::translation(w0),
+        Surface::Cylinder(c) => {
+            let f = c.frame();
+            let (o, z) = (f.origin(), f.z().as_vec());
+            let q = p0 - o;
+            let k = ratio(c.radius().mm(), q - z * q.dot(z))?;
+            let column = |e: Vec3| e * k + z * ((1.0 - k) * e.dot(z));
+            let [x, y, zz] = [
+                column(Vec3::new(1.0, 0.0, 0.0)),
+                column(Vec3::new(0.0, 1.0, 0.0)),
+                column(Vec3::new(0.0, 0.0, 1.0)),
+            ];
+            let shift = o.to_vec() - (x * o.x + y * o.y + zz * o.z);
+            Affine::from_axes(x, y, zz, shift.to_point())
+        }
+        Surface::Sphere(b) => {
+            let c = b.frame().origin();
+            Affine::uniform_scaling(c, ratio(b.radius().mm(), p0 - c)?).ok()?
+        }
+        _ => return None,
+    };
+    let (image, _) = curve.transformed(&map).ok()?;
+    ts.iter()
+        .all(|&t| w(t).is_some_and(|wt| (image.point(t) - (curve.point(t) + wt)).length() <= tol))
+        .then_some(image)
 }
 
 /// Whether a face of `body` has a pole at `v`.

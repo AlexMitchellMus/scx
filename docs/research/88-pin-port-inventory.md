@@ -30226,6 +30226,51 @@ Sampled: none. Solidcore bugs: none.
 **Cost.** `perf stat -e instructions:u`, release, one process per existing `path_sweep` test, main against this branch: total -0.004% (5.15e11 both). Every case is within +-0.7%, which is run-to-run noise. No case grows with its station count.
 
 **Sampled.** None new: the free-form route stays `Owed::PathSkin`. **Solidcore bugs.** None new (#1450 is fixed in the pin by its option).
+## offset-gaps port slice 6 as built (2026-12-05): the offset across a smooth pole, and tangent spline edges moved exactly (PF971, part 2)
+
+**Scope.** This is the second and last part of PF971. Part 1 (slice 5) let the shell read the tight-corner bodies' rounds. After it, the shell refused each tight-corner patch's offset as `NoNormal` at the pole: `B_u x B_v` vanishes on the collapsed side, so the offset `B + d n` has no `n` to move along. The pin factors the normal there (`sheets.rs`: `detect_pole`, `shift_and_zero_pole`, `smooth_pole_boundary`, `factored_reduced_normal`, `ErrorForms::new_pole`, `RegularityForms::new_pole`).
+
+**Built: the pole factor** (`scx-surface/src/procedural/offset/pole.rs`, new; `offset.rs`).
+- A side of a net whose control points are one point `A` (to the pin's `gamma(32)`) is a pole. On the last span across it (the band) the base is `B = A + lam R`. `lam` is affine across the band, 0 on the side. `R = (X - A W) / (lam W)` has the base's weights; its numerators are the shifted net divided by `lam` exactly, row by row (`Bernstein2::div_v1`, after the side's row is zeroed as the pin's `shift_and_zero_pole` does).
+- Then `B_u x B_v = lam m~` with `m~ = lam R_u x R_v + lam_v R_u x R + lam_u R x R_v`. On the band the normal is `m~ / |m~|`, which on the side is the limit of the normals (the pin's factored normal). `Def::eval` and `Def::jet` read it there.
+- The limit is one direction only where the leaving directions lie in one plane (the pin's `smooth_pole_boundary`): the plane's normal `n` comes from the widest pair of leaving directions, and every one must be within `gamma(64)` of the largest off it. `n` is put on the base normal's side once. A pole that is not smooth gets no factor, and the offset is refused `NoNormal` as before. This is decided from the net up front.
+- `R` is held in the frame `(e1, e2, n)`. Its part along `n` is zero on the side and is divided by `lam` once more: the pin's rotation into the tangent frame in `RegularityForms::new_pole`.
+- The fold check on the band. `E F G` and `L' M' N'` carry powers of `lam`. With `Phi = lam^4 Phi~` and `Psi = lam^3 Psi~`, where `Phi~` and `Psi~` are the forms with `W~ = |m~|`, both are enclosed up to the side (`Pole::shape`). `lam > 0` inside the band, so their signs are those of `Phi` and `Psi`. The derivation is in pole.rs's module docs.
+
+**Built: tangent spline edges moved exactly** (`scx-offset/src/smooth.rs`, `moved_edges`).
+- With the patch's offset made, all four shells stopped at `Replace Section { cause: Unresolved }` on the convex body's edge 36 and the concave body's edge 40. These are the rails between the R5 rounds' cylinders and the patches: spline curves on the cylinders (from (2, 0, 15) to the pole at (5, 5, 20) on the convex body), neither lines nor arcs. Their faces are tangent along them, so the faces' offsets touch there and have no transverse section to trace.
+- The pin extends such an edge (its tangent sector, `extend_trim_edges`): it lifts the edge's uv curve onto the offset surface (`offset_surface_rail`, an approximation).
+- scx now gives the replacement the edge's exact image instead. The move of a plane, cylinder or sphere along its normal is affine: a translation, a scaling square to the axis about it, or a scaling about the centre. So the moved edge is the edge with its control points mapped (`Curve::transformed`), at the edge's own parameter (`moved_on_quadric`).
+- It is taken only for a tangent edge, where both faces move alike (as for the existing line and circle carry, `PF81`). The ratio is read from the move at one point, the image is checked against the move at the edge's inner points, and it is checked on both new surfaces at `SAMPLES` points to the zone. Any other edge is left to the section as before.
+- This is the pin's curve, exact rather than fitted. It also covers the rational-quadratic arcs between the r2 cylinders and the patches, so the parked WIP's `as_arc` reading of them is dropped.
+- The pin's pole clamp (`A + n d`) is not needed: the shells build without it, the offset net meeting the pole's image within its bound.
+
+**Result.** The pin's tight-corner parts (a 40 x 20 x 20 box, upright edges rounded 2, then top edges 5; and the #17346 pocket) shell 1 in and 1 out, open at the bottom, as solids.
+- Walls (scx; closed form with every radius moved, the tight corners differing):
+  - concave: 3095.0690 (3094.9764) and 3521.0172 (3520.9852);
+  - convex: 2720.4327 (2720.3687) and 3010.1645 (3009.9793).
+- Each pair's mean matches the Steiner formula with the Gauss-Bonnet term within 1e-6. These are independent truths: `A + 6 - 2 pi / 3` for the pocket and `A + 2 pi / 3` for the box, `A` the closed part's area.
+- The corners' departures from the closed forms match across the two parts with the normal turned: concave in 0.09264 against convex out / 2 = 0.09264, concave out 0.03200 against convex in / 2 = 0.03200.
+
+**Mapping** (ledger, 17 rows of `sheets.rs` that were `PF971`):
+- `detect_pole`, `shift_and_zero_pole`, `smooth_pole_boundary` -> `scx_surface::procedural::offset::pole::Pole::at` (ported).
+- `factored_reduced_normal` -> `Pole::normal_at` (ported).
+- `ErrorForms::new_pole`, `RegularityForms::new_pole` -> `Pole::shape` (ported). Distance 0 (`certify_regular`, the loft's `leave_regular`) is not yet factored: row PF1106.
+- `error_forms_for_patch` -> `procedural::offset::Def` (ported).
+- `PoleSide::{transpose, flip_v, normal_sign, touched_by, to_v1_*, unmap_v1_*}` -> replaced by `Pole`. The side is held as its axis and end, and the factor in the net's own parameters, so no transposed, flipped or remapped copy is made.
+
+**Tests.**
+- `scx-offset/tests/shell_tight_corner.rs`:
+  - `tight_corner_parts_shell_in_both_directions` (the pin's `tight_corner_filleted_parts_shell_in_both_directions`) is un-ignored and passes; its debug prints are removed.
+  - `tight_corner_face_offsets_in_both_directions` (the pin's `offset_surface.rs`): the copy at 0 is checked (a clean open sheet, the same area on both parts within 1e-7). At -0.5 and 0.5 it asserts today's typed refusal `OffsetSheetsError::NeedsEdgeCurves { route: Defined }`. The defined offset's edges need curves on the surface; that is row PF1107 (the pin's `offset_surface_rail` as a certified `fit_within`, pcurves kept), which brings the pin's area checks. The gap is in test-gaps.md.
+- `scx-surface` `procedural/offset/tests.rs`:
+  - `a_smooth_pole_offsets_both_ways_and_folds_past_its_radius` (the pin's `smooth_order1_pole_patch_is_certified_and_offset`): certified at -1.3, -1, -0.5, 0.5, 1 and 5; refused `SelfIntersecting` at -1.5 with the fold witness's radius in (1.34, 1.5); also certified turned and moved far from the origin. Not ported: the pin's ruled extension across the pole side (`extended_net`), whose scx counterpart is the margin extension of a face's net (in test-gaps.md).
+  - `a_sharp_pole_is_not_offset` (the pin's `sharp_cone_pole_is_not_falsely_certified`): a cone's apex is refused `NoNormal` both ways. The pin says not certified outward and folds inward; neither builds.
+- No tests removed.
+
+**Cost.** The four shells were refused before (`NoNormal`), so there is no main figure to compare. Against the pin, whole test (both parts built, four shells, their checks; instructions:u, one pinned core): the pin's `tight_corner_filleted_parts_shell_in_both_directions` 310.6e9; scx's `tight_corner_parts_shell_in_both_directions` 1.06e12 (opt 2 test profile against the pin's release), about 3.4x, over the 1.5x guard. The op alone (scx, part built and not shelled taken off): concave in 167.9e9, out 181.3e9; convex in 361.5e9, out 336.0e9. Where it goes: about 48% is the certified fit of the patches' offsets (`approximate::decide` over `procedural::offset::Source`, the pole factor's `Pole::reduced` in box jets about 10%); about 20% is reading the rounds (`seam_angle`'s cones, slice 5); `Offset::new` about 9%. The fix is a follow-up row (asked of the coordinator). Other cases: `case-cost.sh` on fillets, blend_replay and booleans (below).
+
+**Sampled.** None: the factor is exact algebra on the net, and the fold check's forms are enclosed as before. **Solidcore bugs.** None.
 
 ## blend-removal port slice 14 as built
 
