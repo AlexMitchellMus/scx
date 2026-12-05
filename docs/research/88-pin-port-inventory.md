@@ -38391,6 +38391,19 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
 - Mapping: no pin function maps one to one (the pin's SMLib trace finds boundary crossings by sampling). No ledger keys.
 - Tests: run_out `the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net` (replaces the WIP's `..._rounds_as_the_pin`, which never landed). Also the leave::iso unit test for lines of constant u/v.
 - sampled: none. retries: none (the `seams` gate is a route chosen up front; the first-pass `continue` reads no crossing, as the analytic double root does). slow-downs: see the slice report (case-cost). solidcore bugs: none.
+
+## offset-exec3 (second run) port slice 4 as built (12-05): an edge across a traced section's split point
+
+A cylinder r10 h20 less a cone about the vertical through x = -30 (radius 10.5 + z/2: a concave lens off the top rim; or 19 + z/2: a band down the side), shelled closed short of where the lens's offset goes. The pin builds every case (895.654624344 and 1702.072660045 at 0.5 and 1; 829.543329808 and 1571.814554329). scx refused them with TopologyChanges, from `scx_local::replace`'s GapDoesNotClose on the cylinder-cone edge.
+
+The moved cylinder and cone have parallel axes, and their section is a closed loop that the general method traces as two pieces, split at its lowest point. The lens's edge runs through that point, so neither piece holds both of its ends. `Replace::across_joint` now joins two traced pieces that meet end to end (`NurbsCurve::joined`, C0 at the joint) where each holds one of the edge's ends. The joined curve's sampled deviation is the larger of the two pieces'. With that, every case above matches the pin to 1e-9 and an independent construction (the moved cylinder less the cone moved out).
+
+Still not built: the concave lens past its vanishing (radius 10.5 + z/2 from d of about 1.31). The pin builds it; scx refuses TopologyChanges. The band (19 + z/2) is refused from d = 2 by both (pin NotManifoldSolid).
+
+Test: `offset_topology::a_cone_cut_rim_lens_with_its_material_outside_shells` (fails on main).
+
+retries: none. slow-downs: none (the join runs only where the edge was refused). sampled: the joined curve carries its pieces' sampled deviation, recorded on the edge as each piece's would be; no new sampled site. solidcore bugs: none.
+
 ## sweep-surf3 port slice 2 as built (12-05): hyperbola arcs, parabolas and Béziers past degree 3
 
 - What the pin does: `prism::read::free_form` reads one rational quadratic span of any
