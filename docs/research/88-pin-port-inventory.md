@@ -34756,7 +34756,6 @@ PF58's five pin PRs on current main:
 Test-only, plus the ledger move of `swept::map_surface_in` to ported (PF121 closed); no corpus code changed. Sampled: none. Solidcore bugs: none.
 
 
-
 ## surf3 port slice 2 as built (12-05): PF1158, a procedural net's period
 
 **Row.** PF1158: a procedural surface's net never recorded a period, so a full-turn revolution's net (closed across `u`) read `period None`, and a query past its cut (a face turned from 0.6 to 1.4 of the turn, PF827's tess half) was cut at the net's end.
@@ -34768,5 +34767,7 @@ The pin's nets carry their closure the same way (`is_closed` at the kernel's rou
 **Adopted.** area-pf4-6 0a59204da (scx-tess `grid.rs` `unrolled_procedural`, the tess half of PF827): a procedural face past its net's cut is gridded on the net's copies, the net's bound added to their gap; its test (a revolution meshed over `u` 0.6 to 1.4, the net's period `Some(1.0)`) now passes.
 
 **Tests.** `procedural::tests::a_net_has_its_definitions_period_where_it_closes` (a cone's `u`; a whole-turn circle revolved: both periods; part of the turn: `u` only; a whole-circle extrusion: `u` only; a half circle's: none; the net's copy past the cut is the definition a turn back). Adopted `grid::tests::a_procedural_face_past_its_nets_cut_is_meshed_over_the_whole_box`. No pin test (the pin's closure flag has no test of its own). No test removed.
+
+**Cost.** `coord/case-cost.sh` a28fab734 against 0b83b5faf (fillets, booleans, blend_replay): the total ratio is 1.004. One case is over 1.2: fillets `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` goes from 24.91G to 42.94G (1.72x) and builds on both sides. On a profile, the time is in the import's certified pcurve-to-net gaps (`scx_import_sc::build_as`, `Draft::fitted_loops` and `exact_loops`, then `gap::pcurve_edge_gap` and `PcurveOnNurbs::on_net`): about 10% of samples on main and 20% here. With the period recorded, these gaps are measured on the closed net. Against the pin, `coord/pin-cost.sh fillets 25210-...#2 0b83b5faf` gives scx 42.90G and the pin 47.06G, a ratio of 0.91. The case is still cheaper than solidcore, so there is no docs/13 entry. One refused blend_replay case, `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, costs 1.1% more and is refused on both sides.
 
 sampled: none. solidcore bugs: none.
