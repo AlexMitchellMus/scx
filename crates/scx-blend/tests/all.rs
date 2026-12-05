@@ -28,6 +28,7 @@ mod closing_on_a_seam;
 mod cone_chamfer;
 mod consumed;
 mod corner;
+mod crease_pieces;
 mod crowded_ball;
 mod curved_setback;
 mod ellipse_rim;

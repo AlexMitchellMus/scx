@@ -28459,6 +28459,41 @@ Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
 
+## blend-session port slice 3 as built (2026-12-05): crease trim piece tests (trim_at_creases) and the setback ease
+
+**Scope.** The pin's `session/trim_at_creases.rs` rows left `partial` (2 keys) and `session/ease.rs` (6 keys).
+
+**Built.** No kernel code. The pin's crease-trim cases are ported as tests, and both pin rows are mapped to the crease trim scx already has.
+
+- `classify_clear_of_piece_edges` (#19696, #23791) and `short_of_shallow_crossing` (#23430) are guards in the pin's sheet trim.
+  - The pin builds the round's sheet, sections it at the creases and classifies each piece by a probe point.
+  - The first test refuses a probe that lies within the trim's tolerance of the piece's own creases. It then takes the sample farthest from them.
+  - The second ends a piece at a hole's rim that it crosses at a shallow angle.
+- scx takes each round's region away with one Boolean (`scx_blend::crease`, rows `BL36c`..`BL36e`). It builds no sheet pieces and classifies none, so neither guard has a twin.
+- The pin's cases build here at its closed forms:
+  - #23288's cube with a centre hole, its top edge rounded 25 (the rail touches the rim), 25.1 (it just crosses) and 26;
+  - #19696's hollowed and notched block at scales 2 down to 0.1, where the pin refused at half size and below before its fix;
+  - the same corner on a 1000 x 200 x 1 plate.
+  - Volumes agree to about 1e-15 relative.
+
+**Differs from the pin.** None found on these cases.
+
+**Mapping.**
+- `trim_at_creases::classify_clear_of_piece_edges` -> `scx_blend::crease::crease` (ported; MEASURED by `tests/crease_pieces.rs`)
+- `trim_at_creases::short_of_shallow_crossing` -> `scx_blend::crease::crease` (ported; MEASURED by `tests/crease_pieces.rs`)
+- `ease::{stop, missing, missing_at, not_bspline, arc_length_param, SessionObjects::ease_set_back_sections}` -> not needed (PT200, coordinator 12-05).
+  - The ease is set only by `FilletSession::set_corner_ease`, and nothing calls it outside the pin's tests: no app caller and no non-test kernel caller (checked 12-05).
+  - Its default of 0 runs the plain setback, which scx's G2 fill already builds.
+
+**Tests.** 3 new, none removed, none changed. `scx-blend/tests/crease_pieces.rs`:
+- `a_round_that_crosses_a_hole_through_its_face_is_trimmed_at_the_hole`: the pin's `issue_23288_fillet_past_center_hole`, at r 25, 25.1 and 26. It checks 8 faces, a solid, and the volume to 1e-10 relative. The inside parts at 25.1 and 26 are the pin's Simpson values.
+- `a_round_past_a_slab_over_a_void_builds_at_every_scale`: the pin's `a_round_past_a_slab_over_a_hollow_builds_at_every_scale`. It checks 23 faces and the volume to 1e-12. The void is made by a Boolean of the outer box less an inner box, which is the pin's shell with no face open.
+- `a_round_past_a_slab_over_a_void_builds_on_a_long_thin_plate`: the pin's long-plate case (S8496), with the same checks.
+
+**Cost.** No kernel change: tests and ledger only.
+
+- sampled: none new.
+- solidcore bugs: none.
 
 ## nurbs port slice 27 as built (2026-12-05): the horn bend in the exact sweep; the scale curve not needed
 
