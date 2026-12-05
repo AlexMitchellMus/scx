@@ -382,11 +382,11 @@ fn a_notch_whose_wall_passes_a_torus_seam_beyond_the_reach_is_cut() {
 
 /// #25023 at d = 1e-5, the pin's own case: the rim meets the equator 7.5e-6 from the torus's
 /// vertex and is merged into it, and the section leaves the vertex tangent to the seam
-/// meridian on its +y side, its own end 7.5e-6 off the vertex. Imprint orders it by its own
-/// curvature on the seam's other side and the loop winds round the torus: `Defect(Loops)`
-/// (PF1114, open: ordering such ends from the vertex fixed this case and broke six others).
+/// meridian on its +y side, its own end 7.5e-6 off the vertex. It turns towards the meridian
+/// without crossing it and parts from it on the +y side: imprint reads the tie there, where
+/// the two part by more than the zone (PF1114), and the closed form builds. Read close in,
+/// by its own curvature, it lay on the other side and the loop wound round the torus.
 #[test]
-#[ignore = "PF1114: imprint orders an end merged into a vertex 7.5e-6 off on the wrong side of a seam"]
 fn a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut() {
     let failures = notch_beside_a_torus_seam(&[1e-5]);
     assert!(failures.is_empty(), "{failures:#?}");

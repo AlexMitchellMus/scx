@@ -19,9 +19,9 @@ use std::sync::Arc;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
-    AngleAxis, AngleLine2, AngleWave2, Chart, ChartKind, Circle, Circle2, Curve, Curve2,
-    CurveError, Degenerate, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2, OnChart,
-    Parabola, Parabola2, ParamShift,
+    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, ChartKind, Circle, Circle2,
+    Curve, Curve2, CurveError, Degenerate, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2,
+    OnChart, Parabola, Parabola2, ParamShift,
 };
 use scx_num::Length;
 use scx_num::extent1d::Extent1d;
@@ -312,7 +312,7 @@ fn curves2(seed: u64, n: usize) -> Vec<Curve2> {
         } else {
             Arcs::turn(0.5 + 10.0 * rng.next_f64())
         };
-        let c = match i % 9 {
+        let c = match i % 10 {
             0 => Curve2::Line(
                 Line2::new(
                     Point2::new(signed(&mut rng, 5.0), signed(&mut rng, 5.0)),
@@ -392,6 +392,31 @@ fn curves2(seed: u64, n: usize) -> Vec<Curve2> {
                     _ => made,
                 };
                 Curve2::from(made)
+            }
+            9 => {
+                let t0 = signed(&mut rng, 3.0);
+                let t1 = t0 + 0.1 + 4.0 * rng.next_f64();
+                #[allow(clippy::cast_possible_truncation)] // i % 7 + 1 <= 7
+                let pieces = (i % 7 + 1) as u32;
+                Curve2::BoostLine(
+                    BoostLine2::new(
+                        Boosts::new(t0, t1, pieces).unwrap(),
+                        if i % 20 < 10 {
+                            AngleAxis::U
+                        } else {
+                            AngleAxis::V
+                        },
+                        signed(&mut rng, 2.0),
+                        s,
+                        signed(&mut rng, 4.0),
+                        if i % 3 == 0 {
+                            0.0
+                        } else {
+                            signed(&mut rng, 3.0)
+                        },
+                    )
+                    .unwrap(),
+                )
             }
             _ => Curve2::AngleWave(
                 AngleWave2::new(
@@ -524,6 +549,7 @@ fn every_curve2_kind_round_trips_to_the_bit() {
         "Nurbs",
         "AngleLine",
         "AngleWave",
+        "BoostLine",
         "OnChart",
     ] {
         assert!(kinds.get(k).copied().unwrap_or(0) >= 20, "{k}: {kinds:?}");
