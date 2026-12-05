@@ -37756,6 +37756,40 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
 
+## og14 port slice 1 as built (2026-12-05): step walls across a closed circle (curved rails)
+
+- Pin: `offset_geometry_creation::is_step_across_edge` and `create_step_wall` (WR-530
+  addendum). scx built only straight edges between faces of one plane (`scx_local::replace::step`).
+  This slice adds a closed edge, one vertex round a circle: two faces of one plane split by a
+  circle in it, or two faces of one cylinder split by a circle square to its axis, one moved
+  along its normal.
+- Decided up front from the surfaces, as the straight step is: the old faces one plane (one
+  cylinder: coaxial, the circle's radius), the new ones parallel planes apart (coaxial cylinders
+  of different radii). The pin's 11-sample "apart and along both normals" test is the closed form
+  of that: parallel planes and coaxial cylinders are apart along their common normal everywhere.
+- The rails are the circle carried onto each new surface (along the plane's normal, or to the
+  new radius), in the old circle's frame and sense, so they run as the edge ran over its
+  interval: the pin's reversal by interior points and `MakeNonRational` have nothing to do. The
+  wall the pin rules between them is closed form here: a cylinder between the circles of two
+  planes, its seam a new edge from the vertex to the new one (the pin's ruled wall has the same
+  seam: 8 faces, 15 edges, 10 vertices for the disk); the plane annulus between the coaxial
+  circles of two cylinders, two loops (the pin's wall is a surface of revolution with a seam: 5
+  faces, 7 edges, 4 vertices; scx 5 faces, 6 edges, 4 vertices, the same solid).
+- The vertex stays with the first face's rail; the second face's own edges there (its seam)
+  go to the new vertex. Any other edge at the vertex leaves the edge refused as before.
+- Pin probe (the pin's `local_operation` with `create_offset_surface`, as its WR-530 tests): the
+  r5 x 10 cylinder imprinted at z = 5, either piece out 1 or the lower in 1: 958.18576 /
+  958.18576 / 644.02649, checked solids of 5 faces; the 40 x 30 x 10 block imprinted with an r5
+  circle, the disk or the rest up / down 2: 12000 +- 50 pi, 12000 +- (1200 - 25 pi) 2, 8 faces.
+- Tests (scx-offset `offset_step_walls`): `a_step_across_a_circle_on_a_split_cylinder_is_built`
+  (3 cases), `a_step_across_a_circle_on_a_plane_is_built` (4 cases), each a checked solid of the
+  closed-form volume to 1e-9 and the pin's face count. The pin has no curved-rail test to port.
+- Left (ledger partial): open curved edges (an arc between faces of one plane, a generator line
+  between faces of one cylinder), other surfaces (cones, spheres, NURBS) and the general ruled
+  wall.
+- sampled: none. retries: none (the route is decided from the surfaces before any vertex is
+  placed). slow-downs: the step test runs for each closed circle edge among the changed edges
+  (a few surface comparisons); no corpus case reaches a ring step.
 ## blend-setback8 slice 1 as built (12-05): a march gap that is not an accuracy refuses; fill_hole_with's rest not-needed
 - `Accuracy::new(Length::from_mm(gap)).unwrap_or(Accuracy::ZERO)` claimed an exact record where a march's gap is not an accuracy (NaN, infinite or negative). It now refuses: `CornerError::Shape` in `corner.rs` `side_turn` and in `turn.rs` `net_side_turn`, `marched_mitre`, `march_on` and `exact_side_turn`'s two records; `GeomError::Tolerance` (its doc widened) in `geom.rs`'s marched rib. No built input reaches the refusal: a march's gap is finite and non-negative on every case run, so results are unchanged.
 - `solidcore::blend::blend_setback::fill_hole_with` -> `scx_blend::fill::setback_fill` (whole for every pin caller). The open part, a fill of lower order at its faces than at its rounds (`FillOrders { faces < rounds }`), is not needed: every production caller passes equal orders (`fill_hole_counted` with `rounds = faces = order`, from `procedural_blend/corner.rs` and `blend_setback/scale.rs`; `fill_hole_probe` and `graph.rs` with G1). Only `fill_hole_to` in the pin's own tests (`blend_setback.rs`, `blend_setback/saddle.rs`, `tests/fork_870c970_blend_setback.rs`) asks for it. Ledger: partial -> ported, the note saying so.
