@@ -29200,6 +29200,39 @@ Cost: the work added is the same few dot products in the cylinder's branch. The 
 Cost: one interval comparison on each monotone piece.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## blend-solver port slice 13 as built (2026-12-05): a cylinder's seam put back across a hole
+
+**Before.** `scx_brep::seam::turn_back` kept a seam that `turn_seam` had carried whole past the face's own holes (`Kept::CarriedWhole`), and kept a whole seam whose input ruling a hole crossed after the blend (`Kept::Crossing`). So after a round, `scx_blend::seam_pieces::seams_back` left the stock's seam turned in #24782's swept cut wherever the seam lay in the cut's window. The pin's `seams_back` turns every seam back to its input ruling: `turn_seam` splits the crossed edges (`complete_merged_face_seam`), and the hole's loop becomes part of the seam's loop. This is test-gaps row 151.
+
+**Built.** `scx_brep::seam::across` is the inverse writer of `seam::chain`, for a cylinder. It runs in two steps, and the first decides everything from the draft before anything is written:
+- **Plan.** The ruling's crossings with the face's other edges (not the seam or its rims) come from certified plane counts (`Curve::plane_crossings` on the plane through the axis square to `y`). Each edge is halved until every stretch either proves no crossing or proves at most one. A crossing must have its ends on opposite sides, and is then bisected. Stretches wholly behind the axis are dropped.
+- **Plan refusals.** The face keeps the turned seam (`Kept::CarriedWhole`, or `Kept::Crossing` as before for a whole seam) when any of these hold:
+  - a count is not proved (a tangency, or a crossing shallower than the count's margin);
+  - a crossing lies at a stretch's end or an edge's end, or within reach of the seam's ends;
+  - a crossing is off the ruling;
+  - an edge is used twice;
+  - the crossings, sorted along the seam, do not pair into holes (inner loops) each crossed exactly twice;
+  - a hole's run from its lower cut does not head to the forward use's side (the face's normal across the seam's direction).
+- **Write.** The write goes to a copy of the draft, which is kept only once the exact writer takes the face and its neighbours. The hole edges and the seam are split at the cuts (`Draft::split_edge`). The seam pieces inside the holes and their vertices are dropped, and the other pieces end on the holes' new vertices. Each hole's loop is merged into the seam's loop: the forward use runs piece, the hole's run from the lower cut to the upper, then the next piece; the reversed use takes the hole's other run. `turn_back` uses it for a carried-whole face and, where no end was lifted, for a whole seam that a hole now crosses. A new `SeamError::Split` names an exhausted table.
+
+**Mapping.**
+- `solidcore::topology::brep::seam_turn::turn_seam` (back to the input ruling across a hole) `-> scx_brep::seam::across::{plan, write}`; `complete_merged_face_seam`'s split of crossed edges on an edited face `-> scx_brep::seam::across::write` (its import-time seam completion stays in scx-step).
+- `solidcore::blend::chain_seams::seams_back -> scx_blend::seam_pieces::seams_back` (now also across holes on a cylinder).
+
+**Tests.**
+- `scx-brep` `seam::across` unit tests:
+  - `a_hole_across_the_ruling_is_crossed_twice_once_each_way`;
+  - `only_the_seams_half_of_the_plane_is_the_ruling`;
+  - `a_touch_or_a_crossing_at_an_end_is_not_proved`.
+- `scx-blend` `seam_band.rs`: `a_swept_cut_round_keeps_the_cylinder_seam` is no longer ignored. Every placement now ends with the stock's seam at its given angle. The body checks clean (Full) except for one pre-existing finding, described next.
+- **Open follow-up to PF541.** The round's corner vertex has a recorded accuracy of 1.24 mm (`WideVertex`, with `VerticesWithinCoincidence` beside it). It shows at every placement, with the seam in the window or not, and also without the put-back. The test lets findings through only at vertices wider than 1 mm.
+- `scx-make` `seam_turn.rs`: `a_split_seam_is_carried_whole_and_the_hole_joined` gains a turn back. At 80 degrees the seam is put back valid, with the same measures, edge and loop counts as the input, and its four seam uses on the input ruling. Near the hole's sides (60.001, 99.5938) the crossings are too shallow for the count's margin, and at 60.0001 the ruling meets the hole's top at its vertex; those keep the turned seam (`Kept::CarriedWhole`).
+- `scx-local` `seam_step.rs`: `a_hole_offset_across_a_drum_s_seam` asserted the drum kept the turned seam (the offset hole's rim crosses the input ruling). Its seam is now put back across the hole, so the test asserts the input surface and the seam cut in two (four seam uses).
+- No tests removed.
+
+**Cost.** Side-channel counts over `fillets_corpus_progress` and `blend_replay_progress`: `turn_back` ran on 3 faces, none carried whole and none crossed. The plan ran 0 times and nothing was written, so the corpus does no new work. The plan runs only where `turn_back` used to keep the seam. Each run costs a plane count per face edge, plus a bisection per crossing and one draft copy when it writes.
+
+**Sampled.** None (every crossing is certified, or the face is kept). **Solidcore bugs.** None.
 
 ## offset port slice 20 as built (2026-12-05): an empty lens on a mitred cone
 
