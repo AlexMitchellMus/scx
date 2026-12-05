@@ -31427,6 +31427,26 @@ None removed.
 **Cost.** None on any pair with an analytic field side, since its domain states its periods. For a fitted NURBS field side: 14 points per parameter, once per trace and once per overlap test.
 
 Sampled: FittedForm (137), no new site. Solidcore bugs: none.
+
+## ssi port slice 14 as built (12-05): the corpus scorer holds a touch claim to the surfaces
+
+Branch `area-ssi-14`, on `area-ssi-13`. Scorer only (`scx-ssi` `tests/corpus/score.rs`); no kernel change, no ledger rows.
+
+**Was.** A branch where the surfaces touch carries `CurveBound::ToSurfaces(d)`: the curve lies within `d` of each surface. It makes no claim about its distance to the true curve, which a contact of order 2 fixes across it only to about the square root of the tolerance. The scorer read every bound as a distance to the truth's curve. So the tangent curves of the y23 cases scored `BAD CERT`, on a claim the answer does not make.
+
+**Built.** For a `ToSurfaces` claim, the scorer measures the samples' largest distance from the two surfaces (inversions within each extent) and holds the claim to that. A `ToIntersection` claim is still held to the truth's curve. How far the curve lies from the truth is still judged by `h_out` against the accuracy (`INACCURATE`).
+
+**Corpus.**
+- Sampled: 88 of 113, up from 86. `y23_t2_ex1_tangent_line` and `y23_t6_ex1_tangent_line` pass.
+- `y23_t2_ex2_tangential_curve` and `y23_t2_ex4_tangential_curve_saddle` are now `INACCURATE`: their curves are 1.3e-5 and 1.1e-5 from the truth, about the square root of the tolerance, as a contact allows.
+- `y23_t6_ex2_tangential_arc` is still `BAD CERT`, now on the surfaces. Its samples lie farther from the surfaces than its claim of 1.7e-7, and 3e-3 from the truth. That is a wrong certificate on the Sampled tier, recorded in the ssi handoff for follow-up.
+- Certified: 80, unchanged.
+
+**Tests.** `a_certificate_that_claims_too_much_is_bad` (`tests/corpus/main.rs`) now also asks two things of a touch claim 2e-6 off the truth's curve. Where the surfaces are seen within its bound it passes, and where they are seen past it the claim is bad. None removed.
+
+**Cost.** None in the kernel. The scorer adds two inversions per sample of a touch branch.
+
+Sampled: none new. Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.
@@ -31496,6 +31516,27 @@ sampled: none.
 - No tests removed. The fillets and blend_replay corpora move no rows.
 
 Sampled: none. Solidcore bugs: none.
+## fillet-corner port slice 5 as built (12-05): a contact at a turned-back end's W is the end's own (PF1117)
+
+**Scope.** PF1117. The #15767 corner round whose rail on the side ends just past W (`r4` 1e-4 to 1e-2 past `25 - sqrt 205`) is built by the pin with its turned-back end, where scx refused it as an end overflow onto the foot round (`Unrolled` `End {met: edge 22}`, `Concave`).
+
+**Cause.** The end-section check (`end_fits`, PF819) takes any contact of an end face's edge with the rib, clear of the rib's own ends, as the face trimmed on an edge it does not share. Near W the rib on the top passes within 5e-8 of W, where the foot round's edge on the top ends, so the certified crossing reports a contact at W. The rib's end R is the rail's end, 1e-3 and more past W, so the contact was not excluded. But a turned-back end keeps W as a vertex of the end on its cap edge from R to W: the trimmed face does share that vertex.
+
+**Built.** `end_fits::At` excludes contacts within the reach of a turned-back end's W (`BlendFace::turned`) as it excludes those at the rib's ends. Only ends with a turned-back rail are affected.
+
+**Mapping.** No pin function. The pin's `end_sections_fit_their_faces` judges only crossed edges that need a cut, so it never counts this contact. This row brings scx to the pin's answer.
+
+**Tests.**
+- `arm_foot_corner::a_corner_round_whose_rail_ends_just_past_w_builds` is un-ignored and now runs 1e-4, 3e-4, 1e-3, 3e-3 and 1e-2 past W. Each case is checked against the closed-form volume and rails.
+- No tests removed.
+
+**The pin, run on that body** (with the corpus's fixes, under `Contract::Proved` as its test runs it):
+- it builds 1e-4, 3e-4 and 1e-3 past W;
+- it fails with status 1001 from 1.5e-3 to 2e-2 past W, and builds again from 5e-2.
+
+scx builds the whole range to the closed forms. Op cost (instructions:u, best of 3, one core) at 1e-3 past W: scx 83.3M (default contract), pin 2299M (Proved, as its test). At 1e-4 past W: scx 83.4M, pin 2300M.
+
+Sampled: none. Solidcore bugs: `corner-round-past-w-fails` (new).
 ## ops port slice 13 as built (2026-12-05): the region Boolean names the sources of every answer segment (the pin's `planar_regions_boolean_with_history`)
 
 **Slice 12 owed figures.**
@@ -32184,3 +32225,24 @@ Area blend cliff overflow (pin `blend/fillet_cliff_overflow.rs`, `fillet_executi
 - **Not touched:** `continued_surface` and the crease walls (blend-feet's slice in flight), `cut_fillet_at_open_end`, and the two other `fillet_exact` rows (`ball_zone_open_at_an_end`: the sphere point offset and the B-spline focal curve; `ball_on_face_along_arc`).
 - sampled: none.
 - solidcore bugs: none.
+## tess port slice 8 as built (2026-12-05): a fold halves the edge segments it leans on (PF503 fold)
+
+- **Cause.** At chords 0.5 to 1 the knurled cap (PF503) was refused `Folded` on a cylinder face (f426) that narrows to a wedge where a circle edge at the cap's end meets a flank helix 1.9 degrees off the end plane. At chord 1 the circle's segment is 9.6 long with a sag of 1, against a wedge about 0.35 high there, so the triangle on its chord lies almost flat and folds onto the plane's. Its inner points cannot mend it: the face's unfold splits an inner side each time and the fold stays, then the mend across faces leaves it too.
+- **Fix (ruled (b)).** A fold is one more reason to halve an edge segment in the existing cut rounds (`face::rounds`, same `CUT_ROUNDS`, no new constant):
+  - in the face, where `curved::unfold` cannot mend a fold (stuck, or moved for the last time), the boundary segments its folded triangles lean on (`shape::cuttable`, now shared) are asked as edge cuts while rounds remain (`Points::cut_folds`, `Points::leaned`), and the face is meshed as it is until the run is made again;
+  - across faces, the folds `meet` leaves after its one mend are answered to `rounds`, which halves the edge segments they lean on and runs again.
+  - A fold left once `CUT_ROUNDS` are spent is still `TessDefect::Folded`. Unshaped runs now loop too: the first run is still on the wireframe itself, and the wireframe is taken back off the mesh's first points (`Run::wire_points`, which `plan_run`'s mend now reads in place of the count before the run).
+- **Seeding up front not chosen.** The wedge rule (sag under `L tan(a) / 2`, so `L < 4 r tan(a)`) would seed every curved edge that meets another at a small angle, on bodies that do not fold today, and the angle is only known at the vertex while the wedge narrows along the edge. It is also only one cause of a fold. Cutting after the fold is found changes only bodies refused today: one round of one or two halves on the cap at each chord.
+- **Test.** New difftest `t_tess_bodies::a_knurled_cap_meshes_closed`: the cap (built as scx-make's `a_knurled_cap_unites_with_its_inner_thread` builds it) meshes with every triangle side used twice at chords 1, 0.7, 0.5 and 0.2. It covers slice 7's crack too. `curved::a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one` now checks the stuck triangle's boundary segments are kept, and none past the shortest a zone allows.
+- **Cost** (instructions:u, best of 3, one pinned core). The cap, whole probe per spec (reading its 3 MB record included): chord 1 2196M (refused) -> 2582M, 0.7 2092M (refused) -> 2452M, 0.5 2508M (refused) -> 2979M; chords 0.3 and 0.2, display, export and previews within +0.02%. scx-tess test programs, main -> branch: curved +0.03%, mend +0.03%, plan +0.04%, poles +0.02%, truth +0.05%, others within 0.02%.
+
+Sampled: none. Solidcore bugs: none.
+
+## tess port slice 9 as built (2026-12-05): the two tess rows new at the pin move (ledger and test only)
+
+- **`mesher::sag::overlapping_seam_edges` -> replaced by `scx_tess::cdt::triangulate`.** The pin added it (SolidCraft's small cylinder exported open at a coarse chord): its sag refinement triangulates a periodic face's chart freely, so a chart edge between the seam's two copies can weld onto an interior edge used by more than two triangles, and it splits the extra lifts. scx triangulates a curved face by CDT with both seam copies as constraint segments, so no interior side lies on a seam copy. Ported the pin's test `a_small_cylinder_mesh_stays_closed_at_a_coarse_chord` to scx-tess `tests/curved.rs` (radius 0.25, chords 0.1 and 0.5, no oracle violation); it passes unchanged.
+- **`mesh::Mesh::buffers_within` -> not needed.** It checks a pin `Mesh` read back through serde (sizes, finite coordinates, indices in range) before the app uses it. `scx_tess::Mesh` is not deserialized; only the tessellator builds it.
+- With these, every tess ledger row is mapped. Left: `shape::narrower_than` (not ported on purpose, PF919), `snap_touches` (bodyq), and the partials by design (`spec::mesh`, `simplify::Collapser::collapse(_with)`).
+
+Sampled: none. Solidcore bugs: none.
+
