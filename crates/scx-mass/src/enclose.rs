@@ -51,10 +51,11 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::ring::Ring;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::{About, ParamAxis};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{NetProof, Surface};
 
-use crate::breaks::{Dir, Extent, base_v, crossings, curve_joins, surface_breaks};
+use crate::breaks::{Dir, Extent, base_v, bracket, crossings, curve_joins, surface_breaks};
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
@@ -446,6 +447,18 @@ struct FaceData<'a> {
     /// Each piece's joins, and each strip's.
     piece_joins: Vec<Joins>,
     strip_joins: Vec<Joins>,
+    /// Each piece's proved brackets about its crossings of the break lines.
+    piece_brackets: Vec<Vec<Bracket>>,
+}
+
+/// A proved bracket `[lo, hi]` about a piece's crossing of a break line at the column end
+/// `at`: the trim's coordinate lies on one side of the line at `lo` and on the other at
+/// `hi` ([`crate::breaks::bracket`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bracket {
+    at: f64,
+    lo: f64,
+    hi: f64,
 }
 
 /// A span end in `v`: a constant or the piece's `v(t)`.
@@ -852,6 +865,148 @@ impl Patch {
     }
 }
 
+/// The hull of `span(i, j)` (a span's range of `(z0 - z) (x_u y_v - x_v y_u)`, [`span_g`])
+/// over the knot spans of `n` that the box `[u] x [v]` meets. `None` where the box reaches
+/// past the knots, meets more than [`MAX_PATCHES`] spans, or a span's range cannot be read.
+fn net_range(
+    n: &NurbsSurface<3>,
+    u: Ivl,
+    v: Ivl,
+    mut span: impl FnMut(usize, usize) -> Option<Ivl>,
+) -> Option<Ivl> {
+    let su = spans_over(n.knot_vector(ParamAxis::U), u)?;
+    let sv = spans_over(n.knot_vector(ParamAxis::V), v)?;
+    if su.len() * sv.len() > MAX_PATCHES {
+        return None;
+    }
+    let mut out: Option<Ivl> = None;
+    for &i in &su {
+        for &j in &sv {
+            let g = span(i, j)?;
+            out = Some(out.map_or(g, |x| x.hull(g)));
+        }
+    }
+    out
+}
+
+/// The knot spans `i` (`k[i] < k[i + 1]`) whose closed interval meets `x`, of a knot
+/// vector's domain `[k[p], k[m - p]]`; `None` where `x` is not finite or reaches past it.
+fn spans_over(kv: &KnotVector, x: Ivl) -> Option<Vec<usize>> {
+    let (k, p) = (kv.knots(), kv.degree());
+    let last_span = k.len().checked_sub(p + 2)?;
+    let (first, last) = (*k.get(p)?, *k.get(last_span + 1)?);
+    if !(x.is_finite() && first <= x.lo && x.hi <= last) {
+        return None;
+    }
+    let mut i = k.partition_point(|&t| t < x.lo).saturating_sub(1).max(p);
+    let mut out = Vec::new();
+    while i <= last_span {
+        let (a, b) = (*k.get(i)?, *k.get(i + 1)?);
+        if a > x.hi {
+            break;
+        }
+        if a < b && x.lo <= b {
+            out.push(i);
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The range of `(z0 - z) (x_u y_v - x_v y_u)` over knot span `(i, j)` of `n`, from its
+/// control net: the point in its points' hull, `S_u` and `S_v` of the homogeneous point and
+/// the weight in their difference nets' hulls (a B-spline's derivative is the B-spline of
+/// its scaled differences), a rational span's by the quotient rule `S_u = (A_u - S W_u) / W`
+/// with every weight positive (`None` otherwise). Taken about the span's first control
+/// point, so the hulls grow with the span's size, not with its distance from the origin.
+fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, z0: f64) -> Option<Ivl> {
+    let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
+    let (p, q) = (ku.degree(), kv.degree());
+    let (i0, j0) = (i.checked_sub(p)?, j.checked_sub(q)?);
+    let pts = n.points();
+    let ws = n.weights();
+    let o = *pts.get(i0, j0)?;
+    // `(P - o, w)` at a control point.
+    let at = |a: usize, b: usize| -> Option<([Ivl; 3], Ivl)> {
+        let pt = pts.get(a, b)?;
+        let w = match ws {
+            Some(ws) => *ws.get(a, b)?,
+            None => 1.0,
+        };
+        let ([px, py, pz], [ox, oy, oz]) = (*pt, o);
+        let d = [(px, ox), (py, oy), (pz, oz)].map(|(p, q)| Ivl::from(p) - Ivl::from(q));
+        Some((d, Ivl::from(w)))
+    };
+    let hull3 = |acc: Option<[Ivl; 3]>, x: [Ivl; 3]| {
+        Some(acc.map_or(x, |[a0, a1, a2]| {
+            let [x0, x1, x2] = x;
+            [a0.hull(x0), a1.hull(x1), a2.hull(x2)]
+        }))
+    };
+    let hull1 = |acc: Option<Ivl>, x: Ivl| Some(acc.map_or(x, |a| a.hull(x)));
+    let (mut d, mut w) = (None, None);
+    for a in i0..=i {
+        for b in j0..=j {
+            let (x, y) = at(a, b)?;
+            d = hull3(d, x);
+            w = hull1(w, y);
+        }
+    }
+    let (d, w) = (d?, w?);
+    if w.lo <= 0.0 || w.lo.is_nan() {
+        return None;
+    }
+    // The derivative's coefficients along one direction: `deg (Q[a+1] - Q[a]) / (k[a +
+    // deg + 1] - k[a + 1])` for the homogeneous point `w (P - o)` and the weight.
+    let diffs = |along_u: bool| -> Option<([Ivl; 3], Ivl)> {
+        let (deg, knots) = if along_u {
+            (p, ku.knots())
+        } else {
+            (q, kv.knots())
+        };
+        let zero = Ivl::from(0.0);
+        if deg == 0 {
+            return Some(([zero; 3], zero));
+        }
+        let (mut da, mut dw) = (None, None);
+        let (alo, ahi, blo, bhi) = if along_u {
+            (i0, i, j0, j)
+        } else {
+            (j0, j, i0, i)
+        };
+        for a in alo..ahi {
+            let den = Ivl::from(*knots.get(a + deg + 1)?) - Ivl::from(*knots.get(a + 1)?);
+            if den.lo <= 0.0 || den.lo.is_nan() {
+                return None;
+            }
+            let scale = Ivl::from(deg as f64) / den;
+            for b in blo..=bhi {
+                let ((x0, w0), (x1, w1)) = if along_u {
+                    (at(a, b)?, at(a + 1, b)?)
+                } else {
+                    (at(b, a)?, at(b, a + 1)?)
+                };
+                let ([a0, a1, a2], [b0, b1, b2]) = (x0, x1);
+                let h = [(a0, b0), (a1, b1), (a2, b2)].map(|(p, q)| (w1 * q - w0 * p) * scale);
+                da = hull3(da, h);
+                dw = hull1(dw, (w1 - w0) * scale);
+            }
+        }
+        Some((da?, dw?))
+    };
+    let (au, wu) = diffs(true)?;
+    let (av, wv) = diffs(false)?;
+    let quotient = |a: Ivl, x: Ivl, dw: Ivl| {
+        if ws.is_some() { (a - x * dw) / w } else { a }
+    };
+    let (xu, yu) = (quotient(au[0], d[0], wu), quotient(au[1], d[1], wu));
+    let (xv, yv) = (quotient(av[0], d[0], wv), quotient(av[1], d[1], wv));
+    let jac = xu * yv - xv * yu;
+    let h = Ivl::from(z0) - (Ivl::from(o[2]) + d[2]);
+    let g = h * jac;
+    g.is_finite().then_some(g)
+}
+
 /// Whether a line across which `s` may not be smooth lies strictly inside `x`.
 fn crosses(s: &Surface, dir: Dir, x: Ivl) -> bool {
     !x.is_finite() || !rough(s, dir, x.lo, x.hi).is_empty()
@@ -1236,6 +1391,9 @@ struct Engine<'a, 'm> {
     drift: f64,
     /// The curves' recent coefficient sets.
     memo: Memo<'a>,
+    /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
+    /// span: a bracketed cell's parts read them at every split.
+    spans: BTreeMap<(usize, usize, usize), Option<Ivl>>,
 }
 
 impl<'a> Engine<'a, '_> {
@@ -1447,7 +1605,7 @@ impl<'a> Engine<'a, '_> {
         // Between two constant ends the integrand is `g(u(t), s) u'(t)`: its integral over
         // `t` is that of `g` over `u` from `u(t0)` to `u(t1)` whatever the trim does between,
         // so a cell across joins follows the chord instead, one smooth run.
-        let (trace, cuts, mut u, v) =
+        let (trace, mut cuts, mut u, mut v) =
             if let (End::Const(_), End::Const(_), false) = (ends.0, ends.1, cuts.is_empty()) {
                 let at = |memo: &mut Memo<'a>, t: f64| {
                     memo.coeffs(&p, Ivl::from(t), 0)
@@ -1462,6 +1620,18 @@ impl<'a> Engine<'a, '_> {
                 let (u, v, _) = self.memo.ranges(&p, t0, t1);
                 (Trace::Trim, cuts, u, v)
             };
+        // A column end where the trim crosses a break line is a bisected `t`: the cell's
+        // range there straddles the line by a rounding however far it is split, so every
+        // cell at that end would be read over each patch it meets. The proved brackets about
+        // its ends are taken apart ([`Engine::slivers`]); the rest is read on its own.
+        let (mut t0, mut t1, mut sliver) = (t0, t1, Ivl::from(0.0));
+        if matches!(trace, Trace::Trim)
+            && let Some((ta, tb, e)) = self.slivers(face, piece, ends, (t0, t1), (s0, s1))
+        {
+            (t0, t1, sliver) = (ta, tb, e * Ivl::from(p.sign * w));
+            (u, v, _) = self.memo.ranges(&p, t0, t1);
+            cuts.retain(|&c| t0 < c && c < t1);
+        }
         let surface = fc.surface();
         let at = |v: Ivl, e: End| match e {
             End::Const(c) => Ivl::from(c),
@@ -1542,7 +1712,7 @@ impl<'a> Engine<'a, '_> {
                 cell.split_t = false;
             }
             let area = (Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0));
-            let value = range.unwrap_or(Ivl::whole()) * area * Ivl::from(p.sign * w);
+            let value = range.unwrap_or(Ivl::whole()) * area * Ivl::from(p.sign * w) + sliver;
             cell.value = if value.is_finite() {
                 value
             } else {
@@ -1576,7 +1746,7 @@ impl<'a> Engine<'a, '_> {
             ws += part.3;
             from = to;
         }
-        let value = (taylor + rem) * Ivl::from(p.sign * w);
+        let value = (taylor + rem) * Ivl::from(p.sign * w) + sliver;
         cell.value = if value.is_finite() {
             value
         } else {
@@ -1592,6 +1762,79 @@ impl<'a> Engine<'a, '_> {
             cell.depth.is_multiple_of(2)
         };
         Ok(())
+    }
+
+    /// The parts of a span cell over `[t0, t1]` inside the proved brackets about its ends
+    /// (crossings of a break line), with an enclosure of the cell's integral over them, and
+    /// the rest `[ta, tb]`. Over a part the integrand `(z0 - z) J u' (b - a)` (`J` the
+    /// surface's `x_u y_v - x_v y_u`) has `u'` and `b - a` from the trim's enclosure over the
+    /// part and `(z0 - z) J` in the range of every knot span the part's box meets, read from
+    /// the spans' control nets ([`net_range`]): no series, whatever side of the line each
+    /// point of the part lies on. The bracket's sides are what lets the rest clear the line;
+    /// the enclosure holds whether or not it does. `None` where no end is bracketed, the
+    /// rest is empty, or a part's range cannot be read from the net.
+    fn slivers(
+        &mut self,
+        face: usize,
+        piece: usize,
+        ends: (End, End),
+        (t0, t1): (f64, f64),
+        (s0, s1): (f64, f64),
+    ) -> Option<(f64, f64, Ivl)> {
+        let f = self.set.faces.get(face)?;
+        let list = f.piece_brackets.get(piece)?;
+        let find = |t: f64| {
+            list.binary_search_by(|b| b.at.total_cmp(&t))
+                .ok()
+                .and_then(|i| list.get(i))
+                .copied()
+        };
+        let (b0, b1) = (find(t0), find(t1));
+        if b0.is_none() && b1.is_none() {
+            return None;
+        }
+        let net = patch::net_of(f.face.surface())?;
+        let p = f.pieces.get(piece).copied()?;
+        let z0 = self.set.z0;
+        let (mut ta, mut tb) = (t0, t1);
+        let mut parts = Vec::with_capacity(2);
+        if let Some(b) = b0 {
+            let e = b.hi.min(t1);
+            if t0 < e {
+                parts.push((t0, e));
+                ta = e;
+            }
+        }
+        if let Some(b) = b1 {
+            let e = b.lo.max(t0);
+            if e < t1 {
+                parts.push((e, t1));
+                tb = e;
+            }
+        }
+        if ta >= tb || ta.is_nan() || tb.is_nan() || parts.is_empty() {
+            return None;
+        }
+        let mut total = Ivl::from(0.0);
+        for (a, b) in parts {
+            let c = self.memo.coeffs(&p, Ivl::new(a, b), 1);
+            let [uq, vq] = *c.first()?;
+            let du = c.get(1)?[0];
+            let at = |e: End| match e {
+                End::Const(x) => Ivl::from(x),
+                End::Curve => vq,
+            };
+            let (va, vb) = (at(ends.0), at(ends.1));
+            let spans = &mut self.spans;
+            let g = net_range(net, uq, span_range(va, vb, s0, s1), |i, j| {
+                *spans
+                    .entry((face, i, j))
+                    .or_insert_with(|| span_g(net, i, j, z0))
+            })?;
+            let area = (Ivl::from(b) - Ivl::from(a)) * (Ivl::from(s1) - Ivl::from(s0));
+            total = total + area * du * (vb - va) * g;
+        }
+        total.is_finite().then_some((ta, tb, total))
     }
 
     /// One smooth run `[t0, t1]` of a span cell: the Taylor part at its middle, degree
@@ -2182,6 +2425,7 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
             strips,
             piece_joins: Vec::new(),
             strip_joins: Vec::new(),
+            piece_brackets: Vec::new(),
         });
     }
     Ok(Set {
@@ -2258,6 +2502,7 @@ fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassE
         open: 0,
         drift: 0.0,
         memo: Memo::new(),
+        spans: BTreeMap::new(),
     };
     // Every piece's and strip's column ends and joins, and how many of the joins the
     // start's columns end at: all, unless the set's columns would pass `SETUP_COLUMNS`
@@ -2266,7 +2511,7 @@ fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassE
     let mut count = 0_usize;
     for f in &e.set.faces {
         let s = f.face.surface();
-        let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p)).collect();
+        let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p, true)).collect();
         let strips: Vec<ColumnEnds> = f
             .strips
             .iter()
@@ -2277,10 +2522,10 @@ fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassE
                     hi: st.hi,
                     sign: 1.0,
                 };
-                piece_ends(s, &p)
+                piece_ends(s, &p, false)
             })
             .collect();
-        for (x, j) in pieces.iter().chain(&strips) {
+        for (x, j, _) in pieces.iter().chain(&strips) {
             count += (x.len() + j.len()).saturating_sub(1);
         }
         ends.push((pieces, strips));
@@ -2292,20 +2537,21 @@ fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassE
                 continue;
             };
             let mut columns = Vec::new();
-            for (pi, (x, j)) in piece_ends.iter().enumerate() {
+            for (pi, (x, j, _)) in piece_ends.iter().enumerate() {
                 for (a, b) in columns_of(x, j, every) {
                     columns.push((pi, a, b));
                 }
             }
             let mut strips = Vec::new();
-            for (si, (x, j)) in strip_ends.iter().enumerate() {
+            for (si, (x, j, _)) in strip_ends.iter().enumerate() {
                 for (a, b) in columns_of(x, j, every) {
                     strips.push((si, a, b));
                 }
             }
+            f.piece_brackets = piece_ends.iter().map(|(_, _, b)| b.clone()).collect();
             if every > 1 {
-                f.piece_joins = piece_ends.into_iter().map(|(_, j)| j).collect();
-                f.strip_joins = strip_ends.into_iter().map(|(_, j)| j).collect();
+                f.piece_joins = piece_ends.into_iter().map(|(_, j, _)| j).collect();
+                f.strip_joins = strip_ends.into_iter().map(|(_, j, _)| j).collect();
             }
             (columns, strips, strip_of_piece(&f.pieces, &f.strips))
         };
@@ -2604,6 +2850,7 @@ fn change_set<'a>(
             strips,
             piece_joins: Vec::new(),
             strip_joins: Vec::new(),
+            piece_brackets: Vec::new(),
         });
     }
     Ok(Some(Set {
@@ -2648,13 +2895,14 @@ fn on_lines(samples: &[(f64, f64)], lines: &[f64]) -> Vec<f64> {
     out
 }
 
-/// A piece's column ends, and apart its own joins (its trim's knots, see [`curve_joins`]).
-type ColumnEnds = (Vec<f64>, Joins);
+/// A piece's column ends, and apart its own joins (its trim's knots, see [`curve_joins`])
+/// and the proved brackets about its crossings of the break lines (sorted by `at`).
+type ColumnEnds = (Vec<f64>, Joins, Vec<Bracket>);
 
 /// A piece's columns: split at its own breaks and where it crosses a break line.
 #[cfg(test)]
 fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
-    let (ends, joins) = piece_ends(s, p);
+    let (ends, joins, _) = piece_ends(s, p, false);
     columns_of(&ends, &joins, 1)
 }
 
@@ -2704,8 +2952,12 @@ fn merge_close(ends: &[f64]) -> Vec<f64> {
     out
 }
 
-/// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins.
-fn piece_ends(s: &Surface, p: &Piece<'_>) -> ColumnEnds {
+/// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins;
+/// with `prove` on a net, a proved bracket about each crossing whose sides its point
+/// enclosures decide.
+fn piece_ends(s: &Surface, p: &Piece<'_>, prove: bool) -> ColumnEnds {
+    // Only a net's cells take a bracket apart ([`Engine::slivers`]).
+    let prove = prove && patch::net_of(s).is_some();
     let pts: Vec<(f64, Point2)> = (0..=SAMPLES)
         .map(|i| {
             let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);
@@ -2725,6 +2977,7 @@ fn piece_ends(s: &Surface, p: &Piece<'_>) -> ColumnEnds {
         vhi = vhi.max(q.y);
     }
     let mut ends = vec![p.lo, p.hi];
+    let mut brackets = Vec::new();
     let joins = match p.path {
         Path::Curve(c) => curve_joins(c, p.lo, p.hi),
         Path::Segment { .. } => Vec::new(),
@@ -2735,13 +2988,34 @@ fn piece_ends(s: &Surface, p: &Piece<'_>) -> ColumnEnds {
         let (du, dv) = ((uhi - ulo).max(1.0), (vhi - vlo).max(1.0));
         let lu = surface_breaks(s, Dir::U, ulo - du, uhi + du);
         let lv = surface_breaks(s, Dir::V, vlo - dv, vhi + dv);
-        ends.extend(crossings(&us, &lu, |t| p.point(t).x));
-        ends.extend(crossings(&vs, &lv, |t| p.point(t).y));
+        for (k, (samples, lines)) in [(&us, &lu), (&vs, &lv)].into_iter().enumerate() {
+            let coord = |t: f64| {
+                let q = p.point(t);
+                if k == 0 { q.x } else { q.y }
+            };
+            for c in crossings(samples, lines, coord) {
+                ends.push(c.at);
+                let side = |t: f64| {
+                    let x = p
+                        .coeffs(Ivl::from(t), 0)
+                        .first()
+                        .and_then(|q| q.get(k).copied())?;
+                    (x.hi < c.line)
+                        .then_some(Ordering::Less)
+                        .or_else(|| (x.lo > c.line).then_some(Ordering::Greater))
+                };
+                if let (true, Some((lo, hi))) = (prove, bracket(&c, side)) {
+                    brackets.push(Bracket { at: c.at, lo, hi });
+                }
+            }
+        }
         ends.extend(on_lines(&us, &lu));
         ends.extend(on_lines(&vs, &lv));
     }
     ends.retain(|t| p.lo <= *t && *t <= p.hi);
-    (ends, joins)
+    brackets.retain(|b| p.lo <= b.lo && b.hi <= p.hi);
+    brackets.sort_by(|a, b| a.at.total_cmp(&b.at));
+    (ends, joins, brackets)
 }
 
 /// Encloses the volume of the weighted faces to `width`.
@@ -3456,6 +3730,7 @@ mod tests {
                     strips: Vec::new(),
                     piece_joins: vec![joins.clone()],
                     strip_joins: Vec::new(),
+                    piece_brackets: Vec::new(),
                 }],
                 z0,
                 caps: Ivl::from(0.0),
@@ -3470,6 +3745,7 @@ mod tests {
             open: 0,
             drift: 0.0,
             memo: Memo::new(),
+            spans: BTreeMap::new(),
         };
         let span = |t0: f64, t1: f64, order: usize| Cell {
             kind: Kind::Span {
@@ -3652,5 +3928,71 @@ mod tests {
             let x = (1e-6 * w1 * (1.0 - t) + 400.0 * w2 * t) / (w1 * (1.0 - t) + w2 * t);
             assert!(crossed.hi >= x - position(0.5), "{w1} {w2}: {crossed:?}");
         }
+    }
+
+    /// A half cylinder of two rational quarter arcs (a `C0` knot between them), sheared so
+    /// its `J` is no product of one-variable factors: every span's net range holds
+    /// `(z0 - z) (x_u y_v - x_v y_u)` at sampled points (central differences); the knot's
+    /// box meets both spans, and a box past the knots is not read.
+    #[test]
+    fn a_spans_net_range_holds_its_integrand() {
+        use scx_nurbs::Approach;
+        use scx_nurbs_surface::Net;
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)];
+        let mut pts = Vec::new();
+        for &(x, z) in &arc {
+            for v in [0.0, 1.0] {
+                pts.push([x, 2.0 * v + 0.3 * x + 0.1 * z, z + 0.2 * v]);
+            }
+        }
+        let wts = vec![1.0, 1.0, h, h, 1.0, 1.0, h, h, 1.0, 1.0];
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(
+            ku,
+            kv,
+            Net::new(5, 2, pts).unwrap(),
+            Some(Net::new(5, 2, wts).unwrap()),
+        )
+        .unwrap();
+        let z0 = 0.2;
+        let side = [Approach::Above; 2];
+        let at = |u: f64, v: f64| n.point([u, v], side).unwrap();
+        let d = 1e-6;
+        for (i, (lo, hi)) in [(2, (0.0, 0.5)), (4, (0.5, 1.0))] {
+            let g = span_g(&n, i, 1, z0).unwrap();
+            let pad = 1e-6 * g.mag().max(1.0);
+            for a in 1..8 {
+                for b in 0..=8 {
+                    let u = lo + (hi - lo) * f64::from(a) / 8.0;
+                    let v = f64::from(b) / 8.0;
+                    let (pu, mu) = (at(u + d, v), at(u - d, v));
+                    let vp = (v + d).min(1.0);
+                    let vm = (v - d).max(0.0);
+                    let (pv, mv) = (at(u, vp), at(u, vm));
+                    let su = [0, 1].map(|k| (pu[k] - mu[k]) / (2.0 * d));
+                    let sv = [0, 1].map(|k| (pv[k] - mv[k]) / (vp - vm));
+                    let want = (z0 - at(u, v)[2]) * (su[0] * sv[1] - sv[0] * su[1]);
+                    assert!(
+                        g.lo - pad <= want && want <= g.hi + pad,
+                        "span {i} at ({u}, {v}): {want} outside {g:?}"
+                    );
+                }
+            }
+        }
+        let ku = n.knot_vector(ParamAxis::U);
+        assert_eq!(spans_over(ku, Ivl::new(0.49, 0.51)), Some(vec![2, 4]));
+        assert_eq!(spans_over(ku, Ivl::new(0.5, 0.5)), Some(vec![2, 4]));
+        assert_eq!(spans_over(ku, Ivl::new(0.1, 0.2)), Some(vec![2]));
+        assert_eq!(spans_over(ku, Ivl::new(0.9, 1.0 + 1e-12)), None);
+        let both = net_range(&n, Ivl::new(0.49, 0.51), Ivl::new(0.0, 1.0), |i, j| {
+            span_g(&n, i, j, z0)
+        })
+        .unwrap();
+        let one = span_g(&n, 2, 1, z0)
+            .unwrap()
+            .hull(span_g(&n, 4, 1, z0).unwrap());
+        assert_eq!((both.lo, both.hi), (one.lo, one.hi));
     }
 }
