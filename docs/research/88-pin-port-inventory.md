@@ -32296,4 +32296,20 @@ Branch `area-offset-exec-1`. The margin a face's surface is continued by (`scx_s
 | `reach::shortest_across` | `scx_surface::extend::shortest_across` (whole) |
 | `p2::collapsed_face_radius` | replaced by `scx_offset::surface::from_surface` (the Collapses radius) |
 
+**Where it changes the decision.** A side-channel survey (an eprintln, not committed) covered the scx-offset and scx-local tests named nurbs or spline: 111 margins. The new bound equals the stations' reading wherever both ask again (the rows' least lies at a box corner). The decision differs on 10 margins. There the stations asked again, but the control-row bound is not positive, or the rows' weights differ, so neither the pin nor scx now asks again. Every test passes.
+
+**Cost** (`perf stat -e instructions:u`, best of 3, one pinned core, whole test, main edd9eb1db vs branch). The case-cost corpora (fillets, booleans, blend_replay, 980 cases) are flat: total 4840.4G to 4838.7G, no case over the threshold.
+
+| test (scx-offset) | main | branch |
+|---|---|---|
+| `offset_nurbs::an_all_nurbs_block_offset_by_d_is_the_block_grown_by_2d` | 968.1M | 967.9M |
+| `offset_nurbs::a_nurbs_block_offset_by_d_is_the_block_grown_by_2d` | 1535.0M | 1534.7M |
+| `offset_nurbs::a_sharp_corner_is_met_within_the_walls_margin` | 4359.1M | 3347.9M |
+| `offset_revolved::a_nurbs_ball_grows_to_the_ball_of_r_plus_d` | 37400.4M | 37400.4M |
+| `pf87_shells::a_cylinder_with_a_nurbs_dome_shells_inward` | 466552.9M | 468226.8M (+0.36%) |
+| `pf87_shells::a_cylinder_with_a_nurbs_dome_shells_outward` | 479647.6M | 481627.9M (+0.41%) |
+| `pf87_shells::a_nurbs_cap_with_a_pole_offsets_and_shells` | 82484.5M | 83220.1M (+0.89%) |
+
+The three rises are in tests where the survey found a margin no longer asked again (attributed by test output, not traced further); a narrower continuation changes the nets fitted on it. They are small, built cases; no refused case is touched.
+
 **Sampled.** One site fewer in effect: the length across is no longer read at stations (the tag stays for the local reach). **Solidcore bugs.** None.
