@@ -827,10 +827,14 @@ const SLACK: f64 = 0.1;
 /// the edge's ends at spine parameters `tv`) for a rail that ran out there to cross its
 /// support's other edge at the vertex. A rail whose signed side `g` ([`side`]) from that
 /// edge falls toward zero from the vertex to where the rail stopped, without crossing, is
-/// owed the crossing further on, where the line through the two sides puts it (`t*`) no
-/// further past where the rail stopped than the rail ran past the vertex. The trace then
+/// owed the crossing further on, where the line through the two sides puts it (`t*`). Where
+/// that is no further past where the rail stopped than the rail ran past the vertex, the trace
 /// runs on twice its step to `t*`, and at least as far again as it ran past the vertex (a side
-/// that levels off is doubled out over the rounds). Where the line puts it further (a rail
+/// that levels off is doubled out over the rounds); where it is further, the edge does not run
+/// on from the traced one and the side fell by a third or more, but the crossing is owed
+/// within [`REACH`] of the edge's range past the vertex, twice its step, to that reach (a short
+/// first run toward an edge that turns back short of the rail, row NG4's crest). Where the line
+/// puts it further (a rail
 /// that leaves the vertex along its edge, the tangent continuation of the run's, and bends to
 /// it like a parabola: row `PF936`),
 /// [`bends_to`] says how far, at most [`REACH`] of the edge's range past the vertex, and a
@@ -906,12 +910,28 @@ pub(crate) fn run_on(
             let want = if (at - reached).abs() <= out.abs() {
                 // twice the secant's step, and at least as far again as the run already went
                 reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
-            } else {
+            } else if !matches!(crate::chain::runs_on(body, run.edge(), next, v), Ok(true)) {
                 // past where the secant is owed: a side that barely falls (a near-straight
-                // turn) is no run-out short of its edge, one that bends to it from along it is
-                if !matches!(crate::chain::runs_on(body, run.edge(), next, v), Ok(true)) {
+                // turn, less than a third over the run) is no run-out short of its edge; one
+                // that falls by more is owed it within the reach the pin extends the round
+                // over (a short first run toward an edge that turns back short of the rail:
+                // row NG4's crest, #23675): twice the secant's step, to the reach. Not past an
+                // edge that continues the run's within the pin's tangency, which ends at the
+                // smooth vertex (the pin's cap of a missed rail is not taken there either)
+                if 3.0 * gr.abs() > 2.0 * gv.abs()
+                    || (at - t_v).abs() > reach
+                    || crate::plan::continues_at(body, run.edge(), next, v)
+                {
                     continue;
                 }
+                let far = reached + out.signum() * 2.0 * (at - reached).abs();
+                if (far - limit) * out > 0.0 {
+                    limit
+                } else {
+                    far
+                }
+            } else {
+                // one that bends to it from along it is owed it where the parabola puts it
                 let Some(gm) = side(s, curve, t_v + 0.5 * out, budget, stop)? else {
                     continue;
                 };
