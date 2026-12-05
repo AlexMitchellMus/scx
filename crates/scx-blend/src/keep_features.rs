@@ -32,7 +32,7 @@
 //! circle on a plane square to its axis whose other face turns about that axis (a rim); on
 //! each of its planar faces, a loop holding no asked edge whose rim edges are all concave (a
 //! boss) or all convex (a cut), its faces cut off from the rest of the body by the rim; the
-//! footprint, of lines and circles, lies strictly inside the band: for a straight edge along
+//! footprint, of lines, circles and ellipses, lies strictly inside the band: for a straight edge along
 //! it strictly between its ends and between the edge and the line of the ball's contact on
 //! that face, for a rim strictly between the edge's circle and the circle of the contact
 //! ([`crate::trace::contact`] at the edge). A boss's walls must keep inside its
@@ -513,6 +513,28 @@ impl Band {
         }
     }
 
+    /// `reach` grown by the whole ellipse `c + a cos φ x + b sin φ y` (in the support, `x`
+    /// and `y` its unit axes). Along a unit direction `u` of the support the ellipse spans
+    /// `c·u ± sqrt((a x·u)² + (b y·u)²)` exactly; about a rim's axis it lies within its
+    /// longer semi-axis of its centre.
+    fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
+        let half = |u: Vec3| scx_num::fmath::hypot(a * x.dot(u), b * y.dot(u));
+        match *self {
+            Self::Strip { at, dir, into, .. } => {
+                let (s, t) = ((c - at).dot(dir), (c - at).dot(into));
+                let (hs, ht) = (half(dir), half(into));
+                grow(&mut reach.along, s - hs, s + hs);
+                grow(&mut reach.across, t - ht, t + ht);
+            }
+            Self::Ring { centre, axis, .. } => {
+                let w = c - centre;
+                let d = (w - axis * w.dot(axis)).length();
+                let r = a.max(b);
+                grow(&mut reach.along, (d - r).max(0.0), d + r);
+            }
+        }
+    }
+
     /// Whether `reach` lies strictly inside, by more than `zone`.
     fn holds(&self, reach: &Reach, zone: f64) -> bool {
         let (along, across) = (reach.along, reach.across);
@@ -529,8 +551,12 @@ impl Band {
 }
 
 /// The footprint loop `l` of a support of normal `normal` as segments in a frame on the
-/// support (x along the band's edge, z along `normal`), where it is made of lines and circles
-/// in the support's plane and lies whole in `band`; `None` otherwise.
+/// support (x along the band's edge, z along `normal`), where it is made of lines, circles and
+/// ellipses (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) in the
+/// support's plane and lies whole in `band`; `None` otherwise. A whole ellipse is two arcs (a
+/// [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A NURBS's reach
+/// is its control polygon's (which holds it): a footprint near the band's side may be read as
+/// past it, and then takes the blend as it is.
 fn footprint(
     l: scx_brep::Loop<'_>,
     band: &Band,
@@ -583,12 +609,208 @@ fn footprint(
                     segs.push(Segment::arc(local(centre), a, b, sense));
                 }
             }
+            Curve::Ellipse(el) => {
+                let f = el.frame();
+                let (ex, ey): (Vec3, Vec3) = (f.x().into(), f.y().into());
+                let (a, b) = (el.semi_x().mm(), el.semi_y().mm());
+                if Vec3::from(f.z()).cross(normal).length() > zone / a.max(b) {
+                    return None;
+                }
+                let centre = f.origin();
+                if (centre - at).dot(normal).abs() > zone {
+                    return None;
+                }
+                band.ellipse(centre, (ex, a), (ey, b), &mut reach);
+                let major = local(centre + ex * a) - local(centre);
+                let arc = |s: Point2, e: Point2, m: Point2| {
+                    // the arc from s to e through m runs counter-clockwise where m lies to the
+                    // right of the chord s -> e (an ellipse is convex)
+                    let (se, sm) = (e - s, m - s);
+                    let sense = if se.x * sm.y - se.y * sm.x < 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    Segment::Ellipse {
+                        centre: local(centre),
+                        major,
+                        ratio: b / a,
+                        start: s,
+                        end: e,
+                        sense,
+                    }
+                };
+                let along = |k: f64| {
+                    local(curve.point(interval.min() + k * (interval.max() - interval.min())))
+                };
+                if (p - q).length() <= zone {
+                    let (s, m) = (local(p), along(0.5));
+                    segs.push(arc(s, m, along(0.25)));
+                    segs.push(arc(m, s, along(0.75)));
+                } else {
+                    segs.push(arc(local(p), local(q), along(0.5)));
+                }
+            }
+            Curve::Nurbs(n) => {
+                let pts: Vec<Point3> = n
+                    .points()
+                    .iter()
+                    .map(|c| Point3::new(c[0], c[1], c[2]))
+                    .collect();
+                if pts.iter().any(|&c| (c - at).dot(normal).abs() > zone) {
+                    return None;
+                }
+                let spans = elliptic_spans(n, interval, &local)?;
+                // the curve lies in its control polygon's hull (positive weights)
+                for (&c0, &c1) in pts.iter().zip(pts.iter().skip(1)) {
+                    band.line(c0, c1, &mut reach);
+                }
+                // the use runs along the curve or against it
+                let (&first, &last) = (pts.first()?, pts.last()?);
+                let along = (p - first).length() <= (p - last).length();
+                if along {
+                    segs.extend(spans);
+                } else {
+                    segs.extend(spans.into_iter().rev().map(reversed_ellipse));
+                }
+            }
             _ => return None,
         }
     }
     band.holds(&reach, zone)
         .then(|| boxed.finish().map(|b| (frame, segs, b)))
         .flatten()
+}
+
+/// The rational quadratic NURBS `n` (a Boolean's ellipse) over its whole domain `interval`, in
+/// Bezier form (every inner knot doubled), as one [`Segment::Ellipse`] arc a span in the plane
+/// coordinates `local`; `None` for another curve, or a span that is not an ellipse's arc.
+///
+/// A span `P0, P1, P2` of weights `w0, w1, w2` is the conic of shape `w = w1 / sqrt(w0 w2)`,
+/// an ellipse's arc for `w < 1`. With `M` the chord's middle, its centre is
+/// `C = M + (M - P1) w² / (1 - w²)`, its shoulder `S = (M + w P1) / (1 + w)` lies on it with
+/// the tangent there along the chord, so `u = S - C` and a `v` along the chord are conjugate
+/// semi-diameters, `v`'s length set by `P0` on the ellipse; the axes are the eigenvectors of
+/// `u uᵀ + v vᵀ`, the semi-axes the roots of its eigenvalues.
+fn elliptic_spans(
+    n: &scx_nurbs::NurbsCurve<3>,
+    interval: &scx_num::extent1d::Extent1d,
+    local: &impl Fn(Point3) -> Point2,
+) -> Option<Vec<Segment>> {
+    let (dom, w) = (n.domain(), n.weights()?);
+    let len = dom.max() - dom.min();
+    if n.degree() != 2
+        || (interval.min() - dom.min()).abs() > 1e-12 * len.max(1.0)
+        || (interval.max() - dom.max()).abs() > 1e-12 * len.max(1.0)
+    {
+        return None;
+    }
+    let pts = n.points();
+    let k = n.knots();
+    let count = (pts.len() - 1) / 2;
+    if pts.len() != 2 * count + 1 || k.len() != pts.len() + 3 {
+        return None;
+    }
+    // Bezier form: 0 0 0, each inner knot twice, then 1 1 1
+    for i in 0..count.saturating_sub(1) {
+        if k.get(3 + 2 * i)? != k.get(4 + 2 * i)? {
+            return None;
+        }
+    }
+    let pt = |i: usize| pts.get(i).map(|c| local(Point3::new(c[0], c[1], c[2])));
+    let mut out = Vec::with_capacity(count);
+    for j in 0..count {
+        let (a, m, b) = (pt(2 * j)?, pt(2 * j + 1)?, pt(2 * j + 2)?);
+        let (w0, w1, w2) = (*w.get(2 * j)?, *w.get(2 * j + 1)?, *w.get(2 * j + 2)?);
+        if [w0, w1, w2].iter().any(|x| x.is_nan() || *x <= 0.0) {
+            return None;
+        }
+        let shape = w1 / (w0 * w2).sqrt();
+        if shape.is_nan() || shape >= 1.0 - 1e-9 {
+            return None;
+        }
+        let mid = a + (b - a) * 0.5;
+        let c = mid + (mid - m) * (shape * shape / (1.0 - shape * shape));
+        let s = mid + (m - mid) * (shape / (1.0 + shape));
+        let u = s - c;
+        let chord = b - a;
+        let cl = chord.length();
+        if cl <= 0.0 {
+            return None;
+        }
+        let vh = chord * (1.0 / cl);
+        // a - c = alpha u + beta vh
+        let r = a - c;
+        let det = u.x * vh.y - u.y * vh.x;
+        if det.abs() <= f64::EPSILON * u.length() {
+            return None;
+        }
+        let alpha = (r.x * vh.y - r.y * vh.x) / det;
+        let beta = (u.x * r.y - u.y * r.x) / det;
+        let rest = 1.0 - alpha * alpha;
+        if rest.is_nan() || rest <= 0.0 {
+            return None;
+        }
+        let v = vh * (beta.abs() / rest.sqrt());
+        // A = u uT + v vT
+        let (a00, a01, a11) = (
+            u.x * u.x + v.x * v.x,
+            u.x * u.y + v.x * v.y,
+            u.y * u.y + v.y * v.y,
+        );
+        let (half, det_a) = ((a00 + a11) * 0.5, a00 * a11 - a01 * a01);
+        let disc = (half * half - det_a).max(0.0).sqrt();
+        let (l1, l2) = (half + disc, half - disc);
+        if l2.is_nan() || l2 <= 0.0 {
+            return None;
+        }
+        let e = if a01.abs() > 1e-15 * l1 {
+            scx_num::vector2d::Vec2::new(l1 - a11, a01)
+        } else if a00 >= a11 {
+            scx_num::vector2d::Vec2::new(1.0, 0.0)
+        } else {
+            scx_num::vector2d::Vec2::new(0.0, 1.0)
+        };
+        let major = e * (l1.sqrt() / e.length());
+        // the arc from a to b through s runs counter-clockwise where s lies right of a -> b
+        let sm = s - a;
+        let sense = if chord.x * sm.y - chord.y * sm.x < 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        out.push(Segment::Ellipse {
+            centre: c,
+            major,
+            ratio: (l2 / l1).sqrt(),
+            start: a,
+            end: b,
+            sense,
+        });
+    }
+    Some(out)
+}
+
+/// An ellipse arc run the other way.
+fn reversed_ellipse(s: Segment) -> Segment {
+    match s {
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } => Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start: end,
+            end: start,
+            sense: sense.reversed(),
+        },
+        other => other,
+    }
 }
 
 /// The feature whose footprint is the loop of rim edges `rim` on `support`: its faces, cut
@@ -728,8 +950,8 @@ fn mirror_y(s: Segment) -> Segment {
     }
 }
 
-/// Whether boss face `f` keeps inside its footprint's column (module docs): a wall a plane or
-/// cylinder along `up`, or a cone about it narrowing away from the support; any other face a
+/// Whether boss face `f` keeps inside its footprint's column (module docs): a wall a plane,
+/// a cylinder or a NURBS extruded along `up`, or a cone about it narrowing away from the support; any other face a
 /// plane square to `up` bounded by walls and such planes alone.
 fn inside_column(
     body: &Brep,
@@ -756,6 +978,8 @@ fn inside_column(
             }
         }
         Surface::Cylinder(c) => walls.contains(&f) && along(c.frame().z().into()),
+        // a wall the Boolean makes as a NURBS swept along `up` (an elliptic wall)
+        Surface::Nurbs(n) => walls.contains(&f) && swept_along(n, along),
         Surface::Cone(c) => {
             if !walls.contains(&f) || !along(c.frame().z().into()) {
                 return false;
@@ -784,6 +1008,42 @@ fn inside_column(
         }
         _ => false,
     }
+}
+
+/// Whether NURBS `n` is swept along a direction `along` accepts: degree 1 with two rows (or
+/// two columns), each pair across them of one weight and apart along that direction. Every
+/// point of it is then a point of its first row's curve moved along the direction, so a wall
+/// standing on the rim keeps over the rim. Unlike [`scx_nurbs_surface::NurbsSurface::extrusion_axis`]
+/// the pairs need not be one translation, and are compared within the direction's tilt (a
+/// Boolean's net carries rounding in its last bits).
+fn swept_along(n: &scx_nurbs_surface::NurbsSurface<3>, along: impl Fn(Vec3) -> bool) -> bool {
+    use scx_nurbs_surface::ParamAxis;
+    let points = n.points();
+    let weights = n.weights();
+    let by_rows = n.degree(ParamAxis::U) == 1 && points.nrows() == 2;
+    let by_cols = n.degree(ParamAxis::V) == 1 && points.ncols() == 2;
+    let count = match (by_rows, by_cols) {
+        (true, _) => points.ncols(),
+        (false, true) => points.nrows(),
+        (false, false) => return false,
+    };
+    let at = |i: usize, j: usize| -> Option<(Point3, f64)> {
+        let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
+        let p = points.get(i, j)?;
+        Some((Point3::new(p[0], p[1], p[2]), w))
+    };
+    (0..count).all(|k| {
+        let pair = if by_rows {
+            at(0, k).zip(at(1, k))
+        } else {
+            at(k, 0).zip(at(k, 1))
+        };
+        pair.is_some_and(|((a, wa), (b, wb))| {
+            let d = b - a;
+            let len = d.length();
+            wa > 0.0 && (wa - wb).abs() <= 1e-12 * wa && len > 0.0 && along(d * (1.0 / len))
+        })
+    })
 }
 
 /// `body` with `asks` blended and the features of `kept` kept (module docs).

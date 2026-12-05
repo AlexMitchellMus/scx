@@ -22,12 +22,14 @@ use scx_brep::op::PlainCx;
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_make::{block, cylinder};
+use scx_make::{Span, block, cylinder};
 use scx_mass::{RelAccuracy, area, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -201,5 +203,72 @@ fn the_square_tube_alone_still_chamfers() {
         let b =
             blended(&input, equal, Section::Chord).unwrap_or_else(|e| panic!("square {d}: {e:?}"));
         assert_chamfered(&b, before, given, d, "square");
+    }
+}
+
+/// The walls of the prism on (0, 0), (80, 0), (80, 20), (0, 10) in `xz`, run 80 along `-y`:
+/// its top slants from z 10 over x = 0 to z 20 over x = 80, and its top and bottom are taken
+/// off. At the corner edge's top end the wall `y = 0`'s free edge rises off the section
+/// through that end (`z = 10`), while the wall `x = 0`'s free edge lies in it.
+fn slanted_tube() -> Brep {
+    let at = |x: f64, z: f64| Point2::new(x, z);
+    let corners = [at(0.0, 0.0), at(80.0, 0.0), at(80.0, 20.0), at(0.0, 10.0)];
+    let segs = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let span = Span {
+        start: mm(0.0),
+        end: mm(80.0),
+    };
+    let prism = with_cx(|cx| scx_make::extrude(&region, &frame, span, cx))
+        .unwrap()
+        .body;
+    // the faces whose normal leans more to z than across: the bottom and the slanted top
+    let caps: Vec<_> = prism
+        .faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.5),
+        )
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(caps.len(), 2);
+    with_cx(|cx| {
+        scx_local::remove_faces(&prism, &caps, cx)
+            .unwrap()
+            .done
+            .body
+    })
+}
+
+/// Row BCE15: an open corner whose free edges leave the section through its end (the pin's
+/// `calc_fillet_end` Hermite end curve between them) is not built: the corner's round and
+/// chamfer are refused `OpenOffSection` at that end, and the sheet is unchanged. The same
+/// corner whose free edges both lie in the section (the square tube) builds.
+#[test]
+fn an_open_corner_whose_free_edge_leaves_its_section_is_refused() {
+    let input = slanted_tube();
+    for (size, section) in [
+        (Size::Radius(mm(2.0)), Section::Circle),
+        (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord),
+    ] {
+        let got = blended(&input, size.clone(), section);
+        let Err(scx_blend::InsertError::Geom {
+            cause: scx_blend::GeomError::OpenOffSection { edge, vertex },
+            ..
+        }) = got
+        else {
+            panic!("{size:?}: {:?}", got.err());
+        };
+        assert_eq!(edge, corner(&input));
+        let at = input.vertex(vertex).unwrap().point();
+        assert!((at - Point3::new(0.0, 0.0, 10.0)).length() < 1e-9, "{at:?}");
     }
 }

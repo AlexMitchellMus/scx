@@ -22,9 +22,9 @@ use scx_surface::{Plane, Surface};
 
 use super::pin_record::tree;
 
-/// The case's json and its bodies' records (copied from the pin's corpus into ops-data).
+/// The case's json and its bodies' records (the pin's corpus, synced into kernel_cases/booleans).
 fn case(name: &str) -> (Json, serde_json::Map<String, Json>) {
-    let dir = super::pin_cases::ops_data();
+    let dir = super::pin_cases::kernel_cases().join("booleans");
     let e: Json =
         serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap())
             .unwrap();

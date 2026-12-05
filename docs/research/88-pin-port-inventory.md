@@ -36223,7 +36223,7 @@ Removed: none. Sampled: none. Solidcore bugs: none.
 
 **Tests.**
 - Pin `a_spline_sheet_is_cut_by_strips_inside_it`: ported (scx-make `split_spline_face`; four plane-strip sheets cut a square out of a cubic NURBS face; counts [2, 8, 8] and the areas add up, as in the pin).
-- Pin corpus `corpus_split_along_plane_of_a_face` (3447), `corpus_split_body_by_its_own_face_extended` (4654) and `corpus_split_cup_by_extended_spline_surface` (3830): ported in scx-difftest `t_split_cases` (case files copied into ops-data). Both sides' volume and area are checked against the rig's (3830's volume against the pin's own). Counts are not compared, because two rig counts are taken after a later merge.
+- Pin corpus `corpus_split_along_plane_of_a_face` (3447), `corpus_split_body_by_its_own_face_extended` (4654) and `corpus_split_cup_by_extended_spline_surface` (3830): ported in scx-difftest `t_split_cases` (case files synced into kernel_cases/booleans by `cargo xtask sync-pin-cases`). Both sides' volume and area are checked against the rig's (3830's volume against the pin's own). Counts are not compared, because two rig counts are taken after a later merge.
 - New closed-form tests:
   - scx-boolean `split`: a box by a flat NURBS patch (600/400 and the half-space oracle); a patch ending inside does not divide; a box by half a NURBS cylinder split as by the whole quadric cylinder (to 1e-6); a box by a procedural wall (an extruded line, 400/600); a whole-turn NURBS tube and an extruded circle refused as `SplitUnsupported::Surface`.
   - `split_faces`: a top face cut by an upright NURBS patch (40/60), and the same patch stopping short.
@@ -36259,6 +36259,67 @@ Branch `area-step-asm4-1` (step-asm4).
 None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
 
 Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 13 as built (12-05): a slit along a closed spline's column (Kind::Iso)
+
+Branch `area-step-asm4-2` (step-asm4).
+
+**The gap.** The pin's `closed_at_poles` takes three kinds of surface: spheres, placed revolutions, and splines closed in `u` alone with both ends of `v` one point (`spline_axis`, `Kind::Iso`). For the spline kind, the slit must lie on the column at the first `u` knot (`on_meridian_at` with `u = start`, 16 samples an edge). `meridian_slit` then runs the slit on along that column to both poles, out and back. scx's `complete_slit` took spheres, tori and procedural revolutions only. A slit-alone face on such a NURBS surface went to the seam pass instead. There it waited `Seamless` (on the column) or ended `SignUndecided` (off it), after 150-170 G instructions.
+
+**Built (`scx_step::assemble::seam::slit`).**
+- `complete_slit` takes a NURBS surface whose `seam::poles` are two: closed round `u` alone, both `v` ends collapsed (`nurbs_poles`). It keeps the same "both poles one point and the slit a loop" exception as revolutions.
+- `column_slit`: the meridian is the iso line at the `u` of the first edge's middle (its foot on the surface, brought into the knots). Every edge must lie within the allowance of it (`NurbsSurface::iso(U, u)`). This is checked by the certified one-sided distance `lies_along` (`curve_curve_gap`), which is now shared with `lies_on`.
+- **Departure from the pin.** The pin takes only the column at the first `u` knot. Any meridian serves as the seam line once the iso curve is cut there (`nurbs_seam` inserts the knot), so a slit on another meridian builds. The case is `write::a_spindle_torus_part_is_written_as_its_degenerate_torus` (lemon): scx writes the lemon in closed form (DEGENERATE_TOROIDAL_SURFACE), and the reader takes it back as its NURBS form, with the seam slit at the far meridian from the column. On main the seam pass built it. A column-only port waited `Seamless` (found by CI on the first tip, 87c34b0e3). The pin writes the NURBS form, so it never meets this. Truth: the face is the whole closed surface either way. The slit's end heights are the column's `v` at each end's certified foot (`Curve::invert_within`, charged to the build's budget, within the allowance), as the pin projects them.
+- `run_to_poles`: the run-on from `revolution_slit`, now shared by both arms. Each end not at its pole gets the meridian to the pole (`seam_curve`, which is the spline's own iso curve here) through a new pole vertex, out and back.
+- Certified, not sampled: no Owed tag.
+
+**Spindle.** The second-pole `sign_undecided` on the spline spindle slit was fixed on main before this slice. Its test (`a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole`) runs and is unchanged here.
+
+**Mapping.**
+- `seams::Assembly::closed_at_poles` -> `slit::Assembler::complete_slit` (whole: sphere, revolution, Iso).
+- `on_meridian` / `on_meridian_at` (Iso arm) -> `slit::Assembler::column_slit` (whole).
+- `complete_slits` -> whole.
+- `meridian_slit`: the run-on is now `run_to_poles`.
+
+**Tests (`scx-step/tests/analytic.rs`).**
+- New: `a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`. A whole ellipsoid is written as the exact rational B-spline of a stretched sphere. Its slit is an ellipse arc on the column, three ways: between two inside points, from one to a pole, and pole to pole. Both senses build to `4/3 pi a b c` within 1e-6, nothing recognised, no findings. On main it waited `Seamless`.
+- New: `a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_meridian_waits`. On the meridian a quarter turn off the column, the face is whole (on main: `SignUndecided` after 172 G). An equator arc waits `Seamless`, as the pin refuses it.
+- Removed: none.
+
+**Cost** (analytic test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit (6 builds) | 151.2G, Seamless at the first | 7.28G, all built |
+| ellipsoid slit a quarter turn off the column | 172.4G, SignUndecided | see the second tip's row below |
+| spline spindle slit | 1.180G | 1.180G |
+
+No case-cost corpus reaches the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness.
+
+Second tip (the meridian taken at the first edge's middle; instructions:u, best of 3, main = the branch's tests with main's slit.rs):
+
+| test | main | branch |
+|---|---|---|
+| ellipsoid column slit | 121.7G | 6.94G |
+| ellipsoid slit on another meridian, then off every meridian | 122.0G (SignUndecided) | 1.45G (built, then Seamless) |
+| write lemon (spindle torus read back as NURBS) | 6.31G (seam pass) | 7.77G (slit) |
+
+The lemon is 1.23x: the slit's certified `curve_curve_gap` against the iso line costs more than the seam pass it replaces. It is an SD row (slow-downs no longer hold a merge).
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 14 as built (12-05): revolution_of and revolved close (ledger and test only)
+
+Branch `area-step-asm4-3` (step-asm4).
+
+**What was left.** The ledger left `solidcore_step::topology::swept::revolution_of` and `revolved` partial, with one item open: the radial-order normal enclosure on a procedural revolution. surf3 slice 3 built that (`Surface::normal_over` from the revolution's definition, "surf3 port slice 3 as built"), but the rows were not moved. A probe of the rim-only revolutions (spline and skew line, with and without a seam edge) finds nothing undecided.
+
+**Change.**
+- Ledger: both rows move to ported.
+- Test: `analytic::a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam` still excused `Undecided::RadialOrder`. It now asserts that nothing is undecided.
+- No code change, so no CI and no case-cost. `cargo clippy -p scx-step --all-targets -D warnings` and fmt pass.
+
+**Tests.** Tightened: the one above. Removed: none.
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
 
 ## blend reach 3 slice 2 as built (12-05): the tight corner reads faces as the quadrics they stand for (#17346)
 - **What.** `scx_blend::tight::bridge_at` used to take only an analytic plane base and cylinder corner. It now reads each face through `crate::stand_in`: a NURBS or offset face proved a plane or a cylinder is taken as one, as the pin's `classify_base_quadric` takes `BlendQuadric::from_surface`. The stand-in map is built once in the plan, before the bridges, instead of after them. On a NURBS cylinder the arc's contact pcurve has no closed form, so `tight::solve` fits it, certified within the approximation tolerance (`fit_pcurve`; a closed form is still taken where one exists).
@@ -36368,6 +36429,34 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
 
+## ops-blend2 PF1191 as built (2026-12-05, area-ops-blend2-3): a curved split tool ending inside refuses as DoesNotDivide
+
+**Before.** A curved tool sheet that ran through the body but ended inside it gave `BooleanDefect::Build`. Example: part of a NURBS cylinder whose axis lies in the box. A flat one was already refused correctly. In the split's walls build, the tool's piece inside the body is a shell of laminas only (each face with the body's material on both sides). Its signed volume is zero. Stage 6's nesting (`pinch::nest`) took a zero-volume material shell as a defect.
+
+**Now.** A zero-volume shell is placed as a negative shell is: a void one in the void round it (as before), and a material one in the material shell holding it. The holding shell is decided by the same point-in-shell tests as a cavity's wall. Both sides of the lamina are then the body's one region, so `by_sheet` names one region for both sides and refuses `SplitRefusal::DoesNotDivide`, as the pin's `None`. The decision is geometric (shell holding), with no retry and no sampled decision.
+
+**Tests.** scx-boolean `split` `a_curved_nurbs_tool_ending_inside_does_not_divide`: an r3 NURBS cylinder over a third and over half a turn, each through the top and bottom of a 10 box. None removed. **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+## blend-session5 port slice 3 as built (2026-12-05): elliptic footprints kept in a band (PF1076 remainder)
+
+**What.** A boss or cut whose footprint is an ellipse (or part of one, closed by lines) in a round's band took the blend as it is and was refused `Consumed`. The pin keeps any footprint its sheet sections reach (`keep_features_on`).
+
+**Built** (`scx_blend::keep_features`).
+- `footprint` reads ellipse edges: exact `Curve::Ellipse`, and a Boolean's rational quadratic NURBS in Bezier form, one `Segment::Ellipse` arc a span (`elliptic_spans`: centre, conjugate semi-diameters and axes of the conic in closed form). The reach of an exact ellipse in the band is exact (`Band::ellipse`). A NURBS's reach is its control polygon's, which can only read it as wider.
+- `inside_column` takes a boss wall that is a NURBS swept along the normal (`swept_along`: degree 1 across, each pair of one weight apart along the normal). Equal translations are not required, and the direction is compared within the tilt, because a Boolean's net carries rounding.
+- The column and the Booleans are as before.
+
+**Results.** Elliptic boss and hole (semi-axes 3 and 2) and their half-ellipse forms on the r 8 round match the closed forms to 1e-9, with Simpson's rule for the column under the footprint.
+
+**Mapping.** `keep_features::FilletSession::keep_features_on` and `keep_features_in_bands` stay partial. Left: curved supports, law sizes, other footprint curves (polynomial NURBS, hyperbolic and parabolic spans), widening bosses, and astride.
+
+**Tests.** 2 new, none removed, in `scx-blend/tests/keep_features.rs`:
+- `an_elliptic_boss_and_hole_in_the_band_are_kept`
+- `an_elliptic_footprint_past_the_band_takes_the_blend_as_it_is`
+
+No pin test reaches an elliptic footprint.
+
+**Sampled:** none. **Solidcore bugs:** none. **Retries:** none.
+
 ## area-blend-roll3 slice 2 as built (12-05): a partial roll between a plane and a cylinder is exact (PF1171)
 
 - Pin: `c3_trace_start` traces the centre curve from the end section on the faces. scx marched on the edge's own spine only between two planes (blend-roll2 slice 2). A plane and a cylinder still went through the fitted centre spine and gave a net.
@@ -36445,3 +36534,35 @@ Carries brepmake5's work in progress (`area-brepmake5-3`, b431aa520) to the end,
 - The pin has no test of closed or capped space lofts (its tests cover open sheets only, already ported).
 
 sampled: none. retries: none. solidcore bugs: none.
+
+## blend-corner-ends2 slice 2 as built (2026-12-05): a failed chain refused as passing over its end face (#19454)
+
+**Row.** `end::largest_ball_ending_on_end_face` (partial) and the pin's `session::end_passing_over_end_face`. The pin asks, after any failure of an End's vertices, edges or face, whether the End's rail passes over its end face. It names the least such fit over every End. scx asked only at its two run-out sites (`geom::missed_end` and the crest cap), and named only that End's fit.
+
+**Built.**
+- New `geom::passes_over`. It is asked by `insert::passes` on a chain's `Geom` failure, once nothing else built the chain: not the off-face trims (BL63c/d), not the flattened walls (PF835), and not a run-out replan (BL23, whose chains the plan does not hold). A failure that already names a fit (`Grazes`, `PastSideEdge`, `OverflowsSideEdge`, `PassesOverEndFace`) stands. So does `MidRun`, which the blend's fit on its faces sizes later (PF1143's partway roll-off keeps its `TooLarge`). Running out of budget and a stop also stand. For every other failure, every End of the chain on an end face is judged (`EndKind::RunsOut` by `runout::end_face`, `EndKind::OnEndFace` by `geom::end_face`), each rail by `runout::over_end_fit`. The least fit over them is named as `PassesOverEndFace` at that End's edge and end face. With no fit, the failure stands. The judgement is a fact of the rail's geometry, asked after the failure as the pin does, so it never refuses a chain that builds. It is no retry.
+- **A seed-order bug fixed.** `over_end_fit` and both `past_side` fits seeded `Blend::station_from` with `[rail k, rail 1 - k]`. The seeds are taken in support order, so for `k = 1` each support's Newton started from the other support's uv. That station failed on the wall-on-tiles corner arc, and rail 1 was never judged. They now seed in support order. `past_side` reads only the station's radius, so its results change only where the station failed before.
+
+**Pin tests ported** (`tests/run_out.rs`, with the pin's `wall_on_rounded_tiles` and `passes_over_its_end_face` helpers):
+- `a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`. Before: r 1 refused `RibTrace` (Uncertified at the arc's end) and r 1/2 refused `RunOut`. Now both are `PassesOverEndFace` 0.49, as the pin, and 0.49 builds a solid.
+- `a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing`. The line alone already gave 2/3 - 0.01, as the pin. The line with its corner arc at r 1/2 was `RunOut` and is now 0.49, the least over the chain's Ends, as the pin. The line at its fit builds a solid.
+
+**Tolerance.** Where the largest ball is at the end face's rim, the rim is located within the zone of its edge. That gives a ball up to a third of the zone larger: 0.5000033 for 1/2, named as 0.4900033. The pin's 1e-6 is met only to the zone, so the ported helper checks to the zone. The named size is still the fit margin under the true limit.
+
+**Left (partial).** The pin takes the least over every End of the session, across chains. scx takes it over the failed chain's Ends.
+
+retries: none. sampled: none. solidcore bugs: none.
+
+## BCE15 as built (2026-12-05): an open corner whose free edge leaves its section is refused
+
+**Row.** Test gap BCE15: an open end (`EndKind::Open`, #24959) whose free edges leave the section through the end vertex had no test of its refusal. The pin builds that end on its Hermite end curve (`calc_fillet_end`); scx does not build it (OpenOffSection).
+
+**Test.** `sheet_tube::an_open_corner_whose_free_edge_leaves_its_section_is_refused` builds a prism on (0, 0), (80, 0), (80, 20), (0, 10) in xz, runs it 80 along -y, and takes off its top and bottom. At the corner edge's top end (0, 0, 10), the wall y = 0's free edge rises off the section; the wall x = 0's free edge lies in it. A round of 2 and a chamfer of 2 are each refused `OpenOffSection` at that edge and vertex. Asked after the failure, `geom::passes_over` finds no end face there, so the refusal stands. No code changed.
+
+**Left.** The pin's Hermite end itself (OpenOffSection built). An open end on a curved support. An open cylinder-to-plane sheet corner.
+
+retries: none. sampled: none. solidcore bugs: none.
+
+## blend reach 3 slice 4 as built (12-05): PF1192 noted on the tangent-seam row
+- Ledger only: the line or conic seam that `calc_edge_on_tangent_seam` still leaves (`Insert::continued` reads only a NURBS seam) is filed under PF1192, beside the stepped-pair rows. The plan is in the coordinator's blend-reach handoff.
+- sampled: none. solidcore bugs: none. retries: none. slow-downs: none.

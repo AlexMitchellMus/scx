@@ -6,8 +6,9 @@
 //!
 //! What is copied is exactly what the tests read, at the paths they mirror:
 //! - `kernel_cases/`: the pin's `crates/solidcore/tests/kernel_cases`, only the case files
-//!   (`<area>/**/<case>.json`) that hold a `boolean`, `union_all` (`t_booleans`) or, directly
-//!   in `fillets/`, a blend call (`t_fillets`), and the `.bodies.json.gz` each names. No
+//!   (`<area>/**/<case>.json`) that hold a `boolean`, `union_all` (`t_booleans`), a split
+//!   (`t_split_cases`) or, directly in `fillets/`, a blend call (`t_fillets`), and the
+//!   `.bodies.json.gz` each names. No
 //!   renders, no manifest, no READMEs.
 //! - `step-fixtures/`: the pin's STEP fixtures `t_p21` reads (the Discord-origin ones left out).
 //! - `ops-data/`: the two `.smb` bodies of the pin's `solidcore-ops/tests/data` the recorder's
@@ -40,6 +41,8 @@ const OPS_FILES: [&str; 4] = [
 ];
 /// The calls `t_booleans` replays.
 const BOOLEAN_OPS: [&str; 2] = ["boolean", "union_all"];
+/// The calls `t_split_cases` replays.
+const SPLIT_OPS: [&str; 2] = ["split_body", "split_body_by_sheet"];
 /// The calls `t_fillets` replays.
 const BLEND_OPS: [&str; 5] = [
     "blend_dropping",
@@ -100,7 +103,9 @@ fn plan(pin: &Path) -> Result<Vec<Item>, String> {
             _ => Vec::new(),
         };
         let fillets_top = rel.components().count() == 2 && rel.starts_with("fillets");
-        let used = ops.iter().any(|o| BOOLEAN_OPS.contains(o))
+        let used = ops
+            .iter()
+            .any(|o| BOOLEAN_OPS.contains(o) || SPLIT_OPS.contains(o))
             || (fillets_top && ops.iter().any(|o| BLEND_OPS.contains(o)));
         if !used {
             continue;
