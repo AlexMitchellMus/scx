@@ -27912,6 +27912,33 @@ isolated case.
 
 Sampled: none. Solidcore bugs: none.
 
+## brep port slice 27 as built (2026-12-05): a rounded offset's tubes are certified regular (`tangent_edge::tube_regularity`, #13685)
+
+The pin decides, before it blends a rounded offset, whether the tube of radius `d` about each parting edge folds over itself (`query::tangent_edge::tube_regularity`). The tube is regular where `1 - d (u . k) > 0`, with `u` on the arc between the two faces' normals turned to the offset's side, and `k` the edge's curvature vector. scx had a sampled check in its place: `round.rs`'s `fold()` read 64 x 5 normals of each built blend face and refused `OffsetError::Fold` on a reversal.
+
+**As built.**
+- `scx_bodyq::tube_regularity(body, edge, d, outward, budget, stop)` returns `Regular`, `Folds { largest }` or `NotCertified`. It is the pin's route: knot pieces of the curve and the pcurves, a bound per piece, halving up to the pin's `MAX_TUBE_HALVINGS` (16) and `MAX_TUBE_PIECES` (4096), and the pin's sizing of the largest regular radius (`U (1 - 2^-j)`, `j` = 8 down to 1).
+- Each piece's bounds come from the enclosed second-order jet of the edge's curve (`Curve::jet_over`), so the pin's NURBS read (`edge_nurbs`, `curve_h`) is replaced. The normals come from `Side::normal_over` (new in `along.rs`), which is a field's closed form or a NURBS face's use. `Field::natural` gives a face whose two sides agree.
+- Not the pin's: there is no blend margin, because scx's blend surface is its own net. The normal ranges are a Taylor model's range.
+- `scx_offset`'s round join calls it for every parting edge before the blend (`tubes_regular`). `OffsetError::Fold { face, at }` is replaced by `TubeFolds { edge, largest }` (code `offset_tube_folds`) and `TubeNotCertified { edge }` (code `offset_tube_not_certified`). Both are Unsupported. An exhausted budget stays `Exhausted`, and a cancel stays `Stopped`.
+- The sampled `fold()` and its `FOLD_U`/`FOLD_V` constants are removed.
+
+**Ledger.**
+- `tube_regularity`, `tube_run` and `tube_bounds` are ported, with target `scx_bodyq::tube::tube_regularity`.
+- `edge_nurbs` and `curve_h` are replaced, with target `scx_curve::Curve::jet_over`.
+
+**Tests.**
+- scx-bodyq `tests/tangent_edge.rs`, `a_rims_tube_folds_past_its_radius_on_the_axis_side_only` (new). It runs on a cylinder of radius 3 and its NURBS twin:
+  - a rim's tube is regular at 2.9 inward and at 3.5 and 100 outward;
+  - it folds at 3.5 inward, naming a largest radius in (1.5, 3) that is itself proved regular;
+  - the seam's tube is regular at 50;
+  - a bad distance and a missing edge are refused.
+- scx-offset `tests/offset_round.rs`, `a_washer_outset_past_its_ridges_radius_closes_its_hole` (new). This is the pin's #13685 washer, outset whole by 0.75, 1.1, 1.25 and 1.3. Where the pin refuses the ridge's tube past 1 (`TubeFolds`), scx builds the solid within the distance, with the hole closed about the ridge. The face-by-face join stops on the cones (`TopologyChanges`), and the solid of revolution is read in its meridian plane (`regions::by_section`), which is exact by construction. The truth volumes come from Pappus on the convex section's dilation clipped at the axis: 230.645040643397, 319.121084295660, 361.250344221308 and 375.885141205571. This is beyond the pin: truth over pin, a body where the pin refuses. The body does not write yet (`scx_record::encode` has no record for one of its surfaces), so the test checks volume and class only. Both gaps are in the test-gap list.
+- scx-offset `tests/offset_round.rs`, `a_cylinders_rim_tubes_facing_away_from_the_axis_never_fold` (new), the pin's `a_tube_facing_away_from_its_edges_centre_never_folds`. A solid cylinder of radius 1 and height 1, outset by 3, has volume `2 pi (29 + 9 pi / 2)`.
+- No scx-offset test reaches `TubeFolds` through `offset_faces`. Every body tried whose tube folds is stopped earlier by the face-by-face join: the washer and a block with a ridged hole give `TopologyChanges` or `ConePastApex`. The refusal's wiring is held by the bodyq query test only. This is recorded as a test gap.
+- No test is removed. No test named `OffsetError::Fold`.
+
+**Sampled.** None. A sampled site is removed. **Solidcore bugs.** None.
 
 ## curve port slice 22 as built
 
