@@ -39,6 +39,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 
+use crate::lines::{LinesError, lines_meet};
 use crate::{Approach, KnotVector, NurbsCurve, NurbsError};
 
 /// The angle tolerance in degrees the pin's `N_CreateCircArc` passes (`at = 0.01`), and its
@@ -54,10 +55,6 @@ const SWEEP_TOL: f64 = 1.0e-6;
 
 /// The pin's `NL_PTOL`: a polar angle this close to 0 is 0.
 const POINT_TOL: f64 = 1.0e-12;
-
-/// The pin's `ZERO_COEFFICIENT_TOL`: tangent lines whose Gram determinant is below it are
-/// parallel.
-const PARALLEL_TOL: f64 = 1.0e-12;
 
 /// The pin's `MODEL_TOL` (`NL_MTOL`): the Newton iteration's point and cosine tolerances,
 /// and the closure test of the quintic's full circle.
@@ -839,29 +836,13 @@ fn normalized(a: [f64; 3]) -> Option<([f64; 3], f64)> {
     (d > 0.0 && inv.is_finite() && inv > 0.0).then(|| ([inv * a[0], inv * a[1], inv * a[2]], d))
 }
 
-/// The middle of the closest points of the lines `p1 + s v1` and `p2 + t v2` (the pin's
-/// `isect_line_line`, unbounded): `None` for parallel lines.
+/// The middle of the closest points of the lines `p1 + s v1` and `p2 + t v2` ([`lines_meet`],
+/// the pin's `isect_line_line`): `None` for parallel lines.
 fn meet(p1: [f64; 3], v1: [f64; 3], p2: [f64; 3], v2: [f64; 3]) -> ConicResult<Option<[f64; 3]>> {
-    let (v1, _) = normalized(v1).ok_or(ConicError::ZeroAxis)?;
-    let (v2, _) = normalized(v2).ok_or(ConicError::ZeroAxis)?;
-    let p21 = sub(p2, p1);
-    let a00 = dot(v1, v1);
-    let a01 = dot(v1, v2);
-    let a11 = dot(v2, v2);
-    let b0 = dot(v1, p21);
-    let b1 = dot(v2, p21);
-    let den = a00 * a11 - a01 * a01;
-    if den.abs() < PARALLEL_TOL {
-        return Ok(None);
-    }
-    let alpha = (b0 * a11 - b1 * a01) / den;
-    let beta = (b0 * a01 - b1 * a00) / den;
-    if !(alpha.is_finite() && beta.is_finite()) {
-        return Err(ConicError::Numerical);
-    }
-    let q1 = combine(1.0, p1, alpha, v1);
-    let q2 = combine(1.0, p2, beta, v2);
-    Ok(Some(combine(0.5, q1, 0.5, q2)))
+    lines_meet(p1, v1, p2, v2).map_err(|e| match e {
+        LinesError::ZeroDirection => ConicError::ZeroAxis,
+        _ => ConicError::Numerical,
+    })
 }
 
 /// The foot of `p` on the line through `c` along the unit `x` (the pin's `project_pt_line`;

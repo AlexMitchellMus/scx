@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod arc_upright_turn;
+mod ball_wider;
 mod bands_cross;
 mod basin_walls;
 mod bend_ends;
