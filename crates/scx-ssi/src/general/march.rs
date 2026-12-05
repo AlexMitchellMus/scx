@@ -797,6 +797,8 @@ fn through_in(
         // bends more along the span, its Hermite arc leaves the curve by more than the step
         // was sized for. The arc is measured against the curve at its thirds and the span cut
         // there while it is off by more than that share of the coincidence (row PF1170 c).
+        // perf: two corrector solves per kept span, and the cut spans' own (case-cost total
+        // 1.035x; up to 5.3x on a small boolean, SD rows).
         if let Some(&last) = verts.last() {
             let Some(between) = m.through_thirds(last, v, f64::INFINITY)? else {
                 return Ok(None);
