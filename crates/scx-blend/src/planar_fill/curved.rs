@@ -25,14 +25,22 @@
 //! the net's own thin-plate energy ([`fairness_rows`]), and the certificate's slack for
 //! rounding grows with the corner's distance from the origin ([`Strict`]).
 //!
-//! The algebra is the pin's, product for product, in scx-algo's Bernstein forms. Its degrees
-//! reach past [`scx_algo::bernstein::MAX_DEGREE`] only on the normal field's certificate of a
-//! high-degree patch; there the product is refused (an algebra defect), not truncated.
+//! The algebra is the pin's, product for product, in scx-algo's Bernstein forms. The
+//! certificate's products reach past [`scx_algo::bernstein::MAX_DEGREE`] (the normal field's
+//! discriminant on a degree `(12, 9)` rational setback patch is of degree about `(450, 340)`),
+//! so they are taken wide ([`Bernstein2::mul_wide`], up to
+//! [`scx_algo::bernstein::MAX_WIDE_DEGREE`]), as the pin's unbounded tensors are.
+//!
+//! Each polynomial carries the bound of its own rounding ([`Bounded`], Higham's running
+//! bound), and every sign is decided at the pin's slack or that bound where it is larger
+//! ([`Bounded::nonneg`]). At those degrees the bound is 13 to 28 times the pin's slack, so the
+//! pin's plain decision there sits inside its own rounding; the polynomials are the pin's bit
+//! for bit, and the bound costs a few passes over coefficients beside each product.
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_algo::bernstein::{Bernstein2, Nonneg, binomial};
+use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg, binomial};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::graph::DEPTH;
@@ -72,10 +80,11 @@ impl Strict {
     }
 }
 
-/// The sign `t` is certified to have over the whole square (1 or -1, to `strict`'s slack), 0
-/// where neither (the pin's `certified_sign`).
-pub(crate) fn certified_sign(t: &Bernstein2, strict: Strict) -> f64 {
-    let eps = strict.eps(t.max_abs_coefficient());
+/// The sign `t` is certified to have over the whole square (1 or -1, to `strict`'s slack or
+/// `t`'s own rounding where larger, [`Bounded::nonneg`]), 0 where neither (the pin's
+/// `certified_sign`).
+pub(crate) fn certified_sign(t: &Bounded, strict: Strict) -> f64 {
+    let eps = strict.eps(t.f.max_abs_coefficient());
     if t.nonneg(eps, DEPTH) == Nonneg::Proved {
         1.0
     } else if t.scale(-1.0).nonneg(eps, DEPTH) == Nonneg::Proved {
@@ -93,10 +102,10 @@ pub(crate) fn comps(net: &HomNet) -> Result<[Bernstein2; 4], FillError> {
 
 /// `w^4` times the first fundamental form of the net with the components `h` (the pin's
 /// `first_form`): `(Xu . Xu, Xu . Xv, Xv . Xv)` with `Xu = w Hu - wu H`, `Xv` likewise.
-pub(crate) fn first_form(h: &[Bernstein2; 4]) -> Result<[Bernstein2; 3], FillError> {
+pub(crate) fn first_form(h: &[Bounded; 4]) -> Result<[Bounded; 3], FillError> {
     let [x, y, z, w] = h;
     let (wu, wv) = (w.deriv_u(), w.deriv_v());
-    let partial = |hc: &Bernstein2, d: &Bernstein2, wd: &Bernstein2| {
+    let partial = |hc: &Bounded, d: &Bounded, wd: &Bounded| {
         w.mul(d)
             .and_then(|a| a.add_scaled(&wd.mul(hc)?, -1.0))
             .map_err(algebra)
@@ -107,7 +116,7 @@ pub(crate) fn first_form(h: &[Bernstein2; 4]) -> Result<[Bernstein2; 3], FillErr
         xu.push(partial(hc, &hc.deriv_u(), &wu)?);
         xv.push(partial(hc, &hc.deriv_v(), &wv)?);
     }
-    let dot = |a: &[Bernstein2], b: &[Bernstein2]| -> Result<Bernstein2, FillError> {
+    let dot = |a: &[Bounded], b: &[Bounded]| -> Result<Bounded, FillError> {
         let mut terms = a.iter().zip(b);
         let (a0, b0) = terms.next().ok_or(defect("a first form's components"))?;
         let mut s = a0.mul(b0).map_err(algebra)?;
@@ -124,10 +133,10 @@ pub(crate) fn first_form(h: &[Bernstein2; 4]) -> Result<[Bernstein2; 3], FillErr
 /// `det(H, Hu, Hv, (V, 0))` of the net with the components `h` and the polynomial vector
 /// field `v` (the pin's `t_det_with`, the fork's `sm_SbTDetWith`): along the last row,
 /// `sum_c (-1)^(3 + c) V_c M_c`, `M_c` the minor of `H, Hu, Hv` without column `c`.
-pub(crate) fn det_with(h: &[Bernstein2; 4], v: &[Bernstein2; 3]) -> Result<Bernstein2, FillError> {
-    let hu = h.each_ref().map(Bernstein2::deriv_u);
-    let hv = h.each_ref().map(Bernstein2::deriv_v);
-    let without = |r: &[Bernstein2; 4], c: usize| -> [Bernstein2; 3] {
+pub(crate) fn det_with(h: &[Bounded; 4], v: &[Bounded; 3]) -> Result<Bounded, FillError> {
+    let hu = h.each_ref().map(Bounded::deriv_u);
+    let hv = h.each_ref().map(Bounded::deriv_v);
+    let without = |r: &[Bounded; 4], c: usize| -> [Bounded; 3] {
         let [a, b, x, y] = r;
         match c {
             0 => [b.clone(), x.clone(), y.clone()],
@@ -135,17 +144,22 @@ pub(crate) fn det_with(h: &[Bernstein2; 4], v: &[Bernstein2; 3]) -> Result<Berns
             _ => [a.clone(), b.clone(), y.clone()],
         }
     };
-    let mut s = Bernstein2::constant(0.0);
+    let mut s = exact(0.0);
     for (c, vc) in v.iter().enumerate() {
         let (r0, r1, r2) = (without(h, c), without(&hu, c), without(&hv, c));
         let rows = [r0.each_ref(), r1.each_ref(), r2.each_ref()];
-        let minor = Bernstein2::det3(rows).map_err(algebra)?;
+        let minor = Bounded::det3(rows).map_err(algebra)?;
         let sign = if (3 + c) % 2 == 0 { 1.0 } else { -1.0 };
         s = s
             .add_scaled(&vc.mul(&minor).map_err(algebra)?, sign)
             .map_err(algebra)?;
     }
     Ok(s)
+}
+
+/// The constant `c`, exact.
+pub(crate) fn exact(c: f64) -> Bounded {
+    Bounded::exact(Bernstein2::constant(c))
 }
 
 /// A setback patch's normal field (the pin's `normal_field`, the fork's `sm_SbNormalField`):
@@ -159,20 +173,19 @@ pub(crate) fn normal_field(
     a: SpringFace,
     b: SpringFace,
     e: Vec3,
-) -> Result<([Bernstein2; 3], Bernstein2), FillError> {
-    let h = comps(net)?;
+) -> Result<([Bounded; 3], Bounded), FillError> {
+    let h = comps(net)?.map(Bounded::exact);
     let [hx, hy, hz, w] = &h;
-    let about = |p: Point3| -> Result<[Bernstein2; 3], FillError> {
-        let u = |hc: &Bernstein2, pc: f64| hc.add_scaled(w, -pc).map_err(algebra);
+    let about = |p: Point3| -> Result<[Bounded; 3], FillError> {
+        let u = |hc: &Bounded, pc: f64| hc.add_scaled(w, -pc).map_err(algebra);
         Ok([u(hx, p.x)?, u(hy, p.y)?, u(hz, p.z)?])
     };
     let mut fields = Vec::with_capacity(2);
     for (face, column) in [(a, 0), (b, net.q)] {
-        let (mut g, q): ([Bernstein2; 3], Bernstein2) = match face {
-            SpringFace::Plane { normal, .. } => (
-                [normal.x, normal.y, normal.z].map(Bernstein2::constant),
-                Bernstein2::constant(1.0),
-            ),
+        let (mut g, q): ([Bounded; 3], Bounded) = match face {
+            SpringFace::Plane { normal, .. } => {
+                ([normal.x, normal.y, normal.z].map(exact), exact(1.0))
+            }
             SpringFace::Curved(CurvedFace::Sphere { centre, radius }) => {
                 (about(centre)?, w.scale(radius))
             }
@@ -192,7 +205,7 @@ pub(crate) fn normal_field(
                     .and_then(|s| s.add_scaled(u2, axis.z))
                     .map_err(algebra)?;
                 let rho = w.scale(radius).add_scaled(&sh, slope).map_err(algebra)?;
-                let along = |uc: &Bernstein2, ac: f64| {
+                let along = |uc: &Bounded, ac: f64| {
                     uc.add_scaled(&sh, -ac)
                         .and_then(|g| g.add_scaled(&rho, -slope * ac))
                         .map_err(algebra)
@@ -206,11 +219,11 @@ pub(crate) fn normal_field(
         // its side: G . e > 0 at the column's middle
         let mut dot = 0.0;
         for (gc, ec) in g.iter().zip([e.x, e.y, e.z]) {
-            let (gp, gq) = gc.degrees();
+            let (gp, gq) = gc.f.degrees();
             let j = if gq == 0 { 0 } else { column };
             let mut mid = 0.0;
             for i in 0..=gp {
-                let x = gc.coefficients().get(i * (gq + 1) + j);
+                let x = gc.f.coefficients().get(i * (gq + 1) + j);
                 mid += x.ok_or(defect("a normal field's column"))? * binomial(gp, i);
             }
             dot += mid * ec;
@@ -221,8 +234,8 @@ pub(crate) fn normal_field(
         fields.push((g, q));
     }
     let [(g0, q0), (g1, q1)] = <[_; 2]>::try_from(fields).map_err(|_| defect("normal fields"))?;
-    let lo = Bernstein2::new(0, 1, vec![1.0, 0.0]).map_err(algebra)?;
-    let hi = Bernstein2::new(0, 1, vec![0.0, 1.0]).map_err(algebra)?;
+    let lo = Bounded::exact(Bernstein2::new(0, 1, vec![1.0, 0.0]).map_err(algebra)?);
+    let hi = Bounded::exact(Bernstein2::new(0, 1, vec![0.0, 1.0]).map_err(algebra)?);
     let (lq1, hq0) = (lo.mul(&q1).map_err(algebra)?, hi.mul(&q0).map_err(algebra)?);
     let mut v = Vec::with_capacity(3);
     for (a, b) in g0.iter().zip(&g1) {
@@ -232,7 +245,7 @@ pub(crate) fn normal_field(
                 .map_err(algebra)?,
         );
     }
-    let v = <[Bernstein2; 3]>::try_from(v).map_err(|_| defect("a normal field"))?;
+    let v = <[Bounded; 3]>::try_from(v).map_err(|_| defect("a normal field"))?;
     Ok((v, q0.mul(&q1).map_err(algebra)?))
 }
 
@@ -249,7 +262,7 @@ pub(crate) fn normal_field(
 /// # Errors
 ///
 /// A defect where `k` is not negative (NaN included; the pin's invalid input) or the
-/// algebra's degrees overflow.
+/// algebra's degrees pass [`scx_algo::bernstein::MAX_WIDE_DEGREE`].
 pub(crate) fn no_more_concave(
     net: &HomNet,
     a: SpringFace,
@@ -263,13 +276,13 @@ pub(crate) fn no_more_concave(
     }
     let f = fundamentals(net, e)?;
     let (v, g) = normal_field(net, a, b, e)?;
-    let h = comps(net)?;
+    let h = comps(net)?.map(Bounded::exact);
     let ot = det_with(&h, &v)?;
     let s = certified_sign(&ot, strict);
     if s == 0.0 {
         return Ok(Nonneg::Undecided);
     }
-    let mul = |x: &Bernstein2, y: &Bernstein2| x.mul(y).map_err(algebra);
+    let mul = |x: &Bounded, y: &Bounded| x.mul_wide(y).map_err(algebra);
     let j = first_form(&h)?;
     let w = &h[3];
     let w2 = mul(w, w)?;
@@ -288,10 +301,10 @@ pub(crate) fn no_more_concave(
     for ((fk, jk), tk) in f.iter().zip(&j).zip(&mut term) {
         let sa = mul(&dw3, fk)?;
         let sb = mul(&lift, jk)?;
-        *tk = sa.max_abs_coefficient() + 2.0 * k.abs() * sb.max_abs_coefficient();
+        *tk = sa.f.max_abs_coefficient() + 2.0 * k.abs() * sb.f.max_abs_coefficient();
         cm.push(sa.add_scaled(&sb, -2.0 * k).map_err(algebra)?);
     }
-    let [c11, c12, c22] = <[Bernstein2; 3]>::try_from(cm).map_err(|_| defect("a curvature"))?;
+    let [c11, c12, c22] = <[Bounded; 3]>::try_from(cm).map_err(|_| defect("a curvature"))?;
     let disc = mul(&c11, &c22)?
         .add_scaled(&mul(&c12, &c12)?, -1.0)
         .map_err(algebra)?;
@@ -365,7 +378,7 @@ pub(crate) fn fairness_rows(net: &HomNet) -> Result<Vec<f64>, FillError> {
 mod rows;
 mod side;
 
-pub(crate) use rows::{geometric_rows, round_row_k};
+pub(crate) use rows::{geometric_rows, line_spine, round_row_k};
 pub(crate) use side::{Side, match_side};
 
 #[cfg(test)]
