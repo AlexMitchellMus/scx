@@ -18,7 +18,12 @@ use scx_surface::Surface;
 use scx_surface::blend::{Fullness, NetError, NetFit, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
-use super::{CornerFill, FillError, SetbackFill, corner_fill, setback_fill_g2};
+use super::{
+    CornerFill, FillError, FillMade, SetbackFill, Work, corner_fill, curved_graph, round_jets,
+    setback_fill_g2,
+};
+use crate::corner::curved::curved_setbacks;
+use crate::setback::setback_hole;
 use crate::{BlendAsk, BlendOptions, Corner, Plan, Size, plan};
 
 const G2: Section = Section::Smooth {
@@ -357,5 +362,126 @@ fn unlike_gn_sections_take_the_order2_fill() {
         let made = made.unwrap();
         assert!(made.sides.is_empty(), "{sections:?}");
         assert_eq!(made.rims.len(), 6, "{sections:?}");
+    }
+}
+
+/// The wall into a quarter cylinder with circular rounds of 0.5 along its three edges at
+/// `(15, 5, 4)`: the top's arc (a circle about the cylinder's axis), the cylinder's ruling and
+/// the top's line.
+fn curved_corner() -> (Brep, Vec<BlendAsk>, Plan) {
+    let body = line_and_arc();
+    let at = [
+        p(10.0 + 2.5 * 2f64.sqrt(), 5.0 - 2.5 * 2f64.sqrt(), 4.0),
+        p(7.5, 5.0, 4.0),
+        p(15.0, 5.0, 2.0),
+    ];
+    let (asks, plan) = asked(&body, &at, &radii(&[0.5; 3]), &[Section::Circle; 3]);
+    (body, asks, plan)
+}
+
+/// Each round's closed-form jets at its end section agree with its rails there: the
+/// derivative at each foot is along the rail toward the corner (the rail's tangent from the
+/// setbacks' own closed form), of speed 1 along a line and `rho / S` about a circle (`rho` the
+/// foot's distance from the axis, `S` the feet's mean); the second derivative is square to it
+/// and the rail's curvature, `|j2| / |j1|^2`, is `0` along a line and `1 / rho` about a circle.
+#[test]
+fn closed_form_round_jets_follow_their_rails() {
+    let (body, asks, plan) = curved_corner();
+    let corner = corner_at(&body, &plan, p(15.0, 5.0, 4.0));
+    let opts = BlendOptions::default();
+    let hole = setback_hole(&body, &plan, &asks, corner, &opts).unwrap();
+    let curved = curved_setbacks(&body, &plan, &asks, corner, &opts)
+        .unwrap()
+        .unwrap();
+    let tol = body.resolution().approx().mm();
+    let axis = Point3::new(10.0, 5.0, 0.0);
+    let mut circles = 0;
+    for (i, section) in hole.sections.iter().enumerate() {
+        let forms = section.faces.map(|f| curved.world_form(f).unwrap().0);
+        let [j0, j1, j2] = round_jets(&body, section, i, forms, tol).unwrap();
+        let end = curved
+            .ends
+            .iter()
+            .find(|e| e.set.edge == section.edge)
+            .unwrap();
+        let circle = matches!(
+            body.edge(section.edge).unwrap().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        );
+        circles += usize::from(circle);
+        let rho = |q: Point3| (Vec3::new(q.x - axis.x, q.y - axis.y, 0.0)).length();
+        let s = 0.5 * (rho(section.ends[0]) + rho(section.ends[1]));
+        for (k, col) in [0, j0.len() - 1].into_iter().enumerate() {
+            let foot = section.ends[k];
+            let h = j0[col];
+            assert!((h[3] - 1.0).abs() < 1e-15);
+            assert!((Point3::new(h[0], h[1], h[2]) - foot).length() < 1e-12);
+            let d1 = Vec3::new(j1[col][0], j1[col][1], j1[col][2]);
+            let d2 = Vec3::new(j2[col][0], j2[col][1], j2[col][2]);
+            assert_eq!((j1[col][3], j2[col][3]), (0.0, 0.0));
+            let r = end
+                .set
+                .faces
+                .iter()
+                .position(|&f| f == section.faces[k])
+                .unwrap();
+            let rail = end.rails[r] * -1.0;
+            let speed = if circle { rho(foot) / s } else { 1.0 };
+            assert!(
+                (d1 - rail * speed).length() < 1e-9,
+                "{i} {k}: {d1:?} {rail:?}"
+            );
+            assert!(d1.dot(d2).abs() < 1e-12, "{i} {k}");
+            let kappa = d2.length() / d1.dot(d1);
+            let want = if circle { 1.0 / rho(foot) } else { 0.0 };
+            assert!((kappa - want).abs() < 1e-12, "{i} {k}: {kappa} {want}");
+        }
+    }
+    assert_eq!(circles, 1);
+}
+
+/// The corner beside the cylinder takes the curved graph fill (`2n` faces), and the fill
+/// certified by more than its rounding (the growth's trial) is the same fill: its certificate
+/// is stricter, its nets are not changed.
+#[test]
+fn circular_rounds_beside_a_cylinder_take_the_curved_graph_fill() {
+    let (body, asks, plan) = curved_corner();
+    let v = p(15.0, 5.0, 4.0);
+    let opts = BlendOptions::default();
+    let (made, used) = routed(&body, &asks, &plan, v, &opts);
+    let made = made.unwrap();
+    assert_eq!(made.faces.len(), 6);
+    assert!(made.sides.is_empty());
+    assert!(used > 0);
+    let corner = corner_at(&body, &plan, v);
+    let curved = curved_setbacks(&body, &plan, &asks, corner, &opts)
+        .unwrap()
+        .unwrap();
+    let fill = |margin| {
+        let hole = setback_hole(&body, &plan, &asks, corner, &opts).unwrap();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        curved_graph(
+            &body,
+            hole,
+            &curved,
+            margin,
+            &mut Work {
+                budget: &mut budget,
+                stop: &stop,
+            },
+        )
+    };
+    let (plain, strict) = (fill(false).unwrap(), fill(true).unwrap());
+    let (FillMade::Graph(a), FillMade::Graph(b)) = (&plain.made, &strict.made) else {
+        panic!("not the graph fill")
+    };
+    assert_eq!(a.degree, b.degree);
+    for (&fa, &fb) in a.faces.iter().zip(&b.faces) {
+        let (sa, sb) = (nurbs_of(&plain.sheet, fa), nurbs_of(&strict.sheet, fb));
+        assert_eq!(sa, sb);
     }
 }

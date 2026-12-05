@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
@@ -797,7 +797,7 @@ fn a_body_of_an_older_version_reads_with_its_net_rebuilt() {
     assert!(OLD[0].starts_with("SCXB 1 ") && OLD[1].starts_with("SCXB 2 "));
     let now = scx_record::write_text(&two).unwrap();
     assert_eq!(scx_record::write_text(&one).unwrap(), now);
-    assert!(now.starts_with("SCXB 4 "));
+    assert!(now.starts_with(&format!("SCXB {} ", scx_record::FORMAT_VERSION)));
     let again = blend_body(&now);
     assert_eq!(scx_record::write_text(&again).unwrap(), now);
     let faces = blend_faces(&two);
@@ -835,4 +835,34 @@ fn a_body_with_a_net_not_its_blends_is_refused_by_its_face() {
         matches!(&e.cause, ReadCause::NotCertified { face, .. } if *face == id),
         "{e:?}"
     );
+}
+
+/// Each blend face's loops (pin `take_uv_trims` / `put_back_uv_trims`, PF84): the pin lifts a
+/// blend face's trim curves off its record and puts them back on read; scx keeps each use's
+/// pcurve on the face's own loop record, so a read body written again, in text and binary,
+/// gives back every blend face's loops, pcurve and interval, to the bit.
+#[test]
+fn a_rounded_bodys_blend_faces_keep_their_pcurves() {
+    let body = blend_body(OLD[1]);
+    let blend = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)));
+    let loops = |b: &Brep| -> Vec<String> {
+        b.faces()
+            .filter(blend)
+            .map(|f| format!("{:?} {:?}", f.id(), f.record().loops))
+            .collect()
+    };
+    let want = loops(&body);
+    assert!(!want.is_empty());
+    let pcurves = body
+        .faces()
+        .filter(blend)
+        .flat_map(|f| f.record().loops.iter().flat_map(|l| l.uses.iter()))
+        .filter(|u| matches!(u.geom, UseGeom::Pcurve { .. }))
+        .count();
+    assert!(pcurves > 0, "the blend faces' uses carry pcurves");
+    let text = scx_record::write_text(&body).unwrap();
+    assert_eq!(loops(&blend_body(&text)), want, "text");
+    let bytes = scx_record::encode(&body).unwrap();
+    let back = scx_record::decode(&bytes, &Document::default(), Limits::default()).unwrap();
+    assert_eq!(loops(&back), want, "binary");
 }

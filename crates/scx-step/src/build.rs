@@ -3,15 +3,19 @@
 //! ([`crate::assemble`]), then the import check.
 //!
 //! This module reads: each `VERTEX_POINT` is a vertex and each `EDGE_CURVE` an edge, given to
-//! the [`Assembler`] the first time a face uses it, so entities the file shares are shared; each
+//! the [`Assembler`] the first time a face uses it, so entities the file shares are shared (the
+//! two `VERTEX_POINT`s of an edge written at one point, or of one no longer than the allowance, are one vertex, [`Reading::joins`]); each
 //! face's surface is made and its bounds turned by `FACE_BOUND.orientation`
 //! and any `ORIENTED_FACE`. The assembler does the rest (gaps, pcurves, seams, orientation; its
 //! module lists the steps), and the body is checked under `Scope::Import`: a body with findings
 //! is given with them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -40,6 +44,8 @@ struct Reading<'a> {
     ex: &'a Exchange,
     reader: Reader<'a>,
     asm: Assembler<'a>,
+    /// The vertices made one and the edges collapsed ([`Reading::joins`]).
+    joins: Joins,
 }
 
 /// Builds `body` from `ex` in `cx`'s document. The body is built once; the product tree
@@ -163,7 +169,14 @@ fn run(
         ex,
         reader: Reader::new(ex, body.context.units),
         asm: Assembler::new(cx.doc, body.kind, body.context.uncertainty, shells, join),
+        joins: Joins::default(),
     };
+    b.joins(
+        body,
+        cx.doc.resolution().zone().mm(),
+        &mut cx.budget(),
+        cx.stop,
+    );
     // A surface may be stated as a quadric within the body's allowance (SP2b).
     let accuracy =
         Accuracy::new(Length::from_mm(b.asm.allowance())).ok_or(BuildError::Pending {
@@ -230,8 +243,173 @@ pub fn import(
     })
 }
 
+/// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
+/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped; the build
+/// reads it and refuses it.
+fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let list = |p: &[scx_p21::Param], i: usize| {
+        p.get(i)
+            .and_then(scx_p21::Param::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(scx_p21::Param::as_ref_id)
+            .collect::<Vec<_>>()
+    };
+    for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        let Some(fp) = ex.get(plan.entity).and_then(|f| {
+            f.record("ADVANCED_FACE")
+                .or_else(|| f.record("FACE_SURFACE"))
+        }) else {
+            continue;
+        };
+        for bid in list(fp, 1) {
+            let lp = ex.get(bid).and_then(|be| {
+                let bp = be
+                    .record("FACE_OUTER_BOUND")
+                    .or_else(|| be.record("FACE_BOUND"))?;
+                ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
+            });
+            let Some(lp) = lp else { continue };
+            for oid in list(lp, 1) {
+                let edge = ex.get(oid).and_then(|oe| {
+                    let op = oe
+                        .record("ORIENTED_EDGE")
+                        .or_else(|| oe.record("SEAM_EDGE"))?;
+                    let ec = op.get(3)?.as_ref_id()?;
+                    let p = ex.get(ec)?.record("EDGE_CURVE")?;
+                    let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
+                    Some((ec, ends, p.get(4)?.as_bool()?))
+                });
+                if let Some(e) = edge
+                    && seen.insert(e.0)
+                {
+                    out.push(e);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Vertices of the file made one, and edges dropped, before any edge is made
+/// ([`Reading::joins`]).
+#[derive(Default)]
+struct Joins {
+    /// Each joined `VERTEX_POINT` and the key of its vertex (the lowest of its set).
+    root: BTreeMap<u64, u64>,
+    /// The `EDGE_CURVE`s collapsed to their one vertex, which no loop uses.
+    collapsed: BTreeSet<u64>,
+    /// What was joined, in the body's order.
+    notes: Vec<Note>,
+}
+
+impl Joins {
+    fn find(&self, k: u64) -> u64 {
+        self.root.get(&k).copied().unwrap_or(k)
+    }
+
+    /// Makes `a` and `z` one vertex; false where they already are.
+    fn join(&mut self, a: u64, z: u64) -> bool {
+        let (ra, rz) = (self.find(a), self.find(z));
+        if ra == rz {
+            return false;
+        }
+        let (keep, drop) = (ra.min(rz), ra.max(rz));
+        for r in self.root.values_mut().filter(|r| **r == drop) {
+            *r = keep;
+        }
+        self.root.insert(drop, keep);
+        true
+    }
+}
+
 impl Reading<'_> {
+    /// The vertices of `body` made one before any edge is made, decided over the whole body so
+    /// that the order in which faces use them does not matter, each join noted:
+    ///
+    /// - An `EDGE_CURVE` whose two `VERTEX_POINT`s are written at one point (their coordinates
+    ///   equal) is closed on one vertex (the pin's `Builder::edge` with `at_one_point` and
+    ///   `meet`, solidcraft#18784, PF1122): a full circle or a closed spline so written is the
+    ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]).
+    /// - An `EDGE_CURVE` whose certified length is no more than the document's `zone` is no
+    ///   edge at its resolution (the body check refuses an edge no longer than its accuracy):
+    ///   its two vertices are made one and no loop uses it ([`Note::EdgeCollapsed`], PF1121,
+    ///   12-05 ruling). The pin keeps such an edge at the file's tolerance and its healer
+    ///   takes it out. An edge longer than the zone stays, however far under the file's
+    ///   stated uncertainty (a round thinner than it is still that round). A loop of nothing
+    ///   else is refused ([`Reading::face`]).
+    ///
+    /// Nothing else is joined: two vertices at one point that no edge closes on stay two (R3).
+    /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
+    /// read here, is left to the build.
+    fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
+        for (edge, [a, z], same) in body_edges(self.ex, body) {
+            if a == z {
+                continue;
+            }
+            let (Some(pa), Some(pz)) = (self.vertex_at(a), self.vertex_at(z)) else {
+                continue;
+            };
+            if pa == pz {
+                if self.joins.join(a, z) {
+                    self.joins.notes.push(Note::EndsJoined {
+                        edge,
+                        vertices: [a, z],
+                    });
+                }
+            } else if (pa - pz).length() <= zone
+                && self.short(edge, [pa, pz], same, zone, budget, stop) == Some(true)
+            {
+                self.joins.join(a, z);
+                self.joins.collapsed.insert(edge);
+                self.joins.notes.push(Note::EdgeCollapsed {
+                    edge,
+                    vertices: [a, z],
+                });
+            }
+        }
+        for n in self.joins.notes.clone() {
+            self.asm.note(n);
+        }
+    }
+
+    /// Where `VERTEX_POINT` `v` is written; `None` where it cannot be read here.
+    fn vertex_at(&self, v: u64) -> Option<Point3> {
+        let at = self
+            .ex
+            .get(v)?
+            .record("VERTEX_POINT")?
+            .get(1)?
+            .as_ref_id()?;
+        let q = self.reader.point(at).ok()?;
+        Some(Point3::new(q[0], q[1], q[2]))
+    }
+
+    /// Whether the open `EDGE_CURVE` `edge` from `ends[0]` to `ends[1]` (its vertices' points)
+    /// is certified no longer than `zone`: its curve between the vertices' feet, run the way
+    /// `same` says (forward round a period).
+    fn short(
+        &mut self,
+        edge: u64,
+        ends: [Point3; 2],
+        same: bool,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<bool> {
+        let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
+        let g = p.get(3)?.as_ref_id()?;
+        let read = self.reader.curve(g).ok()?;
+        let curve = geom::curve(&read).ok()?;
+        let [s, t] = if same { ends } else { [ends[1], ends[0]] };
+        Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
+    }
+
     fn vertex(&mut self, id: u64) -> Result<Corner> {
+        // A vertex made one with another ([`Reading::joins`]) is that one, under its key.
+        let id = self.joins.find(id);
         if let Some(v) = self.asm.vertex_of(id) {
             return Ok(v);
         }
@@ -262,6 +440,11 @@ impl Reading<'_> {
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
         let read = self.reader.curve(g).map_err(|x| x.within(id))?;
         let curve = geom::curve(&read).map_err(|n| made(g, n))?;
+        // A rational spline that is exactly a circle is that circle's arc (PF1123).
+        let ends = [start.point(), end.point()];
+        let closed = start.id() == end.id();
+        let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+            .unwrap_or(curve);
         self.asm.add_edge(
             EdgeSpec {
                 entity: id,
@@ -342,6 +525,7 @@ impl Reading<'_> {
                 .ok_or_else(|| wrong(le, lid, "EDGE_LOOP"))?;
             let mut uses = Vec::new();
             let mut keys = Vec::new();
+            let mut dropped = None;
             for oid in refs(lid, lp, 1)? {
                 let oe = get(self.ex, oid)?;
                 // A SEAM_EDGE is an oriented_edge with the pcurve it runs along (ISO 10303-42);
@@ -352,12 +536,21 @@ impl Reading<'_> {
                     .or_else(|| oe.record("SEAM_EDGE"))
                     .ok_or_else(|| wrong(oe, oid, "ORIENTED_EDGE"))?;
                 let ec = reference(oid, op, 3)?;
+                if self.joins.collapsed.contains(&ec) {
+                    // No edge at the document's resolution ([`Reading::joins`]).
+                    dropped.get_or_insert(ec);
+                    continue;
+                }
                 let forward = boolean(oid, op, 4)?;
                 // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
                 // runs against the entity.
                 let (edge, way) = self.edge(ec, rec)?;
                 uses.push((edge, along(forward == (way == Sense::Forward))));
                 keys.push(ec);
+            }
+            if let (true, Some(edge)) = (uses.is_empty(), dropped) {
+                // A loop of nothing but edges shorter than the allowance bounds no face.
+                return Err(BuildError::Degenerate { edge });
             }
             if orientation == plan.reversed {
                 // `FACE_BOUND.orientation`, turned again by an `ORIENTED_FACE` that

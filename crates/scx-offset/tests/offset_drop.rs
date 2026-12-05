@@ -249,3 +249,96 @@ fn a_block_rounded_all_round_shelled_past_its_rounds_drops_them() {
     assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
     assert_eq!(class(&made.body), Class::Solid);
 }
+
+/// An L block, 30 x 10 x 10 and 10 x 30 x 10 joined, every edge rounded by 1: its one inside
+/// edge takes a concave round, the rest convex rounds and ball corners.
+fn l_block() -> Brep {
+    let a = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 10.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| scx_make::block(&at([0.0; 3]), [10.0, 30.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let l = with_cx(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let ask = BlendAsk {
+        edges: l.edges().map(scx_brep::Edge::id).collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&l, &[ask], cx)).unwrap().done.body
+}
+
+/// The rounded L as its core grown by 1 (Steiner): the core is the L inset by 1 with its
+/// inside corner rounded by 2 (reach 2, so the formula holds), a prism of profile area
+/// `388 - pi`, perimeter `108 + pi` and height 8.
+fn l_block_volume() -> f64 {
+    let (a, l, h, r) = (388.0 - PI, 108.0 + PI, 8.0, 1.0);
+    a * h + 2.0 * r * (a + l * h / 2.0) + PI * r * r * (l / 2.0 + h) + 4.0 / 3.0 * PI * r * r * r
+}
+
+/// The L's inward offset by `t` past its rounds: inset by `t`, its inside round grown to
+/// `1 + t`.
+fn l_cavity(t: f64) -> f64 {
+    let w = 10.0 - 2.0 * t;
+    let area = 2.0 * (30.0 - 2.0 * t) * w - w * w + (1.0 - PI / 4.0) * (1.0 + t) * (1.0 + t);
+    area * w
+}
+
+#[test]
+fn every_convex_round_of_an_l_block_deleted_keeps_its_inside_round() {
+    // The two inner sides and the inside round between them keep their two shared edges: the
+    // edges run on to the top and bottom, and the top and bottom meet the round on arcs.
+    let b = l_block();
+    assert!((vol(&b) - l_block_volume()).abs() <= 1e-9 * l_block_volume());
+    let inside: FaceId = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Cylinder(c)
+            if (c.frame().origin().x - 11.0).abs() < 1e-9
+                && (c.frame().origin().y - 11.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let keep: BTreeSet<FaceId> = planes(&b).into_iter().chain([inside]).collect();
+    assert_eq!(keep.len(), 9);
+    let rounds: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    let made = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
+    let want = (500.0 + 1.0 - PI / 4.0) * 10.0;
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    assert_eq!(
+        [
+            made.body.faces().len(),
+            made.body.edges().len(),
+            made.body.vertices().len()
+        ],
+        [9, 21, 14]
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+#[test]
+fn an_l_block_rounded_all_round_shelled_past_its_rounds_drops_them() {
+    // The convex rounds and balls collapse; the inside round does not, and grows in the
+    // cavity. The pin builds the same three shells.
+    let b = l_block();
+    for (t, pin) in [
+        (1.0, 1_862.751_892_849_432_8),
+        (1.5, 2_629.230_321_269_353),
+        (2.0, 3_274.030_652_444_176_7),
+    ] {
+        let made = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        let want = l_block_volume() - l_cavity(t);
+        let got = vol(&made.body);
+        assert!((got - want).abs() <= 1e-8 * want, "{t}: {got} vs {want}");
+        assert!((want - pin).abs() <= 1e-9 * want, "the pin's");
+        assert_eq!(class(&made.body), Class::Solid);
+    }
+}

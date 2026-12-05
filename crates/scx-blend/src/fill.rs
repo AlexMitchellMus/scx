@@ -59,7 +59,7 @@
 use scx_brep::op::PlainCx;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{
     Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_curvature, n_sided_tangent,
@@ -78,9 +78,11 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::curved::certify::{CurvedFillWhy, certify};
-use crate::corner::curved::curved_setbacks;
+use crate::corner::curved::certify::CurvedFillWhy;
+use crate::corner::curved::{CurvedCorner, curved_setbacks};
+use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
+use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
@@ -320,6 +322,11 @@ pub fn setback_fill(
             }),
         });
     }
+    if let Some(curved) =
+        curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
+    {
+        return curved_graph(body, hole, &curved, false, &mut Work { budget, stop });
+    }
     let n = hole.sections.len();
     let mut sides = Vec::with_capacity(2 * n);
     let mut neighbours = Vec::with_capacity(2 * n);
@@ -369,6 +376,152 @@ fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
             })
         })
         .collect()
+}
+
+/// The curved graph fill of `hole` at `curved` (`planar_fill/curved/fill.rs`, the pin's
+/// `graph_g1_curved`), its certificate held by more than its rounding where `margin`.
+fn curved_graph(
+    body: &Brep,
+    hole: SetbackHole,
+    curved: &CurvedCorner,
+    margin: bool,
+    work: &mut Work<'_>,
+) -> Result<SetbackFill, FillError> {
+    let tol = body.resolution().approx().mm();
+    let mut faces = Vec::with_capacity(hole.sections.len());
+    let mut jets = Vec::with_capacity(hole.sections.len());
+    for (round, section) in hole.sections.iter().enumerate() {
+        let form = |face: FaceId| {
+            curved
+                .world_form(face)
+                .ok_or(defect("a curved corner's face"))
+        };
+        let (prev, normal) = form(section.faces[0])?;
+        let (next, _) = form(section.faces[1])?;
+        faces.push(FillFace { form: prev, normal });
+        jets.push(round_jets(body, section, round, [prev, next], tol)?);
+    }
+    let fill = curved_fill(
+        &CurvedInput {
+            faces: &faces,
+            jets: &jets,
+            tol,
+            margin,
+        },
+        work,
+    )?;
+    let doc = Document::with_resolution(body.resolution());
+    let FillSheet {
+        body: sheet_body,
+        faces,
+        rims,
+    } = sheet(&fill.surfaces, doc, None)?;
+    Ok(SetbackFill {
+        hole,
+        sheet: sheet_body,
+        made: FillMade::Graph(GraphMade {
+            faces,
+            rims,
+            degree: fill.degree,
+        }),
+    })
+}
+
+/// The least angle (radians) by which a face is taken as not symmetric about a round's spine.
+const SPINE_ANGLE: f64 = 1.0e-9;
+
+/// A round's jets at its end section in closed form, to order 2, in the hole's orientation
+/// (from the face before to the face after), derivatives along its rails' mean arc length
+/// toward the corner (the pin's `round_jets`, which takes them from the round's NURBS): the
+/// section is its ball's arc and the round sweeps it rigidly along its spine, where the spine
+/// is a line its faces are symmetric along (planes along it, cylinders about lines along it)
+/// or a circle they are symmetric about (planes square to its axis, cylinders, cones and
+/// spheres about it). With homogeneous points `X_i` of weights `w_i`: along a line
+/// `-w_i along` and nothing; about a circle of axis `a` through `A`,
+/// `(s / S) a x (X_i - w_i A)` and `(1 / S^2) a x (a x (X_i - w_i A))`, `S` the feet's mean
+/// distance from the axis and `s` the sense toward the corner. Every derivative's weight is
+/// zero.
+fn round_jets(
+    body: &Brep,
+    section: &HoleSection,
+    round: usize,
+    forms: [Quadric; 2],
+    tol: f64,
+) -> Result<[Vec<[f64; 4]>; 3], FillError> {
+    let not = FillError::Curved(CurvedFillWhy::SpineNotSymmetric { round });
+    let SectionForm::Arc { centre, .. } = section.form else {
+        return Err(not);
+    };
+    let j0 = arc_bezier(centre, section.ends)
+        .ok_or(FillError::Curved(CurvedFillWhy::SectionTooWide { round }))?;
+    let edge = body.edge(section.edge).ok_or(defect("a round's edge"))?;
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Err(not);
+    };
+    let toward = section.along * -1.0;
+    let parallel = |u: Vec3, v: Vec3| u.cross(v).length() <= SPINE_ANGLE;
+    match curve {
+        Curve::Line(line) => {
+            let d = line.direction();
+            let symmetric = forms.iter().all(|q| match *q {
+                Quadric::Plane { n, .. } => n.dot(d).abs() <= SPINE_ANGLE,
+                Quadric::Round { z, k, .. } => k.abs() <= SPINE_ANGLE && parallel(z, d),
+                Quadric::Sphere { .. } => false,
+            });
+            if !symmetric {
+                return Err(not);
+            }
+            let j1 = j0
+                .iter()
+                .map(|h| [h[3] * toward.x, h[3] * toward.y, h[3] * toward.z, 0.0])
+                .collect();
+            Ok([j0.clone(), j1, vec![[0.0; 4]; j0.len()]])
+        }
+        Curve::Circle(circle) => {
+            let frame = circle.frame();
+            let (a, at) = (frame.z().as_vec(), frame.origin() - Point3::ORIGIN);
+            let off_axis = |p: Vec3| {
+                let w = p - at;
+                (w - a * w.dot(a)).length()
+            };
+            let symmetric = forms.iter().all(|q| match *q {
+                Quadric::Plane { n, .. } => parallel(n, a),
+                Quadric::Round { o, z, .. } => parallel(z, a) && off_axis(o) <= tol,
+                Quadric::Sphere { o, .. } => off_axis(o) <= tol,
+            });
+            if !symmetric {
+                return Err(not);
+            }
+            let s = 0.5
+                * section
+                    .ends
+                    .iter()
+                    .map(|&p| off_axis(p - Point3::ORIGIN))
+                    .sum::<f64>();
+            let sense = a.cross(centre - Point3::ORIGIN - at).dot(toward);
+            if s.is_nan() || s <= 0.0 || sense == 0.0 {
+                return Err(not);
+            }
+            let sigma = sense.signum();
+            let turn = |h: &[f64; 4]| a.cross(Vec3::new(h[0], h[1], h[2]) - at * h[3]);
+            let j1 = j0
+                .iter()
+                .map(|h| {
+                    let v = turn(h) * (sigma / s);
+                    [v.x, v.y, v.z, 0.0]
+                })
+                .collect();
+            let j2 = j0
+                .iter()
+                .map(|h| {
+                    let v = a.cross(turn(h)) * (1.0 / (s * s));
+                    [v.x, v.y, v.z, 0.0]
+                })
+                .collect();
+            Ok([j0, j1, j2])
+        }
+        _ => Err(not),
+    }
 }
 
 /// The shorter arc about `centre` from `ends[0]` to `ends[1]`, a rational quadratic Bezier's
@@ -451,14 +604,13 @@ pub(crate) fn corner_fill(
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
-    // beside a curved face (#2343) the G1 fill is built only where it is certified, as the
-    // pin's is ([`certify`])
+    // beside a curved face (#2343) the curved graph fill, certified as it is built
+    // ([`curved_graph`])
     if !smooth
         && let Some(curved) =
             curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
-        let fill = setback_fill(body, plan, asks, corner, opts, budget, stop)?;
-        certify(&curved, &fill.sheet, fill.faces()).map_err(FillError::Curved)?;
+        let fill = grown_fill(body, plan, asks, corner, opts, Some(&curved), budget, stop)?;
         return Ok(fill.into());
     }
     let fill = if smooth {
@@ -466,7 +618,7 @@ pub(crate) fn corner_fill(
         gn_refusal(body, plan, asks, corner)?;
         setback_fill_g2(body, plan, asks, corner, opts, budget, stop)?
     } else {
-        grown_fill(body, plan, asks, corner, opts, budget, stop)?
+        grown_fill(body, plan, asks, corner, opts, None, budget, stop)?
     };
     Ok(fill.into())
 }
@@ -477,22 +629,35 @@ pub(crate) fn corner_fill(
 /// below failing ([`search_scale`], not proved least), each setback held at its most, the
 /// edge's room less a quarter of its radius, or its own where that is longer. Setbacks asked
 /// at the corner are not grown: their fill is refused. The fills the search builds are kept,
-/// so the one taken is not built again.
+/// so the one taken is not built again. Beside curved faces (`curved`, the pin's
+/// `grow_curved` with `Growth::trial`) the fill is the curved graph fill, each trial's
+/// certified by more than its rounding (#2243), so that the fill the growth takes is
+/// certified as a corner asked those setbacks would build it (its nets are the same; only
+/// its certificate is stricter).
 ///
 /// # Errors
 ///
 /// As [`setback_fill`]; [`PlanarFillRefusal::NotCertified`] where no scale up to 2 builds.
+#[allow(clippy::too_many_arguments)] // setback_fill's, and the curved corner
 fn grown_fill(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
+    curved: Option<&CurvedCorner>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
+    let fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
+        Some(c) => {
+            let hole = setback_hole(body, plan, asks, corner, opts)?;
+            curved_graph(body, hole, c, margin, &mut Work { budget, stop })
+        }
+        None => setback_fill(body, plan, asks, corner, opts, budget, stop),
+    };
     let not_certified = FillError::Planar(PlanarFillRefusal::NotCertified);
-    match setback_fill(body, plan, asks, corner, opts, budget, stop) {
+    match fill_at(opts, false, budget) {
         Err(e) if e == not_certified => {}
         made => return made,
     }
@@ -525,12 +690,16 @@ fn grown_fill(
         if k == 1.0 {
             return Ok(false);
         }
-        match setback_fill(body, plan, asks, corner, &at(k)?, budget, stop) {
+        match fill_at(&at(k)?, true, budget) {
             Ok(fill) => {
                 built.push((k, fill));
                 Ok(true)
             }
-            Err(FillError::Planar(_) | FillError::Hole(HoleError::Pinched { .. })) => Ok(false),
+            Err(
+                FillError::Planar(_)
+                | FillError::Curved(_)
+                | FillError::Hole(HoleError::Pinched { .. }),
+            ) => Ok(false),
             Err(e) => Err(e),
         }
     })?;
