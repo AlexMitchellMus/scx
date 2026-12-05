@@ -3457,6 +3457,7 @@ fn once_routed(
     let mut filled = Vec::with_capacity(setbacks.len());
     let mut ins = Insert {
         draft: &mut draft,
+        body,
         plan,
         rolls: &rolls,
         reach,
@@ -4123,6 +4124,9 @@ type RibKey = (VertexId, Option<usize>);
 /// The insertion of every chain's faces, and the corners', into the draft.
 struct Insert<'a> {
     draft: &'a mut Draft,
+    /// The body the draft was made from: the side edges' walks across seams' vertices
+    /// ([`crate::chain::side_chain`]) read its topology.
+    body: &'a Brep,
     plan: &'a Plan,
     rolls: &'a OverflowPlan,
     /// How far apart two ends may be and still be one vertex.
@@ -5423,16 +5427,19 @@ impl Insert<'_> {
         closed: bool,
         budget: &mut Budget,
     ) -> Result<Crossings, InsertError> {
+        let mut found = Crossings::default();
+        if !closed {
+            found.cuts = self.seam_crossings(v, r, budget)?;
+        }
         let Some(corner) = self.plan.corner(v) else {
-            return Ok(Crossings::default());
+            return Ok(found);
         };
         if !closed && corner.kind() != CornerKind::Join(JoinKind::Plain) {
-            return Ok(Crossings::default());
+            return Ok(found);
         }
         // a closed rail at a cliff (row SE1g) leaves the cliff at both its ends
         let both = !closed || corner.kind() == CornerKind::Join(JoinKind::Cliff);
         let others = corner.others().to_vec();
-        let mut found = Crossings::default();
         for x in others {
             let Some(e) = self.draft.edge(x) else {
                 continue;
@@ -6973,6 +6980,9 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
+        if key == v && self.reend_across_seams(x, v, budget)? {
+            return Ok(());
+        }
         let edge = self
             .draft
             .edge(x)
@@ -7075,6 +7085,285 @@ impl Insert<'_> {
             });
         }
         Ok(())
+    }
+
+    /// The steps of side edge `x` at corner `v` continued across seams' vertices
+    /// ([`crate::chain::side_chain`]) up to the edge that holds rail end `q` (its foot on it
+    /// within the reach): the pin's `calc_rail_int_edgeuse` looking for the rail's end on
+    /// the next edge past the side edge's far end (`side_edgeuse_across_seam_vertex`, the
+    /// fork's 63c7962). Empty where `q`'s foot lies on `x`, or on none of the steps.
+    fn seam_steps_to(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        q: Point3,
+        budget: &mut Budget,
+    ) -> Result<Vec<crate::chain::SeamStep>, InsertError> {
+        let on = |me: &Self, e: EdgeId, budget: &mut Budget| -> Result<bool, InsertError> {
+            let Some(EdgeShape::Curve { curve, interval }) =
+                me.draft.edge(e).map(|g| g.geometry().shape.clone())
+            else {
+                return Ok(false);
+            };
+            let d = foot_on(&curve, &interval, q, budget, me.stop)?;
+            Ok(d.is_some_and(|d| d <= me.reach))
+        };
+        let Ok(steps) = crate::chain::side_chain(self.body, x, v) else {
+            return Ok(Vec::new());
+        };
+        if steps.is_empty() || on(self, x, budget)? {
+            return Ok(Vec::new());
+        }
+        for (i, s) in steps.iter().enumerate() {
+            if on(self, s.next, budget)? {
+                return Ok(steps.get(..=i).map_or_default(<[_]>::to_vec));
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Where open rail `r`, ending at corner `v` past the far end of a side edge on its
+    /// support, crosses the support's seams at the seams' vertices the side edge is continued
+    /// across to the rail's end ([`Self::seam_steps_to`]): each seam is carried across the
+    /// rail there, re-ended at the cut ([`Self::reend_across_seams`]). The rail's end at `v`
+    /// is the nearer of its two.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the rail does not cross such a seam; those of the feet.
+    fn seam_crossings(
+        &self,
+        v: VertexId,
+        r: &FaceRail,
+        budget: &mut Budget,
+    ) -> Result<Vec<Cut>, InsertError> {
+        let mut cuts = Vec::new();
+        let (Some(corner), Some(at)) = (
+            self.plan.corner(v),
+            self.draft.vertex(v).map(scx_brep::Vertex::point),
+        ) else {
+            return Ok(cuts);
+        };
+        let over = r.over();
+        let [a, b] = [over.min(), over.max()].map(|t| r.curve().point(t));
+        let q = if a.distance(at) <= b.distance(at) {
+            a
+        } else {
+            b
+        };
+        for &x in corner.others() {
+            if !self
+                .draft
+                .edge(x)
+                .is_some_and(|e| e.fins().any(|fin| fin.face == r.face()))
+            {
+                continue;
+            }
+            for s in self.seam_steps_to(x, v, q, budget)? {
+                let Some(seam) = self.draft.edge(s.seam) else {
+                    continue;
+                };
+                if !seam.fins().all(|fin| fin.face == r.face()) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = seam.geometry().shape.clone() else {
+                    continue;
+                };
+                let support = self
+                    .draft
+                    .face(r.face())
+                    .ok_or_else(|| InsertError::Loop { face: r.face() })?
+                    .record()
+                    .surface
+                    .clone();
+                budget.charge(1)?;
+                let (t, gap) = crossing(
+                    &curve, &interval, r, &support, self.reach, budget, self.stop,
+                )?
+                .filter(|(t, _)| over.min() < *t && *t < over.max())
+                .ok_or(InsertError::Trim {
+                    edge: s.seam,
+                    vertex: s.at,
+                })?;
+                let places = r
+                    .curve()
+                    .proved_places(over, &curve, interval, self.reach, self.stop)?;
+                let proved =
+                    matches!(places.as_deref(), Some([p]) if p.at[0].contains_value(t, 0.0));
+                cuts.push(Cut { t, gap, proved });
+            }
+        }
+        Ok(cuts)
+    }
+
+    /// Side edge `x` at corner `v` whose rail end lies past its far end on an edge that
+    /// continues it across seams' vertices ([`Self::seam_steps_to`]; the pin's 63c7962):
+    /// `x` and the pieces before that edge go, that edge re-ends at the rail's end, and each
+    /// seam passed re-ends where the rail crosses it ([`Self::seam_crossings`]), its
+    /// face's loop taking the seam's run across the rail ([`Self::carry_seam`]); the seams'
+    /// vertices go. `false` (nothing done) where a new vertex at `v` lies on `x`, or none on
+    /// such an edge.
+    fn reend_across_seams(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        // topology first: no seam's vertex past `x`'s far end, no feet read
+        if !crate::chain::side_chain(self.body, x, v).is_ok_and(|s| !s.is_empty()) {
+            return Ok(false);
+        }
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(false);
+        };
+        let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let near: Vec<Point3> = self
+            .verts
+            .iter()
+            .filter(|n| n.at == v && n.faces.iter().any(|f| on.contains(f)))
+            .map(|n| n.point)
+            .collect();
+        let mut steps = Vec::new();
+        for q in near {
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                return Ok(false);
+            };
+            if foot_on(curve, interval, q, budget, self.stop)?.is_some_and(|d| d <= self.reach) {
+                return Ok(false);
+            }
+            let found = self.seam_steps_to(x, v, q, budget)?;
+            if found.len() > steps.len() {
+                steps = found;
+            }
+        }
+        let Some(last) = steps.last().copied() else {
+            return Ok(false);
+        };
+        let gone: Vec<EdgeId> = core::iter::once(x)
+            .chain(steps.iter().map(|s| s.next).filter(|&n| n != last.next))
+            .collect();
+        for g in gone {
+            let faces: Vec<FaceId> = self
+                .draft
+                .edge(g)
+                .map_or_default(|e| e.fins().map(|f| f.face).collect());
+            for f in faces {
+                self.draft
+                    .edit_face(f, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != g);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face: f })?;
+            }
+            self.draft.remove_edge(g);
+        }
+        for s in &steps {
+            let k = self
+                .draft
+                .edge(s.seam)
+                .and_then(|e| e.ends().iter().position(|&w| w == s.at))
+                .ok_or(InsertError::Trim {
+                    edge: s.seam,
+                    vertex: s.at,
+                })?;
+            self.reend(s.seam, s.at, v, budget)?;
+            let q = self
+                .draft
+                .edge(s.seam)
+                .and_then(|e| e.ends().get(k).copied())
+                .ok_or(InsertError::Trim {
+                    edge: s.seam,
+                    vertex: s.at,
+                })?;
+            self.carry_seam(s.seam, q)?;
+        }
+        self.reend(last.next, last.at, v, budget)?;
+        for s in &steps {
+            self.pass_on(s.at, v);
+            self.draft.remove_vertex(s.at);
+        }
+        Ok(true)
+    }
+
+    /// Seam `seam`, re-ended at `q` where a rail crosses it ([`Self::reend_across_seams`]):
+    /// in its face's loop, the run from the seam's use that leaves `q` to the use that comes
+    /// back to it is moved to follow the rail piece that ends at `q`, so the loop crosses the
+    /// rail along the seam and back (the pin carries the seam across the rail).
+    fn carry_seam(&mut self, seam: EdgeId, q: VertexId) -> Result<(), InsertError> {
+        let Some(face) = self
+            .draft
+            .edge(seam)
+            .and_then(|e| e.fins().next().map(|f| f.face))
+        else {
+            return Ok(());
+        };
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let ends = self.use_ends(&rec);
+        let mut loops = rec.loops.clone();
+        for (l, l_ends) in loops.iter_mut().zip(&ends) {
+            let n = l.uses.len();
+            let span = |k: usize| l_ends.get(k % n).copied().flatten();
+            let Some(s0) = (0..n).find(|&k| {
+                l.uses.get(k).is_some_and(|u| u.edge == seam)
+                    && span(k).is_some_and(|[a, _]| a == q)
+            }) else {
+                continue;
+            };
+            // the run from the seam's use leaving `q` to the use back at `q`
+            let mut len = 1;
+            while span(s0 + len - 1).is_some_and(|[_, b]| b != q) {
+                if len >= n || span(s0 + len).map(|[a, _]| a) != span(s0 + len - 1).map(|[_, b]| b)
+                {
+                    return Err(bad);
+                }
+                len += 1;
+            }
+            let run: Vec<usize> = (s0..s0 + len).map(|k| k % n).collect();
+            let Some(p) =
+                (0..n).find(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q))
+            else {
+                return Err(bad);
+            };
+            if (p + 1) % n == s0 {
+                continue;
+            }
+            let moved: Vec<EdgeUse> = run
+                .iter()
+                .map(|&k| l.uses.get(k).cloned().ok_or_else(|| bad.clone()))
+                .collect::<Result<_, _>>()?;
+            let rest: Vec<(usize, EdgeUse)> = (0..n)
+                .filter(|k| !run.contains(k))
+                .map(|k| {
+                    l.uses
+                        .get(k)
+                        .cloned()
+                        .map(|u| (k, u))
+                        .ok_or_else(|| bad.clone())
+                })
+                .collect::<Result<_, _>>()?;
+            let mut uses = Vec::with_capacity(n);
+            for (k, u) in rest {
+                uses.push(u);
+                if k == p {
+                    uses.extend(moved.iter().cloned());
+                }
+            }
+            l.uses = uses;
+        }
+        self.draft
+            .edit_face(face, |rec| {
+                for (l, n) in rec.loops.iter_mut().zip(loops) {
+                    l.uses = n.uses;
+                }
+            })
+            .ok_or(bad)
     }
 
     /// The side edge `x` at corner `v` continued past `v` to the rail's end beyond it (row
