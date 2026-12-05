@@ -5,7 +5,8 @@
 //!
 //! 1. [`rims`] finds the stretches of the sides that lie along the other patch, and the points
 //!    where a side meets it.
-//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]). The curves are
+//! 2. Each such point is a touch, the start of a curve, or a seam's closest approach to the
+//!    other surface, which is neither ([`classify`]). The curves are
 //!    marched from the starts first (the pin traces from its boundary start points before it
 //!    searches the interior), except beside a shared region, where the march has no direction.
 //!    A curve that runs into a stretch ends there at a node, and the stretch is split.
@@ -51,7 +52,7 @@ use super::march::{Along, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
-use super::rim_point::only_touches;
+use super::rim_point::{Class, classify};
 use super::rims::{Cut, Kind, RimPoint, Stretch, StretchEnd, normal, on_stretch, ordered, rims};
 use super::shared::{line_on, slope};
 use super::traced::{
@@ -182,10 +183,10 @@ impl Pair<'_> {
         }
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         for p in &found.points {
-            if only_touches(self.s, self.e, p, tol, budget, stop)? {
-                touches.push(self.touch(p));
-            } else {
-                starts.push(*p);
+            match classify(self.s, self.e, p, tol, budget, stop)? {
+                Class::Touch => touches.push(self.touch(p)),
+                Class::Start => starts.push(*p),
+                Class::Beside => {}
             }
         }
         // The curves are marched from the starts first, as the pin traces from its boundary
