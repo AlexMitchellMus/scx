@@ -171,8 +171,8 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
                 b: top,
                 index: 0,
             };
-            ports.insert(key(0), (place(lo), 3e-5));
-            ports.insert(key(top), (place(hi), 3e-5));
+            ports.insert(key(0), (place(lo), 3e-5, [0.0, 1.0]));
+            ports.insert(key(top), (place(hi), 3e-5, [0.0, 1.0]));
             arcs.push(ArcOut {
                 verts: vec![(place(lo), 0.0), (place(hi), 0.0)],
                 ports: [key(0), key(top)],
@@ -193,4 +193,73 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
         }
         assert_eq!(chains.map_or(0, |c| c.len()), 1);
     }
+}
+
+/// A curve that touches a knot line from below at a corner of four pieces (row `PF1131`: a
+/// plane through a torus at its major radius, whose section meets the top circle, a knot
+/// line, at a knot): each lower piece ends its arc at the corner on its top edge, and each
+/// upper piece holds the touch as an arc of no length between its two edges there. Each
+/// lower port is on the line of both upper pieces' bottom ports; the one across its edge is
+/// the one whose segment shares a length of it, and the curve is one chain from rim to rim.
+#[test]
+fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
+    let top = 1_u64 << MAX_LEVEL;
+    let corner = Point2::new(0.5, 0.5);
+    let (left, right) = (Point2::new(0.0, 0.2), Point2::new(1.0, 0.2));
+    let key = |cell, horizontal, line| PortKey {
+        cell,
+        horizontal,
+        line,
+        a: 0,
+        b: top,
+        index: 0,
+    };
+    let (lo, hi) = ([0.0, 0.5], [0.5, 1.0]);
+    // Cells: 0 lower left, 1 upper left, 2 lower right, 3 upper right.
+    let arcs_of = [
+        (
+            (key(0, false, 0), left, lo),
+            (key(0, true, top), corner, lo),
+        ),
+        (
+            (key(1, true, 0), corner, lo),
+            (key(1, false, top), corner, hi),
+        ),
+        (
+            (key(2, true, top), corner, hi),
+            (key(2, false, top), right, lo),
+        ),
+        (
+            (key(3, false, 0), corner, hi),
+            (key(3, true, 0), corner, hi),
+        ),
+    ];
+    let mut ports = BTreeMap::new();
+    let mut arcs = Vec::new();
+    for ((ka, pa, sa), (kb, pb, sb)) in arcs_of {
+        ports.insert(ka, (pa, 1e-9, sa));
+        ports.insert(kb, (pb, 1e-9, sb));
+        arcs.push(ArcOut {
+            verts: vec![(pa, 0.0), (pb, 0.0)],
+            ports: [ka, kb],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        });
+    }
+    let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
+        panic!("no unit square");
+    };
+    let chains = link(&ne, &arcs, &ports);
+    let Ok([c]) = chains.as_deref() else {
+        panic!("not one chain: {:?}", chains.map(|c| c.len()));
+    };
+    assert_eq!(c.ends, Some([Open::Rim, Open::Rim]));
+    let at: Vec<Point2> = c.verts.iter().map(|v| v.0).collect();
+    let (first, last) = (at.first().copied(), at.last().copied());
+    assert!(
+        (first, last) == (Some(left), Some(right)) || (first, last) == (Some(right), Some(left)),
+        "{at:?}"
+    );
+    assert!(at.iter().all(|p| p.y <= 0.5), "{at:?}");
 }
