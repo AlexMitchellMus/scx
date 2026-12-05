@@ -30,7 +30,7 @@ use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus,
-    extend, extend_by_distance, extend_by_margin, extend_offset_by_distance,
+    extend, extend_by_distance, extend_by_distance_at, extend_by_margin, extend_offset_by_distance,
 };
 
 fn frame() -> Frame {
@@ -410,6 +410,55 @@ fn natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends() {
     assert!((parabola_arc(-pts.last().unwrap().x) - d).abs() < 1e-7);
     // The other box sides are where they were.
     assert_eq!(e.to.y_interval(), dom.y_interval());
+}
+
+/// The pin's `extended_by_distance_at`: the length across is met at the middle of `at`'s side,
+/// not of the whole box's. On the bilinear sheet `(u (1 + v), v, 0)` the iso curve across the
+/// `u = 1` side at height `v` runs at speed `1 + v` and its Natural continuation is that line,
+/// so a distance `d` met at `v = m` puts the new side at `u = 1 + d / (1 + m)`: `m = 1/2` for
+/// the whole box, `1/4` for its lower half. A box that is not on the side is refused.
+#[test]
+fn by_a_distance_at_a_piece_meets_the_distance_at_the_piece() {
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [2.0, 1.0, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let d = 0.6;
+    let whole = extend_by_distance(&s, dom, Boundary::UMax, d, ContinueAs::Natural).unwrap();
+    assert!(
+        (whole.to.x_max() - (1.0 + d / 1.5)).abs() < 1e-8,
+        "{:?}",
+        whole.to
+    );
+    let low = boxed(0.0, 0.0, 1.0, 0.5);
+    let at = extend_by_distance_at(&s, dom, low, Boundary::UMax, d, ContinueAs::Natural).unwrap();
+    assert!(
+        (at.to.x_max() - (1.0 + d / 1.25)).abs() < 1e-8,
+        "{:?}",
+        at.to
+    );
+    // The whole box is grown, not the piece.
+    assert_eq!(at.to.y_interval(), dom.y_interval());
+    let inner = boxed(0.0, 0.0, 0.5, 0.5);
+    let err =
+        extend_by_distance_at(&s, dom, inner, Boundary::UMax, d, ContinueAs::Natural).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotReached { .. }), "{err:?}");
 }
 
 /// Ported from the pin (`bad_asks_are_refused`, the parts that reach a NURBS surface): a
