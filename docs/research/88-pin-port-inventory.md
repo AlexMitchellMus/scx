@@ -29903,6 +29903,22 @@ Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## offset-steps port slice 4 as built (2026-12-05): step ends on an imprint's edge
+
+**Before.** A step wall's end was built only where exactly three edges meet: the step edge and one edge on each face, both on one side face. The pin's split block is made by imprinting a box over the piece x > 30, so the imprint also splits the side faces, and each step end joins four edges: the two faces' edges, the step edge, and the imprint's edge between the two side pieces. Moving that piece was refused as `TopologyChanges`. The pin builds it: after the extended offset it splits every edge that a wall corner lands on (`split_edges_at_step_corners`).
+
+**Built.** `step.rs` `four_edge_end` decides this end up front, in closed form. The two side pieces are one plane over the fourth edge, and that edge lies on the side's line with the wall. Both corners (on each face's new plane) lie on that line, beyond the edge's far end:
+- The fourth edge now ends at the nearer corner: it stays with the end vertex, or is rewired to the new vertex.
+- The edge up the end runs between the corners, against the side piece that reaches the farther one.
+- A far end between the corners or on one is not this case and stays refused.
+
+`End` now carries the pair of loop uses the up edge goes between, and whether the fourth edge is lowered. Its unused `first` field is gone.
+
+**Mapping.** `split_edges_at_step_corners(_in) -> scx_local::replace::step (partial)`. The pin's general split of any edge a corner lands on stays partial for other end shapes.
+
+**Tests.** scx-offset `offset_step_walls.rs` `a_step_on_the_imprinted_piece_is_built` ports the pin's `wr_530_step_on_the_imprinted_piece_is_built`. The block is imprinted with scx_boolean::imprint, and the piece x > 30 moves by 1 (49200) and by -1 (46800). Each move is run plain and with a blind hole under the other piece (12π less), so the replacement builds it. Up and down take both branches (fourth edge kept, fourth edge lowered). All are Solid at 1e-9 relative volume. No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## blend-solver port slice 14 as built (2026-12-05): a sphere's seam over the top into a round (PF1100)
 
