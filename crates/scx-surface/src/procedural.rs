@@ -109,7 +109,7 @@ pub use offset::{Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof};
 pub use path::PathMotion;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
-    RevolvedError, RevolvedOffset, offset_revolved, revolution_axis,
+    RevolvedError, RevolvedOffset, collapses_everywhere, offset_revolved, revolution_axis,
 };
 pub use screw::{RadialLaw, Screw};
 

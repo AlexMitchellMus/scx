@@ -29809,3 +29809,62 @@ Both also check the closed-form volume (the pin's `rolled_volume`) to 1e-11, and
 Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## offset-collapse port slice 1 as built (12-05): the collapsed-face drop for a shell, and a revolution that collapses everywhere (PF1090, part 1)
+
+**Before.** The pin's offset executive drops a face whose offset collapses (WR-346, WR-464, WR-567: `offset_collapses` of a cylinder, sphere, torus, round or `SurfOfRevolution`). It puts the face in `collapsed_faces` and mates its neighbours across it. In scx, such a shell either took one of the catch-based routes in `shell::hollow` (`by_regions`, `shell_without_pins`, `shell_without_consumed`) after the offset refused `Collapses`, or it was refused. A boss whose rim is rounded by 1, shelled closed inward by 2, was refused `WallTooThin` (room 1), while the pin builds it (6880.2141). A procedural or NURBS revolution whose offset passes every radius of curvature of its meridian was refused as a `Fold` at one point. The pin's `nurbs::certificate::meridian_collapse` and its helpers had no scx twin.
+
+**Built.**
+- `scx_surface::collapses_everywhere(surface, d, tol, budget, stop)` (procedural/revolved.rs). It reads a revolution (procedural, or a NURBS net read as one) and returns the largest radius of curvature on the offset's side when `λ = 1 - k d < 0` is proved on every piece of the meridian, with `d` widened by `tol` (the pin's `rho - along < tol`). The pieces are cut at the meridian's breaks and bisected up to `MAX_PIECES`. The proof is `λ`'s interval enclosure over the piece, as for the offset's own fold check (`Meridian::everywhere`). A piece proved `λ > 0`, a middle with `λ >= 0`, or a piece left undecided gives `None`, so a fold over part of the face is never claimed as a collapse. `offset_revolved` now refuses such a meridian as `RevolvedError::Collapses { radius }`, not `Fold`.
+- `scx_offset::Part::Everywhere` ("collapses everywhere"). `surface.rs` and `revolved.rs` map `RevolvedError::Collapses` to `OffsetSurfaceError::Collapses { part: Everywhere, radius: radius - |d|, at: ±radius }`.
+- The `drop` module of scx-offset decides the drop up front, from closed forms, for an inward `Join::Extend` shell (`shell::hollow`, before any offset is tried):
+  - The candidates are the asked faces whose offsets collapse whole. These are a cylinder's or sphere's radius or a torus's tube (`Part::Radius`, `Part::Tube`; O(1) through `offset_over`), a constant circular round (`blends::round_radius`, `r - s_0 along <= 0`, shared with `exact_radius`), and a revolution for which `collapses_everywhere` is `Some`.
+  - A cone past its apex and a fold over part of a face are not whole collapses, so they are not candidates. A face with no neighbour (a whole ball) is no round, so it is not either.
+  - Every edge of every candidate must have two fins and be proved tangent all along (`scx_bodyq::tangent_all_along`, `TANGENT_ANGLE`). If any edge is not proved, nothing is dropped and the shell takes today's route.
+  - When the set `C` is not empty, the shell is `body - offset(delete(body, C))`: `scx_local::delete_faces`, then `offset_faces_by` with `Join::Extend`, then `by_boolean`. A refusal from any step is the shell's refusal. There is no fallback to today's route.
+  - Why this is correct: each face of `C` is tangent to its neighbours and collapses within the wall, so it is a rolling-ball round of radius at most `|t|`. The body is then the opening of `delete(body, C)` by that ball, and both bodies erode by `|t|` to the same cavity.
+
+**Mapping.**
+- `solidcore::nurbs::certificate::{on_circle, circle_piece_within, circle_point_outside, axis_foot, meridian_collapse, meridian_plane, collapse_pieces, one_sign, meridian_piece, strict_sign, profile_piece, collapse_piece}` -> `scx_surface::collapses_everywhere` (ported). The pin's Bernstein and circle certificate is replaced by the interval enclosure of `λ` that the offset's fold check already uses.
+- `solidcore::surface::surface::p1::Surface::revolution_offset_collapses` -> `scx_surface::collapses_everywhere` (ported).
+- `OffsetExecutive::edgeuse_across_collapsed_face` (p1 and offset_geometry_creation), `collapsed_face_radius`, `radial_collapsed_face`, `mate_edges_across_with_marked` -> `scx_offset::drop::hollow_dropped` (partial). Still open: a dropped set with no single outer boundary (the all-round box, `GapDoesNotClose { why: OuterBoundary }`), which is slice 2.
+
+**Tests.**
+- `scx-surface` `procedural/revolved/tests.rs`, `an_offset_past_every_centre_of_curvature_collapses_everywhere`: checks against the closed form.
+  - A sphere of radius 2 collapses at -2.5, -3 and -40, with the radius in `[2, |d|)`. It does not collapse at -1.999999, -1, 0, 1 or 3. At -2 exactly, `tol` 1e-1 proves it, and 1e-7 stays undecided, so `None`.
+  - An oblate spheroid with semi-axes 6 and 3 has radii of curvature from 1.5 to 12. It does not collapse at -2 or -11, where it folds over part of the face. It collapses at -12.5, with the radius in `[12, 12.5)`.
+  - A plane has no such collapse.
+- `fold_past_the_radius_of_curvature_is_refused`: the sphere shrunk by 3 is now `Collapses` (radius in `[2, 3)`), not `Fold`. The spheroid at -2 is still `Fold`.
+- `scx-offset` `offset_drop.rs` (new):
+  - `a_boss_rim_rounded_tighter_than_the_wall_is_dropped_from_the_cavity`: block 40 x 30 x 10, a boss of radius 5 and height 10, the rim rounded 1, closed shell at -2. The truth is `V(body) - (36·26·6 + 90π)`, with `V(body) = 12000 + 250π - 2π(25/6 - π)` (Pappus), which is 6880.2141 and the pin's value. The result is Solid and keeps the torus. Open at the bottom, the truth is `V(body) - (36·26·8 + 90π)`. Before this change, scx refused it `WallTooThin`.
+  - `a_rim_round_the_wall_does_not_pass_is_kept`: the same boss at -0.5 takes no drop. The truth is the cavity with a tube of 0.5 at the rim, by Pappus.
+- `offset_shell::a_round_ending_on_the_opening_drops_out_past_the_wall`: the closed shell of the rounded puck at -2.5, a wall past the whole puck, was refused `WallTooThin` (the round's room, 1). It is now refused `Unsupported(TopologyChanges)` from the sharp puck's offset. Both rounds drop, and the caps pass each other. It is still a refusal and not the body. The assertion was updated.
+- The ignore reasons of `pin_move_pm1_3a::a_drafted_box_with_rounded_edges_shells_open_at_its_bottom` (#23017) and `shell_smooth_vertex::a_drafted_box_with_r36_corners_and_an_r10_loop_shells_1mm` (#23070) now name the shell's `Blend { why: Chain }` refusal. No round there collapses at the wall, so the drop does not apply.
+- No tests removed.
+
+**Which cases now take the drop** (found with a side-channel print in a single-threaded suite run):
+- `offset_drop` (both tests);
+- `offset_shell::{a_rounded_puck_hollowed_past_its_rounds, a_puck_shelled_open_past_its_bottom_round, a_round_ending_on_the_opening_drops_out_past_the_wall}`;
+- `offset_thin::a_disc_shelled_open_at_its_rounded_end_drops_the_round`.
+
+Every case that already built gives the same closed-form volume as before. Three cases changed refusal:
+- the all-round box 30 x 20 x 10 r2 shelled at -2 and -3, `Blend { why: Chain }` -> `GapDoesNotClose { why: OuterBoundary }` (slice 2);
+- the all-round L block r1 at -2, `Chain` -> `MixedLoops`;
+- the puck above.
+
+#16983 (`crossing_loops`), the wr567 and wr669 cases (offsets, not shells) and the round with non-tangent end edges (a lone edge round, its ends square to the end faces) do not reach the drop.
+
+**Cost** (`perf stat -e instructions:u`, best of 3, one pinned core, whole test):
+
+| Test | Before | After |
+|---|---|---|
+| `a_rounded_puck_hollowed_past_its_rounds` | 180.5M | 425.1M |
+| `a_puck_shelled_open_past_its_bottom_round` | 115.4M | 238.9M |
+| `a_round_ending_on_the_opening_drops_out_past_the_wall` | 255.4M | 623.3M |
+| `a_ball_shelled_by_its_radius_is_the_ball` | 208.10M | 208.10M |
+
+- The puck tests used to take `by_regions`' planar reading, which is cheap. About 60% of the new instructions are `scx_bodyq::tangent_all_along`'s Taylor-model proofs on the rounds' circular edges, to `TANGENT_ANGLE` = 1e-8.
+- A follow-up could prove a circle about the axis that both faces' surfaces of revolution share at one point, by symmetry. That would remove most of this cost.
+- The boss shell (op only, less the build) costs 79.9M in scx. The pin takes 5601.5M for the same shell, through its executive drop.
+
+**Sampled.** None. **Solidcore bugs.** None.
