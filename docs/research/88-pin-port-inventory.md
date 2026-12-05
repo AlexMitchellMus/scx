@@ -37714,3 +37714,10 @@ Cost (instructions:u, one pinned core, best of 3, each test alone): the two corn
 retries: none (the exact crossing replaces the bisected point; its failure is typed Missed::Unread, no fallback).
 slow-downs: none over 1.2x; the small rises are listed above.
 sampled: none. solidcore bugs: none (the pin's named fit is high by up to zone/3; a refusal message only).
+
+## bc-ends4 slice 2 as built (12-05): an open end on free edges on no one plane, recorded (BCE4-2)
+
+Branch `area-bc-ends4-2` (on slice 1). Test only. `sheet_tube::arc_top_tube` is the prism on (0, 0), (80, 0), (80, 10) and the arc r 50 about (40, -20) in `xz`, run 80 along `-y`, its bottom and cylinder top taken off. At the corner's top end the free edges are the line along `y` (wall `x = 0`) and the arc (wall `y = 0`): on no one plane, so `corner::open_cut` does not apply. The pin (`calc_fillet_end_with_lookup`: a uv conic or Hermite between the rails' ends, lifted) builds the round, area 5428.6091070493285 with round face 34.683727021693464, and the chamfer, 5424.642248415284 with bevel 30.716868387649072, from 5436.476090008061. scx refuses both `OpenOffSection`.
+Test: `an_open_corner_whose_free_edges_lie_on_no_one_plane_refuses_off_its_section` pins the input area and the typed refusal, with the pin's areas in its doc, for the port to turn into area checks. Nothing removed. Owed 145 (OpenEndLift) is reserved for that port. Design notes are in the handoff (coord).
+Checks: `cargo clippy -p scx-blend --all-targets -- -D warnings` and `cargo fmt --check` pass; sheet_tube 5/5; CI not run (test only).
+retries: none. slow-downs: none; not measured: test only. sampled: none. solidcore bugs: none.
