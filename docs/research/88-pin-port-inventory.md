@@ -25113,6 +25113,18 @@ Docs only, 3 `brep::p3` keys. These are the fork's cleanups after a Boolean, whi
 - Checked on a ball bored along `x` through its centre, with the bore's frame turned three ways. In the union, the common part and the difference, every vertex lies on the ball's seam or the bore's seam. The circle's start (on the bore's seam) is a vertex only because the bore's seam edge crosses there.
 - The same port in `scx_ssi::analytic::coaxial` (the circle turned to start on the sphere's seam) was tried and changed no count, so it was not kept.
 
-**Rows.** `Sphere::seam_start_axes` not needed.
+**Spindle torus parts (PF1067).** A torus whose minor radius is not below `|R|` (STEP's `TOROIDAL_SURFACE` written so, `R` possibly negative, or `DEGENERATE_TOROIDAL_SURFACE`) passes through its axis, and `Torus::new` refuses it. Ruled 12-05: no spindle mode on `Torus`; each closed part is a `Revolution` of one arc of a tube circle. `scx_surface::SpindlePart`:
+- `SpindlePart::new(frame, major, minor, TorusPart::Apple | Lemon)` (STEP's `select_outer`) and `SpindlePart::at(frame, major, minor, side)`, which picks the part whose tube circle passes nearer `side`. An apex, a point not finite, or any point when `R = 0` (the two parts are one sphere) is refused, `SurfaceError::SideAmbiguous`.
+- The part whose tube centre is at `R` revolves the torus's own `u = 0` meridian; the other revolves the `u = 1/2` meridian turned back by half a turn. So `u` is the torus's, and the normal is the torus formula's `S_u x S_v` on both: out of the apple and into the lemon for `R > 0`, the other way for `R < 0`.
+- `over()` is the face box (`u` the turn, `v` apex to apex in quarter arcs); `to_nurbs()` is the exact NURBS form over it.
+- A ring torus and a horn's lemon (a point) are refused `Degenerate`; a horn's apple is its whole tube.
+- The STEP call is io's (scx-step's torus reading).
 
-**Tests.** `crates/scx-boolean/tests/seam_start.rs`: a ball bored across its seam has vertices on the seams only.
+**Rows.** `Sphere::seam_start_axes` not needed. PF1067's surface half built (no ledger key: the pin's reading is in its STEP crate).
+
+**Tests.**
+- `crates/scx-boolean/tests/seam_start.rs`: a ball bored across its seam has vertices on the seams only.
+- `crates/scx-surface/src/spindle_tests.rs`, over `R` = 1, -1, 0.5, -1.75, 0 with the minor radius above it, on a skew frame:
+  - `each_part_is_the_torus_formula_with_its_normal`, `the_face_box_runs_apex_to_apex`;
+  - `areas_and_volumes_are_pappus` and `apple_and_lemon_add_to_the_torus` (truth: quadrature against Pappus's closed forms, the volume signed by the normal; the parts' volumes sum to `2 pi^2 R r^2`);
+  - `the_nurbs_form_is_the_surface`, `a_side_point_picks_its_part`, `ring_tori_and_the_horns_lemon_are_refused`.
