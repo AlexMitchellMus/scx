@@ -23,6 +23,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -289,4 +290,177 @@ fn opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit() {
         near(named, 1.5 * scale, 1e-8);
         chamfer(&b, &es, angled(named / 1.5)).unwrap();
     }
+}
+
+/// The pin's `narrow_curved_tip` (#19108): the outline (0, 0) (10, 0) (10, 0.6), a curve from
+/// (10, 0.6) tangent there to y = 0.6 and bulging towards the origin, and back down x = 0,
+/// swept 10 up. The pin's curve is a quadratic B-spline (control (5, 0.6)); the extrusion
+/// here takes lines and arcs, so it is the quarter circle about (10, 10.6) to (0, 10.6),
+/// which meets the line y = 0 the same way. The two chamfered top rims, the bottom line and
+/// the curve, first meet across the 0.6 strip at x = 10: the bands' nearest pair is at the
+/// ends of both edges and square across (the pin's global curve solve, here the common
+/// normal of the two curves). The short rim between them stays sharp.
+fn narrow_curved_tip(distance: f64, angle: f64) -> Result<(f64, usize), InsertError> {
+    let doc = Document::default();
+    let p = Point2::new;
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 0.6)),
+        Segment::arc(p(10.0, 10.6), p(10.0, 0.6), p(0.0, 10.6), Sense::Reversed),
+        Segment::line(p(0.0, 10.6), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body;
+    let bottom = edge_at(&body, [5.0, 0.0, 10.0]);
+    let curved = body
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let q = curve.point(interval.mid());
+            (q.z - 10.0).abs() < 1e-9 && q.x > 0.5 && q.x < 9.5 && q.y > 0.7
+        })
+        .unwrap()
+        .id();
+    let top = shared(&body, bottom, curved);
+    let size = Size::Chamfer(Chamfer::DistanceAngle {
+        distance: mm(distance),
+        angle,
+        along: top,
+    });
+    chamfer(&body, &[bottom, curved], size)
+}
+
+/// The pin's `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`: unequal
+/// offsets (80 degrees) name the distance that leaves the margin across the 0.6 strip,
+/// `(0.6 - margin) / 2`, and that distance builds; so does 0.2.
+#[test]
+fn a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit() {
+    let angle = 80.0_f64.to_radians();
+    for distance in [1.0, 0.5] {
+        let named = fits(narrow_curved_tip(distance, angle));
+        near(named, (0.6 - margin()) / 2.0, 1e-9);
+        narrow_curved_tip(named, angle).unwrap();
+    }
+    narrow_curved_tip(0.2, angle).unwrap();
+}
+
+/// The pin's `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip`: at 45 degrees the
+/// offsets are equal and the fit is where the bands meet, 0.3 exactly, which builds.
+#[test]
+fn an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip() {
+    let named = fits(narrow_curved_tip(1.0, core::f64::consts::FRAC_PI_4));
+    assert!((named - 0.3).abs() <= 1e-12, "{named}");
+    narrow_curved_tip(named, core::f64::consts::FRAC_PI_4).unwrap();
+}
+
+/// The top edges of the tube between radii 3 and 5, 10 high, about z.
+fn tube_top() -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let up = |o: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, o),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let outer = made::cylinder(&up(0.0), mm(5.0), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let inner = made::cylinder(&up(-1.0), mm(3.0), mm(12.0), &doc)
+        .unwrap()
+        .body;
+    let mut plain = PlainCx::new();
+    let tube = scx_boolean::boolean(
+        &outer,
+        &inner,
+        scx_boolean::BooleanOp::Subtract,
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = tube
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (curve.point(interval.mid()).z - 10.0).abs() < 1e-9
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    assert_eq!(top.len(), 2);
+    (tube, top)
+}
+
+/// Equal chamfers on both top circles of a tube 2 wide: every pair square across is nearest
+/// (a stretch of common normals), and 1.2 names 1, where the bands meet. Before the curve arm
+/// it was refused breaking through, naming nothing. At 1 the top is used up: the tube less
+/// two rings of right triangles of legs 1, at centroid radii 14/3 and 10/3, `152 pi`; at 0.9,
+/// `160 pi - 0.81 pi 8`.
+#[test]
+fn equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet() {
+    let (tube, top) = tube_top();
+    let named = fits(chamfer(&tube, &top, Size::Chamfer(Chamfer::Equal(mm(1.2)))));
+    near(named, 1.0, 1e-12);
+    let (v, faces) = chamfer(&tube, &top, Size::Chamfer(Chamfer::Equal(mm(1.0)))).unwrap();
+    near(v, 152.0 * PI, 1e-9);
+    assert_eq!(faces, 5);
+    let (v, faces) = chamfer(&tube, &top, Size::Chamfer(Chamfer::Equal(mm(0.9)))).unwrap();
+    near(v, (160.0 - 0.81 * 8.0) * PI, 1e-9);
+    assert_eq!(faces, 6);
+}
+
+/// Equal chamfers on a plate's top front edge (y = 0) and on the rim of a through hole of
+/// radius 1 about (10, 2): the bands, on a line and a circle, are nearest at (10, 0) and
+/// (10, 1), and 0.6 names 0.5. At 0.5 the plate (20 x 10 x 5 less the hole, `1000 - 5 pi`)
+/// loses a prism of legs 0.5 along 20 and a ring of legs 0.5 at centroid radius 7/6.
+#[test]
+fn equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet() {
+    let doc = Document::default();
+    let at = |o: [f64; 3]| {
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let plate = made::block(&at([0.0; 3]), [mm(20.0), mm(10.0), mm(5.0)], &doc)
+        .unwrap()
+        .body;
+    let hole = made::cylinder(&at([10.0, 2.0, -1.0]), mm(1.0), mm(7.0), &doc)
+        .unwrap()
+        .body;
+    let mut plain = PlainCx::new();
+    let body = scx_boolean::boolean(
+        &plate,
+        &hole,
+        scx_boolean::BooleanOp::Subtract,
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let front = edge_at(&body, [10.0, 0.0, 5.0]);
+    let rim = body
+        .edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let q = curve.point(interval.mid());
+            (q.z - 5.0).abs() < 1e-9 && (fmath::hypot(q.x - 10.0, q.y - 2.0) - 1.0).abs() < 1e-9
+        })
+        .unwrap()
+        .id();
+    let es = [front, rim];
+    let named = fits(chamfer(&body, &es, Size::Chamfer(Chamfer::Equal(mm(0.6)))));
+    near(named, 0.5, 1e-12);
+    let (v, _) = chamfer(&body, &es, Size::Chamfer(Chamfer::Equal(mm(0.5)))).unwrap();
+    let ring = TAU * (7.0 / 6.0) * 0.125;
+    near(v, 1000.0 - 5.0 * PI - 20.0 * 0.125 - ring, 1e-9);
 }

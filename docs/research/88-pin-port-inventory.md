@@ -33575,3 +33575,49 @@ The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and
 - `create_sweep_scale_traced` stays partial (`scx_paths::path_sweep::sweep_point_path`, Sampled PathSkin): its certified frame and skin bounds are still owed.
 
 No code changes, no tests. sampled: none. solidcore bugs: none.
+
+
+## blend-session4 port slice 2 as built (2026-12-05): chamfer bands on curved edges meet in closed form (planar_bands closest_feet curve arm)
+
+**Scope.** The pin's `planar_bands::closest_feet` arm for bands whose edges are not parallel lines, which scx left partial (no fit named; the trial builds answered).
+- **closest_feet.** Parallel lines keep `family::feet`. Any other pair of curves (a circle and a circle, a line and a circle) goes to `curve_feet`, the port of the pin's `global_curve_solve` Minimize: `Curve::pair_zeros(PairEquations::Normal(Seen::Whole))` over both edge intervals gives the common normals, each proved answer polished. Concentric circles return a stretch (every pair is a common normal); its middle is taken and inverted onto the other edge. The least distance wins. Then each interval end of either edge is inverted onto the other, and if an end comes nearer than that, there is no interior contact (the end caps answer, as in the pin). Exhausted/Stopped are passed on as `InsertError`; any other solver error names no fit.
+- **Concentric circles in closed form.** Two circles with one centre and parallel axes (a tube's rims) skip the solve: every radial pair is a common normal, so the middle of the first interval and its foot on the other are the answer. `pair_zeros` finds the same stretch but cost about 214 G instructions on the tube test; the closed form brings that test to 0.15 G.
+- **Prune.** `apart`: when the enclosures of the two edges are farther apart than both widths plus the feet's rounding and tol, no contact can be kept, so the solve is skipped. The pin solves every curved pair; it only prunes straight bands (`overlap_candidate`). This is what keeps far-apart hole rims at main's cost.
+- **Seam zeros.** `pair_zeros` leaves a zero at a closed circle's seam (parameter 0 or 2π) unproved. `proved_again` re-solves over the window widened 3x (past the interval for analytic curves; clamped to the knot domain for NURBS) and takes the single proved answer.
+- **band() on a cylinder.** The pin's cylinders are NURBS nets that `net_extrusion_axis` reads as extrusions. In scx a `Surface::Cylinder` is its own kind, so `band` takes one whose axis is the plane normal. This is what lets a tube's two top rims (and two hole rims) have their meeting named.
+- **kept_witness on a closed edge.** A hole's rim has one vertex, at both ends, which is only a seam. A foot there is inside the band, not at an end cap. The pin never reaches this: its hole-rim bands go to the ball search.
+
+**Results.**
+
+| case | scx main | here | truth |
+|---|---|---|---|
+| tube r 5 / 4, both top rims chamfered 1.2 | BreaksThrough, no fit | TooLarge naming 1.0 | the rings meet at (5-4)/1 = 1.0 |
+| the tube at 1.0 / 0.9 | | 152π, 5 faces / (160 - 6.48)π, 6 faces | closed form, 1e-9 |
+| line and hole rim (pin `equal_chamfers_on_a_line_and_a_hole_s_rim`), 0.6 | fit by the ball search | names 0.5 exactly | 0.5 |
+| two hole rims 9.5 apart (bands_cross) | 1.75 (ball search) | 1.75 (closed form) | 1.75 |
+| narrow curved tip, distance-angle 80° | | (0.6 - margin)/2 within 1e-9, builds | pin |
+| curved tip, equal 45° | | 0.3 within 1e-12, builds | pin |
+
+**Costs** (whole test, `instructions:u`, best of 3, one pinned core, main -> here):
+
+| test | main | here |
+|---|---|---|
+| tube rims (`equal_chamfers_across_a_tube_s_top...`) | 0.02 G (refused, no fit) | 0.15 G (named, two builds) |
+| hole rims far apart, one call | 0.086 G | 0.091 G |
+| two hole rims overlapping, refused | 2.10 G | 1.98 G |
+| two holes 9.5 apart, naming 1.75 | 1.33 G | 1.19 G |
+| line and hole rim | 0.59 G | 0.38 G |
+| narrow curved tip, distance-angle | 0.50 G (fails) | 1.55 G (names, builds) |
+
+**Body change.** The pin's curved-tip body has a quadratic edge. testkit's extrude rejects Cubic and Ellipse segments, so the port uses an arc through the same ends. The fit is decided at the tip's end points, so the asserted values are the pin's.
+
+**NG3 (`end_running_on_past_end_face`).** Mapped not-needed. Per the coordinator, bc-ends mapped the detector `end_face_runs_on_past_side_edge` the same way in BCE13: scx cuts the End on the earlier round's face (`OnEndFace`) and builds the pin's #2364 volumes (`run_out.rs` `a_round_ending_in_an_earlier_round_matches_the_pin`, which passes on this tip). No pin test reaches the remap itself: it only renames a failed rib, and scx has no such failure for this body.
+
+**Mapping.**
+- `planar_bands::closest_feet` -> `scx_blend::planar_bands::closest_feet` + `curve_feet` + `proved_again` + `ends_nearer` (whole; plus the `apart` prune and the concentric closed form)
+- `planar_bands::band` -> `scx_blend::planar_bands::band` (whole; the cylinder arm added)
+- `session::end_running_on_past_end_face` -> not needed: scx cuts the End on the earlier round's face up front (BCE13)
+
+**Tests** (`chamfer_band_scale.rs`): `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`, `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip` (pin tests), `equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet`, `equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet`. None removed.
+
+sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
