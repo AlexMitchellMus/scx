@@ -984,3 +984,95 @@ fn a_margin_is_reached_where_the_rows_narrow_between_stations() {
     // Asked again: grown past what the least chord speed alone gives (`margin / 10`).
     assert!(tv.max() - v.max() > 0.1 * (1.0 + 1e-6), "{tv:?}");
 }
+
+/// The round of radius `r` between `z = 0` and `y = 0` on the straight spine through
+/// `(0, r, r)` along x, as a blend face over spine run `[a, z]`: a quarter cylinder.
+fn round(r: f64, a: f64, z: f64) -> (Surface, Extent2d) {
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, Procedural};
+    let rail = || Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let plane = |z: Vec3, hint: Vec3| {
+        Arc::new(Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, z, hint).unwrap(),
+        )))
+    };
+    let b = Blend::new(
+        [
+            Support::new(
+                plane(Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+                Side::Front,
+                rail(),
+            ),
+            Support::new(
+                plane(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+                Side::Front,
+                rail(),
+            ),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, r, r), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap();
+    let n = b
+        .to_nurbs(
+            Extent1d::new(a, z).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let dom = n.net().domain();
+    (
+        Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap())),
+        dom,
+    )
+}
+
+/// Ported from the pin (`surface/extend/blend.rs`, `along`): a blend grown along its spine by
+/// a distance is its own definition continued, so the round between two planes stays on its
+/// cylinder, and the spine run grows by the distance in closed form (the spine is a unit
+/// speed line, the iso curve across the side a ruling of the cylinder): at either end, and
+/// measured at a piece of the side. Across the section (PF1203) and on part of the section
+/// it is refused by name.
+#[test]
+fn a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder() {
+    let r = 2.0;
+    let (s, dom) = round(r, 0.0, 4.0);
+    let (v0, v1) = (dom.y_min(), dom.y_max());
+    let on_cylinder = |p: Point3| hypot(p.y - r, p.z - r) - r;
+    for (side, d) in [(Boundary::UMax, 1.5), (Boundary::UMin, 0.75)] {
+        let e = extend_by_distance(&s, dom, side, d, ContinueAs::Natural).unwrap();
+        assert!(e.bound <= 1e-6 * d, "bound {} for {d}", e.bound);
+        assert!(e.extension.unwrap().is_finite());
+        let (old, new) = match side {
+            Boundary::UMax => (dom.x_max(), e.to.x_max()),
+            _ => (dom.x_min(), e.to.x_min()),
+        };
+        assert_eq!(e.to.y_interval(), dom.y_interval());
+        for i in 0..=4 {
+            let v = v0 + (v1 - v0) * f64::from(i) / 4.0;
+            let p = e.extended.surface.point(Point2::new(new, v));
+            let q = s.point(Point2::new(old, v));
+            assert!(on_cylinder(p).abs() < 1e-6, "{p:?} off the cylinder");
+            assert!(((p.x - q.x).abs() - d).abs() < 1e-6, "{p:?} from {q:?}");
+            assert!((p.y - q.y).abs() < 1e-6 && (p.z - q.z).abs() < 1e-6);
+        }
+    }
+    let half = Extent2d::from_bounds(dom.x_min(), v0, dom.x_max(), 0.5 * (v0 + v1)).unwrap();
+    let at =
+        extend_by_distance_at(&s, dom, half, Boundary::UMax, 1.0, ContinueAs::Natural).unwrap();
+    assert!(
+        (at.to.x_max() - dom.x_max() - 1.0).abs() < 1e-6,
+        "{:?}",
+        at.to
+    );
+    let err = extend_by_distance(&s, dom, Boundary::VMax, 1.0, ContinueAs::Natural).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+    let err = extend_by_distance(&s, half, Boundary::UMax, 1.0, ContinueAs::Natural).unwrap_err();
+    assert!(matches!(err, SurfaceError::NotExtendable { .. }), "{err:?}");
+}
