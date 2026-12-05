@@ -26577,6 +26577,20 @@ Tests: `beads::shaped_ends_are_built_round_a_tube_and_short_spans_are_refused` a
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+### blend-feet port slice 26 as built (12-05): rounds run between rounds of their own radius (PF80's #22150)
+
+#22150's engine test `bottom_notch_edges_fillet_at_matching_radius_between_outline_fillets` is ported as `scx-blend` `notch_equal_rounds::bottom_notch_edges_round_at_the_outline_rounds_radius`. A block with a notch along y through its bottom (x 0 to 16, 6 high, top corners rounded 2.5) has the notch's outline rounded 1 on its front and back faces, then the notch's two straight bottom edges rounded 1. Over each outline round's end arc on the bottom face, the new round's offset of that round collapses onto its axis. That is the pin's closed point ball (`ball_zone_state`'s `ClosedPointBall`, which the executive lets through `refuse_irregular_balls`). scx builds it as built, with no classifier, so no code changes.
+
+The pin's test asks only that material is taken. Probed against the pin, both kernels take 24 (1 − π/4) + 4/3 = 6.4837774118: the straight rounds' cylinders run on to the front and back faces and cross the outline rounds' cylinders in a sharp groin, and each unit corner cube keeps their common part, 2/3 (pin 6.483777411997, scx 6.483777411795). The true round there is the ball about the fixed centre, tangent to both rounds. It keeps π/6 per corner, so 28 (1 − π/4) + π/3 = 7.056048 is taken. The test asserts the pin's volume for parity and names the ball in its comment. The ball is row PF1094 (post-parity, blend corners).
+
+Ledger: `fillet_exact::ball_zone_state` partial → replaced. Its open zone is `closed::still::open_zone`'s (PF952), and its closed point ball builds the pin's result.
+
+Tests: `notch_equal_rounds::bottom_notch_edges_round_at_the_outline_rounds_radius` added. None removed.
+
+**Corpus.** No change (test only; no case-cost run).
+
+**Sampled.** None. **Solidcore bugs.** `equal-radius-round-end-groin` (new): the groin where the corner ball is true, matched for parity.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
