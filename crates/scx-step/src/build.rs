@@ -16,6 +16,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -570,8 +571,30 @@ impl Reading<'_> {
             .flat_map(|&(e, _)| self.asm.edge_points(e).into_iter().skip(1))
             .chain(points.iter().filter_map(|&v| self.asm.vertex_point(v)))
             .collect();
+        // A swept surface unbounded along a direction is made over the piece its face needs:
+        // the box of the face's edges' enclosures and its point bounds.
+        let reach = if geom::reaches(&read) {
+            // Every edge enclosed, or no box: a box missing one edge holds no face.
+            let boxes: Option<Vec<Extent3d>> = loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .map(|&(e, _)| self.asm.edge_box(e))
+                .collect();
+            boxes.and_then(|boxes| {
+                let mut hull = Hull3d::EMPTY;
+                for bx in boxes {
+                    hull.add_extent(bx);
+                }
+                for p in points.iter().filter_map(|&v| self.asm.vertex_point(v)) {
+                    hull.add(p);
+                }
+                hull.finish()
+            })
+        } else {
+            None
+        };
         // A spindle torus is the part its face is on: made once the face's edges are read.
-        let alone = match geom::cornered(&read, rec, &corners) {
+        let alone = match geom::cornered(&read, rec, &corners, reach.as_ref()) {
             Err(n) if geom::sided(&read) => Err(n),
             m => Ok(m.map_err(|n| made(surface, n))?),
         };

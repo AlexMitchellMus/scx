@@ -4,8 +4,8 @@
 //! `S(u, v) = C + r cos u + (r . V) V (1 - cos u) + (V x r) sin u` for a revolution,
 //! `G(u) + v A` for an extrusion, `S + d N` for an offset, each normal along `S_u x S_v`.
 //! Every point of the standard's surface must lie on the made surface (exactly, or within
-//! the deviation the recognition states) with the normal agreeing, and every point of a
-//! procedural surface must lie on the standard's. No pin output is used.
+//! the deviation the recognition states) with the normal agreeing, and every point of an
+//! exact NURBS form must lie on the standard's. No pin output is used.
 
 #![allow(
     clippy::unwrap_used,
@@ -98,6 +98,20 @@ impl W {
             real(t[0]),
             real(t[1])
         ))
+    }
+    /// A clamped B-spline of one Bezier piece over `[0, 1]` through the control points `ps`.
+    fn bezier(&mut self, ps: &[Point3]) -> u64 {
+        let ids: Vec<String> = ps.iter().map(|&p| format!("#{}", self.pt(p))).collect();
+        let n = ps.len();
+        self.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',{},({}),.UNSPECIFIED.,.F.,.F.,({n},{n}),(0.,1.),.UNSPECIFIED.)",
+            n - 1,
+            ids.join(",")
+        ))
+    }
+    fn polyline(&mut self, ps: &[Point3]) -> u64 {
+        let ids: Vec<String> = ps.iter().map(|&p| format!("#{}", self.pt(p))).collect();
+        self.add(format!("POLYLINE('',({}))", ids.join(",")))
     }
     fn revolved(&mut self, curve: u64, ax: &Ax) -> u64 {
         let (o, d) = (self.pt(ax.c), self.dir(ax.v));
@@ -383,7 +397,7 @@ fn a_circle_about_a_point_of_the_axis_revolves_to_its_sphere() {
 
 /// A circle in a plane through the axis sweeps its torus; one turned out of that plane by
 /// `gamma` is that torus within `2 r sin(gamma / 2)` while that is within the allowance, and
-/// past it waits as the procedural revolution.
+/// past it the procedural revolution of its whole turn, for a caller that can place it.
 #[test]
 fn a_circle_in_a_plane_of_the_axis_revolves_to_its_torus() {
     let a = ax();
@@ -398,6 +412,10 @@ fn a_circle_in_a_plane_of_the_axis_revolves_to_its_torus() {
         let chord = 2.0 * 2.0 * fmath::sin(gamma / 2.0);
         if chord > ACC {
             assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
+            let (s, dev) = made(&read, Some(&box_around(a.c, 20.0))).unwrap();
+            assert_eq!((kind(&s), dev), ("procedural", None));
+            let g = circle_g(c, a.x, n.cross(a.x), 2.0);
+            revolution_on(&s, &a, g, &[0.0, 1.0, 2.0, 4.0, 5.5], 1e-9);
             continue;
         }
         let (s, dev) = made(&read, None).unwrap();
@@ -417,8 +435,9 @@ fn a_circle_in_a_plane_of_the_axis_revolves_to_its_torus() {
     }
 }
 
-/// An ellipse in a plane of the axis sweeps no quadric: the build waits, and the procedural
-/// surface built for a box is the standard's, point for point both ways.
+/// An ellipse in a plane of the axis sweeps no quadric: its whole turn is the procedural
+/// revolution of the standard's surface, for a caller that can place it (one giving a box),
+/// point for point both ways.
 #[test]
 fn an_ellipse_revolves_to_the_procedural_surface_of_the_standard() {
     let a = ax();
@@ -543,11 +562,11 @@ fn an_extruded_line_or_circle_is_its_plane_or_cylinder() {
     along(&g, dir, &s, 1e-11);
 }
 
-/// A circle extruded askew is the procedural extrusion of the standard: `S(u, v)` is the
-/// circle's point plus `v` times the vector in millimetres (an inch file's magnitude scaled),
-/// and every point of it projects along the vector onto the circle.
+/// A circle extruded askew is the exact extrusion of the standard over the box's piece of
+/// `v`: `S(u, v)` is the circle's point plus `v` times the vector in millimetres (an inch
+/// file's magnitude scaled), and every point of it projects along the vector onto the circle.
 #[test]
-fn a_circle_extruded_askew_is_the_procedural_extrusion_of_the_standard() {
+fn a_circle_extruded_askew_is_the_exact_extrusion_of_the_standard() {
     let inch = Units {
         len: 25.4,
         ang: 1.0,
@@ -559,12 +578,12 @@ fn a_circle_extruded_askew_is_the_procedural_extrusion_of_the_standard() {
     let read = w.read(id, inch);
     assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Extrusion)));
     let (s, dev) = made(&read, Some(&box_around(c, 200.0))).unwrap();
-    assert_eq!((kind(&s), dev), ("procedural", None));
+    assert_eq!((kind(&s), dev), ("nurbs", None));
     let av = Vec3::new(1.0, 0.0, 1.0) * (2.0 * 25.4 / 2.0_f64.sqrt());
     let r = 25.4;
     let o = s.point(Point2::new(0.0, 0.0));
     let one = s.point(Point2::new(0.0, 1.0));
-    assert!((one - o - av).length() < 1e-12, "{:?}", one - o);
+    assert!((one - o - av).length() < 1e-9, "{:?}", one - o);
     for t in [0.0, 1.0, 2.5, 4.0] {
         let (sn, cs) = fmath::sin_cos(t);
         let q = c + (Vec3::X * cs + Vec3::Y * sn) * r;
@@ -617,5 +636,208 @@ fn an_offset_of_a_revolved_quadric_is_its_closed_form() {
     assert_eq!(
         made(&w.read(id, MM), None),
         Err(NotMade::Waits(Waits::OffsetSurface))
+    );
+}
+
+/// The quadratic Bezier through `p` with its derivative, the generator of the spline tests.
+fn bezier_g(p: [Point3; 3]) -> impl Fn(f64) -> (Point3, Vec3) {
+    move |t| {
+        let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+        let at = Point3::new(
+            a * p[0].x + b * p[1].x + c * p[2].x,
+            a * p[0].y + b * p[1].y + c * p[2].y,
+            a * p[0].z + b * p[1].z + c * p[2].z,
+        );
+        let d = (p[1] - p[0]) * (2.0 * (1.0 - t)) + (p[2] - p[1]) * (2.0 * t);
+        (at, d)
+    }
+}
+
+/// Every point of `s` over its domain lies within `tol` of the standard's surface, judged by
+/// `off` (the distance of a point from it).
+#[track_caller]
+fn all_on(s: &Surface, off: impl Fn(Point3) -> f64, tol: f64) {
+    let dom = s.domain();
+    let (us, vs) = (dom.u.working(Clamp::Sample), dom.v.working(Clamp::Sample));
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let uv = Point2::new(
+                us.min() + (us.max() - us.min()) * f64::from(i) / 8.0,
+                vs.min() + (vs.max() - vs.min()) * f64::from(j) / 8.0,
+            );
+            let p = s.point(uv);
+            assert!(off(p) <= tol, "{uv:?}: {p:?} is {} off", off(p));
+        }
+    }
+}
+
+/// The pin's `swept_and_offset_surfaces_are_the_files_own`, its B-spline revolution: a B-spline
+/// profile revolved is the procedural revolution of its whole turn (the pin's placed revolution
+/// of the whole spline), for a caller that can place it: the standard's points lie on it with STEP's normal, and its own
+/// points turned back into the profile's half-plane lie on the profile. A trimmed profile run
+/// against its basis turns the normal.
+#[test]
+fn a_spline_profile_revolves_to_its_exact_surface() {
+    let a = ax();
+    let p = [
+        a.at(4.0, 0.0, 0.0),
+        a.at(6.0, 0.0, 2.0),
+        a.at(5.0, 0.0, 5.0),
+    ];
+    for sense in [true, false] {
+        let mut w = W::default();
+        let k = w.bezier(&p);
+        let k = if sense {
+            k
+        } else {
+            w.trimmed(k, [0.0, 1.0], false)
+        };
+        let id = w.revolved(k, &a);
+        let read = w.read(id, MM);
+        assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Revolution)));
+        let (s, dev) = made(&read, Some(&box_around(a.c, 20.0))).unwrap();
+        assert_eq!((kind(&s), dev), ("procedural", None));
+        let ts = [0.0, 0.2, 0.5, 0.9, 1.0];
+        if sense {
+            revolution_on(&s, &a, bezier_g(p), &ts, 1e-9);
+        } else {
+            revolution_on(&s, &a, back(bezier_g(p)), &ts, 1e-9);
+        }
+        // In the profile's half-plane, `(radius, height)` is the planar Bezier's point: the
+        // nearest of a fine run of its points within rounding.
+        let g = bezier_g(p);
+        let plane = |q: Point3| {
+            let w = q - a.c;
+            let z = w.dot(a.v);
+            ((w - a.v * z).length(), z)
+        };
+        let off = |q: Point3| {
+            let (r, z) = plane(q);
+            (0..=4000)
+                .map(|i| {
+                    let (rg, zg) = plane(g(f64::from(i) / 4000.0).0);
+                    fmath::hypot(r - rg, z - zg)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        all_on(&s, off, 2e-3);
+    }
+}
+
+/// The pin's B-spline extrusion: the whole profile along `u`, degree 1 along the vector over
+/// the piece of `v` the face's box needs (the pin's `extruded`); with no box it waits. Every
+/// point of the standard's surface in the box lies on it with STEP's normal `G' x A`, and
+/// every point of it slides along the vector onto the profile.
+#[test]
+fn a_spline_profile_extrudes_to_its_exact_surface_over_the_box() {
+    let p = [
+        Point3::new(4.0, 0.0, 0.0),
+        Point3::new(6.0, 1.0, 0.0),
+        Point3::new(5.0, 3.0, 0.0),
+    ];
+    let dir = Vec3::new(0.2, 0.0, 1.0);
+    let mut w = W::default();
+    let k = w.bezier(&p);
+    let id = w.extruded(k, dir, 3.0);
+    let read = w.read(id, MM);
+    assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Extrusion)));
+    let bx =
+        Extent3d::from_corners(Point3::new(3.0, -1.0, -2.0), Point3::new(8.0, 4.0, 7.0)).unwrap();
+    let (s, dev) = made(&read, Some(&bx)).unwrap();
+    assert_eq!((kind(&s), dev), ("nurbs", None));
+    let av = dir * (3.0 / dir.length());
+    let g = bezier_g(p);
+    for t in [0.0, 0.3, 0.7, 1.0] {
+        let (q, d) = g(t);
+        // Heights -2 to 7 along z: v from -2/av.z to 7/av.z holds them all.
+        for v in [-0.6, 0.0, 1.0, 2.2] {
+            on(&s, q + av * v, d.cross(av), 1e-9);
+        }
+    }
+    // The surface reaches the box along the vector and no further than the profile's hull
+    // allows: its v ends are the box's z ends less the profile's (all at z = 0).
+    let vs = s.domain().v.working(Clamp::Sample);
+    assert!(vs.min() * av.z <= -2.0 + 1e-12 && vs.max() * av.z >= 7.0 - 1e-12);
+    let off = |q: Point3| {
+        let back = q - av * (q.z / av.z);
+        (0..=4000)
+            .map(|i| (g(f64::from(i) / 4000.0).0 - back).length())
+            .fold(f64::INFINITY, f64::min)
+    };
+    all_on(&s, off, 2e-3);
+}
+
+/// A polyline extruded is the strip of planes through its segments, exactly (the pin's
+/// `polyline_spline`, segment `i` over `[i, i + 1]`).
+#[test]
+fn a_polyline_profile_extrudes_to_its_exact_strip() {
+    let ps = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, 5.0, 0.0),
+    ];
+    let mut w = W::default();
+    let k = w.polyline(&ps);
+    let id = w.extruded(k, Vec3::Z, 1.0);
+    let bx =
+        Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 5.0, 4.0)).unwrap();
+    let (s, dev) = made(&w.read(id, MM), Some(&bx)).unwrap();
+    assert_eq!((kind(&s), dev), ("nurbs", None));
+    // Normals G' x Z: -y on the first leg, +x on the second.
+    on(
+        &s,
+        Point3::new(4.0, 0.0, 2.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        1e-12,
+    );
+    on(
+        &s,
+        Point3::new(10.0, 3.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        1e-12,
+    );
+    all_on(
+        &s,
+        |q| {
+            if q.x < 10.0 - 1e-12 {
+                q.y.abs()
+            } else {
+                (q.x - 10.0).abs()
+            }
+        },
+        1e-12,
+    );
+}
+
+/// The pin's askew ellipse extrusion (9 by 4, along `(0.5, 0.25, 1)`): no cylinder, so the
+/// exact rational extrusion over the box.
+#[test]
+fn an_ellipse_extruded_askew_is_its_exact_extrusion() {
+    let mut w = W::default();
+    let place = w.place(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+    let e = w.add(format!("ELLIPSE('',#{place},9.,4.)"));
+    let dir = Vec3::new(0.5, 0.25, 1.0);
+    let id = w.extruded(e, dir, 2.0);
+    let read = w.read(id, MM);
+    assert_eq!(made(&read, None), Err(NotMade::Waits(Waits::Extrusion)));
+    let (s, dev) = made(&read, Some(&box_around(Point3::new(0.0, 0.0, 5.0), 15.0))).unwrap();
+    assert_eq!((kind(&s), dev), ("nurbs", None));
+    let av = dir * (2.0 / dir.length());
+    for t in [0.0, 1.0, 2.5, 4.0] {
+        let (sn, cs) = fmath::sin_cos(t);
+        let q = Point3::new(9.0 * cs, 4.0 * sn, 0.0);
+        let d = Vec3::new(-9.0 * sn, 4.0 * cs, 0.0);
+        for v in [0.0, 1.0, 3.0] {
+            on(&s, q + av * v, d.cross(av), 1e-9);
+        }
+    }
+    all_on(
+        &s,
+        |q| {
+            let b = q - av * (q.z / av.z);
+            let (x, y) = (b.x / 9.0, b.y / 4.0);
+            (x * x + y * y - 1.0).abs()
+        },
+        1e-9,
     );
 }
