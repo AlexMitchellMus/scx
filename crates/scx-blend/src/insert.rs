@@ -4284,6 +4284,7 @@ impl Insert<'_> {
     ) -> Result<(), InsertError> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.rolls.clear(self.draft)?;
+        self.drop_short_seams()?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
         // rails of two blends meeting at a point on one support (row LP1-NG7): each is
@@ -5404,6 +5405,32 @@ impl Insert<'_> {
             self.gone.push(face);
         }
         Ok((id, [v, v], over))
+    }
+
+    /// Takes out each seam that lies inside a closed round's band, with its pole's collapsed
+    /// edges and the pole, before the rails are written (row `PF1`, the pin's
+    /// `seams_short_of_rails`, [`crate::short_seam`]): the round's rail on the sphere is then
+    /// its support's whole loop there.
+    fn drop_short_seams(&mut self) -> Result<(), InsertError> {
+        for c in self.plan.corners() {
+            for s in c.short_seams() {
+                let gone: Vec<EdgeId> = core::iter::once(s.seam)
+                    .chain(s.collapsed.iter().copied())
+                    .collect();
+                self.draft
+                    .edit_face(s.face, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| !gone.contains(&u.edge));
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face: s.face })?;
+                for x in gone {
+                    self.draft.remove_edge(x);
+                }
+                self.draft.remove_vertex(s.pole);
+            }
+        }
+        Ok(())
     }
 
     /// The spine parameters, in increasing order, where a closed edge's rail `r` crosses

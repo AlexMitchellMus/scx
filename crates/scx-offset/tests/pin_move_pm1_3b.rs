@@ -399,25 +399,30 @@ fn a_chamfered_rib_shelled_open_at_the_bottom_is_its_closed_form() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// #16395: the chamfered rib shelled 0.5 open at the side face `x = 0` or at the rib's side
-/// face `x = 1`, against the pin's cavity.
+/// #16395: the chamfered rib shelled open at the side face `x = 0` or at the rib's side face
+/// `x = 1`, against the pin's cavity, up to and past the rib's width: from a wall of 1 the rib
+/// holds none (`rib_right - left` clamped at 0), and at 1 open at `x = 1` the rib's walls meet
+/// and shut the base's cavity off, an enclosed void. The pin builds each but those at a wall
+/// of 1 exactly, where its Boolean fails (solidcore bug `shell-rib-at-its-width-relate-conflict`).
 #[test]
 fn a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form() {
     let (body, walls) = chamfered_rib();
-    let t = 0.5;
     let mut cases = Vec::new();
     // Wall 3 runs along x = 1 (the rib's side), wall 5 along x = 0.
     for (open_x, face) in [(0.0, walls[5]), (1.0, walls[3])] {
-        let case = format!("open at x = {open_x}");
-        let left = if open_x == 0.0 { 0.0 } else { t };
-        let rib_right = if open_x == 1.0 { 1.0 } else { 1.0 - t };
-        let base_area = (20.0 - t - left) * (14.0 - 2.0 * t);
-        let rib_height = 19.0 + (left + rib_right) / 2.0 - SQRT_2 * t - (14.0 - t);
-        let cavity = (20.0 - 2.0 * t) * (base_area + (rib_right - left) * rib_height);
-        cases.push(match shelled(&body, &[face], -t) {
-            Err(e) => Err(format!("{case}: {e}")),
-            Ok(got) => near(&case, vol(&got), 5710.0 - cavity, 1e-9),
-        });
+        for t in [0.4, 0.5, 0.9, 1.0, 2.0] {
+            let case = format!("open at x = {open_x}, wall {t}");
+            let left = if open_x == 0.0 { 0.0 } else { t };
+            let rib_right = if open_x == 1.0 { 1.0 } else { 1.0 - t };
+            let base_area = (20.0 - t - left) * (14.0 - 2.0 * t);
+            let rib_height = 19.0 + (left + rib_right) / 2.0 - SQRT_2 * t - (14.0 - t);
+            let rib = f64::max(rib_right - left, 0.0) * rib_height;
+            let cavity = (20.0 - 2.0 * t) * (base_area + rib);
+            cases.push(match shelled(&body, &[face], -t) {
+                Err(e) => Err(format!("{case}: {e}")),
+                Ok(got) => near(&case, vol(&got), 5710.0 - cavity, 1e-9),
+            });
+        }
     }
     let failed = failures(cases);
     assert!(failed.is_empty(), "{failed:#?}");
