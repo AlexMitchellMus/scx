@@ -247,7 +247,9 @@ pub enum PropertyError {
     /// The range crosses more breaks than a search takes.
     Breaks,
     /// Two directions that must span a plane are parallel
-    /// ([`PointQuery::Directed`](crate::PointQuery::Directed)'s view and direction).
+    /// ([`PointQuery::Directed`](crate::PointQuery::Directed)'s view and direction, or
+    /// [`PointQuery::Pivot`](crate::PointQuery::Pivot)'s point offset from the pivot along
+    /// the axis).
     Parallel,
     /// The search ran out of its budget.
     Exhausted(Exhausted),

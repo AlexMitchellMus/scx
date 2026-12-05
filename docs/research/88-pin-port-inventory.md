@@ -27817,3 +27817,24 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+
+## curve port slice 22 as built
+
+The last operations of the pin's `Curve::global_point_solve` (`curve/curve/p1.rs`), as two more `PointQuery` kinds of `Curve::point_solve`, each a certified zero search like the others:
+
+- **`PointQuery::Pivot { at, pivot, normal, side }`** (`SignedPivotMinimize`, pivot `opt_vectors[1]`, normal `opt_vectors[0]`, side `opt_vectors[2]`): the curve's points as far from the pivot as the point, seen along the normal, are the zeros of `Property::Cylinder` about the axis through the pivot (the pin's `CylinderIntersection`, solved by Newton from guesses there). Each is valued by the turn about the normal from the point to it (`Vec3::ccw_angle_between`, the pin's `proj_signed_angle`), and one whose offset from the pivot points against `side` is left out (the pin gives it `BIG_DOUBLE`). The least turn comes first, with the others within the tolerance of it (the tolerance, a length, taken as a turn at the radius). A point on the axis has no turn: `PropertyError::Parallel`, where the pin values every answer `BIG_DOUBLE`.
+- **`PointQuery::TangentThrough { at, view }`** (`ProjectedTangentThroughPoint`): the zeros of `Property::TangentThrough`, valued by the distance from the point seen along the view. The pin leaves the solve's residual as the value.
+
+`ProjectedIntersect`, `RotatedProjectedIntersect` and `PerspectiveIntersect` have no point branch in the pin: given a point, its point solve solves its distance equations for them. Seen along a view or from an eye, a point's line is `PointQuery::Ray`; against a second curve they are `pair_zeros` (slice 20).
+
+Cost: new queries only; no caller's work changes.
+
+Mapping:
+
+- `solidcore::curve::curve::p1::Curve::global_point_solve` -> `scx_curve::point_solve::Curve::point_solve` (now ported: slices 7 and 22)
+- `solidcore::curve::curve::p2::proj_signed_angle` -> `scx_curve::point_solve::Curve::point_solve` (ported: `PointQuery::Pivot`'s value; it was mapped to curve plumbing)
+
+Tests (`point_solve_truth.rs`, closed forms): `the_least_turn_about_a_pivot_to_a_point_as_far_from_it` (two crossings of circles, the side, and a point on the axis refused), `tangents_seen_through_a_point`. The pin has no unit tests of these point forms. None removed.
+
+sampled: none. solidcore bugs: none.
