@@ -38,6 +38,10 @@ use scx_nurbs::Approach;
 use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
 
+mod extremes;
+
+pub use extremes::PairExtreme;
+
 type Result<T> = core::result::Result<T, PropertyError>;
 
 /// Which extreme of the distance between two curves [`Curve::pair_extreme`] finds.
@@ -434,69 +438,92 @@ impl Curve {
     ) -> Result<Vec<PairZero>> {
         let tol = tolerance(tol)?;
         let sys = Sys::new([self, other], equations)?;
-        let cuts = [pieces(self, over)?, pieces(other, other_over)?];
-        // a pair is widened within its pieces on a NURBS curve, whose breaks can be
-        // corners, and within the range on an analytic one, whose breaks are only cuts
-        let limit = |c: &Curve, over: Extent1d, piece: [f64; 2]| match c {
-            Self::Nurbs(_) => piece,
-            _ => [over.min(), over.max()],
-        };
-        let mut stack = Vec::new();
-        for a in cuts[0].windows(2).rev() {
-            for b in cuts[1].windows(2).rev() {
-                if let ([a0, a1], [b0, b1]) = (a, b) {
-                    let ranges = [[*a0, *a1], [*b0, *b1]];
-                    let limits = [
-                        limit(self, over, ranges[0]),
-                        limit(other, other_over, ranges[1]),
-                    ];
-                    stack.push((ranges, limits));
+        zero_search(&sys, [over, other_over], tol, &|_| true, budget, stop)
+    }
+}
+
+/// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses.
+fn zero_search(
+    sys: &Sys<'_>,
+    overs: [Extent1d; 2],
+    tol: f64,
+    keep: &dyn Fn([[f64; 2]; 2]) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<PairZero>> {
+    let [this, other] = sys.curves;
+    let [over, other_over] = overs;
+    let cuts = [pieces(this, over)?, pieces(other, other_over)?];
+    let mut stack = Vec::new();
+    for a in cuts[0].windows(2).rev() {
+        for b in cuts[1].windows(2).rev() {
+            if let ([a0, a1], [b0, b1]) = (a, b) {
+                let ranges = [[*a0, *a1], [*b0, *b1]];
+                let limits = [
+                    limit(this, over, ranges[0]),
+                    limit(other, other_over, ranges[1]),
+                ];
+                stack.push((ranges, limits));
+            }
+        }
+    }
+    let mut proved: Vec<PairZero> = Vec::new();
+    let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
+    while let Some((ranges, limits)) = stack.pop() {
+        if !keep(ranges) {
+            continue;
+        }
+        match normal_test(sys, ranges, limits, tol) {
+            Normal::None => {}
+            Normal::One(at, within, tested) => {
+                // an answer found before inside the ranges tested is this one: they hold
+                // only one
+                let inside = |c: &PairZero| {
+                    let [[a0, a1], [b0, b1]] = tested;
+                    a0 <= c.within[0].min()
+                        && c.within[0].max() <= a1
+                        && b0 <= c.within[1].min()
+                        && c.within[1].max() <= b1
+                };
+                if !proved.iter().any(inside)
+                    && let Some(within) = extents(within)
+                {
+                    proved.push(PairZero {
+                        at,
+                        within,
+                        proved: true,
+                    });
+                }
+            }
+            Normal::Small => near.push(ranges),
+            Normal::Split(spread) => {
+                charge(budget, stop)?;
+                match halves(ranges, spread) {
+                    Some([lo, hi]) => {
+                        stack.push((hi, limits));
+                        stack.push((lo, limits));
+                    }
+                    None => near.push(ranges),
                 }
             }
         }
-        let mut proved: Vec<PairZero> = Vec::new();
-        let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
-        while let Some((ranges, limits)) = stack.pop() {
-            match normal_test(&sys, ranges, limits, tol) {
-                Normal::None => {}
-                Normal::One(at, ranges) => {
-                    let inside = |c: &PairZero| {
-                        c.within[0].min() <= at[0]
-                            && at[0] <= c.within[0].max()
-                            && c.within[1].min() <= at[1]
-                            && at[1] <= c.within[1].max()
-                    };
-                    if !proved.iter().any(inside)
-                        && let Some(within) = extents(ranges)
-                    {
-                        proved.push(PairZero {
-                            at,
-                            within,
-                            proved: true,
-                        });
-                    }
-                }
-                Normal::Small => near.push(ranges),
-                Normal::Split(spread) => {
-                    charge(budget, stop)?;
-                    match halves(ranges, spread) {
-                        Some([lo, hi]) => {
-                            stack.push((hi, limits));
-                            stack.push((lo, limits));
-                        }
-                        None => near.push(ranges),
-                    }
-                }
-            }
-        }
-        let mut out = proved;
-        out.extend(joined(near));
-        out.sort_by(|p, q| {
-            p.at[0]
-                .total_cmp(&q.at[0])
-                .then(p.at[1].total_cmp(&q.at[1]))
-        });
-        Ok(out)
+    }
+    let mut out = proved;
+    out.extend(joined(near));
+    out.sort_by(|p, q| {
+        p.at[0]
+            .total_cmp(&q.at[0])
+            .then(p.at[1].total_cmp(&q.at[1]))
+    });
+    Ok(out)
+}
+
+/// The range a small pair may be widened within: its piece on a NURBS curve, whose breaks
+/// can be corners, and the whole range on an analytic one, whose breaks are only cuts.
+fn limit(c: &Curve, over: Extent1d, piece: [f64; 2]) -> [f64; 2] {
+    match c {
+        Curve::Nurbs(_) => piece,
+        _ => [over.min(), over.max()],
     }
 }
 
@@ -504,8 +531,9 @@ impl Curve {
 enum Normal {
     /// No common normal there.
     None,
-    /// Exactly one within these ranges, polished to these parameters.
-    One([f64; 2], [[f64; 2]; 2]),
+    /// Exactly one within the first ranges, polished to these parameters; the only one in
+    /// the second ranges, the ones tested.
+    One([f64; 2], [[f64; 2]; 2], [[f64; 2]; 2]),
     /// Not ruled out, and both curves' points spread less than the tolerance.
     Small,
     /// Undecided: halve it; how wide each curve's points spread.
@@ -695,18 +723,28 @@ impl<'a> Sys<'a> {
 enum Kraw {
     /// No common normal there.
     None,
-    /// Exactly one, polished to these parameters.
-    One([f64; 2]),
+    /// Exactly one, polished to these parameters, within these ranges.
+    One([f64; 2], [[f64; 2]; 2]),
     /// Undecided; how wide each curve's points spread.
     Open([f64; 2]),
 }
 
+/// The Krawczyk image of a pair of ranges.
+enum Image {
+    /// No zero there.
+    Out,
+    /// The image `K`: every zero in the ranges is in it.
+    K([Ivl; 2]),
+    /// The Jacobian at the middle is singular.
+    Open,
+}
+
 /// Tests a pair of ranges: `limits` are the ranges a small undecided pair may be widened
-/// within ([`Curve::common_normals`]).
+/// within ([`limit`]).
 fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol: f64) -> Normal {
     match krawczyk(sys, ranges) {
         Kraw::None => Normal::None,
-        Kraw::One(at) => Normal::One(at, ranges),
+        Kraw::One(at, within) => Normal::One(at, within, ranges),
         Kraw::Open(spread) if spread[0] <= tol && spread[1] <= tol => {
             // a common normal on the edge of a pair (a break of a piece, or a halving
             // line) is never strictly inside one: try the pair widened to three times
@@ -717,7 +755,7 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
             };
             let wide = [widen(ranges[0], limits[0]), widen(ranges[1], limits[1])];
             match krawczyk(sys, wide) {
-                Kraw::One(at) => Normal::One(at, wide),
+                Kraw::One(at, within) => Normal::One(at, within, wide),
                 _ => Normal::Small,
             }
         }
@@ -726,6 +764,45 @@ fn normal_test(sys: &Sys<'_>, ranges: [[f64; 2]; 2], limits: [[f64; 2]; 2], tol:
 }
 
 fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
+    let (k, spread) = image(sys, ranges);
+    match k {
+        Image::Out => Kraw::None,
+        Image::K(k)
+            if k.iter()
+                .zip(ranges)
+                .all(|(ki, [lo, hi])| ki.lo > lo && ki.hi < hi) =>
+        {
+            // exactly one zero, and it is in K: contract to it, K met with the box each
+            // time, as long as the box shrinks (at most as many times as the polish steps)
+            let mut b = k.map(|i| [i.lo, i.hi]);
+            for _ in 0..POLISH_STEPS {
+                let Image::K(k) = image(sys, b).0 else {
+                    break;
+                };
+                let [[a0, a1], [b0, b1]] = b;
+                let [k0, k1] = k;
+                let next = [
+                    [k0.lo.max(a0), k0.hi.min(a1)],
+                    [k1.lo.max(b0), k1.hi.min(b1)],
+                ];
+                if next == b
+                    || next.iter().any(|[lo, hi]| {
+                        matches!(lo.partial_cmp(hi), None | Some(Ordering::Greater))
+                    })
+                {
+                    break;
+                }
+                b = next;
+            }
+            let m = b.map(|[lo, hi]| lo + (hi - lo) / 2.0);
+            Kraw::One(polish(sys, m, b), b)
+        }
+        _ => Kraw::Open(spread),
+    }
+}
+
+/// The Krawczyk image of `ranges`, and how wide each curve's points spread over them.
+fn image(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> (Image, [f64; 2]) {
     let [[a0, a1], [b0, b1]] = ranges;
     let x = [Ivl::new(a0, a1), Ivl::new(b0, b1)];
     let ja = sys.curves[0].enclose_derivs_over::<2>(x[0]);
@@ -750,8 +827,9 @@ fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
             g1.add_ulp(j10.mul_ulp(dx0)).add_ulp(j11.mul_ulp(dx1)),
         ),
     ];
+    let spread = [spread(ja.point), spread(jb.point)];
     if g.iter().any(|gi| !holds_zero(*gi)) {
-        return Kraw::None;
+        return (Image::Out, spread);
     }
     // K = m − Y g(m) + (I − Y J(box)) (X − m), Y the inverse of J at the middle
     let [[m00, m01], [m10, m11]] = j_mid.map(|row| row.map(Ivl::mid));
@@ -776,16 +854,11 @@ fn krawczyk(sys: &Sys<'_>, ranges: [[f64; 2]; 2]) -> Kraw {
             .zip(x)
             .any(|(ki, xi)| ki.lo > xi.hi || ki.hi < xi.lo)
         {
-            return Kraw::None;
+            return (Image::Out, spread);
         }
-        if k.iter()
-            .zip(x)
-            .all(|(ki, xi)| ki.lo > xi.lo && ki.hi < xi.hi)
-        {
-            return Kraw::One(polish(sys, m, ranges));
-        }
+        return (Image::K(k), spread);
     }
-    Kraw::Open([spread(ja.point), spread(jb.point)])
+    (Image::Open, spread)
 }
 
 /// Newton steps on `g` from `m`, kept inside `ranges`, where exactly one zero is proved.

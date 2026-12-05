@@ -22948,6 +22948,22 @@ The Jacobian comes from one dual-number evaluation of the equations (a value wit
 The pin's view scale is now kept: `Seen::Along(Vec3)` measures `|n × d × n|`, which is the shadow distance scaled by `|n|²`, and a nought view gives 0 (the pin's scale test is ported whole). `pair_zeros` refuses a nought view or direction, and a direction along the view, as `PropertyError::Parallel`. It refuses a negative or non-finite distance as `PropertyError::Tolerance`.
 
 Left of `FindCcNormalEnfo`: ProjectedTangency, SignedPivotMinimize and SurfaceProjectedIntersect. Its curvature nudge for a near-zero gap is not needed, because the search does not iterate from guesses. `All` for min/max is slice 14.
+
+## curve port slice 14 as built
+
+`SolutionRequested::All` for `Minimize`, `Maximize`, `ProjectedMinimize` and `ProjectedMaximize` is `Curve::pair_extremes(over, other, other_over, goal, seen, tol, cutoff, budget, stop) -> Result<Vec<PairExtreme>, PropertyError>`. An answer is a strict local extreme of the distance (as seen) over the two ranges. The ranges' ends and a NURBS curve's breaks are taken as edges of the domain, because a curve can turn a corner at a break. Answers are kept within `tol` of the best (the pin's `add_sorted_solution` band) and, with a `cutoff` (the pin's `target_distance`), within `tol` of it. They are given best first. `PairExtreme` carries the answer, the ranges it is known within, and whether it is proved.
+
+- Inside: the zeros of the gradient (`pair_zeros`' search with `Normal(seen)`), kept where the Hessian over the zero's ranges is definite of the goal's kind. A saddle away from every edge is dropped.
+- On an edge: the zeros of the derivative along it, each proved unique by a one-parameter Krawczyk test (with the same widen-once rule). One is kept where the second derivative along the edge has the goal's sign and the distance strictly worsens into the domain on every side of the edge (both sides of a break).
+- At a corner: kept where the distance strictly worsens along both edges into every quarter of the domain beside it.
+- A point whose derivative into the domain cannot be told from 0 is a zero of the whole gradient, and is left to the search inside.
+- Pairs of ranges that cannot come within `tol` of the best distance (from `pair_extreme`) are not searched.
+
+A proved Krawczyk box is now contracted to its zero (K met with the box, for at most the polish limit of steps), so `PairZero::within` is tight. A zero found again is recognised when an earlier answer's box lies inside the ranges tested, which hold only one zero.
+
+The pin's not-upstream structural classes for a projected `All` maximum (`projected_pair_all` for affine pieces, `projected_pair_monotone` for one NURBS against itself, `projected_pair_ellipse` for one ellipse arc against itself) are replaced by `pair_extremes`, which proves the same set for any two curves. Their ledger rows, and those of `projected_pair` (the projected `Single` maximum, now `pair_extreme`), had pointed at `extent_over`; they now point at the pair searches. The pin's duplicate rule (parameters within a part of the domains) is replaced by the uniqueness proofs. A continuum of extremes, which the pin refuses, runs out of the budget here. Answering it as a stretch is the next slice.
+
+Tests: `pair_extremes_truth.rs` (8). Four are the pin's `projected_pair_all` tests: equal maxima, the band, the incumbent, and the continuum. The others are a circle and a line (nearest inside, farthest on edges), a cubic and a line (inside and an end edge, with the band), a polyline's corner as an edge (nearest at its break, farthest at 2 or 4 corners by the band), and refused inputs. Cost: 0 to 246 halvings, of which `pair_extreme` takes 0 to 154.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
