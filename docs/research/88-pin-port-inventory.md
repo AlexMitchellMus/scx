@@ -27845,3 +27845,46 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+## nurbs port slice 26 as built (2026-12-05): short bridges and near-tangent joints in the exact sweep (PF19-b, #23576)
+
+The pin's `a_circle_along_tangent_3d_arcs_with_tiny_rounded_bridge_does_not_double_back`
+(`general_path_sweep.rs`, #23576) sweeps a circle of radius 3 along a lead, three tangent 3D
+arcs of bend radius 50 in tilted planes and a lead out, with a straight bridge 0.0009 long
+between the first two arcs, every point rounded to 6 decimals. Run through scx first, the
+path of lines and arcs went to the exact `scx_make::sweep` and was refused,
+`Unsupported::CornerOnArc`: the rounding tilts the bridge's chord 7.1e-4 off both arcs'
+tangents, and leaves the arc-to-arc and arc-to-line joints 1.2e-7 and 3.7e-8 apart, all past
+the frames' G1 rule (`G1_TANGENTS = 1e-8`), so each is a corner beside an arc.
+
+As built (coordinator ruling (a), 12-05), before the sweep and from the geometry only
+(`scx_make::sweep_path`, module `sweep::bridges`; called by `scx_paths::sweep_point_path` for
+its lines-and-arcs route):
+
+- **Near-tangent joints** (`scx_surface::frames::Path::reaching`): a joint is smooth where the
+  profile's farthest point, `reach` from the path, moves by at most the resolution's zone
+  across it, `reach |t1 - t0| <= zone`. The sections either side then agree within the zone.
+  `Path::new` and the procedural sweep keep `G1_TANGENTS`; `Path::alike` rebuilds a path
+  under the rule it was made with (the collinear join in `walls`). The rule is one function,
+  `scx_surface::frames::is_smooth_joint` (threshold `smooth_within`, both re-exported by
+  `scx_make`), for every sweep that reads its path for the profile.
+- **Short bridges** (`short_linear_bridges`): an interior line, a strict local minimum of
+  length, its tangent and both neighbours' within `acos 0.999`, tilted by
+  `kink = max(sin_prev, sin_next)` with `reach kink >= 0.05 L`, `L kink <= zone`,
+  `sin_span < kink` and `reach sin_span < 0.8 L`: the pin's conditions, with the zone in place
+  of the pin's lateral `max(tol, MODEL_TOL)`. Lengths are the pieces' exact arc lengths and
+  the reach the profile's exact farthest point (the pin reads control polygons).
+- **The departure.** The pin blends the frame tangent from `t_prev` to `t_next` across the
+  bridge (`bridge_tangent`, `bridge_rotation_rate`). A frame that turns along a line has no
+  exact wall, so scx sweeps the bridge along `t_prev`, the arriving tangent, for its length,
+  where its end then misses the given end by at most the zone: line walls, a smooth joint
+  before, and a near-tangent joint after.
+
+Result: the #23576 case is a clean solid (`scx_check`, import scope) of volume `pi r^2 L` to
+1e-6 (the pin asserts 1e-3), with exact cylinder and torus walls, no Sampled basis. Tests:
+the pin's case (`scx-paths` `path_sweep.rs`), and `scx-make` `sweep_bridges.rs`: the joint
+rule against `Path::new`, a planar bridge with the gap between the sections either side of
+every joint measured within the zone and the volume, and the cases that are not bridges.
+Ledger: `short_linear_bridges` ported; `control_polygon_length` and `profile_reach`
+duplicates of `Piece::length` and `walls::farthest`; `bridge_tangent` and
+`bridge_rotation_rate` replaced by `sweep_path`.

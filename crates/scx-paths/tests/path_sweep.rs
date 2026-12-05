@@ -18,6 +18,7 @@ use scx_make::{Orientation, PathFrame, Rail, Rails, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -452,4 +453,89 @@ fn a_closed_space_spline_spreads_its_turn() {
     };
     let e = sweep(&square, &start, &path, twisted).unwrap_err();
     assert_eq!(e.name(), "closed_turned", "{e:?}");
+}
+
+/// The circle arc from `a` through `m` to `b`.
+fn arc_through(a: Point3, m: Point3, b: Point3) -> PathSeg {
+    let (u, v) = (a - m, b - m);
+    let n = u.cross(v);
+    // the circumcentre of the triangle a, m, b
+    let c = m + (n.cross(u) * v.dot(v) + v.cross(n) * u.dot(u)) * (0.5 / n.dot(n));
+    let (ra, rm, rb) = (a - c, m - c, b - c);
+    let axis = ra.cross(rm);
+    let unit = axis * (1.0 / axis.dot(axis).sqrt());
+    let mut angle = fmath::atan2(ra.cross(rb).dot(unit), ra.dot(rb));
+    if angle <= 0.0 {
+        angle += 2.0 * PI;
+    }
+    PathSeg::Arc {
+        a,
+        centre: c,
+        axis,
+        angle,
+    }
+}
+
+/// The pin's #23576 `a_circle_along_tangent_3d_arcs_with_tiny_rounded_bridge_does_not_double_back`
+/// (`general_path_sweep.rs`): a pipe of radius 3 along tangent 3D arcs of bend radius 50 in
+/// tilted planes, with a straight bridge 0.0009 long whose endpoints, rounded to 6 decimals,
+/// tilt its chord by about 7e-4 radians off its neighbours' tangents. The pin's answer is a
+/// valid closed solid of volume `pi r^2 L` (to 1e-3; here to 1e-6). scx sweeps the bridge
+/// along the arriving arc's tangent and reads the rounded joints smooth for the profile
+/// (`scx_make::sweep_path`), so the walls are exact: a clean solid.
+#[test]
+fn a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube() {
+    let round6 = |v: Point3| {
+        p3(
+            (v.x * 1e6).round() / 1e6,
+            (v.y * 1e6).round() / 1e6,
+            (v.z * 1e6).round() / 1e6,
+        )
+    };
+    let (bend_r, pipe_r) = (50.0_f64, 3.0_f64);
+    let (ang1, ang2, ang3) = (53f64.to_radians(), 60f64.to_radians(), 45f64.to_radians());
+    let (lead, bridge_len) = (20.0_f64, 0.0009_f64);
+    let p0 = Point3::ORIGIN;
+    let p1_start = p3(lead, 0.0, 0.0);
+    let c1 = p3(lead, bend_r, 0.0);
+    let on1 = |a: f64| c1 + Vec3::new(bend_r * fmath::sin(a), -bend_r * fmath::cos(a), 0.0);
+    let (p1_mid, p1_end) = (on1(ang1 * 0.5), on1(ang1));
+    let t1 = Vec3::new(fmath::cos(ang1), fmath::sin(ang1), 0.0);
+    let p2_start = p1_end + t1 * bridge_len;
+    let n2 = Vec3::Z;
+    let on2 =
+        |a: f64| p2_start + t1 * (bend_r * fmath::sin(a)) + n2 * (bend_r * (1.0 - fmath::cos(a)));
+    let (p2_mid, p2_end) = (on2(ang2 * 0.5), on2(ang2));
+    let t2 = t1 * fmath::cos(ang2) + n2 * fmath::sin(ang2);
+    let n3 = Vec3::new(-fmath::sin(ang1), fmath::cos(ang1), 0.0);
+    let on3 =
+        |a: f64| p2_end + t2 * (bend_r * fmath::sin(a)) + n3 * (bend_r * (1.0 - fmath::cos(a)));
+    let (p3_mid, p3_end) = (on3(ang3 * 0.5), on3(ang3));
+    let t3 = t2 * fmath::cos(ang3) + n3 * fmath::sin(ang3);
+    let p_out = p3_end + t3 * lead;
+    let (a1, m1, b1) = (round6(p1_start), round6(p1_mid), round6(p1_end));
+    let (a2, m2, b2) = (round6(p2_start), round6(p2_mid), round6(p2_end));
+    let (m3, b3) = (round6(p3_mid), round6(p3_end));
+    let line = |a: Point3, b: Point3| PathSeg::Line { a, b };
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            line(p0, a1),
+            arc_through(a1, m1, b1),
+            line(b1, a2),
+            arc_through(a2, m2, b2),
+            arc_through(b2, m3, b3),
+            line(b3, round6(p_out)),
+        ])],
+    };
+    let length = 2.0 * lead + bridge_len + bend_r * (ang1 + ang2 + ang3);
+    let got = sweep(&circle(pipe_r), &plane(p0, Vec3::X), &path, Shape::PLAIN);
+    let (body, basis, _) = got.unwrap();
+    assert_eq!(basis, None, "lines and arcs: the exact sweep");
+    near(volume(&body), PI * pipe_r * pipe_r * length, 1e-6, "volume");
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let report = scx_check::check(&body, cx, scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
 }

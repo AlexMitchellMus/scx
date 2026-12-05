@@ -220,7 +220,9 @@ impl Piece {
         Ok(())
     }
 
-    fn length(&self) -> f64 {
+    /// The piece's arc length (mm).
+    #[must_use]
+    pub fn length(&self) -> f64 {
         match self.screw() {
             None => match *self {
                 Self::Line { from, to } => from.distance(to),
@@ -255,6 +257,13 @@ impl Piece {
             Rotation::about(t, -s.rise * phi / fmath::hypot(a, s.rise)).after(&screw)
         };
         Some((p, t, m))
+    }
+
+    /// The unit tangents at the piece's start and end; `None` for a piece with no length
+    /// or radius.
+    #[must_use]
+    pub fn tangents(&self) -> Option<(UnitVec3, UnitVec3)> {
+        self.ends().map(|(_, t0, _, t1)| (t0, t1))
     }
 
     fn ends(&self) -> Option<(Point3, UnitVec3, Point3, UnitVec3)> {
@@ -298,6 +307,9 @@ pub(crate) struct Measured {
 pub struct Path {
     pub(crate) pieces: Vec<Measured>,
     total: f64,
+    /// The most `|t1 - t0|` of two unit tangents read as one at a joint: [`G1_TANGENTS`],
+    /// or more for a path built [`Path::reaching`].
+    smooth: f64,
 }
 
 impl Path {
@@ -311,6 +323,36 @@ impl Path {
     /// [`FrameError::Gap`] for pieces that do not meet; [`FrameError::DoublesBack`] for a
     /// corner that turns the tangent a half turn.
     pub fn new(pieces: &[Piece], res: Resolution) -> Result<Self, FrameError> {
+        Self::build(pieces, res, G1_TANGENTS)
+    }
+
+    /// The path of `pieces` as [`Path::new`], for a section that reaches at most `reach`
+    /// from the path: a joint is smooth, with no corner, where the section turned across it
+    /// moves by at most the resolution's zone, `reach |t1 - t0| <= zone` (a point `r` from the
+    /// path turned by the angle between unit tangents `t0`, `t1` moves `r |t1 - t0|`), or
+    /// within [`G1_TANGENTS`]. The section either side of such a joint is the same within the
+    /// zone. The pin reads such joints smooth (its `meet` tolerance on the sweep); here the
+    /// bound is the resolution's, so a profile that reaches farther sees more corners. A
+    /// `reach` that is not positive and finite is [`Path::new`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Path::new`].
+    pub fn reaching(pieces: &[Piece], res: Resolution, reach: f64) -> Result<Self, FrameError> {
+        Self::build(pieces, res, smooth_within(reach, res))
+    }
+
+    /// The path of `pieces` under this path's G1 rule (that of [`Path::new`] or of
+    /// [`Path::reaching`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Path::new`].
+    pub fn alike(&self, pieces: &[Piece], res: Resolution) -> Result<Self, FrameError> {
+        Self::build(pieces, res, self.smooth)
+    }
+
+    fn build(pieces: &[Piece], res: Resolution, smooth: f64) -> Result<Self, FrameError> {
         if pieces.is_empty() || pieces.len() > MAX_PIECES {
             return Err(FrameError::Pieces(pieces.len()));
         }
@@ -329,7 +371,7 @@ impl Path {
                     if gap > zone {
                         return Err(FrameError::Gap { index, gap });
                     }
-                    meet(t_end, t0, p0, index)?
+                    meet(t_end, t0, p0, index, smooth)?
                 }
             };
             let length = piece.length();
@@ -355,6 +397,7 @@ impl Path {
         Ok(Self {
             pieces: out,
             total: run,
+            smooth,
         })
     }
 
@@ -508,14 +551,39 @@ impl Path {
     }
 }
 
-/// The corner (if any) where a piece leaving along `t1` follows one arriving along `t0`.
+/// The most `|t1 - t0|` of two unit tangents at which a joint is smooth for a section
+/// reaching at most `reach` from the path: `zone / reach`, where the section turned across
+/// the joint moves by at most the resolution's zone, and never less than [`G1_TANGENTS`]
+/// ([`G1_TANGENTS`] alone for a `reach` that is not positive and finite). The rule of
+/// [`Path::reaching`]; [`is_smooth_joint`] applies it.
+#[must_use]
+pub fn smooth_within(reach: f64, res: Resolution) -> f64 {
+    if reach > 0.0 && reach.is_finite() {
+        G1_TANGENTS.max(res.zone().mm() / reach)
+    } else {
+        G1_TANGENTS
+    }
+}
+
+/// Whether a joint from the unit tangent `t0` to `t1` is smooth, with no corner, for a
+/// section reaching at most `reach` from the path: `|t1 - t0| <=`
+/// [`smooth_within`]`(reach, res)`. The one smooth-or-corner decision of the sweeps that
+/// read the path for their profile ([`Path::reaching`]).
+#[must_use]
+pub fn is_smooth_joint(t0: UnitVec3, t1: UnitVec3, reach: f64, res: Resolution) -> bool {
+    (t1.as_vec() - t0.as_vec()).length() <= smooth_within(reach, res)
+}
+
+/// The corner (if any) where a piece leaving along `t1` follows one arriving along `t0`:
+/// none where `|t1 - t0| <= smooth`.
 fn meet(
     t0: UnitVec3,
     t1: UnitVec3,
     at: Point3,
     index: usize,
+    smooth: f64,
 ) -> Result<(Option<Corner>, Rotation, Rotation), FrameError> {
-    if (t1.as_vec() - t0.as_vec()).length() <= G1_TANGENTS {
+    if (t1.as_vec() - t0.as_vec()).length() <= smooth {
         return Ok((None, Rotation::IDENTITY, Rotation::IDENTITY));
     }
     let cross = t0.cross(*t1);
