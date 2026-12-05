@@ -241,6 +241,12 @@ pub enum SweepSolidRefusal {
         /// The vertex.
         vertex: VertexId,
     },
+    /// A selected edge meets the turn's axis past its ends, or lies along it: it would turn
+    /// about a point inside it (the pin's `RotOnCurve`).
+    MeetsAxis {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// What this build does not sweep yet.
@@ -350,8 +356,9 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A selected edge under a turn: the surface of revolution of an open edge is not
-    /// built yet.
+    /// A selected edge under a turn other than a line or a circular arc in a plane through
+    /// the axis, or an arc whose circle turns to a spindle torus: its surface of revolution
+    /// is not built yet.
     TurnedEdge {
         /// The edge.
         edge: EdgeId,
@@ -431,6 +438,7 @@ impl SweepSolidError {
             Self::Refused(SweepSolidRefusal::InItsPlane { .. }) => "sweep_selected_in_its_plane",
             Self::Refused(SweepSolidRefusal::OntoBody { .. }) => "sweep_selected_onto_body",
             Self::Refused(SweepSolidRefusal::OnAxis { .. }) => "sweep_selected_on_axis",
+            Self::Refused(SweepSolidRefusal::MeetsAxis { .. }) => "sweep_selected_meets_axis",
             Self::Unsupported(SweepSolidUnsupported::SelectionMotion) => "sweep_selected_motion",
             Self::Unsupported(SweepSolidUnsupported::OffMeridian { .. }) => {
                 "sweep_selected_off_meridian"
@@ -559,6 +567,10 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_selected: a selected vertex is on the turn's axis and sweeps no edge"
             ),
+            Self::Refused(SweepSolidRefusal::MeetsAxis { .. }) => write!(
+                f,
+                "sweep_selected: a selected edge meets the turn's axis past its ends"
+            ),
             Self::Unsupported(SweepSolidUnsupported::SelectionMotion) => write!(
                 f,
                 "sweep_selected: only a slide or a turn sweeps a selection"
@@ -569,7 +581,7 @@ impl fmt::Display for SweepSolidError {
             ),
             Self::Unsupported(SweepSolidUnsupported::TurnedEdge { .. }) => write!(
                 f,
-                "sweep_selected: a selected edge is turned; an open edge's surface of revolution is not built yet"
+                "sweep_selected: a selected edge is turned off a plane through the axis, or to a spindle torus, not built yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::SlidEdge { .. }) => write!(
                 f,

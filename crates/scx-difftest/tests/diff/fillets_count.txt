@@ -327,7 +327,7 @@ report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=Vani
 report-peg-front-and-concave-chamfers-together-d2#3 built - pin=built -
 report-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
 report-peg-front-and-concave-rounds-together-r5#5 built - pin=built -
-report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 unsupported - pin=built geom_run_out
+report-peg-front-chamfer-d1-then-concave-chamfer-d2#3 built sampled pin=built owed=RibTrace
 report-peg-front-chamfer-d2#3 built truth pin=built -
 report-peg-front-curvature-round-r2#3 built truth pin=built -
 report-peg-front-round-r1-5-then-concave-round-r3#3 built - pin=built -
