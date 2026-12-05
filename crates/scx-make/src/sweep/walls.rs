@@ -198,7 +198,7 @@ impl Joined {
         // each run's pieces' to the G1 rule, so a joint the frames read smooth stays smooth.
         // Where rounding takes one past the rule, the path is swept as given.
         let res = doc.resolution();
-        match Path::new(&pieces, res) {
+        match path.alike(&pieces, res) {
             Ok(p)
                 if p.corners().count() == path.corners().count()
                     && p.is_closed(res) == path.is_closed(res) =>

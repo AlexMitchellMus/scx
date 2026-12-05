@@ -132,6 +132,7 @@ pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
 };
 pub use chain::{Chain, Link, sides};
+pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
     SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify, setbacks,

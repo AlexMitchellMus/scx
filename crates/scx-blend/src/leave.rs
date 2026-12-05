@@ -23,7 +23,12 @@
 //!    face, so the crossing can lie just before it. The outside end is widened outwards
 //!    too while a sign there is unproved: a face across square to the spine's end is met
 //!    at the spine's end itself, where the trace's outside foot is off the face only
-//!    within its bound.
+//!    within its bound. Where the rail meets a surface across at a shallow angle, the
+//!    first widening reaches back as far as the rail's foot, within the trace's tolerance
+//!    and the edge's accuracy of that surface, is from it over the rail's approach
+//!    ([`Leaver::shallow`]): the trace read the boundary by the edge's curve on the face,
+//!    which stands within that accuracy of the surface, so the exact crossing can lie far
+//!    back along a rail that runs nearly along the edge (#2358).
 //! 3. **Root.** Over the window `T`, [`scx_surface::blend::Blend::rail_sweep`] encloses
 //!    the foot's parameters and their derivatives, so the derivative
 //!    `g'(T) = grad f_N(S(U, V)) . (S_u u' + S_v v')` is enclosed. With `0` not in `g'(T)` the root is unique, and the interval
@@ -661,6 +666,9 @@ impl Leaver<'_> {
             if !crossing.is_empty() || round == WIDEN {
                 break;
             }
+            if round == 0 {
+                reach = reach.max(self.shallow(candidates, forms, &s_in, &s_out));
+            }
             s_in = self.station(t_in + back * reach, budget)?;
             // the outside end too, while a sign there is unproved: where the rail meets the
             // surface across at the spine's own end (an end face square to the edge), the
@@ -687,6 +695,52 @@ impl Leaver<'_> {
             }
         }
         Ok(on)
+    }
+
+    /// How far back from the inside end `s_in` of a bracket the crossing with a surface across
+    /// may lie where the rail meets it at a shallow angle (#2358): the trace reads its face's
+    /// boundary by the edges' curves on the face, which stand within the edge's accuracy of
+    /// the surface across, so where the rail's foot at `s_in` is within the trace's tolerance
+    /// and that accuracy of the surface, on the same side as at `s_out`, the exact crossing can
+    /// lie back along the rail by that distance over the rail's approach to the surface. The
+    /// rate of approach is read between the bracket's two stations, and the window is the
+    /// distance at `s_in` over it, for the forms whose value grows from `s_in` out to `s_out`
+    /// (the rail running towards the surface backwards). `0` where no form is so near.
+    fn shallow(
+        &self,
+        candidates: &[Candidate<'_>],
+        forms: &[(usize, &Implicit)],
+        s_in: &Station,
+        s_out: &Station,
+    ) -> f64 {
+        let dt = (s_out.t() - s_in.t()).abs();
+        let mut reach: f64 = 0.0;
+        for &(k, form) in forms {
+            let Some(c) = candidates.get(k) else { continue };
+            let (Some(g_in), Some(g_out)) = (self.value(form, s_in), self.value(form, s_out))
+            else {
+                continue;
+            };
+            // a proved sign, one side at both ends, the rail nearer the surface inside
+            let same = (g_in.lo > 0.0 && g_out.lo > 0.0) || (g_in.hi < 0.0 && g_out.hi < 0.0);
+            let [near, far] = [g_in.mag(), g_out.mag()];
+            if !same || !(near < far) || !(dt > 0.0) {
+                continue;
+            }
+            let Some(x) = self.proved(s_in).and_then(|(u, v)| self.foot_over(u, v)) else {
+                continue;
+            };
+            let grad = form.grad(x).norm().lo;
+            if !(grad > 0.0) || !(near / grad <= self.run.tolerance() + c.accuracy) {
+                continue;
+            }
+            let rate = (g_out.mig() - g_in.mig()) / dt;
+            let back = g_in.mig() / rate;
+            if rate > 0.0 && back.is_finite() {
+                reach = reach.max(back);
+            }
+        }
+        reach
     }
 
     /// Takes the certified `root` of candidate `k` as the best so far where its point lies
