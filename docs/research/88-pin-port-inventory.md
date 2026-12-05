@@ -34949,6 +34949,35 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+## fillet-corner5 port slice 2 as built (12-05, finished by fillet-corner6): the three-round corner beside a torus is the ball (PF1144)
+
+**What.** The pin's #20314 test builds the box ∩ torus corner with all three edges (x|y, x|torus, y|torus) rounded at 0.09 and 0.095. It uses an N-sided hole fill (fillet_corner), because its `classify_ball` takes no torus. scx refused it `ViaSetback NotPlanar`.
+
+In truth, three equal convex rounds at a vertex of three faces meet on one ball: the ball touching all three faces. The corner is the sphere between its feet, exactly, whatever the faces are. So `corner::quadric_ball` now takes a torus too. A private `Support` (a `Quadric` or a torus) carries:
+- the torus's quartic implicit form and gradient;
+- its offset (tube radius plus or minus the ball's);
+- its normal;
+- `holds` (the tube wider than the ball, and the offset tube narrower than its circle).
+
+The centre on a torus is Newton's root from the vertex, proved alone by Krawczyk (`proved`), as with fewer than two planes. `Quadric` itself is unchanged; the setback curved fill uses it.
+
+**Most correct, not the pin's.** The sphere is the exact rolling-ball corner. The pin's N-sided fill approximates it.
+
+**Builds end to end.** On main with blend-setback4's slice 2 (the run-on past fitted open ends), the torus rounds run on to the box's bottom or top and are cut there. All three edges at either corner, at 0.09 and 0.095, build a sound solid (check and contract), whose corner is the sphere of radius r about the closed-form centre.
+
+**Truth.** The volume taken off is checked against an independent integral. Near the low corner (z < 0.5), the rounded body is the body less the points that no ball of radius r inside the planes x = 1, y = 1 and the torus reaches: the points farther than r from the ball centres' set, which is convex there. That set's distance is computed in closed form from its faces, its edges (the plane-tube curves by golden section) and its corner. Above z = 0.5 it is the region between the upright round and its edge (that round runs on and is cut by the torus at the high corner). The truth integrates the cut length along x over a midpoint grid in y and z. scx takes off 0.00173042123 at 0.09 and 0.00193376497 at 0.095, against the 300 x 600 grid's 0.00172938631 and 0.00193246384 (6e-4 relative; the midpoint grid on a kinked integrand at h = 1e-3 errs by about this much, not separately bounded). The test holds them to 1e-3 relative. Both corners give the same volume (the part is symmetric about z = 0.5).
+
+**Tests.**
+- `corner::quadric_ball::tests::a_torus_corner_s_centre_is_the_closed_form`: the centre `(1 - r, 1 - r, 0.5 - d)` to 1e-12 at 0.05, 0.09 and 0.095, with the foot on the tube.
+- `torus_ball_corner::three_rounds_beside_a_torus_meet_on_the_ball`: the build, the sphere and the truth volume (the RunOut arm is gone).
+
+None removed.
+
+**Cost.** case-cost f179078e vs 5d4fefd1 (fillets, booleans, blend_replay; 980 cases): total 4533.2 -> 4533.4 Ginstr, ratio 1.000, no case over threshold. The box-torus corner is no corpus case; on main it was refused at once (ViaSetback NotPlanar) and now builds. Its op against the pin's op (the pin's #20314 builds at 0.09 and 0.095) is not measured yet.
+
+Mapping: `blend_corner::ball::classify_ball` (torus) -> `scx_blend::corner::quadric_ball::takes` (most correct: the exact ball in place of the pin's N-sided fill, for a torus support).
+
+Sampled: none. Solidcore bugs: none.
 
 ## boolean6 port slice 1 as built (12-05): PF1114, tied curves read where they part
 
@@ -35079,6 +35108,27 @@ The pin has no unit tests of these functions; its case test is the wedge test ab
 
 sampled: none. solidcore bugs: none.
 
+## PF fixes 8 slice 1 as built (12-05): PF945, bands along a crease in the full check
+
+**Was.** `Scope::Full` asked the general intersector for the whole of each pair of faces that share an edge. At a crease the narrow strip's side runs within the coincidence of the other surface, so the seed solve along it (`general::loops`, `Survey::edges`) has no isolated root and splits the side down to the resolution: the turned square's sheet took 17.2 s (5.56M work), the waisted band 41 s, the later square 40 s. The pin runs no face-crossing check (`check_brep` in `assert_valid.rs`), so `Scope::Full` here is beyond the pin and this is a cost row only.
+
+**Now.** `cross::band::banded`, decided from geometry before any intersector call, with no retry: for one shared crease edge (`crate::crease`, the angle between the fins' leaving directions in `(TIED, PI - SMOOTH)`) whose pcurve on each face runs the whole length of one side of the face's uv box (to its enclosure's rounding), each face gets a band along that side 4096 allowances over `sin theta` wide in space (at most a quarter of the box). The two bands are proved to hold no common point farther than the allowance from the edge: the edge parameter is cut into 8, 16, ... 512 pieces, and for each pair of pieces whose certified boxes meet, the mean value theorem along the edge and across the bands gives `(t - t') tau + s alpha - s' beta = delta`, solved by Cramer's rule in interval arithmetic for `|s|` and `|s'|`; the pieces' slack carries the pcurve's overshoot past the parameters it is known to reach, times the speed along, and its offset from the box side, times the speed across. With the bands proved, the pair is asked as `(a less band_a) x b` and `band_a x (b less band_b)`; otherwise whole, as before. Planar twins whose edges are short sides (a triangle in its box) are not tried.
+
+**Cost.** Check alone, test profile: the turned square 17.2 s / 5.56M work to 19 ms / 4227, the waisted band 41 s / 7.08M to 56 ms / 10196, the later square 40 s / 13.6M to 26 ms / 8946. `valid_twins_are_clean` stays under its eight-times-Import bound (Prism raise 0 was 2651 against 1888 while a failed band still refined to 512 pieces; the up-front side-length test removed that).
+
+**Tests.** `cross::band::tests::a_band_and_the_rest_meet_at_its_far_side` (the band and the rest of a box share the far side to the bit, on all four sides); `faces_cross_shared::walls_that_cross_beside_a_crease_are_found` (a wall turned back over a crease is found crossing at 1 mm and 0.1 mm from the edge within 200k work, and is clean turned ten allowances past the edge); `loft_sheet` tests `a_sheet_through_closed_sections_is_a_band`, `a_sheet_to_a_turned_square_is_a_band`, `closed_sections_are_turned_and_restarted` and `a_sheet_whose_last_section_is_its_first_closes` now check at `Scope::Full` (were `Scope::Import`). None removed.
+
+**Left.** The halved zigzag (`open_sections_with_fewer_segments_are_halved`): its two lower faces meet flat at the shared edge's ends, so no band is taken and the pair stays undecided at `Scope::Full`; the test keeps `Scope::Import` (`UNBANDED`), as does the sheet through three rings in `sheets_through_circles_are_cones` (its cones meet at a ring that is not a side of their boxes; 15-50 s at `Scope::Full`). A crossing ten allowances from a crease still spends past 200k work. The other lofts held to `Scope::Import` for PF945 in this document (PF123 slices, tapered and cornered lofts) are not rechecked in this slice.
+
+**Sampled.** None. **Solidcore bugs.** None.
+## blend-corner-ends slice 19 (2026-12-05): the run-on's condition made geometric; a crossing further inside the vertex
+
+Slice 17 ran a run-out rail on past a short first run only where its side fell by a third or more over the run, a threshold picked to keep the window rim's near-tangent joins out (they refuse `Unrolled NotLine` when run on). Every case that threshold kept out is an edge continuing the run's within the pin's 10 degree tangency (`plan::continues_at`), the smooth vertex's End, which the slice already skipped; the threshold is replaced by the geometric condition: the secant crossing within the reach the pin extends the round over (the edge's range), and the side falling all the way over the run (its value at the run's middle between its ends). The pin has no such test: it extends the round surface by the edge's range and intersects. Corpora unchanged (no flips, no case over 1.2).
+
+`runout::crossing` scanned from as far inside the vertex as the trace ran past it out to where it stopped. On the slanted bar at `k = -3.1` (the pin's case, 84.651942427) the rail's crossing with the end face's line lies 6.2 mm inside the vertex, past the scan's start, so no crossing was read and the end refused `RunOut`. Where the side is nearest the edge at the scan's start, short of the rail's other end, the crossing is now the first one met going back from there toward that end: `k = -3.1`, `-4` and `-5` build to the closed form with nothing owed (`run_out::a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced`). At `k = -6` the slant meets the wall's end and the closed form no longer holds.
+
+The lobed disc's crest volumes sit 0.8e-6 to 1.3e-6 off the integral where the pin is within 1e-9. The mass is not the cause (the same at relative accuracy 1e-13, error 1.4e-8), nor the trace step (the Hermite aim at 0.005 of the tolerance in place of 0.5 leaves the volumes and the edges unchanged): the edge between the round's torus and the spline face past the vertex is fitted 3.0e-7 off the torus (1.2e-8 off the spline face), a sliver the volume reads. Test gap BCE17.
+
 ## ops port slice 18 as built (2026-12-05, area-ops2-2): rulings and meridians grown by distance
 
 **`extend::one_face`: ported.** The pin grows an analytic face that is its surface's whole box through `surface_grown`, which extends the box past the side by `Surface::extended_by_distance`. That call measures the length across at the side's middle (`extended_by_distance_at`). scx's plan route already grew each parallel (cylinder, cone, sphere, torus) and a cylinder's ruling by closed forms, but refused a cone's ruling and a torus's or sphere's meridian as `ExtendUnsupported::Curve`. Those sides now turn about the axis (`Grow::turned`): the angle is `by` over the distance from the axis at the edge's middle, so the length across along the parallel through the middle is `by`, as in the pin. The new curve is the edge rotated (`Curve::transformed` by `Affine::rotation`), so it is exact. Its wall is the plane through the axis and the new curve. A turn of a full revolution or more is `ExtendRefusal::Wraps`. On an analytic face every continuation is the surface itself, so Natural, Tangent and Curvature give one result, as before. A holed face and several picked edges are refused, as in the pin.
@@ -35142,3 +35192,27 @@ scx is 3 to 5 times the pin at r2, where the rail rolls onto the rim round's net
 **Ledger.** `roll_over_tangent_edges` stays partial (left: no lone-straight closed form, no round_apart); `rails_wholly_past` ported; notes on `carried`, `end_inset_clear_of`, `side_edgeuse_across_rolled_edge`. `blend_corner::end::end_face_runs_on_past_a_side_edge` not-needed: its only caller, `session::end_running_on_past_end_face`, is not-needed (blend-session4 slice 2); BCE13 mapped the per-edge `end_face_runs_on_past_side_edge`.
 
 Sampled: none new (the roll onto an earlier round's net is the existing `Owed::TraceOnRound`). Solidcore bugs: `partial-roll-over-refused-between-built-sizes` (numbers corrected).
+
+## blend reach port slice 2 as built (12-05): a touch along an edge is meshed, not refused as a crack (snap_touches)
+
+**What the pin does.** Where `snap_touches` pinches both caps of an extruded outline at a corner that stands within the resolution of the round wall, the wall's mesh runs from the top pinch node to the bottom one along the notch's upright edge, and the pin meshes that side with four triangles: two of the notch's walls, two of the round wall.
+
+**scx before.** `face::cracks` asked every segment of a two-use edge to be a triangle side exactly once each way round, so that side was `TessDefect::Crack` and the body was refused (`tests/mend.rs` `the_resolution_parts_edges_mended_from_edges_refused`, at resolutions coarser than the gap).
+
+**Built** (ruling of 12-05: mesh it, narrowly).
+- `face::pinch` (cold, only where the count fails): a segment of a two-use edge with two triangles each way round is a touch when each of the edge's two faces has one triangle there, the two one each way round; the other two are of one more face, one each way round; and each end is a pinch node of that face, a node inside the polyline of one of its edges that also bounds a plane (where `snap_touches` put it). A fifth triangle, a pair turned the same way, or the pair split over two faces is still `Crack`.
+- `cracks` returns `Met { doubled, pinched }`. Doubled chords beside a pinch are still found and mended or refused as `Doubled`, as before.
+- `PlanStats::pinched: Vec<PinchedSide { edge, ends }>` names each pinch left in a mesh.
+- The oracle (`scx_testkit::mesh::pinched_violations`) takes the named sides: a named side of four triangles, two each way round, is no non-manifold edge, and its ends are no non-manifold vertices when their fans are two cycles meeting at the side's other end. `volume_gap` needs nothing: the signed volume of a closed, outward-wound mesh with a pinch is the solid's.
+- On the notched body the touch is no longer the end: the round wall's triangles on the side fold back on the notch walls', the fold mend meshes the wall again against them, off the edge, and the final mesh is a closed 2-manifold with no pinch left (scx's mesh there is cleaner than the pin's four-triangle side; `PlanStats::pinched` is empty).
+
+**Cost.** None on any body without a touch: the check runs only where a segment's count already fails, where scx refused before.
+
+**Mapping.** `mesher::snap_touches` -> `scx_tess::boundary::faults` + `scx_tess::face::pinch` (now whole: the curved-face difference stays on purpose).
+
+**Tests.**
+- `scx-tess/tests/mend.rs`: `the_resolution_parts_edges_mended_from_edges_refused` becomes `the_resolution_parts_edges_mended_from_edges_meshed_where_they_meet`, changed on purpose: at 0.99 and 0.5 of the gap the body now meshes, closed, 2-manifold, holding the volume, `plan` and `tessellate` the same, nothing unmeshed or pinched. What it proved before (the touch is refused at the upright edge) is now false by the ruling.
+- `scx-tess/src/face.rs` `a_touch_along_an_edge_is_a_pinch_and_nothing_beside_it_is` (new): on that body's mesh, two round-wall triangles added on the upright segment make a pinch; a fifth triangle, a pair the same way round, or a pair over two faces is still `Crack`; a chord doubled beside the pinch is still found.
+- `scx-testkit/tests/mesh.rs` `a_touch_along_a_named_edge_is_a_pinch_and_nothing_else_is` (new): two tetrahedra touching along an edge.
+
+Removed: none (one renamed and changed on purpose, above). Sampled: none. Solidcore bugs: none.

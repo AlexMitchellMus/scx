@@ -740,6 +740,17 @@ pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
     })
 }
 
+/// The angle between the two fins' leaving directions at the middle of a crease (a
+/// [`Fold::Apart`] that is not smooth), in `(TIED, PI - SMOOTH)`; `None` for any other edge.
+pub(crate) fn crease(edge: Edge<'_>, zone: f64) -> Option<f64> {
+    let (tan, fins) = leavings(edge, zone)?;
+    let [a, b] = fins[..] else {
+        return None;
+    };
+    let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d)).abs();
+    (theta > TIED && theta < core::f64::consts::PI - SMOOTH).then_some(theta)
+}
+
 /// How far, in radians, from a straight angle two faces' leaving directions may be for
 /// their edge to be a smooth joint ([`Fold::Apart`]): about 6 degrees.
 pub(crate) const SMOOTH: f64 = 0.1;

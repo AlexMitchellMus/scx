@@ -5,6 +5,10 @@
 use super::{Quadric, centre};
 use scx_num::vector3d::Vec3;
 
+fn sq(x: f64) -> f64 {
+    x * x
+}
+
 fn v(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3::new(x, y, z)
 }
@@ -124,4 +128,44 @@ fn no_normal_on_the_axis_or_the_other_nappe() {
     assert!(c.normal(v(0.0, 3.0, 4.0)).is_none());
     assert!(b.normal(v(1.0, -5.0, -7.0)).is_none());
     assert!(b.normal(v(1.0, -5.0, -6.0)).is_some());
+}
+
+/// The torus about z through (0, 0, 0.5), radii 1 and 0.6, about its point `at` on the box's
+/// corner line x = y = 1 (row `PF1144`): the ball of radius `r` inside both planes x = 1,
+/// y = 1 and the tube has its centre at `(1 - r, 1 - r, 0.5 - d)`,
+/// `d = sqrt((0.6 - r)^2 - (sqrt(2) (1 - r) - 1)^2)` (the pin's #20314 closed form), and
+/// its feet on the three faces.
+#[test]
+fn a_torus_corner_s_centre_is_the_closed_form() {
+    use super::Support;
+    let s2 = 2.0_f64.sqrt();
+    let z0 = 0.5 - (0.36 - sq(s2 - 1.0)).sqrt();
+    let at = v(1.0, 1.0, z0);
+    let torus = Support::Torus {
+        o: v(0.0, 0.0, 0.5) - at,
+        z: v(0.0, 0.0, 1.0),
+        major: 1.0,
+        minor: 0.6,
+        sign: 1.0,
+    };
+    assert!(torus.form([0.0_f64; 3]).0.abs() < 1e-12);
+    let faces = [
+        Support::Quadric(plane(v(1.0, 0.0, 0.0))),
+        Support::Quadric(plane(v(0.0, 1.0, 0.0))),
+        torus,
+    ];
+    for r in [0.05, 0.09, 0.095] {
+        let off = faces.map(|f| f.offset(-r));
+        let c = super::proved(&off).unwrap();
+        let d = (sq(0.6 - r) - sq(s2 * (1.0 - r) - 1.0)).sqrt();
+        let want = v(1.0 - r, 1.0 - r, 0.5 - d) - at;
+        assert!((c - want).length() < 1e-12, "r {r}: {c:?} against {want:?}");
+        // the foot on the tube is r from the centre, along the torus's normal there
+        let n = off[2].normal(c).unwrap();
+        let foot = c + n * r;
+        assert!(
+            torus.form([foot.x, foot.y, foot.z]).0.abs() < 1e-12,
+            "r {r}"
+        );
+    }
 }

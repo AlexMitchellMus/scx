@@ -33,7 +33,7 @@ use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::{Ask, TessSpec};
-use crate::stats::{AveragedPole, PlanStats, RefusedFace, Unshaped};
+use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
 use crate::wire::{wire, wire_for};
 
 /// The mesh of every face of `body` under `spec`: [`wireframe`](crate::wireframe)'s points
@@ -354,6 +354,7 @@ pub(crate) fn plan_run(
     stats.unmeshed.extend(round.unmeshed);
     stats.unshaped = round.unshaped;
     stats.averaged_poles = round.averaged_poles;
+    stats.pinched = round.pinched;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
     Ok((mesh, stats, written))
 }
@@ -460,7 +461,8 @@ fn plan_all(
         met
     };
     let mut run = rounds(body, spec, uv, on, budget, meshed, met)?;
-    let (_, round) = core::mem::take(&mut run.out);
+    let (_, mut round) = core::mem::take(&mut run.out);
+    round.pinched = run.pinched;
     on.1 = run.params;
     Ok((
         run.mesh,
@@ -514,6 +516,8 @@ struct Run<T> {
     out: T,
     /// The count of the mesh's first points that are the wireframe's.
     wire_points: usize,
+    /// The edge segments where the faces touch ([`pinch`]), as [`meet`] last found them.
+    pinched: Vec<PinchedSide>,
 }
 
 /// Meshes the faces by `run` onto the wireframe `on`, taken out of it, and checks them by
@@ -576,6 +580,7 @@ fn rounds<T>(
             points,
             out,
             wire_points,
+            pinched: Vec::new(),
         };
         if done.points.splits.is_empty() || cuts >= CUT_ROUNDS {
             let folds = finish(&mut done, budget)?;
@@ -903,7 +908,8 @@ fn meet<T>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Again>, TessError> {
-    let doubled = cracks(body, &run.mesh, ids)?;
+    let Met { doubled, pinched } = cracks(body, &run.mesh, ids)?;
+    run.pinched = pinched;
     if !doubled.is_empty() {
         // The first curved one: a point in a plane would leave its two triangles where they were.
         let curved = |face: &FaceId| {
@@ -920,7 +926,7 @@ fn meet<T>(
         });
         let split = split.collect();
         mend(body, spec, split, jobs, run, budget, stop)?;
-        meets(body, &run.mesh, ids)?;
+        run.pinched = meets(body, &run.mesh, ids)?;
     }
     // After the chords: two triangles on one chord fold on each other too.
     let folds = folded(&run.mesh, &run.points);
@@ -928,15 +934,16 @@ fn meet<T>(
         return Ok(folds);
     }
     mend(body, spec, folds, jobs, run, budget, stop)?;
-    meets(body, &run.mesh, ids)?;
+    run.pinched = meets(body, &run.mesh, ids)?;
     Ok(folded(&run.mesh, &run.points))
 }
 
-/// Refuses a chord two of the meshed faces `ids` still share inside.
-fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<(), TessError> {
-    let left = cracks(body, mesh, ids)?;
-    match left.first().and_then(|c| faces_on(mesh, *c).next()) {
-        None => Ok(()),
+/// Refuses a chord two of the meshed faces `ids` still share inside; the edge segments where
+/// they touch.
+fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, TessError> {
+    let Met { doubled, pinched } = cracks(body, mesh, ids)?;
+    match doubled.first().and_then(|c| faces_on(mesh, *c).next()) {
+        None => Ok(pinched),
         Some(face) => Err(TessError::Defect(TessDefect::Doubled { face })),
     }
 }
@@ -1127,13 +1134,21 @@ fn replace(
     Ok(())
 }
 
+/// What [`cracks`] finds of meshed faces that meet.
+#[derive(Debug, Default, PartialEq)]
+struct Met {
+    /// The chords that are a side more than once the same way round, each as its lower index
+    /// first: a side inside two faces (or twice inside one), not one on an edge.
+    doubled: Vec<[u32; 2]>,
+    /// The edge segments where the body touches itself ([`pinch`]).
+    pinched: Vec<PinchedSide>,
+}
+
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
-/// once on each of its listed faces, the two (an edge with two) the opposite way round. An
-/// edge with more than two uses (non-manifold) is checked for their number, not direction.
-///
-/// Returns the chords that are a side more than once the same way round, each as its lower
-/// index first: a side inside two faces (or twice inside one), not one on an edge.
-fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, TessError> {
+/// once on each of its listed faces, the two (an edge with two) the opposite way round, or is
+/// a [`pinch`]. An edge with more than two uses (non-manifold) is checked for their number,
+/// not direction.
+fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     // A side as one number, its start the high half: sorted in half the time of a pair.
     let key = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
     let mut sides: Vec<u64> = Vec::with_capacity(3 * mesh.triangles.len());
@@ -1148,6 +1163,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
         let here = sides.iter().skip(from).take(most);
         here.take_while(|s| **s == k).count()
     };
+    let mut pinched = Vec::new();
     for line in &mesh.edges {
         let Some(edge) = body.edge(line.edge) else {
             continue;
@@ -1167,6 +1183,13 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
             let most = uses.max(2);
             let (f, r) = (count(key(p, q), most), count(key(q, p), most));
             let ok = match uses {
+                2 if f == 2 && r == 2 && pinch(body, mesh, ids, edge, [p, q]) => {
+                    pinched.push(PinchedSide {
+                        edge: line.edge,
+                        ends: [p, q],
+                    });
+                    true
+                }
                 2 => f == 1 && r == 1,
                 1 => f + r == 1,
                 _ => {
@@ -1193,7 +1216,81 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<[u32; 2]>, Tes
     if !doubled.is_empty() {
         off_edges(mesh, &mut doubled);
     }
-    Ok(doubled)
+    Ok(Met { doubled, pinched })
+}
+
+/// Whether the segment `pq` of `edge`'s polyline, a side of two triangles each way round
+/// where it should be one, is where the body touches itself at the spec's resolution (the
+/// pin meshes it so, a side of four triangles): two lobes meeting along the edge. Each of the
+/// edge's two faces has one triangle on it, the two the opposite way round, as at any edge;
+/// the other two are of one more face, one each way round, which runs across the edge from
+/// one of its ends to the other; and each end is a pinch node of that face: a node inside the
+/// polyline of one of its edges that bounds a plane too, put there where the edge's chord met
+/// another edge's end ([`crate::boundary`]'s pinch, the pin's `snap_touches`). Anything else,
+/// a third triangle on a side or two the same way round on one face, is still a crack.
+#[cold]
+fn pinch(
+    body: &Brep,
+    mesh: &Mesh,
+    ids: &[FaceId],
+    edge: scx_brep::Edge<'_>,
+    [p, q]: [u32; 2],
+) -> bool {
+    let mut own: Vec<FaceId> = edge
+        .uses()
+        .map(|u| u.face().id())
+        .filter(|f| ids.binary_search(f).is_ok())
+        .collect();
+    own.sort_unstable();
+    if own.len() != 2 || own.first() == own.last() {
+        return false;
+    }
+    // Each triangle on the side: its face, and whether it runs it from `p`.
+    let mut on = Vec::new();
+    for (&[a, b, c], &face) in mesh.triangles.iter().zip(&mesh.face_of) {
+        for (x, y) in [(a, b), (b, c), (c, a)] {
+            if [x, y] == [p, q] || [x, y] == [q, p] {
+                on.push((face, x == p));
+            }
+        }
+    }
+    let one_each_way = |of: &[(FaceId, bool)]| matches!(of, [(_, a), (_, b)] if a != b);
+    let (mine, other): (Vec<_>, Vec<_>) = on.iter().partition(|(f, _)| own.contains(f));
+    let lobe = match other.as_slice() {
+        [(f, _), (g, _)] if f == g => *f,
+        _ => return false,
+    };
+    let mine_once = own
+        .iter()
+        .all(|f| mine.iter().filter(|m| m.0 == *f).count() == 1);
+    if !(one_each_way(&mine) && mine_once && one_each_way(&other)) {
+        return false;
+    }
+    let Some(face) = body.face(lobe) else {
+        return false;
+    };
+    let edges: Vec<_> = face
+        .loops()
+        .flat_map(|l| l.uses().map(scx_brep::Use::edge))
+        .collect();
+    let pinch_node = |i: u32| {
+        edges.iter().any(|e| {
+            let planar = e
+                .uses()
+                .any(|u| matches!(u.face().surface(), Surface::Plane(_)));
+            let line = mesh.edges.iter().find(|l| l.edge == e.id());
+            let inside = line.is_some_and(|l| {
+                let n = l.points.len();
+                l.points
+                    .iter()
+                    .skip(1)
+                    .take(n.saturating_sub(2))
+                    .any(|&k| k == i)
+            });
+            planar && inside
+        })
+    };
+    pinch_node(p) && pinch_node(q)
 }
 
 /// How many triangle sides the segment `pq` of several edges' polylines is, each one's faces
@@ -1531,13 +1628,145 @@ mod tests {
         let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
         let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
         let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
-        assert_eq!(cracks(&body, &mesh, &ids), Ok(Vec::new()));
+        assert_eq!(cracks(&body, &mesh, &ids), Ok(Met::default()));
         let [a, b, c] = mesh.triangles[0];
         mesh.triangles[0] = [a, c, b];
         assert!(matches!(
             cracks(&body, &mesh, &ids),
             Err(TessError::Defect(TessDefect::Crack { .. }))
         ));
+    }
+
+    /// A quarter disc of radius 10 with a notch cut from below, its corners at the arc's start
+    /// standing 4 zones inside it, extruded 4 mm, and read into a document whose resolution
+    /// is twice that gap: each cap is pinched at those corners (`tests/mend.rs`'s `notched`).
+    fn touching() -> Brep {
+        use scx_num::units::Resolution;
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made::{Span, extrude};
+        let mm = Length::from_mm;
+        let gap = 4.0 * Resolution::DEFAULT.zone().mm();
+        let doc = scx_brep::Document::default();
+        let at = Point2::new;
+        let t = 0.025;
+        let r = (10.0 - gap) / (1.0 + t * t);
+        let corner = at(r * (1.0 - t * t), r * 2.0 * t);
+        let ends = [
+            at(10.0, 0.0),
+            at(0.0, 10.0),
+            at(0.0, 0.0),
+            at(4.0, 0.0),
+            at(4.0, corner.y),
+            corner,
+            at(corner.x, 0.0),
+        ];
+        let mut ring = vec![Segment::arc(ends[2], ends[0], ends[1], Sense::Forward)];
+        ring.extend((1..7).map(|k| Segment::line(ends[k], ends[(k + 1) % 7])));
+        let region = Region::new(ring, vec![], doc.resolution()).unwrap();
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let made = extrude(&region, &frame, Span::new(mm(0.0), mm(4.0)), &doc)
+            .unwrap()
+            .body;
+        let text = scx_record::write_text(&made).unwrap();
+        let coarse = scx_brep::Document::with_resolution(Resolution::new(mm(gap / 0.5)).unwrap());
+        scx_record::read_text(&text, &coarse, scx_record::Limits::default()).unwrap()
+    }
+
+    /// Where the body touches itself along an upright edge at a pinched corner, a side of the
+    /// edge's two walls' triangles (one each way round) and two of the round wall's (one each
+    /// way round) is a pinch, not a crack. A fifth triangle there, the round wall's two the
+    /// same way round, or the two of two faces, is still a crack; and a chord doubled beside
+    /// the pinch is still found.
+    #[test]
+    fn a_touch_along_an_edge_is_a_pinch_and_nothing_beside_it_is() {
+        let body = touching();
+        let spec = TessSpec::new(Length::from_mm(0.5), body.resolution()).unwrap();
+        let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let mut ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        ids.sort_unstable();
+        assert_eq!(cracks(&body, &mesh, &ids), Ok(Met::default()));
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id();
+        let on_wall: Vec<&EdgePolyline> = wall
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+            .filter_map(|e| mesh.edges.iter().find(|l| l.edge == e))
+            .collect();
+        let inside = |i: u32| {
+            on_wall.iter().any(|l| {
+                let n = l.points.len();
+                l.points[1..n - 1].contains(&i)
+            })
+        };
+        // An upright edge at a pinched corner: one segment, its ends inside the two arcs'
+        // chords (not both inside one: a cap's edge between two pinched corners).
+        let apart = |p: u32, q: u32| {
+            !on_wall
+                .iter()
+                .any(|l| l.points.contains(&p) && l.points.contains(&q))
+        };
+        let upright = mesh
+            .edges
+            .iter()
+            .find(|l| {
+                matches!(l.points.as_slice(),
+                    [p, q] if inside(*p) && inside(*q) && apart(*p, *q))
+            })
+            .unwrap();
+        let (edge, [p, q]) = (upright.edge, [upright.points[0], upright.points[1]]);
+        // A node of the wall on no polyline, so the sides to it are inside the wall.
+        let polylines: Vec<u32> = mesh.edges.iter().flat_map(|l| l.points.clone()).collect();
+        let free = |i: &u32| !polylines.contains(i);
+        let wall_nodes = mesh.triangles.iter().zip(&mesh.face_of);
+        let mut nodes = wall_nodes
+            .filter(|(_, f)| **f == wall.id())
+            .flat_map(|(t, _)| *t);
+        let x = nodes.find(free).unwrap();
+        let y = nodes.find(|i| free(i) && *i != x).unwrap();
+        let push = |mesh: &mut Mesh, t: [u32; 3], face: FaceId| {
+            mesh.triangles.push(t);
+            mesh.face_of.push(face);
+        };
+        let base = mesh.clone();
+        push(&mut mesh, [p, q, x], wall.id());
+        push(&mut mesh, [q, p, x], wall.id());
+        let pinched = vec![PinchedSide { edge, ends: [p, q] }];
+        let met = cracks(&body, &mesh, &ids).unwrap();
+        assert_eq!(met.pinched, pinched);
+        let crack = |m: &Mesh| {
+            matches!(
+                cracks(&body, m, &ids),
+                Err(TessError::Defect(TessDefect::Crack { edge: e })) if e == edge
+            )
+        };
+        // A fifth triangle on the side.
+        let mut fifth = mesh.clone();
+        push(&mut fifth, [p, q, y], wall.id());
+        assert!(crack(&fifth));
+        // The round wall's two the same way round.
+        let mut same = base.clone();
+        push(&mut same, [p, q, x], wall.id());
+        push(&mut same, [p, q, y], wall.id());
+        assert!(crack(&same));
+        // The two of two faces.
+        let mut two = base.clone();
+        push(&mut two, [p, q, x], wall.id());
+        push(&mut two, [q, p, x], cap);
+        assert!(crack(&two));
+        // A chord doubled beside the pinch: the side `q x` of `p q x` again the same way round.
+        let mut doubled = mesh.clone();
+        push(&mut doubled, [q, x, y], wall.id());
+        let met = cracks(&body, &doubled, &ids).unwrap();
+        assert_eq!(met.pinched, pinched);
+        assert!(met.doubled.contains(&[q.min(x), q.max(x)]));
     }
 
     /// A side on two faces of a block is a fold only for a normal opposite the other face's

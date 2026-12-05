@@ -202,7 +202,18 @@ impl Sum {
 /// Every invariant the mesh fails, in a fixed order (index and finiteness first, then edges,
 /// vertices, triangle shapes, folds). Empty if none.
 pub fn violations(mesh: &Mesh, limits: Limits) -> Vec<Violation> {
-    check(mesh, None, limits)
+    check(mesh, None, &BTreeSet::new(), limits)
+}
+
+/// As [`violations`], for the mesh of a body that touches itself along the sides `pinched`
+/// (each by its two vertices, either way round): two lobes meeting along an edge. Such a side
+/// is no non-manifold edge when it has four triangles, two each way round, and an end of it is
+/// no non-manifold vertex when the edges opposite it are two cycles that meet at the
+/// side's other ends: each lobe's fan, closed. A side of three triangles, or of four with
+/// three one way round, is still one, and so is every side not listed.
+pub fn pinched_violations(mesh: &Mesh, pinched: &[[u32; 2]], limits: Limits) -> Vec<Violation> {
+    let sides = pinched.iter().map(|&[a, b]| [a.min(b), a.max(b)]).collect();
+    check(mesh, None, &sides, limits)
 }
 
 /// As [`violations`], for the mesh of a body whose faces may meet at a knife edge: two
@@ -210,7 +221,7 @@ pub fn violations(mesh: &Mesh, limits: Limits) -> Vec<Violation> {
 /// each agrees with its own surface's normal at all its corners (to 30 degrees). A fold within
 /// one face, or beside a triangle standing off its surface, is still one.
 pub fn body_violations(mesh: &Mesh, surfaces: &Surfaces, limits: Limits) -> Vec<Violation> {
-    check(mesh, Some(surfaces), limits)
+    check(mesh, Some(surfaces), &BTreeSet::new(), limits)
 }
 
 /// Whether triangles `a` and `b`, with normals `na` and `nb`, are two faces' that meet at a
@@ -230,7 +241,12 @@ fn knife_edge(s: &Surfaces, (a, na): (usize, [f64; 3]), (b, nb): (usize, [f64; 3
     }
 }
 
-fn check(mesh: &Mesh, surfaces: Option<&Surfaces>, limits: Limits) -> Vec<Violation> {
+fn check(
+    mesh: &Mesh,
+    surfaces: Option<&Surfaces>,
+    pinched: &BTreeSet<[u32; 2]>,
+    limits: Limits,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for (i, v) in mesh.vertices.iter().enumerate() {
         if v.iter().any(|x| !x.is_finite()) {
@@ -272,6 +288,8 @@ fn check(mesh: &Mesh, surfaces: Option<&Surfaces>, limits: Limits) -> Vec<Violat
                     out.push(Violation::Orientation { edge });
                 }
             }
+            [_, _, _, _]
+                if pinched.contains(&edge) && u.iter().filter(|(_, up)| *up).count() == 2 => {}
             _ => out.push(Violation::NonManifoldEdge {
                 edge,
                 uses: u.len(),
@@ -291,7 +309,17 @@ fn check(mesh: &Mesh, surfaces: Option<&Surfaces>, limits: Limits) -> Vec<Violat
         }
     }
     for (&vertex, edges) in &link {
-        if !is_one_cycle(edges) {
+        // The side's other ends, where a pinched vertex's two fans meet.
+        let meets: BTreeSet<u32> = pinched
+            .iter()
+            .filter_map(|&[a, b]| match vertex {
+                v if v == a => Some(b),
+                v if v == b => Some(a),
+                _ => None,
+            })
+            .collect();
+        let fans = meets.is_empty() || !is_two_cycles(edges, &meets);
+        if fans && !is_one_cycle(edges) {
             out.push(Violation::NonManifoldVertex { vertex });
         }
     }
@@ -331,6 +359,37 @@ fn check(mesh: &Mesh, surfaces: Option<&Surfaces>, limits: Limits) -> Vec<Violat
         }
     }
     out
+}
+
+/// Whether undirected edges are the fans of two lobes that meet at the vertices `meets`: one
+/// connected piece, each of `meets` of degree four and every other vertex of degree two. For
+/// one meeting vertex that is two simple cycles through it, a figure eight.
+fn is_two_cycles(edges: &[[u32; 2]], meets: &BTreeSet<u32>) -> bool {
+    let mut adj: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &[a, b] in edges {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    let degrees = adj.iter().all(|(v, n)| {
+        let want = if meets.contains(v) { 4 } else { 2 };
+        n.len() == want
+    });
+    if !degrees || !meets.iter().all(|m| adj.contains_key(m)) {
+        return false;
+    }
+    let Some(&first) = adj.keys().next() else {
+        return false;
+    };
+    let mut seen = BTreeSet::from([first]);
+    let mut stack = vec![first];
+    while let Some(v) = stack.pop() {
+        for &w in adj.get(&v).into_iter().flatten() {
+            if seen.insert(w) {
+                stack.push(w);
+            }
+        }
+    }
+    seen.len() == adj.len()
 }
 
 /// Whether undirected edges form exactly one simple cycle: every vertex of degree two and one

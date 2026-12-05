@@ -150,6 +150,7 @@ mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;
 mod too_large;
+mod torus_ball_corner;
 mod torus_corner;
 mod touching_pipes;
 mod touching_rails;

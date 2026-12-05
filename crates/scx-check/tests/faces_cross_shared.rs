@@ -360,6 +360,14 @@ fn sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross() {
 /// `t = 1/2`, where `x = -back`, and steeply. The faces cross along that line, `back` from their
 /// shared edge, and the line ends on the second face's own edges, inside the first face.
 fn turned_back(back: f64) -> Brep {
+    turned_back_at(back, 0.0)
+}
+
+/// [`turned_back`] with the second wall leaving the edge `lift` up as it goes out along `x`:
+/// its section's second control point raised by `lift` and its third lowered as much, so it
+/// still meets `z = 0` at `t = 1/2`, `x = -back`. At `lift = 1` it leaves at 45 degrees, a
+/// crease of 135 degrees with the flat one.
+fn turned_back_at(back: f64, lift: f64) -> Brep {
     let doc = Document::default();
     let mut s = Sheet { d: Draft::new() };
     let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -409,8 +417,8 @@ fn turned_back(back: f64) -> Brep {
     // The turned one, uv = (t, y / 8).
     let section = [
         [0.0, 0.0],
-        [1.0, 0.0],
-        [(-8.0 * back - 2.0) / 3.0, 1.0],
+        [1.0, lift],
+        [(-8.0 * back - 2.0) / 3.0, 1.0 - lift],
         [-1.0, -3.0],
     ];
     let row = |y: f64| section.iter().map(|&[x, z]| [x, y, z]).collect::<Vec<_>>();
@@ -461,5 +469,27 @@ fn walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found() {
     let f = found_within(&turned_back(1.5 * allowed), 200_000);
     assert!(f.list.is_empty() && !f.undecided.is_empty(), "{f:?}");
     let f = found_within(&turned_back(-10.0 * allowed), 2_000_000);
+    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+}
+
+/// Walls at a crease that cross beside it are still found (row PF945): the bands along the
+/// edge are proved to hold only the edge's own touch, and the rest of each face is asked, so a
+/// crossing a millimetre or a tenth of one from the edge, halfway up the turned wall, is found
+/// within a small budget; turned past the flat face's edge it is clean. (A crossing a
+/// ten-thousandth from the edge, ten allowances, still runs the turned wall's side along the
+/// flat face and spends past this budget, as the whole pair did.)
+#[test]
+fn walls_that_cross_beside_a_crease_are_found() {
+    let allowed = 1e-5;
+    for back in [1e-3, 0.1] {
+        let f = found_within(&turned_back_at(back, 1.0), 200_000);
+        let [Finding::FacesCross { witness, depth, .. }] = &f.list[..] else {
+            panic!("{back}: {:?} {:?}", f.list, f.undecided);
+        };
+        assert!(depth.lower() > allowed, "{back}: {depth:?}");
+        assert!((witness.x + back).abs() < 1e-6 && witness.z.abs() < 1e-6);
+    }
+    // A near miss ten allowances past the edge takes the larger budget, as in the test above.
+    let f = found_within(&turned_back_at(-10.0 * allowed, 1.0), 2_000_000);
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
 }
