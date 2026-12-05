@@ -20,13 +20,15 @@
 //!   writer places the seam's two uses a period apart wherever it lies);
 //! - exactly one end of the seam is inside the group: every other edge there is an edge
 //!   inside ([`super::inside`]);
+//! - no boundary vertex but the seam's ends lies on the ruling (within the zone of its plane,
+//!   not behind the axis): a run-on that ends at a vertex, or passes one, is not ported yet;
 //! - the crossings of the ruling with the group's boundary edges are certified counts
 //!   ([`scx_brep::seam::crossings`]), the nearest one past the inner vertex lies strictly
 //!   inside its edge and farther than the zone from every other, and the face that edge bounds
 //!   in the group also passes the inner vertex.
 //!
-//! A group that is not this shape (the first two points, read from topology and the seam's
-//! line) goes on to [`super::splice`]'s slits as before: a route chosen up front, not after a
+//! A group that is not this shape (the first three points, read from topology, the seam's
+//! line and the vertices' places) goes on to [`super::splice`]'s slits as before: a route chosen up front, not after a
 //! failure. A group of this shape whose run-on is not proved (the last point) is refused as its
 //! walk was (`Winds`), with no other route tried.
 
@@ -54,8 +56,8 @@ pub(super) struct Cut {
 
 /// What [`plan`] found for a group.
 pub(super) enum Route {
-    /// The group is not the shape (module docs), read from its topology and the seam's line
-    /// alone: [`super::splice`] goes on to slits, as before.
+    /// The group is not the shape (module docs), read from its topology, the seam's line and
+    /// the vertices' places alone: [`super::splice`] goes on to slits, as before.
     NotShape,
     /// The shape, but the run-on is not proved (a crossing count not certified, two
     /// crossings within the zone, the nearest at an edge's end, or no one face to cut): the
@@ -166,6 +168,21 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<S
     };
     let pv = point(v)?;
     let dir = if (pv - far).dot(up) > 0.0 { up } else { -up };
+    // A boundary vertex on the ruling (within the zone of its plane, not behind the axis):
+    // the run-on may end there, splitting no edge, or pass it; not ported yet, so slits as
+    // before. Read from the vertices' places, before anything is counted.
+    let side = |p: scx_num::vector3d::Point3| (p - frame.origin()).dot(frame.x().as_vec());
+    let on_ruling = used
+        .iter()
+        .filter(|e| !inner.contains(e) && **e != seam)
+        .filter_map(|&e| m.draft.edge(e))
+        .flat_map(scx_brep::Edge::ends)
+        .filter(|w| !ends.contains(w))
+        .filter_map(point)
+        .any(|p| off(p) <= zone && side(p) >= -zone);
+    if on_ruling {
+        return None;
+    }
     Some(Shape {
         seam,
         ends,

@@ -36908,7 +36908,15 @@ The seam's own ruling half-plane is crossed with the group's boundary edges by t
 - The front chamfer builds to the closed form (9341.798376870891), and so does the front round (9383.622472402).
 - The concave chamfer builds to the pin's `concave_volume(|r| 10 - r)` (9457.585731695).
 
-**Left** (ledger `complete_merged_face_seam` stays partial): the other periodic kinds (cone, sphere, torus); a seam with both ends inside the group; a crossing at an existing vertex.
+**Left** (ledger `complete_merged_face_seam` stays partial): the other periodic kinds (cone, sphere, torus); a seam with both ends inside the group; a boundary vertex on the ruling.
+
+**A vertex on the ruling** (added after the first CI run). The first CI run refused four cases that built before through a slit:
+- scx-blend `arm_foot_corner::a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face`;
+- scx-blend `separate_ends::foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep`;
+- scx-offset `shell_round_to_hole::a_box_rounded_clear_of_its_hole_shells_open_at_its_top_to_its_closed_form`;
+- boolean corpus `1865-tube-and-sector-meeting-along-cylinder-walls#6`.
+
+In each of the first three, a boundary vertex lies on the ruling: a rim circle ends on it, exactly or within the zone. The count cannot prove the edge there, and in the first case the run-on to the vertex crosses more than one piece face. The pin's seam split ends at such a vertex or passes it. That is not ported. So a boundary vertex within the zone of the ruling's plane, not behind the axis, now makes the group not the shape. This is read from the vertices' places before any count, and the group goes on to slits as before.
 
 **Tests.**
 - scx-blend `nx1_side_edges::the_pegs_union_runs_the_disc_seam_down_the_whole_cylinder` is new. It ports the pin's fork 16bf1cb test.
