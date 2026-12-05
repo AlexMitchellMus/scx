@@ -34986,4 +34986,24 @@ Past the reach (1.001e-5) the overlap wedge is thicker than the reach and the in
 
 **Tests.** `strip_cubes`: the narrow and wide tests take the offsets 1e-5 and 9.99e-6, the hole/notch tests (both) 1e-5, the NURBS-edge test 9.99e-6. The pin's unit tests of the strip-ends functions (`a_bowed_boundary_is_no_strip_side`, `a_straight_spline_or_line_is_a_strip_side`, `the_strip_closes_at_its_innermost_sides`, `a_contact_reaches_an_edge_end_the_band_accepts_at_its_extreme`) are not portable: they test the strip-side reading that scx replaces; the integration tests cover the behaviour. None removed.
 
+## surf3 port slice 5 as built (12-05): PF1166, a seam line pcurve keeps to its side
+
+**Row.** PF1166 is the cost of PF1158 (surf3 slice 2). Fillets `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` went from 24.91G to 42.94G (1.72x). The extra work was in the import's certified pcurve-to-net gaps (`scx_import_sc::build_as`, then `Draft::fitted_loops` / `exact_loops`, then `gap::pcurve_edge_gap`, then `PcurveOnNurbs::on_net`).
+
+**Cause.** Once the closed net records its period, the gap search reads a box past the domain by whole periods (`gap::nurbs::homed`, `gap::compose::cells`). A line pcurve on the seam, constant `u` at the cut, has interval values `[u - ulp, u + ulp]`. Each piece was taken round to the other side of the cut, so it was read on two shifts and marked as not C1. That ran `by_pieces` on top of the joint bound, with `piece_in::<0>` in the profile, and the search went deeper. `kept_in`, which keeps such values to their side, read only NURBS pcurves.
+
+**Built.** `gap::nurbs::kept_in` also keeps a `Curve2::Line` along a direction where the line is constant: its direction component there is exactly zero, at a value within the domain (with the same rounding slack as the NURBS poles). Every value of such a line is that value, so this is exact and not a rounding allowance. A line that moves along the direction keeps nothing, as before.
+
+**Tests.** `gap::compose::tests::a_line_pcurve_on_the_cut_keeps_to_its_side` covers a periodic cylinder net:
+- kept: lines at `u = 0`, `-1e-16`, `0.4`, the period, and the period `+ 1e-15`;
+- not kept: a line that moves by `1e-9` along `u`, a slanted line, and lines `1e-6` past either end;
+- the seam edge's gap at both ends, read on its side.
+
+No test removed.
+
+**Cost.** `coord/case-cost.sh` on main f1134f68e against this slice c8124539f (fillets, booleans, blend_replay, 980 cases):
+- the total ratio is 0.996 (4600.2G to 4583.0G);
+- 25210 goes from 42.34G to 24.90G (0.588), back to its cost before PF1158 (24.91G);
+- every other case is within 0.997 to 1.003, and no case changes status.
+
 sampled: none. solidcore bugs: none.
