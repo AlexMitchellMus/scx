@@ -98,8 +98,8 @@ pub(super) struct Lift {
 /// Where the lifted end lands: the arc, its parameter there.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Onto {
-    arc: EdgeId,
-    t: f64,
+    pub(super) arc: EdgeId,
+    pub(super) t: f64,
 }
 
 /// The seam of `lay` as one to move off a feature: a cylinder's or cone's one seam, a
@@ -273,19 +273,50 @@ impl Lift {
     /// the new one ([`plan_move`]). The new vertex, and the seam's end that moved to it, as
     /// [`Lifted`] records them; `None` where it could not, and the caller puts the draft back.
     pub(super) fn carry(&self, draft: &mut Draft, face: FaceId, onto: Onto) -> Option<Lifted> {
-        let (w, piece) = draft.split_edge(onto.arc, onto.t).ok()?;
-        let lifted = Lifted {
-            seam: self.id,
-            end: self.seam.1,
-            left: self.left,
-            landed: w,
-            at: self.at,
-            split: [onto.arc, piece],
-        };
-        let relink = plan_move(draft, face, &lifted, self.left, w)?;
-        relink.apply(draft, face);
-        Some(lifted)
+        carry_onto(
+            draft,
+            face,
+            Ends {
+                seam: self.id,
+                end: self.seam.1,
+                left: self.left,
+                at: self.at,
+            },
+            onto,
+        )
     }
+}
+
+/// The seam end a lift moves: the seam, which of its ends, the vertex on the feature that
+/// end leaves, and the loop of the face that holds the seam.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ends {
+    pub(super) seam: EdgeId,
+    pub(super) end: usize,
+    pub(super) left: VertexId,
+    pub(super) at: usize,
+}
+
+/// [`Lift::carry`] of `ends` onto the arc and parameter of `onto`, for a seam read by any
+/// surface's layout (a closed B-spline's too, [`super::spline`]).
+pub(super) fn carry_onto(
+    draft: &mut Draft,
+    face: FaceId,
+    ends: Ends,
+    onto: Onto,
+) -> Option<Lifted> {
+    let (w, piece) = draft.split_edge(onto.arc, onto.t).ok()?;
+    let lifted = Lifted {
+        seam: ends.seam,
+        end: ends.end,
+        left: ends.left,
+        landed: w,
+        at: ends.at,
+        split: [onto.arc, piece],
+    };
+    let relink = plan_move(draft, face, &lifted, ends.left, w)?;
+    relink.apply(draft, face);
+    Some(lifted)
 }
 
 /// A seam end [`Lift::carry`] moved off a feature: what the turn back needs to carry it
@@ -484,5 +515,12 @@ impl Joint {
     /// refusal).
     pub(super) fn join(self, draft: &mut Draft, doc: Document) -> Result<EdgeJoin, Refusal> {
         draft.join_edges_at_anew(self.landed, &doc)
+    }
+
+    /// [`Joint::join`] where the arc's two pieces are one pcurve running on in every face
+    /// (a closed B-spline's rim, restored to its pieces), whose other pcurves the exact
+    /// writer may not write: joined as they are (`Draft::join_edges_at`).
+    pub(super) fn join_running_on(self, draft: &mut Draft) -> Result<EdgeJoin, Refusal> {
+        draft.join_edges_at(self.landed, &std::collections::BTreeSet::new())
     }
 }
