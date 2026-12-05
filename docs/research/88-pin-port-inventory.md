@@ -26432,6 +26432,23 @@ No test removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-removal port slice 9 as built (2026-12-05): a collapse measures its growth against the reach
+
+The pin hands each face's extension distance to its surface extension as the most it may grow (`extension_distance`, `max_extension`). Before this slice, scx measured that only where the closure grows its neighbours to a meet it computes from the reach (`reach.rs`). Every other closure refused a measured reach with `DeleteUnsupported::Reach` (coordinator ruling 12-05 (b): measure the growth). Now the collapse measures it:
+- The parts a collapse adds to its neighbours are the spokes' runs beyond their old ends and the new edge's cuts. The spokes' parts are the shared growth rule's (`growth`, which the band also uses), and the feet are `Work::foot_within`, `foot_on` kept to the old edge's interval.
+- For each run face with a reach, `collapse_reach` finds how far those parts lie from the face's old boundary edges (`farthest`). This is branch and bound on the parts' parameters, and each distance is a certified foot (`Curve::invert_within`). A straight part beside a straight old edge is bounded by its ends, since distance to a convex set is convex along a line. A part that keeps its distance, like the new edge beside the old one, is decided at once.
+- A face whose growth is beyond its reach is `InsufficientReach`. It names every run face that has a reach, with what it would need. `InsufficientReach.supports` is now a list.
+- The check runs before the collapse's corner and fused-pair forms are tried, and before the banded and ring closures, which do not measure yet. A reach still refuses those (`DeleteUnsupported::Reach`).
+
+**Mapping.**
+- `extension_distance`: still ported. Its note names the collapse's measure.
+
+**Tests.** `scx-local` `delete_reach`:
+- `a_collapse_s_neighbours_grow_within_their_reach`: removing a chamfer with reach 5 or 2 on its wall builds (1000). Reach 1.5 is `InsufficientReach`, wall available 1.5 and needing 2. A reach on a face the closure does not touch changes nothing.
+- Difftest: the replay case `an_extension_by_nothing_is_refused_as_the_extension_s` moves from `Unsupported:Delete:Reach` to refused by name, `Refused:Delete:InsufficientReach`, which is the pin's answer.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## core port slice 1 as built (2026-12-05): the surface caches mapped onto scx's on-demand reads
 
 **Scope.** The 75 `core` ledger rows left partial or not-ported: `surface/trim_srf_cache.rs` (36), `surface/surface_cache/p2.rs` and `p3.rs` (20), `topology/face/assert_tests.rs` (13), `error/datum.rs` (5) and `gap_wedge.rs` (1). Each pin function was read and decided. No kernel code changed. 74 rows close and one stays open.
