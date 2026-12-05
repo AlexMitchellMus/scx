@@ -438,6 +438,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 calls: 0,
                 carry: None,
                 given: BTreeMap::new(),
+                images: BTreeMap::new(),
                 wide: BTreeMap::new(),
                 no_wide: false,
                 feet: crate::feet::Feet::default(),

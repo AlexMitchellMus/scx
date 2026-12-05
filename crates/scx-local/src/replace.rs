@@ -271,7 +271,13 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_judged(body, with, BTreeMap::new(), Finish::Oriented, cx)
+    replace_judged(
+        body,
+        with,
+        (BTreeMap::new(), BTreeMap::new()),
+        Finish::Oriented,
+        cx,
+    )
 }
 
 /// [`replace_faces`] (with `given` edges, [`replace_faces_given`]) for an offset, whose result
@@ -280,6 +286,11 @@ pub fn replace_faces(
 /// ([`resolve_crossing_loops`](crate::resolve_crossing_loops)) or refuses them by its check
 /// of the loops. Any other body is finished oriented, as by [`replace_faces`].
 ///
+/// `images` are new points the offset gives for smooth vertices (row `PF6`, the pin's
+/// `smooth_vertex`): each such vertex goes there, checked on every new surface around it,
+/// instead of at a crossing of its edges' curves with its faces' surfaces, which meet there
+/// at next to no angle.
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
@@ -287,9 +298,10 @@ pub fn replace_faces_crossing(
     body: &Brep,
     with: &[(FaceId, Surface)],
     given: BTreeMap<EdgeId, Curve>,
+    images: BTreeMap<VertexId, Point3>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_judged(body, with, given, Finish::Crossing, cx)
+    replace_judged(body, with, (given, images), Finish::Crossing, cx)
 }
 
 /// The public replacements: no loop check here, as a caller such as offset meets faces
@@ -298,7 +310,7 @@ pub fn replace_faces_crossing(
 fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    given: BTreeMap<EdgeId, Curve>,
+    (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     finish: Finish,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
@@ -310,6 +322,7 @@ fn replace_judged(
     let known = Known {
         carry,
         given,
+        images,
         finish,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
@@ -430,6 +443,7 @@ pub fn replace_faces_given(
     let known = Known {
         carry: None,
         given,
+        images: BTreeMap::new(),
         finish: Finish::Oriented,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
@@ -441,6 +455,8 @@ pub fn replace_faces_given(
 pub(crate) struct Known {
     pub(crate) carry: Option<Carry>,
     pub(crate) given: BTreeMap<EdgeId, Curve>,
+    /// Smooth vertices' images ([`replace_faces_crossing`]).
+    pub(crate) images: BTreeMap<VertexId, Point3>,
     /// How the result is finished, as the caller decides.
     pub(crate) finish: Finish,
 }
@@ -479,6 +495,7 @@ pub(crate) fn replace_carrying(
     let known = Known {
         carry,
         given: BTreeMap::new(),
+        images: BTreeMap::new(),
         finish: Finish::Oriented,
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
@@ -582,6 +599,7 @@ fn replace_core(
         calls: 0,
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
+        images: std::mem::take(&mut known.images),
         wide: BTreeMap::new(),
         no_wide: false,
         feet: Feet::default(),
@@ -623,6 +641,7 @@ fn replace_core(
     // Given back for another run.
     known.carry = work.carry.take();
     known.given = std::mem::take(&mut work.given);
+    known.images = std::mem::take(&mut work.images);
     let plan = planned?;
     let calls = work.calls;
     let new = std::mem::take(&mut work.new);
@@ -1075,6 +1094,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) carry: Option<Carry>,
     /// The new curves the caller gives ([`replace_faces_given`]).
     pub(crate) given: BTreeMap<EdgeId, Curve>,
+    /// The new points of smooth vertices the caller gives ([`replace_faces_crossing`]).
+    pub(crate) images: BTreeMap<VertexId, Point3>,
     /// The NURBS surfaces of the faces round the change continued past their domains
     /// (LO1's [`extend`]): the same surface on the old domain, so the new edges and vertices
     /// can lie past it.
@@ -2342,6 +2363,14 @@ impl Work<'_, '_> {
                 _ => {}
             }
         }
+        // A smooth vertex the caller gives the image of (an offset moving every face there by
+        // one distance, the pin's `smooth_vertex`): every new surface passes through it, and
+        // any crossing found there is a grazing one, only as near as the square root of the
+        // zone along the curve.
+        if let Some(&p) = self.images.get(&v) {
+            let all: Vec<FaceId> = faces.iter().copied().collect();
+            return self.placed(p, &all);
+        }
         // A vertex inside one section (two edges between the same two faces, such as a seam's
         // end once the seam has left it) has no third face to place it: it goes to its foot on
         // the section (#24728; the pin takes a smooth vertex's image).
@@ -2415,10 +2444,16 @@ impl Work<'_, '_> {
                 _ => return Err(gap(all).into()),
             },
         };
+        self.placed(p, &all)
+    }
+
+    /// `p` as a vertex's new place among the faces `all`, and the cone faces whose apex it
+    /// lands on; refused where it is past a cone's apex or off one of the new surfaces.
+    fn placed(&mut self, p: Point3, all: &[FaceId]) -> Result<(Point3, Vec<FaceId>), LocalError> {
         let mut apex = Vec::new();
         // A cone's other nappe first: a point there is off the cone's surface, but the
         // cause is the apex.
-        for &f in &all {
+        for &f in all {
             let s = self.surface_of(f)?.clone();
             if let Surface::Cone(c) = &s {
                 let h = (p - c.frame().origin()).dot(c.frame().z().as_vec());
@@ -2435,11 +2470,11 @@ impl Work<'_, '_> {
                 }
             }
         }
-        for &f in &all {
+        for &f in all {
             let s = self.surface_of(f)?.clone();
             let (_, d) = self.foot(&s, p)?;
             if d > self.tol {
-                return Err(gap(all).into());
+                return Err(gap(all.to_vec()).into());
             }
         }
         Ok((p, apex))
