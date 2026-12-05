@@ -387,24 +387,38 @@ impl Assembler<'_> {
         let (c, z, r) = (s.frame().origin(), s.frame().z().as_vec(), s.radius().mm());
         let [south, north] = s.poles().map(|p| p.point);
         let reach = self.allowance();
-        // Each edge a circle about the centre of the sphere's radius, in a plane through the
-        // axis, no pole inside its arc; or another curve on the half meridian through its
-        // middle, from pole to pole (certified).
+        // One half meridian holds the whole slit (the pin's `on_meridian`: every point on one
+        // longitude): the one through the edge middle farthest from the axis, as the pin reads
+        // its longitude at the sample farthest from it. Each edge a circle on that half
+        // meridian's circle, its middle on that half and no pole inside its arc; or another
+        // curve on the half meridian from pole to pole (certified). A slit through a pole runs
+        // on two halves and is no meridian's: the sphere is seated on it instead.
+        let mut farthest: Option<(f64, Vec3)> = None;
+        for &(e, _) in path {
+            let Some(x) = self.edge_in(e) else {
+                return Ok(None);
+            };
+            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
+            let off = mid - z * mid.dot(z);
+            if farthest.is_none_or(|(d, _)| off.length() > d) {
+                farthest = Some((off.length(), off));
+            }
+        }
+        let Some(radial) = farthest.and_then(|(_, off)| off.normalized()) else {
+            return Ok(None);
+        };
+        let radial = radial.as_vec();
+        // Started at the south pole, its normal turning it toward the slit.
+        let half = Ring {
+            centre: c,
+            normal: radial.cross(z),
+            radius: r,
+        };
         for &(e, _) in path {
             let Some(x) = self.edge_in(e) else {
                 return Ok(None);
             };
             let Curve::Circle(k) = &x.curve else {
-                let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
-                let Some(radial) = (mid - z * mid.dot(z)).normalized() else {
-                    return Ok(None);
-                };
-                // Started at the south pole, its normal turning it toward the middle.
-                let half = Ring {
-                    centre: c,
-                    normal: radial.as_vec().cross(z),
-                    radius: r,
-                };
                 if !half
                     .circle(south)
                     .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
@@ -413,13 +427,9 @@ impl Assembler<'_> {
                 }
                 continue;
             };
-            let n = k.frame().z().as_vec();
-            let meridian = Ring {
-                centre: c,
-                normal: n,
-                radius: r,
-            };
-            if !meridian.holds(&x.curve, reach) || n.dot(z).abs() * r > reach {
+            let mid = x.curve.point(0.5 * (x.interval.min() + x.interval.max())) - c;
+            let on_half = mid.dot(radial) > 0.0;
+            if !half.holds(&x.curve, reach) || !on_half {
                 return Ok(None);
             }
             let (lo, hi) = (x.interval.min(), x.interval.max());

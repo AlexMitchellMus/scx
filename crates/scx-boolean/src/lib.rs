@@ -59,6 +59,7 @@ mod imprint_curves;
 mod imprint_op;
 mod interference;
 mod intersect;
+mod iso_tool;
 mod merge;
 mod nary;
 mod pairs;

@@ -12,6 +12,9 @@
 //!   makes it: the block's face on the plane reaches past the body's box on every side and its
 //!   other faces lie clear of it, so stage 1 pairs only that face with the body's. A cell in
 //!   the block is behind the plane, one out of it in front: the sides are read off the cells.
+//! - **A NURBS or procedural surface** is the sheet of its whole domain (the `iso_tool`
+//!   module), split by as a sheet is with its one face naming the sides: like the pin's sheet
+//!   on the tool's domain, a tool that ends inside the body does not divide it.
 //! - **A sheet** has no material, so its cells do not tell its sides apart. Its faces are
 //!   turned to agree with the face `facing` across the edges two of them share, and each wall
 //!   piece's region on its front side is in front of the sheet where its sheet face agrees
@@ -36,7 +39,7 @@ use crate::cells::{Faces, Labels, Membership, Rule};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::Operands;
 use crate::given::Incidences;
-use crate::{quadric, section};
+use crate::{iso_tool, quadric, section};
 
 /// What a body is cut by.
 #[derive(Debug, Clone, Copy)]
@@ -132,8 +135,10 @@ pub enum SplitRefusal {
 #[non_exhaustive]
 pub enum SplitUnsupported {
     /// The cutting surface is not one the call takes (its kind given): [`split`] and
-    /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere or ring torus,
-    /// so a horn torus, a NURBS or a procedural surface answers this.
+    /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere, ring torus,
+    /// NURBS or procedural surface, so a horn torus answers this, and so does a procedural
+    /// surface whose domain has no end in a direction or a NURBS or procedural surface whose
+    /// whole domain's boundary meets itself other than as a closed surface's.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
     /// computed yet: neither tool face is a plane met by the other cut's line, circle or
@@ -172,8 +177,8 @@ const fn defect() -> BooleanError {
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): a body that is not solids, a tool
 ///   sheet that is not a sheet or lacks `facing`, a sheet that cannot be turned to agree
 ///   with `facing` where it cuts, or that does not divide the body.
-/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a plane,
-///   cylinder, cone, sphere or ring torus (a horn torus, a NURBS or a procedural surface).
+/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a horn torus, or a NURBS or
+///   procedural surface whose sheet is not written ([`SplitUnsupported::Surface`]).
 /// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than
 ///   `cx.doc`'s.
 /// - As [`combine`](crate::combine) otherwise: NURBS faces, pairs with no closed form, the
@@ -184,6 +189,7 @@ pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, Boo
     match *tool {
         Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
         Tool::Surface(by) if quadric::takes(by) => by_quadric(body, by, cx),
+        Tool::Surface(by) if iso_tool::takes(by) => by_surface_sheet(body, by, cx),
         Tool::Surface(other) => Err(BooleanError::Unsupported(BooleanUnsupported::Split(
             SplitUnsupported::Surface(SurfaceKind::of(other)),
         ))),
@@ -254,6 +260,15 @@ fn by_quadric(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, Boole
     let outward = quadric::outward(by).ok_or_else(defect)?;
     let block = quadric::solid(body, by, *cx.doc)?.ok_or_else(defect)?;
     by_block(body, &block, outward, cx)
+}
+
+/// The split by a NURBS or procedural surface: the sheet of its whole domain
+/// ([`iso_tool::sheet`]), its one face naming the sides, so its front is the side the
+/// surface's normal points to. A tool that ends inside the body does not divide it, as the
+/// pin's sheet on the tool's domain does not (`O/split.rs:423`).
+fn by_surface_sheet(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+    let (sheet, facing) = iso_tool::sheet(by, *cx.doc)?.ok_or_else(defect)?;
+    by_sheet(body, &sheet, facing, cx)
 }
 
 /// The split by `block`, a solid whose faces clear of the body's box are not met: the body's

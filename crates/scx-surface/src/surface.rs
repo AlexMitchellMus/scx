@@ -562,6 +562,33 @@ impl Surface {
         }
         Ok(out)
     }
+
+    /// A foot of `p` on the surface near `start`, the foot of a nearby point: on a NURBS
+    /// surface found by Newton from `start` alone, the global search ([`Self::invert`]) run
+    /// only where that finds none, as [`Self::distances_along`] does; on any other kind the
+    /// nearest point, as [`Self::invert`].
+    /// Newton can settle on a farther foot than the nearest, the one that continues `start`'s:
+    /// for a caller following a point along the surface (a march), not for one that needs the
+    /// nearest.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    #[inline]
+    pub fn foot_near(
+        &self,
+        p: Point3,
+        start: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Point2, SurfaceError> {
+        if let Self::Nurbs(n) = self
+            && let Some((uv, _)) = nurbs_invert::local_foot(n, p, start, budget, stop)?
+        {
+            return Ok(uv);
+        }
+        Ok(self.invert(p, Some(start), None, budget, stop)?.foot().at)
+    }
 }
 
 /// How many points the `Nurbs` arm of [`Surface::eval_many`] passes at a time: its `uv`

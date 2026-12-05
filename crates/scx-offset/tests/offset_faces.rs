@@ -344,9 +344,39 @@ fn nurbs_cylinder() -> Surface {
     Surface::Nurbs(Arc::new(n))
 }
 
+/// The same cylinder with `u` and `v` exchanged: `u` along the axis, so the net is no
+/// revolution (`offset_revolved` reads `u` round the axis), and its normal points in.
+fn nurbs_cylinder_across() -> Surface {
+    let Surface::Nurbs(n) = nurbs_cylinder() else {
+        unreachable!()
+    };
+    Surface::Nurbs(Arc::new(n.swapped()))
+}
+
+/// A NURBS net read as a revolution offsets to the revolution of its offset meridian over its
+/// whole domain, on the source's `uv`: every point on the cylinder of radius 6, the source's
+/// point moved along its normal, past any face's box.
+#[test]
+fn a_nurbs_revolution_face_offsets_to_its_revolved_net_over_its_whole_domain() {
+    let s = nurbs_cylinder();
+    let Surface::Nurbs(n) = &s else { panic!() };
+    let dom = n.domain();
+    let made = face(&s, &Bound::Box(dom), &mut PlainCx::new().cx(&doc())).unwrap();
+    let off = one(&made.body, made.faces, 1.0).unwrap();
+    assert_eq!(off.offset.route, Route::Revolved);
+    assert_eq!(off.offset.map, UvMap::IDENTITY);
+    assert!(matches!(off.offset.surface, Surface::Nurbs(_)));
+    for uv in grid(dom, 5) {
+        let q = off.offset.surface.point(uv);
+        close((q.x * q.x + q.y * q.y).sqrt(), 6.0, AIM);
+    }
+    moved_along_normal(&s, &off.offset, 1.0, &grid(dom, 6), AIM);
+}
+
 #[test]
 fn a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box() {
-    let s = nurbs_cylinder();
+    // The net that is no revolution, whose normal points in: -1 moves it out.
+    let s = nurbs_cylinder_across();
     let Surface::Nurbs(n) = &s else { panic!() };
     let dom = n.domain();
     // The face over the middle of the knot domain.
@@ -361,7 +391,7 @@ fn a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box() {
         ],
     );
     let made = face(&s, &Bound::Box(dom), &mut PlainCx::new().cx(&doc())).unwrap();
-    let off = one(&made.body, made.faces, 1.0).unwrap();
+    let off = one(&made.body, made.faces, -1.0).unwrap();
     assert_eq!(off.offset.route, Route::Defined);
     assert_eq!(off.offset.map, UvMap::IDENTITY);
     let Surface::Procedural(p) = &off.offset.surface else {
@@ -369,26 +399,26 @@ fn a_nurbs_face_offsets_to_its_definition_and_extends_past_its_box() {
     };
     assert!(matches!(p.definition(), Definition::Offset(_)));
     // Every offset point lies on the cylinder of radius 5 + 1 (the source's normal points
-    // out), above the source's point.
+    // in), outside the source's point.
     for uv in grid(dom, 5) {
         let q = off.offset.surface.point(uv);
         let r = (q.x * q.x + q.y * q.y).sqrt();
         close(r, 6.0, 1e-9);
     }
-    moved_along_normal(&s, &off.offset, 1.0, &grid(dom, 5), 1e-9);
+    moved_along_normal(&s, &off.offset, -1.0, &grid(dom, 5), 1e-9);
     // The same offset over a smaller box (the extension flags' fixed path): evaluated past
     // that box it is still the base moved along its normal, as the pin's
     // `offset_extension_from_base` asks.
     let small = offset_surface(
         &s,
-        mm(1.0),
+        mm(-1.0),
         Some(b),
         AIM,
         &mut Budget::new(50_000_000),
         &Stop::new(),
     )
     .unwrap();
-    moved_along_normal(&s, &small, 1.0, &grid(dom, 6), 1e-9);
+    moved_along_normal(&s, &small, -1.0, &grid(dom, 6), 1e-9);
 }
 
 fn g2() -> Section {

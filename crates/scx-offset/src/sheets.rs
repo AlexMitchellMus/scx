@@ -272,6 +272,9 @@ impl fmt::Display for OffsetSheetsError {
                          ({ended})"
                     ),
                     Rail::Fit(e) => write!(f, "an edge of a face: its image's fit: {e}"),
+                    Rail::OnNet => f.write_str(
+                        "an edge of a face: its image on the offset net has no certified fit",
+                    ),
                 },
             },
             Self::Pcurves { .. } => {
@@ -410,7 +413,8 @@ fn sheet_of(
         draft: Draft::new(),
         vertices: BTreeMap::new(),
         edges: BTreeMap::new(),
-        rails: matches!(route, Route::Defined | Route::Identity).then_some(aim),
+        rails: matches!(route, Route::Defined | Route::Identity | Route::Revolved).then_some(aim),
+        route,
         given: Vec::new(),
     };
     let shell = sheet.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
@@ -441,17 +445,13 @@ fn sheet_of(
     let records = if route == Route::Unmoved {
         copied
     } else {
-        let written = if sheet.rails.is_some() {
-            // A procedural offset: every curve edge's use takes its rail's pcurve and record.
-            sheet
-                .draft
-                .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop)
-                .map(|(records, _)| records)
-        } else if route == Route::Revolved {
-            // A fitted meridian's revolution: an edge on it is in no closed form.
-            let fitted = sheet
-                .draft
-                .fitted_loops(&surface, &loops, &[], &doc, budget, stop);
+        let written = if route == Route::Revolved {
+            // A fitted meridian's revolution: a fitted edge's use takes its image's pcurve and
+            // record; a closed-form image's use is fitted onto the surface.
+            let fitted =
+                sheet
+                    .draft
+                    .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop);
             if let Ok((_, fits)) = &fitted
                 && fits.iter().any(|f| f.raise.is_some())
             {
@@ -461,6 +461,12 @@ fn sheet_of(
                 });
             }
             fitted.map(|(records, _)| records)
+        } else if sheet.rails.is_some() {
+            // A procedural offset: every curve edge's use takes its rail's pcurve and record.
+            sheet
+                .draft
+                .fitted_loops(&surface, &loops, &sheet.given, &doc, budget, stop)
+                .map(|(records, _)| records)
         } else {
             sheet.draft.exact_loops(&surface, &loops, &doc)
         };
@@ -486,8 +492,11 @@ struct Sheet<'b> {
     draft: Draft,
     vertices: BTreeMap<VertexId, VertexId>,
     edges: BTreeMap<EdgeId, EdgeId>,
-    /// On a procedural offset, the aim its edges' images are fitted to ([`rail`]).
+    /// On a procedural offset or a fitted revolution, the aim its edges' images are fitted
+    /// to ([`rail`]).
     rails: Option<f64>,
+    /// The route that made the offset surface.
+    route: Route,
     /// On a procedural offset, each curve edge's use with its pcurve under the uv map.
     given: Vec<Given>,
 }
@@ -542,8 +551,9 @@ impl Sheet<'_> {
                 let v = self.vertex(geom.ends[0], at)?;
                 EdgeGeom::new(EdgeShape::Collapsed, [v, v])
             }
-            (EdgeShape::Curve { interval, .. }, UseGeom::Pcurve { curve: pc, .. })
-                if let Some(aim) = self.rails =>
+            (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. })
+                if let Some(aim) = self.rails
+                    && fitted_on(self.route, curve) =>
             {
                 let fit = rail::image(
                     &made.offset.surface,
@@ -574,7 +584,7 @@ impl Sheet<'_> {
                     sense: u.sense,
                     pcurve: fit.pcurve,
                     interval: *interval,
-                    bound: Some(fit.recorded),
+                    bound: fit.recorded,
                 });
                 self.edges.insert(u.edge, id);
                 return Ok(id);
@@ -629,7 +639,9 @@ impl Sheet<'_> {
         u: &EdgeUse,
         edge: EdgeId,
     ) -> Result<(), OffsetSheetsError> {
-        if self.rails.is_none() {
+        // Only an edge whose first use took a fitted image ([`fitted_on`]) gives its second
+        // use a pcurve.
+        if self.rails.is_none() || !self.given.iter().any(|g| g.edge == edge) {
             return Ok(());
         }
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
@@ -662,6 +674,18 @@ impl Sheet<'_> {
             return Ok(image);
         }
         Ok(self.body.vertex(v).ok_or_else(absent)?.record().point)
+    }
+}
+
+/// Whether an edge on `curve` takes the fitted image of its pcurve ([`rail::image`]) on an
+/// offset made by `route`: every curve on a procedural offset (`Defined`, `Identity`); on a
+/// fitted revolution (`Revolved`) every curve but a line or circle, whose image is in closed
+/// form or refused by name ([`certified_image`]). Decided by the curve's kind, before any fit.
+fn fitted_on(route: Route, curve: &Curve) -> bool {
+    match route {
+        Route::Defined | Route::Identity => true,
+        Route::Revolved => !matches!(curve, Curve::Line(_) | Curve::Circle(_)),
+        _ => false,
     }
 }
 
