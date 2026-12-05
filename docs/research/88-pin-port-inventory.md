@@ -31016,3 +31016,47 @@ No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see
 - **Ledger.** `closed_boundary` ported; `collar::segments` and `motorcycle::traces` replaced.
 
 Sampled: none. Solidcore bugs: none.
+
+### blend-feet port slice 31 as built (12-05): the foot blend's certified chord and arc nets (FB-b, `feet_series`, `chord_net`, `arc_net`)
+
+**Before.** The foot blend's crown net was interpolated through the stations' rows and checked at the midpoints between them, the stations doubled until it held to 0.01 mm; the net and the toes' curves were recorded sampled, owed `FootNet`. The pin certifies them: each foot's series to order 4 over each proved piece of the joint (`feet_series`, `foot_series_over`), and a cubic Hermite net through the stations whose distance from the true section is bounded from those series (`chord_net`, `arc_net`).
+
+**Built.**
+- `scx_weld::foot::proof::series`: `Joint::feet_series` cuts each side into pieces of an eighth of the smaller leg (`PIECE_OF_LEG`), proves each (`prove_piece`, halved up to `PROOF_HALVINGS`), and takes the foot's series over it (`foot_series_over`, a whole port on `scx_num::series`), hulled over the pieces. The supports' order-4 partials come from new `scx_surface::Patch::jet4` / `SurfaceEnclosure::jet4_over` (NURBS: the piece's partials; analytic kinds: their own evaluation in `BoxJet<5>`). These two are additions to scx-surface, in that crate's existing style.
+- `scx_weld::foot::net`: `Joint::chord_net` and `Joint::arc_net` (with `arc_rows_series`, `arc_rows_at`): the net through the stations, each a knot of multiplicity 3; the rates at each end read from the series over a sliver (`RATE_PIECE`); the bound `h⁴/16·|a₄|` plus the ends' offsets plus `h/3` times the rates' radii, plus `NET_ROUNDING`. `Chord::Net` (certified), `Chord::Over` (double the stations), `Chord::NotEnclosed` (the sampled net, as before).
+- `Joint::segment` uses the certified net where the segment has no shaped end and the joint is an edge's. The net's edges are recorded `Basis::Certified(CurveOnSurfaces, Taylor)` at the proved bound. A joint between faces keeps its sampled net, because it also owes `toes_on_bodies` and `prove_rise` (`FacesJoint`). Rungs off a plane stay sampled.
+- `sagitta_within` now proves each span's feet before it names the fit (the pin's `sagitta_that_fits`, `prove_within`). It already took the least over the spans.
+
+**Two changes from the pin, both more correct.**
+- `prove_piece` asks the toes to lie in the proved Krawczyk region, not in the root's box. That box is rounding wide, so on a rate's sliver (1e-7 of a span) toes solved to rounding missed it by 2e-15, although the one foot near them is proved. Rod case: the last span's sliver at a quarter turn.
+- The NURBS knots a piece's box may not cross are the interior ones. The pin also refuses the domain's end knots, so a bead along a whole edge of a NURBS face is never enclosed at its ends. Past an end the polynomial is the end span's own and smooth, and only the foot box's rounding reaches it.
+
+**Results changed.**
+- `bead::flat_faces_written_as_nurbs_get_the_bead_of_their_plane`, Flat, faces bent 1.5 times the approximation tolerance: the pin refuses (NotCertified, from the two points above), scx refused too, and it now builds. The net is certified (bound 1.0e-5), solid, and within 1e-4 of the plain bead's volume. Convex is still refused (ArcOnSupport).
+- `bead::obtuse_toe_is_built_by_the_foot`: its net is now certified, not sampled.
+- No build became a refusal.
+
+**Mapping.**
+- `feet_series`, `foot_series_over`, `ivl_norm`, `ivl_mid`, `chord_net`, `arc_net`, `arc_rows_series`, `arc_rows_at`: ported.
+- `section_bound`: replaced by `segment`'s bound on the record.
+- `prove_section`: not needed (a test accessor of the proof's counts).
+- `segment`: ported.
+- `whole_segment`: partial (sagitta_within per span is in `check`).
+- `prove_piece`: note updated.
+
+**Tests.** `scx-weld` `foot::net::tests` (pin `blend_bead_section.rs` 3213-3460):
+- `the_feet_series_in_a_corner_are_the_joint_s`;
+- `the_feet_series_round_a_rod_hold_their_closed_forms`: R 15, legs 6, the foot up the rod and the foot on the plate against their closed forms;
+- `the_crown_s_net_is_within_its_proved_bound`: corner and rod, sagitta 0, 1 and -0.5, the net at 41 x 5 points within its bound of the true section, sides and middle.
+
+`bead.rs` tests changed: `obtuse_toe_is_built_by_the_foot` (asserts a certified edge, was a sampled `FootNet` edge) and `flat_faces_written_as_nurbs_get_the_bead_of_their_plane` (the bent Flat case builds, see above). None removed.
+
+**Cost** (instructions:u, whole test, one core).
+- Against the pin:
+  - `a_bead_body_runs_round_a_tube_joint`: scx 5.10G, pin 15.63G (0.33x);
+  - `a_planar_and_a_curved_bead_in_one_call_are_each_built_as_alone`: 3.72G against 39.34G (0.09x);
+  - `flat_faces_…`: 6.46G against 0.71G, where the pin refuses the bent case that scx now builds.
+- Against main, the scx-weld bead and beads tests rise 1.08x in all (374.6G to 404.2G). The most is on curved beads, 1.1x to 2.2x, from the series per piece (`foot_series_over` on `scx_num::series`'s boxed interval storage) and up to 3 rounds of stations (4, 7, 13 per quarter of a rod).
+- Corpora: `case-cost` 5adff2590 against efa374c7b, 980 cases, 4817.5 against 4812.3 Ginstr (0.999), no case over threshold.
+
+**Sampled.** No new site; `FootNet` shrinks to the rungs off planes and the nets left uncertified (shaped ends, series not enclosed). **Solidcore bugs.** None (the two changes above are pin limits, not wrong answers).
