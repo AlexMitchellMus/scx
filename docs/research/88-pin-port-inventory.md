@@ -34080,6 +34080,18 @@ sampled: none. solidcore bugs: none.
 - **scx:** 2.3230229247, 8.9e-9 from the oracle. The test now asserts it against both truths, within the walls' read bound times the part's area (1e-5 x 15; the area is 14.75) plus each truth's bound. The test takes 1.6 s.
 - Tests: `the_coil_unites_with_a_leaning_rod` tightened; none removed. No ledger keys (test-only). Sampled: none. Solidcore bugs: none (the pin is within its wall tolerance of the truth).
 
+## blend-session5 port slice 1 as built (2026-12-05): a straight NURBS edge rolls on its rim; cylinder and cone weld supports keep their own enclosures
+
+**Mapping.**
+- `fillet_executive::session::tangent_rollover::edge_is_curved` -> replaced by `scx_blend::on_edge::straight`. The pin samples an edge against its chord (nine points, the body's tolerance) to send a lone round's straight edge to the sharp-far-edge path and a curved one to its sections. scx's edge roll (`on_edge::touch`) matched only `Curve::Line` (and `Curve::Circle`, which the pin leaves to its sections), so a straight edge written as a degree-1 NURBS curve, as the pin's recorded bodies write them, was never taken. Now the spine, the strip's side edges and the far edge are each read as a line where `flat::line_of` (`Curve::line_within`) proves them within the approximation tolerance of one: the control points within it of the chord and running one way, so by the strong convex hull the curve is too. No sampling. An edge not proved straight is left to the routed path, as the pin leaves a curved edge to its sections. A NURBS spine is read as the line through its start with a unit direction over `[0, length]`.
+- `foot_blend::ProofSupport::of` -> ported (the cylinder and cone remainder settled, no code). The ledger's open item was a form route for a cylinder or a cone, on the reasoning that their own enclosures take `cos u` and `sin u` apart. Measured, it is the other way round. Over boxes of a thousandth of a turn by 0.01 in `v`, inside the form's `v` range and past it, the own enclosure's `v` partial is exact to rounding (width 1.3e-15 against the form's 2e-4 to 3e-3), and its `u` partial is narrower (0.0103 to 0.0173 against 0.0131 to 0.0396). The point's widths are about equal. So the pin's route would only widen the proof's boxes. Both are sound enclosures, so nothing differs in what is proved true. The `nurbs_form` doc now gives this reason.
+
+**Tests.**
+- `overflow.rs` `a_round_taller_than_its_wall_rolls_on_the_rim_with_its_straight_edges_as_nurbs`: the step of `a_concave_round_taller_than_its_wall_rolls_on_the_wall_s_sharp_rim` with every straight edge a degree-1 NURBS curve over an interval that is not its length. It rolls on the rim with the line edges' volume, faces and vertices.
+- `foot/proof.rs` `a_cylinders_and_a_cones_own_enclosures_are_no_wider_than_their_form`: the form encloses the true point and partials inside and past its range, and the own enclosure's partials are no wider.
+- Pin tests: the pin has no test of `edge_is_curved` alone (it is reached through the roll-over tests already ported in `overflow.rs`); `ProofSupport::of` is reached through the pin's root-box test, already covered by scx's own proof tests. Removed: none.
+
+sampled: none. Solidcore bugs: none.
 ## STEP assembly port slice 6 as built (12-05): slit arcs, ledger notes
 
 Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledger only: no code changes.
