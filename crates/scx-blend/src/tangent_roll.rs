@@ -25,6 +25,15 @@
 //! As the pin does, the section is solved at the edge's ends and [`SAMPLES`] - 1 points
 //! between, and a side rolls over the whole length only where the contact is off its face at
 //! every one ([`off_all_along`], the pin's `sides_wholly_off`; sampled, [`ROLL_BASIS`]).
+//! Where the two faces are prismatic along the edge (two planes, a plane and a cylinder on
+//! an axis it holds, two cylinders on parallel axes) every section is the middle's moved
+//! along the edge, and the pin decides from that one section in closed form
+//! (`tangent_rollover_supports`); here that is a proof ([`prismatic_off`]): the contact's
+//! foot runs one straight segment in the face's uv, whose boxes are proved outside the
+//! face's region, so the side is not sampled. The pin keeps its closed form to a lone round
+//! and to a round no other round meets (`round_apart`), since there it also skips the
+//! rolled rail's proof after the trace; scx proves every rolled rail on the face beyond as
+//! it is traced, so the closed form serves every round.
 //! These sections are the proposal; the certified trace on `B` and its leaves are the proof
 //! of the rail on `B`. A side off its face
 //! only part way along (row `PF1157`) is not rolled here: the trace starts where its feet
@@ -76,6 +85,9 @@ pub(crate) struct RolledOver {
 pub(crate) struct Decided {
     pub(crate) rolled: Vec<RolledOver>,
     pub(crate) folded: Vec<RolledOver>,
+    /// The sides of `rolled` decided from the pin's sections ([`ROLL_BASIS`], sampled); the
+    /// rest were proved off their face all along in closed form ([`prismatic_off`]).
+    pub(crate) sampled: Vec<RolledOver>,
 }
 
 /// The sides of edge `e`, rounded at `size`, that roll over (module docs); none where neither
@@ -227,8 +239,21 @@ pub(crate) fn decide(
         // crosses `T` (`trace::rolls_across`, the roll-on pieces: the pin's recovery). A face
         // beyond that cannot carry the ball is folded either way (row `PF1143`: the round is
         // refused past its fit).
-        if off_all_along(body, e, size, section, tolerance, *f, budget, stop)? {
+        // a prismatic pair proves it in closed form (the pin's lone-straight closed form,
+        // `tangent_rollover_supports`); elsewhere the pin's sections decide it, sampled
+        let (off, sampled) =
+            match prismatic_off(body, e, &contact, k, face, tolerance, budget, stop)? {
+                Some(off) => (off, false),
+                None => (
+                    off_all_along(body, e, size, section, tolerance, *f, budget, stop)?,
+                    true,
+                ),
+            };
+        if off {
             out.rolled.push(side);
+            if sampled {
+                out.sampled.push(side);
+            }
         }
     }
     Ok(out)
@@ -238,8 +263,9 @@ pub(crate) fn decide(
 /// solved at each cut, the edge's ends among them: the pin's `SAMPLES`.
 const SAMPLES: u32 = 16;
 
-/// The basis of [`off_all_along`]'s answer: the pin's sections at the cuts of [`SAMPLES`],
-/// which a contact back on the face between two cuts escapes. Such a side is then traced on
+/// The basis of [`off_all_along`]'s answer (a side [`prismatic_off`] does not decide): the
+/// pin's sections at the cuts of [`SAMPLES`], which a contact back on the face between two
+/// cuts escapes. Such a side is then traced on
 /// the face beyond where it leaves it, and the leaves refuse it: a wrong answer is a
 /// refusal, never a wrong body.
 pub const ROLL_BASIS: Basis = Basis::Sampled {
@@ -301,6 +327,138 @@ fn off_all_along(
         return Err(read_err(cause));
     }
     Ok(off)
+}
+
+/// Whether the ball's contact on face `face`'s surface (foot `k` of `contact`, the section
+/// at the middle of edge `e`) lies off `face` along the whole edge, proved in closed form
+/// where the two faces' surfaces are prismatic along one direction `g`
+/// ([`prismatic_direction`]): two planes, a plane and a cylinder whose axis it holds, or two
+/// cylinders on parallel axes. The section is then the same at every point of the edge, so
+/// the contact at each is the middle's moved along `g` (the pin's lone-straight closed form,
+/// `tangent_rollover_supports`, whose one section decides the whole edge). Its foot runs a
+/// straight segment in the face's uv ([`uv_rate`]: the plane's and the cylinder's `uv` are
+/// both lengths), from the section through one end of the edge to the section through the
+/// other. Covered by boxes grown by the station's certified bound and the resolution, each
+/// is proved against the face's region ([`crate::trace::cell_on`]): `Some(true)` where every
+/// box is outside, `Some(false)` where one is inside (the ball touches the face there).
+/// A box near the boundary is halved, down to the spacing of the pin's [`SAMPLES`]
+/// sections; past that, or for another pair or an edge not along `g`, `None`: the sections
+/// decide ([`off_all_along`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)] // `decide`'s reads, the contact and the face
+fn prismatic_off(
+    body: &Brep,
+    e: EdgeId,
+    contact: &crate::trace::Contact,
+    k: usize,
+    face: scx_brep::Face<'_>,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, PlanError> {
+    let [a, b] = contact
+        .faces
+        .map(|f| body.face(f).map(scx_brep::Face::surface));
+    let Some(g) = a.zip(b).and_then(|(a, b)| prismatic_direction(a, b)) else {
+        return Ok(None);
+    };
+    let (Some(edge), Some(w), Some(&uv)) = (
+        body.edge(e),
+        uv_rate(face.surface(), g),
+        contact.station.uv().get(k),
+    ) else {
+        return Ok(None);
+    };
+    let ends = [edge.start().point(), edge.end().point()];
+    let res = tolerance.mm();
+    // the edge runs along `g`: its ends lie within the resolution of one line along `g`
+    let [p0, p1] = ends;
+    if (p1 - p0).cross(g).length() > res {
+        return Ok(None);
+    }
+    let centre = contact.station.centre();
+    let [t0, t1] = ends.map(|p| (p - centre).dot(g));
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let shortest = (hi - lo) / f64::from(SAMPLES);
+    if shortest.is_nan() || shortest <= 0.0 {
+        return Ok(None);
+    }
+    let grow = contact.station.bound() + res;
+    let mut pieces = vec![(lo, hi)];
+    while let Some((s, t)) = pieces.pop() {
+        budget.charge(1)?;
+        stop.check()?;
+        let (p, q) = (uv + w * s, uv + w * t);
+        let Some(cell) = Extent2d::from_bounds(
+            p.x.min(q.x) - grow,
+            p.y.min(q.y) - grow,
+            p.x.max(q.x) + grow,
+            p.y.max(q.y) + grow,
+        ) else {
+            return Ok(None);
+        };
+        match crate::trace::cell_on(face, cell) {
+            UvSide::Outside => {}
+            UvSide::Inside => return Ok(Some(false)),
+            UvSide::Near => {
+                if t - s <= shortest {
+                    return Ok(None);
+                }
+                let m = 0.5 * (s + t);
+                pieces.push((s, m));
+                pieces.push((m, t));
+            }
+        }
+    }
+    Ok(Some(true))
+}
+
+/// The direction surfaces `a` and `b` are both prismatic along, unit: the planes' meeting
+/// for two planes, the axis for a plane holding a cylinder's axis direction or for two
+/// cylinders on parallel axes. Parallel within rounding: the sine of the angle, or the
+/// plane normal's component along the axis, at most four ulps of one ([`ROUNDING`]).
+/// `None` for any other pair.
+pub(crate) fn prismatic_direction(a: &Surface, b: &Surface) -> Option<Vec3> {
+    let axis = |c: &scx_surface::Cylinder| -> Vec3 { *c.frame().z() };
+    match (a, b) {
+        (Surface::Plane(p), Surface::Plane(q)) => {
+            Some(*(*p.frame().z()).cross(*q.frame().z()).normalized()?)
+        }
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            let g = axis(c);
+            (p.frame().z().dot(g).abs() <= ROUNDING).then_some(g)
+        }
+        (Surface::Cylinder(c), Surface::Cylinder(d)) => {
+            let g = axis(c);
+            (g.cross(axis(d)).length() <= ROUNDING).then_some(g)
+        }
+        _ => None,
+    }
+}
+
+/// Four ulps of one: how far from parallel two unit directions read from their frames may be
+/// and still be the same direction ([`prismatic_direction`]).
+const ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// How the `uv` of a point of `surface` moves as the point moves a unit along `g`, where
+/// that is the same everywhere: a plane holding `g` (its frame's axes dotted with `g`), or a
+/// cylinder along `g` (no turn, the axis's own sense along `g`). `None` for another surface.
+fn uv_rate(surface: &Surface, g: Vec3) -> Option<scx_num::vector2d::Vec2> {
+    match surface {
+        Surface::Plane(p) => {
+            let f = p.frame();
+            (f.z().dot(g).abs() <= ROUNDING)
+                .then(|| scx_num::vector2d::Vec2::new(f.x().dot(g), f.y().dot(g)))
+        }
+        Surface::Cylinder(c) => {
+            let z = *c.frame().z() * c.sense().sign();
+            (z.cross(g).length() <= ROUNDING).then(|| scx_num::vector2d::Vec2::new(0.0, z.dot(g)))
+        }
+        _ => None,
+    }
 }
 
 /// Both directions read from above a knot line.
@@ -497,6 +655,123 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
     use scx_surface::Cylinder;
+
+    use crate::{BlendAsk, blend};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Document, EdgeShape};
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    const L: f64 = 10.0;
+
+    /// The prism of `profile` (counter-clockwise in `xy`) from `z = 0` to `L`.
+    fn prism(profile: &[[f64; 2]]) -> Brep {
+        let doc = Document::default();
+        let n = profile.len();
+        let segs = (0..n)
+            .map(|i| {
+                let (a, b) = (profile[i], profile[(i + 1) % n]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        made::extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(L)),
+            &doc,
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The edge whose curve passes nearest `(x, y, L/2)` at its middle.
+    fn edge_at(body: &Brep, x: f64, y: f64) -> EdgeId {
+        let q = Point3::new(x, y, L / 2.0);
+        body.edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    Some(((curve.point(interval.mid()) - q).length(), e.id()))
+                }
+                EdgeShape::Collapsed => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(d, _)| *d < 1e-6)
+            .unwrap()
+            .1
+    }
+
+    fn round(body: &Brep, e: EdgeId, r: f64) -> Brep {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        }];
+        blend(body, &asks, &mut cx).unwrap().done.body
+    }
+
+    fn decided(body: &Brep, e: EdgeId, r: f64) -> Decided {
+        decide(
+            body,
+            e,
+            &Size::Radius(Length::from_mm(r)),
+            Section::Circle,
+            body.resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// The pin's lone-straight closed form (`tangent_rollover_supports`), here a proof: the
+    /// L step below a wall at `x = 0`, its strip 3 wide, the strip's rim at `(3, 0)` rounded 2,
+    /// then the wall's foot rounded `r`. The two faces of the foot are planes, so every
+    /// section is the same and the side rolls onto the rim's cylinder from one segment's
+    /// proof, not the sections (no sampled side); within the strip (`r = 0.8`) it does not
+    /// roll, also without the sections' answer being needed.
+    #[test]
+    fn a_roll_between_two_planes_is_proved_in_closed_form() {
+        let body = prism(&[
+            [-10.0, -5.0],
+            [3.0, -5.0],
+            [3.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 10.0],
+            [-10.0, 10.0],
+        ]);
+        let rim = round(&body, edge_at(&body, 3.0, 0.0), 2.0);
+        let foot = edge_at(&rim, 0.0, 0.0);
+        for r in [1.1, 1.5, 3.0] {
+            let d = decided(&rim, foot, r);
+            assert_eq!(d.rolled.len(), 1, "r {r}: {d:?}");
+            assert!(d.sampled.is_empty(), "r {r}: {d:?}");
+        }
+        let d = decided(&rim, foot, 0.8);
+        assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
+    }
+
+    /// The uv of a plane and of a cylinder move straight along a direction the surface is
+    /// prismatic along, at unit speed (both `uv` are lengths), and the cylinder's `v` follows
+    /// its sense; a direction across either is not one.
+    #[test]
+    fn uv_moves_straight_along_a_prismatic_surface() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let plane: Surface = scx_surface::Plane::new(Frame::WORLD).into();
+        let w = uv_rate(&plane, Vec3::new(0.6, 0.8, 0.0)).unwrap();
+        assert!((w.x - 0.6).abs() < 1e-15 && (w.y - 0.8).abs() < 1e-15);
+        assert!(uv_rate(&plane, z).is_none());
+        for (sense, v) in [(Sense::Forward, 1.0), (Sense::Reversed, -1.0)] {
+            let cyl: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), sense)
+                .unwrap()
+                .into();
+            let w = uv_rate(&cyl, z).unwrap();
+            assert!(w.x == 0.0 && w.y == v, "{sense:?}: {w:?}");
+            assert!(uv_rate(&cyl, Vec3::new(1.0, 0.0, 0.0)).is_none());
+        }
+    }
 
     /// PF1118: a cylinder of radius 18 over a whole turn of its arc-length `u`, centred on its
     /// seam (as a boss's face is), and over one quarter arc. Its offset outward by 26 never

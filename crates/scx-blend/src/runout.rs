@@ -391,8 +391,13 @@ pub(crate) fn crossing(
     }
     // a side nearest the edge where the scan starts, short of the rail's other end: the
     // crossing lies further inside the vertex than the trace ran past it (an end face slanted
-    // back over the run), the first one met going back from there toward that end
-    if hi.is_none() && near.0 == 0 && start != inner {
+    // back over the run), the first one met going back from there toward that end. So too
+    // for a rail traced on its support continued past its face (row PF1160, [`Run::past`]),
+    // wherever its side is nearest: it ran on past where it left its face across `e_k`, the
+    // crossing the trace did not stop at (a cap rail past a cusp's plane, its side falling
+    // back toward the plane as the round turns past the cusp)
+    let past = run.past().get(k).copied().unwrap_or(false);
+    if hi.is_none() && (near.0 == 0 || past) && start != inner {
         lo = first;
         for i in 1..=SCAN {
             let t = start + (inner - start) * (i as f64 / SCAN as f64);
@@ -476,6 +481,16 @@ pub(crate) fn crossing(
                     budget,
                     stop,
                 );
+            } else if run.past().contains(&true)
+                && foot.distance <= reach
+                && tangent_seam(body, ek.id(), v, budget, stop)?
+            {
+                // row PF1160: a rail of a run traced past a face ([`Run::past`]), on a
+                // tangent seam's own curve continued past the vertex (the pin's
+                // `run_tangent_seam_on_in_its_surface`), where the end face only touches
+                // the support: the rail ends past the end face, whose cut runs on its surface
+                // beyond the face to the touching point (row TB16's extended cut)
+                return Ok((t, true));
             } else {
                 (foot.distance, None)
             }
@@ -492,6 +507,22 @@ pub(crate) fn crossing(
         // away from the rail, and the end is capped past the vertex there
         None if touches => Err(Missed::Crest(t)),
         _ => Err(Missed::NoCrossing),
+    }
+}
+
+/// Whether side edge `x`'s faces meet tangentially at `v` ([`crate::corner::tangent_at`]).
+fn tangent_seam(
+    body: &Brep,
+    x: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    match crate::corner::tangent_at(body, x, v, budget, stop) {
+        Ok(t) => Ok(t),
+        Err(TraceError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Ok(false),
     }
 }
 

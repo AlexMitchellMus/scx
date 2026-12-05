@@ -2714,8 +2714,10 @@ fn section_spoke(
             Point2::new(a.x.min(b.x), a.y.min(b.y)),
             Point2::new(a.x.max(b.x), a.y.max(b.y)),
         );
-        let pad =
-            scx_num::vector2d::Vec2::new(grow * (hi.x - lo.x) + 1e-6, grow * (hi.y - lo.y) + 1e-6);
+        // as wide across as along (row PF1160): a section between two points of nearly one
+        // parameter line bows off that line, out of a box as thin as the points span there
+        let wide = grow * (hi.x - lo.x).max(hi.y - lo.y) + 1e-6;
+        let pad = scx_num::vector2d::Vec2::new(wide, wide);
         scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
     };
     let se = boxed(uv_s, 0.25)?;
