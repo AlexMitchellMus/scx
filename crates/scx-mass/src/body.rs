@@ -79,7 +79,7 @@ pub fn volume(
 ) -> Result<Estimate, MassError> {
     let about = body_reference(body, None)?;
     let mut meter = Meter::new(budget, stop);
-    let (mut value, mut error) = (Sum::default(), 0.0);
+    let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
     let mut shells = Shells::default();
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -91,12 +91,14 @@ pub fn volume(
         shift(Set::Volume, r.reference - about, &mut r.value, &mut r.error);
         value.add(sign * r.value[1]);
         error += r.error[1];
+        owed = owed.or(r.owed);
         shells.add(f, r.value[1], r.error[1]);
     }
     shells.check(body, scratch, budget, stop)?;
     Ok(Estimate {
         value: value.value(),
         error: error + value.bound(),
+        owed,
     })
 }
 
@@ -113,15 +115,17 @@ pub fn area(
     stop: &Stop,
 ) -> Result<Estimate, MassError> {
     let mut meter = Meter::new(budget, stop);
-    let (mut value, mut error) = (Sum::default(), 0.0);
+    let (mut value, mut error, mut owed) = (Sum::default(), 0.0, None);
     for f in body.faces().filter(|&f| counts_in_area(f)) {
         let r = memo::integrate(f, Set::Area, accuracy.get(), scratch, &mut meter)?;
         value.add(r.value[0]);
         error += r.error[0];
+        owed = owed.or(r.owed);
     }
     Ok(Estimate {
         value: value.value(),
         error: error + value.bound(),
+        owed,
     })
 }
 
@@ -142,6 +146,7 @@ pub fn face_area(
     Ok(Estimate {
         value: r.value[0],
         error: r.error[0],
+        owed: r.owed,
     })
 }
 
@@ -169,6 +174,7 @@ pub fn mass(
     let mut sums = [Sum::default(); MAX_COMPONENTS];
     let mut sum_err = [0.0; MAX_COMPONENTS];
     let mut shells = Shells::default();
+    let mut owed = None;
     let vi = monomial([0, 0, 1]);
     for f in body.faces() {
         let sign = volume_sign(f);
@@ -181,6 +187,7 @@ pub fn mass(
         }
         let mut r = memo::integrate(f, Set::Full, spec.accuracy.get(), scratch, &mut meter)?;
         shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+        owed = owed.or(r.owed);
         if sign != 0.0 {
             let at = |a: &[f64; MAX_COMPONENTS]| a.get(vi).copied().unwrap_or(0.0);
             shells.add(f, at(&r.value), at(&r.error));
@@ -252,5 +259,6 @@ pub fn mass(
             area: sum_err[0],
             area_first: Vec3::new(sum_err[1], sum_err[2], sum_err[3]),
         },
+        owed,
     })
 }
