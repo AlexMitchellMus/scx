@@ -60,7 +60,10 @@
 //! is the feet's distance there, so its ball is bisected on that distance ([`wall_width`]), not
 //! read off the wedge at the edge. On two walls the ball lies `R -+ r` from each axis, where
 //! the two circles meet nearest the edge inside its wedge, and both of `W`'s sides are arcs
-//! ([`two_walls`]). Cones, spheres and tori stay refused ([`RollWhy::NotPlane`]).
+//! ([`two_walls`]). About a circular edge's axis a sphere or torus is a wall in every plane
+//! through the axis (the sphere's great circle, the torus's tube; [`meridian`]), the section
+//! turned with the edge, its side on the wall an arc. A cone along a straight edge stays
+//! refused ([`RollWhy::NotPlane`]).
 //!
 //! **Turned (row `BL36e`).** A circular edge between faces coaxial with it (planes square
 //! to its axis, coaxial cylinders and cones) has the same section in every plane through
@@ -1100,11 +1103,17 @@ fn section(
                     _ => None,
                 },
             },
-            Some(t) => body
-                .face(f)
-                .map(scx_brep::Face::surface)
-                .filter(|s| about_axis(&t, s, tol))
-                .cloned(),
+            // or a sphere or torus about the axis: a wall in every plane through it
+            Some(t) => match body.face(f).map(scx_brep::Face::surface) {
+                Some(s) if about_axis(&t, s, tol) => Some(s.clone()),
+                Some(s) if matches!(ask.section, Section::Circle | Section::Chord) => {
+                    meridian(&t, s, start, tol).and_then(|(centre, radius)| {
+                        *walls.get_mut(k)? = Some(Wall { k, centre, radius });
+                        Some(s.clone())
+                    })
+                }
+                _ => None,
+            },
         };
         let Some(s) = s else {
             return Ok(Err(RollWhy::NotPlane { face: f }));
@@ -1397,12 +1406,7 @@ pub(crate) fn moved(before: &Brep, after: &Brep, face: FaceId, tol: f64) -> bool
 }
 
 fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
-    let on_axis = |f: &Frame| {
-        let z: Vec3 = f.z().into();
-        let off = f.origin() - t.centre;
-        let across = off - t.axis * off.dot(t.axis);
-        z.cross(t.axis).length() <= 1e-9 && across.length() <= tol
-    };
+    let on_axis = |f: &Frame| on_axis(t, f, tol);
     match s {
         Surface::Plane(p) => {
             let z: Vec3 = p.frame().z().into();
@@ -1412,6 +1416,37 @@ fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
         Surface::Cone(c) => on_axis(c.frame()),
         _ => false,
     }
+}
+
+/// Whether `f`'s z axis is `t`'s axis, within `tol` across it.
+fn on_axis(t: &Turned, f: &Frame, tol: f64) -> bool {
+    let z: Vec3 = f.z().into();
+    let off = f.origin() - t.centre;
+    let across = off - t.axis * off.dot(t.axis);
+    z.cross(t.axis).length() <= 1e-9 && across.length() <= tol
+}
+
+/// A sphere or torus `s` about `t`'s axis as a [`Wall`] of the circular edge starting at
+/// `start`: in the plane through the axis there it is one circle through the edge (the
+/// sphere's great circle, the torus's tube on the edge's side of the axis), the same in every
+/// such plane, so the section is still one, turned with the edge. The vector from `start` to
+/// that circle's centre, and its radius; `None` for another surface or one not through the
+/// edge within `tol`.
+fn meridian(t: &Turned, s: &Surface, start: Point3, tol: f64) -> Option<(Vec3, f64)> {
+    let (o, radius) = match s {
+        Surface::Sphere(sp) if on_axis(t, sp.frame(), tol) => {
+            (sp.frame().origin(), sp.radius().mm())
+        }
+        Surface::Torus(to) if on_axis(t, to.frame(), tol) => {
+            let o = to.frame().origin();
+            let w = start - o;
+            let out = unit(w - t.axis * w.dot(t.axis))?;
+            (o + out * to.major().mm(), to.minor().mm())
+        }
+        _ => return None,
+    };
+    let centre = o - start;
+    ((centre.length() - radius).abs() <= tol).then_some((centre, radius))
 }
 
 /// The rail through `foot` (from the edge's start, square to it): the edge's copy moved by
@@ -2779,7 +2814,22 @@ fn turned_region(
         }
         None => Segment::line(a, b),
     };
-    let segs = vec![Segment::line(p, a), mid, Segment::line(b, p)];
+    // each side from the edge to a foot: a line on a plane, cylinder or cone, the short arc
+    // on a sphere or torus
+    let side = |k: usize, from: Point2, to: Point2| match r.walls.get(k).copied().flatten() {
+        Some(wl) => {
+            let c2 = local(w + wl.centre);
+            let (u, v) = (from - c2, to - c2);
+            let sense = if u.x * v.y - u.y * v.x > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Segment::arc(c2, from, to, sense)
+        }
+        None => Segment::line(from, to),
+    };
+    let segs = vec![side(0, p, a), mid, side(1, b, p)];
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     let turn = if t.whole {

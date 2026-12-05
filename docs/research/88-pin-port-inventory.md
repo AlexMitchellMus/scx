@@ -33290,3 +33290,23 @@ The pin's `round_jets`, ported in full.
 **Tests** (`scx-blend` `tests/cylinder_cliff.rs`). `a_round_between_two_cylinder_walls_runs_on_both_continued`: the bar's section is `[0, 15] x [0, 4]`, cut on the left by the circle of radius 10 about `(10, 4)` and on top by the circle of radius 100 about `(0, -96)`, both through the edge at `(0, 4)`. At r = 3 and r = 3.5 the left foot lies below the bottom. The volume matches the closed form (Green's theorem over the walls' arcs, the ball's and the bottom) within 1e-9. Before this slice, classify refused the second wall (`RollWhy::NotPlane`).
 
 **Ledger.** `continued_surface` stays partial. Its note drops "two walls"; cone, sphere and torus supports remain.
+- Cost: case-cost (980 cases) main 105cad3a0 against the slice: 4848.2 / 4848.2 Ginstr, ratio 1.000, no case over threshold.
+- Sampled: none. Solidcore bugs: none.
+
+### blend-cliff port slice 5 as built (12-05): a turned round past a sphere or torus wall (PT17)
+
+**What the pin does.** `continued_surface` continues a sphere or torus support as itself, so a round about a circular edge whose face is a coaxial sphere or torus runs on it continued and is cut at its crease.
+
+**What scx does now.**
+- `crease::meridian` reads a sphere or torus about the edge's axis as a `Wall` in the plane through the axis at the edge's start: the sphere's great circle, or the torus's tube on the edge's side. The section is the same in every such plane, so `walled` / `two_walls` (slice 4) place the ball unchanged, and the section turns with the edge.
+- `turned_region` draws a wall's side as the short arc from the edge to the foot. The old helper `about_axis` (plane, cylinder, cone) shares the new `on_axis`.
+- A cone along a straight edge stays refused (`RollWhy::NotPlane`): its section changes along the edge.
+
+**Tests** (`scx-blend` `tests/sphere_cliff.rs`).
+- `a_round_past_its_sphere_wall_runs_on_the_sphere_continued`: the zone of the ball of radius 10 between z = 0 and z = 2, its top edge rounded 3 and 4 (the sphere foot below the bottom).
+- `a_round_past_its_torus_wall_runs_on_the_torus_continued`: the same on a ring whose wall is the tube of radius 10 about rho = 12, with its inner side rho = 14.
+- Each volume equals Pappus's closed form (`rho^2 / 2 dz` around the region taken) within 1e-9. Before this slice, `about_axis` refused the sphere or torus (`RollWhy::NotPlane`).
+
+**Ledger.** `continued_surface` stays partial. Its note drops sphere and torus; the cone remains.
+- Cost: case-cost (980 cases) slice 4 against slice 5: 4848.2 / 4848.3 Ginstr, ratio 1.000, no case over threshold.
+- Sampled: none. Solidcore bugs: none.
