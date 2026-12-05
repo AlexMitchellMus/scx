@@ -36758,6 +36758,12 @@ sampled: none. retries: none (diff checked for retry shapes). slow-downs: not me
 
 **Slice 1 cost, measured after its merge** (case-cost 2fa223568 vs 591ead2b6, 980 cases): total 4543.3 -> 4543.8 Ginstr, ratio 1.000; no built case over 1.2x. One flag: `blend_hollow a_round_past_an_inside_round_is_refused_as_breaking_through#r30` (refused both sides) 0.0222 -> 0.0228 G, 1.025x. Its built siblings r18 (1.012x) and r25 (1.011x) rise by the same ~0.0006 G, which looks like a per-process constant, not `split_lumps`; the cause was not traced. Work `split_lumps` adds to every `scx_local::delete`: one union-find pass over the faces' loop vertices per solid shell (it pays for a body that is one piece too). Slice 1's retries: none.
 
+## ssi6 port slice 1 as built (12-05): PF1170 (a), the lobed disc's want was over by up to 3.9e-7
+
+- The closed form `run_on_past_vertex` (t_blend_replay.rs) added the last step back from past the dip with `abs()`; rho is flat at the dip, so that step can overshoot and must be taken off. With the run's sense of turn kept, the want agrees with the pin's measured removal and with an independent adaptive Gauss-Legendre quadrature over the spline parameter within 1.4e-9 at bulges 49.55, 49.75 and 49.9 (old want was 3.9e-7 over at 49.75, 1.5e-7 at 49.9; 49.5's would have been 3.4e-7 over). The test now asserts the want against the pin's values.
+- scx still removes +1.20e-6 / +1.20e-6 / +1.12e-6 too much against the corrected want; the pin was right all along (no solidcore bug). PF1170 (c) stays open: the field path's proved torus-side spans (march::through, tol = bar/8 = 6.25e-7) sit about 3.4e-7 off the torus, inside their certificate (about 5.4e-7); a mid-span check at FIT·tol in through_in did not reduce it (spans 92 -> 126, deviation unchanged), so the error is not the Hermite midpoint error of the through spans.
+- PF1170 (b): at within/100 the 49.75/49.9 runs refuse `march::through` as Uncertified and fall back to the dense chord path (about 45,600 points); not a splitting fault, so PF1175 is separate.
+- retries: none (test-only diff checked). slow-downs: none; not measured: test-only change, no corpus code touched.
 ## sweep-surf1 port slice 1 as built (12-05): a turned curve's end on the axis is a pole
 
 **Pin.** `RotationalSweepGeometry::edge_sweep_higher` revolves any B-spline edge that misses the axis (`create_rot_srf`); an end on the axis gives a side curve that `is_degenerate` drops, so the face closes to a point there. scx (`sweep_selected::revolved`) refused an in-plane curve with any control point within the zone of the axis as `TurnedEdge`, and the spindle branch of `turned_surface` refused an arc with an end on the axis the same way.
@@ -36824,3 +36830,26 @@ retries: none (no library code). slow-downs: not measured: test/ledger only, no 
 **Tests.** `a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder` (scx-surface tests/extend.rs): the round between two planes grown at both ends and measured at a piece of the side, on its cylinder and the run grown by the distance in closed form; across the section and part of the section refused.
 
 sampled: none. retries: RD4 (PF1208), the pin's back-off on an ask whose net is refused. slow-downs: SD6 (PF1209), each probe re-solves the added spans (the pin caches them); not measured: no corpus case. solidcore bugs: none.
+
+## area-blend-roll4 slice 2 as built (12-05): partial rolls between prismatic faces decided without the sections
+
+- Queue item: retire `Owed::RollSections` (the pin's sampled `sides_wholly_off`) where the closed form covers it.
+- Survey, before: blend tests matching roll, tangent or chamfer reached the sampled `off_all_along` 9 times.
+  - 6 were prismatic pairs with line edges (two planes, or a plane and a cylinder on an axis it holds), all in partial rolls (row PF1157), and the sections answered "not off all along". `prismatic_off` had returned `None` because the uv boxes beside the face's side edges (at the edge's ends, or where a partial roll's contact crosses the boundary) stayed `Near` at the pin's section spacing.
+  - 3 were a plane square to a cylinder's axis with a circular edge (a revolved pair, `roll_over_narrow`), where the sections answered "off all along". No prismatic closed form covers these; they stay sampled.
+- Built: at the pin's section spacing, a `Near` piece now tests the box about its middle point. If that box is proved inside the face's region, one contact lies on the face, so the side is not off all along: `Some(false)`, exactly. Otherwise the piece stays undecided. `Some(true)` still needs every box proved outside, and an undecided piece with no inside one still gives `None`, so the sections decide as before. No answer can change: an inside box is a contact on the face, which is what the sections' "not off all along" reads.
+- Survey, after: the same tests reach the sections 3 times, all the revolved pairs; the 6 prismatic ones are decided by `prismatic_off`.
+- Cost (op instructions:u, best of 3, one pinned core; op = full - round skipped), the PF1171 slanted steps:
+
+  | case | main | branch |
+  |---|---|---|
+  | planes 2->4, r 2 | 789.7 M | 786.7 M |
+  | planes 2.5->3.5, r 2 | 724.0 M | 720.8 M |
+  | arc 2->4, r 1 | 2343.0 M | 2337.9 M |
+  | arc 2.5->3.5, r 1 | 1810.3 M | 1805.3 M |
+
+  Volumes unchanged. case-cost (fillets, blend_replay, booleans), 0af636a26 vs 7ee7579e3: total ratio 1.000, no case over threshold.
+- Tests: `tangent_roll::tests::a_partial_roll_between_two_planes_is_decided_without_the_sections` (three slants, including the reversed one, each `Some(false)` from `prismatic_off`). Removed: none.
+- Ledger: no pin function moves (`sides_wholly_off` stays the sampled route for the revolved pairs).
+- sampled: `tangent_roll::decide`'s `None` arm still falls back to the pin's sections (`off_all_along`, `Owed::RollSections`, `ROLL_BASIS`) where `prismatic_off` cannot decide: the revolved pairs and any piece left undecided. This is a route fallback on "undecided", not on a refusal; it is taken less often after this slice. retries: none in this diff (checked for the retry shapes). slow-downs: none measured (all four ops cheaper, 0.2-0.4%); added work: one extra box proof per undecided piece at the shortest spacing. solidcore bugs: none.
+- BRL4-1 correction (the 12-05 honesty rule): BRL4-1's line "retries: none new" should read: retries: `insert.rs` `passes()`, the BL23 run-out re-plan (pre-existing, untagged), now also reached by #18411's rolled rims (first pass refused `Unrolled { Leaves, Cap }`, second pass built). The rims' costs above include its second plan and pass. It is row PF1204 (RD2), being checked against the pin.

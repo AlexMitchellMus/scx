@@ -363,8 +363,10 @@ fn off_all_along(
 /// is proved against the face's region ([`crate::trace::cell_on`]): `Some(true)` where every
 /// box is outside, `Some(false)` where one is inside (the ball touches the face there).
 /// A box near the boundary is halved, down to the spacing of the pin's [`SAMPLES`]
-/// sections; past that, or for another pair or an edge not along `g`, `None`: the sections
-/// decide ([`off_all_along`]).
+/// sections; there the box about the piece's middle point decides `Some(false)` where it is
+/// inside (one contact on the face is enough), else the piece stays undecided. An
+/// undecided piece and no inside one, or another pair or an edge not along `g`, give `None`:
+/// the sections decide ([`off_all_along`]).
 ///
 /// # Errors
 ///
@@ -409,6 +411,7 @@ fn prismatic_off(
     }
     let grow = contact.station.bound() + res;
     let mut pieces = vec![(lo, hi)];
+    let mut undecided = false;
     while let Some((s, t)) = pieces.pop() {
         budget.charge(1)?;
         stop.check()?;
@@ -426,7 +429,20 @@ fn prismatic_off(
             UvSide::Inside => return Ok(Some(false)),
             UvSide::Near => {
                 if t - s <= shortest {
-                    return Ok(None);
+                    // one contact proved on the face is enough for "not off all along": a
+                    // piece beside the face's boundary (its side edges at the edge's ends,
+                    // or a partial roll's crossing) still decides by its middle's box
+                    let m = uv + w * (0.5 * (s + t));
+                    let Some(point) =
+                        Extent2d::from_bounds(m.x - grow, m.y - grow, m.x + grow, m.y + grow)
+                    else {
+                        return Ok(None);
+                    };
+                    if crate::trace::cell_on(face, point) == UvSide::Inside {
+                        return Ok(Some(false));
+                    }
+                    undecided = true;
+                    continue;
                 }
                 let m = 0.5 * (s + t);
                 pieces.push((s, m));
@@ -434,7 +450,7 @@ fn prismatic_off(
             }
         }
     }
-    Ok(Some(true))
+    Ok((!undecided).then_some(true))
 }
 
 /// The direction surfaces `a` and `b` are both prismatic along, unit: the planes' meeting
@@ -772,6 +788,84 @@ mod tests {
         }
         let d = decided(&rim, foot, 0.8);
         assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
+    }
+
+    /// [`prismatic_off`] on a partial roll (row `PF1157`, the queue item retiring
+    /// `Owed::RollSections` where the closed form covers it): the L step's strip cut slanted
+    /// to `x < w0 + k z`, its rim rounded 1, the foot rounded 2. The foot's contact on the
+    /// strip lies at `x = 2`, off the flat at one end and on it at the other, so the side is
+    /// not off all along: proved so (`Some(false)`), where the pieces beside the flat's side
+    /// edges used to leave it to the sections (`None`).
+    #[test]
+    fn a_partial_roll_between_two_planes_is_decided_without_the_sections() {
+        use scx_boolean::{BooleanOp, boolean};
+        for (w0, w1) in [(2.0, 4.0), (2.5, 3.5), (4.0, 2.0)] {
+            let doc = Document::default();
+            let body = prism(&[
+                [-10.0, -5.0],
+                [8.0, -5.0],
+                [8.0, 0.0],
+                [0.0, 0.0],
+                [0.0, 10.0],
+                [-10.0, 10.0],
+            ]);
+            let k = (w1 - w0) / L;
+            let pts = [
+                [-20.0, 5.0],
+                [w0 - 5.0 * k, 5.0],
+                [w0 + (L + 5.0) * k, -L - 5.0],
+                [-20.0, -L - 5.0],
+            ];
+            let segs = (0..4)
+                .map(|i| {
+                    let (a, b) = (pts[i], pts[(i + 1) % 4]);
+                    Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+                })
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let frame = Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let span = Span::new(Length::from_mm(-20.0), Length::from_mm(20.0));
+            let cut = made::extrude(&region, &frame, span, &doc).unwrap().body;
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let body = boolean(&body, &cut, BooleanOp::Intersect, &mut cx)
+                .unwrap()
+                .body;
+            let rim = round(&body, edge_at(&body, 0.5 * (w0 + w1), 0.0), 1.0);
+            let foot = edge_at(&rim, 0.0, 0.0);
+            let tolerance = rim.resolution().approx();
+            let size = Size::Radius(Length::from_mm(2.0));
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let contact = crate::trace::contact(
+                &rim,
+                foot,
+                &size,
+                Section::Circle,
+                tolerance,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .unwrap();
+            // the strip: the plane y = 0
+            let k = contact
+                .faces
+                .iter()
+                .position(|f| {
+                    matches!(rim.face(*f).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(p)) if p.frame().z().y.abs() > 0.5)
+                })
+                .unwrap();
+            let face = rim.face(contact.faces[k]).unwrap();
+            let got = prismatic_off(&rim, foot, &contact, k, face, tolerance, &mut budget, &stop)
+                .unwrap();
+            assert_eq!(got, Some(false), "{w0}->{w1}");
+        }
     }
 
     /// The uv of a plane and of a cylinder move straight along a direction the surface is
