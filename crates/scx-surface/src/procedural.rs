@@ -2389,6 +2389,43 @@ mod tests {
             .collect()
     }
 
+    /// A revolution's pole lines are its generator's ends on the axis
+    /// ([`Revolution::poles`]): a line to the axis has one at its end, a parabola's spline
+    /// from its vertex one at its start, and each pole's iso line is that one point; a
+    /// generator off the axis has none.
+    #[test]
+    fn a_revolutions_pole_lines_are_its_generators_ends_on_the_axis() {
+        let apex = Point3::new(0.0, 0.0, 3.0);
+        let s = Surface::Procedural(Arc::new(rev(
+            &line(Point3::new(2.0, 0.0, 0.0), apex),
+            ext(0.0, 1.0),
+        )));
+        assert_eq!(
+            s.pole_lines(),
+            [
+                Some(Pole {
+                    v: 1.0,
+                    point: apex
+                }),
+                None
+            ]
+        );
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [4.0, 0.0, 4.0]];
+        let bowl = NurbsCurve::new(k, pts, None).unwrap();
+        let b = Surface::Procedural(Arc::new(rev(&Curve::Nurbs(Arc::new(bowl)), ext(0.0, 1.0))));
+        let [Some(pole), None] = b.pole_lines() else {
+            panic!("{:?}", b.pole_lines())
+        };
+        assert_eq!(pole.v, 0.0);
+        for i in 0..8 {
+            let p = b.point(Point2::new(f64::from(i) / 8.0, pole.v));
+            assert!(near(p, pole.point, 1e-15), "{p:?}");
+        }
+        let off = Surface::Procedural(Arc::new(cone()));
+        assert_eq!(off.pole_lines(), [None, None]);
+    }
+
     /// Ported from the pin's `canonical_line_is_a_cone`: the line's revolution is the cone
     /// `x^2 + y^2 = (2 - z / 3)^2`, point for point, the quarter turn half way up at
     /// (0, 1.5, 1.5).

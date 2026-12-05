@@ -35217,6 +35217,15 @@ Sampled: none new (the roll onto an earlier round's net is the existing `Owed::T
 
 Removed: none (one renamed and changed on purpose, above). Sampled: none. Solidcore bugs: none.
 
+### surface generators port slice 2 as built (12-05): procedural poles listed, and a revolution's net read on its own copy (PF1163)
+
+- `Surface::pole_lines` lists a procedural revolution's poles from `Revolution::poles` (step-asm2 slice 7: the generator's range ends on its axis), lowest `v` first. Other procedural definitions and NURBS collapsed rows are still not listed (63 §6.7). The imprint's pole normal reads it.
+- PF1163. The mass enclosure read a procedural face's net on the copy of `u` its loop lies on. PF826 moved a closed NURBS net's series onto its own copy, and added the other copies' inner knots as break lines, but for NURBS surfaces only. A procedural revolution's loop is often on the copy below (`u` in `[-1, 0]`), and there the end span's formula continued past the cut is no longer the surface. Its enclosure was held only by the strips to the 3D edges, so the sign stayed undecided at the cell cap.
+  - Example: a paraboloid bowl, `[-565, 767]` after 131,072 cells, its strips to the rim each `±0.0063` whatever their length.
+  - Both moves now take a procedural surface too, where its net spans exactly one period of its domain (`patch::copies`).
+- The paraboloid bowl from its vertex (one pole) and step-asm2's spline spindle slit along its profile (two poles, ignored at about 30 s before) build at their closed-form volumes; the analytic suite runs in 0.6 s.
+
+**Tests.** Added: `a_revolutions_pole_lines_are_its_generators_ends_on_the_axis` (scx-surface), `a_parabola_revolved_from_its_vertex_builds_its_paraboloid_bowl` (scx-step), and a whole lemon in `a_spindle_torus_part_is_written_as_its_degenerate_torus` (scx-step write). Un-ignored: `a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole`. None removed. **Sampled.** None. **Solidcore bugs.** None.
 ## blend misc 7 port slice 3 as built (12-05): PF808, one frame for all of a piece's deleted faces
 
 **The regression.** Slice 1 picked a piece's frame from its first deleted face alone. offset-finish2's slice 1 deletes four mitred 45 degree chamfers together (scx-offset `chamfers_consumed.rs`: `a_pocket_floor_raised_past_its_chamfers_consumes_them`, `a_block_top_lowered_past_its_chamfers_cuts_them_away`). Their piece was held in the first chamfer's frame, where the other three are loose, and the heal refused `TopologyChanges` where it built in world coordinates.

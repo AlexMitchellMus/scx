@@ -1082,8 +1082,9 @@ fn revolved(segs: &[Seg], turn: scx_make::Turn) -> Brep {
 /// and read back as the same solid (volume, area and first moments; a face whose `same_sense`
 /// were wrong would fail the import check or turn the volume): the apple of a disc over the
 /// axis (whole turn), a band of an apple between two half planes (part of a turn, the arc short
-/// of the axis) and half a lemon closed by the disc in its widest circle (whole turn). (A whole lemon, one face between two poles, reads back
-/// unbuilt today: its shell's volume sign is undecided on the reader's NURBS form, test gap.)
+/// of the axis), half a lemon closed by the disc in its widest circle (whole turn), and a whole
+/// lemon, one face between two poles (its loop on the copy of `u` below the net's own, read
+/// there since PF1163).
 #[test]
 fn a_spindle_torus_part_is_written_as_its_degenerate_torus() {
     use scx_make::Turn;
@@ -1118,6 +1119,17 @@ fn a_spindle_torus_part_is_written_as_its_degenerate_torus() {
                     (Some([-1.0, 0.0]), [0.0, -s3], [1.0, 0.0]),
                     (None, [1.0, 0.0], [0.0, 0.0]),
                     (None, [0.0, 0.0], [0.0, -s3]),
+                ],
+                Turn::Full,
+            ),
+            ".F.",
+        ),
+        (
+            "lemon",
+            revolved(
+                &[
+                    (Some([-1.0, 0.0]), [0.0, -s3], [0.0, s3]),
+                    (None, [0.0, s3], [0.0, -s3]),
                 ],
                 Turn::Full,
             ),
