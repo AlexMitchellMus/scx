@@ -31587,3 +31587,28 @@ The spline circles become circles, so their pcurves and checks are closed forms.
 - None removed.
 
 sampled: none. solidcore bugs: none.
+
+## boolean port slice 3 as built (12-05): PF1075, a sheet lying on a face up to a crease
+
+The mixed-split pocket case (`scx-make/tests/mixed_split.rs`) is a ruled sheet over the polyline `(0, -3), (0, 4), (5, 7), ...` swept along z. Its first stretch lies on the block's face `x = 0` and its last crosses that face. The test was refused, and now splits against its closed form (the pocket `775/7`). Three gaps stood between them, each a place where a run along a surface ends at a C0 crease inside the extent:
+
+- **scx-surface `nurbs_hits`:** a curve lying on a patch up to a crease leaves the surface there, just as it would at the extent's edge. So the run is now an `Overlap` up to the crease, bounded by the root or turning stretch found there. It used to read as one tangent at the turning point, which surfaced as `Unsupported(Nurbs)`. A crossing that touches only the crease (the run ends there on neither side) stays one crossing. The stretch now carries a `crease` flag, set by `at_crease`: a knot of multiplicity at least the degree, inside the extent and in the box.
+- **scx-boolean `contact::ef`:** a span end inside the face (clear of its boundary, and no end of the edge) is where the edge leaves the face's surface. It is now a contact (`inner_end`), so the section through it is cut there. Before, the span's end had no merged point, which gave `LooseSpan`/`LooseSection`. This matches the pin, where the range solution's ends are points of the classification.
+- **scx-ssi `analytic/extruded/parallel`:** a coincident range's end at a crease inside the sweep's extent now also gives its directrix as a crossing curve, as the pin's `plane_patch` `RegionBoundary` does. That side of the region lies inside both faces, so no lying edge can give the boundary there, and the result was `NonManifold`. The other sides of the region are the extent's own, so the boolean still takes them from lying edges. The directrix is oriented by the generator's derivative on the side leaving the plane. The coordinator ruled this change in (12-05). A range ending at a crease therefore answers `Mixed` where it answered `Coincident`.
+
+**Changed expectations** (each one the pin's `RegionBoundary` at that side, or the closed form):
+
+| test | was | now | why |
+|---|---|---|---|
+| `two_ranges_give_two_regions` | Coincident, 2 strips | Mixed, the strips plus lines `x = 1`, `x = 3` | the pin's segments `[(1, -5), (1, 5)]` and `[(3, -5), (3, 5)]`; `x = 0` and `x = 4` are the extent's ends |
+| `a_steep_departure_ends_the_strip_at_its_knot` | Coincident | Mixed, plus `x = 1` | the strip's end at the knot, where the generator rises at 45 degrees |
+| `a_straight_span_within_rounding_of_the_plane_is_its_strip` | Coincident | Mixed, plus `x = 2` | the double knot at `(2, 0, 0)`, where the rise begins (closed form) |
+| `partly_coincident_generator_keeps_its_crossing_directrix` | Mixed, 1 curve (`x = 3/2`) | Mixed, 2 curves (`x = 3/2`, `x = 1`) | the pin's test has 4 `RegionBoundary` curves, `x = 1` among them; the other three are the extent's |
+| `a_ruled_net_partly_in_the_plane_is_its_extrusion` | Mixed, 1 curve | Mixed, 2 curves | as above, on scx's own net |
+| boolean `mixed_tests::a_partly_coincident_answer_is_a_region_and_a_section` | 1 section | 2 open sections | the same answer read by stage 4 |
+
+**Tests added:** `scx-surface/tests/nurbs_hits.rs::a_line_on_a_patch_up_to_its_crease_overlaps_it_to_the_crease` (an overlap `[-3, 4]`, or `[0, 4]` when cut by the curve's own extent; a line through the crease alone is one crossing at 0). `scx-make/tests/mixed_split.rs::a_sheet_partly_on_the_face_it_cuts_splits_off_the_pocket` is no longer ignored. No tests were removed.
+
+**Mapping:** none. This is a pin-fix row; no ledger keys moved.
+
+sampled: none. solidcore bugs: none.

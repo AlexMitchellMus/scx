@@ -901,17 +901,93 @@ fn ef(
                     }
                 }
             }
-            CurveSurfaceHit::Overlap { t } => spans.push(Span {
-                side,
-                edge: e,
-                face: f,
-                t,
-                ranged,
-                read: reach + gap,
-            }),
+            CurveSurfaceHit::Overlap { t } => {
+                for end in [t.min(), t.max()] {
+                    if let Some(c) = inner_end(
+                        ops,
+                        touched,
+                        side,
+                        e,
+                        f,
+                        (curve, interval),
+                        end,
+                        (acc, reach + gap),
+                        budget,
+                        stop,
+                    )? {
+                        contacts.push(c);
+                    }
+                }
+                spans.push(Span {
+                    side,
+                    edge: e,
+                    face: f,
+                    t,
+                    ranged,
+                    read: reach + gap,
+                });
+            }
         }
     }
     Ok((contacts, spans))
+}
+
+/// The contact at the end `t` of a span of edge `e` (of `side`) on face `f` of the other side,
+/// where that end lies inside the face, clear of its boundary, and is no end of the edge: the
+/// edge leaves the face's surface there (a crease of a ruled sheet, PF1075), so the span's end
+/// is a point where edge and face meet, as a crossing is (the pin's range solution ends are
+/// points of the classification). An end on the face's boundary is the boundary's own contact,
+/// and an end of the edge its vertex's ([`vf`]). `reach` is the span's reading distance.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn inner_end(
+    ops: Operands<'_>,
+    touched: &Touched,
+    side: Side,
+    e: EdgeId,
+    f: FaceId,
+    (curve, interval): (&Curve, &Extent1d),
+    t: f64,
+    (acc, reach): (Option<Accuracy>, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Contact>, BooleanError> {
+    let fside = side.other();
+    let Some(fc) = ops.of(fside).face(f) else {
+        return Ok(None);
+    };
+    let p = curve.point(t);
+    // An end of the edge (by its point: a span end is read a rounding off the interval's)
+    let coincidence = ops.coincidence(acc, None);
+    if [interval.min(), interval.max()]
+        .into_iter()
+        .any(|x| curve.point(x).distance(p) <= coincidence)
+    {
+        return Ok(None);
+    }
+    let foot = face_foot(fc, fside, p, budget, stop)?;
+    if !(foot.distance <= reach && foot.side == Some(UvSide::Inside)) {
+        return Ok(None);
+    }
+    let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget, stop)?;
+    if !matches!(near, Near::Clear) {
+        return Ok(None);
+    }
+    Ok(Some(Contact::of(
+        side,
+        Member {
+            on: On::Edge { edge: e, t },
+            point: p,
+        },
+        Member {
+            on: On::Face {
+                face: f,
+                uv: foot.uv,
+            },
+            point: foot.point,
+        },
+        reach,
+        false,
+    )))
 }
 
 /// The part of the NURBS edge `curve` over `interval` along which it is a boundary edge of a
