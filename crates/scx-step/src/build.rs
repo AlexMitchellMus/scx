@@ -440,6 +440,11 @@ impl Reading<'_> {
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
         let read = self.reader.curve(g).map_err(|x| x.within(id))?;
         let curve = geom::curve(&read).map_err(|n| made(g, n))?;
+        // A rational spline that is exactly a circle is that circle's arc (PF1123).
+        let ends = [start.point(), end.point()];
+        let closed = start.id() == end.id();
+        let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+            .unwrap_or(curve);
         self.asm.add_edge(
             EdgeSpec {
                 entity: id,

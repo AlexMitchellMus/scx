@@ -37,6 +37,7 @@ use scx_surface::{
 
 use crate::import::{GeomCause, Waits};
 
+pub(crate) mod circle;
 mod swept;
 #[cfg(test)]
 mod swept_truth;
