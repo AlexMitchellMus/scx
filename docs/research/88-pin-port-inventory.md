@@ -36991,6 +36991,42 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+
+## fillet corner p7 port slice 1 as built (12-05): the cone-wall round as a stitched region (PT17, PF1174 step 3)
+
+**What the pin does.** `fillet_executive::session::trim_at_creases` with `continued_surface` continuing the cone as itself. The round's sheet is traced on the supports continued past their faces, cut at the body's faces (the creases) and sewn in.
+
+**What scx does now.** `scx_blend::cone_wall` (fcp6's WIP, finished here) follows coordinator ruling (a). `W` is written by the region writer (`region_writer::closed_region`) from five faces: the plane strip and the cone strip on the body's own surfaces, the exact traced Blend face (`geom::square_ended`, the certified net the insert builds for the same run), and two planar caps. `W` is cut by the slab between the edge's end faces and taken from the body (`B \ W`, as `crease_trim` does for a chamfer). The crease's `RollWhy::ConeWall` arm in `crease::crease` sends a cone-wall refusal with no cause there. It also sends one whose centres fold back past an end of the edge (`WallCause::Folds` with `t` outside the edge's interval). A fold on the edge itself is still refused.
+- Fold past an end: the band ends at the fold, so the march past that end stops `CAP_AT` (0.75) of the way to the fold (`plan::plan_continuing`'s new `to`, through `trace::traced_past_to` and `LinkAsk::to`), and the caps stand within that. Before this, the trace ran the full WR-609 reach, stalled at the fold and declined.
+- The cap planes' reference axis is chosen up front (the world axis least along the edge), not by trying one and then the other.
+
+**Truth (new method; replaces the N=400 quadrature).** The old truth integrated the removal indicator over (y, angle, radius) with Gauss-Legendre. Its integrand is discontinuous, so at N=400 it is good only to about 1e-5 (0.2 r1: N=50 55.350117, N=100 55.351616, N=150 55.351983, N=400 55.3520018). The new truth uses the same removal rule (outside every ball and inside the corner sector at the nearest centre). It integrates slices y = const and rays from the axis: `V_removed = int dy int_0^{min(th_rail(y), TURN)} (R(y)^2 - p*(y,th)^2)/2 dth`. Here `R = 5 + y/2`, `th_rail = asin(r / (R - r cos a))` with `cos a = 2/sqrt 5`, and `p*` is the ray's crossing of the balls' envelope, found by bisection (60 steps). Two substitutions keep the integrand smooth: `th = th_upper u^2` takes out the square-root foot at the plane, and y is split where `th_rail = TURN`. It converges to 1e-12 by 32 points a side.
+| case | truth (body after) | scx | pin |
+|---|---|---|---|
+| 0.1 r1 | 26.351034664 | 26.351034664 (5 faces) | refuses |
+| 0.2 r1 | 55.352017192 | 55.352017192 | 55.352002 |
+| 0.2 r1.5 | 50.877663606 | 50.877663606 | 50.877803 |
+| 0.4 r1 | 113.684503545 | 113.684503548 | 113.684619 |
+| 0.4 r1.5 | 108.993095140 | 108.993095140 | 108.993034 |
+| 0.4 r1.8 | 104.558254806 | 104.558254807 | 104.559054 |
+| 0.2 r1.2 | 53.834856550 | refuses (PF1217) | 53.834909 |
+| 0.3 r1.5 | 79.840188673 | refuses (PF1217) | 79.839870 |
+| 0.2 r2 | 44.251632010 | refuses (PF1229) | 44.250961 |
+| 0.4 r2 | 100.739468883 | refuses (PF1229) | 100.740503 |
+| 0.6 r2 | 158.953939370 | refuses (PF1229) | 158.953886 |
+| 0.3 r2 | 71.993652206 | refuses (PF1229) | builds |
+scx is within 3e-9 of the truth wherever it builds. The pin is within its own 1e-4 resolution. The old N=400 figures sat near the pin's only by chance. TURN 0.1 r1 (rail off the cone from the start) is correct and stays built where the pin refuses (docs/12 `cone-wall-round-curves-fail-check`).
+- 0.4 r2.5 (fold past the start, but the centres' fold lies at y = 0.59 inside the end face's height): the trace limited short of the fold does not plan, and the refusal stands (`Folds`). Here the removal rule itself is undefined: slices below the fold have no ball, the quadrature's rays near the axis count as removed, and the pin's body fails its own check. So it is left refused.
+
+**Refusals left (Boolean, not this area).** `B \ W` refuses `Unsupported(Pcurve)` on W's Blend face for 0.2 r1.2 and 0.3 r1.5 (PF1217, procedural-face pcurve fitting). It refuses `Unsupported(Nurbs)` at a W edge for 0.2 r2, 0.3 r2, 0.4 r2 and 0.6 r2 (PF1229). In each case the crease's refusal stands, unchanged from main.
+
+**Mapping.** pin `fillet_cliff_overflow::continued_surface` (the cone-wall arm) + `trim_at_creases` for it -> `scx_blend::cone_wall::cone_wall` (whole for the logic; the cases above refuse in the Boolean, PF1217/PF1229).
+
+**Tests.** New in `tests/cone_wall.rs`: `rounds_on_the_cone_wall_take_the_quadrature_s_volume` (0.1 r1, 0.2 r1, 0.2 r1.5, 0.4 r1, 0.4 r1.5, 0.4 r1.8: each passes `scx_check` as a solid, volume within 1e-7 of the truth above). Changed on purpose: `smaller_rounds_on_the_cone_wall_keep_their_answers` (r 1.5 and 1.8 now build; r 2 still refuses `Leaves` + `Folds`). Removed: the ignored `cone_wall::probe::probe` (a print-only probe, turned into the volume test). The pin PR's tests: the pin has no test of this case (its bodies fail its own check), so none to port.
+
+**Cost.** case-cost f501115b3..b9f999c2c: 980 cases, total 4559.5 -> 4559.6 Ginstr, ratio 1.000, none over threshold (no corpus case reaches the cone wall). Op cost (instructions:u, one pinned core, best of 3, op alone; pin / main / branch): 0.1 r1 1.58 / 0 (refused) / 7.27 G; 0.2 r1 3.15 / 0.22 (refused) / 72.4 G; 0.2 r1.5 2.71 / 0 / 58.9 G; 0.4 r1 1.31 / 1.76 / 1.76 G (built on main too, unchanged); 0.4 r1.5 3.36 / 0.29 / 133.6 G; 0.4 r1.8 3.53 / 0.34 / 108.6 G. Still refused: 0.2 r1.2 0.25 -> 82.1 G, 0.3 r1.5 0.29 -> 95.7 G, 0.4 r2 0.39 -> 108.5 G, 0.6 r2 0.39 -> 190.3 G, 0.2 r2 0 -> 59.1 G, 0.3 r2 0 -> 81.4 G; and 0.4 r2.5 (refused Folds on both) 0 -> 485.6 G, spent in the plan limited short of the fold before it fails; it needs an exact early gate (the fold centre inside the end face's height), not built yet. 0.4 r3 and r4 (fold on the edge) stay 0 -> 0. Nearly all of it is the Boolean `B \ W` (0.4 r1.5: 10.0 s of 10.4 s). docs/13 "The cone-wall round's Boolean B \ W".
+
+sampled: none (the round is the certified net; strips, caps and pcurves exact). retries: none; the `RollWhy::ConeWall` arm in `crease::crease` enters `cone_wall` on a refusal that `prepare` decides in closed form before any march. That is a route chosen from the geometry, and nothing was built before it. Inside `cone_wall`, every `Err(_)` / `.ok()` / `else { return Ok(None) }` gives back that same refusal; nothing is tried a second way. slow-downs: every cone-wall case above (built cases 4.6x to 40x the pin; the Boolean-refused cases 59 to 190 G, and 0.4 r2.5 485.6 G, against under 0.4 G on main); no corpus case. solidcore bugs: the existing `cone-wall-round-curves-fail-check` entry, updated.
 ## bc-ends3 slice 1 as built (12-05): an open end whose free edges leave its section ends on their plane (BCE3-1)
 
 The pin's `calc_fillet_end` (`fillet_geom/p6.rs`) ends a blend at an open corner whose free edges leave the section through the end. It drops the rails' end points into the blend surface's parameters, drops the side edges' tangents there too, joins them by `interpolate_endpts_and_tangents` (a line, a UV conic or a UV Hermite), and lifts that to a fitted 3-D curve.

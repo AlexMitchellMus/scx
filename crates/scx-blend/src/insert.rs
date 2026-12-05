@@ -10268,7 +10268,10 @@ fn chain_between(
 
 /// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
 /// the bound is not certified.
-fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn use_bound(
+    bound: Option<f64>,
+    tol: f64,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let b = bound.ok_or(Uncertified)?;
     if b <= tol {
         return Ok(None);
@@ -10330,7 +10333,7 @@ fn off_domain(surface: &Surface, pc: &Curve2, over: Extent1d) -> f64 {
 }
 
 /// A use whose bound is not certified, or not a length.
-struct Uncertified;
+pub(crate) struct Uncertified;
 
 /// Where `f` runs on over closing pieces at a tangent end ([`TraceEnd::Vanishes`]), their
 /// backward bound ([`scx_surface::blend::BlendNet::backward`]).

@@ -21,8 +21,9 @@
 use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, WallCause, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
 use scx_make::{Turn, revolve};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -33,6 +34,11 @@ use scx_surface::blend::Section;
 
 /// The trapezoid turned 0.4 rad, its ruling edge and the cone's face.
 fn wedge(doc: Document) -> (Brep, EdgeId, FaceId) {
+    wedge_turned(doc, 0.4)
+}
+
+/// The trapezoid turned `turn` rad, its ruling edge and the cone's face.
+fn wedge_turned(doc: Document, turn: f64) -> (Brep, EdgeId, FaceId) {
     let c = [(0.0, 0.0), (5.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
     let segs = c
         .iter()
@@ -40,7 +46,10 @@ fn wedge(doc: Document) -> (Brep, EdgeId, FaceId) {
         .map(|(&(ax, ay), &(bx, by))| Segment::line(Point2::new(ax, ay), Point2::new(bx, by)))
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let turn = Turn::Partial { from: 0.0, to: 0.4 };
+    let turn = Turn::Partial {
+        from: 0.0,
+        to: turn,
+    };
     let body = revolve(&region, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
@@ -137,31 +146,88 @@ fn a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold() {
 fn smaller_rounds_on_the_cone_wall_keep_their_answers() {
     let doc = Document::default();
     let (body, edge, _) = wedge(doc);
-    // r 1 stays within the cone's face and builds
-    round(doc, &body, edge, 1.0).unwrap();
-    // r 1.5 and 2 leave the cone partway over its far side edge; the crease names the cone
-    // wall beyond: r 2's centres fold within the reach past the edge's start, r 1.5's fold
-    // lies beyond it (only the region is missing)
+    // r 1 stays within the cone's face, and r 1.5 and 1.8 leave it partway over its far side
+    // edge (r 1.8's centres folding back in the reach past the edge's start): all build
+    // (their volumes: `rounds_on_the_cone_wall_take_the_quadrature_s_volume`)
+    for r in [1.0, 1.5, 1.8] {
+        round(doc, &body, edge, r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+    }
+    // r 2 leaves the cone partway too, its centres folding within the reach past the
+    // edge's start; its region's Boolean meets a NURBS edge it does not read yet, so the
+    // crease's refusal stands, naming the fold
     let EdgeShape::Curve { interval, .. } = body.edge(edge).unwrap().shape() else {
         panic!("the ruling has a curve");
     };
     let (t0, t1) = (interval.min(), interval.max());
-    for (r, folds) in [(1.5, false), (2.0, true)] {
-        let got = round(doc, &body, edge, r).unwrap_err();
-        let InsertError::Unrolled { overflow, why } = &got else {
-            panic!("r {r}: {got:?}");
-        };
+    let r = 2.0;
+    let got = round(doc, &body, edge, r).unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &got else {
+        panic!("r {r}: {got:?}");
+    };
+    assert!(
+        matches!(**overflow, Overflow::Leaves { .. }),
+        "r {r}: {got:?}"
+    );
+    let RollWhy::ConeWall {
+        cause: Some(WallCause::Folds { t }),
+        ..
+    } = *why
+    else {
+        panic!("r {r}: {got:?}");
+    };
+    assert!(((t - t0) / (t1 - t0) - fold(r)).abs() < 1e-9, "r {r}: {t}");
+}
+
+/// The body less the round of radius `r` on the trapezoid turned `turn`, its volume, after
+/// the check passes it as a solid.
+fn rounded_volume(turn: f64, r: f64) -> f64 {
+    let doc = Document::default();
+    let (body, edge, _) = wedge_turned(doc, turn);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let done = blend(&body, &[ask], &mut cx)
+        .unwrap_or_else(|e| panic!("turn {turn} r {r}: {e:?}"))
+        .done
+        .body;
+    let report = scx_check::check(&done, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "turn {turn} r {r}: {report:?}");
+    scx_mass::volume(
+        &done,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The rounds on the cone wall whose rail leaves the cone partway (or, at 0.1 rad, from the
+/// start): each builds as the body less the solid between the round and the edge
+/// (`scx_blend::cone_wall`), and its volume is the independent quadrature's (the trapezoid
+/// by Pappus less the removed volume, integrated over slices square to the axis along rays
+/// from it, the ray's crossing of the balls' envelope found by bisection; converged to 1e-12
+/// by 32 points a side). The pin builds the 0.2 and 0.4 rounds 1.5e-5 to 1.4e-4 off these
+/// and refuses the 0.1 one (docs/12 `cone-wall-round-curves-fail-check`).
+#[test]
+fn rounds_on_the_cone_wall_take_the_quadrature_s_volume() {
+    for (turn, r, truth) in [
+        (0.1, 1.0, 26.351_034_664_216),
+        (0.2, 1.0, 55.352_017_191_729),
+        (0.2, 1.5, 50.877_663_605_566),
+        (0.4, 1.0, 113.684_503_545_424),
+        (0.4, 1.5, 108.993_095_140_019),
+        (0.4, 1.8, 104.558_254_806_233),
+    ] {
+        let v = rounded_volume(turn, r);
         assert!(
-            matches!(**overflow, Overflow::Leaves { .. }),
-            "r {r}: {got:?}"
+            (v - truth).abs() < 1e-7,
+            "turn {turn} r {r}: {v} against {truth}"
         );
-        match *why {
-            RollWhy::ConeWall { cause: None, .. } if !folds => {}
-            RollWhy::ConeWall {
-                cause: Some(WallCause::Folds { t }),
-                ..
-            } if folds => assert!(((t - t0) / (t1 - t0) - fold(r)).abs() < 1e-9, "r {r}: {t}"),
-            _ => panic!("r {r}: {got:?}"),
-        }
     }
 }
