@@ -219,6 +219,21 @@ fn a_round_hole_wall_is_not_a_fillet() {
         // Its edges along the axis join quarters of one cylinder: none is a rail.
         assert_eq!(why(&m.body, f), NotAFillet::NoRails);
     }
+    // Turned about an oblique axis, each quarter's cylinder is written on its own turned
+    // frame; read over the faces' boxes they are still one cylinder (PF1015).
+    let turn = scx_num::math::Affine::rotation(
+        Point3::new(3.0, -2.0, 1.5),
+        Vec3::new(1.0, 2.0, -0.7),
+        0.937,
+    )
+    .unwrap();
+    let doc = scx_brep::Document::default();
+    let mut d = m.body.edit();
+    d.transform(&turn, &doc).unwrap();
+    let turned = d.finish(&doc).unwrap().0;
+    for &f in &m.faces.walls[1] {
+        assert_eq!(why(&turned, f), NotAFillet::NoRails);
+    }
 }
 
 /// The revolve's frame: its region's `y` (the axis) along the world's z.
