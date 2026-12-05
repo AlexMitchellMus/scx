@@ -37863,3 +37863,30 @@ retries: none (the thin route's existing `kept` fold is not extended: a cap refu
 - Tests added (scx-make `sweep_selected`): `an_ellipse_whose_control_polygon_reaches_the_axis_turns_where_the_curve_keeps_clear` (area by Pappus quadrature) and `an_ellipse_the_axis_crosses_inside_is_refused` (MeetsAxis; it was TurnedEdge on main). No test removed. The pin has no test of its own for a hull reaching the axis.
 - Cost: no corpus case reaches `sweep_selected` (the difftest does not call it), so case-cost was not run. `clear_of_axis` runs only when the whole-hull test fails, so every edge built before costs the same. A refusal costs 3.6M instr:u, the same as the existing named refusal; the built clear case costs 104M, nearly all of it the solid build.
 - sampled: none. retries: none (the halving is a search by a stated rule). solidcore bugs: none.
+
+## split1 port slice 3 as built (2026-12-05, area-split1-3): horn torus tools
+
+**Pin route.** The pin's torus is its NURBS net, and `sheet_on` makes one face over the net's natural box (`CreateFaceFromSurface`), so a horn torus tool is one face whose inner equator (the pole) is an iso-line collapsed inside it. `split_body` then takes the closed shell as `by_closed_tool` does.
+
+**scx.** `iso_tool::takes` now takes a horn torus (`Torus::pole` is some). `iso_tool::sheet` writes the sheet of its exact image (`Torus::to_nurbs` over the whole domain, same uv) through the one iso-line writer, the face carrying the image, as for a procedural tool (slice 2). The pole stays an iso-line inside the face, as in the pin; the stage 1-6 pipeline meets it as it meets any NURBS face. `split` and `split_faces` reach it after `quadric::takes`, which still refuses a horn torus, so ring tori keep the quadric route. `SplitUnsupported::Surface` is left for procedural kinds with no exact image, domains with no end, and boundaries meeting themselves.
+
+**Mapping.** `split::split_body`, `split::split_faces`, `split::cut_face`: partial. The horn torus is now built. Left: procedural kinds with no exact image (the pin uses its net; that would be a Sampled tier, not started).
+
+**Tests.**
+- New, scx-boolean `split`: `a_box_by_a_horn_torus`. With r = 5 wholly inside a 40 box, 2 pi^2 r^3 is behind. With the box's top at z = 1, behind is 2 pi r times the disc's area below z = 1, by Pappus.
+- New, scx-boolean `split_faces`: `a_top_face_by_a_horn_torus`. The top at z = 1 is cut along radii 5 -+ sqrt 24 into a disc, an annulus and the rest.
+- Removed on purpose: the two horn-torus refusal checks inside `split::refusals`-style tests (`split.rs` "A horn torus waits", `split_faces.rs` "A horn torus is a surface kind a tool still cannot be"). They proved the horn torus was `SplitUnsupported::Surface(Torus)`, and it now builds.
+- The pin has no horn-torus split test.
+
+**Found, not fixed.** A horn torus whose pole lies on a body face gave `DoesNotDivide` on probe, which is wrong. The case was the box's top at z = 0, the torus's equator plane through the pole. It is not in a test and needs a PF row.
+
+**Cost** (scx-boolean `all` test binary, instructions:u, one pinned core, best of 3; main refused both in about 2M, as `Unsupported`):
+
+| test | branch | ring-torus test on the quadric route, for scale |
+|---|---|---|
+| `a_box_by_a_horn_torus` (two splits) | 44,501M | `a_box_by_a_ring_torus` 742M |
+| `a_top_face_by_a_horn_torus` | 307.6M | `a_top_face_by_a_ring_torus` 60.5M |
+
+The horn split costs about 60 times the quadric ring-torus split, from the boolean's NURBS face pairs (as SD13 / PF1243). The pin's op was not measured: the pin has no horn-torus split case. None of the case-cost corpora reach `iso_tool`, so case-cost was not run.
+
+Sampled: none. Retries: none (the route is chosen from the surface's kind; the diff adds no fallback). Slow-downs: the newly built horn torus split, 44.5G for two splits, about 60x the quadric ring torus; the pin was not measured. Solidcore bugs: none.

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! A NURBS or procedural tool of [`split`](crate::split) and
+//! A NURBS, procedural or horn torus tool of [`split`](crate::split) and
 //! [`split_faces`](crate::split_faces) as a sheet: one face on the surface over its whole
 //! domain, written by scx-brep's iso-line writer ([`scx_brep::iso_face`]) from the surface's
 //! exact NURBS image (the surface itself for a NURBS surface; a procedural surface's
@@ -27,9 +27,13 @@ use scx_surface::{Surface, SurfaceKind};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::split::SplitUnsupported;
 
-/// Whether `by` is a tool [`sheet`] writes: a NURBS or a procedural surface.
-pub(crate) const fn takes(by: &Surface) -> bool {
-    matches!(by, Surface::Nurbs(_) | Surface::Procedural(_))
+/// Whether `by` is a tool [`sheet`] writes: a NURBS or a procedural surface, or a horn torus.
+pub(crate) fn takes(by: &Surface) -> bool {
+    match by {
+        Surface::Nurbs(_) | Surface::Procedural(_) => true,
+        Surface::Torus(t) => t.pole().is_some(),
+        _ => false,
+    }
 }
 
 fn unsupported(by: &Surface) -> BooleanError {
@@ -59,6 +63,17 @@ fn range(d: &ParamDomain) -> Option<Extent1d> {
 pub(crate) fn sheet(by: &Surface, doc: Document) -> Result<Option<(Brep, FaceId)>, BooleanError> {
     let nurbs = match by {
         Surface::Nurbs(n) => Arc::clone(n),
+        // A horn torus: its exact image over the whole domain (the pin's torus is its net,
+        // whose natural box `sheet_on` takes), the pole an iso-line collapsed inside the face.
+        Surface::Torus(t) if t.pole().is_some() => {
+            let d = by.domain();
+            let (Some(u), Some(v)) = (range(&d.u), range(&d.v)) else {
+                return Err(unsupported(by));
+            };
+            let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
+                .ok_or_else(|| unsupported(by))?;
+            Arc::new(t.to_nurbs(&over).map_err(|_| unsupported(by))?)
+        }
         Surface::Procedural(_) => {
             let d = by.domain();
             let (Some(u), Some(v)) = (range(&d.u), range(&d.v)) else {

@@ -135,9 +135,8 @@ pub enum SplitRefusal {
 #[non_exhaustive]
 pub enum SplitUnsupported {
     /// The cutting surface is not one the call takes (its kind given): [`split`] and
-    /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere, ring torus,
-    /// NURBS or procedural surface, so a horn torus answers this, and so does a procedural
-    /// surface whose domain has no end in a direction or with no exact NURBS image, or a NURBS
+    /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere, torus,
+    /// NURBS or procedural surface, so this is a procedural surface whose domain has no end in a direction or with no exact NURBS image, or a NURBS
     /// or procedural surface whose whole domain's boundary meets itself other than as a
     /// closed surface's.
     Surface(SurfaceKind),
@@ -178,8 +177,8 @@ const fn defect() -> BooleanError {
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): a body that is not solids, a tool
 ///   sheet that is not a sheet or lacks `facing`, a sheet that cannot be turned to agree
 ///   with `facing` where it cuts, or that does not divide the body.
-/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a horn torus, or a NURBS or
-///   procedural surface whose sheet is not written ([`SplitUnsupported::Surface`]).
+/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a NURBS or procedural surface
+///   whose sheet is not written ([`SplitUnsupported::Surface`]).
 /// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than
 ///   `cx.doc`'s.
 /// - As [`combine`](crate::combine) otherwise: NURBS faces, pairs with no closed form, the

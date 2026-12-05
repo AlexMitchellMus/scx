@@ -20,8 +20,7 @@ use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Sides, SplitRefusal,
-    SplitUnsupported, Tool, boolean, section, split,
+    BooleanError, BooleanOp, BooleanRefusal, Sides, SplitRefusal, Tool, boolean, section, split,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
@@ -34,7 +33,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceKind, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
@@ -374,21 +373,6 @@ fn refusals() {
     assert_eq!(
         cut(&sheet, &Tool::Surface(&x)).unwrap_err(),
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid))
-    );
-    // A horn torus waits (a sphere, once refused here, is split below).
-    let horn = Surface::Torus(
-        Torus::horn(
-            frame([5.0; 3], [0.0, 0.0, 1.0]),
-            Length::from_mm(4.0),
-            Sense::Forward,
-        )
-        .unwrap(),
-    );
-    assert_eq!(
-        cut(&body, &Tool::Surface(&horn)).unwrap_err(),
-        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Torus
-        )))
     );
     // A solid is no sheet; a face the sheet lacks.
     let other = cuboid([20.0; 3], [30.0; 3], doc);
@@ -980,4 +964,34 @@ fn a_box_by_a_whole_nurbs_torus() {
     let s = cut(&body, &Tool::Surface(&ring([0.0; 3]))).unwrap();
     sound(&body, &s);
     close(side_volume(&s.done.body, &s.back), full / 2.0);
+}
+
+#[test]
+fn a_box_by_a_horn_torus() {
+    // The horn torus of radius r = 5 about z, its pole at the origin, as a tool: the sheet of
+    // its exact image over the whole domain, the pole an iso-line collapsed inside the face.
+    // Wholly inside the box, the solid it bounds is behind (2 pi^2 r^3); with the box's top
+    // at z = 1, the part of it below: each strip of the tube's section has its centroid at
+    // r from the axis (Pappus), so 2 pi r times the disc's area below z = 1.
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let body = cuboid([-20.0; 3], [20.0; 3], Document::default());
+    let s = cut(&body, &Tool::Surface(&horn)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 2.0 * PI * PI * 125.0);
+    let body = cuboid(
+        [-20.0, -20.0, -20.0],
+        [20.0, 20.0, 1.0],
+        Document::default(),
+    );
+    let s = cut(&body, &Tool::Surface(&horn)).unwrap();
+    sound(&body, &s);
+    let below = 12.5 * PI + 24f64.sqrt() + 25.0 * scx_num::fmath::asin(0.2);
+    close(side_volume(&s.done.body, &s.back), 10.0 * PI * below);
 }
