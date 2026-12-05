@@ -387,7 +387,7 @@ pub(crate) fn encloses_volume(
         };
         let mut hi = 0.0;
         for shell in region.shells() {
-            match scx_mass::net_volume_signed(body, shell.id(), &mut scratch, budget, stop) {
+            match scx_mass::volume_signed(body, shell.id(), &mut scratch, budget, stop) {
                 Ok(v) if v.sign == Sign::Zero => return Err(no_volume()),
                 Ok(v) => hi += v.hi,
                 Err(MassError::Unsupported(MassUnsupported::SignUndecided { .. })) => {
