@@ -89,6 +89,7 @@ pub mod net_edit;
 pub mod parameter_line;
 pub mod patch_tree;
 pub mod planar_chart;
+pub mod pole_factor;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;
@@ -116,6 +117,7 @@ pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuit
 pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
 pub use jets::Jets;
 pub use net::Net;
+pub use pole_factor::PoleFactor;
 pub use removal::SurfaceRemoval;
 pub use surface::{Boundary, NurbsSurface, ParamAxis};
 pub use toward::PoleParam;

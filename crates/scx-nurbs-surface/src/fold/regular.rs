@@ -6,9 +6,9 @@
 // Upstream record (verbatim from the first): Offset-sheet construction for B-spline faces:
 // certified offset nets and their regularity.
 // Changes: only distance 0, where the forms are the squared reduced normal `X'^2` and its
-// square (the curvature terms carry the factor `d` and vanish); no pole factoring (a patch
-// with a collapsed side is not certified, see `regular`); no fold witness (at distance 0 the
-// middle of `Q` is never below 0, so the pin never looks for one).
+// square (the curvature terms carry the factor `d` and vanish); the pole factor is the
+// surface's ([`crate::PoleFactor`], found once on the net, not on each Bezier patch); no fold
+// witness (at distance 0 the middle of `Q` is never below 0, so the pin never looks for one).
 
 //! A certified test that a surface has no zero normal (the pin's `certify_regular` at
 //! distance 0, which a loft whose ends turn or stretch must pass: `leave_regular`).
@@ -21,6 +21,15 @@
 //! not formed again), the quarter with the least middle first, until [`MAX_REGULARITY_PATCHES`]
 //! patches have been examined; past that the answer is [`Regularity::NotCertified`].
 //!
+//! **Beside a pole.** On a smooth pole's band ([`crate::PoleFactor`]) `N'` vanishes on the
+//! side, so the patch there is read from the factor: with `H = (P_x, P_y, λ Z)` the factor's
+//! numerators in its frame (`R = H / W`), `W^3 m~ = λ N'_H + W (λ_v H_u x H + λ_u H x H_v)`,
+//! `N'_H` the reduced normal of `H` with the weights `W`, and `X'^2 = M . M` for that `M`.
+//! `λ > 0` inside the band and `W > 0`, so `M` vanishes nowhere exactly where `S_u x S_v`
+//! does not inside the band and its limit on the side is not zero. The factor's numerators
+//! carry [`crate::PoleFactor::residual`] in their bounds. A collapsed side that is not smooth
+//! has no factor, and its patch is not certified, as before.
+//!
 //! **How.** Each patch's net is moved by the middle of its points' box first (`P − c w`, one
 //! fused multiply-add per coefficient, `gamma(1)` of the moved net), so the forms' rounding
 //! follows the patch's size, not its distance from the origin. The Bezier extraction's own
@@ -32,14 +41,14 @@
 //! | `RegularityForms::{new, certified, middle, quarters}` at `d = 0` | `Forms` |
 //! | `own_frame`, `reduced_normal_bounded` | `own_frame`, `reduced_normal` |
 //! | `MAX_REGULARITY_PATCHES` | [`MAX_REGULARITY_PATCHES`] |
-//! | `detect_pole`, `RegularityForms::new_pole` | none yet: not certified (row `PF1106`) |
+//! | `detect_pole`, `RegularityForms::new_pole` at `d = 0` | [`NurbsSurface::pole_factors`], `Forms::new_pole` |
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3};
 use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
 
-use crate::{NurbsSurface, ParamAxis, Result};
+use crate::{BernsteinForm, NurbsSurface, ParamAxis, PoleFactor, Result};
 
 /// The most patches [`NurbsSurface::certify_regular`] examines.
 pub const MAX_REGULARITY_PATCHES: usize = 20_000;
@@ -71,6 +80,45 @@ impl Forms {
         let (p, w) = own_frame(p, w)?;
         let n = reduced_normal(&p, w.as_ref())?;
         let x2 = n.dot(&n).ok()?;
+        let q0 = x2.mul(&x2).ok()?;
+        Some(Self { q0, x2 })
+    }
+
+    /// The forms of a patch on `pole`'s band from the factor's form over it, `M` for `N'`
+    /// (module docs).
+    fn new_pole(form: &BernsteinForm<3>, pole: &PoleFactor) -> Option<Self> {
+        let [x, y, z] = form.coordinates() else {
+            return None;
+        };
+        let bounded = |f: &Bernstein2| -> Option<Bounded> {
+            let err = gamma(1) * f.max_abs_coefficient() + pole.residual() + f64::MIN_POSITIVE;
+            err.is_finite().then(|| Bounded { f: f.clone(), err })
+        };
+        // `λ` over the patch: 0 on the side, 1 at the band's other end, `λ_c = g`.
+        let high = pole.end() == pole.band().1;
+        let (ends, g) = if high {
+            (vec![1.0, 0.0], -1.0)
+        } else {
+            (vec![0.0, 1.0], 1.0)
+        };
+        let lam = match pole.across() {
+            ParamAxis::U => Bernstein2::new(1, 0, ends),
+            ParamAxis::V => Bernstein2::new(0, 1, ends),
+        };
+        let lam = Bounded::exact(lam.ok()?);
+        let h = Poly3::new(bounded(x)?, bounded(y)?, bounded(z)?.mul(&lam).ok()?);
+        let w = form.weight().cloned().map(Bounded::exact);
+        let n = reduced_normal(&h, w.as_ref())?;
+        let turn = match pole.across() {
+            ParamAxis::V => h.deriv_u().cross(&h).ok()?,
+            ParamAxis::U => h.cross(&h.deriv_v()).ok()?,
+        };
+        let turn = match &w {
+            Some(w) => turn.mul_each(w).ok()?,
+            None => turn,
+        };
+        let m = n.mul_each(&lam).ok()?.add(&turn.scale(g)).ok()?;
+        let x2 = m.dot(&m).ok()?;
         let q0 = x2.mul(&x2).ok()?;
         Some(Self { q0, x2 })
     }
@@ -191,6 +239,7 @@ impl NurbsSurface<3> {
                 .collect()
         };
         let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        let poles = self.pole_factors();
         let mut stack: Vec<(f64, Forms)> = Vec::new();
         for u in us.windows(2) {
             for v in vs.windows(2) {
@@ -203,8 +252,17 @@ impl NurbsSurface<3> {
                 if !(u0 < u1 && v0 < v1) {
                     continue;
                 }
-                let form = self.bernstein_over(&b)?;
-                let Some(forms) = Forms::new(form.coordinates(), form.weight()) else {
+                let on_band = |p: &&PoleFactor| match p.across() {
+                    ParamAxis::U => p.band() == (u0, u1),
+                    ParamAxis::V => p.band() == (v0, v1),
+                };
+                let forms = if let Some(p) = poles.iter().find(on_band) {
+                    Forms::new_pole(&p.factor().bernstein_over(&b)?, p)
+                } else {
+                    let form = self.bernstein_over(&b)?;
+                    Forms::new(form.coordinates(), form.weight())
+                };
+                let Some(forms) = forms else {
                     return Ok(Regularity::NotCertified);
                 };
                 stack.push((forms.middle(), forms));
@@ -295,5 +353,29 @@ mod tests {
         .unwrap();
         let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
         assert_eq!(s.certify_regular().unwrap(), Regularity::NotCertified);
+    }
+
+    /// The pin's smooth polar cap is regular up to its pole (its normal there is the limit),
+    /// also turned over (`u` and `v` swapped, the pole across `u`); a cone's apex is not
+    /// (the pin's `sharp_cone_pole_is_not_falsely_certified`).
+    #[test]
+    fn a_smooth_pole_is_regular_and_a_sharp_one_is_not() {
+        use crate::pole_factor::tests::{cone, polar_cap, rational};
+        let cap = polar_cap();
+        assert_eq!(cap.certify_regular().unwrap(), Regularity::Regular);
+        let (pts, ws) = (cap.points(), cap.weights().unwrap());
+        let rows: Vec<Vec<([f64; 3], f64)>> = (0..3)
+            .map(|j| {
+                (0..3)
+                    .map(|i| (*pts.get(i, j).unwrap(), *ws.get(i, j).unwrap()))
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<&[([f64; 3], f64)]> = rows.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            rational(2, 2, &rows).certify_regular().unwrap(),
+            Regularity::Regular
+        );
+        assert_eq!(cone().certify_regular().unwrap(), Regularity::NotCertified);
     }
 }
