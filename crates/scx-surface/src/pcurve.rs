@@ -1544,7 +1544,7 @@ fn on_revolution(
             let (o, z) = (r.origin(), r.axis().as_vec());
             let h = (c.frame().origin() - o).dot(z);
             let rho = c.radius().mm();
-            rim_params(r, h, rho).into_iter().flatten().find_map(|v| {
+            rim_params(r, h, rho).into_iter().find_map(|v| {
                 // The generator's point at `v` is the surface's at `u = 0`.
                 let w = s.point(Point2::new(0.0, v)) - o;
                 let rg = w - z * w.dot(z);
@@ -1596,7 +1596,7 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
     let reach = 1e-9 * (range.max() - range.min());
     let inside = |v: f64| (range.min() - reach..=range.max() + reach).contains(&v);
     match (curve, r.generator()) {
-        (Curve::Nurbs(_), Generator::Nurbs(_)) => {
+        (Curve::Nurbs(_) | Curve::Parabola(_), Generator::Nurbs(_)) => {
             let tm = 0.5 * (t0 + t1);
             let maps = [
                 (t0, t1),
@@ -1697,23 +1697,29 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
 /// The generator parameters a rim at height `h` and radius `rho` about the axis may be at:
 /// the range's ends (a revolved sheet's rims), and for a line generator the exact roots
 /// (a rim cut across the face): the height's root for a generator steeper than it is wide,
-/// else the radius's two roots. A conic's or NURBS generator's rims inside the range have
-/// no closed root here.
-fn rim_params(r: &Revolution, h: f64, rho: f64) -> [Option<f64>; 4] {
+/// else the radius's two roots. For a NURBS generator of degree 2 at most (the exact spline
+/// of a parabola or hyperbola profile, `scx_step`'s open conics) the height's roots in
+/// closed form, span by span ([`span_heights`]). A conic's or a higher-degree generator's
+/// rims inside the range have no closed root here. The caller checks each candidate's point.
+fn rim_params(r: &Revolution, h: f64, rho: f64) -> Vec<f64> {
     let range = r.range();
-    let mut out = [Some(range.min()), Some(range.max()), None, None];
-    let Generator::Line {
-        origin: g,
-        direction: d,
-    } = r.generator()
-    else {
-        return out;
-    };
+    let mut out = vec![range.min(), range.max()];
     let (o, z) = (r.origin(), r.axis().as_vec());
+    let (g, d) = match r.generator() {
+        Generator::Line {
+            origin: g,
+            direction: d,
+        } => (g, d),
+        Generator::Nurbs(n) => {
+            out.extend(span_heights(&n, h + o.to_vec().dot(z), z));
+            return out;
+        }
+        Generator::Conic { .. } => return out,
+    };
     let w0 = g - o;
     let (dz, dr) = (d.dot(z), d - z * d.dot(z));
     if dr.length() <= dz.abs() {
-        out[2] = Some((h - w0.dot(z)) / dz);
+        out.push((h - w0.dot(z)) / dz);
     } else {
         // |r0 + dr v|^2 = rho^2.
         let r0 = w0 - z * w0.dot(z);
@@ -1725,9 +1731,65 @@ fn rim_params(r: &Revolution, h: f64, rho: f64) -> [Option<f64>; 4] {
         let disc = b * b - a * c;
         if disc >= 0.0 {
             let q = disc.sqrt();
-            out[2] = Some((-b - q) / a);
-            out[3] = Some((-b + q) / a);
+            out.extend([(-b - q) / a, (-b + q) / a]);
         }
+    }
+    out
+}
+
+/// The parameters where a NURBS curve of degree 1 or 2 is at height `h` along `z` (the
+/// height of a point `p` being `p.z`), in closed form on each Bezier span: the weighted
+/// heights less `h` times the weights are a polynomial in Bernstein form, of degree 2 at
+/// most, whose roots in the span are mapped onto the span's knots. A span level at `h`
+/// gives none; a higher degree gives none.
+fn span_heights(n: &NurbsCurve<3>, h: f64, z: Vec3) -> Vec<f64> {
+    let mut out = Vec::new();
+    if n.degree() > 2 {
+        return out;
+    }
+    let Some(spans) = scx_nurbs::bezier::bezier_spans(n) else {
+        return out;
+    };
+    let knots = n
+        .knot_vector()
+        .breakpoints()
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    for (span, ends) in spans.iter().zip(knots.windows(2)) {
+        let &[k0, k1] = ends else { continue };
+        // The Bernstein coefficients of `w (height - h)`.
+        let c: Vec<f64> = span
+            .iter()
+            .map(|&(p, w)| p[0] * z.x + p[1] * z.y + p[2] * z.z - h * w)
+            .collect();
+        // In power form in `s` on [0, 1].
+        let (a, b, c0) = match c.as_slice() {
+            [c0, c1] => (0.0, c1 - c0, *c0),
+            [c0, c1, c2] => (c0 - 2.0 * c1 + c2, 2.0 * (c1 - c0), *c0),
+            _ => continue,
+        };
+        let scale = c.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let roots: [Option<f64>; 2] = if a.abs() <= f64::EPSILON * scale {
+            [(b.abs() > f64::EPSILON * scale).then(|| -c0 / b), None]
+        } else {
+            let disc = b * b - 4.0 * a * c0;
+            if disc < 0.0 {
+                [None, None]
+            } else {
+                // The root of larger size first, the other from the product (no cancelling).
+                let q = -0.5 * (b + b.signum() * disc.sqrt());
+                [Some(q / a), (q != 0.0).then(|| c0 / q)]
+            }
+        };
+        // A root in the span to rounding, as `meridians` reads a range (its `reach`).
+        let near = 1e-9;
+        out.extend(
+            roots
+                .into_iter()
+                .flatten()
+                .filter(|s| (-near..=1.0 + near).contains(s))
+                .map(|s| k0 + s.clamp(0.0, 1.0) * (k1 - k0)),
+        );
     }
     out
 }
@@ -3164,6 +3226,42 @@ mod tests {
             let c = rim(&s, v, 0.0, Sense::Forward);
             let pc = exact(&c, &s, span(0.5, 6.0), 5.0);
             assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+        }
+    }
+
+    #[test]
+    fn a_quadratic_spline_generators_rims_inside_its_range_are_angle_lines() {
+        // Two spans: a parabola's spline (polynomial) and a rational span after it, about a
+        // tilted axis; rims cut at heights inside each span and at a knot, and a circle at a
+        // height the generator reaches but at another radius (none).
+        let pts = vec![
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 1.0],
+            [3.0, 0.0, 4.0],
+            [3.5, 0.0, 6.0],
+            [3.0, 0.5, 7.0],
+        ];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        for weights in [None, Some(vec![1.0, 1.0, 1.0, 0.7, 1.0])] {
+            let n = NurbsCurve::new(knots.clone(), pts.clone(), weights).unwrap();
+            let g = Curve::Nurbs(Arc::new(n));
+            let axis = Vec3::new(0.1, -0.2, 1.0);
+            let r = Revolution::new(&g, span(0.0, 2.0), Point3::new(-0.5, 0.2, 0.0), axis).unwrap();
+            let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+            for v in [0.3, 0.77, 1.0, 1.45] {
+                let c = rim(&s, v, 0.6, Sense::Forward);
+                let pc = exact(&c, &s, span(0.0, TAU), 5.0);
+                let Curve2::AngleLine(_) = pc else {
+                    panic!("{v}: {pc:?}")
+                };
+                // At the rim's `v`, to rounding.
+                let at = pc.point(1.0).y;
+                assert!((at - v).abs() <= 1e-9, "{v}: {at}");
+            }
+            let c = rim(&s, 0.5, 0.0, Sense::Forward);
+            let Curve::Circle(k) = &c else { unreachable!() };
+            let wide = Circle::new(*k.frame(), mm(k.radius().mm() + 0.3), Sense::Forward).unwrap();
+            assert!(pcurve_of(&Curve::Circle(wide), &s, span(0.0, 1.0), res(1e-9)).is_err());
         }
     }
 
