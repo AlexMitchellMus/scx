@@ -70,6 +70,7 @@ mod spline_body;
 mod split_by_sheets;
 mod sweep;
 mod sweep_along;
+mod sweep_back_to_back;
 mod sweep_bridges;
 mod sweep_collinear_upright;
 mod sweep_general;
