@@ -33,6 +33,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -65,9 +66,9 @@ fn volume(b: &Brep) -> f64 {
 }
 
 /// `a op b`, its contract checked unless it is empty: the body, or why there is none.
-fn op(a: &Brep, b: &Brep, o: BooleanOp, doc: &Document) -> Result<Brep, BooleanError> {
+fn op(a: &Brep, b: &Brep, o: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = boolean(a, b, o, &mut cx)?.body;
     if body.faces().count() > 0 {
         scx_check::contract(&body, &mut cx, Contacts::Refused)
@@ -99,7 +100,7 @@ fn plate_and_pin(off: f64) -> Result<Brep, BooleanError> {
     )
     .unwrap()
     .body;
-    let holed = op(&plate, &hole, BooleanOp::Subtract, &doc)?;
+    let holed = op(&plate, &hole, BooleanOp::Subtract, doc)?;
     let pin = cylinder(
         &frame([20.0 + off, 20.0, -5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         mm(3.0),
@@ -108,7 +109,7 @@ fn plate_and_pin(off: f64) -> Result<Brep, BooleanError> {
     )
     .unwrap()
     .body;
-    op(&holed, &pin, BooleanOp::Intersect, &doc)
+    op(&holed, &pin, BooleanOp::Intersect, doc)
 }
 
 #[test]
@@ -138,7 +139,7 @@ fn a_pin_a_hair_off_its_holes_seam_is_a_crescent_thinner_than_the_resolution() {
 const CUT_TUBE: f64 = 2_932.707_732_997;
 
 /// The tube r 6 to 12 about the x axis from x = -4 to 5, its seam on +y.
-fn tube(doc: &Document) -> Brep {
+fn tube(doc: Document) -> Brep {
     let o = Point2::new(0.0, 0.0);
     let region = Region::new(
         vec![Segment::circle(o, 12.0, Sense::Forward)],
@@ -150,7 +151,7 @@ fn tube(doc: &Document) -> Brep {
         &region,
         &frame([-4.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         Span::new(mm(0.0), mm(9.0)),
-        doc,
+        &doc,
     )
     .unwrap()
     .body
@@ -158,18 +159,18 @@ fn tube(doc: &Document) -> Brep {
 
 /// The tilted r 2.5 cutter, 8 long, `offset` along z, its seam `seam` radians from its
 /// reference direction about its axis.
-fn cutter(offset: f64, seam: f64, doc: &Document) -> Brep {
+fn cutter(offset: f64, seam: f64, doc: Document) -> Brep {
     let length = (0.984_808_f64 * 0.984_808 + 0.173_648_f64 * 0.173_648).sqrt();
     let (s, c) = (0.173_648 / length, 0.984_808 / length);
     let axis = Vec3::new(s, c, 0.0);
     let reference = Vec3::new(c, -s, 0.0);
-    let x = reference * seam.cos() + axis.cross(reference) * seam.sin();
+    let x = reference * fmath::cos(seam) + axis.cross(reference) * fmath::sin(seam);
     let centre = [0.910_402 - 1.939_873 * c, 5.163_145 + 1.939_873 * s, offset];
     cylinder(
         &frame(centre, [axis.x, axis.y, axis.z], [x.x, x.y, x.z]),
         mm(2.5),
         mm(8.0),
-        doc,
+        &doc,
     )
     .unwrap()
     .body
@@ -179,10 +180,10 @@ fn cutter(offset: f64, seam: f64, doc: &Document) -> Brep {
 fn cut_tube(offset: f64, seam: f64) -> Result<(), String> {
     let doc = Document::default();
     match op(
-        &tube(&doc),
-        &cutter(offset, seam, &doc),
+        &tube(doc),
+        &cutter(offset, seam, doc),
         BooleanOp::Subtract,
-        &doc,
+        doc,
     ) {
         Ok(b) => {
             let v = volume(&b);
@@ -243,11 +244,11 @@ fn a_tilted_cut_with_its_seam_the_reach_off_a_tubes_seam_gives_the_closed_form_s
 /// `rho^2 acos(cy / rho) - cy sqrt(rho^2 - cy^2)`; Simpson's rule over `z` on a smooth
 /// integrand, far below the test's tolerance.
 fn ball_less_tilted_box(tilt: f64) -> f64 {
-    let (cy, cz) = (0.5 * tilt.sin(), 0.5 * (tilt.cos() - 1.0));
+    let (cy, cz) = (0.5 * fmath::sin(tilt), 0.5 * (fmath::cos(tilt) - 1.0));
     let area = |z: f64| {
         let rho2 = 1.0 - (z - cz) * (z - cz);
         let rho = rho2.sqrt();
-        rho2 * (cy / rho).acos() - cy * (rho2 - cy * cy).sqrt()
+        rho2 * fmath::acos(cy / rho) - cy * (rho2 - cy * cy).sqrt()
     };
     let n = 20_000;
     let h = 1.0 / f64::from(n);
@@ -275,7 +276,7 @@ fn a_cut_leaving_a_balls_seam_by_a_hair_gives_the_closed_form_solid() {
     )
     .unwrap()
     .body;
-    let (s, c) = tilt.sin_cos();
+    let (s, c) = fmath::sin_cos(tilt);
     let corner = [-2.0, -2.0 * c, -0.5 - 2.0 * s];
     let cutter = block(
         &frame(corner, [0.0, -s, c], [1.0, 0.0, 0.0]),
@@ -284,7 +285,7 @@ fn a_cut_leaving_a_balls_seam_by_a_hair_gives_the_closed_form_solid() {
     )
     .unwrap()
     .body;
-    let b = op(&ball, &cutter, BooleanOp::Subtract, &doc).unwrap();
+    let b = op(&ball, &cutter, BooleanOp::Subtract, doc).unwrap();
     let want = ball_less_tilted_box(tilt);
     let v = volume(&b);
     assert_eq!(solids(&b), 1);

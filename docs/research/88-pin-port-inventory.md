@@ -29809,6 +29809,7 @@ Both also check the closed-form volume (the pin's `rolled_volume`) to 1e-11, and
 Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
 ## classify port slice 1 as built (12-05): seams a hair apart
 
 Area classify (curve and point classification, boolean area; the `intersect::curve_class` p1/p3/p5/p6/p7 and `intersect::point_class` rows moved from bodyq on 12-05). Slice 1 checks the pin's own seam cases in scx before mapping the seam rows. Tests only: no library code changed.
