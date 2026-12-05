@@ -610,6 +610,6 @@ mod tests {
         );
         assert_eq!(workable(Some(&m(1.0, 1.1, 0.0, 0.0, false)), 0.0), None);
         assert!(reaches(Some(&m(2.0, 2.5, 0.5, 0.0, true)), 0.0, d));
-        assert!(!reaches(Some(&m(1.0, 2.5, 1.5, 0.0, true)), 0.0, d));
+        assert!(!reaches(Some(&m(1.0, 2.5, 0.0, 0.0, true)), 0.0, d));
     }
 }

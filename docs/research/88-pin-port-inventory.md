@@ -23573,3 +23573,30 @@ Sampled: none. Solidcore bugs: none.
   - Conic round (scx-blend): rails G1, G2 refuted.
 - **Removed test.** `tangent_edge::continuity_still_waits_for_a_nurbs_face` proved continuity refused a NURBS face; it no longer does.
 - **Ledger.** 10 worklist keys moved. Slice 11's targets were renamed: `normal_at`/`normal_over` became `read_at`/`read_over` + `normal`.
+
+## bodyq port slice 7 as built (2026-12-05): the length across a side (PT47)
+
+`NurbsSurface::length_across_side` (scx-nurbs-surface `across`) ports the pin's `Surface::length_across_side` (`surface/side.rs`). It measures the iso through the middle of a side of a box, from the side to the end of the domain, as an enclosure. The iso's Bezier pieces are cut into leaves until each leaf's polygon is within `rel` of its chord. This runs on the net differenced about one column (the joint's, else the heaviest), with the pin's rounding parts (`Rounding`, `PieceBounds`), its leaf budget (`MAX_LEAVES`, refused as `AcrossError::Leaves`) and its `Across` (truncation, rounding, converged, resolution).
+
+- **Against the pin.** The pin decomposes the iso by knot insertion (`decompose_bez`) and counts `p` levels for it. A point there can pass through the insertions of both knots that end its segment. Here each span's Bezier points are blossomed from the span's own `p + 1` points (de Boor, exactly `p` levels), which is the count the pin's bound assumes. `decomposed_window` counts any span with an interior end of multiplicity below `p`, because every de Boor denominator of a span holds that span.
+- **The caller's form.** The pin's `form_of` (an analytic kind's NURBS form, a blend's net) is left to the caller: this measures a `NurbsSurface`. `side_diameter`, `Rounding::of`/`with_ratio` and `Bracket::about` serve only `side_diameter` and stay PT47.
+- **Wired in.** `scx_surface::extend::mirror` measures each ask with it, in place of the iso's `length_bracket` and its piece cap. `exact`, `allowance`, `says` and `reaches` read the pin's parts (truncation at most `STOP d`, rounding at most `1e-6 d`). A length past the leaf budget is no measurement, as at the pin. A new `SurfaceError::AcrossSide` carries the other causes. scx-local maps it to `NotExact`, as `Across`.
+- **Gap closed.** The surface slice 9 parity gap is closed: Tangent by 30 on the curved cubic row with an interior knot now meets, as the pin's test does. Before, it was refused `NotExact` naming about 7.7.
+- **Cost** (instructions, scx-surface `extend::` tests):
+  - the whole set: 194.4G -> 44.3G;
+  - the interior-knot test: 162.6G -> 16.1G (it now asks for 30 where it asked for the refusal at 30 and then for 7);
+  - `a_circle_mirrors_tangent_and_curvature_continuous`: 4967.9M -> 1611.1M;
+  - `tangent_by_a_distance_is_the_mirror_of_the_boundary_piece`: 417.8M -> 220.8M;
+  - `curvature_by_a_distance_on_a_quadratic_is_its_natural_continuation`: 158.5M -> 69.3M;
+  - the Ruled tests: 8.7M -> 9.5M and 1.3M -> 1.4M (a straight row's leaves cost a little more than its one bracket piece);
+  - Natural paths: unchanged.
+- **Tests.**
+  - scx-nurbs-surface `across_tests`, 5 tests:
+    - four ported from the pin, on the cylinder's and the conic's nets written out: `across_a_cylinder_round_and_along_its_axis` (plus the low side measured toward the domain's start), `a_coarser_ask_gives_a_wider_enclosure`, `a_box_past_the_knots_is_refused_not_clamped`, `the_rounding_scales_with_the_part_not_its_square`;
+    - one new: `a_straight_row_far_away_rounds_as_near_the_origin`.
+  - The mirror's unit test `a_length_says_met_short_past_or_unproved` now runs on `Across` parts.
+  - The surface test `curvature_by_a_distance_is_curvature_continuous_across_interior_knots` meets 30, as the pin's, in place of asserting its refusal.
+  - Not ported: the pin's `a_form_moved_off_its_label_is_refused` (its `form_of`, the caller's here).
+- **Ledger.** 30 `surface/side.rs` rows moved: 21 ported, 4 replaced (by `Boundary` and `side_line`), 1 partial, 4 not-ported (`side_diameter`, `form_of`, `Rounding::of`, `with_ratio`).
+
+Sampled: none. Solidcore bugs: none.
