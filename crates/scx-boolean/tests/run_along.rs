@@ -254,8 +254,13 @@ fn tube_overlap(n: u32) -> f64 {
 /// plane, runs within the tolerance of the seat's end circle between two of the joint's
 /// vertices; that run is the circle's edge, not a second edge beside it. The union is one
 /// solid of the two tubes less their overlap, one face per bounding surface.
+///
+/// At each end of the run the seat's circle crosses the top wall at about 1e-4 rad, within
+/// 3e-9 of it for 0.018 mm either way: stage 2 reads one crossing there, and the section of
+/// the two walls meets the circle 2.8e-4 from it. That end is a point of its own on the
+/// circle, and the circle's stretch between the two lies on the top wall (`PF1124`): a short
+/// edge of the circle between two vertices at each end, the pin's 12 edges and 8 vertices.
 #[test]
-#[ignore = "WR-580: the union is refused LooseSection (a section along the seat's end circle)"]
 fn a_tube_wall_cut_beside_the_other_tubes_end_circle_joins_without_a_second_edge() {
     let doc = Document::default();
     let u = run(&TOP.build(doc), &SEAT.build(doc), BooleanOp::Union);
@@ -267,7 +272,7 @@ fn a_tube_wall_cut_beside_the_other_tubes_end_circle_joins_without_a_second_edge
     let counts = [u.faces().len(), u.edges().len(), u.vertices().count()];
     assert_eq!(solids(&u), 1);
     assert!((v - want).abs() < 0.1, "volume {v}, want {want}");
-    assert_eq!(u.faces().len(), 6, "faces, edges, vertices {counts:?}");
+    assert_eq!(counts, [6, 12, 8], "faces, edges, vertices");
 }
 
 /// The pin's closed-form volume of the cut tube (#24933).
