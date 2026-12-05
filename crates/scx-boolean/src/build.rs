@@ -875,7 +875,7 @@ fn splice(
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
-    let r = match spliced(
+    let first = spliced(
         m,
         faces,
         survivor,
@@ -886,14 +886,16 @@ fn splice(
         None,
         budget,
         stop,
-    )? {
-        Err(PcurveWriteError::Winds { .. }) => {
-            spliced(m, faces, survivor, kept, doc, true, &[], None, budget, stop)?
-        }
-        r => r,
+    )?;
+    let Err(PcurveWriteError::Winds { .. }) = first else {
+        return first.map_err(refused);
     };
+    // Owed::ScxRetry (PF1251): every step below runs only after the walk above was refused
+    // `Winds` (scx's own chain; the pin completes a merged face's seam up front). A face
+    // written by one of them is recorded owing it ([`late`]).
+    let r = spliced(m, faces, survivor, kept, doc, true, &[], None, budget, stop)?;
     let Err(PcurveWriteError::Winds { .. }) = r else {
-        return r.map_err(refused);
+        return late(m, r).map_err(refused);
     };
     // The pin's route where it applies (`complete_merged_face_seam`): the seam run on to the
     // group's boundary, decided before any slit is tried.
@@ -904,7 +906,7 @@ fn splice(
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
             let slits = [cut.edge];
-            return spliced(
+            let got = spliced(
                 m,
                 faces,
                 survivor,
@@ -915,8 +917,8 @@ fn splice(
                 Some(&cut),
                 budget,
                 stop,
-            )?
-            .map_err(refused);
+            )?;
+            return late(m, got).map_err(refused);
         }
     }
     let edges = inside(m, faces);
@@ -932,10 +934,25 @@ fn splice(
             m, faces, survivor, kept, doc, true, &slits, None, budget, stop,
         )? {
             Err(PcurveWriteError::Winds { .. }) => {}
-            r => return r.map_err(refused),
+            got => return late(m, got).map_err(refused),
         }
     }
     r.map_err(refused)
+}
+
+/// A merged face's loops written by a step of [`splice`]'s chain after its first walk was
+/// refused: where written, their edges are kept to record the face owing
+/// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) (PF1251) on one of them
+/// ([`Imprint::record_sampled`]), so the fallback shows in the result.
+fn late(
+    m: &mut Imprint,
+    got: Result<Vec<LoopRecord>, PcurveWriteError>,
+) -> Result<Vec<LoopRecord>, PcurveWriteError> {
+    if let Ok(loops) = &got {
+        let edges: Vec<EdgeId> = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
+        m.spliced_late.push(edges);
+    }
+    got
 }
 
 /// The most edges inside a merged group whose pairs [`splice`] tries as slits.

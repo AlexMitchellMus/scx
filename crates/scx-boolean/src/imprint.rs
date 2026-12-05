@@ -122,6 +122,10 @@ pub(crate) struct Imprint {
     /// [`Owed::ScxRetry`] and that edge's pieces: recorded once each, on the whole draft
     /// where none of them is left.
     pub(crate) pairs: Vec<(Owed, Vec<EdgeId>)>,
+    /// The edges of each merged face the build wrote only after its first splice walk was
+    /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
+    /// [`Owed::ScxRetry`] (PF1251), one edge per face as a pair's.
+    pub(crate) spliced_late: Vec<Vec<EdgeId>>,
 }
 
 impl Imprint {
@@ -156,6 +160,9 @@ impl Imprint {
         }
         for (owed, edges) in &self.pairs {
             record_pair(&mut self.draft, *owed, edges);
+        }
+        for edges in &self.spliced_late {
+            record_pair(&mut self.draft, Owed::ScxRetry, edges);
         }
         // An edge keeps one owed proof: one already owing (an unproved run along, a sampled
         // foot) owes more than the retry that proved it.
@@ -311,6 +318,7 @@ pub(crate) fn imprint(
         runs,
         retried,
         pairs,
+        spliced_late: Vec::new(),
         draft: b.draft,
         pieces: b.pieces,
         cuts,
