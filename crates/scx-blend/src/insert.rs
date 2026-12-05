@@ -1038,6 +1038,11 @@ fn blend_asked(
     if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
         return Err(refused);
     }
+    // a knife edge's equal chamfer whose chord takes the whole part, refused naming the
+    // distance that keeps some of it (pin #15250, `knife_chamfer_keeps_nothing`)
+    if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
+        return Err(refused);
+    }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     if let Some(refused) = bands_before(body, asks, cx)? {
@@ -1694,13 +1699,16 @@ fn blend_turned(
         // too large where the rolled ball's fit on the faces it rolls on names a size, else as
         // it is
         // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
-        // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`)
-        Err(
-            e @ InsertError::Unrolled {
-                why: RollWhy::Corner { vertex },
-                ..
-            },
-        ) if crate::plan::open_at(body, vertex) => {
+        // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`); so
+        // does an overflow that keeps nothing of the part where its limit is not read off the
+        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback)
+        Err(e @ InsertError::Unrolled { why, .. })
+            if match why {
+                RollWhy::Corner { vertex } => crate::plan::open_at(body, vertex),
+                RollWhy::KeepsNothing { .. } => true,
+                _ => false,
+            } =>
+        {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
@@ -2170,6 +2178,11 @@ fn edge_fit(
     let (kind, size, ratio) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
+        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
+        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
+        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
+            (FitKind::Radius, own, [1.0, 1.0])
+        }
         Size::Chamfer(_) => {
             let Some(wedge) = m.wedge else {
                 return Ok(None);

@@ -46,10 +46,11 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::blend::Support;
+use scx_surface::{Recognized, Surface, SurfaceError, recognize};
 
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
@@ -344,7 +345,7 @@ pub(crate) fn crossing(
     // continued past the face, within the reach of the vertex (as TB16's past a bounded
     // side edge)
     let Some(ek) = ek else {
-        let fs = continued(body, f)?;
+        let fs = continued(body, f, budget, stop)?;
         let t = on_surface(s, &fs, [start, reached], budget, stop)?;
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
@@ -634,8 +635,13 @@ pub(crate) fn end_surface_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
-    let (Some(s), Ok(fs)) = (run.blend().supports().get(k), continued(body, f)) else {
+    let Some(s) = run.blend().supports().get(k) else {
         return Ok(None);
+    };
+    let fs = match continued(body, f, budget, stop) {
+        Ok(fs) => fs,
+        Err(m @ (Missed::Exhausted(_) | Missed::Stopped)) => return Err(m),
+        Err(_) => return Ok(None),
     };
     match on_surface(s, &fs, [a, b], budget, stop) {
         Ok(t) => Ok(Some(t)),
@@ -676,11 +682,11 @@ fn beyond(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Ok(Inversion::Outside(_)) | Err(_) => return Err(Missed::NoCrossing),
     };
-    let fs = continued(body, f)?;
+    let fs = continued(body, f, budget, stop)?;
     let off = match fs.invert(p, None, None, budget, stop) {
         Ok(i) => (p - i.into_foot().point).length(),
-        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
-        Err(scx_surface::SurfaceError::Stopped) => return Err(Missed::Stopped),
+        Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Missed::Stopped),
         Err(_) => return Err(Missed::NoCrossing),
     };
     // past the end face, on its surface continued: the rib is cut on it there (row TB16)
@@ -745,7 +751,7 @@ fn past_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Missed> {
-    let fs = continued(body, f)?;
+    let fs = continued(body, f, budget, stop)?;
     let vertex = curve.point(near);
     let t = nearest_on_surface(s, &fs, span, vertex, budget, stop)?;
     let off = s.surface().point(s.rail().point(t)) - vertex;
@@ -784,7 +790,19 @@ fn past_vertex(
 /// alone stops at the domain's edge, so the side read past it was the tangent plane's
 /// there, which no surface carries (blend-corner-ends slice 20: a cubic end face's rail end
 /// 0.24 off the cut's continuation, its rib refused).
-fn continued(body: &Brep, f: FaceId) -> Result<Cow<'_, Surface>, Missed> {
+///
+/// A NURBS continuation proved within the approximation tolerance of a plane over the whole
+/// grown box ([`scx_surface::recognize`]'s certificate, as [`crate::flat::proved_plane`]
+/// reads a wall over its face) is read as that plane: a wall written as a net, as a loft
+/// writes it, is a plane continued, and every point read on it is then a closed form, where
+/// the net's certified foot search refines its patches at each read (row PF1182: the 1080
+/// sloped basin's run-out reads were 2.3x the case's cost before the net was continued).
+fn continued<'a>(
+    body: &'a Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cow<'a, Surface>, Missed> {
     let face = body.face(f).ok_or(Missed::NoCrossing)?;
     let fs = face.surface();
     if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
@@ -802,10 +820,23 @@ fn continued(body: &Brep, f: FaceId) -> Result<Cow<'_, Surface>, Missed> {
     ) else {
         return Ok(Cow::Borrowed(fs));
     };
-    Ok(match scx_surface::extend(fs, to) {
-        Ok(e) => Cow::Owned(e.surface),
-        Err(_) => Cow::Borrowed(fs),
-    })
+    let Ok(e) = scx_surface::extend(fs, to) else {
+        return Ok(Cow::Borrowed(fs));
+    };
+    let acc = Accuracy::new(body.resolution().approx());
+    if let (Surface::Nurbs(_), Some(acc)) = (&e.surface, acc) {
+        match recognize(&e.surface, &to, acc, budget, stop) {
+            Ok(Some(Recognized {
+                surface: plane @ Surface::Plane(_),
+                deviation,
+                ..
+            })) if deviation <= acc.length() => return Ok(Cow::Owned(plane)),
+            Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(Missed::Stopped),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(Cow::Owned(e.surface))
 }
 
 /// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest
@@ -857,8 +888,8 @@ fn side_of_surface(
     let p = s.surface().point(s.rail().point(t));
     let foot = match fs.invert(p, None, None, budget, stop) {
         Ok(i) => i.into_foot(),
-        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
-        Err(scx_surface::SurfaceError::Stopped) => return Err(Missed::Stopped),
+        Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Missed::Stopped),
         Err(_) => return Ok(None),
     };
     let Some(n) = fs.normal(foot.at, [Approach::Above; 2]) else {
@@ -1457,4 +1488,85 @@ pub(crate) fn no_deeper(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// A block of 10 whose front (y = 0) is a net of degree 2 across x and 1 up z, its middle
+    /// row `bulge` off the plane (the net is `bulge` x 2t(1 - t) off it at t across), and the
+    /// front.
+    fn bulged_front(bulge: f64) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let front = made.faces.sides[0];
+        let mut d = made.body.into_draft();
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [5.0, bulge, 0.0],
+            [5.0, bulge, 10.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.0, 10.0],
+        ];
+        let net = NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap();
+        d.face_mut(front).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        d.write_pcurves_fitting(front, &doc, &mut Budget::unlimited(), &stop)
+            .unwrap();
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, front)
+    }
+
+    fn read(body: &Brep, f: FaceId) -> Surface {
+        continued(body, f, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .into_owned()
+    }
+
+    /// Row PF1182: a net that is a plane over its continued box is read as the plane, so
+    /// the run-out's reads past the face are closed forms.
+    #[test]
+    fn a_planar_net_end_face_is_continued_as_its_plane() {
+        let (body, front) = bulged_front(0.0);
+        let Surface::Plane(p) = read(&body, front) else {
+            panic!("a flat net is read as its plane");
+        };
+        let n = Vec3::from(p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)));
+        assert!(n.cross(Vec3::new(0.0, 1.0, 0.0)).length() < 1e-12, "{n:?}");
+    }
+
+    /// A net within the tolerance of a plane over its face but not over the box it is
+    /// continued to (its bulge grows past the face) stays the net continued: only the
+    /// whole continuation proved a plane is read as one.
+    #[test]
+    fn a_net_flat_on_its_face_but_bent_past_it_is_continued_as_the_net() {
+        let acc = Document::default().resolution().approx().mm();
+        // within the tolerance over the face (half the bulge), past it at the grown box's
+        // ends (four times the bulge)
+        let (body, front) = bulged_front(1.2 * acc);
+        let face = crate::flat::proved_plane(
+            &body,
+            front,
+            Accuracy::new(Length::from_mm(acc)).unwrap(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(face, Ok(Some(_))),
+            "the face alone is proved a plane"
+        );
+        assert!(matches!(read(&body, front), Surface::Nurbs(_)));
+    }
 }

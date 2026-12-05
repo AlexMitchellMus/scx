@@ -11,6 +11,14 @@
 //! is never exact, so its use says by how much inside the zone too, 01 §2.1). The pcurve is
 //! the source's under the map, exact, its kind kept. A fit whose search ends past the aim is
 //! refused by name ([`Rail::Unproven`]), never recorded.
+//!
+//! A NURBS revolution's offset ([`Route::Revolved`]) is a NURBS net on the source's own `uv`
+//! (its map the identity): there the image is the net at the source's pcurve, the spline
+//! rim's ([`spline_rim::image`](crate::spline_rim)), exact along an iso line and fitted
+//! within the aim, certified, otherwise. One fit per behaviour: the edge's image on a net
+//! that shares the source's `uv` is that one.
+//!
+//! [`Route::Revolved`]: crate::surface::Route::Revolved
 
 use std::sync::Arc;
 
@@ -39,7 +47,8 @@ const DEGREE: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Rail {
-    /// The offset surface is not procedural: its edges are images in closed form or none.
+    /// The offset surface is neither procedural nor a NURBS net on the source's `uv`: its
+    /// edges are images in closed form or none.
     NotProcedural,
     /// The pcurve has no image of its own kind under the surface step's uv map.
     Unmapped,
@@ -52,6 +61,9 @@ pub enum Rail {
     },
     /// The fitter refused, ran out of budget or was stopped.
     Fit(FitError),
+    /// On a NURBS net on the source's `uv` (a revolution's offset), the image has neither its
+    /// exact restriction nor a fit certified within the aim.
+    OnNet,
 }
 
 /// An edge's image on the offset: its 3D curve over the source edge's parameter, its use's
@@ -61,8 +73,9 @@ pub(super) struct Image {
     pub(super) curve: Curve,
     /// The use's pcurve on the offset surface, over the same parameter.
     pub(super) pcurve: Curve2,
-    /// The fit's certified gap from `S(pcurve(t))`.
-    pub(super) recorded: Arc<Recorded>,
+    /// The fit's certified gap from `S(pcurve(t))`; `None` where the curve is the surface's
+    /// own restriction, on it exactly.
+    pub(super) recorded: Option<Arc<Recorded>>,
 }
 
 /// `t -> S(map(p(t)))` over the edge's interval, for the fit.
@@ -124,8 +137,18 @@ pub(super) fn image(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Image, Rail> {
-    let Surface::Procedural(procedural) = surface else {
-        return Err(Rail::NotProcedural);
+    let procedural = match surface {
+        Surface::Procedural(p) => p,
+        Surface::Nurbs(net) if *map == UvMap::IDENTITY => {
+            let fit = crate::spline_rim::image(net, pcurve, over, aim, budget, stop)
+                .map_err(|_| Rail::OnNet)?;
+            return Ok(Image {
+                curve: fit.curve,
+                pcurve: pcurve.clone(),
+                recorded: fit.bound,
+            });
+        }
+        _ => return Err(Rail::NotProcedural),
     };
     let moved = mapped(pcurve, map).ok_or(Rail::Unmapped)?;
     let breaks = match pcurve {
@@ -180,10 +203,10 @@ pub(super) fn image(
     Ok(Image {
         curve: Curve::Nurbs(Arc::new(fitted.curve)),
         pcurve: moved,
-        recorded: Arc::new(Recorded {
+        recorded: Some(Arc::new(Recorded {
             acc,
             basis: Basis::Certified(cert),
-        }),
+        })),
     })
 }
 

@@ -123,20 +123,21 @@ fn near(got: f64, want: f64, tol: f64) {
 
 /// The loft, which must check clean in `scope`.
 #[track_caller]
-fn made(sections: &[Section], scope: Scope) -> Made<LoftFaces> {
+fn made(sections: &[Section]) -> Made<LoftFaces> {
     let m = loft(
         sections,
         &Loft::new(),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    clean(&m.body, scope);
+    clean(&m.body);
     m
 }
 
 #[track_caller]
-fn clean(b: &Brep, scope: Scope) {
-    let found = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), scope).unwrap();
+fn clean(b: &Brep) {
+    let found =
+        scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
 }
 
@@ -186,13 +187,10 @@ fn a_spline_and_its_copy_are_one_smooth_wall() {
         if from == 5 {
             other = other.iter().rev().map(Segment::reversed).collect();
         }
-        let m = made(
-            &[
-                drawn(0.0, spline(&scaled(&EGG, 1.0, from))),
-                drawn(10.0, other),
-            ],
-            Scope::Full,
-        );
+        let m = made(&[
+            drawn(0.0, spline(&scaled(&EGG, 1.0, from))),
+            drawn(10.0, other),
+        ]);
         assert_eq!(m.faces.walls.len(), 1);
         near(volume_of(&m.body), area * 10.0 * 1.75 / 3.0, 1e-12);
     }
@@ -240,7 +238,7 @@ fn smooth_sections_are_cut_at_the_corners_of_the_others() {
         ),
     ];
     for (sections, walls, want) in cases {
-        let m = made(&sections, Scope::Import);
+        let m = made(&sections);
         assert_eq!(m.faces.walls.len(), walls);
         near(volume_of(&m.body), want, 1e-9);
     }
@@ -257,7 +255,7 @@ fn runs_of_other_weights_are_the_same_wherever_they_stand() {
             drawn(z + 10.0, spline(&EGG)),
             plain(z + 20.0, square(10.0)),
         ];
-        let m = made(&sections, Scope::Import);
+        let m = made(&sections);
         assert_eq!(m.faces.walls.len(), 4);
         near(volume_of(&m.body), 15526.540463342457, 1e-9);
     }
@@ -323,7 +321,7 @@ fn smooth_sections_beside_a_cornered_one_are_matched_at_its_corners() {
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
-        clean(&m.body, Scope::Import);
+        clean(&m.body);
         let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
         // Ruled, a column is two faces, one above the other.
         let rows = if degree == 1 { 2 } else { 1 };
@@ -359,10 +357,7 @@ fn a_rectangle_and_a_spline_are_matched_at_the_rectangles_corners() {
         [-10.7, 0.0],
         [-30.0, 20.0],
     ];
-    let m = made(
-        &[plain(0.0, rect), drawn(40.0, spline(&fit))],
-        Scope::Import,
-    );
+    let m = made(&[plain(0.0, rect), drawn(40.0, spline(&fit))]);
     near(volume_of(&m.body), 82351.63190410068, 1e-9);
     let base: Vec<Point3> = m
         .faces
@@ -408,7 +403,7 @@ fn rounded(a: f64, b: f64, r: f64) -> Vec<Segment> {
 fn the_walls_of_rounded_rectangles_meet_tangentially() {
     let (low, high) = (rounded(20.0, 12.0, 3.0), rounded(16.0, 10.0, 6.0));
     let known = |z, s: &[Segment]| plain(z, s.to_vec()).with_joins(Vec::new());
-    let m = made(&[known(0.0, &low), known(15.0, &high)], Scope::Import);
+    let m = made(&[known(0.0, &low), known(15.0, &high)]);
     assert_eq!(m.faces.walls.len(), 8);
     near(volume_of(&m.body), 11648.16789625202, 1e-9);
     let worst = creases(&m.body, &m.faces.walls)
@@ -420,10 +415,7 @@ fn the_walls_of_rounded_rectangles_meet_tangentially() {
 /// A joint of one drawn curve with a corner in it is a corner of the section.
 #[test]
 fn a_corner_inside_one_drawn_curve_is_kept() {
-    let m = made(
-        &[drawn(0.0, square(5.0)), drawn(9.0, square(2.0))],
-        Scope::Full,
-    );
+    let m = made(&[drawn(0.0, square(5.0)), drawn(9.0, square(2.0))]);
     assert_eq!(m.faces.walls.len(), 4);
     near(volume_of(&m.body), 9.0 * (100.0 + 16.0 + 40.0) / 3.0, 1e-12);
 }
@@ -431,10 +423,7 @@ fn a_corner_inside_one_drawn_curve_is_kept() {
 /// Circles alone, known as drawn curves, are the frustum they are without.
 #[test]
 fn circles_alone_are_one_wall() {
-    let m = made(
-        &[drawn(0.0, circle(10.0)), drawn(10.0, circle(7.0))],
-        Scope::Full,
-    );
+    let m = made(&[drawn(0.0, circle(10.0)), drawn(10.0, circle(7.0))]);
     assert_eq!(m.faces.walls.len(), 1);
     near(volume_of(&m.body), PI * 10.0 * 219.0 / 3.0, 1e-11);
 }
@@ -451,7 +440,7 @@ fn a_spline_lofts_to_a_point() {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    clean(&m.body, Scope::Full);
+    clean(&m.body);
     assert_eq!(m.faces.walls.len(), 1);
     near(volume_of(&m.body), enclosed(&spline(&EGG)) * 4.0, 1e-12);
 }
@@ -485,7 +474,7 @@ fn rails_meet_sections_on_their_runs() {
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
-        clean(&m.body, Scope::Full);
+        clean(&m.body);
         assert_eq!(m.faces.walls.len(), 1);
         near(volume_of(&m.body), want, 1e-9);
     }
@@ -515,7 +504,7 @@ fn open_sections_are_matched_by_their_runs() {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    clean(&m.body, Scope::Full);
+    clean(&m.body);
     let sources: Vec<Vec<(usize, usize)>> = m
         .faces
         .faces
@@ -618,7 +607,7 @@ fn a_spline_circle_to_a_spline_ellipse_is_one_smooth_wall_from_any_start() {
             drawn(-30.0, fitted(&ROUND, 0)),
             drawn(30.0, fitted(&OVAL, start)),
         ];
-        let m = made(&sections, Scope::Full);
+        let m = made(&sections);
         assert_eq!(m.faces.walls.len(), 1, "start {start}");
         let worst = crease(&m);
         assert!(worst < 1e-3, "start {start}: {worst}");
@@ -635,7 +624,7 @@ fn a_smooth_section_against_a_square_has_edges_at_its_corners_only() {
     let up = [plain(-30.0, square.clone()), drawn(30.0, oval.clone())];
     let down = [drawn(-30.0, oval), plain(30.0, square)];
     let volumes = [up, down].map(|s| {
-        let m = made(&s, Scope::Import);
+        let m = made(&s);
         assert_eq!(m.faces.walls.len(), 4);
         volume_of(&m.body)
     });
@@ -668,7 +657,7 @@ fn a_spline_an_ellipse_and_a_spline_are_one_smooth_wall() {
         drawn(0.0, ellipse),
         drawn(30.0, fitted(&OVAL, 0)),
     ];
-    let m = made(&sections, Scope::Full);
+    let m = made(&sections);
     assert_eq!(m.faces.walls.len(), 1);
     let worst = crease(&m);
     assert!(worst < 1e-3, "{worst}");
@@ -713,7 +702,7 @@ fn a_loft_through_joined_spans_is_the_body_its_spans_alone_give() {
                 .iter()
                 .map(|s| s.clone().with_joins(vec![false, true, false]))
                 .collect();
-            let (joined, alone) = (made(&joined, Scope::Import), made(&alone, Scope::Import));
+            let (joined, alone) = (made(&joined), made(&alone));
             assert_eq!([joined.faces.walls.len(), alone.faces.walls.len()], [2, 3]);
             near(volume_of(&joined.body), volume_of(&alone.body), 1e-9);
         }
@@ -775,7 +764,7 @@ fn a_sheet_through_one_spline_a_section_is_one_smooth_face() {
         station(10000.0, &HULL_STERN),
     ];
     let m = loft_open(&sections, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
-    clean(&m.body, Scope::Full);
+    clean(&m.body);
     let walls: Vec<FaceId> = m.faces.faces.iter().map(|f| f.face).collect();
     assert_eq!(walls.len(), 1);
     let worst = knot_crease(&m.body, &walls);
