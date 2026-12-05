@@ -34545,4 +34545,6 @@ The view gives the frame (origin on the axis level with the centre, `x` towards 
 - Gap: a whole lemon (one face between two poles) reads back unbuilt (`SignUndecided` on the reader's NURBS form); appended to test-gaps.md.
 - No pin test covers the write (the pin writes the NURBS form). No test removed.
 
+**Cost.** The write op alone (revolve's apple of a disc over the axis, whole turn, written 20 times; instructions:u on one pinned core, best of 3, minus the run that skips the writes): main 95.25 M, branch 71.19 M (0.75x): the degenerate torus is written in a few entities in place of the net's control grid. No corpus case writes STEP (case-cost not run for this slice).
+
 sampled: none. solidcore bugs: none (the write route is a choice, not a pin error).
