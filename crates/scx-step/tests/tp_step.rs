@@ -672,6 +672,12 @@ fn capped_rod(r: f64, h: f64, cap_axis: V, cap_ref: V) -> Exchange {
 /// [`capped_rod`], the cap also bounded by a `VERTEX_LOOP` at its sphere's pole on the dome's
 /// side (`pole_loop`; the sphere's axis then runs along the rod).
 fn capped_rod_with(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> Exchange {
+    let (w, solid) = capped_rod_written(r, h, cap_axis, cap_ref, pole_loop);
+    w.file(&[solid])
+}
+
+/// [`capped_rod_with`] as written so far, and its solid's entity.
+fn capped_rod_written(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> (W, u64) {
     let x = [1.0, 0.0, 0.0];
     let mut w = W::default();
     let (vb, vt) = (w.vertex([0.0, 0.0, r]), w.vertex([h, 0.0, r]));
@@ -709,7 +715,7 @@ fn capped_rod_with(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> 
     };
     let shell = closed_shell(&mut w, &[wall, base, cap]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
-    w.file(&[solid])
+    (w, solid)
 }
 
 fn check_cap(axis: V, reference: V) -> Result<(), String> {
@@ -775,6 +781,65 @@ fn a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles() {
     let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
     for (axis, reference) in [(z, x), (y, x), (z, y), ([0.0, -0.6, 0.8], x)] {
         check_cap(axis, reference).unwrap();
+    }
+}
+
+/// The pin's `through_at` (#16808 `split_at_poles`): the rim through both poles written as a
+/// spline, four rational quadratic quarters of the circle from its vertex at (25, 0, 1). The
+/// pin finds where any edge passes a pole by golden-section search on its distance; scx
+/// splits where the certified chart walk of the edge's pcurve proves it crosses the axis
+/// ([`scx_surface::PcurveError::CrossesPole`]), whatever the curve's kind. The solid is the
+/// rod plus half a ball, as with the circle rim.
+#[test]
+fn a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball() {
+    let (r, h) = (1.0, 25.0);
+    for (axis, reference) in [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+    ] {
+        let (mut w, solid) = capped_rod_written(r, h, axis, reference, false);
+        let top =
+            w.s.lines()
+                .filter(|l| l.contains("=CIRCLE("))
+                .nth(1)
+                .unwrap()
+                .to_string();
+        let id = top.split_once('=').unwrap().0.to_string();
+        // In the circle's plane x = 25, from +z (its vertex) through -y, -z and +y.
+        let corners = [
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (0.0, -1.0),
+            (-1.0, -1.0),
+            (-1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 0.0),
+        ];
+        let pts: Vec<String> = corners
+            .iter()
+            .map(|&(z, y)| format!("#{}", w.pt([h, r * y, r * z])))
+            .collect();
+        let ws: Vec<String> = (0..9)
+            .map(|i| {
+                real(if i % 2 == 0 {
+                    1.0
+                } else {
+                    std::f64::consts::FRAC_1_SQRT_2
+                })
+            })
+            .collect();
+        let spline = format!(
+            "{id}=(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+             REPRESENTATION_ITEM(''));",
+            pts.join(","),
+            ws.join(",")
+        );
+        w.s = w.s.replace(top.as_str(), &spline);
+        check_rod(&w.file(&[solid]), axis, reference).unwrap();
     }
 }
 
@@ -4543,4 +4608,226 @@ fn a_strip_whose_end_is_one_vertex_within_its_tolerance_reads() {
             other => panic!("bow {bow}: {:?}", other.map(|s| counts(&s))),
         }
     }
+}
+
+/// The end points of each edge of `s`'s body with a curve, in its interval's order.
+fn edge_ends(s: &Built) -> Vec<[scx_num::vector3d::Point3; 2]> {
+    s.body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                Some([curve.point(interval.min()), curve.point(interval.max())])
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An edge from vertex `va` counter-clockwise about +z to vertex `vb` on the circle of
+/// radius `r` round the z axis at height `z`.
+fn arc_about_z(w: &mut W, (va, vb): (u64, u64), r: f64, z: f64) -> u64 {
+    let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"))
+}
+
+/// Pin `a_band_narrower_than_its_tolerance_at_a_vertex_gets_its_seam_where_it_is_wider`
+/// (`band_seam`'s `long` rule): a countersink's 45 degree cone between a full circle at its
+/// rim (z = 1) and a loop that comes up to z = 0.95 below the rim's only vertex (from -60 to
+/// 60 degrees) and drops to z = 0.5 elsewhere, in a file of 0.1 mm uncertainty. A seam from
+/// the rim's vertex straight down would be 0.07 mm long, under the allowance; scx's seam goes
+/// through a vertex of the low loop at -60 or 60 degrees only where the band is wide, so the
+/// seam stands where the band is 0.45 mm high. Truth: the cone's area over each stretch,
+/// `sqrt 2 * angle * integral of (1 + z) dz` from the loop's height to the rim.
+#[test]
+fn a_band_narrower_than_its_tolerance_at_a_vertex_gets_its_seam_where_it_is_wider() {
+    for same_sense in [false, true] {
+        let mut w = W::default();
+        let r = |z: f64| 1.0 + z;
+        let at = |z: f64, angle: f64| [r(z) * fmath::cos(angle), r(z) * fmath::sin(angle), z];
+        let (lo, hi, rim) = (0.5, 0.95, 1.0);
+        let t = PI / 3.0;
+        let v_rim = w.vertex(at(rim, 0.0));
+        let rim_edge = arc_about_z(&mut w, (v_rim, v_rim), r(rim), rim);
+        let (p_hi0, p_hi1, p_lo1, p_lo0) = (at(hi, -t), at(hi, t), at(lo, t), at(lo, -t));
+        let (h0, h1, l1, l0) = (
+            w.vertex(p_hi0),
+            w.vertex(p_hi1),
+            w.vertex(p_lo1),
+            w.vertex(p_lo0),
+        );
+        let high = arc_about_z(&mut w, (h0, h1), r(hi), hi);
+        let down = w.line_edge((h1, p_hi1), (l1, p_lo1), true);
+        let low = arc_about_z(&mut w, (l1, l0), r(lo), lo);
+        let up = w.line_edge((l0, p_lo0), (h0, p_hi0), true);
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cone = w.add(format!("CONICAL_SURFACE('',#{a},1.,{})", real(PI / 4.0)));
+        let below: Vec<u64> = [high, down, low, up]
+            .iter()
+            .map(|&e| w.oe(e, same_sense))
+            .collect();
+        let below: Vec<u64> = if same_sense {
+            below
+        } else {
+            below.into_iter().rev().collect()
+        };
+        let ob = w.bound(&below, true, true);
+        let o = w.oe(rim_edge, !same_sense);
+        let rb = w.bound(&[o], false, true);
+        let face = w.face(&[ob, rb], cone, same_sense);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!(
+            "SHELL_BASED_SURFACE_MODEL('countersink',(#{open}))"
+        ));
+        let s = built(&w.file_in(&[model], 0.1, false));
+        assert_eq!(s.kind, SolidOrSheet::Sheet);
+        let rise = |z: f64| 1.5 - (z + 0.5 * z * z);
+        let want = 2.0_f64.sqrt() * (2.0 * t * rise(hi) + (TAU - 2.0 * t) * rise(lo));
+        near(sheet_area(&s), want);
+        // The seam: the edge from the low loop's height to the rim's, clear of the high
+        // stretch's angles.
+        let seams: Vec<_> = edge_ends(&s)
+            .into_iter()
+            .filter(|[a, b]| (a.z - b.z).abs() > 0.475)
+            .collect();
+        let [[a, b]] = seams[..] else {
+            panic!("same_sense {same_sense}: {seams:?}")
+        };
+        for p in [a, b] {
+            assert!(
+                fmath::atan2(p.y, p.x).abs() >= t - 1e-9,
+                "same_sense {same_sense}: seam at {a:?} {b:?}"
+            );
+        }
+    }
+}
+
+/// Pin `a_seam_to_a_rim_a_little_off_its_cylinder_is_no_farther_off_than_the_rim`
+/// (`seam_edge`'s check, as far off as its ends): a cylinder band of radius 10 between a rim
+/// on it and one the file has 0.2 um outside it, in a file of 0.01 um uncertainty, their
+/// vertices half a turn apart. The seam from the lower vertex up its ruling ends on the upper
+/// rim, 0.2 um off the cylinder; it is built, its gap covered. Truth: `2 pi r h`.
+#[test]
+fn a_seam_to_a_rim_a_little_off_its_cylinder_is_no_farther_off_than_the_rim() {
+    let mut w = W::default();
+    let (r, off) = (10.0, 2e-4);
+    let v_low = w.vertex([r, 0.0, 0.0]);
+    let low = arc_about_z(&mut w, (v_low, v_low), r, 0.0);
+    let v_high = w.vertex([-(r + off), 0.0, 5.0]);
+    let k = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], r + off);
+    let high = w.add(format!("EDGE_CURVE('',#{v_high},#{v_high},#{k},.T.)"));
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let (x, y) = (w.oe(low, true), w.oe(high, false));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let face = w.face(&[bx, by], cylinder, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('band',(#{open}))"));
+    let s = try_built(&w.file_in(&[model], 1e-5, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let seams: Vec<_> = edge_ends(&s)
+        .into_iter()
+        .filter(|[a, b]| (a.z - b.z).abs() > 4.0)
+        .collect();
+    assert_eq!(seams.len(), 1, "{seams:?}");
+    let want = TAU * r * 5.0;
+    let got = sheet_area(&s);
+    assert!((got - want).abs() < 1e-5 * want, "{got} against {want}");
+}
+
+/// Pin `a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it`: a spherical
+/// band (radius 5) between a circle at its foot (z = 0) and one round its top (z = 4), both
+/// with their vertex at angle 0, and a window straddling that angle between them (from 10
+/// degrees west to 10 east, latitudes 20 to 40, two parallels and two meridians). The meridian
+/// through both vertices crosses the window; the seam goes where no other loop reaches, both
+/// rims split there. Truth: the zone's `2 pi R h` less the window's `R^2 dlon (sin n - sin s)`.
+#[test]
+fn a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it() {
+    let radius: f64 = 5.0;
+    let ring = |w: &mut W, z: f64| {
+        let r = (radius * radius - z * z).sqrt();
+        let v = w.vertex([r, 0.0, z]);
+        let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let mut w = W::default();
+    let (foot, top) = (ring(&mut w, 0.0), ring(&mut w, 4.0));
+    let (west, east, south, north) = (-PI / 18.0, PI / 18.0, PI / 9.0, 2.0 * PI / 9.0);
+    let on = |lat: f64, lon: f64| {
+        [
+            radius * fmath::cos(lat) * fmath::cos(lon),
+            radius * fmath::cos(lat) * fmath::sin(lon),
+            radius * fmath::sin(lat),
+        ]
+    };
+    let (sw, se, ne, nw) = (
+        w.vertex(on(south, west)),
+        w.vertex(on(south, east)),
+        w.vertex(on(north, east)),
+        w.vertex(on(north, west)),
+    );
+    let s_edge = arc_about_z(
+        &mut w,
+        (sw, se),
+        radius * fmath::cos(south),
+        radius * fmath::sin(south),
+    );
+    let n_edge = arc_about_z(
+        &mut w,
+        (nw, ne),
+        radius * fmath::cos(north),
+        radius * fmath::sin(north),
+    );
+    let meridian = |w: &mut W, lon: f64, (a, b): (u64, u64)| {
+        let k = w.circle(
+            [0.0; 3],
+            [fmath::sin(lon), -fmath::cos(lon), 0.0],
+            [fmath::cos(lon), fmath::sin(lon), 0.0],
+            radius,
+        );
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"))
+    };
+    let (w_edge, e_edge) = (
+        meridian(&mut w, west, (sw, nw)),
+        meridian(&mut w, east, (se, ne)),
+    );
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},{})", real(radius)));
+    let (f, t) = (w.oe(foot, true), w.oe(top, false));
+    let hole = [
+        (w_edge, true),
+        (n_edge, true),
+        (e_edge, false),
+        (s_edge, false),
+    ]
+    .map(|(e, o)| w.oe(e, o));
+    let bounds = [
+        w.bound(&[f], true, true),
+        w.bound(&[t], false, true),
+        w.bound(&hole, false, true),
+    ];
+    let face = w.face(&bounds, sphere, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('dome',(#{open}))"));
+    let s = built(&w.file(&[model]));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let want = TAU * radius * 4.0
+        - radius * radius * (east - west) * (fmath::sin(north) - fmath::sin(south));
+    near(sheet_area(&s), want);
+    let seams: Vec<_> = edge_ends(&s)
+        .into_iter()
+        .filter(|[a, b]| {
+            (a.z.abs() < 1e-9 && (b.z - 4.0).abs() < 1e-9)
+                || (b.z.abs() < 1e-9 && (a.z - 4.0).abs() < 1e-9)
+        })
+        .collect();
+    let [[a, b]] = seams[..] else {
+        panic!("{seams:?}")
+    };
+    let foot_end = if a.z.abs() < 1e-9 { a } else { b };
+    let angle = fmath::atan2(foot_end.y, foot_end.x);
+    assert!(
+        angle.abs() > east,
+        "the seam at {angle} rad crosses the hole"
+    );
 }

@@ -31955,6 +31955,42 @@ sampled: none. solidcore bugs: none.
   No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+
+## STEP assembly port slice 1 as built (12-05): seams, start_splines_clear_of_faces, restarted, through_at
+
+Area builder step-asm, branch `area-step-asm-1`. The pin's `assembly::seams` entry and the band seam's placement order, in `scx_step::assemble::seam`.
+
+**Band seams in the pin's order** (`band_seam`, `Blocked::widest_clear`). `Assembler::band` now tries, after the NURBS form's start line (io slice 20):
+1. a vertex of each loop on one iso line (as before);
+2. a vertex of either loop, the first's first, and where the iso line through it meets the other loop, split there (`band_at_line` with the vertex given: before, only the first loop's vertices were tried);
+3. the middle of the widest range of the turn nothing blocks, both loops split there. The blocked ranges are every other loop's reach and each use of the two loops whose coordinate does not run one way (a ruling, where a seam would run along an edge), read from the lifted chains (`widest_free`). With nothing blocked the line at 0, the pin's frame angle 0.
+
+Every band seam must be longer than the allowance (the pin's `long`: an edge of the face longer than its tolerance). Each candidate is still checked against every loop by `Assembler::blocked`. Left for slice 2: the hull-certified blocked arcs (`Perpendicular::pieces`, `overlapping_pairs`), the wound band and the Revolved quarter lines.
+
+**Lifting off an analytic surface.** A use whose curve has no closed form on an analytic surface, or lies a little off it (`NoClosedForm`, `NotOnSurface`, `Inexact`), is lifted by its feet, as on a NURBS surface, owed `SeamWinding` as before. Before, the face was left without a seam and waited `Seamless`. The pin projects every sample, so it seams these faces (a rim written 0.2 um off its cylinder in a file of 0.01 um).
+
+**`start_splines_clear_of_faces` and `restarted`.** The second case (#18779): a face on a NURBS surface closed round `u` alone, bounded by its own seam off the surface's start, going once round (lifted turns zero, reach a period or more). `Assembler::started_at_seam` starts the surface at the foot of the seam's middle with `Surface::seam_moved`, which is the pin's `restarted` (split at full multiplicity, rejoined a period on). The seam's two uses are then the knots' two ends. Before, the pcurve fit across the form's period end failed and the face waited `PcurveFit`. `seam_moved` refuses a creased seam that the pin restarts; such a face waits as before. The first case (a face across the start, not winding) was already replaced by lifting the loop across the period (io slice 12, `reseam`).
+
+**`through_at`.** Replaced by `pcurve_of`'s certified chart walk, which gives `CrossesPole` for any curve kind. `split_at_poles` now also reads an edge that starts or ends on a pole: such an edge has no closed form there (no angle at the pole). Its interval is moved in from each end on a pole until the curve is clear of the pole by twice the allowance, and the crossing past it is split. A rim written as a rational spline through both poles of its cap is now split as the circle is.
+
+**Mapping** (ledger keys `solidcore_step::assembly::seams::*`, notes "step-asm slice 1"):
+- `restarted`: duplicate of `NurbsSurface::seam_moved`.
+- `start_splines_clear_of_faces`: ported as `started_at_seam`.
+- `through_at`: replaced by the CrossesPole chart walk plus `split_at_poles`.
+- `add_seams`, `band_seam`, `Blocked::widest_clear`: partial (see above).
+- `winding`, `Turns::{steps, step, close, count}`: replaced by `lift`.
+- `start`, `vpoint`: duplicates of `start_of`, `point_of`.
+- `rotated`, `new_edge`, `use_at`, `join_by_seam`: replaced by `add_seam`.
+- `meets`: replaced by `on_line`.
+- `arr`: not needed.
+
+**Tests.**
+- Pin tests ported to `tp_step`: `a_band_narrower_than_its_tolerance_at_a_vertex_gets_its_seam_where_it_is_wider`, `a_seam_to_a_rim_a_little_off_its_cylinder_is_no_farther_off_than_the_rim`, `a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it`.
+- New: `tp_step::a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball` and `analytic::a_band_bounded_by_its_own_seam_off_a_closed_splines_start_is_the_whole_band` (five seam angles; truth is six times the ellipse's perimeter).
+- Not portable: `a_loop_within_the_tolerance_of_two_parts_of_a_surface_keeps_its_turns`, a unit test of `Turns::step`'s pick between projections, which scx does not make.
+- Removed: none.
+
+**Sampled:** no new site. The feet lift on analytic surfaces is the existing `Owed::SeamWinding` site, now reached on cylinders, cones, spheres and tori too. **Solidcore bugs:** none.
 ## ops port slice 14 as built (2026-12-05)
 
 The pin's exact edge projections onto a sketch plane (`curve::spline_projection` kernel

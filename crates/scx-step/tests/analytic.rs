@@ -2247,6 +2247,80 @@ fn a_patch_across_a_closed_splines_seam_is_built_as_one_away_from_it() {
     assert!((x - y).abs() < 1e-9 * y, "{x} against {y}");
 }
 
+/// The closed elliptic tube of [`stretched_rational`] between the heights 2 and 8, as a
+/// band bounded by its own seam: the file's line at the angle `t0`, used both ways, between
+/// the two full ellipses started there. Alone as a sheet.
+fn elliptic_band(t0: f64) -> Exchange {
+    let (a, bb) = (7.5, 5.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(bb), Sense::Forward).unwrap());
+    let whole = round.domain().u.period().unwrap();
+    let n = round
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, whole, 10.0).unwrap())
+        .unwrap();
+    let mut w = W::default();
+    let surface = stretched_rational(&mut w, &n, a / bb);
+    let at = |z: f64| [1.0 + a * fmath::cos(t0), 2.0 + bb * fmath::sin(t0), z];
+    let (p0, p1) = (at(2.0), at(8.0));
+    let (v0, v1) = (w.vertex(p0), w.vertex(p1));
+    let rim = |w: &mut W, z: f64, v: u64| {
+        let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let el = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{el},.T.)"))
+    };
+    let bottom = rim(&mut w, 2.0, v0);
+    let top = rim(&mut w, 8.0, v1);
+    let seam = w.line_edge((v0, p0), (v1, p1), true);
+    let oes = [
+        w.oe(bottom, true),
+        w.oe(seam, true),
+        w.oe(top, false),
+        w.oe(seam, false),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let face = w.face(&[bx], surface, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('band',(#{shell}))"));
+    w.file(&[item])
+}
+
+/// The pin's `start_splines_clear_of_faces` second case (`restarted`, #18779): a band round
+/// a closed spline bounded by its own seam off the start of the spline's knots (a band round a
+/// hole as a general placement writes it). The pin starts the spline anew at the seam so its
+/// two uses are the knots' two ends; scx lifts the loop across the period, so the seam's two
+/// uses are a period apart wherever the seam is. Each band has the whole tube's area between
+/// the heights: the ellipse's perimeter times 6.
+#[test]
+fn a_band_bounded_by_its_own_seam_off_a_closed_splines_start_is_the_whole_band() {
+    let (a, bb) = (7.5_f64, 5.0_f64);
+    // The perimeter by the trapezoid rule, exact to rounding for a smooth periodic integrand.
+    let n = 4096;
+    let perimeter: f64 = (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * f64::from(i) / f64::from(n);
+            fmath::hypot(a * fmath::sin(t), bb * fmath::cos(t))
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n);
+    let truth = 6.0 * perimeter;
+    for t0 in [0.0, 0.7, 2.0, PI, 4.5] {
+        let s = try_built(&elliptic_band(t0)).unwrap_or_else(|e| panic!("{t0}: {e:?}"));
+        assert_eq!(s.faces.len(), 1);
+        let x = sheet_area(&s);
+        assert!(
+            (x - truth).abs() < 1e-8 * truth,
+            "{t0}: {x} against {truth}"
+        );
+    }
+}
+
 /// The pin's `extend` (`extended`, `MAX_EXTENSION`): a face whose edges run a little past
 /// its spline patch's knot range (the open half tube, the face from just before its start, or
 /// to just past its end) is built on the patch continued by its end pieces, with a note,
