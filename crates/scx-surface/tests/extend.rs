@@ -18,6 +18,7 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
@@ -29,7 +30,7 @@ use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus,
-    extend, extend_by_distance, extend_by_margin,
+    extend, extend_by_distance, extend_by_margin, extend_offset_by_distance,
 };
 
 fn frame() -> Frame {
@@ -732,4 +733,93 @@ fn a_rounding_sized_mirror_is_below_the_least_step() {
     )
     .unwrap_err();
     assert_eq!(err, SurfaceError::BelowLeastStep { distance: 1e-14 });
+}
+
+/// The offset by `d` of [`parabola`] at `(x, z)`: `(x, x^2, z) + d (2x, -1, 0) / sqrt(1 + 4x^2)`
+/// (the base's normal `B_u x B_v`).
+fn parabola_offset(x: f64, z: f64, d: f64) -> Point3 {
+    let r = hypot(1.0, 2.0 * x);
+    Point3::new(x + d * 2.0 * x / r, x * x - d / r, z)
+}
+
+/// Ported from the pin (`offset_extended`'s rule): an offset extended by a distance is the
+/// offset of its base extended by that distance, measured across the base. The parabola's
+/// offset by 0.2, past either end of `u` by 0.75 Natural, and again with its `u` reversed: the
+/// grown part is on the offset of the continued parabola (closed form), the new end is 0.75
+/// of the base's arc from the old one, and the joint is the base's.
+#[test]
+fn an_offset_extended_by_a_distance_is_the_offset_of_its_base_extended() {
+    let d = 0.2;
+    let dom = boxed(0.0, 0.0, 1.0, 1.0);
+    let made = scx_surface::Offset::new(
+        parabola(),
+        Length::from_mm(d),
+        dom,
+        1e-9,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let off = Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()));
+    let grow = |s: &Surface, dom: Extent2d, side| {
+        extend_offset_by_distance(
+            s,
+            dom,
+            side,
+            0.75,
+            ContinueAs::Natural,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    // As made, past u = 1 and past u = 0.
+    let e = grow(&off, dom, Boundary::UMax);
+    let end = e.to.x_interval().max();
+    assert!(
+        (parabola_arc(end) - parabola_arc(1.0) - 0.75).abs() < 1e-7,
+        "{end}"
+    );
+    assert_eq!(e.extended.joints.len(), 1);
+    assert_eq!(e.extended.joints[0].at, 1.0);
+    for i in 0..=8 {
+        let x = 1.0 + (end - 1.0) * f64::from(i) / 8.0;
+        let got = e.extended.surface.point(Point2::new(x, 0.5));
+        assert!(
+            got.distance(parabola_offset(x, 0.5, d)) < 1e-8,
+            "{x}: {got:?}"
+        );
+    }
+    let e = grow(&off, dom, Boundary::UMin);
+    let end = e.to.x_interval().min();
+    assert!((parabola_arc(-end) - 0.75).abs() < 1e-7, "{end}");
+    let got = e.extended.surface.point(Point2::new(end, 0.25));
+    assert!(
+        got.distance(parabola_offset(end, 0.25, d)) < 1e-8,
+        "{got:?}"
+    );
+    // Reversed in u: the offset's u max is the base's u min.
+    let (rev, _) = off.reversed(ParamAxis::U);
+    let e = grow(&rev, boxed(-1.0, 0.0, 0.0, 1.0), Boundary::UMax);
+    let end = e.to.x_interval().max();
+    assert!((parabola_arc(end) - 0.75).abs() < 1e-7, "{end}");
+    assert_eq!(e.extended.joints[0].at, 0.0);
+    let got = e.extended.surface.point(Point2::new(end, 0.5));
+    assert!(
+        got.distance(parabola_offset(-end, 0.5, d)) < 1e-8,
+        "{got:?}"
+    );
+    // Not an offset: refused.
+    assert!(matches!(
+        extend_offset_by_distance(
+            &parabola(),
+            dom,
+            Boundary::UMax,
+            0.75,
+            ContinueAs::Natural,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ),
+        Err(SurfaceError::NotExtendable { .. })
+    ));
 }
