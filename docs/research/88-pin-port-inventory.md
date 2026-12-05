@@ -38361,6 +38361,7 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
   `what_spans_do_not_read_is_not_read`, which proved a refusal the pin does not make.
 - Cost: `Segment` grows from 80 to about 192 bytes (a Bézier's ten control points held
   inline, `Segment` being `Copy`; `// perf:` at the variant), and `Param` from 128 to about
-  184; case-cost below.
+  184; case-cost against 5fc2695d6: net 4559.2 vs 4559.3 Ginstr, ratio 1.000, no case
+  over threshold.
 - sampled: none. retries: none new (span by span stays `Owed::PinRetry`, RD3). solidcore
   bugs: none.
