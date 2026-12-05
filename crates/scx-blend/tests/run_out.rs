@@ -571,3 +571,45 @@ fn a_tangent_edge_in_the_cap_plane_is_the_end_s_spoke() {
         assert!((v - pin).abs() <= 1e-9 * pin, "r {r}: {v} against {pin}");
     }
 }
+
+/// A round wider than its face that runs on tangentially into an edge not asked: the
+/// plate 1 thick, its top edge `y = 0` rounded r 1.5 (the wall 1 high: a round off its face),
+/// running on into an arc that bulges out of the part. The End at the smooth vertex has no
+/// plane cap (the wall's spoke is off the wall), but the crease trim takes the round, and cuts
+/// it by its section through the vertex: the end is routed as built, handed to the trim.
+#[test]
+fn a_smooth_end_of_a_round_wider_than_its_face_goes_to_the_crease_trim() {
+    let body = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+            Segment::arc(q(20.0, -5.0), q(20.0, 0.0), q(25.0, -5.0), Sense::Reversed),
+            Segment::line(q(25.0, -5.0), q(25.0, 10.0)),
+            Segment::line(q(25.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        1.0,
+    );
+    let asks = [BlendAsk {
+        edges: vec![edge_at(&body, p(10.0, 0.0, 1.0))],
+        size: Size::Radius(mm(1.5)),
+        section: Section::Circle,
+    }];
+    let pl = plan(
+        &body,
+        &asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let mut seen = 0;
+    for c in pl.corners() {
+        if let CornerKind::End(kind @ EndKind::AtSmooth { .. }) = c.kind() {
+            seen += 1;
+            let route = classify(&body, &pl, &asks, c, &scx_blend::BlendOptions::default());
+            assert_eq!(route, CornerRoute::Built(CornerEvent::End(kind)));
+        }
+    }
+    assert_eq!(seen, 1, "one end at the smooth vertex");
+}
