@@ -56,6 +56,15 @@ use crate::error::SsiError;
 /// along this fraction and its products they are not.
 const OFF_MIDDLE: f64 = 0.4846;
 
+/// The pin's smallest side of a surface cache leaf, as a part of the same side of the
+/// surface's uv domain (`min_side_length_ratio_uv`, `surface_cache/p1.rs`): a side under it
+/// is not cut ([`Candidates::split_longer`]).
+const LEAF_SIDE: f64 = 0.001;
+
+/// The pin's side, as a part of the domain's, above which a leaf's other side is cut instead
+/// of a side under [`LEAF_SIDE`] (`uv_size / 100.0`, `surface_cache/p2.rs`).
+const LEAF_OTHER: f64 = 0.01;
+
 /// One piece of a surface: a uv rectangle on one Bézier cell (or a part of one) and the
 /// certified box of the surface over it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +153,9 @@ pub struct Candidates<'s> {
     tol: f64,
     /// The resolution, in mm: pieces no larger are not halved.
     floor: f64,
+    /// The extent of each surface the pairs are over: the domain of the pin's leaf rule
+    /// ([`Self::split_longer`]).
+    extents: [Extent2d; 2],
     /// The implicit form of each surface, when it is an analytic kind.
     forms: [Option<Implicit>; 2],
     /// The pairs the proofs of the cells left, in order.
@@ -180,6 +192,7 @@ impl<'s> Candidates<'s> {
             patches: [OnceCell::new(), OnceCell::new()],
             tol,
             floor: res.zone().mm(),
+            extents: [*ae, *be],
             forms: [Implicit::of(a), Implicit::of(b)],
             pairs: Vec::new(),
         };
@@ -766,8 +779,15 @@ impl Candidates<'_> {
     /// may cut one side for ever. Here the longer side goes down by about half each time, so
     /// both do: the piece becomes flat, or its box no larger than the resolution, after about
     /// `log2(size / resolution)` cuts of each side. [`Self::divide`] stops there.
+    ///
+    /// `None` too for a leaf of the pin's surface cache (row PF1053): a side under
+    /// [`LEAF_SIDE`] of the extent's is not cut, the other side instead when it is over
+    /// [`LEAF_OTHER`] of the extent's, else nothing is. Without it, two surfaces that lie
+    /// within the coincidence of each other along a strip are cut down to the resolution
+    /// all along it, millions of pairs, where the pin stops at its leaves.
     fn split_longer(&self, side: usize, p: &Piece) -> Option<[Piece; 2]> {
         let s = *self.surfaces.get(side)?;
+        let e = self.extents.get(side)?;
         let mid = p.uv.mid();
         let length = |along_u: bool| -> f64 {
             let at = |i: u8| {
@@ -780,9 +800,18 @@ impl Candidates<'_> {
             };
             (0..4).map(|i| (at(i + 1) - at(i)).length()).sum()
         };
-        let u = length(true) >= length(false);
+        let longer = length(true) >= length(false);
+        let (x, y) = (p.uv.x_length(), p.uv.y_length());
+        let small = [x < LEAF_SIDE * e.x_length(), y < LEAF_SIDE * e.y_length()];
+        let big = [x > LEAF_OTHER * e.x_length(), y > LEAF_OTHER * e.y_length()];
+        // The longer side; else the other when the longer is too small and it is not.
+        let u = match (longer, small, big) {
+            (true, [false, _], _) | (false, [_, true], [true, _]) => true,
+            (false, [_, false], _) | (true, [true, _], [_, true]) => false,
+            _ => return None,
+        };
         let at = |a: f64, b: f64| (1.0 - OFF_MIDDLE) * a + OFF_MIDDLE * b;
-        let chosen = parts(s, p, u, at).or_else(|| parts(s, p, !u, at))?;
+        let chosen = parts(s, p, u, at)?;
         self.pieces_in(side, chosen)
     }
 

@@ -275,7 +275,9 @@ fn analytic(
         across.retain(|g| !linked.contains(g));
     } else {
         let chain = match scx_local::blend::identify(body, f, cx) {
-            Ok(Recognised::Found(chain)) => chain,
+            // A NURBS round read from samples is not offset as a round (yet): offset it as
+            // the face it is, as before NURBS rounds were read.
+            Ok(Recognised::Found(chain)) if !matches!(chain.how(), Identified::Sampled) => chain,
             Ok(_) => return Ok(None),
             Err(e) => return Err(OffsetError::Local(e)),
         };

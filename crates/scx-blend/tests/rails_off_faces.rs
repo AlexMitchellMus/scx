@@ -13,7 +13,9 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, Blended, Chamfer, CornerKind, EndKind, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, Blended, Chamfer, CornerKind, EndKind, InsertError, RollWhy, Size, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -352,8 +354,8 @@ fn swept(body: &Brep, x: f64, y: f64) -> EdgeId {
 /// The round of 4 at (10, 5), whose rail on the 3 wide step runs on into the wall beyond the
 /// foot, the pin refuses (`RoundIntoMaterial`); here it is built, trimmed at the wall: the body
 /// less the corner region clipped to the step, `{0 <= u <= 3, 0 <= v <= 4}` outside the
-/// circle, the pin's own construction rule for a cliff overflow. The difference from the pin
-/// is held for the coordinator's ruling.
+/// circle, the pin's own construction rule for a cliff overflow
+/// (`bug:cliff-overflow-round-into-wall-refused`).
 #[test]
 fn the_stepped_bar_overflows_as_the_pin_builds() {
     let body = stepped_bar();
@@ -399,15 +401,40 @@ fn the_stepped_bar_overflows_as_the_pin_builds() {
 
 /// The pin's WR-631: the concave round of 8 at the step's foot (7, 5) runs past the step's
 /// rim and past the wall's top, and the pin refuses it (`ConcaveOverflow`, "adds material").
-/// Here it is built today as a ball rolled on the step's rim against the wall, its contact on
-/// the wall's plane at y = 5 + sqrt 39, above the wall's top (y = 10): a lip stands above the
-/// top face, which no blend of these two faces makes.
+/// The ball rolled on the step's rim against the wall has its foot on the wall's plane at
+/// y = 5 + sqrt 39, above the wall's top (y = 10): off the wall, so no ball of 8 touches the
+/// wall and the rim there, and the round is refused by name (`RollWhy::OffFace`, the wall).
+/// Built, it was a lip standing above the top face (volume 1813.72).
 #[test]
-#[ignore = "Open: a concave round past both its faces' rims is built with a lip above the wall's top (volume 1813.72); the pin refuses ConcaveOverflow. Ruling asked"]
 fn a_concave_round_past_both_rims_is_refused() {
     let body = stepped_bar();
+    let wall = face_on_plane_x(&body, 7.0);
     let got = round(&body, swept(&body, 7.0, 5.0), 8.0);
-    assert!(got.is_err(), "{:?}", got.map(|b| vol(&b.done.body)));
+    match got {
+        Err(InsertError::Unrolled { why, .. }) => {
+            assert_eq!(why, RollWhy::OffFace { face: wall });
+            assert!(why.refuses());
+        }
+        other => panic!("{:?}", other.map(|b| vol(&b.done.body))),
+    }
+}
+
+/// The face of a prism on the plane `x = c`.
+fn face_on_plane_x(body: &Brep, c: f64) -> scx_brep::FaceId {
+    let on: Vec<scx_brep::FaceId> = body
+        .faces()
+        .filter(|f| match f.surface() {
+            scx_surface::Surface::Plane(p) => {
+                let n: Vec3 = p.frame().z().into();
+                n.cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12
+                    && (p.frame().origin().x - c).abs() < 1e-12
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(on.len(), 1, "faces on x = {c}: {on:?}");
+    on[0]
 }
 
 /// An L bar ((0,0) (10,0) (10,10) (7,10) (7,5) (0,5) swept 20) plus a wall box over

@@ -16,8 +16,8 @@
 //! A reading below its tolerance is passed over only where [`certify_image`] proves the
 //! trim's image on the surface clears it over the whole trim: its speed against the mapped
 //! box's tolerance (the pin's #23062), its radius over the trim less its zero-speed end
-//! stretches (the pin's WR-560 bound). A trim the bound does not clear is a
-//! [`Finding::TrimShape`].
+//! stretches (the pin's WR-560 bound), and [`certify_stretch`] each stretch to half the
+//! growth line it stands for. A trim the bound does not clear is a [`Finding::TrimShape`].
 //!
 //! **Zero-speed ends.** At an end whose two control points coincide and whose second
 //! derivative does not vanish, the radius vanishes as `|t - t_end|`; within the stretch
@@ -27,10 +27,9 @@
 //!
 //! **Basis.** Each finding is [`Basis::Sampled`], owed [`Owed::TrimShape`]: the pin finds the
 //! minima of the speed and the radius by its global search; here they are read at
-//! [`SAMPLES`] points inside each span and at each knot from both sides. The stretches are
-//! passed over without the pin's certificate of the image over them
-//! (`stretch_clears_on_surface`) and without its edge condition (that the end is a vertex at
-//! which the edge's faces are tangent). The bound itself is certified.
+//! [`SAMPLES`] points inside each span and at each knot from both sides. A reading inside a
+//! stretch is passed over without the pin's edge condition (that the end is a vertex at
+//! which the edge's faces are tangent). The bounds themselves are certified.
 //!
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
 //! below its tolerance, at most once per test.
@@ -44,7 +43,7 @@ use scx_num::fmath::hypot;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::{ImageBound, Surface, certify_image};
+use scx_surface::{ImageBound, Surface, certify_image, certify_stretch};
 
 use crate::error::CheckError;
 use crate::findings::{Finding, TrimFault};
@@ -296,9 +295,13 @@ fn faults(
             .into_iter()
             .filter(|&(t, _)| t - lo > s[0] && hi - t > s[1]);
         if let Some(worst) = least(others) {
+            // The stretches: on the surface, at least half the growth line they stand for.
             let clears = l.is_some()
                 && certify_image(trim, surface, lo + s[0], hi - s[1], ImageBound::Radius(rt))
-                    .is_ok();
+                    .is_ok()
+                && s.iter().enumerate().all(|(end, &len)| {
+                    len <= 0.0 || certify_stretch(trim, surface, end, len, rt).is_ok()
+                });
             if !clears {
                 out.push(finding(TrimFault::Sharp, worst, rt));
             }
