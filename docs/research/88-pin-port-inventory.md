@@ -37264,6 +37264,39 @@ Cases that already built go through one comparison fewer. No corpus case calls `
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
 
+## brepmake7 port slice 2 as built (12-05): a face turned about an axis off its plane
+
+**Pin.** `non_manifold_rotational_sweep` -> `non_manifold_sweep_with` sweeps a selected face under a rotation whatever the axis: the face, its moved copy and each edge's `edge_sweep_higher` surface, stitched. It makes no check that the swept solid does not cross itself.
+
+**scx before.** `sweep_selected` turned a face only where its plane holds the axis (by `revolve`). Any other face was `SweepSolidUnsupported::OffMeridian`.
+
+**Built.** `sweep_selected::turn_piece` builds the solid between the face and its turned copy. Its walls are the edges' surfaces of revolution (`turned_surface`), joined along the vertices' arcs (`Paths`). It is then merged with the body as the other face pieces are.
+- When it is built: every point of the face's box crosses the plane one way, faster than the resolution per radian (`transverse`), and the turn is less than a whole turn.
+- Why the box decides it: a point `p` crosses at the speed `f(p) = (p - o) . (n x a)`, which is linear in `p`, so the box corners give its extremes.
+- The proof, in the fn doc:
+  - `Phi(p, t) = R(t) p` is one to one. Two points of one orbit circle on the plane cross it in opposite senses, so at most one of them is in the face. A point comes back to itself only after a whole turn.
+  - `Phi` is regular, since `f != 0`.
+  - So the walls meet only on the arcs.
+- The volume is `|angle| |f(c)| A`.
+- A face that straddles (some points cross one way, some the other) and a whole turn stay `OffMeridian`.
+- A skew line square to the axis now turns to the plane square to it (an annulus sector) instead of a procedural `Revolution`. That shape is exact, and the cellular merge can take it.
+
+**Not yet.** A face whose walls include a true hyperboloid (an axis leaning out of the plane) builds its piece, but the merge leaves the pair unresolved (`SweepSolidError::Boolean`, `SsiPair` Plane against Procedural). Curved faces are still `SweepSolidUnsupported::Surface`.
+
+**Mapping.**
+- `solidcore::sweep::api_brep::non_manifold_sweep_with` / `non_manifold_rotational_sweep` -> `scx_make::sweep_selected::sweep_selected` (+ `turn_piece`, `transverse`, `meridian`, `wall`). Ledger: still partial, notes updated.
+- `edge_sweep_higher`: a skew line square to the axis now turns to a plane in `turned_surface`.
+
+**Tests.**
+- Added: `sweep_selected::a_face_turned_about_an_axis_off_its_plane_fills_its_sweep`, with closed-form volumes and 11 faces / 20 edges (the counts of the pin's quarter ring). Its cases:
+  - the bottom face down about `y = -1, z = -3`, a turn of -1: 1600;
+  - the top face over about `y = -5, z = 0`, a quarter-pi turn: 1000 + 250 pi;
+  - a leaning axis: the typed merge refusal.
+- Changed on purpose: `what_is_not_swept_yet_is_named`. Its off-meridian case (now built) became a straddling face and a whole turn, both still `OffMeridian`.
+
+**Cost.** These cases used to be refused, so nothing that built before does more work. The skew square line takes a plane where it took a procedural `Revolution`, which is less work. The whole new test (three sweeps with volumes at 1e-10, plus one sweep the merge refuses) is 167.8 M instructions:u. The quarter-ring test (on the meridian) is 28.2 M. The pin was not measured.
+
+retries: none. slow-downs: none (the route is new; nothing that built before gains work). sampled: none (proved by construction: the corner test is exact for a linear function). solidcore bugs: none new. The pin's unchecked self-crossing for a straddling face is not reproduced; it is refused.
 ### blend-exec9 slice 4 as built (crease::meet answers Made, Apart or Refused)
 
 `crease::meet` now answers an enum `Met`: `Made` (the body less each region), `Apart` (no two run-out ends meet on one planar end face; the insert answers as before), or `Refused` (they meet, but the crease checks refuse; the PF1219 retry falls back to the insert routed path). The insert now knows when the fallback ran, so `Owed::ScxRetry` can be recorded on the routed result through the shared owe sink once that lands. No behaviour change: the same cases build and refuse as before.
