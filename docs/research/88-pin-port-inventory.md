@@ -34730,6 +34730,31 @@ Ledger only; no code.
 
 **Tests.** None. **Corpus.** No change. **Sampled.** None. **Solidcore bugs.** None.
 
+## STEP assembly port slice 7 as built (12-05): seams on a procedural revolution
+
+Branch `area-step-asm2-7`. A `SURFACE_OF_REVOLUTION` that is no quadric reads as `Surface::Procedural` with a `Revolution` definition (io4). This slice ports the pin's `Kind::Revolved` arms of the seam pass to it.
+
+- **Poles (`axis`).** `scx_surface::Revolution::poles`: each end of the generator's range whose point is on the axis, to the pin's `1e-9 (1 + |d|)`, placed at the point's foot on the axis. Four readers use it: `seam::poles`, the assembler's pole joints (a collapsed edge where a loop meets a pole), and scx-brep's pcurve writer and geometry check (the pole segment in uv, and a pole met only at an edge's end). Before this, none of the four knew a revolution's poles.
+- **Meridians (`turned`, `meridian`, `seam_edge`).** `seam::meridian` turns the generator about the axis by `u`:
+  - a NURBS generator by its control points (weights kept);
+  - a line by its point and direction;
+  - a conic by its centre and semi-diameters (a circle or an ellipse in its own axes; non-square ones give no seam).
+  On a quarter line (`4u` whole), `(cos, sin)` is exact (`turn_at`), so the seam is the generator itself turned, as the pin's quarter-turn copies are. When the seam runs down `v`, the curve is reversed (`Curve::reversed`). `seam_curve` takes this arm for a revolution, along `v` only.
+- **Pole seam (`pole_seam`).** The revolution start is the quarter line `u = 0`, as the pin's `seam_start(.., 0.0)`. It goes from the loop's vertex there, or from where the loop is split crossing it, to the pole (`seam_to_pole`).
+- **Band seam (`band_seam`).** Of `u = 0, 1/4, 1/2, 3/4`, the first that `band_at_line` seats wins. That is a line no other loop reaches and no blocked use covers. Both loops are split there when they have no vertex on it. A band round `v` (`k = 1`) has no quarter-line seam and waits.
+- **Slit (`closed_at_poles`, `on_meridian`, `on_meridian_at`, `meridian_slit`).** `slit::Assembler::revolution_slit` handles a revolution with two poles. Each edge's exact pcurve must be a line along `v` at the first edge's `u` (closed form, where the pin takes 16 samples), and its middle must be within the allowance of the meridian there. Heights come from the pcurve `v` (a pole's vertex counts as its end). The slit is run on along the meridian to each pole, out and back. When both poles are one point and the slit is a loop, the face is not completed, as in the pin. Open: the completed spindle (the pin's spindle, with a quadratic profile) builds its loop, but the build's volume sign holds zero (`sign_undecided`). The one-pole domes decide, so the cause is the second pole. It was not traced in this slice; the test is ignored.
+- **Pin test.** `surfaces_of_revolution_read_as_placed_revolutions` is ported as `surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics`. scx reads a line's revolution as its cone and a half circle's as its sphere, and the volumes are closed forms. The frustum about -z is ignored as `a_frustum_revolved_about_its_axis_reversed_builds_its_cone`, with two failures:
+  - with its seam edge, the edge's accuracy is 11.18 mm on a 4.47 mm edge (`edge_too_short`);
+  - without it, the rims find no seam (`step_waits_seamless`).
+  Both build about +z. The cone comes from the reader (`geom::swept`), so the cause is outside the seam pass or in its cone band under the reversed axis. Not traced.
+- **Tests (analytic).**
+  - New: `a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam` (line and spline profiles);
+  - new: `a_spline_dome_bounded_by_its_rim_alone_gets_a_seam_to_its_pole`;
+  - new: `a_spline_dome_written_from_its_pole_gets_a_seam_down_to_it` (the reversed meridian);
+  - new: `surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics`;
+  - ignored: `a_spline_spindle_bounded_by_a_slit_along_its_profile_is_whole` and `a_frustum_revolved_about_its_axis_reversed_builds_its_cone`.
+  - All volumes are against closed forms or Gauss-Legendre quadrature of `pi x^2 z'`, within 1e-6 relative. Removed: none.
+- Sampled: none (the revolution seams and slits read closed forms only). Solidcore bugs: none.
 ## brepmake4 port slice 3 as built (12-05): a turn too short for a vertex of the selection is refused (the pin's VertexSweepSame)
 
 The pin's `RotationalSweepGeometry::vertex_sweep_same` refuses `SweepTooShort` where a vertex's turned copy lies within its tolerance of the vertex. The pin calls it for every vertex its rotational sweep turns. scx's `sweep_selected` had no such check, and probing it showed two faults:
