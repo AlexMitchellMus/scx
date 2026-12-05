@@ -717,3 +717,109 @@ fn a_cylinder_cut_rim_lens_shelled_past_its_offset_goes() {
         assert_eq!(done.body.faces().len(), 7);
     }
 }
+
+/// The cone about the vertical through `(100, 0)`, radius `119.5 - z / 2` (120 at `z = -1`,
+/// 109 at `z = 21`), moved along its outward normal by `g`: its radius at each height `g √1.25`
+/// more (less for `g` negative).
+fn cut_cone(g: f64) -> Brep {
+    let f = Frame::new(Point3::new(100.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let k = g * 1.25_f64.sqrt();
+    scx_make::cone(
+        &f,
+        [mm(120.0 + k), mm(109.0 + k)],
+        mm(22.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cylinder of radius 10 and height 20 cut by [`cut_cone`]: a lens on the cone, its
+/// material inside, off the top rim at `x = -10`. Shelled closed past `d*` (between 1 and 2)
+/// the lens goes and the cavity is the moved cylinder alone; short of it, the moved cylinder
+/// cut by the cone moved in by `d` (an independent construction). The pin builds the same:
+/// 1701.886959502 at 1, 3065.315593162 at 2, 3631.587668972 at 2.5, 4127.173910075 at 3.
+/// Refused `TopologyChanges` on main from 2.
+#[test]
+fn a_cone_cut_rim_lens_shelled_past_its_offset_goes() {
+    let b = round_cut(&cut_cone(0.0));
+    let whole = vol(&b);
+    for (d, pin) in [
+        (2.0, 3065.315593162),
+        (2.5, 3631.587668972),
+        (3.0, 4127.173910075),
+    ] {
+        let cavity = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - cavity);
+        assert!(
+            (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+            "the pin's at {d}"
+        );
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 7);
+    }
+    let d = 1.0;
+    let core = scx_make::cylinder(
+        &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+        mm(10.0 - d),
+        mm(20.0 - 2.0 * d),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let cavity = with_cx(|cx| {
+        scx_boolean::boolean(&core, &cut_cone(-d), scx_boolean::BooleanOp::Intersect, cx)
+    })
+    .unwrap()
+    .body;
+    let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+    close(vol(&done.body), whole - vol(&cavity));
+    assert!(
+        (vol(&done.body) - 1701.886959502).abs() <= 1e-9 * 1701.9,
+        "the pin's"
+    );
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// The cylinder of radius 10 and height 20 less the ball of radius 14.5 about `(-20, 0, 30)`:
+/// a concave lens, its material outside, off the top rim at `x = -10`. Shelled closed, the
+/// cavity is the moved cylinder less the grown ball (an independent construction). The pin
+/// builds it at 0.5 (895.868353368) and refuses from 1 (`LoopGapUncertified`); the volumes
+/// here hold to a quadrature of the closed form too (1702.43697221 at 1).
+#[test]
+fn a_ball_cut_rim_lens_with_its_material_outside_shells() {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let ball = |r: f64| {
+        let f = Frame::new(Point3::new(-20.0, 0.0, 30.0), Vec3::Z, Vec3::X).unwrap();
+        scx_make::sphere(&f, mm(r), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&cylinder, &ball(14.5), scx_boolean::BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body;
+    let whole = vol(&b);
+    for d in [0.5, 1.0, 2.0] {
+        let core = scx_make::cylinder(
+            &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+            mm(10.0 - d),
+            mm(20.0 - 2.0 * d),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let cavity = with_cx(|cx| {
+            scx_boolean::boolean(&core, &ball(14.5 + d), scx_boolean::BooleanOp::Subtract, cx)
+        })
+        .unwrap()
+        .body;
+        let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - vol(&cavity));
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}

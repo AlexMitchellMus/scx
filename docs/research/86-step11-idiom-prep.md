@@ -624,6 +624,15 @@ record, check, make, boolean, planar).
 - **Q14. Repair on load.** 04 (11-27) gives `scx-import-sc` stitch and record. Should it also
   call `scx-repair` for defects stitching cannot heal (an amendment to that row), or refuse them
   (the plan as written)?
+  - 12-05 (PF1201, coordinator ruling): `Trust::Heal` gains one exact, reported repair. A closed
+    shell the checks find inside out (`Orientation(Inward)`) is reversed in place: each of its
+    faces has its two sides swapped, no geometry moves, every id stays, and a `ShellReversed`
+    warning names the shell. A shell found inward again is refused, and `Trust::Exact` still
+    refuses it. Found on the Platte record's four voids, which the pin counts as material
+    (docs/12 `inside-out-void-shells-counted-as-material`). In the same slice, a record pcurve
+    proved past its edge's reach while the face is written (`PcurveWriteError::PastReach` on
+    a given) takes the measured gap as its use's bound under `Heal`, as a pcurve off its edge
+    does at finish (rule 3 of the IS3 section).
 
 ## 10. Against this plan
 

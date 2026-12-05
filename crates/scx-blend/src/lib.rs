@@ -126,6 +126,7 @@ mod short_seam;
 mod size;
 mod split_support;
 mod stand_in;
+mod still_line;
 mod taken_whole;
 mod tangent_roll;
 mod tight;
@@ -177,6 +178,7 @@ pub use setback::{
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use tangent_roll::ROLL_BASIS;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
+pub use turn::SectionMiss;
 pub use vertex_chamfer::{
     VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
     vertex_chamfers, vertex_corner,

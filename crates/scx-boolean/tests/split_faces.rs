@@ -19,10 +19,7 @@
 use core::f64::consts::PI;
 use std::collections::BTreeMap;
 
-use scx_boolean::{
-    BooleanError, BooleanRefusal, BooleanUnsupported, SplitRefusal, SplitUnsupported, Tool, split,
-    split_faces,
-};
+use scx_boolean::{BooleanError, BooleanRefusal, SplitRefusal, Tool, split, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Operand,
@@ -34,7 +31,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface, SurfaceKind, Torus};
+use scx_surface::{Plane, Surface, Torus};
 use scx_testkit::bodies::made::{block, cylinder};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
@@ -403,22 +400,6 @@ fn refusals() {
         )
         .unwrap_err(),
         refused(SplitRefusal::NotSheet)
-    );
-    // A horn torus is a surface kind a tool still cannot be (a ring torus is one since the
-    // ops-blend slice 1; this case read a ring torus, and a sphere before FX4).
-    let horn = Surface::Torus(
-        Torus::horn(
-            frame([0.0; 3], [0.0, 0.0, 1.0]),
-            Length::from_mm(5.0),
-            Sense::Forward,
-        )
-        .unwrap(),
-    );
-    assert_eq!(
-        cut(&body, &[top], &[Tool::Surface(&horn)]).unwrap_err(),
-        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Torus
-        )))
     );
 }
 
@@ -815,4 +796,33 @@ fn faces_by_a_closed_nurbs_tube() {
             want(&mut [9.0 * PI, 100.0 - 9.0 * PI]),
         );
     }
+}
+
+#[test]
+fn a_top_face_by_a_horn_torus() {
+    // The horn torus of radius 5 about z through the origin (its pole there), tool as its
+    // exact image over the whole domain: the box's top at z = 1 is cut along the circles of
+    // radius 5 -+ sqrt 24 where the tube crosses z = 1: a disc, an annulus and the rest.
+    let doc = Document::default();
+    let body = cuboid([-20.0, -20.0, -20.0], [20.0, 20.0, 1.0], doc);
+    let top = face_at(&body, 2, 1.0);
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let done = cut(&body, &[top], &[Tool::Surface(&horn)]).unwrap();
+    covers(&body, &[top], &done);
+    let (r0, r1) = (5.0 - 24f64.sqrt(), 5.0 + 24f64.sqrt());
+    same(
+        &piece_areas(&done, top),
+        want(&mut [
+            PI * r0 * r0,
+            PI * (r1 * r1 - r0 * r0),
+            1600.0 - PI * r1 * r1,
+        ]),
+    );
 }

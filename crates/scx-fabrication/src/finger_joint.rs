@@ -560,8 +560,12 @@ fn plate_axis(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Vec3>, FingerError>
         };
         let mut budget = cx.budget();
         let area = face_area(face, accuracy, cx.scratch, &mut budget, cx.stop)
-            .map_err(|e| fail(Stage::Params, FingerCause::Area(e)))?
-            .value;
+            .map_err(|e| fail(Stage::Params, FingerCause::Area(e)))?;
+        if let Some(owed) = area.owed {
+            // scx's own integration retry made the area (PF1222).
+            cx.scratch.owe(owed, None);
+        }
+        let area = area.value;
         planar.push((n.as_vec(), area));
     }
     let score = |normal: Vec3| {

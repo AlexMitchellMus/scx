@@ -64,7 +64,7 @@ pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,
     TiedEdge, face_net, move_face_cvs, move_face_net, rebuild_face, tied_points,
 };
-pub use defeature::{Feature, Separated, defeature, separate};
+pub use defeature::{Feature, FeatureBody, Separated, defeature, separate};
 pub use delete::{
     DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, Rebuild, delete_faces,
     delete_faces_within,

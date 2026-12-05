@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! What a measurement is asked for and what it gives back.
 
+use scx_num::cert::Owed;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal};
@@ -45,6 +46,10 @@ pub struct Estimate {
     pub value: f64,
     /// The estimated absolute error, at least zero.
     pub error: f64,
+    /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
+    /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
+    /// `None` otherwise. A caller holding an operation's scratch owes it on the result.
+    pub owed: Option<Owed>,
 }
 
 /// A symmetric 3 x 3 matrix by its six entries.
@@ -128,6 +133,9 @@ pub struct Mass {
     pub area_first: Vec3,
     /// The error estimate of each.
     pub error: MassErrors,
+    /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
+    /// retry (PF1222).
+    pub owed: Option<Owed>,
 }
 
 /// The error estimates of a [`Mass`], field for field.

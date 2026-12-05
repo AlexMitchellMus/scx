@@ -621,8 +621,9 @@ pub(crate) fn rib_on_net(
 /// [`CornerError::NotNet`] for a face that is not a net; [`CornerError::Apart`] where the
 /// side rails end apart; [`CornerError::Trace`] where the intersector refuses or no branch
 /// joins the two ends certified to the resolution's approximation tolerance, and the march
-/// finds no rib between them either ([`marched_mitre`]); [`CornerError::Exhausted`] and
-/// [`CornerError::Stopped`].
+/// finds no rib between them either ([`marched_mitre`]); [`CornerError::SectionMitre`] for
+/// two circle-section rounds on one plane support whose section mitre is not proved;
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn net_mitre(
     body: &Brep,
@@ -681,16 +682,10 @@ pub(crate) fn net_mitre(
         ts: [ts_a, ts_b],
         sampled,
     } = match section_pair(body, [fa, fb], [a0, b0], x, budget, stop)? {
-        // the pin's order: the section mitre first, proved; where it misses, the intersector
-        Some((sections, from)) => {
-            match section_mitre(&nets, &sections, from, reach, res, budget, stop)? {
-                Ok(m) => m,
-                // where the pin refuses, scx traces: truth over pin
-                Err(SectionMiss::NoEnds | SectionMiss::NoStation | SectionMiss::NotProved) => {
-                    traced_or_marched(&nets, reach, res, budget, stop)?
-                }
-            }
-        }
+        // the pin's order: two circle-section rounds on one plane take the section mitre,
+        // proved or refused (#23151); the others, the intersector
+        Some((sections, from)) => section_mitre(&nets, &sections, from, reach, res, budget, stop)?
+            .map_err(|reason| CornerError::SectionMitre { reason })?,
         None => traced_or_marched(&nets, reach, res, budget, stop)?,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
@@ -1229,11 +1224,12 @@ const SECTION_MOST: usize = 256;
 /// The most Newton steps a station's solve takes ([`meet`], the pin's `STEPS`).
 const SECTION_STEPS: usize = 40;
 
-/// Why the section mitre does not give the rib (the pin's `section_mitre::refused`
-/// reasons). The pin refuses the turn on these; here the turn goes on to the intersector
-/// and the march ([`net_mitre`]), which build what they can certify or record as sampled.
+/// Why the section mitre of two circle-section rounds on one plane support does not give
+/// the rib (the pin's `section_mitre::refused` reasons, #23151): the turn is refused, the
+/// section mitre being proved or refused ([`CornerError::SectionMitre`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SectionMiss {
+#[non_exhaustive]
+pub enum SectionMiss {
     /// The stations' ends do not meet the shared rails' crossing and the side point within
     /// the reach (the pin's `NO_ENDS`).
     NoEnds,
@@ -3890,6 +3886,7 @@ mod tee_tests {
             rails: [rail(0.0), rail(FRAC_PI_2)],
             ends: [end.clone(), end],
             turned: [None, None],
+            ends_owed: [[None; 2]; 2],
         }
     }
 

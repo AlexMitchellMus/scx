@@ -1178,9 +1178,10 @@ fn rounded(body: &Brep, edges: &[EdgeId], r: f64) -> Result<Blended, InsertError
 }
 
 /// The fit a round passing over the face it ends on is refused with (the pin's
-/// `passes_over_its_end_face`): `limit` less the fit margin, a thousand of the zone, within
-/// the zone (the pin asks 1e-6): where the largest ball is at the end face's rim, the rim is
-/// found within the zone of its edge, a ball up to a third of the zone larger.
+/// `passes_over_its_end_face`): `limit` less the fit margin, a thousand of the zone, to 1e-9
+/// (the pin asks 1e-6): where the largest ball is at the end face's rim, the rim is the rim
+/// edge's exact crossing with the end face (PF1210), not a point within the zone of the edge,
+/// whose ball was up to a third of the zone larger (3.3e-6 on the tiles' corner arcs).
 fn passes_over_its_end_face(got: Result<Blended, InsertError>, limit: f64) -> f64 {
     match got {
         Err(InsertError::Geom {
@@ -1189,7 +1190,7 @@ fn passes_over_its_end_face(got: Result<Blended, InsertError>, limit: f64) -> f6
         }) => {
             let margin = 1000.0 * Document::default().resolution().zone().mm();
             assert!(
-                (fits - (limit - margin)).abs() <= margin / 1000.0,
+                (fits - (limit - margin)).abs() <= 1e-9,
                 "{fits} under {limit} by {margin}"
             );
             fits

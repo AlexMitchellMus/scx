@@ -95,6 +95,16 @@
 //! A closed edge and a closed branch each start where they were cut, and are followed over
 //! each other's starts.
 //!
+//! **Shared corners** (row PF1213). Every boundary edge of a face that ends at a vertex
+//! passes within the vertex's reach (its accuracy, at least the resolution's zone) of its
+//! point, so no point lies further inside the face than its distance from the vertex plus
+//! that reach. A true crossing point lies within its curve's bound `c` of the curve's points,
+//! so a piece whose box lies within `d` of a vertex both faces use scores at most
+//! `d + reach + c`, the curve's own bound and not its claim `3 c`: two faces that meet only
+//! at a shared vertex with a common tangent plane (a smooth corner), whose traced contact
+//! claims more than the allowance, are proved clean there once the pieces beside the vertex
+//! are within the allowance of it.
+//!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
@@ -525,6 +535,7 @@ fn pair(
         settles: settles(allowed, claims.fold(off, f64::max)),
         offset: 0.0,
         kept: Vec::new(),
+        corners: corners(body, a, b),
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
         .iter()
@@ -692,6 +703,17 @@ fn apart_shells(a: Face<'_>, b: Face<'_>) -> bool {
 /// BO25), each with its reach (at least the resolution's zone) plus twice `allowed`: a
 /// contact within its reach and the allowance of one is the vertex's (module doc).
 fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64)> {
+    corners(body, a, b)
+        .into_iter()
+        .map(|(p, reach)| (p, reach + 2.0 * allowed))
+        .collect()
+}
+
+/// The vertices faces `a` and `b` both use, each with its reach: its accuracy, at least the
+/// resolution's zone. Every boundary edge of either face that ends at one passes within that
+/// reach of its point, so no point lies further inside either face than its distance from
+/// the vertex plus the reach (module doc, "Shared corners").
+fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<(Point3, f64)> {
     let ends =
         |f: Face<'_>| -> BTreeSet<VertexId> { f.uses().flat_map(|u| u.edge().ends()).collect() };
     let zone = body.resolution().zone().mm();
@@ -701,7 +723,7 @@ fn kept(body: &Brep, a: Face<'_>, b: Face<'_>, allowed: f64) -> Vec<(Point3, f64
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
             let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
-            (v.point(), reach + 2.0 * allowed)
+            (v.point(), reach)
         })
         .collect()
 }
@@ -1109,7 +1131,7 @@ fn unbounded(
             let [a, b] = *n else {
                 continue;
             };
-            follow.piece(a, b, 0, &mut runs);
+            follow.pieces(a, b, &mut runs);
         }
     }
     runs
@@ -1124,6 +1146,18 @@ fn join(runs: &mut Vec<(f64, f64)>, lo: f64, hi: f64) {
         Some(r) if r.1 >= lo => r.1 = r.1.max(hi),
         _ => runs.push((lo, hi)),
     }
+}
+
+/// The first knot of a NURBS `x` strictly inside `(lo, hi)` (the first of [`knots_in`],
+/// with nothing collected); none for another kind.
+fn first_knot_in(x: &Curve, lo: f64, hi: f64) -> Option<f64> {
+    let Curve::Nurbs(n) = x else {
+        return None;
+    };
+    let k = n.knots();
+    k.get(k.partition_point(|&v| v <= lo))
+        .copied()
+        .filter(|&v| v < hi)
 }
 
 /// The distinct knots of a NURBS `x` strictly inside `(lo, hi)`; none for another kind.
@@ -1180,42 +1214,47 @@ impl Follow<'_> {
 
     /// The piece from `(ta, sa)` to `(tb, sb)`, `s` linear over it: cut at `on`'s knots,
     /// bounded, and halved while its bound is above `tol`; what stays above it is a run.
-    fn piece(
-        &self,
-        (ta, sa): (f64, f64),
-        (tb, sb): (f64, f64),
-        depth: u32,
-        runs: &mut Vec<(f64, f64)>,
-    ) {
-        if ta >= tb || ta.is_nan() || tb.is_nan() {
-            return;
-        }
-        let sigma = (sb - sa) / (tb - ta);
-        if sigma != 0.0
-            && let Some(&k) = knots_in(self.on, sa.min(sb), sa.max(sb)).first()
-        {
-            let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
-            if ta < tk && tk < tb {
-                self.piece((ta, sa), (tk, k), depth, runs);
-                self.piece((tk, k), (tb, sb), depth, runs);
-                return;
+    ///
+    /// The pieces wait on a stack, each with its halving depth, the left one on top, so the
+    /// runs are met (and [`join`]ed) in order of `t`. Neither the knot cuts (one per knot of
+    /// `on` the piece crosses, with no bound on their number) nor the halvings (up to
+    /// [`FOLLOW_SPLITS`]) nest calls, so a knot-dense `on` cannot run out of the thread's
+    /// stack (PF1242: a 94-face union's check overflowed the default stack when this
+    /// recursed once per knot).
+    fn pieces(&self, from: (f64, f64), to: (f64, f64), runs: &mut Vec<(f64, f64)>) {
+        let mut stack = vec![(from, to, 0)];
+        while let Some(((ta, sa), (tb, sb), depth)) = stack.pop() {
+            if ta >= tb || ta.is_nan() || tb.is_nan() {
+                continue;
             }
+            let sigma = (sb - sa) / (tb - ta);
+            if sigma != 0.0
+                && let Some(k) = first_knot_in(self.on, sa.min(sb), sa.max(sb))
+            {
+                let tk = (ta + (k - sa) / sigma).clamp(ta, tb);
+                if ta < tk && tk < tb {
+                    stack.push(((tk, k), (tb, sb), depth));
+                    stack.push(((ta, sa), (tk, k), depth));
+                    continue;
+                }
+            }
+            let bound =
+                self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
+            if matches!(
+                bound.partial_cmp(&self.tol),
+                Some(Ordering::Less | Ordering::Equal)
+            ) {
+                continue;
+            }
+            let tm = ta + (tb - ta) / 2.0;
+            if depth >= FOLLOW_SPLITS || !(ta < tm && tm < tb) {
+                join(runs, ta, tb);
+                continue;
+            }
+            let sm = toward(self.on, self.c.point(tm), sa + sigma * (tm - ta));
+            stack.push(((tm, sm), (tb, sb), depth + 1));
+            stack.push(((ta, sa), (tm, sm), depth + 1));
         }
-        let bound = self.gap(ta, sa).max(self.gap(tb, sb)) + self.bend((ta, sa), (tb, sb), sigma);
-        if matches!(
-            bound.partial_cmp(&self.tol),
-            Some(Ordering::Less | Ordering::Equal)
-        ) {
-            return;
-        }
-        let tm = ta + (tb - ta) / 2.0;
-        if depth >= FOLLOW_SPLITS || !(ta < tm && tm < tb) {
-            join(runs, ta, tb);
-            return;
-        }
-        let sm = toward(self.on, self.c.point(tm), sa + sigma * (tm - ta));
-        self.piece((ta, sa), (tm, sm), depth + 1, runs);
-        self.piece((tm, sm), (tb, sb), depth + 1, runs);
     }
 
     /// `(b - a)^2 / 8 sup |c'' - sigma^2 on''|` over the piece, rounded up; infinite where an
@@ -1321,7 +1360,9 @@ fn foot_near(
         }
         Err(CurveError::Exhausted(_)) => Err(Halt::Exhausted),
         Err(CurveError::Stopped) => Err(Halt::Cancelled),
-        Err(_) => Ok(None),
+        // A refused inversion is no answer to "is there a foot within `tol`": the pair stays
+        // open, as a refused gap does in `sd` (PF1227).
+        Err(_) => Err(Halt::Enclosure),
     }
 }
 
@@ -1495,6 +1536,9 @@ struct Pair<'a> {
     /// The shared vertices a touch's score is held below (with their radii, [`kept`]); none
     /// for the crossing.
     kept: Vec<(Point3, f64)>,
+    /// The vertices both faces use, each with its reach ([`corners`]): no crossing point
+    /// scores more than its distance from one plus that reach.
+    corners: Vec<(Point3, f64)>,
 }
 
 impl Pair<'_> {
@@ -1828,7 +1872,8 @@ impl Pair<'_> {
                     why: Short::Stopped,
                     ..
                 }) => return Err(Halt::Cancelled),
-                Err(_) => {}
+                // A refused gap leaves the pair open, as in `sd` (PF1227).
+                Err(_) => return Err(Halt::Enclosure),
             }
         }
         Ok(best)
@@ -1859,6 +1904,17 @@ impl Pair<'_> {
         // A traced branch's claim widens both bounds (module doc); zero on exact curves.
         let lower = v.lo - it.claim;
         let mut upper = v.hi + box_far(p, &bx) + slack + it.claim;
+        // A piece near a vertex both faces use: no true crossing point scores more than its
+        // distance from the vertex plus the vertex's reach, and the true point lies within
+        // the curve's own bound `c` (a third of its claim) of the piece's box (module doc,
+        // "Shared corners", row PF1213).
+        if self.offset == 0.0 {
+            let c = it.claim / 3.0;
+            for &(x, reach) in &self.corners {
+                let at = (box_far(x, &bx) + reach + c) * (1.0 + 4.0 * f64::EPSILON);
+                upper = upper.min(at);
+            }
+        }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
@@ -2148,6 +2204,7 @@ mod tests {
             settles: settles(allowed, 0.0),
             offset: 0.0,
             kept: Vec::new(),
+            corners: Vec::new(),
         };
         let near = |v: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -2161,6 +2218,79 @@ mod tests {
         // Just past the allowance an edge still settles its piece, as at the allowance.
         let past = lo + (1.0 + 0.5 * NEAR) * allowed;
         assert!(near(past).is_some_and(|n| n.is_some()));
+    }
+
+    /// A piece that ends at a vertex both faces use scores no more than its distance from the
+    /// vertex plus the vertex's reach and the curve's own bound, a third of its claim, however
+    /// far past the allowance that claim reaches (PF1213: a traced contact at a smooth corner).
+    #[test]
+    fn a_piece_at_a_shared_corner_is_bounded_by_its_distance_from_it() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let corners = corners(&body, side, cap);
+        let Some(&(v, reach)) = corners.first() else {
+            panic!("the side and the cap share the seam's vertex")
+        };
+        let allowed = 1e-5;
+        // A traced curve into the corner whose certificate is ten allowances.
+        let c = 10.0 * allowed;
+        let from = v + (Point3::new(0.0, 0.0, 0.0) - v) * 0.25;
+        let made = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).and_then(|k| {
+            let points = [from, v].iter().map(|p| [p.x, p.y, p.z]).collect();
+            NurbsCurve::new(k, points, None)
+        });
+        let Ok(made) = made else { panic!("a line") };
+        let curve = Curve::Nurbs(made.into());
+        let item = Item {
+            claim: claim_of(Length::from_mm(c)),
+            ..Item::on(&curve, 0.0, 1.0)
+        };
+        let pair = |corners: Vec<(Point3, f64)>| {
+            let (Some(ba), Some(bb)) = (bounds(side), bounds(cap)) else {
+                panic!("both faces have edges")
+            };
+            Pair {
+                body: &body,
+                faces: [side, cap],
+                bounds: [ba, bb],
+                caps: [side, cap].map(span_of),
+                width: NEAR * allowed * 0.25,
+                allowed,
+                settles: settles(allowed, item.claim),
+                offset: 0.0,
+                kept: Vec::new(),
+                corners,
+            }
+        };
+        let upper = |p: &Pair<'_>, s0: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = p.piece(std::slice::from_ref(&item), 0, s0, 1.0, &mut budget, &stop);
+            let Ok((_, _, pc)) = got else {
+                panic!("the piece is scored")
+            };
+            pc.upper
+        };
+        let len = (v - from).length();
+        // The last millionth of the line: within its length, the reach and `c` of the corner.
+        let s0 = 1.0 - 1e-6;
+        let bound = 1e-6 * len + reach + c;
+        let with = upper(&pair(corners.clone()), s0);
+        assert!(with <= bound * (1.0 + 1e-9), "{with:e} against {bound:e}");
+        // Without the corner the claim, three times `c`, holds the bound past it.
+        let without = upper(&pair(Vec::new()), s0);
+        assert!(without >= 3.0 * c, "{without:e}");
     }
 
     /// The first rim of a cylinder and its circle's points by the share of a turn from the
@@ -2245,6 +2375,37 @@ mod tests {
             "{runs:?}"
         );
         assert!(runs.iter().any(|r| r.0 <= 0.5 && 0.5 <= r.1), "{runs:?}");
+    }
+
+    /// A curve followed along one with tens of thousands of knots is cut at each of them
+    /// without nesting a call per knot, so it is bounded on a thread with a small stack and
+    /// leaves no run (PF1242: the cuts recursed once per knot, and a 94-face union's check
+    /// overflowed the default stack).
+    #[test]
+    fn a_knot_dense_curve_is_followed_on_a_small_stack() {
+        const SPANS: usize = 50_000;
+        let line = |spans: usize| {
+            let mut knots = vec![0.0; 2];
+            knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+            knots.extend([1.0; 2]);
+            let pts = (0..=spans)
+                .map(|i| [8.0 * i as f64 / spans as f64, 0.0, 0.0])
+                .collect();
+            let k = KnotVector::new(1, knots).unwrap();
+            Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+        };
+        let (c, on) = (line(1), line(SPANS));
+        let pairs: Vec<(f64, f64)> = (0..FOLLOW_SAMPLES)
+            .map(|i| i as f64 / (FOLLOW_SAMPLES - 1) as f64)
+            .map(|t| (t, t))
+            .collect();
+        let runs = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || unbounded(&c, &on, &pairs, false, 1e-7))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(runs.is_empty(), "{runs:?}");
     }
 
     /// What of `c` follows none of `rim`.

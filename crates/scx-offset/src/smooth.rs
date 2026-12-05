@@ -337,6 +337,80 @@ pub(crate) fn moved_edges(
     given
 }
 
+/// The images of `body`'s smooth vertices under an offset moving each face of `alongs` by its
+/// distance along its natural normal, for the join to place them at (row `PF6`, the pin's
+/// `smooth_vertex` in `offset_geometry_creation.rs`): a vertex with edges, none of them a
+/// lamina, between two faces or more, every one of them moved by a distance other than zero
+/// (no face the offset leaves where it is, such as a shell's opening), and every face's own
+/// image of it, `V + d n(V)` with that face's normal at its use's end, within the zone of the
+/// first face's. Every face there then has one tangent plane (images apart by less than the
+/// zone at a distance `d` are tangent to within `zone / |d|`, tighter than the pin's
+/// tangent-sector angle), so every face's offset passes through that image, and an offset
+/// edge's end found by crossing a neighbour's offset there would be a grazing one, as wide as
+/// the square root of the zone along the curve (3e-5 mm at a 1.5 mm wall on a 2 mm round,
+/// #23017). A vertex at a pole is not read (its normal is the surface's rounding there).
+///
+/// **Cost.** Per vertex of a moved face, one normal per use at it; a vertex with a face not
+/// moved stops at that face.
+pub(crate) fn vertex_images(
+    body: &Brep,
+    alongs: &BTreeMap<FaceId, f64>,
+) -> BTreeMap<VertexId, Point3> {
+    let tol = body.resolution().zone().mm();
+    let mut out = BTreeMap::new();
+    'vertices: for vx in body.vertices() {
+        let v = vx.id();
+        let old = vx.point();
+        let mut first: Option<Point3> = None;
+        let mut faces: Vec<FaceId> = Vec::new();
+        let mut any = false;
+        for edge in vx.edges() {
+            any = true;
+            let EdgeShape::Curve { interval, .. } = edge.shape() else {
+                continue 'vertices;
+            };
+            if edge.fins().len() < 2 {
+                continue 'vertices;
+            }
+            let ts: Vec<f64> = [
+                (edge.start().id(), interval.min()),
+                (edge.end().id(), interval.max()),
+            ]
+            .into_iter()
+            .filter(|&(w, _)| w == v)
+            .map(|(_, t)| t)
+            .collect();
+            for u in edge.uses() {
+                let f = u.face();
+                let Some(&d) = alongs.get(&f.id()).filter(|d| **d != 0.0) else {
+                    continue 'vertices;
+                };
+                let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                    continue 'vertices;
+                };
+                for &t in &ts {
+                    let Some(n) = f.surface().normal(curve.point(t), [Approach::Above; 2]) else {
+                        continue 'vertices;
+                    };
+                    let image = old + n.as_vec() * d;
+                    match first {
+                        None => first = Some(image),
+                        Some(p) if (p - image).length() > tol => continue 'vertices,
+                        Some(_) => {}
+                    }
+                }
+                if !faces.contains(&f.id()) {
+                    faces.push(f.id());
+                }
+            }
+        }
+        if let (true, Some(p), [_, _, ..]) = (any, first, faces.as_slice()) {
+            out.insert(v, p);
+        }
+    }
+    out
+}
+
 /// A spline edge on a plane, cylinder or sphere `s`, moved by `w` along that surface's normal
 /// (row `PF971`, module docs): such a move is affine (a translation, a scaling square to the
 /// axis about it, a scaling about the centre), read from `w` at the first of `ts`, so the

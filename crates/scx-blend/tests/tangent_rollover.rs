@@ -791,3 +791,471 @@ fn a_round_past_a_slanted_strip_rolls_part_way_onto_a_nurbs_rim() {
         );
     }
 }
+
+/// The block `w` wide below `y = 10`, the part above `y = 0` past the wall `x = f(z)` cut away:
+/// `f` is the arc of the circle of radius 10 about `(x, z) = (10, 5)` over the whole length
+/// (`chain` false: the wall bulges toward the rim at both ends), or `0` up to `z = 5` and that
+/// arc after it (`chain` true: a plane wall running on tangent into the cylinder). The strip
+/// beside the wall's foot is `w - f(z)` wide; its rim at `x = w` is rounded at 1.
+fn curved_wall_step(w: f64, chain: bool) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Sense;
+    use scx_num::vector3d::Vec3;
+    let doc = Document::default();
+    let block = prism(&[[-10.0, -5.0], [w, -5.0], [w, 10.0], [-10.0, 10.0]]);
+    // the cutter as a prism along y over its (x, -z) profile
+    let p = Point2::new;
+    let mut segs = Vec::new();
+    let start = if chain {
+        segs.push(Segment::line(p(0.0, 5.0), p(0.0, -5.0)));
+        p(0.0, -5.0)
+    } else {
+        p(10.0, 5.0)
+    };
+    segs.push(Segment::arc(
+        p(10.0, -5.0),
+        start,
+        p(10.0, -15.0),
+        Sense::Forward,
+    ));
+    segs.push(Segment::line(p(10.0, -15.0), p(20.0, -15.0)));
+    segs.push(Segment::line(p(20.0, -15.0), p(20.0, 5.0)));
+    segs.push(Segment::line(
+        p(20.0, 5.0),
+        if chain { p(0.0, 5.0) } else { p(10.0, 5.0) },
+    ));
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cut = made::extrude(&region, &frame, Span::new(mm(0.0), mm(20.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&block, &cut, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    run(&body, edge_at(&body, w, 0.0), 1.0).unwrap().done.body
+}
+
+/// The wall's foot of [`curved_wall_step`]: the edges whose middles lie on `y = 0` short of
+/// the strip's flat end and off the end faces.
+fn foot_edges(body: &Brep, w: f64) -> Vec<EdgeId> {
+    body.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                (m.y.abs() < 1e-9 && m.x < w - 1.5 && 1e-6 < m.z && m.z < L - 1e-6)
+                    .then_some(e.id())
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .collect()
+}
+
+/// The volume of [`curved_wall_step`] with its wall's foot rounded `r`, by another route than
+/// the blend's, as [`partial_roll_truth`]: the body in closed form, plus the material the
+/// round adds, integrated over z-slices.
+/// - The body: the block `15 (w + 10) L`, less the cut `10 ∫(w - f) dz` (the arc's integral in
+///   closed form), less the rim round `L (1 - pi/4)`.
+/// - The wall is a plane `x = 0` or the cylinder of radius 10 about the line `x = 10, z = 5`
+///   along `y`, so the ball's centre is `r` from it, at `(b(t), c(t), t)`: `b = r` on the
+///   plane, `b = 10 - sqrt((10 - r)^2 - (t - 5)^2)` on the cylinder; `c = r` while its foot
+///   `x = b` is on the flat (`b <= w - 1`), else `1 + r` from the rim round's axis
+///   (`x = w - 1, y = -1`), `c = -1 + sqrt((1 + r)^2 - (b - w + 1)^2)`.
+/// - In the slice at `z`, the round's face is the envelope of the balls,
+///   `y(x) = min_t [c(t) - sqrt(r^2 - (x - b(t))^2 - (z - t)^2)]` over the balls over the
+///   point; the material it adds lies between the body's top and `y(x)`, from the wall
+///   `x = f(z)` to where they touch.
+/// - Composite Gauss-Legendre throughout: `x = f + u^2` at the wall, panels cut at the
+///   flat's end, at the plane's end and where the roll starts; each minimum by a scan of the
+///   balls and golden section about the least.
+fn curved_wall_truth(w: f64, chain: bool, r: f64) -> f64 {
+    // the balls scanned over the point before the golden section
+    const N: u32 = 64;
+    let on_plane = |t: f64| chain && t < 5.0;
+    let f = |z: f64| {
+        if on_plane(z) {
+            0.0
+        } else {
+            10.0 - (100.0 - (z - 5.0) * (z - 5.0)).sqrt()
+        }
+    };
+    let b = |t: f64| {
+        if on_plane(t) {
+            r
+        } else {
+            10.0 - ((10.0 - r) * (10.0 - r) - (t - 5.0) * (t - 5.0)).sqrt()
+        }
+    };
+    let c = |t: f64| {
+        let e = b(t) - (w - 1.0);
+        if e <= 0.0 {
+            r
+        } else {
+            -1.0 + ((1.0 + r) * (1.0 + r) - e * e).sqrt()
+        }
+    };
+    let envelope = |x: f64, z: f64| {
+        let low = |t: f64| {
+            let h2 = r * r - (x - b(t)) * (x - b(t)) - (z - t) * (z - t);
+            if h2 < 0.0 {
+                f64::INFINITY
+            } else {
+                c(t) - h2.sqrt()
+            }
+        };
+        let at = |i: u32| z - r + 2.0 * r * f64::from(i) / f64::from(N);
+        let best = (0..=N)
+            .min_by(|&i, &j| low(at(i)).total_cmp(&low(at(j))))
+            .unwrap();
+        if low(at(best)).is_infinite() {
+            return f64::INFINITY;
+        }
+        least(
+            low,
+            at(best.saturating_sub(1)),
+            at((best + 1).min(N)),
+            1e-14,
+        )
+        .1
+    };
+    let top = |x: f64| {
+        let q = x - (w - 1.0);
+        if q <= 0.0 {
+            0.0
+        } else if q <= 1.0 {
+            -1.0 + (1.0 - q * q).sqrt()
+        } else {
+            f64::NEG_INFINITY
+        }
+    };
+    let area = |z: f64| {
+        let wall = f(z);
+        let gap = |x: f64| envelope(x, z) - top(x);
+        let (xc, touch) = least(gap, wall + 0.3 * r, (wall + 2.0 * r).min(w) - 1e-9, 1e-12);
+        assert!(touch.abs() < 1e-7, "{z} {xc} {touch}");
+        let near_wall = |u: f64| 2.0 * u * gap(wall + u * u);
+        let kink = w - 1.0;
+        if wall < kink && kink < xc {
+            integral(near_wall, 0.0, (kink - wall).sqrt(), 4) + integral(gap, kink, xc, 4)
+        } else {
+            integral(near_wall, 0.0, (xc - wall).sqrt(), 6)
+        }
+    };
+    // where the roll starts: b(t) = w - 1 on the cylinder
+    let d = w - 1.0 - 10.0;
+    let reach = ((10.0 - r) * (10.0 - r) - d * d).max(0.0).sqrt();
+    let mut cuts = vec![0.0, L];
+    cuts.extend(
+        [5.0 - reach, 5.0 + reach, 5.0]
+            .into_iter()
+            .filter(|z| 0.0 < *z && *z < L && (chain || *z != 5.0)),
+    );
+    cuts.sort_by(f64::total_cmp);
+    let added: f64 = cuts
+        .windows(2)
+        .map(|ab| integral(area, ab[0], ab[1], 4))
+        .sum();
+    // `∫ sqrt(100 - u^2) du` from `u0` to `u1`
+    let disc = |u0: f64, u1: f64| {
+        let g = |u: f64| 0.5 * (u * (100.0 - u * u).sqrt() + 100.0 * fmath::asin(u / 10.0));
+        g(u1) - g(u0)
+    };
+    let z0 = if chain { 5.0 } else { 0.0 };
+    let f_integral = 10.0 * (L - z0) - disc(z0 - 5.0, L - 5.0);
+    15.0 * (w + 10.0) * L - 10.0 * (w * L - f_integral) - L * (1.0 - PI / 4.0) + added
+}
+
+/// Row `PF1157`'s test gap, a roll at both ends of one edge: [`curved_wall_step`] with the
+/// wall the arc over the whole length, so the strip, 4 wide in the middle, narrows to 2.66 at
+/// both ends. A ball of 2 rests on the flat in the middle and rolls on onto the rim's round
+/// toward both ends (past `|z - 5| > 3.87`), each end its own roll-on piece over the same
+/// seam. Sound, its volume the independent truth [`curved_wall_truth`] and the pin's (pin
+/// probe, blend-roll6: 1750.253148983871). A ball of 1 never rolls (pin 1743.495345179157).
+/// At 1.5 the ball rolls over only the last 0.4 at each end: the pin refuses it ("Unable to
+/// Process Rollover", between sizes it builds, as docs/12
+/// `partial-roll-over-refused-between-built-sizes`) and so does scx, as a rail crossing.
+#[test]
+fn a_round_past_a_strip_narrowing_at_both_ends_rolls_on_at_both() {
+    let rim = curved_wall_step(4.0, false);
+    for (r, pin) in [(2.0, 1_750.253_148_983_871), (1.0, 1_743.495_345_179_157)] {
+        let got =
+            run_all(&rim, foot_edges(&rim, 4.0), r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&got.done.body);
+        let (v, truth) = (vol(&got.done.body), curved_wall_truth(4.0, false, r));
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "r {r}: {v} vs truth {truth}"
+        );
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "r {r}: {v} vs the pin's {pin}"
+        );
+    }
+    assert!(run_all(&rim, foot_edges(&rim, 4.0), 1.5).is_err());
+}
+
+/// Row `PF1157`'s test gap, a chain rolling part way: [`curved_wall_step`] with the wall a
+/// plane up to `z = 5` running on tangent into the arc, so the foot is a chain of a line and
+/// an arc, and the strip narrows only along the arc's edge. A ball of 2 rolls on onto the
+/// rim's round over the chain's last 1.13, part way along its second link. Sound, its volume
+/// the independent truth [`curved_wall_truth`] and the pin's (pin probe, blend-roll6:
+/// 1728.345602120237); a ball of 1 never rolls (pin 1721.747672589579).
+#[test]
+fn a_round_along_a_chain_rolls_on_part_way_along_its_last_link() {
+    let rim = curved_wall_step(4.0, true);
+    for (r, pin) in [(2.0, 1_728.345_602_120_237), (1.0, 1_721.747_672_589_579)] {
+        let got =
+            run_all(&rim, foot_edges(&rim, 4.0), r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&got.done.body);
+        let (v, truth) = (vol(&got.done.body), curved_wall_truth(4.0, true, r));
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "r {r}: {v} vs truth {truth}"
+        );
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "r {r}: {v} vs the pin's {pin}"
+        );
+    }
+}
+
+/// The quarter disc of radius `rb + w` from `z = 0` to `L`, the part above `z = 5` outside the
+/// radius `rb` cut away: a quarter boss of radius `rb` on a quarter ring `w` wide, the ring's
+/// rim at `rb + w` then rounded at 1 (a torus).
+fn boss_on_ring(rb: f64, w: f64) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let p = Point2::new;
+    let a = rb + w;
+    let quarter = Region::new(
+        vec![
+            Segment::line(p(0.0, 0.0), p(a, 0.0)),
+            Segment::arc(p(0.0, 0.0), p(a, 0.0), p(0.0, a), Sense::Forward),
+            Segment::line(p(0.0, a), p(0.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let quarter = made::extrude(&quarter, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
+        .unwrap()
+        .body;
+    let circle = |r: f64| {
+        vec![
+            Segment::arc(p(0.0, 0.0), p(r, 0.0), p(-r, 0.0), Sense::Forward),
+            Segment::arc(p(0.0, 0.0), p(-r, 0.0), p(r, 0.0), Sense::Forward),
+        ]
+    };
+    let ring = Region::new(circle(20.0), vec![circle(rb)], doc.resolution()).unwrap();
+    let ring = made::extrude(&ring, &Frame::WORLD, Span::new(mm(5.0), mm(20.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&quarter, &ring, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let rim = circle_edges(&body, a, 5.0);
+    run_all(&body, rim, 1.0).unwrap().done.body
+}
+
+/// The edges of `body` on the circle of radius `r` about the `z` axis at height `z`.
+fn circle_edges(body: &Brep, r: f64, z: f64) -> Vec<EdgeId> {
+    body.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                ((m.x * m.x + m.y * m.y).sqrt() - r).abs() < 1e-9 && (m.z - z).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `body`'s edges `edges` rounded `r` together.
+fn run_all(body: &Brep, edges: Vec<EdgeId>, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    blend(body, &asks, &mut cx)
+}
+
+/// `∮ ρ²/2 dz` along the segment from `a` to `b` in the `(ρ, z)` half-plane: by Green's
+/// theorem, summed round a region anticlockwise, `∫∫ ρ dA`, its volume about the axis over
+/// `2 pi`.
+fn moment_line(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (b.1 - a.1) * (a.0 * a.0 + a.0 * b.0 + b.0 * b.0) / 6.0
+}
+
+/// [`moment_line`] along the arc about `c` of radius `r` from angle `t0` to `t1`.
+fn moment_arc(c: (f64, f64), r: f64, t0: f64, t1: f64) -> f64 {
+    let (s, sin3) = (fmath::sin, |t: f64| {
+        fmath::sin(t) * fmath::sin(t) * fmath::sin(t)
+    });
+    let g = |t: f64| {
+        c.0 * c.0 * s(t)
+            + 2.0 * c.0 * r * (0.5 * t + 0.25 * s(2.0 * t))
+            + r * r * (s(t) - sin3(t) / 3.0)
+    };
+    0.5 * r * (g(t1) - g(t0))
+}
+
+/// The volume of [`boss_on_ring`] with the boss's foot rounded `r`, in closed form by Pappus
+/// over the quarter turn: the disc and the boss, less the rim round's section turned, plus
+/// the round's (the end faces hold the axis, so each cuts the round square to its circles). The round's
+/// section is [`changed`]'s about the boss's wall: where the ball is wider than the ring's
+/// flat (`r > w - 1`) it rolls off the ring onto the torus, its centre `1 + r` from the
+/// torus's circle; else it rests on the flat.
+fn boss_on_ring_truth(rb: f64, w: f64, r: f64) -> f64 {
+    let a = rb + w;
+    let rim = (a - 1.0, 4.0);
+    let rim_cut = moment_line((a, 4.0), (a, 5.0))
+        + moment_line((a, 5.0), (a - 1.0, 5.0))
+        + moment_arc(rim, 1.0, PI / 2.0, 0.0);
+    let corner = (rb, 5.0);
+    let round = if r <= w - 1.0 {
+        let ball = (rb + r, 5.0 + r);
+        moment_line(corner, (rb + r, 5.0))
+            + moment_arc(ball, r, -PI / 2.0, -PI)
+            + moment_line((rb, ball.1), corner)
+    } else {
+        let e = rb + r - rim.0;
+        let cz = rim.1 + ((1.0 + r) * (1.0 + r) - e * e).sqrt();
+        let ball = (rb + r, cz);
+        let tt = fmath::atan2(cz - rim.1, e);
+        moment_line(corner, (rim.0, 5.0))
+            + moment_arc(rim, 1.0, PI / 2.0, tt)
+            + moment_arc(ball, r, tt - PI, -PI)
+            + moment_line((rb, cz), corner)
+    };
+    0.25 * (PI * (a * a + rb * rb) * 5.0 + 2.0 * PI * (round - rim_cut))
+}
+
+/// The revolved roll-over off the plane (the `tangent_roll` queue's plane side): a quarter boss
+/// of radius 3 on a quarter ring 2.5 wide whose rim is rounded 1, the boss's foot rounded `r`.
+/// The plane and the boss's cylinder turn into themselves about the axis, so the ball's foot
+/// on the ring's plane runs the circle about the axis through the middle's; no edge of the
+/// ring comes near that circle, so the foot off the flat at the middle is off it all along:
+/// at 2 and 2.5 the ball rolls off the ring onto the torus, decided without the pin's sections
+/// (`tangent_roll`'s `a_roll_off_a_ring_about_its_boss_is_proved_without_the_sections`); at 1
+/// it rests on the flat. Each is sound, its volume the
+/// closed form [`boss_on_ring_truth`] and the pin's (pin probe, blend-roll6: 153.442242902822,
+/// 156.564587261046 and 158.096923316642).
+#[test]
+fn a_round_past_a_ring_rolls_onto_its_torus_all_along() {
+    let rim = boss_on_ring(3.0, 2.5);
+    close(vol(&rim), boss_on_ring_truth(3.0, 2.5, 0.0));
+    for (r, pin) in [
+        (1.0, 153.442_242_902_822),
+        (2.0, 156.564_587_261_046),
+        (2.5, 158.096_923_316_642),
+    ] {
+        let got = run_all(&rim, circle_edges(&rim, 3.0, 5.0), r)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        sound(&got.done.body);
+        let (v, truth) = (vol(&got.done.body), boss_on_ring_truth(3.0, 2.5, r));
+        assert!(
+            (v - truth).abs() <= 1e-9 * truth,
+            "r {r}: {v} vs truth {truth}"
+        );
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "r {r}: {v} vs the pin's {pin}"
+        );
+    }
+}
+
+/// The bar `3 x 3` in section, its edges at `(3, 0)` and `(0, 3)` rounded `r1 = 2`: each
+/// face beside the corner edge at the origin is a strip `1` wide that runs on tangent into a
+/// rim round.
+fn rimmed_bar() -> Brep {
+    let bar = prism(&[[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 3.0]]);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![edge_at(&bar, 3.0, 0.0), edge_at(&bar, 0.0, 3.0)],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    }];
+    blend(&bar, &asks, &mut cx).unwrap().done.body
+}
+
+/// The section [`rimmed_bar`]'s corner round `r` takes away when its ball rolls over both
+/// strips at once, inside both rims (centres `(1, 2)` and `(2, 1)`, radius 2): the ball's
+/// centre is `2 - r` from both rim axes, on `y = x` nearer the corner, and the region is the
+/// corner, the strips, each rim's arc to its contact and the ball's arc between the contacts
+/// (Green's theorem, closed form). `None` where no such ball exists (`r` above
+/// `2 - sqrt(2) / 2`): the two rolled sides carry no ball together.
+fn both_rolled(r: f64) -> Option<f64> {
+    let (c1, c2, q) = ((1.0, 2.0), (2.0, 1.0), 2.0 - r);
+    // (t - 1)^2 + (t - 2)^2 = q^2, the root nearer the corner
+    let disc = 9.0 - 2.0 * (5.0 - q * q);
+    if disc < 0.0 {
+        return None;
+    }
+    let t = (3.0 - disc.sqrt()) / 2.0;
+    let ball = (t, t);
+    let t1 = fmath::atan2(t - c1.1, t - c1.0);
+    let t2 = fmath::atan2(t - c2.1, t - c2.0);
+    let total = line((0.0, 0.0), (1.0, 0.0))
+        + arc(c1, 2.0, -PI / 2.0, t1)
+        + arc(ball, r, t1, t2 - 2.0 * PI)
+        + arc(c2, 2.0, t2, PI)
+        + line((0.0, 1.0), (0.0, 0.0));
+    Some(total)
+}
+
+/// The pin's `carried` (the joint test of `rails_wholly_past`) and its closed form
+/// (`tangent_rollover_supports`) on a lone straight round: both sides of the corner edge of
+/// [`rimmed_bar`] roll over at once. At `r = 1.2` the ball rolls inside both rims together:
+/// the round and the chamfer build at the pin's volumes (pin probe, area-blend-partials1
+/// slice 1: 68.849033180594 and 59.190913877720), the round also at its closed form
+/// ([`both_rolled`]). From `r = 1.3` (past `2 - sqrt(2) / 2`) each side alone would roll but
+/// no ball touches both rims: the pin refuses (a fillet surface failure) and so does scx, at
+/// the trace's first station.
+#[test]
+fn a_round_rolls_over_both_strips_at_once_inside_both_rims() {
+    let bar = rimmed_bar();
+    let base = vol(&bar);
+    assert!((base - L * (1.0 + 2.0 * PI)).abs() < 1e-9, "base {base}");
+    let e = edge_at(&bar, 0.0, 0.0);
+    let got = run(&bar, e, 1.2).unwrap();
+    sound(&got.done.body);
+    let v = vol(&got.done.body);
+    let truth = base - L * both_rolled(1.2).unwrap();
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs truth {truth}");
+    assert!((v - 68.849_033_180_594).abs() <= 1e-9 * v, "{v} vs the pin");
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(1.2))),
+        section: Section::Chord,
+    }];
+    let chamfered = blend(&bar, &asks, &mut cx).unwrap();
+    sound(&chamfered.done.body);
+    let v = vol(&chamfered.done.body);
+    assert!(
+        (v - 59.190_913_877_720).abs() <= 1e-9 * v,
+        "chamfer {v} vs the pin"
+    );
+    for r in [1.3, 1.4, 1.6] {
+        assert!(both_rolled(r).is_none(), "r {r}");
+        assert!(run(&bar, e, r).is_err(), "r {r}");
+    }
+}

@@ -13,14 +13,18 @@
 //! carries no run (a ball corner between three rounds) only goes. Each junction of two runs
 //! becomes a vertex, named by its three faces:
 //! - two runs of one neighbour `n`, with `m_1` and `m_2` across them: a new vertex, the point
-//!   of the three planes, solved in closed form and refused where they are near parallel;
+//!   of the three planes, solved in closed form and refused where they are near parallel; where
+//!   one of the three is an analytic surface, the point where the other two planes' line
+//!   crosses it, the crossing nearest the old junction (a D-shaped disc rounded all round: its
+//!   side, its flat and its top);
 //! - runs of two neighbours `n_1` and `n_2` joined by a kept edge (the spoke), the same
 //!   neighbour `m` across both: the spoke's end, moved to where the spoke's curve crosses `m`,
 //!   the spoke run on to it.
 //!
 //! A new edge between two planes is the line between its ends. Any other pair meets on the
 //! piece of their section through both ends, the arc of it whose middle is nearest the old
-//! run's. A whole loop is dropped and replaced by its new edges in the same order; any other
+//! run's. A whole loop (of a plane, or of an analytic face whose loop alone bounds a region
+//! on its surface) is dropped and replaced by its new edges in the same order; any other
 //! loop has each run's uses taken out and its new edge put in their place.
 //!
 //! **Decided on shape.** Whether the rebuild applies is decided from the topology and the
@@ -31,9 +35,9 @@
 //! cross over) is refused as [`DeleteRefusal::GapDoesNotClose`].
 //!
 //! **Not built.** A deleted face with runs of one or of more than two neighbours, a vertex of
-//! three faces that are not all planes and is no spoke's end, a junction between two
+//! three faces of which fewer than two are planes and is no spoke's end, a junction between two
 //! neighbours with no single spoke or with different faces across, a NURBS neighbour, and a
-//! whole loop that is a plane's hole or no plane's: `None`, and the caller keeps its refusal.
+//! whole loop that is a hole or a NURBS face's: `None`, and the caller keeps its refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,8 +76,14 @@ type Triple = [FaceId; 3];
 /// A spoke's end: the vertex, the spoke, and the face it runs on to.
 type SpokeEnd = (VertexId, EdgeId, FaceId);
 
-/// A new edge as first read: its index, and the triples at its two ends.
-type Seen = (usize, Triple, Triple);
+/// A junction: its three faces, and which of their points it is.
+type Key = (Triple, usize);
+
+/// A new edge by its two faces and its two junctions, each pair sorted.
+type EdgeKey = ((FaceId, FaceId), Key, Key);
+
+/// A new edge as first read: its index, and the junctions at its two ends.
+type Seen = (usize, Key, Key);
 
 fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
     let mut t = [a, b, c];
@@ -123,9 +133,11 @@ fn shape(
         let whole = c.iter().all(|x| x.face == b0.face && x.lp == b0.lp)
             && rec0.loops.get(b0.lp).map(|l| l.uses.len()) == Some(c.len());
         if whole {
-            let Surface::Plane(_) = &rec0.surface else {
+            // A whole loop of a plane or of an analytic surface (a disc's side whose rims and
+            // edges are all rounded): its new loop must bound a region on the surface alone.
+            if !matches!(rec0.surface, Surface::Plane(_)) && !is_analytic(&rec0.surface) {
                 return Ok(None);
-            };
+            }
             let lp = rec0.loops.get(b0.lp).ok_or(LocalDefect::Boundary)?;
             let alone = FaceRecord::new(rec0.surface.clone(), rec0.sides, vec![lp.clone()]);
             if alone.is_bounded_region() != Some(true) {
@@ -209,7 +221,12 @@ fn shape(
             }
         }
         wrap(&mut out, |a, b| a.n == b.n && a.m == b.m);
-        if out.len() < 2 || (whole && out.len() < 3) {
+        // A whole loop of two runs closes only where one of its edges is curved (a D-shaped
+        // face: an arc and a line); two lines between the same points bound nothing.
+        let curved = out
+            .iter()
+            .any(|r| !planes.contains_key(&r.n) || !planes.contains_key(&r.m));
+        if out.len() < 2 || (whole && out.len() < 3 && !curved) {
             return Ok(None);
         }
         rings.push((whole, out));
@@ -255,13 +272,18 @@ fn shape(
             }
         }
     }
-    // Every other junction's three faces are planes.
+    // Every other junction's three faces hold at least two planes: their line meets the third
+    // face's surface (the pin's `edgeuse_across_collapsed_face`, whose extended edges are
+    // trimmed where they cross the face across).
     for (_, runs) in &rings {
         let k = runs.len();
         for i in 0..k {
             let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
             let t = triple(a.n, a.m, b.m);
-            if a.n == b.n && !spokes.contains_key(&t) && t.iter().any(|f| !planes.contains_key(f)) {
+            if a.n == b.n
+                && !spokes.contains_key(&t)
+                && t.iter().filter(|f| planes.contains_key(f)).count() < 2
+            {
                 return Ok(None);
             }
         }
@@ -347,47 +369,94 @@ fn build(
             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
         moved.insert(v, p);
     }
-    let meet = |t: Triple| -> Result<Point3, LocalError> {
-        if let Some((v, ..)) = shape.spokes.get(&t) {
-            return moved
-                .get(v)
-                .copied()
-                .ok_or_else(|| LocalDefect::Boundary.into());
-        }
-        let plane = |f: FaceId| shape.planes.get(&f).copied().ok_or(LocalDefect::Boundary);
-        let [a, b, c] = t;
-        let [(n1, d1), (n2, d2), (n3, d3)] = [plane(a)?, plane(b)?, plane(c)?];
-        let det = n1.dot(n2.cross(n3));
-        if det.abs() < 1e-6 {
-            return Err(refuse(NoClosure::NoMeet));
-        }
-        let v = (n2.cross(n3) * d1 + n3.cross(n1) * d2 + n1.cross(n2) * d3) / det;
-        Ok(Point3::ORIGIN + v)
-    };
-    let first = nth(cycles, 0).and_then(|c| nth(c, 0)).map(|b| b.from)?;
-    // The edges: one per pair of neighbours, as the first run to reach it reads it.
-    let base = plan.edges.len();
-    let mut edges: BTreeMap<(FaceId, FaceId), Seen> = BTreeMap::new();
-    let mut made: Vec<(Curve, Extent1d, [VertexId; 2], Point3, Point3)> = Vec::new();
-    let mut fresh: BTreeMap<Triple, (Point3, Vec<(usize, usize)>)> = BTreeMap::new();
-    let mut cover: Vec<Extent3d> = Vec::new();
-    let mut uses: Vec<Vec<(usize, Sense)>> = Vec::new();
+    let plane = |f: FaceId| shape.planes.get(&f).copied().ok_or(LocalDefect::Boundary);
+    // Each junction's point and key. Three planes meet in one point, solved in closed form; a
+    // spoke's end is where it was moved to; two planes and an analytic face meet where the
+    // planes' line crosses the face's surface, at the crossing nearest the old junction (the
+    // pin's `edgeuse_across_collapsed_face`: extended edges trimmed where they cross the face
+    // across). A line can cross a surface twice (a D-shaped disc's top, side and flat meet at
+    // both ends of its flat), so a junction is named by its three faces and by which of their
+    // points it is: the points of one triple within the tolerance are one.
+    let mut points: BTreeMap<Triple, Vec<Point3>> = BTreeMap::new();
+    let mut keys: Vec<Vec<Key>> = Vec::with_capacity(shape.rings.len());
     for (_, runs) in &shape.rings {
         let k = runs.len();
         let mut ring = Vec::with_capacity(k);
         for i in 0..k {
-            let r = nth(runs, i)?;
-            let (before, after) = (nth(runs, (i + k - 1) % k)?, nth(runs, (i + 1) % k)?);
-            let end = |o: &Run| {
-                if o.n == r.n {
-                    triple(r.n, r.m, o.m)
-                } else {
-                    triple(r.n, o.n, r.m)
-                }
+            let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
+            let t = if a.n == b.n {
+                triple(a.n, a.m, b.m)
+            } else {
+                triple(a.n, b.n, a.m)
             };
-            let (t0, t1) = (end(before), end(after));
+            let p = if let Some((v, ..)) = shape.spokes.get(&t) {
+                moved.get(v).copied().ok_or(LocalDefect::Boundary)?
+            } else if let Some(&other) = t.iter().find(|f| !shape.planes.contains_key(f)) {
+                let two: Vec<FaceId> = t.iter().copied().filter(|&f| f != other).collect();
+                let [f1, f2] = two[..] else {
+                    return Err(LocalDefect::Boundary.into());
+                };
+                let [(n1, d1), (n2, d2)] = [plane(f1)?, plane(f2)?];
+                let along = n1.cross(n2);
+                if along.length() < 1e-6 {
+                    return Err(refuse(NoClosure::NoMeet));
+                }
+                // The point of both planes in the span of their normals.
+                let c = n1.dot(n2);
+                let det = n1.dot(n1) * n2.dot(n2) - c * c;
+                let on = n1 * ((d1 * n2.dot(n2) - d2 * c) / det)
+                    + n2 * ((d2 * n1.dot(n1) - d1 * c) / det);
+                let line =
+                    Line::new(Point3::ORIGIN + on, along).map_err(|_| refuse(NoClosure::NoMeet))?;
+                let surf = work.surface_of(other)?.clone();
+                work.hit(&Curve::Line(line), &surf, point(a.to)?, &corners)?
+                    .ok_or_else(|| refuse(NoClosure::NoMeet))?
+            } else {
+                let [x, y, z] = t;
+                let [(n1, d1), (n2, d2), (n3, d3)] = [plane(x)?, plane(y)?, plane(z)?];
+                let det = n1.dot(n2.cross(n3));
+                if det.abs() < 1e-6 {
+                    return Err(refuse(NoClosure::NoMeet));
+                }
+                let v = (n2.cross(n3) * d1 + n3.cross(n1) * d2 + n1.cross(n2) * d3) / det;
+                Point3::ORIGIN + v
+            };
+            let seen = points.entry(t).or_default();
+            let which = if let Some(w) = seen.iter().position(|q| q.distance(p) <= tol) {
+                w
+            } else {
+                seen.push(p);
+                seen.len() - 1
+            };
+            ring.push((t, which));
+        }
+        keys.push(ring);
+    }
+    let meet = |key: Key| -> Result<Point3, LocalError> {
+        points
+            .get(&key.0)
+            .and_then(|ps| ps.get(key.1))
+            .copied()
+            .ok_or_else(|| LocalDefect::Boundary.into())
+    };
+    let first = nth(cycles, 0).and_then(|c| nth(c, 0)).map(|b| b.from)?;
+    // The edges: one per pair of neighbours and pair of junctions (a disc's side meets its
+    // flat on two lines), as the first run to reach it reads it.
+    let base = plan.edges.len();
+    let mut edges: BTreeMap<EdgeKey, Seen> = BTreeMap::new();
+    let mut made: Vec<(Curve, Extent1d, [VertexId; 2], Point3, Point3)> = Vec::new();
+    let mut fresh: BTreeMap<Key, (Point3, Vec<(usize, usize)>)> = BTreeMap::new();
+    let mut cover: Vec<Extent3d> = Vec::new();
+    let mut uses: Vec<Vec<(usize, Sense)>> = Vec::new();
+    for ((_, runs), ks) in shape.rings.iter().zip(&keys) {
+        let k = runs.len();
+        let mut ring = Vec::with_capacity(k);
+        for i in 0..k {
+            let r = nth(runs, i)?;
+            let (t0, t1) = (*nth(ks, (i + k - 1) % k)?, *nth(ks, i)?);
             let (a, b) = (point(r.from)?, point(r.to)?);
-            let key = if r.n < r.m { (r.n, r.m) } else { (r.m, r.n) };
+            let pair = if r.n < r.m { (r.n, r.m) } else { (r.m, r.n) };
+            let key = (pair, t0.min(t1), t0.max(t1));
             let sense = match edges.get(&key) {
                 None => {
                     let (p0, p1) = (meet(t0)?, meet(t1)?);
@@ -415,7 +484,7 @@ fn build(
                     };
                     let mut ends = [first, first];
                     for (slot, (t, p)) in [(t0, p0), (t1, p1)].into_iter().enumerate() {
-                        match shape.spokes.get(&t) {
+                        match shape.spokes.get(&t.0) {
                             Some(&(v, ..)) => {
                                 if let Some(e) = ends.get_mut(slot) {
                                     *e = v;
@@ -498,7 +567,11 @@ fn build(
                 return Err(DeleteUnsupported::Interacting { face: r.n }.into());
             }
             plan.touched.insert(r.n);
-            plan.apart.insert(r.n, None);
+            // A plane's new loop is shown to bound a region once built; an analytic face's
+            // was shown on its record before (the shape test).
+            if shape.planes.contains_key(&r.n) {
+                plan.apart.insert(r.n, None);
+            }
             // The new outer loop takes the old one's place; `NewLoop` reads the way out, as
             // the uses are.
             plan.loops.push(NewLoop {

@@ -625,6 +625,10 @@ pub enum WarningKind {
     /// The entity's accuracy is past the resolution it now lives under: it stays as it is
     /// and is not within the resolution (09 §3; `rebase`).
     AccuracyPastResolution,
+    /// The closed shell was turned inside out (its faces enclosed a volume of the wrong sign)
+    /// and is reversed in place: each of its faces has its two sides swapped, every id kept
+    /// (`scx-import-sc`'s heal, research 86 Q14).
+    ShellReversed,
     /// The entity's recorded accuracy, or a bound of one of an edge's uses, is
     /// [`Basis::Sampled`](scx_num::cert::Basis::Sampled): built by a ported pin method
     /// ([`Owed::pin_method`]) that scx has not certified, so it is not a bound. `owed`
