@@ -25429,6 +25429,51 @@ No tests were removed.
 
 **Solidcore bugs.** None.
 
+## brep port slice 19 as built (2026-12-05): `brep::p9`, ray fire, orientation, stitch-and-orient and make-manifold mapped; inner points for nesting and ops
+
+**Built.**
+- `scx_check::nest::samples` now takes a face's point from `Face::inner_point` (slice 17). Before, it used the middle of the face's uv box, and only when that middle was inside the face. A face whose middle lies outside it (a ring, an L) gave no point. Now such a face gives a point that the face's own test proves inside. A face with no loop still gives its surface at the middle of its uv box.
+- `scx_bodyq::contact::face_point` is left as it is. It reads the uv box's middle only for a face with no edge use, where the scan has no loop to cut, and it reads the start of the first use otherwise.
+
+**Ledger (57 keys).**
+- ops `measure::Body::face_internal_point` and `face_internal_points`: replaced by `scx_brep::inner::Face::inner_point`. Each is the face's surface at the inner scan's uv. scx returns `None` where the pin errors `NoInteriorPoint`.
+- `brep::p9`, 24 keys:
+  - The rays of `FindInfiniteRegion`: `brep_ray_fire`, `ray_direction`, `ray_success`, `is_intersector_approx`.
+    - Replaced by `scx_check::nest::nested`, where `find_infinite_region` is ported.
+    - The pin fires one ray from outside the box at the nearest sampled edge point, then retries at 0.789 and 0.189 along the first edge.
+    - scx nests the shells, each side certified by `shell_side`, with no retry.
+  - `orient_sheet_surfaces`: replaced by `scx_boolean::build::shells`.
+    - Its only caller is the Boolean's merge of a sheet tool, `merge::p4::orient_sheet_surfaces`, which is ported there.
+    - scx's Boolean keeps each face's sense with its sheet.
+  - `swap_brep_uv` and `swap_face_uv`: replaced by `Draft::reverse_sheet`. scx turns a face over with its sense flag, not by swapping its surface's u and v.
+  - The steps of `MakeEdgeInFaceWithVU`, which is ported at `scx_local::edge_edit::make_edge_in_face` (AP-brep slice 9): `farthest_end_gap`, `drop_trims_off_domain`, `redistribute_seam_trims`, `seam_if_closed`, `drop_edge_curve_in_face`. All map to that same function.
+  - The steps of `RedistributeInnerLoops`, which is replaced by the imprint's region tracing (AP-brep slice 9): `new_face_outer_box`, both `cone_outer_loop_lifts_to_disk` forms, `nurb_sweep_is_the_turn`, `lifted_loop_bounds_disk_on_left`, `edge_sample`, `face_outer_edges`, `computed_uv_domain`, `classify_with_retries`, `point_3d_classify`. All map to `scx_boolean::imprint_curves`.
+    - The pin classifies a sample point of each loop on the new face, and retries at 100 times the tolerance.
+    - scx nests loops by signed area, with no classify and no retry.
+  - `drop_curve` (the `DropCurve` defaults for uv trims): replaced by `Draft::write_pcurves`.
+  - `make_vertex_loop`: replaced by `Draft::add_face`. In scx a vertex loop is a loop record with one `UseGeom::Point` use.
+- `brep::p9` has no partial row left.
+- `brep::p3`, `OrientTrimmedSurfaces` (`orient_trimmed_surfaces`, `_in`, `orient_body`, `orient_ray_votes`): replaced by `scx_stitch::orient::label`.
+  - The pin votes each face outward or inward by ray pairs from points inside it, then unifies the faces reached across manifold edges and swaps the smaller differing set.
+  - scx labels each connected unit by parity across its edges, decides outward by the certified volume sign of its shell, and nests units by `classify_point`. There are no votes.
+  - The pin's other callers (a stitched Boolean's merge, a sweep) make faces whose sides scx sets by construction.
+- `brep::p2`, the B-rep ray fire (`ray_fire`, `ray_fire_with_solver`, `ray_fire_with_bbox_and_solver`, `local_curve_sector`, `shared_boundary_of_faces`): replaced by `scx_bodyq::rays::cast`.
+  - The pin takes the nearest, lowest-dimensional hit and votes the region from a face, an edge's radial sectors or the faces round a vertex, by stepping back along the ray. It reads two tied face hits through their shared edge.
+  - scx takes the nearest hit only when it is clean (one face, inside it, not grazing). Otherwise it fires the next of `RAYS`, so it votes no sector.
+- `brep::p2::point_from_solution` (`sm_GetPointFromSol`, used by `ProjectAndTrim`): replaced by `scx_bodyq::reads::face_line_hits`, whose hits carry their point and uv.
+- `brep::p5`, `StitchAndOrient`: replaced by `scx_stitch::stitch::stitch` with `Want::Solid`. Keys: `stitch_and_orient`, its `_with_identity`, `_one_solid`, `_open`, `_searching`, `_notified` and `_reported_inner` forms, `stitch_faces` and its `_notified` and `_reported` forms, and `initial_stitch_tolerance`.
+  - The pin stitches at twice the body tolerance, capped at 100 zone tolerances. When more than one lamina edge is left, it runs a second pass at 20 times that (10 times for a given tolerance), then runs `OrientTrimmedSurfaces`.
+  - scx joins within the document's coincidence, certified, with no second pass. It orients as above.
+  - A gap wider than coincidence is PF58's, the widest-tolerance raise of #24219.
+- `brep::p5`, `MakeManifold` (`make_manifold`, `_in`, `face_shells`, `set_region_is_void`): replaced by `scx_boolean::cells::pick`.
+  - The pin keeps a face only between a kept and a dropped region, or between two kept regions with `keep_interior_faces`. It then deletes wires and lone vertices and resets the void flags.
+  - scx's selection keeps every face between a solid and a void cell, and walls between two solid cells when its `Faces` asks. It builds shells and regions from the kept faces, so nothing is deleted afterwards.
+- `brep::p5::region_size` and `region_is_infinite`: replaced by `Draft::transform`, like their one caller `squeeze_face_in`.
+- `face::p4`, `FindVertexSector` (`sector_classify_curve_on`, `find_vertex_sector`, `get_loop_crossings`): replaced by the imprint.
+  - The pin tests each sector of a face vertex against its two edge uses, skipping seam sides, to find the one a curve runs into.
+  - scx's imprint orders the edge halves round each vertex by their turn about the surface normal (`imprint::next`) and traces regions from that order.
+  - Inner-loop crossing (AssertValid 37) is `scx_check::nest_loops`.
+- `brep::p5::make_edge_in_face_with_uv_curve` (the sweep's entry, which keeps a given uv trim): replaced by `scx_local::edge_edit::make_edge_in_face`. scx writes the pcurve from the 3-D curve.
 ## bodyq port slice 9 as built (2026-12-05): an end's reach through boxes and round bars (PF855), joining sheets on circles (PF856)
 
 - **Reach through a box.** `SectionBox::reach` (scx-frames `corners`) ports the pin's `reach_through_box`. For the end and each section corner it takes the far crossing of each slab and keeps the nearer of the two. It also takes the points along each section edge where the two slab exits are equal, because a point along an edge can leave later than every corner. The reach is the farthest of these. A slab that runs exactly along the line never stops it. The pin used `1e-9` for "along", but scx tests an exact zero rate, following the passage ruling.
