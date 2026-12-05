@@ -25292,6 +25292,58 @@ arithmetic and the same tolerances: no result changes (scx-nurbs-surface tests p
 - Tests: none added or removed (the rails skin's own tests cover the calls).
 - Sampled: none. Solidcore bugs: none.
 
+
+## nurbs port slice 20 as built
+
+The pin's `srf_nurb::Surface::surface_type` (`N_SrfType`, its `TypeFinder`) is
+`scx_surface::surface_shape` (module `recognize::shape`): `SurfaceShape::{Analytic,
+Revolution, Ruled, FreeForm}`, with `RevolvedShape` (a general profile) and `RuledShape`
+(`Rulings::{Extrusion, Between}`) carrying the pin's outputs as named fields in place of its
+flat `AA` .. `h`. One implementation per kind (coordinator 12-05): the plane, sphere,
+cylinder, cone and torus are `scx_surface::recognize`'s certified answer over the surface's
+domain (`SurfaceShape::Analytic(Recognized)`, a proved deviation), and the sampled stations
+answer only what it does not cover. `recognize` stays the quadric recogniser its callers
+(import, HLR, bodyq, blend) use, unchanged.
+
+- Order: `recognize`, then circles along `u`, along `v`, then rulings along `u`, along `v`,
+  at `2p + 1` stations per span of the other parameter.
+- Sound and sampled: the analytic kinds owe nothing; the revolution and ruled tests read iso
+  curves through `NurbsCurve::shape` and carry `Owed::SurfaceShapeSamples` (tag 116, new): a
+  bound of the surface's distance from the kind between the stations is owed.
+- Truth over the pin: a flat surface with a curved boundary is a plane (the pin also asks its
+  boundary rows to be straight); a revolution with a line or circle profile that `recognize`
+  does not prove is a general `RevolvedShape`, not the pin's cylinder or sphere on samples; a
+  revolution test whose every station is a pole does not pass (the pin goes on with NaN
+  axes); the extrusion test compares the two boundaries' homogeneous control points
+  directly, as the pin's `curves_are_coincident` does once it has made them compatible (one
+  surface's boundaries already are).
+- The pin's one caller, `srf_offset::offset_cancellable` (translate a plane, revolve an
+  offset profile, extrude an offset section), is replaced by `scx_offset`; the generalised
+  cone between ellipses is `scx_make::ruled` (earlier slice).
+- `surface::implicit::AnalyticSupport::place_on` and `derive` (the surface builder's 2
+  partial rows, changed in the pin by #24818): replaced. The pin stores a blend support as a
+  NURBS form with an analytic label and re-places the form on it; #24818 keeps a wide plane's
+  built placement when the form reproduces it, and derives a plane's frame from the mean of
+  opposite edges about the patch middle. scx records each support's own surface and reads it
+  back to the bit (`scx_record::blend`), so nothing is re-placed and the placement is kept by
+  construction; a face's analytic surface is `scx_surface::recognize` (least squares over the
+  net, a certified deviation, the face's own pcurves kept), so the pin's demand that the
+  support reproduce the form's parametrisation does not apply. #24818's body test (a fillet on
+  a slot cut by a wide tilted slab, read back through its record) belongs with PF118.
+
+- Ledger: `surface_type`, `TypeFinder::{new, run, revolution, ruled}` ported at
+  `scx_surface::recognize::surface_shape`; `TypeFinder::plane` replaced by `recognize`;
+  `AnalyticSupport::{place_on, derive}` partial to replaced.
+- Tests added (`crates/scx-surface/tests/surface_shape.rs`): the pin's
+  `normal_and_type_of_plane`, and one surface of each kind the pin's `nlib.srf_nurb`
+  generator reaches, built as it builds them (swung profiles about z, a translational sweep,
+  a two-row net): a flat net with a bent side (a plane, proved), a cylinder, a cone, a
+  sphere (poles included), a torus, a general revolution in its plane, a tilted cylinder, an
+  extrusion, a ruled surface between unlike curves, a bump free-form. No tests removed.
+- Sampled: `Owed::SurfaceShapeSamples` at `surface_shape`'s revolution and ruled tests
+  (general revolution, extrusion, ruled between, the free-form verdict). Solidcore bugs:
+  none.
+
 ## record-small slice 12 reverted (12-05): the blend certificate keeps its own scaled norm
 
 Slice 12 moved `scx_surface::blend::{station,net}` onto `scx_algo::krawczyk::{scaled_contraction, radii_in}` with the weights as their reciprocals. The arithmetic is the same to better than 1e-9 in every value compared, but not to the bit: the boxes the feet's search tries differ in the last place, and `roll_over_narrow::a_lone_curved_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond` (blend-feet slice 16, which slice 12's CI never ran) has a probe at `t` = 3.37e-11 whose box edge is within rounding of a knot line of a support: with the old radii the box misses the line, with the new ones it meets it (`KnotLine`). (Seen by running the test on the old and new code, and the compared values agreeing but for the last place; the exact edge was not isolated.) The two call sites and `foot_scales`, `scaled_norm` and the radius closure are restored as they were before slice 12; the ledger rows `contraction_in` and `radii_in` are as before. Nothing in the algo crate changes. The duplicate of `scaled_contraction` in `station.rs` stays, with the reason here: a bit-for-bit move needs `scaled_contraction` to take the foot weights as they are (`d_i |x_i|`), not their reciprocals, and a certificate decision this close to a knot line is the blend area's to move.
