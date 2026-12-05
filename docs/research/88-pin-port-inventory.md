@@ -37264,6 +37264,9 @@ Cases that already built go through one comparison fewer. No corpus case calls `
 
 retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
 
+### blend-exec9 slice 4 as built (crease::meet answers Made, Apart or Refused)
+
+`crease::meet` now answers an enum `Met`: `Made` (the body less each region), `Apart` (no two run-out ends meet on one planar end face; the insert answers as before), or `Refused` (they meet, but the crease checks refuse; the PF1219 retry falls back to the insert routed path). The insert now knows when the fallback ran, so `Owed::ScxRetry` can be recorded on the routed result through the shared owe sink once that lands. No behaviour change: the same cases build and refuse as before.
 
 ## sweep-surf1 port slice 2 as built (12-05): a planar face's free-form edge read span by span
 
