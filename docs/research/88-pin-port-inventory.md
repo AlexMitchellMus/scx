@@ -34797,6 +34797,20 @@ The pin's nets carry their closure the same way (`is_closed` at the kernel's rou
 
 sampled: none. solidcore bugs: none.
 
+## surf3 port slice 3 as built (12-05): a certified normal enclosure for procedural revolutions
+
+**Row.** Queued by the coordinator (12-05, ahead of PF52/PF73): `Surface::normal_over` gave `None` for every procedural surface but an exact net, so scx_check's radial-order check left three `RadialOrder` findings undecided on each STEP revolution (the hyperboloid of a skew line, the spline-revolved solid).
+
+**Built.** `scx_surface::enclose::procedural_normal` (the `Procedural` arm of `Surface::normal_over`): an exact net reads the net as before; a revolution reads its definition, certified by outward interval arithmetic, cut at the turn's arcs as a torus is:
+- a line or conic generator: its closed form (`ClosedForm::eval`) in the enclosure's `Grad` ring through `normal_parts`, as the analytic kinds;
+- a NURBS generator: over each `v` part, the curve's interval jet (`NurbsCurve::jet_over::<Ivl, 1>`, the hull of both sides across a knot) gives `G` and `G'`, lifted to `Grad` with `G_u = 0`, `G_v = G'`, and turned by the new `pub(crate) Revolution::turned` (the turn's interval `cos`/`sin` from `TURN`): the product rule gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`.
+`ClosedForm::eval`'s revolution arm now calls `turned` too (one turn formula). Other procedural kinds stay `None`.
+
+No pin counterpart: the pin's radial-order check samples normals; this is scx's certified check reaching one more surface kind (no ledger key).
+
+**Tests.** `enclose::tests::procedural_revolution_normal_boxes_hold_the_normal`: a skew line (hyperboloid), a circle off the axis (part of a torus, quarter-arc range), a non-planar cubic, each over part of a turn, a whole turn, a box past the seam and a point box: the box holds every sampled normal, along the surface's own normal, same way. scx-step `analytic::a_spline_revolved_builds_its_solid_of_revolution` and `a_skew_line_revolved_builds_its_hyperboloid_solid` and `a_parabola_revolved_builds_its_paraboloid_band`: the 3 undecided `RadialOrder` findings each are now decided (none undecided). No test removed.
+
+**Cost.** `coord/case-cost.sh` slice 2 against this slice (fillets, booleans, blend_replay): the total ratio is 1.000 and no case is over the bar. Before, the radial check gave up on a procedural revolution's edges. Now it pays for one interval normal per box, on those edges only.
 ## PF783 as built (12-05)
 
 **Was.** PF744 found that `volume` of a solid with a joined top read differently when the solid was turned. The test is a boss stepped by half a zone whose two tops the union joined into one. Its corners stand off the joined top by up to the step, and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. The same solid (volume 4016) read anywhere from -2.2e-5 to 2.5e-5 off, depending on the turn.

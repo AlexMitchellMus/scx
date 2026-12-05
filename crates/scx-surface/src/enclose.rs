@@ -25,7 +25,7 @@ use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, 
 
 use crate::patch::{Jet, Jet1, Patch};
 use crate::surface::Surface;
-use crate::{Definition, Procedural, cone, sphere, torus};
+use crate::{Definition, Generator, Procedural, cone, sphere, torus};
 
 /// The parts each arc is cut into. An interval form's excess shrinks with the part's width
 /// (first order); on a full turn of a tilted unit cylinder a quarter arc whole gives sides
@@ -212,10 +212,13 @@ impl Surface {
     /// [`NurbsSurface::partials_over_piece`]; the result is the hull over the parts, so
     /// across a knot where the surface is only continuous it holds both sides' normals.
     ///
-    /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for a
-    /// procedural surface other than one that is exactly its net
-    /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's), whose
-    /// partials have no enclosure yet.
+    /// A procedural surface that is exactly its net
+    /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's) reads the net; a
+    /// revolution its definition: a line or conic generator's closed form, a NURBS
+    /// generator's interval jet turned about the axis.
+    ///
+    /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for any other
+    /// procedural surface, whose partials have no enclosure yet.
     #[must_use]
     pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
         let u = (uv.min().x, uv.max().x);
@@ -233,7 +236,7 @@ impl Surface {
             Self::Sphere(s) => normal!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
             Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
             Self::Nurbs(n) => nurbs_normal(n, uv),
-            Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
+            Self::Procedural(p) => procedural_normal(p, uv),
         }
     }
 
@@ -379,6 +382,41 @@ fn normal_parts(
         }
     }
     out
+}
+
+/// `S_u x S_v` of a procedural surface over `uv` ([`Surface::normal_over`]): its exact net's,
+/// or a revolution's from its definition. The turn's arcs cut `u` as a torus's do. A line or
+/// conic generator is its closed form in [`Grad`], cut at its own arcs; a NURBS generator's
+/// point and first derivative over each `v` part are enclosed by the curve's interval jet
+/// ([`NurbsCurve::jet_over`](scx_nurbs::NurbsCurve::jet_over), the hull of both sides across
+/// a knot), lifted to [`Grad`] with `G_u = 0` and `G_v = G'`, and turned: the product rule
+/// in [`Grad`] gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`.
+fn procedural_normal(p: &Procedural, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    if let Some(n) = p.exact_net() {
+        return nurbs_normal(n, uv);
+    }
+    let Definition::Revolution(r) = p.definition() else {
+        return None;
+    };
+    let u = (uv.min().x, uv.max().x);
+    let v = (uv.min().y, uv.max().y);
+    let (cu, cv) = p.cuts(1);
+    if let Some(c) = p.closed_form() {
+        return normal_parts(u, v, cu, cv, |a, b, n| c.eval(a, b, n));
+    }
+    let Generator::Nurbs(g) = r.generator() else {
+        return None;
+    };
+    let zero = Ivl::from(0.0);
+    normal_parts(u, v, cu, cv, |a, b, n| {
+        let ([px, py, pz], [[dx, dy, dz]]) = g.jet_over::<Ivl, 1>(b.f, Approach::Above);
+        let at = |f: Ivl, dv: Ivl| Grad {
+            f,
+            u: zero,
+            v: dv * b.v,
+        };
+        r.turned(a, n.x, Point3::new(at(px, dx), at(py, dy), at(pz, dz)))
+    })
 }
 
 /// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
@@ -1183,6 +1221,67 @@ mod tests {
         ];
         for (s, b) in &kinds {
             normal_holds(s, *b);
+        }
+    }
+
+    /// A procedural revolution's normal box (from its definition: the closed form of a line
+    /// or conic generator, the interval jet of a NURBS one) holds its normal: a skew line (a
+    /// hyperboloid of one sheet), a circle off the axis (a torus's part) and a non-planar cubic,
+    /// over a part of a turn, a whole turn and a box past the seam.
+    #[test]
+    fn procedural_revolution_normal_boxes_hold_the_normal() {
+        use crate::Revolution;
+        use scx_curve::{Circle, Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let skew = Curve::Line(
+            Line::through(Point3::new(1.0, -1.0, -1.0), Point3::new(1.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let cf = Frame::new(
+            Point3::new(4.0, 1.0, 2.0),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap_or_else(|| panic!("frame"));
+        let circle = Curve::Circle(
+            Circle::new(cf, mm(1.0), Sense::Reversed).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let pts = vec![
+            [2.0, 0.0, 0.0],
+            [2.5, 0.4, 0.5],
+            [3.2, -0.2, 1.7],
+            [2.7, 0.3, 3.0],
+        ];
+        let cubic = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(k, pts, None).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let o = Point3::new(0.5, -0.2, 0.1);
+        let z = Vec3::new(0.1, 0.2, 1.0);
+        for (g, range, vs) in [
+            (&skew, ext(0.0, 1.0), (0.0, 1.0)),
+            (
+                &circle,
+                ext(-core::f64::consts::FRAC_PI_2, core::f64::consts::PI),
+                (-0.25, 0.5),
+            ),
+            (&cubic, ext(0.0, 1.0), (0.0, 1.0)),
+        ] {
+            let r = Revolution::new(g, range, o, z).unwrap_or_else(|e| panic!("{e}"));
+            let s: Surface = Procedural::new(r).unwrap_or_else(|e| panic!("{e}")).into();
+            let (v0, v1) = vs;
+            let mid = 0.5 * (v0 + v1);
+            for b in [
+                uv(0.1, v0, 0.35, mid),
+                uv(0.0, mid, 1.0, v1),
+                uv(0.8, v0, 1.15, v1),
+                uv(0.3, mid, 0.3, mid),
+            ] {
+                normal_holds(&s, b);
+            }
         }
     }
 
