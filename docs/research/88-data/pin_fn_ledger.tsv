@@ -26550,7 +26550,7 @@ solidcore_ops::measure::Body::area	solidcore-ops	measure.rs	957	13	ops	replaced	
 solidcore_ops::measure::Body::bounds	solidcore-ops	measure.rs	977	9	ops	replaced	scx_bodyq::tight_body_box	JUDGED	PI-ops	area-ops-2
 solidcore_ops::measure::Body::levels_along	solidcore-ops	measure.rs	998	14	ops	ported	scx_bodyq::measure::levels_along	JUDGED	PI-ops	area-ops-2: whole; the tight box encloses within coincidence
 solidcore_ops::measure::Body::edge_face_gap_samples	solidcore-ops	measure.rs	1021	22	ops	not-needed	dead code (no non-test caller in the pin kernel or the app)	JUDGED	R6	
-solidcore_ops::measure::Body::edge_face_largest_gap	solidcore-ops	measure.rs	1054	28	ops	partial	scx_surface::gap::pcurve_edge_gap	JUDGED	PI-ops	area-ops-2: the 20-sample curve/surface gap (SmCrvSrfGapFunction) is not in scx; scx bounds an edge against its trim instead
+solidcore_ops::measure::Body::edge_face_largest_gap	solidcore-ops	measure.rs	1054	28	ops	replaced	scx_surface::curve_surface_gap	JUDGED	PI-ops	area-ops-16: the pin gives the largest of 20 samples of the edge curve against the face surface (a lower estimate, its doc says so); scx brackets the largest gap itself, certified (curve_surface_gap; scx_check::gaps reports it per edge). Its only caller, the capi edge_face_distance, is already replaced
 solidcore_ops::measure::Body::classify_point	solidcore-ops	measure.rs	1113	6	ops	replaced	scx_bodyq::classify_point	JUDGED	PI-ops	area-ops-2
 solidcore_ops::measure::Body::locate_points	solidcore-ops	measure.rs	1130	8	ops	replaced	scx_bodyq::classify_point	JUDGED	PI-ops	area-ops-2: per point
 solidcore_ops::measure::Body::classify_points	solidcore-ops	measure.rs	1147	11	ops	replaced	scx_bodyq::classify_point	JUDGED	PI-ops	area-ops-2: per point

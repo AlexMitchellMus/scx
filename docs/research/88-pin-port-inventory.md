@@ -31979,3 +31979,5 @@ ported; `planar_tensor` is partial.
 ## ops port slice 16 as built (2026-12-05)
 
 Ledger only. The ops heal bad-gap wrappers (`repair_bad_gaps`, `gap_refusal_text`, `summarise_bad_gaps`) are replaced by `scx_repair::hold_gaps` and `HoldCause`'s Display, now that the kernel `heal::bad_gaps` has landed (PF76).
+
+Also: ops `measure::Body::edge_face_largest_gap` (the largest of 20 samples) is replaced by the certified bracket `scx_surface::curve_surface_gap`. `closest_to_curve` and `closest_to_segment` stay partial: the app measures edge-to-face distances with them, and the curve probe of the kernel `closest_to_members` (`TopologySolver::shape_curve_solve`) is not in scx. That is bodyq-area kernel work, although its row reads ported.
