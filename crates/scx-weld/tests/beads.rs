@@ -157,6 +157,7 @@ fn joint(edge: EdgeId, a: f64, b: f64) -> Joint {
         edge,
         legs: legs(a, b),
         along: None,
+        across: None,
     }
 }
 
@@ -342,6 +343,7 @@ fn the_first_leg_runs_along_the_face_named() {
             edge: e,
             legs: legs(4.0, 8.0),
             along: Some(along),
+            across: None,
         };
         let got = run(&t, &[j], Crown::Flat).unwrap();
         let (lo, hi) = bounds(&got[0]);
@@ -363,6 +365,7 @@ fn each_joints_along_orders_its_own_legs_only() {
         edge,
         legs: legs(4.0, 8.0),
         along: Some(along),
+        across: None,
     };
     // the two feet share no vertex: the front and the back edge of the block
     let got = run(&p, &[j(front, top), j(back, side)], Crown::Flat).unwrap();
@@ -383,6 +386,7 @@ fn a_leg_past_its_face_names_the_room() {
         edge: e,
         legs: legs(60.0, LEG),
         along: Some(base),
+        across: None,
     };
     let Err(BeadsError::Joints(all)) = run(&t, &[j], Crown::Flat) else {
         panic!()
@@ -421,6 +425,7 @@ fn along_top(e: EdgeId, top: FaceId, leg: f64) -> Joint {
         edge: e,
         legs: legs(leg, 1.0),
         along: Some(top),
+        across: None,
     }
 }
 
@@ -698,6 +703,7 @@ fn bad_arguments_are_refused() {
     assert_eq!(name(&bad(&[joint(gone, LEG, LEG)], Crown::Flat)), "no_edge");
     let off = Joint {
         along: Some(FaceId::from_raw(u32::MAX)),
+        across: None,
         ..ok
     };
     assert_eq!(name(&bad(&[off], Crown::Flat)), "along_not_on_edge");
@@ -714,6 +720,7 @@ fn the_refusals_of_the_input_come_through_typed() {
         edge: right,
         legs: legs(LEG, LEG),
         along: Some(web),
+        across: None,
     };
     let all = |js: Vec<Joint>| {
         let Err(BeadsError::Joints(all)) = run(&t, &js, Crown::Flat) else {
@@ -1388,6 +1395,7 @@ fn tee_joints(part: &Brep, es: &[EdgeId], main: bool, leg: f64) -> Vec<Joint> {
             edge: e,
             legs: legs(leg, 4.0),
             along: Some(tube_face(part, e, main)),
+            across: None,
         })
         .collect()
 }
