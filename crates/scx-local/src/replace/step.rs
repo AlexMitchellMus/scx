@@ -26,8 +26,19 @@
 //!   edge up the end runs from there to the other corner, against the side piece that
 //!   reaches it. A fourth edge whose far end lies between the corners is not this case.
 //!
-//! Anything else (a curved edge or face, an end of another shape) leaves the edge refused
-//! as before.
+//! - Or the edge is closed, one vertex round a circle (curved rails, the pin's ruled wall
+//!   between two trimmed circles): two faces of one plane split by a circle in it, or two
+//!   faces of one cylinder split by a circle square to its axis, one moved along its normal.
+//!   The rails are the circle carried onto each face's new surface (moved along the plane's
+//!   normal, or to the moved cylinder's radius), and the wall between them, ruled along the
+//!   normal, is closed form: a cylinder between the circles of two planes (its seam a new
+//!   edge between the vertex and the new one), or the plane annulus between the coaxial
+//!   circles of two cylinders (two loops, no seam). The vertex stays with the first face's
+//!   circle; the second face's own edges there (its seam) go to the new vertex on its rail.
+//!   Any other edge at the vertex leaves the edge refused.
+//!
+//! Anything else (another curve or surface, an end of another shape) leaves the edge
+//! refused as before.
 
 use std::collections::BTreeSet;
 
@@ -35,12 +46,14 @@ use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface};
+use scx_nurbs::Approach;
+use scx_surface::{Cylinder, Plane, Surface};
 
 use super::flip::{meet, place, plane, rewire};
 use super::{Work, absent};
@@ -50,10 +63,54 @@ use crate::error::{LocalDefect, LocalError};
 pub(super) struct Step {
     /// The edge; it stays with `faces[0]` and the wall.
     pub(super) edge: EdgeId,
-    /// The two faces of the old plane; the second's use of the edge goes to the new edge.
+    /// The two faces of the old surface; the second's use of the edge goes to the new edge.
     pub(super) faces: [FaceId; 2],
+    /// The edge's two ends, or its one vertex round a closed edge.
+    pub(super) kind: Kind,
+}
+
+/// A straight step's two ends, or a closed one's ring.
+pub(super) enum Kind {
     /// The edge's two ends, first to last.
-    pub(super) ends: [End; 2],
+    Open([End; 2]),
+    /// A closed edge (module docs).
+    Ring(Ring),
+}
+
+/// A closed step: the edge's one vertex, its rails and the wall between them.
+pub(super) struct Ring {
+    /// The vertex; it stays with the first face's rail.
+    v: VertexId,
+    /// The rails, on the first face's new surface and on the second's, both run as the
+    /// edge ran and over its interval.
+    rails: [Circle; 2],
+    interval: Extent1d,
+    /// The second face's own edges at the vertex (its seam), which go to the new vertex.
+    seconds: Vec<EdgeId>,
+    /// The wall between the rails, before its sense is set from the loops.
+    wall: RingWall,
+}
+
+/// The closed-form wall of a ring.
+#[derive(Clone, Copy)]
+enum RingWall {
+    /// The plane annulus between two coaxial circles of one plane (cylinder faces); the
+    /// circles' frame.
+    Annulus(Frame),
+    /// The cylinder between two circles of one radius on parallel planes (plane faces):
+    /// the first rail's frame and the radius.
+    Band(Frame, Length),
+}
+
+impl Ring {
+    /// The vertex's place, on the first rail, and the new vertex's, on the second.
+    fn high(&self) -> Point3 {
+        self.rails[0].point(self.interval.min())
+    }
+
+    fn low(&self) -> Point3 {
+        self.rails[1].point(self.interval.min())
+    }
 }
 
 /// One end of a step.
@@ -78,30 +135,44 @@ pub(super) struct End {
 
 impl Step {
     /// The vertex places the step sets: each end at its first corner.
-    pub(super) fn places(&self) -> impl Iterator<Item = (VertexId, Point3)> + '_ {
-        self.ends.iter().map(|x| (x.v, x.high))
+    pub(super) fn places(&self) -> Vec<(VertexId, Point3)> {
+        match &self.kind {
+            Kind::Open(ends) => ends.iter().map(|x| (x.v, x.high)).collect(),
+            Kind::Ring(r) => vec![(r.v, r.high())],
+        }
     }
 
     /// The end vertices.
-    pub(super) fn vertices(&self) -> impl Iterator<Item = VertexId> + '_ {
-        self.ends.iter().map(|x| x.v)
+    pub(super) fn vertices(&self) -> Vec<VertexId> {
+        match &self.kind {
+            Kind::Open(ends) => ends.iter().map(|x| x.v).collect(),
+            Kind::Ring(r) => vec![r.v],
+        }
     }
 
     /// Where edge `e` now ends, an end vertex for the second face's edge there, moved to
     /// the new vertex's place.
-    pub(super) fn lowered(&self, e: EdgeId) -> impl Iterator<Item = (VertexId, Point3)> + '_ {
-        self.ends
-            .iter()
-            .filter(move |x| x.second == e || x.lowered == Some(e))
-            .map(|x| (x.v, x.low))
+    pub(super) fn lowered(&self, e: EdgeId) -> Vec<(VertexId, Point3)> {
+        match &self.kind {
+            Kind::Open(ends) => ends
+                .iter()
+                .filter(|x| x.second == e || x.lowered == Some(e))
+                .map(|x| (x.v, x.low))
+                .collect(),
+            Kind::Ring(r) if r.seconds.contains(&e) => vec![(r.v, r.low())],
+            Kind::Ring(_) => Vec::new(),
+        }
     }
 
-    /// The edge's new line, from its first end to its second.
-    pub(super) fn line(&self) -> Result<Curve, LocalError> {
-        let [a, b] = self.ends;
-        Ok(Curve::Line(
-            Line::new(a.high, b.high - a.high).map_err(LocalDefect::Curve)?,
-        ))
+    /// The edge's new curve: the line from its first end to its second, or a ring's
+    /// first rail.
+    pub(super) fn curve(&self) -> Result<Curve, LocalError> {
+        match &self.kind {
+            Kind::Open([a, b]) => Ok(Curve::Line(
+                Line::new(a.high, b.high - a.high).map_err(LocalDefect::Curve)?,
+            )),
+            Kind::Ring(r) => Ok(Curve::Circle(r.rails[0])),
+        }
     }
 }
 
@@ -116,10 +187,15 @@ impl Work<'_, '_> {
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 continue;
             };
-            if !matches!(curve, Curve::Line(_)) {
+            if ends[0] == ends[1] {
+                if let Curve::Circle(c) = curve
+                    && let Some(step) = self.ring_step(e, c, *interval)?
+                {
+                    out.push(step);
+                }
                 continue;
             }
-            if ends[0] == ends[1] {
+            if !matches!(curve, Curve::Line(_)) {
                 continue;
             }
             let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
@@ -160,7 +236,7 @@ impl Work<'_, '_> {
                 out.push(Step {
                     edge: e,
                     faces: [f0, f1],
-                    ends: [a, b],
+                    kind: Kind::Open([a, b]),
                 });
             }
         }
@@ -172,8 +248,149 @@ impl Work<'_, '_> {
                 shared.insert(v);
             }
         }
-        out.retain(|s| s.vertices().all(|v| !shared.contains(&v)));
+        out.retain(|s| s.vertices().iter().all(|v| !shared.contains(v)));
         Ok(out)
+    }
+
+    /// The step across the closed circle `circle` over `interval` of edge `e` (module
+    /// docs); `None` where the edge is not one.
+    fn ring_step(
+        &self,
+        e: EdgeId,
+        circle: &Circle,
+        interval: Extent1d,
+    ) -> Result<Option<Step>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let v = edge.geometry().ends[0];
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let [f0, f1] = fins[..] else {
+            return Ok(None);
+        };
+        if f0 == f1 {
+            return Ok(None);
+        }
+        let old = |f: FaceId| body.face(f).map(|x| x.surface().clone());
+        let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
+            return Ok(None);
+        };
+        let (n0, n1) = (self.surface_of(f0)?, self.surface_of(f1)?);
+        let made = match (&o0, &o1, n0, n1) {
+            (Surface::Plane(_), Surface::Plane(_), Surface::Plane(_), Surface::Plane(_)) => {
+                let pl = |x: &Surface| plane(x);
+                match (pl(&o0), pl(&o1), pl(n0), pl(n1)) {
+                    (Some(a), Some(b), Some(c), Some(d)) => {
+                        self.ring_on_planes(circle, interval, [a, b], [c, d])
+                    }
+                    _ => None,
+                }
+            }
+            (
+                Surface::Cylinder(a),
+                Surface::Cylinder(b),
+                Surface::Cylinder(c),
+                Surface::Cylinder(d),
+            ) => self.ring_on_cylinders(circle, [a, b], [c, d]),
+            _ => None,
+        };
+        let Some((rails, wall)) = made else {
+            return Ok(None);
+        };
+        // The other edges at the vertex lie on one step face only: the second's go to the
+        // new vertex.
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut seconds = Vec::new();
+        for x in vx.edges() {
+            let id = x.id();
+            if id == e || seconds.contains(&id) {
+                continue;
+            }
+            let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
+            if fs == BTreeSet::from([f1]) {
+                seconds.push(id);
+            } else if fs != BTreeSet::from([f0]) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Step {
+            edge: e,
+            faces: [f0, f1],
+            kind: Kind::Ring(Ring {
+                v,
+                rails,
+                interval,
+                seconds,
+                wall,
+            }),
+        }))
+    }
+
+    /// A ring between faces of one plane (old planes `old`, new `new`) moved apart along
+    /// it: the circle carried along the normal onto each new plane, and the cylinder
+    /// between them.
+    fn ring_on_planes(
+        &self,
+        circle: &Circle,
+        interval: Extent1d,
+        old: [(Point3, Vec3); 2],
+        new: [(Point3, Vec3); 2],
+    ) -> Option<([Circle; 2], RingWall)> {
+        let frame = *circle.frame();
+        let r = circle.radius();
+        let at = [
+            circle.point(interval.min()),
+            circle.point(interval.min() + core::f64::consts::PI),
+        ];
+        let square = |n: Vec3| {
+            n.normalized()
+                .is_some_and(|n| frame.z().cross(*n).length() * r.mm() <= self.tol)
+        };
+        if !self.one_plane(old[0], old[1], at)
+            || !self.apart(new[0], new[1], at)
+            || !square(old[0].1)
+            || !square(new[0].1)
+        {
+            return None;
+        }
+        let c = frame.origin();
+        let z = *frame.z();
+        let rail = |(q, _): (Point3, Vec3)| {
+            let moved = Frame::new(c + z * (q - c).dot(z), z, *frame.x())?;
+            Circle::new(moved, r, circle.sense()).ok()
+        };
+        let rails = [rail(new[0])?, rail(new[1])?];
+        let wall = RingWall::Band(*rails[0].frame(), r);
+        Some((rails, wall))
+    }
+
+    /// A ring between faces of one cylinder (old cylinders `old`, new `new`) on a circle
+    /// square to its axis, the new cylinders coaxial and apart: the circle at each new
+    /// radius, and the plane annulus between them.
+    fn ring_on_cylinders(
+        &self,
+        circle: &Circle,
+        old: [&Cylinder; 2],
+        new: [&Cylinder; 2],
+    ) -> Option<([Circle; 2], RingWall)> {
+        let frame = *circle.frame();
+        let r = circle.radius().mm();
+        // The circle's axis is each cylinder's: parallel, and its centre on it.
+        let on_axis = |cyl: &Cylinder| {
+            let (o, z) = (cyl.frame().origin(), *cyl.frame().z());
+            let off = frame.origin() - o;
+            let reach = r + cyl.radius().mm() + off.length();
+            frame.z().cross(z).length() * reach <= self.tol && off.cross(z).length() <= self.tol
+        };
+        let near = |a: Length, b: Length| (a.mm() - b.mm()).abs() <= self.tol;
+        if !old.iter().chain(&new).all(|c| on_axis(c))
+            || !near(old[0].radius(), circle.radius())
+            || !near(old[1].radius(), circle.radius())
+            || near(new[0].radius(), new[1].radius())
+        {
+            return None;
+        }
+        let rail = |c: &Cylinder| Circle::new(frame, c.radius(), circle.sense()).ok();
+        Some(([rail(new[0])?, rail(new[1])?], RingWall::Annulus(frame)))
     }
 
     /// Whether the planes `a` and `b` are one plane over the edge `at`.
@@ -391,28 +608,24 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
 }
 
 fn build_one(draft: &mut Draft, s: &Step) -> Result<FaceId, LocalError> {
-    let lineage = |_| absent(s.edge.into());
-    let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(s.edge.into()))?;
-    let line = |p: Point3, q: Point3| -> Result<EdgeShape, LocalError> {
-        Ok(EdgeShape::Curve {
-            curve: Curve::Line(Line::new(p, q - p).map_err(LocalDefect::Curve)?),
-            interval: unit,
-        })
-    };
-    let [a, b] = s.ends;
-    // The new vertices, with the second face's edges.
-    let mut lows = [a.v; 2];
-    for (w, x) in lows.iter_mut().zip(&s.ends) {
-        *w = draft.add_vertex(VertexRecord::new(x.low))?;
-        draft.derive(*w, Origin::Vertex(x.v)).map_err(lineage)?;
-        rewire(draft, x.v, *w, Some(x.second))?;
-        if let Some(m) = x.lowered {
-            rewire(draft, x.v, *w, Some(m))?;
-        }
+    match &s.kind {
+        Kind::Open(ends) => build_open(draft, s, *ends),
+        Kind::Ring(r) => build_ring(draft, s, r),
     }
-    // The second face's new edge, in place of its use of the step edge.
-    let low = draft.add_edge(EdgeGeom::new(line(a.low, b.low)?, lows))?;
-    draft.derive(low, Origin::Edge(s.edge)).map_err(lineage)?;
+}
+
+/// The straight edge from `p` to `q` over the unit interval (`edge` names a failure).
+fn segment(p: Point3, q: Point3, edge: EdgeId) -> Result<EdgeShape, LocalError> {
+    let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(edge.into()))?;
+    Ok(EdgeShape::Curve {
+        curve: Curve::Line(Line::new(p, q - p).map_err(LocalDefect::Curve)?),
+        interval: unit,
+    })
+}
+
+/// Moves the second face's use of the step edge to `low`; the first face's and the
+/// second's senses of the step edge.
+fn hand_over(draft: &mut Draft, s: &Step, low: EdgeId) -> Result<(Sense, Sense), LocalError> {
     let [f0, f1] = s.faces;
     let mut first_sense = None;
     let mut second_sense = None;
@@ -427,12 +640,135 @@ fn build_one(draft: &mut Draft, s: &Step) -> Result<FaceId, LocalError> {
             }
         }
     }
-    let (Some(s0), Some(s1)) = (first_sense, second_sense) else {
-        return Err(absent(s.edge.into()));
+    match (first_sense, second_sense) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err(absent(s.edge.into())),
+    }
+}
+
+/// Moves the step edge's fin on the second face to `low`, sense `s1`, once the wall is
+/// made (its own fins came with it).
+fn hand_over_fin(draft: &mut Draft, s: &Step, low: EdgeId, s1: Sense) -> Result<(), LocalError> {
+    let f1 = s.faces[1];
+    draft
+        .adjacency_mut(s.edge)
+        .ok_or_else(|| absent(s.edge.into()))?
+        .fins
+        .retain(|f| f.face != f1);
+    draft
+        .adjacency_mut(low)
+        .ok_or_else(|| absent(low.into()))?
+        .fins
+        .insert(0, Fin::new(f1, s1));
+    Ok(())
+}
+
+/// Writes a ring (module docs): the new vertex with the second face's own edges there,
+/// the second rail in place of the second face's use of the edge, and the wall.
+fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalError> {
+    let lineage = |_| absent(s.edge.into());
+    let (high, low) = (r.high(), r.low());
+    let w = draft.add_vertex(VertexRecord::new(low))?;
+    draft.derive(w, Origin::Vertex(r.v)).map_err(lineage)?;
+    for &x in &r.seconds {
+        rewire(draft, r.v, w, Some(x))?;
+    }
+    let rail = draft.add_edge(EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: Curve::Circle(r.rails[1]),
+            interval: r.interval,
+        },
+        [w, w],
+    ))?;
+    draft.derive(rail, Origin::Edge(s.edge)).map_err(lineage)?;
+    let (s0, s1) = hand_over(draft, s, rail)?;
+    // The wall's normal at the vertex: along the step edge as the wall runs it (against
+    // the first face), its inside towards the new vertex on its left.
+    let t = r.rails[0].jet::<1>(r.interval.min(), Approach::Above).d[0];
+    let t = if s0 == Sense::Forward { -t } else { t };
+    let normal = t.cross(low - high);
+    let sides_of = draft
+        .face(s.faces[0])
+        .ok_or_else(|| absent(s.faces[0].into()))?
+        .record()
+        .sides;
+    let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
+    let use_of = |e: EdgeId, sense: Sense| EdgeUse::new(e, sense, placeholder.clone());
+    let face = match r.wall {
+        RingWall::Annulus(frame) => {
+            let z = *frame.z();
+            let z = if normal.dot(z) >= 0.0 { z } else { -z };
+            let at =
+                Frame::new(frame.origin(), z, *frame.x()).ok_or_else(|| absent(s.edge.into()))?;
+            // The outer loop first: the larger rail.
+            let step_loop = LoopRecord::new(vec![use_of(s.edge, s0.reversed())]);
+            let rail_loop = LoopRecord::new(vec![use_of(rail, s1.reversed())]);
+            let loops = if r.rails[0].radius().mm() > r.rails[1].radius().mm() {
+                vec![step_loop, rail_loop]
+            } else {
+                vec![rail_loop, step_loop]
+            };
+            draft.add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(at)),
+                sides_of,
+                loops,
+            ))?
+        }
+        RingWall::Band(frame, radius) => {
+            // The seam: a ruling from the vertex to the new one, at the period's start.
+            let seam = draft.add_edge(EdgeGeom::new(segment(high, low, s.edge)?, [r.v, w]))?;
+            draft.derive(seam, Origin::Vertex(r.v)).map_err(lineage)?;
+            let out = high - frame.origin();
+            let at =
+                Frame::new(frame.origin(), *frame.z(), out).ok_or_else(|| absent(s.edge.into()))?;
+            let sense = if out.dot(normal) > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let band = Cylinder::new(at, radius, sense).map_err(LocalDefect::Surface)?;
+            // The step edge round from the vertex, up the seam, the new rail round, and
+            // down the seam.
+            let uses = vec![
+                use_of(s.edge, s0.reversed()),
+                use_of(seam, Sense::Forward),
+                use_of(rail, s1.reversed()),
+                use_of(seam, Sense::Reversed),
+            ];
+            draft.add_face(FaceRecord::new(
+                Surface::Cylinder(band),
+                sides_of,
+                vec![LoopRecord::new(uses)],
+            ))?
+        }
     };
+    draft.derive(face, Origin::Edge(s.edge)).map_err(lineage)?;
+    hand_over_fin(draft, s, rail, s1)?;
+    Ok(face)
+}
+
+fn build_open(draft: &mut Draft, s: &Step, ends: [End; 2]) -> Result<FaceId, LocalError> {
+    let lineage = |_| absent(s.edge.into());
+    let line = |p: Point3, q: Point3| segment(p, q, s.edge);
+    let [a, b] = ends;
+    // The new vertices, with the second face's edges.
+    let mut lows = [a.v; 2];
+    for (w, x) in lows.iter_mut().zip(&ends) {
+        *w = draft.add_vertex(VertexRecord::new(x.low))?;
+        draft.derive(*w, Origin::Vertex(x.v)).map_err(lineage)?;
+        rewire(draft, x.v, *w, Some(x.second))?;
+        if let Some(m) = x.lowered {
+            rewire(draft, x.v, *w, Some(m))?;
+        }
+    }
+    // The second face's new edge, in place of its use of the step edge.
+    let low = draft.add_edge(EdgeGeom::new(line(a.low, b.low)?, lows))?;
+    draft.derive(low, Origin::Edge(s.edge)).map_err(lineage)?;
+    let f0 = s.faces[0];
+    let (s0, s1) = hand_over(draft, s, low)?;
     // The edges up each end's side.
     let mut ups = [s.edge; 2];
-    for ((up, x), &w) in ups.iter_mut().zip(&s.ends).zip(&lows) {
+    for ((up, x), &w) in ups.iter_mut().zip(&ends).zip(&lows) {
         *up = draft.add_edge(EdgeGeom::new(line(x.high, x.low)?, [x.v, w]))?;
         draft.derive(*up, Origin::Vertex(x.v)).map_err(lineage)?;
         let sense = place(draft, x.side, x.between, *up, x.v)?;
@@ -490,15 +826,6 @@ fn build_one(draft: &mut Draft, s: &Step) -> Result<FaceId, LocalError> {
     draft.derive(face, Origin::Edge(s.edge)).map_err(lineage)?;
     // The fins (the wall's own came with it): the step edge leaves the second face, and the
     // new edge has the second face's.
-    draft
-        .adjacency_mut(s.edge)
-        .ok_or_else(|| absent(s.edge.into()))?
-        .fins
-        .retain(|f| f.face != f1);
-    draft
-        .adjacency_mut(low)
-        .ok_or_else(|| absent(low.into()))?
-        .fins
-        .insert(0, Fin::new(f1, s1));
+    hand_over_fin(draft, s, low, s1)?;
     Ok(face)
 }

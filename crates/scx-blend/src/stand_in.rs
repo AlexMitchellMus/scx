@@ -36,9 +36,11 @@ use scx_surface::Definition;
 use scx_surface::{Recognized, Surface, SurfaceError, recognize};
 
 use crate::PlanError;
+use crate::retried::Retried;
 
 /// Each face beside an asked edge of `edges` with the analytic surface it stands for (module
-/// docs). Each face is read once.
+/// docs). Each face is read once. Owes [`scx_num::cert::Owed::PinRetry`] where a
+/// recognition's refusal was read as no quadric ([`recognised`], RD14).
 ///
 /// # Errors
 ///
@@ -48,10 +50,11 @@ pub(crate) fn of_edges(
     edges: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeMap<FaceId, Arc<Surface>>, PlanError> {
+) -> Result<Retried<BTreeMap<FaceId, Arc<Surface>>>, PlanError> {
     let mut found = BTreeMap::new();
+    let mut retried = None;
     let Some(acc) = Accuracy::new(body.resolution().approx()) else {
-        return Ok(found);
+        return Ok(Retried::clean(found));
     };
     let mut read: Vec<FaceId> = Vec::new();
     for &e in edges {
@@ -66,7 +69,9 @@ pub(crate) fn of_edges(
             let Some(face) = body.face(fin.face) else {
                 continue;
             };
-            match stands_for(&face, acc, budget, stop)? {
+            let read = stands_for(&face, acc, budget, stop)?;
+            retried = retried.or(read.retried);
+            match read.value {
                 // a NURBS plane is the flat pass's (`crate::flat`, rows BL60 and PF835),
                 // which puts it on its plane; standing in for it here would take the corner
                 // past that pass with the face left a net
@@ -78,7 +83,10 @@ pub(crate) fn of_edges(
             }
         }
     }
-    Ok(found)
+    Ok(Retried {
+        value: found,
+        retried,
+    })
 }
 
 /// The analytic surface `face` stands for, where its surface is NURBS or an offset (module
@@ -88,10 +96,10 @@ fn stands_for(
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, PlanError> {
+) -> Result<Retried<Option<Surface>>, PlanError> {
     let s = face.surface();
     if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return Ok(None);
+        return Ok(Retried::clean(None));
     }
     let dom = s.domain();
     let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
@@ -105,37 +113,41 @@ fn stands_for(
     });
     match over {
         Some(over) => surface_stands_for(s, &over, acc, budget, stop),
-        None => Ok(None),
+        None => Ok(Retried::clean(None)),
     }
 }
 
 /// The analytic surface `s` stands for over `over` (module docs): a NURBS surface's
 /// certified recognition, an offset's closed-form offset of its analytic or recognised base
-/// (in the same uv); `None` for any other surface or where none is proved.
+/// (in the same uv); `None` for any other surface or where none is proved, owing
+/// [`scx_num::cert::Owed::PinRetry`] where that is a recognition's refusal ([`recognised`]).
 pub(crate) fn surface_stands_for(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, PlanError> {
+) -> Result<Retried<Option<Surface>>, PlanError> {
     match s {
         Surface::Nurbs(_) => recognised(s, over, acc, budget, stop),
         Surface::Procedural(p) => {
             let Definition::Offset(o) = p.definition() else {
-                return Ok(None);
+                return Ok(Retried::clean(None));
             };
             if *o.place() != Affine::IDENTITY || o.flip() != [false, false] {
-                return Ok(None);
+                return Ok(Retried::clean(None));
             }
             let base = match o.base() {
                 b @ Surface::Nurbs(_) => recognised(b, over, acc, budget, stop)?,
-                Surface::Procedural(_) => None,
-                analytic => Some(analytic.clone()),
+                Surface::Procedural(_) => Retried::clean(None),
+                analytic => Retried::clean(Some(analytic.clone())),
             };
-            Ok(base.and_then(|b| offset(&b, o.distance())))
+            Ok(Retried {
+                value: base.value.and_then(|b| offset(&b, o.distance())),
+                retried: base.retried,
+            })
         }
-        _ => Ok(None),
+        _ => Ok(Retried::clean(None)),
     }
 }
 
@@ -152,15 +164,22 @@ fn offset(s: &Surface, d: scx_num::units::Length) -> Option<Surface> {
     })
 }
 
-/// The analytic surface the NURBS `s` is proved within `acc` of over `over`.
+/// The analytic surface the NURBS `s` is proved within `acc` of over `over`. A recognition
+/// refused other than by the budget or the stop (an `over` the domain does not hold, a
+/// Bernstein form that does not build) is read as no quadric, so the general round's class
+/// is taken: the pin's own swallow (RD14), as its sphere and torus recognisers write it
+/// (`fillet_exact/class.rs`, `is_nurb_surface_sphere_on` / `_torus_on`: `Ok(None) | Err(_)
+/// => {}`), owing [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). The pin propagates its
+/// plane, cylinder and cone recognisers' refusals; scx's one recogniser cannot tell which
+/// kind refused, so every refusal is read as the pin reads the sphere's and the torus's.
 fn recognised(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Surface>, PlanError> {
-    match recognize(s, over, acc, budget, stop) {
+) -> Result<Retried<Option<Surface>>, PlanError> {
+    let found = match recognize(s, over, acc, budget, stop) {
         Ok(Some(Recognized {
             surface:
                 surface @ (Surface::Plane(_)
@@ -170,11 +189,18 @@ fn recognised(
                 | Surface::Torus(_)),
             deviation,
             ..
-        })) if deviation <= acc.length() => Ok(Some(surface)),
-        Err(SurfaceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
-        Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
-        Ok(_) | Err(_) => Ok(None),
-    }
+        })) if deviation <= acc.length() => Some(surface),
+        Err(SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
+        Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
+        Ok(_) => None,
+        Err(_) => {
+            return Ok(Retried {
+                value: None,
+                retried: Some(scx_num::cert::Owed::PinRetry),
+            });
+        }
+    };
+    Ok(Retried::clean(found))
 }
 
 #[cfg(test)]
@@ -225,6 +251,7 @@ mod tests {
         let (s, over) = nurbs_cylinder(4.0);
         let found = surface_stands_for(&s, &over, acc(), &mut Budget::unlimited(), &Stop::new())
             .unwrap()
+            .value
             .unwrap();
         assert!((z_cylinder(&found) - 4.0).abs() < 1e-6);
     }
@@ -247,6 +274,7 @@ mod tests {
         assert!(matches!(off, Surface::Procedural(_)));
         let found = surface_stands_for(&off, &over, acc(), &mut Budget::unlimited(), &Stop::new())
             .unwrap()
+            .value
             .unwrap();
         let r = z_cylinder(&found);
         assert!((r - 5.0).abs() < 1e-6, "{r}");
@@ -277,6 +305,7 @@ mod tests {
         let off = Surface::Procedural(Arc::new(scx_surface::Procedural::new(def).unwrap()));
         let found = surface_stands_for(&off, &over, acc(), &mut Budget::unlimited(), &Stop::new())
             .unwrap()
+            .value
             .unwrap();
         assert!((z_cylinder(&found) - 3.0).abs() < 1e-12);
         let (base, over) = nurbs_cylinder(4.0);
@@ -301,6 +330,21 @@ mod tests {
             &Stop::new(),
         )
         .unwrap();
-        assert!(found.is_none(), "{found:?}");
+        // refuted, not refused: no retry is owed
+        assert_eq!(found.retried, None);
+        assert!(found.value.is_none(), "{found:?}");
+    }
+
+    /// A recognition refused (an extent the surface's domain does not hold) is read as no
+    /// quadric, as the pin's sphere and torus recognisers read theirs, owing the pin's retry
+    /// (RD14).
+    #[test]
+    fn a_refused_recognition_is_no_quadric_owing_the_pin_retry() {
+        let (s, _) = nurbs_cylinder(4.0);
+        let past = Extent2d::from_bounds(100.0, 100.0, 200.0, 200.0).unwrap();
+        let found =
+            surface_stands_for(&s, &past, acc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(found.value, None);
+        assert_eq!(found.retried, Some(scx_num::cert::Owed::PinRetry));
     }
 }
