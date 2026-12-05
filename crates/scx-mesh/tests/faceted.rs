@@ -359,3 +359,64 @@ fn refusals_and_endings_are_typed() {
         Err(MeshError::Stopped)
     ));
 }
+
+/// The pyramid on a concave quadrilateral of [`coplanar_triangles_facing_opposite_ways_stay_separate_faces`].
+fn folded_pyramid(turn: f64, host_first: bool) -> Vec<[Point3; 3]> {
+    let (c, s) = (cos(turn), sin(turn));
+    let v = [
+        p(0.0, 0.0, 0.0),
+        p(5.0, 8.0, 0.0),
+        p(10.0, 0.0, 0.0),
+        p(5.0, 2.0, 0.0),
+        p(5.0, 4.0, 6.0),
+    ]
+    .map(|q| p(q.x + 0.1, c * q.y - s * q.z + 0.3, s * q.y + c * q.z + 0.7));
+    let mut order = [
+        [0, 2, 3],
+        [0, 1, 2],
+        [1, 0, 4],
+        [2, 1, 4],
+        [3, 2, 4],
+        [0, 3, 4],
+    ];
+    if host_first {
+        order.swap(0, 1);
+    }
+    order.iter().map(|t| t.map(|i: usize| v[i])).collect()
+}
+
+/// The pin's #24237 (`coplanar_triangles_facing_opposite_ways_stay_separate_faces`): a
+/// pyramid on a concave quadrilateral, its base split along the outside diagonal, so the small
+/// base triangle lies inside the large one and faces the other way, a fold in the base plane.
+/// Listed first, it must not join the large one: the body is the pyramid on the 40 mm2
+/// triangle less the 10 mm2 one, its apex 6 above, volume 30 x 6 / 3.
+#[test]
+fn coplanar_triangles_facing_opposite_ways_stay_separate_faces() {
+    for host_first in [false, true] {
+        let soup = folded_pyramid(0.0, host_first);
+        let m = mesh(&soup);
+        let f = run(&m, 0.05, &Settings::new()).unwrap();
+        assert_eq!(f.made.body.faces().len(), 5, "host first {host_first}");
+        assert!((volume(&f.made.body) - 60.0).abs() <= 1e-7 * 60.0);
+        assert_vertices_on(&m, &f.made.body);
+        assert_sources_cover(&f, soup.len());
+        proven(&f);
+    }
+}
+
+/// The same pyramid tilted 0.3 about x and moved off the origin: the fold and its host are within the resolution of
+/// one plane but not exactly in one (the turned coordinates are rounded), so the fold is not
+/// cancelled and the mesh is refused, typed.
+#[test]
+fn a_fold_not_exactly_in_its_hosts_plane_is_refused() {
+    let m = mesh(&folded_pyramid(0.3, false));
+    let got = run(&m, 0.05, &Settings::new());
+    assert!(
+        matches!(
+            got,
+            Err(MeshError::Unsupported(MeshCause::FoldedFace { .. }))
+        ),
+        "{:?}",
+        got.err()
+    );
+}

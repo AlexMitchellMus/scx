@@ -463,9 +463,9 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
 /// leaning): the spoke is the plane's spiric section as for a lean (row `PF1131`). The
 /// rounds build to the pin's volumes at every `c` (row `PF1136`): the cap plane's cut of
 /// the net bulges past where the rails leave, so the net runs on over the run's traced spans
-/// (row `PF1087`). The volumes are read to 1e-11: at 1e-12 the mass integrator's step
-/// control does not settle on the trimmed torus face at `c > 0` (`StepControl`), a
-/// limit of the integrator, not of the body.
+/// (row `PF1087`). The volumes are read to 1e-12: the trimmed torus face's exact pcurves
+/// over fitted edge curves carry their curves' polygon rounding through the chart, which the
+/// step control reads (row `PF1140`).
 #[test]
 fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
     for c in [0.0, 1.0, 3.0] {
@@ -541,7 +541,7 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
             assert_eq!(report.class, Class::Solid, "c {c} r {r}: {report:?}");
             let got = volume(
                 &out,
-                RelAccuracy::new(1e-11).unwrap(),
+                RelAccuracy::new(1e-12).unwrap(),
                 &mut Scratch::new(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
@@ -756,8 +756,8 @@ fn edge_through(body: &Brep, at: Point3) -> EdgeId {
 /// top past the side edge: the pin's `end_face_runs_on_past_side_edge`. Here the End is cut
 /// by the earlier round's face (`OnEndFace`), and the volumes are the pin's. Rounding the arc
 /// edge and the tip together gives the pin's volume too. Rounding the back edge and the tip
-/// together is refused at their shared vertex (`CornerSolve`), where the pin builds
-/// 9428.557343079308; that gap is recorded in `coord/test-gaps.md`.
+/// together builds the pin's volume too: a side-face turn whose deeper round, the tip's, is
+/// cut by the top in a circle (row `PF1141`).
 #[test]
 fn a_round_ending_in_an_earlier_round_matches_the_pin() {
     let w = 41.0 + 1.0 / 6.0;
@@ -824,4 +824,146 @@ fn a_round_ending_in_an_earlier_round_matches_the_pin() {
     let both = ask(vec![edge_through(&body, arc_top), edge_through(&body, tip)]);
     let out = run(&body, &[both]).unwrap().done.body;
     close(vol(&out), 9452.927854285643, "arc together");
+    // the tip round runs on past the mitre and is cut by the top, square to its axis: a
+    // circle (row PF1141)
+    let both = ask(vec![
+        edge_through(&body, p(0.5 * (w + 21.0), 0.0, 10.0)),
+        edge_through(&body, tip),
+    ]);
+    let out = twice(&body, &[both]);
+    assert_eq!(out.faces().count(), 8);
+    close(vol(&out), 9428.557343079308, "back together");
+}
+
+/// A round whose rail rolls past its side edge's far end onto the face beyond (the pin's
+/// `rail_rolls_on_past_side_edge` and `side_edgeuse_across_rolled_edge`, #15767): a cube 10
+/// whose front right upright is rounded 8 or 9, leaving the front face 2 or 1 wide, then
+/// the front left upright rounded `r`. Past the front's width the ball rolls over the
+/// front's smooth edge onto the earlier round along the whole edge (the tangent
+/// roll-over, row `PF80`), and each End is cut by the top or bottom (`OnEndFace`), its side
+/// edge the earlier round's. The volumes are the pin's.
+#[test]
+fn a_rail_rolled_past_its_side_edge_ends_on_the_face_beyond() {
+    let pins = [
+        (
+            8.0,
+            [
+                857.826283250809,
+                848.693493067066,
+                840.441718201955,
+                806.5778730285,
+            ],
+        ),
+        (
+            9.0,
+            [
+                821.115922261198,
+                808.905134046209,
+                797.654144644067,
+                752.698358137708,
+            ],
+        ),
+    ];
+    let cube = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+            Segment::line(q(10.0, 0.0), q(10.0, 10.0)),
+            Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    for (big, want) in pins {
+        let b = run(&cube, &[ask(&cube, p(10.0, 0.0, 5.0), big)])
+            .unwrap()
+            .done
+            .body;
+        for (r, want) in [1.5, 2.5, 3.0, 4.0].into_iter().zip(want) {
+            let asks = [ask(&b, p(0.0, 0.0, 5.0), r)];
+            let pl = plan(
+                &b,
+                &asks,
+                Document::default().resolution().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            for k in pl.corners() {
+                let route = classify(&b, &pl, &asks, k, &scx_blend::BlendOptions::default());
+                assert!(
+                    matches!(
+                        route,
+                        CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace))
+                    ),
+                    "big {big} r {r}: {route:?}"
+                );
+            }
+            let out = run(&b, &asks).unwrap().done.body;
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "big {big} r {r}: {report:?}");
+            let got = vol(&out);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "big {big} r {r}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+/// A rail that leaves its face partway along, across a smooth seam onto an earlier round
+/// (row `PF1143`): a prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted
+/// bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r`
+/// meets the slanted round's seam on the bottom face before the back face once `r` passes
+/// where that seam reaches the back (`4 - 2·√116/10`). Past it the pin's rollover fails and the
+/// round is refused as too large, naming that bound less the fit margin (the pin's
+/// `refuse_rollover_past_its_fit`, `RailLeavesFace`); scx refuses it alike. Before the fix
+/// scx built `r = 3` as a plain round on the bottom's extension (571.458…), not the
+/// material's. The volumes and the named size are the pin's.
+#[test]
+fn a_rail_leaving_partway_onto_a_round_is_too_large() {
+    let prism = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(8.0, 0.0)),
+            Segment::line(q(8.0, 0.0), q(4.0, 10.0)),
+            Segment::line(q(4.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let b = run(&prism, &[ask(&prism, p(6.0, 5.0, 0.0), 2.0)])
+        .unwrap()
+        .done
+        .body;
+    let named = 1.835_934_081_546_210_8;
+    for (r, want) in [
+        (1.5, 585.926128612294),
+        (1.8, 583.801570429929),
+        (named, 583.521184649809),
+    ] {
+        let out = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap().done.body;
+        let got = vol(&out);
+        assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
+    }
+    for r in [3.0, 4.0] {
+        let refused = run(&b, &[ask(&b, p(0.0, 5.0, 0.0), r)]).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = refused else {
+            panic!("r {r}: {refused:?}");
+        };
+        assert!((fits - named).abs() <= 1e-8, "r {r}: {fits}");
+    }
 }

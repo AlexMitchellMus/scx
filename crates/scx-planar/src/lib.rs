@@ -134,7 +134,7 @@ pub use segment::Segment;
 pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,
-    classify_control_at_plane, classify_pieces, coalesce_linear, cylinder_projection,
+    classify_control_at_plane, classify_pieces, coalesce_linear, cylinder_projection, edge_segment,
     has_parallel_projection, line_or_point, one_arc_chain, plane_relation, project_arcs,
     project_beziers, project_control, project_edge_curve, project_ellipse, project_fit,
     project_full_ellipse, project_points, projection_scale, read_in_plane, split_spline_at,

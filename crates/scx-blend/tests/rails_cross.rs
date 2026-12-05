@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, GeomError, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
@@ -619,28 +619,19 @@ fn net_peg() -> Brep {
         .0
 }
 
-/// A cusp on a net is tried too, and refused: the rib of a tangent end on one is not traced.
+/// A cusp on a net that is its cylinder's image rolls over as on the cylinder: the net is
+/// proved the cylinder it is (research 88 `quadric_face`, the pin's
+/// `BlendQuadric::from_surface`), so the rounds are the cylinder's exact ones and the made
+/// body is the analytic peg's, to the volume. It was refused before the net stood for its
+/// cylinder, the rib of a tangent end on a net not being traced.
 #[test]
-fn a_cusp_on_a_net_s_refusal_names_its_rib() {
-    let body = net_peg();
+fn a_cusp_on_a_cylinder_s_net_rolls_over_as_on_the_cylinder() {
+    let (net, plain) = (net_peg(), peg());
     for r in [1.0, 2.0] {
-        let asks = asks_of(&body, &Size::Radius(mm(r)), Section::Circle);
-        let refused = run(&body, &asks);
-        let Err(InsertError::RailsCross {
-            rolled: Some(why), ..
-        }) = &refused
-        else {
-            panic!("{refused:?}");
-        };
-        assert!(
-            matches!(
-                **why,
-                InsertError::Geom {
-                    cause: GeomError::RibTrace { .. },
-                    ..
-                }
-            ),
-            "{why:?}"
-        );
+        let size = Size::Radius(mm(r));
+        let got = run(&net, &asks_of(&net, &size, Section::Circle)).unwrap();
+        let want = run(&plain, &asks_of(&plain, &size, Section::Circle)).unwrap();
+        let (v, w) = (vol(&got.done.body), vol(&want.done.body));
+        assert!((v - w).abs() < 1e-6 * w, "r{r}: {v} against {w}");
     }
 }

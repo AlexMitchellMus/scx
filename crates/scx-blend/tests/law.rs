@@ -55,9 +55,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
-use scx_mass::{
-    MassError, MassUnsupported, RelAccuracy, enclose_net_volume, enclose_volume, volume,
-};
+use scx_mass::{RelAccuracy, enclose_net_volume, enclose_volume, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -242,8 +240,9 @@ impl Made {
     }
 
     /// The enclosure of the body with the face as its net, at `width`, holds the block less
-    /// the `removed` closed form; the enclosure of the definition is refused by name (the
-    /// net's slope is not certified against it).
+    /// the `removed` closed form; so does the enclosure of the definition, which reads the
+    /// certified net padded by its bound times its area (`scx_mass` `net_pad`, io4 slice 3)
+    /// and so holds the net's enclosure's truth too.
     fn enclosure(&self, removed: f64, width: f64) {
         let truth = 1000.0 - removed;
         let enc =
@@ -254,15 +253,13 @@ impl Made {
             enc.lo,
             enc.hi
         );
-        let refused = enclose_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new());
+        let defined =
+            enclose_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(
-            matches!(
-                refused,
-                Err(MassError::Unsupported(
-                    MassUnsupported::ProceduralGap { .. }
-                ))
-            ),
-            "{refused:?}"
+            defined.holds(truth),
+            "definition's enclosure [{}, {}] misses {truth}",
+            defined.lo,
+            defined.hi
         );
     }
 
@@ -1046,7 +1043,7 @@ fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
 
 /// The net body's enclosure on the smallest case (a constant radius, a wide target).
 #[test]
-fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused() {
+fn the_net_bodys_enclosure_and_the_definitions_hold_the_closed_form() {
     let v0 = top_front(&block()).1;
     let m = made_face(ask(&law(Measure::Radius, &[1.0, 1.0], v0), Section::Circle));
     m.enclosure(CIRCLE * 10.0, 50.0);
@@ -1694,5 +1691,120 @@ fn cornered_laws_on_a_slots_and_a_steps_edges_land_on_their_corners() {
             let dip = values[1] < values[0];
             assert_eq!(zones, usize::from(dip), "{on:?} law {c} {values:?}");
         }
+    }
+}
+
+/// The block of `dims` with the linear radius law `l` (from its value at `a`) on its edge
+/// from `a` to `b`, checked as a solid: its volume to 1e-12, and its one face off the
+/// block's planes, the round, which is the balls' cone (a cylinder for a constant law).
+fn law_past_a_cliff(dims: [f64; 3], a: Point3, b: Point3, l: [f64; 2]) -> f64 {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, dims.map(mm), &doc).unwrap().body;
+    let q = Point3::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z));
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let v = e
+        .ends()
+        .into_iter()
+        .find(|v| {
+            body.vertex(*v)
+                .is_some_and(|x| (x.point() - a).length() < 1e-9)
+        })
+        .unwrap();
+    let vals: Vec<Length> = l.iter().map(|&x| mm(x)).collect();
+    let size = Size::law(EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &vals, v).unwrap());
+    let got = run(
+        &body,
+        &[BlendAsk {
+            edges: vec![e.id()],
+            size,
+            section: Section::Circle,
+        }],
+    )
+    .unwrap_or_else(|err| panic!("{dims:?} {l:?}: {err:?}"));
+    let out = got.done.body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{dims:?} {l:?}: {report:?}");
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+    let rounds: Vec<&Surface> = out
+        .faces()
+        .map(scx_brep::Face::surface)
+        .filter(|s| !matches!(s, Surface::Plane(_)))
+        .collect();
+    // a law that does not vary is its constant round, a cylinder
+    let cone = match rounds.as_slice() {
+        [Surface::Cone(_)] => true,
+        [Surface::Cylinder(_)] => false,
+        _ => panic!("{dims:?} {l:?}: {rounds:?}"),
+    };
+    assert_eq!(cone, l[0] != l[1], "{dims:?} {l:?}: {rounds:?}");
+    volume(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn a_linear_law_past_a_cliff_is_the_balls_cone_cut_by_the_block() {
+    // row `PF1092`, the pin's `a_cliff_overflows_variable_round_holds_its_law_on_its_touch_
+    // circles` (wr685): the 10 x 20 x 30 block's top edge along y, its law from 2 to 11, 20,
+    // 30 and 50 (and 11 to 2), so that the top rail runs off the block's side (and from 30 on
+    // the side rail off its bottom). The pin's round is a B-spline skin through the balls'
+    // circles, off their cone by up to 2.9e-6 in volume (2 -> 50); this one is the cone, so
+    // the volume is the pin's closed form (`cliff_closed_form`, the corner the cone takes
+    // off, to its print's half ulp; ARGUED to 1.3e-10 by its quadrature's panel agreement)
+    for (l, closed) in [
+        ([2.0, 11.0], 5_802.443_145_423),
+        ([11.0, 2.0], 5_802.443_145_423),
+        ([2.0, 20.0], 5_503.887_121_531),
+        ([2.0, 30.0], 5_184.057_273_581),
+        ([2.0, 50.0], 4_693.608_889_860),
+    ] {
+        let v = law_past_a_cliff(
+            [10.0, 20.0, 30.0],
+            Point3::new(0.0, 0.0, 30.0),
+            Point3::new(0.0, 20.0, 30.0),
+            l,
+        );
+        assert!(
+            (v - closed).abs() < 2e-9,
+            "{l:?}: {v} vs the closed form {closed}"
+        );
+    }
+}
+
+#[test]
+fn a_linear_law_on_a_plates_edge_past_its_top_is_trimmed() {
+    // row `PF1092`, the pin's `a_variable_round_past_a_box_top_is_trimmed` (wr631): the
+    // 30 x 10 x 3 plate's top edge along x, its law from 2, 3.5 and 4 up to 4, so that the
+    // side rail runs off the plate's bottom, 3 below. The pin's volumes (its round on the
+    // balls' cone there); the law from 4 down to 2 is the first mirrored about x = 15
+    for (l, pin) in [
+        ([2.0, 4.0], 840.164_667_476_5),
+        ([4.0, 2.0], 840.164_667_476_5),
+        ([3.5, 4.0], 809.956_442_346_5),
+        ([4.0, 4.0], 798.253_107_003_6),
+    ] {
+        let v = law_past_a_cliff(
+            [30.0, 10.0, 3.0],
+            Point3::new(0.0, 0.0, 3.0),
+            Point3::new(30.0, 0.0, 3.0),
+            l,
+        );
+        assert!((v - pin).abs() < 1e-9, "{l:?}: {v} vs the pin's {pin}");
     }
 }

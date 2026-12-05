@@ -28,6 +28,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -317,17 +318,21 @@ impl Assembler<'_> {
         self.draft.vertex(v).map(scx_brep::Vertex::point)
     }
 
-    /// Splits each edge of a face on a sphere or a cone where it crosses a pole.
+    /// Splits each edge of a face on a sphere, a cone or a horn torus where it crosses a pole.
     pub(super) fn split_at_poles(&mut self) -> Result<()> {
         let res = self.doc.resolution();
         for fi in 0..self.faces.len() {
             let Some(f) = self.faces.get(fi) else {
                 continue;
             };
-            if !matches!(f.surface, Surface::Sphere(_) | Surface::Cone(_)) {
+            if !matches!(
+                f.surface,
+                Surface::Sphere(_) | Surface::Cone(_) | Surface::Torus(_)
+            ) {
                 continue;
             }
             let surface = f.surface.clone();
+            let torus = matches!(surface, Surface::Torus(_));
             let pole_points: Vec<Point3> = poles(&surface).iter().map(|q| q.point).collect();
             let reach = self.allowance();
             let mut work: Vec<EdgeId> = Vec::new();
@@ -363,6 +368,28 @@ impl Assembler<'_> {
                     from + dir * d
                 };
                 let at_end = near_pole(lo) || near_pole(hi);
+                // A horn torus's tube runs through its pole with no break in either angle, so
+                // the pcurve does not cross it: the edge's own nearest point to the pole, when
+                // on it and inside the interval clear of both ends (the pin's `through_at`, by
+                // the curve's closed-form inversion rather than a golden-section search).
+                if torus {
+                    let at = pole_points.iter().find_map(|&q| {
+                        let Ok(Inversion::Inside(foot)) =
+                            edge.curve.invert(q, Some(&edge.interval))
+                        else {
+                            return None;
+                        };
+                        (foot.distance <= reach && foot.at > lo + eps && foot.at < hi - eps)
+                            .then_some(foot.at)
+                    });
+                    if let (Some(at), false, true) = (at, at_end, splits < MAX_SPLITS)
+                        && let Some((_, pieces)) = self.split(e, at)?
+                    {
+                        splits += 1;
+                        work.extend(pieces);
+                    }
+                    continue;
+                }
                 let at = match crossing(edge.interval) {
                     Some(at) if at > lo + eps && at < hi - eps => at,
                     None if !at_end => continue,

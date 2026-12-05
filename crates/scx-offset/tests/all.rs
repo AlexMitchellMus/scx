@@ -57,5 +57,6 @@ mod shell_smooth_vertex;
 mod shell_spurs;
 mod shell_tight_corner;
 mod slant_cut_round;
+mod thicken_off_iso;
 mod thicken_past_bend;
 mod thicken_spline;

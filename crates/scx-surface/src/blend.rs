@@ -57,7 +57,8 @@ pub use close::TangentClose;
 pub use exact::{ExactRound, Still, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{
-    BlendNet, NetError, NetFit, NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
+    BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound, SpanClaim,
+    SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
@@ -100,12 +101,14 @@ impl Side {
 }
 
 /// One of a blend's two supports: a surface, the side of it the ball lies on, and the rail
-/// that seeds the foot (module docs).
+/// that seeds the foot (module docs); and, where the surface is a NURBS or offset surface
+/// proved to be a quadric, that quadric ([`Support::standing_for`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Support {
     surface: Arc<Surface>,
     side: Side,
     rail: Curve2,
+    analytic: Option<Arc<Surface>>,
 }
 
 impl Support {
@@ -117,7 +120,46 @@ impl Support {
             surface,
             side,
             rail,
+            analytic: None,
         }
+    }
+
+    /// [`Support::new`] on a surface that stands for the analytic `analytic`: a NURBS or
+    /// offset surface proved within the caller's accuracy of it (the pin's
+    /// `BlendQuadric::from_surface`, `fillet_exact/class.rs`). [`Blend::exact`] classes the
+    /// blend on `analytic`; the feet and rails stay on `surface`.
+    #[must_use]
+    pub const fn standing_for(
+        surface: Arc<Surface>,
+        side: Side,
+        rail: Curve2,
+        analytic: Arc<Surface>,
+    ) -> Self {
+        Self {
+            surface,
+            side,
+            rail,
+            analytic: Some(analytic),
+        }
+    }
+
+    /// The same support with the rail `rail`: the surface, the side and the analytic surface
+    /// it stands for are kept.
+    #[must_use]
+    pub fn with_rail(&self, rail: Curve2) -> Self {
+        Self {
+            surface: self.surface.clone(),
+            side: self.side,
+            rail,
+            analytic: self.analytic.clone(),
+        }
+    }
+
+    /// The analytic surface this support's surface stands for, where one was given
+    /// ([`Support::standing_for`]).
+    #[must_use]
+    pub fn analytic(&self) -> Option<&Surface> {
+        self.analytic.as_deref()
     }
 
     /// The surface.

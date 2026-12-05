@@ -354,6 +354,25 @@ pub(super) fn shallow(
     Ok(Lenses { closed, joined })
 }
 
+/// Whether the open lens of the branches `own` (row PF1093 rule 2: two curves from a
+/// crossing node to the rims, one more rim to rim beside them) with net-side vertex box `b`
+/// is no deeper than the coincidence: the closed-loop proof ([`one`]) over `b` with a margin,
+/// clipped to the extent, against the other branches' boxes `boxes` and the touches.
+pub(super) fn open_lens(
+    own: &[usize],
+    b: Extent2d,
+    boxes: &[Option<Extent2d>],
+    around: &Around<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    if around.overlaps {
+        return Ok(false);
+    }
+    let plain = Tiling::plain(around.ne);
+    Ok(one(own, b, b.mid(), boxes, around, &plain, budget, stop)?.is_some())
+}
+
 /// The mean of the points.
 fn centroid(pts: impl ExactSizeIterator<Item = Point2>) -> Point2 {
     let n = pts.len() as f64;

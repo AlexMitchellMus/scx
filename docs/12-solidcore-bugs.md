@@ -93,6 +93,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Meshes**
 
 - [`display-mesh-folds`](#display-mesh-folds): the display mesh of a rounded tube under a flange folds back on itself 2835 times.
+- [`mesh-fold-keeps-overlapping-faces`](#mesh-fold-keeps-overlapping-faces): a mesh folded back in one plane converts to a body with two faces lying on each other.
 
 **Curves and surfaces**
 
@@ -903,6 +904,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: the mesh oracle of `scx-testkit` (`mesh::violations`) on both meshes; research 88, "PF905 as built".
 - Seen: current pin.
 
+### `mesh-fold-keeps-overlapping-faces`
+
+**A mesh folded back in one plane converts to a body with two faces lying on each other.**
+
+- Input: the pin's #24237 test `coplanar_triangles_facing_opposite_ways_stay_separate_faces`. It is a pyramid on the concave quadrilateral (0, 0, 0), (5, 8, 0), (10, 0, 0), (5, 2, 0), apex (5, 4, 6), its base split along the outside diagonal. So the triangle (0, 0, 0), (10, 0, 0), (5, 2, 0) lies inside the base triangle and faces the other way.
+- Truth: the solid is the pyramid on the quadrilateral, of area 30 (closed form), so the volume is 60. Its boundary is 5 faces, the base being the quadrilateral. No point of the base plane outside the quadrilateral is on the solid.
+- solidcore: 6 faces. The base triangle (area 40) and the fold (area 10) are kept as faces that overlap over the fold's 10 mm2, facing opposite ways. The volume is right (60), but the boundary is not the solid's: the fold's area is in two faces and in neither side of the solid.
+- scx: 5 faces, volume 60. The fold cancels exactly against its host. A fold not proved exact is refused `FoldedFace` (`crates/scx-mesh/tests/faceted.rs`, `coplanar_triangles_facing_opposite_ways_stay_separate_faces`, `a_fold_not_exactly_in_its_hosts_plane_is_refused`).
+- Evidence: the pin's own test assertions (6 faces, volume 60) and the closed form; research 88, "PF fixes 3 slice 1 as built".
+- Seen: current pin, by its test.
+
 ## Curves and surfaces
 
 ### `deform-kept-tangent-turns-end-over`
@@ -1427,6 +1439,10 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 - scx builds every `d` from 1e-4 to 1e-2 to those closed forms (`crates/scx-blend/tests/arm_foot_corner.rs`, `a_corner_round_whose_rail_ends_just_past_w_builds`).
 
 Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 5 as built". Current pin.
+
+### `round-refused-on-a-seam`
+
+**A round of the #17224 loop (a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre) is refused at 6 and 8, naming about 3.72.** The pin refuses with `JoinRailMissesSideEdge`. The number it names is `(297.99 - y^2) / 80` at its largest, less the fit margin: the largest ball that touches the cylinder's seam. The pin treats the seam as a side edge the rails must cross, and past 3.72 they no longer cross it. The seam is not an edge of the solid. At 6 the ball's centres are the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of radius 21, so the round exists. Its volume by Steiner's formula on the set of centres (the round is the body's opening) is 29812.24781. scx builds it at that volume within 1e-8 (`crates/scx-blend/tests/knife_tip_loop.rs`, `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`). At 2 the pin builds, 36554.03, and so does scx. Evidence: the pin's #17224 replay, and research 88, "blend-pf slice 1 as built". Current pin.
 
 ## Fixed in solidcore
 

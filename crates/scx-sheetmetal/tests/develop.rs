@@ -839,6 +839,44 @@ fn a_slot_and_an_obround_are_cut_past_the_end() {
     );
 }
 
+/// The pin's #24302 (`a_bend_relief_is_cut_where_the_base_runs_on_past_the_end`): a bend of the
+/// base from 20 to 80. Where the base runs on past the end at 80, a slot 2 wide past it, from 1
+/// inside the base's tangent line (y 4) out through the band. At the end at 20 the base runs on
+/// less far than a slot 30 wide: no slot is cut, and the base's band goes from its tangent line
+/// out, past its edge at x 0, so nothing of it lies against the zone's end.
+#[test]
+fn a_bend_relief_narrower_than_the_run_on_is_cut_and_a_wider_one_cuts_the_band_back() {
+    let mut b = bend(FRAC_PI_2, Datum::Sharp, (20.0, 80.0));
+    b.relief = (
+        Relief::Slot {
+            width: len(30.0),
+            depth: len(1.0),
+        },
+        Relief::Slot {
+            width: len(2.0),
+            depth: len(1.0),
+        },
+    );
+    let dev = laid(&bracket(b), &at_origin(0));
+    let base: Vec<_> = dev
+        .trims()
+        .iter()
+        .filter(|t| t.panel.index() == 0)
+        .map(|t| bounds(&t.region))
+        .collect();
+    let slots: Vec<_> = base.iter().filter(|b| b.x_min() > 79.0).collect();
+    let [slot] = slots.as_slice() else {
+        panic!("one relief: {:?}", dev.trims())
+    };
+    assert!(
+        close(slot.x_min(), 80.0) && close(slot.x_max(), 82.0) && close(slot.y_max(), 5.0),
+        "{slot:?}"
+    );
+    assert!(slot.y_min() < 0.0, "{slot:?}");
+    let band = base.first().unwrap_or_else(|| panic!("{:?}", dev.trims()));
+    assert!(band.x_min() < 0.0 && close(band.y_max(), 4.0), "{band:?}");
+}
+
 /// A base with flanges along its bottom (y 0) and its right side (x 100): the zones' centre
 /// lines run at `y = 4 − BA/2` and `x = 96 + BA/2`, so a corner relief is centred where they
 /// cross; a round one of size 8 is its circle of radius 4, area `16 π`, and a square one has its

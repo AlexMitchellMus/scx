@@ -13,9 +13,11 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion as X;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError};
+use crate::{Boundary, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 /// Why a surface cannot be made from curves.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -239,5 +241,64 @@ impl<const D: usize> NurbsSurface<D> {
             NurbsSurface::new(across, along, net(2, n, points)?, w)
         };
         surface.map_err(SweepError::Surface)
+    }
+}
+
+impl NurbsSurface<3> {
+    /// The sweep direction of a surface whose net is a constant extrusion (the pin's
+    /// `net_extrusion_axis`): degree 1 with two rows (or, failing that, two columns), each
+    /// pair across them of equal weight, and one translation for every pair, compared exactly
+    /// on the homogeneous points (`d_i w_0 = d_0 w_i`). The unit direction from the first
+    /// pair to the second; `None` where the net is not one.
+    #[must_use]
+    pub fn extrusion_axis(&self) -> Option<Vec3> {
+        let points = self.weighted_points().unwrap_or_else(|| self.points());
+        let weights = self.weights();
+        let sweep_u = self.degree(ParamAxis::U) == 1 && points.nrows() == 2;
+        let sweep_v = self.degree(ParamAxis::V) == 1 && points.ncols() == 2;
+        let count = match (sweep_u, sweep_v) {
+            (true, _) => points.ncols(),
+            (false, true) => points.nrows(),
+            (false, false) => return None,
+        };
+        let at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
+            let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
+            Some((*points.get(i, j)?, w))
+        };
+        let mut reference: Option<([X; 3], f64)> = None;
+        for k in 0..count {
+            let ((a, wa), (b, wb)) = if sweep_u {
+                (at(0, k)?, at(1, k)?)
+            } else {
+                (at(k, 0)?, at(k, 1)?)
+            };
+            if wa != wb || !wa.is_finite() || wa <= 0.0 {
+                return None;
+            }
+            let [ax, ay, az] = a;
+            let [bx, by, bz] = b;
+            let delta = [
+                X::difference(bx, ax),
+                X::difference(by, ay),
+                X::difference(bz, az),
+            ];
+            if let Some((first, first_weight)) = &reference {
+                let (fw, w) = (X::of(*first_weight), X::of(wa));
+                if delta
+                    .iter()
+                    .zip(first)
+                    .any(|(d, r)| d.mul(&fw).sub(&r.mul(&w)).sign() != 0)
+                {
+                    return None;
+                }
+            } else {
+                reference = Some((delta, wa));
+            }
+        }
+        let ([x, y, z], w) = reference?;
+        let w = X::of(w);
+        let v = Vec3::new(x.quotient(&w), y.quotient(&w), z.quotient(&w));
+        let len = v.length();
+        (len.is_finite() && len > 0.0).then(|| v * (1.0 / len))
     }
 }

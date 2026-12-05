@@ -92,7 +92,7 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
@@ -622,6 +622,16 @@ pub enum GeomError {
         /// The radius below which the rail reaches the edge, mm.
         fits: f64,
     },
+    /// A rail of the round leaves its support `face` partway along the run, short of the end
+    /// face, across a smooth seam onto the face beyond (its fence's crossing, row `PF1143`):
+    /// the round runs off its face before its end face, and a cut of the end face would not
+    /// be the material's.
+    MidRun {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The support the rail leaves.
+        face: FaceId,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -756,6 +766,7 @@ impl GeomError {
             | Self::Tolerance
             | Self::Empty { .. }
             | Self::Grazes { .. }
+            | Self::MidRun { .. }
             | Self::PastSideEdge { .. }
             | Self::OverflowsSideEdge { .. }
             | Self::PassesOverEndFace { .. } => ErrorKind::Refused,
@@ -794,6 +805,7 @@ impl GeomError {
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
             Self::PastFace { .. } => "geom_past_face",
+            Self::MidRun { .. } => "geom_mid_run",
             Self::Crossing { .. } => "geom_crossing",
             Self::CapShort { .. } => "geom_cap_short",
             Self::EndPlane { .. } => "geom_end_plane",
@@ -839,6 +851,11 @@ impl fmt::Display for GeomError {
             Self::RibTrace { cause, .. } => write!(
                 f,
                 "the round along the edge has no traced cut by the end face: {cause}"
+            ),
+            Self::MidRun { .. } => write!(
+                f,
+                "a rail of the round along the edge leaves its face partway along, across a \
+                 smooth seam short of the end face: the end is not built"
             ),
             Self::PastFace { .. } => write!(
                 f,
@@ -1923,6 +1940,32 @@ fn ready(
             {
                 match (end_face(body, plan, v, run.faces()), two()) {
                     (Some(f), _) => {
+                        // a rail that left its plane partway along across a smooth seam (its
+                        // fence's crossing, row PF1143): the round runs off its face short of
+                        // the end face, and no cut of the end face is its end
+                        for (j, rail) in run.ends().iter().enumerate() {
+                            let Some(TraceEnd::Boundary { bracket }) = rail.get(end) else {
+                                continue;
+                            };
+                            if leave(j, end).is_some() {
+                                continue;
+                            }
+                            match crate::leave::leave_partway(
+                                body, run, j, end, *bracket, budget, stop,
+                            ) {
+                                Ok(Some(l)) => {
+                                    return Err(GeomError::MidRun {
+                                        edge: e,
+                                        face: run.faces().get(l.rail()).copied().unwrap_or(f),
+                                    });
+                                }
+                                Err(crate::TraceError::Exhausted(x)) => {
+                                    return Err(GeomError::Exhausted(x));
+                                }
+                                Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+                                _ => {}
+                            }
+                        }
                         let reach = 4.0 * tol + run.bound();
                         let others = plan.corner(v).map_or(&[][..], crate::Corner::others);
                         let ends = [ta, tb];
@@ -2442,9 +2485,12 @@ impl Ctx<'_> {
         }
         let reach = self.run.bound() + self.tol;
         // across a span break of the round's iso (row PF1021): the run's own pcurve, traced
-        // from the ball's sections ([`crate::closed`]), with its gap certified as a projection's
-        if self.run.closed().is_some_and(|c| c.pole.is_some())
-            && matches!(s.surface(), Surface::Nurbs(_))
+        // from the ball's sections ([`crate::closed`]), with its gap certified as a
+        // projection's; likewise on a net support that stands for a quadric (research 88
+        // `quadric_face`), where the round is the quadric's exact one and the net has no
+        // projection
+        if (self.run.closed().is_some_and(|c| c.pole.is_some()) || s.analytic().is_some())
+            && matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
             && let Ok((pc, gap)) = within(
                 s.surface(),
                 s.rail(),
@@ -4645,14 +4691,30 @@ impl Ctx<'_> {
             .iter()
             .zip(self.run.faces())
             .zip(overs);
-        for ((s, face), over) in sides {
+        let extrusion = self.blend.extrusion_round();
+        for (i, ((s, face), over)) in sides.enumerate() {
             budget.charge(1)?;
             let t = over.mid();
             let foot = s.surface().point(s.rail().point(t));
             let near = |v: f64| (surface.point(Point2::new(t, v)) - foot).length();
             let v = if near(vmin) <= near(vmax) { vmin } else { vmax };
             let row = grid.iso(ParamAxis::V, v).map_err(|_| orient)?;
-            let curve = Curve::Nurbs(Arc::new(row));
+            // On an extruded wall the rail is the spine moved: its exact copy, the net's row
+            // within `copied` of it (row PF1126)
+            let copy = extrusion.filter(|x| x.wall() == i).and_then(|x| {
+                wall_copy(
+                    self.blend.spine(),
+                    &row,
+                    over,
+                    x.normal(),
+                    x.radius(),
+                    self.tol,
+                )
+            });
+            let (curve, copied) = match copy {
+                Some((c, gap)) => (c, gap),
+                None => (Curve::Nurbs(Arc::new(row)), 0.0),
+            };
             let on_blend = Curve2::Line(
                 Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
             );
@@ -4677,7 +4739,7 @@ impl Ctx<'_> {
                 on_blend,
                 on_support,
                 closed_form,
-                bound,
+                bound: bound.map(|b| b + copied),
                 pole: false,
             });
         }
@@ -5697,6 +5759,88 @@ fn in_face_box(on: &Curve2, b: &Extent2d, s: &Surface) -> bool {
         b.contains_periodic_point(Point2::new(q[0], q[1]), pu, pv, slack)
             .0
     })
+}
+
+/// The wall rail of an extrusion round (row PF1126, [`Blend::extrusion_round`]) as the exact
+/// copy of the spine it is: the spine's own NURBS curve, its degree, knots and weights kept,
+/// moved by `r` along the plane's normal `n` the way the net's wall row `row` lies. With it
+/// the certified distance between the two over the rail's run `over`: the copy and the row
+/// trimmed to where both are defined, the copy's knots raised to the row's (each of the
+/// net's span ends a knot of multiplicity 3), the two polynomial curves on one knot vector
+/// are within their control points' largest distance.
+///
+/// The copy is the rail only over the spine's own domain: past a corner the round runs on
+/// (row PF1008) the rail is no copy of the profile, so a run `over` reaching past the
+/// spine's ends keeps the row. The run-on part of the row past the spine's ends (the net
+/// built wider than the rail's run) is outside `over` and is compared nowhere.
+///
+/// `None` where the spine is no NURBS curve, the row is rational or off a moved spine's
+/// knots, `over` leaves the spine's domain, or the copy is farther from the row than the
+/// round's fit tolerance `tol`: the gap is certified either way, and is added to the rail's
+/// bound.
+fn wall_copy(
+    spine: &Curve,
+    row: &NurbsCurve<3>,
+    over: Extent1d,
+    n: Vec3,
+    r: f64,
+    tol: f64,
+) -> Option<(Curve, f64)> {
+    let Curve::Nurbs(c) = spine else {
+        return None;
+    };
+    if row.weights().is_some_and(|w| w.iter().any(|&w| w != 1.0)) {
+        return None;
+    }
+    let dom = c.domain();
+    if !(over.min() >= dom.min() && over.max() <= dom.max()) {
+        return None;
+    }
+    let along = row.domain().intersect(dom)?;
+    let row_laid = if along == row.domain() {
+        row.clone()
+    } else {
+        row.trimmed(along).ok()?
+    };
+    let mid = 0.5 * (along.min() + along.max());
+    let [x, y, z] = row_laid.point(mid, Approach::Above).ok()?;
+    let p = spine.point(mid);
+    let side = (Vec3::new(x - p.x, y - p.y, z - p.z)).dot(n);
+    if !(side != 0.0 && side.is_finite()) {
+        return None;
+    }
+    let by = n * (side.signum() * r);
+    let moved: Vec<[f64; 3]> = c
+        .points()
+        .iter()
+        .map(|&[x, y, z]| [x + by.x, y + by.y, z + by.z])
+        .collect();
+    let weights = c.weights().map(<[f64]>::to_vec);
+    let copy = NurbsCurve::new(c.knot_vector().clone(), moved, weights).ok()?;
+    // the row's knots on the copy: trimmed to the run, each inner span end raised to its
+    // multiplicity there
+    let mut laid = copy.trimmed(along).ok()?;
+    let mut ends: Vec<f64> = row_laid.knots().to_vec();
+    ends.dedup();
+    for &k in ends.iter().filter(|&&k| k > along.min() && k < along.max()) {
+        let want = row_laid.knot_vector().multiplicity(k);
+        let have = laid.knot_vector().multiplicity(k);
+        if want > have {
+            laid = laid.insert_knot(k, want - have).ok()?;
+        }
+    }
+    if laid.knots() != row_laid.knots()
+        || laid.weights().is_some_and(|w| w.iter().any(|&w| w != 1.0))
+    {
+        return None;
+    }
+    let gap = laid
+        .points()
+        .iter()
+        .zip(row_laid.points())
+        .map(|(a, b)| fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]))
+        .fold(0.0_f64, f64::max);
+    (gap <= tol).then(|| (Curve::Nurbs(Arc::new(copy)), gap))
 }
 
 #[cfg(test)]
