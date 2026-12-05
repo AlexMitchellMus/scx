@@ -30407,3 +30407,15 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+## blend-solver port slice 17 as built
+
+Branch `area-blend-solver-17`. Scope: the line or conic seam left on `calc_edge_on_tangent_seam` (PT11h built the NURBS seam: the drafted peg's cone seam continued as itself by `Insert::continued`).
+
+**Probe.** The undrafted peg: a bar 40 by 16 by 10 with a half-cylinder boss `R = 8` about `(40, 8)` on its top, so the boss's seam with the side `x = 40` is the line `x = 40, y = 0` running up from the front edge's end. A round of 1, 2 or 3 on the front top edge builds and checks clean in full. Its top rail meets the boss at `x = 40 - sqrt(16 d - d^2)`, so the round runs to the boss and never past the seam's end: `extend_past` is not entered. The taken volume lies between the quarter-circle complement up to that point and the complement along the whole 40.
+
+**Corpus.** A side channel on `extend_past` over the fillets corpus and blend replay finds 5 rail ends past a seam's end, all on NURBS seams (4 marched, 1 continued). No line or conic seam reaches it.
+
+**Not ported.** The line/conic continuation stays unported until a case reaches it (coordinator, 12-05). The row stays partial with the probe recorded.
+
+Tests: added `tangent_seam_line::a_round_on_the_undrafted_peg_s_front_runs_to_the_boss`. None removed. No code change, so no count row moves and no cost.
