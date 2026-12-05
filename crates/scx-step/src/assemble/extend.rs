@@ -11,7 +11,9 @@
 //!
 //! The pin's limits are kept: an end is continued by at most [`MAX_EXTENSION`] of its end span
 //! as given, none of a direction the patch closes in (a trim past that end wraps round), and
-//! none where a continued weight would not be positive. Unlike the pin, which continues each
+//! none where a continued weight would not be positive. An edge that runs past an end farther
+//! than that is refused, as the pin's record refuses its pcurve past the knot range
+//! ([`BuildError::PastPatch`]). Unlike the pin, which continues each
 //! end to the box of the face's pcurves, an end is continued by that whole allowance, and only
 //! the ends some off edge needs are kept: each is dropped in turn where the edges stay on
 //! without it. The face is bounded by its loops, so the farther end changes no face.
@@ -26,14 +28,16 @@ use scx_surface::{Surface, extend};
 
 use super::{Assembler, Result};
 use crate::GapKind;
+use crate::import::BuildError;
 use scx_brep::OnSurface;
 
 /// The farthest an end is continued, as a share of its end span as given (the pin's
 /// `MAX_EXTENSION`).
 pub(super) const MAX_EXTENSION: f64 = 0.05;
 
-/// An edge of a face that the gap pass found off it: its entity, id, curve and interval.
-pub(super) type Off = (u64, EdgeId, Curve, Extent1d);
+/// An edge of a face that the gap pass found off it: its entity, id, curve, interval and gap
+/// (mm).
+pub(super) type Off = (u64, EdgeId, Curve, Extent1d, f64);
 
 /// The lengths of the first and last spans of `axis`'s knots: the distance from the domain's
 /// start to the next knot, and from the knot before the end to the end.
@@ -53,6 +57,14 @@ impl Assembler<'_> {
     /// The surface of face `fi` continued past the ends of its knot range that `off`, its
     /// edges found off it, need, where each of them is then on it within the zone; `None` to
     /// leave the face as it is (module notes).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::PastPatch`] (held by the caller until the records finish) for an edge
+    /// the whole continuation brings nearer (its gap
+    /// falls by more than the zone, past both gaps' brackets) without putting it on: it runs
+    /// past the patch's end farther than the pin continues a patch, and the pin's record
+    /// refuses its pcurve there ("parameter interval outside the natural domain").
     pub(super) fn continued_patch(
         &self,
         fi: usize,
@@ -92,7 +104,7 @@ impl Assembler<'_> {
         let surface = Surface::Nurbs(n.clone());
         let zone = self.doc.resolution().zone().mm();
         let on = |s: &Surface, budget: &mut Budget| -> Result<bool> {
-            for (entity, id, curve, interval) in off {
+            for (entity, id, curve, interval, _) in off {
                 let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
                     OnSurface::prove(*id, curve, interval, s, aim, budget, stop).map(|(b, _)| b)
                 })?;
@@ -106,7 +118,22 @@ impl Assembler<'_> {
         let Ok(all) = extend(&surface, boxed(&kept)) else {
             return Ok(None);
         };
-        if ends.is_empty() || !on(&all.surface, budget)? {
+        if ends.is_empty() {
+            return Ok(None);
+        }
+        if !on(&all.surface, budget)? {
+            for (entity, id, curve, interval, was) in off {
+                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
+                    OnSurface::prove(*id, curve, interval, &all.surface, aim, budget, stop)
+                        .map(|(b, _)| b)
+                })?;
+                if g.is_some_and(|g| g < was - zone) {
+                    return Err(BuildError::PastPatch {
+                        face: self.faces.get(fi).map_or(0, |f| f.entity),
+                        edge: *entity,
+                    });
+                }
+            }
             return Ok(None);
         }
         let mut best = all.surface;
