@@ -162,7 +162,7 @@ impl MadeFill {
     }
 
     /// The fill's faces, in the blended body: face `i` from side `i`'s middle to side
-    /// `i + 1`'s; of an order-2 fill of both convexities, the patch at each section, then the
+    /// `i + 1`'s; of the graph fill or an order-2 fill, the patch at each section, then the
     /// part at each face.
     #[must_use]
     pub fn faces(&self) -> &[FaceId] {
@@ -171,7 +171,7 @@ impl MadeFill {
 
     /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), the
     /// proved bound of the distance between its curve and the fill's two edges along it. None
-    /// for an order-2 fill of both convexities: its sections are the rounds' own and its
+    /// for the graph fill or an order-2 fill: its sections are the rounds' own and its
     /// springs are its own curves on the faces.
     #[must_use]
     pub fn sides(&self) -> &[SpanBound] {

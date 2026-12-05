@@ -29420,6 +29420,43 @@ Widened: `pin_move_pm1_3b::a_chamfered_rib_shelled_open_at_a_side_is_its_closed_
 
 Sampled: none. Solidcore bugs: none.
 
+
+## blend-setback port slice 4 as built (12-05): the graph G1 fill between planes
+
+**Scope.** The coordinator's slice-4 ruling: one route. `setback_fill` builds the pin's graph fill (`graph.rs` `graph_gk` at order 1) on `planar_fill`'s layout and certificate; `n_sided_tangent` stays for its other callers (chord, turn and join corners, and the curved fill). The degree loop is the pin's: 9, then 3 to 8, taking the least certified degree, else 9's. A proven-infeasible programme at 9 stops the loop.
+
+**Built.**
+- `scx-num` `qp.rs` (new): the pin's dual active-set QP (`qp.rs` `dual_qp_source_inner`, `dual_start`, `dual_run`) as `dual_qp` over a `QpRows` source, with `DenseRows`, `QpOutcome`, `QpWork` (the pin's `FillStats::record_qp_work`) and a typed `QpError`. It has wasm32-wasip1 tests.
+- `scx-blend` `planar_fill/affine.rs` (new): `AffinePatch`, the net moving along the corner's axis linearly in the unknowns (`certify.rs` `affine_net`, `affine_fundamentals(_with)`). Its `l`, `m`, `n` are affine in the unknowns and `o` is fixed.
+- `planar_fill/sector.rs` (new): `curvatures` and `SectorRows` (`convexity.rs`), the convexity rows over sector pieces and the fan of directions, as a lazy `QpRows` source with the cheap-bound scan.
+- `planar_fill/graph.rs` (new): `graph_fill`. It runs in local coordinates about the faces' common point; rails per round, base points at their crossings, the domain polygon; setback patches (degree 3 across) and bilinear interior parts of degree (d, d); face equality rows solved first; Gauss 8 x 8 energy; then the QP, snapping and `certified_convex`.
+- New `PlanarFillRefusal` variants: `NoCommonPoint`, `MixedConvexity`, `RailsParallel`, `RailsCrossBehind`, `BasePointsCoincide`, `BaseSidesParallel` and `NotCertified` (the pin's `CornerStep` names).
+- `fill.rs`: `SetbackFill.made` is `FillMade::Graph(GraphMade)` or `FillMade::Tangent`. A corner of three or more arc sections and parabola springs, all between planes, takes the graph fill: 2n faces (n setback patches and n interior parts) where the n-sided fill made n. Its rims are 3n edges (one per section, two per spring). `CornerFill.sides` is empty for it, because the fill carries its own springs.
+- `fill.rs` `grown_fill` (the pin's `scale.rs` `certified_scale` path from `make_setback_topology`). When the rule's setbacks give `NotCertified` and nothing is asked at the corner, it grows them to the least certified scale on the thousandths grid from 1 to 2 (`setback::search_scale`). Each setback is capped at `max(chosen, room - r/4)`. The pass trims the rounds at the grown setbacks.
+
+**Not ported (gaps).**
+- An asked setback that is too short is refused `NotCertified` without naming the setback that would build (the pin's `SetbackTooShort` and `ConvexFill` fit).
+- The scale search's probe and rounding-margin shortcut (`Model::run`'s early bounds).
+- The curved graph rows (`curved.rs` `graph_g1_curved`): slice 4c.
+
+**Behaviour change.** Equal-round planar corners make 6 faces where they made 3 (n to 2n). Unequal ones (the 1, 2, 3 box corner) are not certified at the rule's setbacks; they now grow to scale 1.075, the pin's answer, where before the n-sided fill built at the rule's setbacks. No corpus row moved: fillets, blend_replay and booleans all match their count files with no bless.
+
+**Tests.**
+- `scx-num` `qp/tests.rs` (also run on wasm32-wasip1): `rows_keep_their_slots_skips_and_ties`, `infeasible_rows_are_proven_and_an_indefinite_g_refused`, `a_row_is_violated_only_past_its_rounding`, `a_two_row_programme_meets_its_kkt_conditions`, `the_working_set_takes_blocks_of_two_thousand_and_continues`, `mismatched_dimensions_are_refused`.
+- `planar_fill/affine/tests.rs`: `affine_determinants_are_the_moved_nets`, `the_unknowns_at_zero_leave_the_base`.
+- `planar_fill/sector/tests.rs`: `a_bump_is_convex_one_way_only`, `the_scan_finds_every_violated_row`.
+- `planar_fill/graph/tests.rs`: `a_convex_box_corner_is_filled_g1_to_its_rounds_and_faces`, `a_concave_box_corner_is_filled_g1_too`, `the_fill_repeats_bit_for_bit`, `rails_crossing_behind_their_ends_are_refused`, `faces_without_a_common_point_are_refused`. The G1 check samples every seam to 1e-9.
+- `setback_fill.rs`: `the_fill_of_equal_rounds_is_g1_at_every_side` and `the_fill_of_unequal_rounds_is_g1_and_repeats` (renamed from the n-sided tests; the unequal one asserts `NotCertified` at the rule's setbacks, then builds at the grown scale). The scale-search test now expects the unequal corner at grid index 1075.
+- `setback_insert.rs` and `open_corners.rs`: face, side and edge counts updated to the graph fill.
+- No test removed.
+
+**Ledger.** `certify::affine_net`, `net_surface`, `affine_fundamentals(_with)`, `convexity::*`, `graph::*` and `qp::*` are ported. The `scale::*` rows now target `fill::grown_fill`. `FillStats::record_qp_work` maps to `QpWork`. `fill_hole_with` stays partial.
+
+**Other builders' files.** `corner.rs` `room` became `pub(crate)` (blend-corners). `insert.rs` changed in `MadeFill` doc comments only.
+
+**Cost.** case-cost against main: total 1.001; fillets 0.99999, booleans 1.00001, blend_replay 1.004. One case is flagged: `blend.rs::three_rounds_meet_at_a_corner_filled_set_back_or_open#set_back`, 0.59 to 3.53 Ginstr (x5.96). Its unequal corner is not certified at the rule's setbacks and is grown, so it runs the scale search's QP fills.
+
+**Sampled.** None: every fill built is certified (`certified_convex`). **Solidcore bugs.** None.
 ## make-primitives port slice 3 as built (12-05)
 
 The second half of the staged taper (coordinator ruling 12-05): where walls meet below the end of the span and the section goes on, `scx_taper::extrude` builds on in stages from `Offset::past` (slice 2) instead of refusing. This replaces the pin's missing-face fallback, `p2::taper::surface_intersection_method` (ruled surfaces of the untrimmed offsets, intersected and united): ledger row marked replaced, a departure.
