@@ -37317,3 +37317,19 @@ Branch `area-offset-exec2-1`. Pin: `offset_executive::empty_lens` (`lens`, `Offs
 retries: none (diff checked for retry shapes; `Ring::far`'s bound is not a fallback: the decision takes only the exact cases, chosen from the geometry).
 slow-downs: none over 1.2x; the added read on faces that are not lenses costs +0.03 to +0.09% on the ops measured above. case-cost not run: no case-cost corpus (fillets, blend_replay, booleans) calls scx_offset.
 sampled: none. solidcore bugs: none.
+
+## offset-exec2 slice 2 as built (12-05): a torus band notched at its seam needs no seam turn (`shell_seams::placement_with`)
+
+Branch `area-offset-exec2-2` (on slice 1). Pin: `shell_seams::placement_with`, its `Clearance::TorusRims` branch (commit 378c8af9b6, case `shell/25115-shell-half-torus-notched-at-its-seam`): before shelling, the pin turns a torus band's meridian seam to the middle of the widest gap clear of the rim's features, and keeps the new chart distinct from another band's on the same torus (`torus_chart_in_use`), so it can restore each seam after the offset.
+
+**Decision: not needed.** scx's shell has no chart to restore and no seam the offset must keep clear of on a torus. Probe and test: the half torus (R 500, r 0.5) with the r 0.06 notch on its outer rim, shelled 0.05 inward open at the annulus, builds 234.403420788662 with the notch on the seam (`a = 0`) and turned off it (`a = 1`), against the case's analytic 234.40342078866186 (enclosure [234.40342077459, 234.40342080273]), checker Solid. The row's Holes and Features clearances were already `scx_brep::seam::seam_room`; the row moves partial -> ported.
+
+| pin | scx |
+|---|---|
+| `shell_seams::placement_with` (`Clearance::TorusRims`) | not needed: scx's shell builds the case with no seam turn |
+
+**Tests** (`crates/scx-offset/tests/shell_seam.rs`): `a_half_torus_notched_at_its_seam_shells_open` (the pin case's body built from makers, both notch angles, volume within the case's 2.5e-7, checker Solid). Pin test `kernel_cases::a_notched_torus_band_leaves_another_bands_seam_in_place`: not portable (it checks the pin's chart placement and `turn_seam`, which scx does not have). The case itself is not in scx's synced pin cases (sync-pin-cases copies only boolean, split and fillet cases). Nothing removed.
+
+Checks: test and ledger only; `cargo clippy -p scx-offset --all-targets -- -D warnings` and `cargo fmt --check` pass; CI not run (no kernel code changed).
+retries: none. slow-downs: none; not measured: test-only, no kernel code changed.
+sampled: none. solidcore bugs: none.
