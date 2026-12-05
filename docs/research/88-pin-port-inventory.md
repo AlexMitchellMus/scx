@@ -24755,6 +24755,55 @@ Before, no edge off its face past the zone was fitted: each was refused before t
 - `PastPatch` ran 12 extra gap searches, one per off edge on a face whose 5 % continuation
   did not put its edges on. Before, that case did no work and was refused by the givens.
 - The pin's bound checks (159 in the first build) are gone with the departure: no work.
+
+## io port slice 17 as built (the horn torus as the pin reads it)
+
+The pin reads a `TOROIDAL_SURFACE` whose radii are not ring radii (`major > minor` fails)
+through `torus_revolved`: its tube circle revolved, the part the face uses. Its touch test
+for a horn is the radii being equal (`conic_side_arc`, `tube`), never worked from the circle's
+centre. scx refused every such torus as `SelfIntersecting` and read the horn only from
+`DEGENERATE_TOROIDAL_SURFACE` (SP9).
+
+1. **Equal radii read as the horn.** `geom::surface` reads a `TOROIDAL_SURFACE` whose two radii
+   are equal as `Torus::horn` (its pole at the centre, exactly), as it reads the degenerate
+   form. It is the same surface, and the exact kind rather than the pin's revolved NURBS form.
+2. **A face round the horn's pole gets its seam to the pole.** `seam_to_pole` (the pin's
+   `pole_seam`) took spheres, cones and NURBS only. It now takes a horn torus too, with the
+   pole's copy next on the face's side across the `v` period (a torus is closed round `v`).
+   A ring torus has no pole and still returns before any work.
+3. **Owed: the spindle.** A spindle torus (minor above major) or another degenerate torus's
+   part stays refused `SelfIntersecting`. It waits on PF1067, an `scx_surface` constructor for
+   the apple or lemon part as a revolution of its tube arc. The STEP call is wired here when
+   that lands. The pin's `spindle_torus_band` and
+   `a_spindle_torus_a_hair_from_a_horn_ends_its_form_where_its_tube_crosses_the_axis` port
+   with it.
+
+Tests:
+- Added `tp_step` `a_horn_torus_face_to_its_pole_is_the_spike_under_its_quarter_arc`. It ports
+  the pin's `a_horn_torus_face_to_its_pole_has_a_form_that_ends_on_the_pole`: the same six
+  frames, out to 1e6 from the origin, and both STEP forms. Each case is built with no findings,
+  and its volume is `pi r^3 (5/3 - pi/2)` to 1e-5, as in the pin. Truth: the disk's cylinder
+  less the tube's quarter, revolved (Pappus).
+- Renamed `tp_step` `a_full_horn_torus_written_as_a_plain_toroidal_surface_is_refused` to
+  `..._reads_as_the_horn`. The plain form's full horn now has the degenerate form's outcome
+  (both wait on the pole split; the full-horn tests stay ignored), not `step_bad_geometry`.
+  The pin reads it.
+- Renamed `geom_truth` `a_horn_or_spindle_torus_is_refused_and_only_a_near_sphere_is_recognised`
+  to `a_spindle_torus_is_refused_a_horn_read_and_only_a_near_sphere_is_recognised`. The case
+  with both radii 1.3 is now the horn, with no deviation. The spindles stay refused (PF1067).
+
+Removed: none. The renames are on purpose: each old name stated the old behaviour.
+
+Mapping: pin `swept::torus_revolved` and `swept::conic_side_arc` -> `scx_step::geom::surface`
+(partial: the horn is read; the spindle is owed to PF1067; both rows were marked ported
+before, wrongly). Pin `seams::Assembly::pole_seam` -> `seam_to_pole` (still partial: the
+horn pole is added, and the `Revolved` kind waits on PF1067).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+**Cost.** The horn read is one comparison of the two radii per torus read. `seam_to_pole`
+takes a horn torus face where it used to return; a ring torus returns at the same guard, so
+it does no added work. The spike reads build where they were refused before.
 ## nurbs port slice 16 as built
 
 Parity fix for slice 14's averaging finding (coordinator 12-05: a different knot vector is a
