@@ -321,7 +321,13 @@ pub(crate) fn extend_resolved(
             Ok(done)
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
-            let done = gated(&pre.body, asks, cx)?;
+            // The planes that landed are gone; the rest move on.
+            let rest: Vec<(FaceId, Length)> = asks
+                .iter()
+                .copied()
+                .filter(|&(f, _)| pre.body.face(f).is_some())
+                .collect();
+            let done = gated(&pre.body, &rest, cx)?;
             let work = pre.report.work.saturating_add(done.report.work);
             let changes = pre.changes.then(done.changes, &done.body, |o| o);
             Ok(Done::new(done.body, changes, Report::empty(work)))
