@@ -34154,3 +34154,17 @@ Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledg
   - `seam_edge`, `band_seam` and `add_seams` notes: partial only for the Revolved kind (slice 7). `complete_slits`, `meridian_slit` and `torus_slit` notes updated for rational arcs.
 - **Tests.** New in tp_step: `a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface`. It covers an arc round a ring torus's tube, one round its top, and part of a sphere's meridian, each with both senses. Volume within 1e-9, no findings. Removed: none.
 - Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none.
+
+## ssi2 port slice 2 as built (12-05): a touch's foot on the field side is checked (queue item 2)
+
+**Was.** `field::touches` answered a touch where the field proves it, the deepest point on the net side, once that point's foot on the field side was inside the field side's extent. The foot's distance went unchecked. Against an analytic form the zero set is the surface, so the distance is the touch's depth. A fitted form's zero set holds the patch but runs on past its sides. So a touch on that continuation, past a side yet inside the patch's box (not screened), was answered at a point as far from the patch as the continuation runs. A curve had the same gap, closed in "ssi port slice 16 as built".
+
+**Built.** The touch is refused unless its foot lies within the coincidence (`tol`) of the field side, the same bar a seam loop's touch already met (`p.inside && p.residual <= tol`). In the Sampled ladder a refusal of `algebraic::trace` hands the pair to the next step. A touch answered against an analytic form is within the coincidence of both surfaces by its proof, so nothing else changes.
+
+**Corpus and cost.** The ssi corpus with SCX_SSI_SAMPLED: pass 88 of 113 both before and after (refused 13, failed 12, bad cert 0). No corpus touch lies off its fitted patch. case-cost e90766e2 vs ba1ab406: 980 cases, ratio 1.000, no status change. The cost is one comparison per touch.
+
+**Tests.** `general::tests::algebraic::a_touch_against_a_fitted_form_lies_on_both_patches`. A paraboloid Bezier patch, degrees (4, 2), has a side that bulges 0.002 past the origin. The bowl `z = -(x^2 + y^2)/2` touches the paraboloid's fitted form at the origin. Before, `algebraic::trace` answered a touch at the origin, 0.002 from the patch. The test failed there, as checked. Now every touch lies within 4e-5 of both patches, inside each extent. None removed.
+
+**Not covered.** The surfaces are 4e-6 apart at the bulge, so a touch there is within the tolerance. The fitted step now refuses rather than move the touch onto the patch's side. Answering it on the side would be a rim-touch claim, which is left (test-gaps).
+
+sampled: FittedForm (137), no new site. solidcore bugs: none.
