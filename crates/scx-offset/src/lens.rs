@@ -37,6 +37,14 @@
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
+//! **A lens on a sphere or a cylinder** (research 88 "offset-exec2 slice 1 as built"), its
+//! material inside: the same event, with "below the moved plane" read as "within the moved
+//! radius of the centre or axis" ([`round_lens`]). The meet must be a circle (a plane and a
+//! cylinder or cone across its axis, or a sphere), whose greatest distance from a centre, or
+//! from an axis along or square to its normal, is closed form ([`Ring::far`]); for a cylinder
+//! of radius 10 and height 20 whose top rim is cut by the cylinder of radius 100 about the
+//! axis along `y` through `(56.2, 0, -56.2)`, all moved in by `d`, empty from `d ≈ 2.341`.
+//!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
 //! here: the passes squeeze it out with every face closing beside it, where deleting it alone
@@ -52,7 +60,8 @@
 //! offset cut by `P'`'s side; that cut takes nothing when the whole offset lies on `P'`'s
 //! inner side, which is checked ([`Lens::inside`]: every face's extent along `n`, planes,
 //! cylinders and cones by their edges, a sphere by its ball, a NURBS face by its net, at most
-//! `P'`'s height). A deletion refused, or an offset not shown inside, is
+//! `P'`'s height; for a round lens every face's distance from the centre or axis, read the
+//! same way, at most the moved radius). A deletion refused, or an offset not shown inside, is
 //! [`OffsetUnsupported::TopologyChanges`] naming the lens.
 //!
 //! The pin decides the event from its edges' trims (neither curve reaches the third offset at
@@ -60,17 +69,19 @@
 //! mated before the offset, the event decided from the closed-form meet and proved on the
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
-//! up-front test takes. Not built: a lens or strip on a curved face, a concave one (a notch's
-//! ceiling), other neighbour pairs, and a collapsed face of other shapes.
+//! up-front test takes. Not built: a lens on a cone, a torus or a NURBS face, or on a sphere
+//! or cylinder with its material outside; a strip on a curved face; a concave lens (a notch's
+//! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
+//! pairs; and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Face, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
 use scx_num::budget::Budget;
-use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -79,7 +90,7 @@ use scx_surface::Surface;
 
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
-use crate::thin::outward_plane;
+use crate::thin::{net_hull, outward_plane};
 
 /// `face`'s two neighbours where it is a lens (module docs; its convexity is read by
 /// [`convex`]).
@@ -162,6 +173,49 @@ fn out_sign(face: Face<'_>) -> f64 {
 ///   `r' = √(R'² - e²)` for the moved radius `R'` and the centre's distance `e` from the
 ///   plane.
 fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) -> Option<f64> {
+    let Moved { m, level, round } = moved(body, pair, asks)?;
+    let tol = body.resolution().xsect().mm();
+    match round {
+        Round::Axial { o, z, a, k } => section_top(n, m, level, (o, z), (a, k), tol),
+        Round::Ball { o, big } => {
+            let e = level - m.dot(o.to_vec());
+            let r2 = big * big - e * e;
+            if r2 <= 0.0 {
+                return None;
+            }
+            let r = r2.sqrt();
+            if r <= tol {
+                return None;
+            }
+            // A circle about the centre's foot `c`: `n·c + r |n - (n·m)m|`.
+            Some(n.dot(o.to_vec()) + n.dot(m) * e + r * (n - m * n.dot(m)).length())
+        }
+    }
+}
+
+/// A lens's plane and round neighbours moved by `asks` ([`moved`]).
+struct Moved {
+    /// The plane's outward normal.
+    m: Vec3,
+    /// The moved plane's level along `m`.
+    level: f64,
+    /// The moved round neighbour.
+    round: Round,
+}
+
+/// A round neighbour moved.
+#[derive(Clone, Copy)]
+enum Round {
+    /// A cylinder (`k = 0`) or cone about the axis `z` through `o`, of radius `a + k w` at
+    /// height `w` along it.
+    Axial { o: Point3, z: Vec3, a: f64, k: f64 },
+    /// A sphere about `o` of radius `big`.
+    Ball { o: Point3, big: f64 },
+}
+
+/// The pair's plane and round neighbour moved by `asks` (see [`meet_top`]); `None` for other
+/// pairs, a cylinder along the plane, or a sphere moved to its centre.
+fn moved(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Moved> {
     let faces = pair.map(|f| body.face(f));
     let [Some(x), Some(y)] = faces else {
         return None;
@@ -175,19 +229,21 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
     let level = m.dot(o2.to_vec()) + asked(asks, plane.id());
     let tol = body.resolution().xsect().mm();
     let moved = asked(asks, round.id());
-    let sign = |s: Sense| if s == Sense::Forward { 1.0 } else { -1.0 };
-    let section =
-        |o: Point3, z: Vec3, a: f64, k: f64| section_top(n, m, level, (o, z), (a, k), tol);
-    match round.surface() {
+    let round = match round.surface() {
         Surface::Cylinder(c) => {
             // The way out: the natural normal (away from the axis when forward) turned out
             // of the material.
-            let r = c.radius().mm() + sign(c.sense()) * out_sign(round) * moved;
+            let r = c.radius().mm() + c.sense().sign() * out_sign(round) * moved;
             let z = c.frame().z().as_vec();
             if m.is_perpendicular_to(z, EFF_ZERO_RAD) {
                 return None;
             }
-            section(c.frame().origin(), z, r, 0.0)
+            Round::Axial {
+                o: c.frame().origin(),
+                z,
+                a: r,
+                k: 0.0,
+            }
         }
         Surface::Cone(c) => {
             let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
@@ -205,25 +261,52 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
             let natural = c.normal(Point2::new(0.0, v))?.as_vec();
             let away = natural.dot(radial).signum() * out_sign(round);
             let grow = away * moved * (1.0 + k * k).sqrt();
-            section(o, z, rho0 - k * w0 + grow, k)
+            Round::Axial {
+                o,
+                z,
+                a: rho0 - k * w0 + grow,
+                k,
+            }
         }
         Surface::Sphere(sp) => {
-            let o = sp.frame().origin();
-            let big = sp.radius().mm() + sign(sp.sense()) * out_sign(round) * moved;
+            let big = sp.radius().mm() + sp.sense().sign() * out_sign(round) * moved;
+            if big <= tol {
+                return None;
+            }
+            Round::Ball {
+                o: sp.frame().origin(),
+                big,
+            }
+        }
+        _ => return None,
+    };
+    Some(Moved { m, level, round })
+}
+
+/// The moved neighbours' meet `C' = N1' ∩ N2'` where it is a circle (a cylinder or cone
+/// across its axis, or a sphere, and a plane): its centre, the plane's normal and its radius,
+/// above the resolution. `None` otherwise.
+fn meet_circle(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Ring> {
+    let Moved { m, level, round } = moved(body, pair, asks)?;
+    let tol = body.resolution().xsect().mm();
+    let (c, r) = match round {
+        Round::Axial { o, z, a, k } => {
+            if !m.is_parallel_to(z, EFF_ZERO_RAD) {
+                return None;
+            }
+            let w = (level - m.dot(o.to_vec())) / m.dot(z);
+            (o + z * w, a + k * w)
+        }
+        Round::Ball { o, big } => {
             let e = level - m.dot(o.to_vec());
             let r2 = big * big - e * e;
-            if big <= tol || r2 <= 0.0 {
+            if r2 <= 0.0 {
                 return None;
             }
-            let r = r2.sqrt();
-            if r <= tol {
-                return None;
-            }
-            // A circle about the centre's foot `c`: `n·c + r |n - (n·m)m|`.
-            Some(n.dot(o.to_vec()) + n.dot(m) * e + r * (n - m * n.dot(m)).length())
+            (o + m * e, r2.sqrt())
         }
-        _ => None,
-    }
+    };
+    (r > tol).then_some(Ring { c, m, r })
 }
 
 /// The greatest height along `n` of the section of the round surface of radius `a + k w` at
@@ -337,7 +420,8 @@ fn line_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
 
 /// The body with its lens deleted, where `body` has a lens whose offset by `asks` is empty
 /// (module docs): its moved neighbours' meet lies wholly below its moved plane, by
-/// [`meet_top`]. `None` where there is no such lens.
+/// [`meet_top`], or within its moved sphere or cylinder, by [`round_lens`]. `None` where
+/// there is no such lens.
 ///
 /// # Errors
 ///
@@ -356,27 +440,13 @@ pub(crate) fn empty(
         if crate::passes::closes(body, asks, f.id()) {
             return None;
         }
-        let (o, n) = outward_plane(f)?;
-        let level = n.dot(o.to_vec());
-        let height = level + asked(asks, f.id());
-        // The neighbours' meet cut off by the face, and below the face's moved plane once
-        // moved (within the resolution: a face moved to a line goes too, the pin's
-        // `empty::collapsed`).
-        let gone = |before: Option<f64>, after: Option<f64>| {
-            before.is_some_and(|t| t > level + tol) && after.is_some_and(|t| t <= height + tol)
-        };
-        let empty = if let Some(pair) = lens_of(f) {
-            gone(meet_top(body, pair, &[], n), meet_top(body, pair, asks, n))
-        } else if let Some(pairs) = strip_of(f) {
-            pairs
-                .into_iter()
-                .any(|pair| gone(line_top(body, pair, &[], n), line_top(body, pair, asks, n)))
-        } else {
-            false
-        };
-        (empty && convex(body, f, cx)).then_some((f.id(), n, height))
+        let side = match outward_plane(f) {
+            Some((o, n)) => plane_lens(body, f, asks, (o, n), tol),
+            None => round_lens(body, f, asks, tol),
+        }?;
+        convex(body, f, cx).then_some((f.id(), side))
     });
-    let Some((lens, n, height)) = found else {
+    let Some((lens, side)) = found else {
         return Ok(None);
     };
     let cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
@@ -387,9 +457,192 @@ pub(crate) fn empty(
     Ok(Some(Lens {
         cut,
         face: lens,
-        n,
-        height,
+        side,
     }))
+}
+
+/// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`
+/// is a lens or a strip whose offset is empty: its neighbours' meet cut off by the face, and
+/// below the face's moved plane once moved (within the resolution: a face moved to a line
+/// goes too, the pin's `empty::collapsed`).
+fn plane_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    (o, n): (Point3, Vec3),
+    tol: f64,
+) -> Option<Side> {
+    let level = n.dot(o.to_vec());
+    let height = level + asked(asks, f.id());
+    let gone = |before: Option<f64>, after: Option<f64>| {
+        before.is_some_and(|t| t > level + tol) && after.is_some_and(|t| t <= height + tol)
+    };
+    let empty = if let Some(pair) = lens_of(f) {
+        gone(meet_top(body, pair, &[], n), meet_top(body, pair, asks, n))
+    } else if let Some(pairs) = strip_of(f) {
+        pairs
+            .into_iter()
+            .any(|pair| gone(line_top(body, pair, &[], n), line_top(body, pair, asks, n)))
+    } else {
+        false
+    };
+    empty.then_some(Side::Plane { n, height })
+}
+
+/// The side of the lens `f` on a sphere or a cylinder with its material inside, moved by
+/// `asks`, where its offset is empty: its neighbours' meet is a circle ([`meet_circle`])
+/// reaching farther than the face's radius from its centre or axis, and within the moved
+/// radius once moved (within the resolution), each read in closed form ([`Ring::far`]).
+/// `None` for other faces, and where the circle's reach is only bounded.
+fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> Option<Side> {
+    let (about, radius) = match f.surface() {
+        Surface::Sphere(s) => (About::Point(s.frame().origin()), s.radius().mm()),
+        Surface::Cylinder(c) => (
+            About::Line(c.frame().origin(), c.frame().z().as_vec()),
+            c.radius().mm(),
+        ),
+        _ => return None,
+    };
+    // The outward normal points away from the centre or axis: the material is inside.
+    let away = match f.surface() {
+        Surface::Sphere(s) => s.sense().sign(),
+        Surface::Cylinder(c) => c.sense().sign(),
+        _ => return None,
+    } * out_sign(f);
+    let moved = radius + asked(asks, f.id());
+    if away <= 0.0 || moved <= tol {
+        return None;
+    }
+    let pair = lens_of(f)?;
+    let (before, true) = meet_circle(body, pair, &[])?.far(about) else {
+        return None;
+    };
+    let (after, true) = meet_circle(body, pair, asks)?.far(about) else {
+        return None;
+    };
+    (before > radius + tol && after <= moved + tol).then_some(Side::Round {
+        about,
+        radius: moved,
+    })
+}
+
+/// A centre or an axis (a point and a unit direction) that a round lens's surface is about.
+#[derive(Clone, Copy, Debug)]
+enum About {
+    Point(Point3),
+    Line(Point3, Vec3),
+}
+
+impl About {
+    /// The distance of `p` from it.
+    fn from(self, p: Point3) -> f64 {
+        match self {
+            About::Point(o) => (p - o).length(),
+            About::Line(q, w) => {
+                let v = p - q;
+                (v - w * w.dot(v)).length()
+            }
+        }
+    }
+}
+
+/// A circle: its centre `c`, unit normal `m` and radius `r`.
+#[derive(Clone, Copy, Debug)]
+struct Ring {
+    c: Point3,
+    m: Vec3,
+    r: f64,
+}
+
+impl Ring {
+    /// The greatest distance of the whole circle from `about`, and whether it is exact: for a
+    /// centre `o`, `√(h² + (ρ + r)²)` with `h` and `ρ` the parts of `c - o` along and across
+    /// `m`; for an axis along `m`, `|(c - q)⊥| + r`; for an axis `w` square to `m`,
+    /// `√((|v·e| + r)² + (v·m)²)` for `v = c - q` and `e = m × w`. For any other axis an
+    /// upper bound: the distance squared is the sum of the squares along `a = w × m` (unit)
+    /// and `b = w × a`, each at most `(|v·u| + r |u⊥m|)²`.
+    fn far(self, about: About) -> (f64, bool) {
+        let Ring { c, m, r } = self;
+        match about {
+            About::Point(o) => {
+                let v = c - o;
+                let h = v.dot(m);
+                let rho = (v - m * h).length();
+                ((h * h + (rho + r) * (rho + r)).sqrt(), true)
+            }
+            About::Line(q, w) => {
+                let v = c - q;
+                if w.is_parallel_to(m, EFF_ZERO_RAD) {
+                    return ((v - w * w.dot(v)).length() + r, true);
+                }
+                let Some(a) = w.cross(m).normalized().map(scx_num::math::UnitVec3::as_vec) else {
+                    return ((v - w * w.dot(v)).length() + r, true);
+                };
+                if w.is_perpendicular_to(m, EFF_ZERO_RAD) {
+                    let across = v.dot(a).abs() + r;
+                    let along = v.dot(m);
+                    return ((across * across + along * along).sqrt(), true);
+                }
+                let b = w.cross(a);
+                let part = |u: Vec3| {
+                    let um = u.dot(m);
+                    let t = v.dot(u).abs() + r * (1.0 - um * um).max(0.0).sqrt();
+                    t * t
+                };
+                ((part(a) + part(b)).sqrt(), false)
+            }
+        }
+    }
+}
+
+/// The greatest distance from `about` of any point of `face`, bounded from above; `None`
+/// where the face or one of its edges is of a kind not read. A plane, cylinder or cone face
+/// is read on its edges (the distance squared from a point or a line is convex along each
+/// straight line, so it is greatest on the boundary of a plane face and at a ruling's ends
+/// on a cylinder or cone), a circle edge as its whole circle ([`Ring::far`]); a sphere face
+/// by its ball; a NURBS face by its net's hull.
+fn far(face: Face<'_>, about: About) -> Option<f64> {
+    let mut most = 0.0_f64;
+    match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
+            for e in face.uses().map(scx_brep::Use::edge) {
+                let reach = match e.shape() {
+                    EdgeShape::Collapsed => about.from(e.start().point()),
+                    EdgeShape::Curve { curve, .. } => match curve {
+                        Curve::Line(_) => about
+                            .from(e.start().point())
+                            .max(about.from(e.end().point())),
+                        Curve::Circle(c) => {
+                            Ring {
+                                c: c.frame().origin(),
+                                m: c.frame().z().as_vec(),
+                                r: c.radius().mm(),
+                            }
+                            .far(about)
+                            .0
+                        }
+                        _ => return None,
+                    },
+                };
+                most = most.max(reach);
+            }
+        }
+        Surface::Sphere(s) => most = about.from(s.frame().origin()) + s.radius().mm(),
+        Surface::Nurbs(s) => {
+            let positive = s
+                .weights()
+                .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
+            if !positive {
+                return None;
+            }
+            let uv = face.uv_box()?.intersect(s.domain())?;
+            for p in net_hull(s, uv, 1)? {
+                most = most.max(about.from(p));
+            }
+        }
+        _ => return None,
+    }
+    Some(most)
 }
 
 /// The refusal for a lens whose offset is not shown empty.
@@ -397,20 +650,27 @@ fn refused(lens: FaceId) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces: vec![lens] })
 }
 
+/// Where an empty lens's moved surface bounds the offset.
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    /// A plane: its outward normal `n` and its moved height along it.
+    Plane { n: Vec3, height: f64 },
+    /// A sphere or cylinder with its material inside: within `radius` of `about`.
+    Round { about: About, radius: f64 },
+}
+
 /// An empty lens deleted ([`empty`]).
 pub(crate) struct Lens {
     /// The body without it.
     pub(crate) cut: Done<Deleted>,
     face: FaceId,
-    /// Its outward normal.
-    n: Vec3,
-    /// Its moved plane's height along `n`.
-    height: f64,
+    /// Its moved surface's side.
+    side: Side,
 }
 
 impl Lens {
     /// Checks that the offset `done` of the body without the lens lies on the inner side of
-    /// the lens's moved plane, so the lens's offset cuts nothing from it.
+    /// the lens's moved surface, so the lens's offset cuts nothing from it.
     ///
     /// # Errors
     ///
@@ -418,10 +678,11 @@ impl Lens {
     /// inside.
     pub(crate) fn inside(&self, done: &Brep) -> Result<(), OffsetError> {
         let tol = done.resolution().xsect().mm();
-        if done
-            .faces()
-            .all(|f| extent(f, self.n).is_some_and(|(_, hi)| hi <= self.height + tol))
-        {
+        let within = |f: Face<'_>| match self.side {
+            Side::Plane { n, height } => extent(f, n).is_some_and(|(_, hi)| hi <= height + tol),
+            Side::Round { about, radius } => far(f, about).is_some_and(|r| r <= radius + tol),
+        };
+        if done.faces().all(within) {
             Ok(())
         } else {
             Err(refused(self.face))
