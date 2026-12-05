@@ -37653,3 +37653,25 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
 - retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
+
+
+## offset-exec3 (second run) port slice 1 as built (12-05): apex caps on the drop and thin shell routes
+
+Branch `area-offset-exec3-1`. Pin: `p2::OffsetExecutive::do_extended_offset`, its vertex-cap loop (WR-531), which runs after the collapsed-face mating (WR-346), so the pin caps a cone's apex whatever else the offset drops.
+
+**The gap.** offset-exec1 slice 1 called `scx_offset::apex::capped` on the shell's direct and Boolean routes and on `offset_sheet`. The routes that offset a reduced source did not cap: `drop::hollow_dropped` (rounds the wall passes, deleted from the cavity's source) and `thin::shell_without_pins` (pins thinner than the wall, left solid). A drilled tip on those bodies came out as the moved cone's sharp tip, a wrong cavity. Probe on main: `offset_drop`'s boss drilled 3 deep from below at (8, 8), shelled closed by 2, built the sharp tip (the pin builds 7024.266434555, the closed form with the ball); the WR-531 block with a pin r 1.5 h 5 on its top, open at x = 0, built 10643.453027 (truth 10643.253635).
+
+**Built.** Both routes run `apex::capped` on their source's offset before the Boolean, `Join::Extend` as there is no other join on these routes. A cap refused is the shell's refusal on the drop route as before (`wall`); on the thin route it is returned as the shell's refusal too (the route is the shell's once its offset is made), not folded into the route's "declined" `None`.
+- `consumed::shell_without_consumed` is left as is: its certificate admits only plane faces outside the protrusion, so no cone apex reaches its source. The pin refuses the drilled flange too (`Collapses`, radius 1), as scx does (`WallTooThin`).
+- The pin refuses the thin-pin body (`Collapses` of the pin, radius 1.5); scx's thin route is research 80 `OF8`; the cap there is the truth (the ball is the offset of the point).
+
+| pin | scx |
+|---|---|
+| `p2::do_extended_offset` (vertex caps on every route) | ported for the drop and thin routes (`drop.rs`, `thin.rs` call `apex::capped`); consumed unreachable (planes only); the row stays partial |
+
+**Tests** (`crates/scx-offset/tests/shell_drilled_tip.rs`, added): `a_drilled_boss_whose_rim_round_the_wall_passes_caps_the_tip` (drop: closed form 7024.266434554535, the pin's 7024.266434555; one sphere r 2 about the tip; checker Solid; fails on main), `a_drilled_block_with_a_thin_pin_caps_the_tip` (thin: WR-531 open-x0 truth plus the pin, 10643.253634513; fails on main with the sharp tip). The drill helper split out of `drilled()` (`drill`, `drill_up`); nothing removed.
+
+**Cost** (op alone, instructions:u, best of 3, one pinned core): boss without a drill (drop, no apex) 95.060M -> 95.061M (noise); drilled boss 98.111M (sharp, wrong) -> 103.451M (1.054x; the pin's op 6906.07M, scx 0.015x the pin); thin-pin block 8.104M (sharp, wrong) -> 13.138M (1.62x main; the pin refuses). case-cost not run: its corpora (fillets, blend_replay, booleans) do not run the shell.
+
+retries: none (the thin route's existing `kept` fold is not extended: a cap refusal is returned, not declined). slow-downs: drilled boss 1.054x and thin-pin block 1.62x main at op level, both from the added cap (one `split_faces` and one draft per apex, already PF1232/SD9); no corpus case. sampled: none. solidcore bugs: none.
+

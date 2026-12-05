@@ -165,6 +165,10 @@ pub(crate) fn hollow_dropped(
         .collect();
     let other =
         offset_faces_by(&source, &asks, Join::Extend, cx).map_err(|e| wall(e, thickness))?;
+    // The source's cone apexes take the ball about them, as on the shell's direct route (the
+    // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
+    let other = crate::apex::capped(&source, &asks, Join::Extend, other, cx)
+        .map_err(|e| wall(e, thickness))?;
     let work = other.report.work.saturating_add(deleted);
     by_boolean(body, &other, opened, thickness.mm(), work, cx)
 }
