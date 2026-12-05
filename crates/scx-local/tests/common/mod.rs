@@ -1,6 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Bodies and measures the tests share.
-#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
@@ -139,4 +144,62 @@ pub fn edge_through(b: &Brep, p: [f64; 3]) -> scx_brep::EdgeId {
         })
         .unwrap_or_else(|| panic!("no edge through {p:?}"))
         .id()
+}
+
+/// A plate (radius 8, z -2..0) and a ball (radius 3 about z = 1) joined by a bevel cone from
+/// (4, 0) to the ball's equator (3, 1), turned about z (the pin's `beveled_ball_on_plate`,
+/// `issue_3218_defeature_limits.rs`, #20656), less a cavity ball of radius `r` about `at`
+/// with its poles on `poles` when `cavity` is given; and the bevel's face.
+pub fn beveled_ball_on_plate(cavity: Option<([f64; 3], f64, Vec3)>) -> (Brep, FaceId) {
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let p = Point2::new;
+    let region = Region::new(
+        vec![
+            Segment::line(p(0.0, -2.0), p(8.0, -2.0)),
+            Segment::line(p(8.0, -2.0), p(8.0, 0.0)),
+            Segment::line(p(8.0, 0.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), p(3.0, 1.0)),
+            Segment::arc(p(0.0, 1.0), p(3.0, 1.0), p(0.0, 4.0), Sense::Forward),
+            Segment::line(p(0.0, 4.0), p(0.0, -2.0)),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let scx_make::Wall::Face(cone) = m.faces.walls[0][3] else {
+        panic!("{:?}", m.faces.walls[0][3]);
+    };
+    let Some((at, r, poles)) = cavity else {
+        return (m.body, cone);
+    };
+    let x = if poles.z.abs() > 0.5 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let frame = Frame::new(Point3::new(at[0], at[1], at[2]), poles, x).unwrap();
+    let ball = scx_make::sphere(&frame, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body =
+        with_cx(|cx| scx_boolean::boolean(&m.body, &ball, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    (body, cone)
 }

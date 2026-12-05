@@ -207,7 +207,7 @@ fn chamfered(
 /// between the equal chamfers of 1 and of 0.5 (in each wedge the 1 x 0.5 triangle holds the
 /// 0.5 x 0.5 one and lies in the 1 x 1 one), facing up or down, and the two differ.
 #[test]
-#[ignore = "Open: even the equal chamfer of 1 along this chain stalls in the trace (Plan Trace Stalled on an edge over the rounded rim); the sides are proved by the tests above"]
+#[ignore = "Open: the chain chamfer is refused Rib where the chain passes from the top onto the rim round (the round-over edge's rail leaves the torus across the top's tangent circle); the sides are proved by the tests above"]
 fn a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim() {
     let (b, chain, _) = notched_rounded_rim();
     let v = |d1: f64, d2: f64, up: f64| {
@@ -229,4 +229,74 @@ fn a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim() {
         (unequal[0] - unequal[1]).abs() > 1e-6 * unequal[0],
         "{unequal:?}"
     );
+}
+
+/// The notch's two side edges alone, chamfered or rounded 1: they lie between the same two
+/// faces (the drum and the notch's wall), the ball on the same side of each, so the band check
+/// names no size for the pair (the other's ball through this one's foot is this one's own at
+/// every radius); before, the sections' residue named 0.13. Both build, a solid.
+#[test]
+fn the_notchs_side_edges_alone_build() {
+    let (b, chain, _) = notched_rounded_rim();
+    let sides: Vec<EdgeId> = chain
+        .iter()
+        .copied()
+        .filter(|&e| along(&b, e).iter().all(|p| p.z < 58.0 + 1e-9))
+        .collect();
+    assert_eq!(sides.len(), 2);
+    let before = vol(&b);
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let ask = BlendAsk {
+            edges: sides.clone(),
+            size: size.clone(),
+            section,
+        };
+        let got = with_cx(|cx| blend(&b, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{size:?}: {e:?}"))
+            .done
+            .body;
+        assert!(solid(&got), "{size:?}");
+        assert!(vol(&got) < before, "{size:?}");
+    }
+}
+
+/// Two notches side by side, 1.22 apart round the drum: their facing side edges share the
+/// drum but not their walls (two faces), so the pair is still checked, and blends of 1 are
+/// refused as too large, a size under 1 named.
+#[test]
+fn facing_sides_of_two_notches_are_still_checked() {
+    let c = cylinder(Point3::new(0.0, 0.0, 0.0), 20.0, 60.0);
+    let yc = 391.0_f64.sqrt();
+    let mut b = c;
+    for x in [-3.0, 3.0] {
+        let notch = cylinder(Point3::new(x, yc, 40.0), 2.4, 21.0);
+        b = with_cx(|cx| boolean(&b, &notch, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    }
+    let (x, y) = (0.609_828_582_457_351_2, 19.990_700_565_513_407);
+    let pair = vec![
+        edge_near(&b, Point3::new(-x, y, 50.0)),
+        edge_near(&b, Point3::new(x, y, 50.0)),
+    ];
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let ask = BlendAsk {
+            edges: pair.clone(),
+            size: size.clone(),
+            section,
+        };
+        match with_cx(|cx| blend(&b, &[ask], cx)) {
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                assert!(pair.contains(&edge), "{size:?}: {edge:?}");
+                assert!(fits > 0.0 && fits < 1.0, "{size:?}: {fits}");
+            }
+            other => panic!("{size:?}: {:?}", other.map(|g| vol(&g.done.body))),
+        }
+    }
 }

@@ -463,3 +463,20 @@ fn a_tip_separated_is_the_frustum_it_stood_out_with() {
     assert_eq!(class(&s.stood), Class::Solid);
     assert_eq!(s.filled.faces().len(), 0);
 }
+
+#[test]
+fn a_bevel_separated_is_the_ring_it_stood_out_with() {
+    // The pin's the_bevel_between_a_ball_and_a_plate_leaves_one_sharp_circle (#20656), its
+    // removed feature: the bevel's frustum less the ball's zone between z = 0 and z = 1, its
+    // volume 11 pi / 3 and its area (14 + 7 sqrt 2) pi; nothing was filled.
+    let (b, cone) = common::beveled_ball_on_plate(None);
+    let s = with_cx(|cx| separate(&b, &Feature::extended(vec![cone]), cx)).unwrap();
+    close(vol(&s.base.body), 464.0 * PI / 3.0);
+    close(vol(&s.stood), 11.0 * PI / 3.0);
+    close(
+        common::total_area(&s.stood),
+        (14.0 + 7.0 * 2.0_f64.sqrt()) * PI,
+    );
+    assert_eq!(class(&s.stood), Class::Solid);
+    assert_eq!(s.filled.faces().len(), 0);
+}

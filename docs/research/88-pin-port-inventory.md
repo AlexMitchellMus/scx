@@ -30076,7 +30076,57 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## blend-solver port slice 15 as built (2026-12-05): bands between the same two faces (#24995)
 
+The #24995 notch through a rounded rim was refused as TooLarge 0.13 for any chamfer or
+round along it. The two side edges of the notch lie between the same two faces, the drum and
+the notch's wall, with the ball on the same side of each. For such a pair the other blend's
+ball through this blend's foot is this blend's own ball, so `fit::bands_meet_at`'s gap is
+zero at every station and every radius. In exact arithmetic the pin's halving never finds a
+radius at which they clear, so it names none. scx read the sections' residue and named a size
+from it.
+
+- `fit::bands_meet_at` names no size for such a pair. The test is topological only: the same
+  two faces, the same side of each. It does not read a measured gap.
+- Tests:
+  - `the_notchs_side_edges_alone_build`: the side edges, chamfered or rounded 1, build to a
+    solid.
+  - `facing_sides_of_two_notches_are_still_checked`: two notches 1.22 apart round the drum.
+    Their facing sides share the drum but not their walls, and are still refused as too large
+    (0.627 for the round, 0.665 for the chamfer in its own size).
+- The chain chamfer itself stays ignored. It now stops at `Rib` at the vertex where the chain
+  passes from the top plane onto the rim round. There, the round-over edge's section is
+  solved on the torus beyond its face: the rail should leave the torus across the top's
+  tangent circle onto the top plane, the next link's face.
+- Cost: across the fillet corpus and blend replay, `bands_meet_at` runs 4 times and the
+  skip 0 times.
+
+## fillet-corner port slice 2 as built (12-05): a corner round whose rail runs past its side edge's far vertex (#15767)
+
+**Scope.** The nx1_end.rs rows `rail_passes_side_edge_end`, `edge_clear_of_segment`, `leaves_off_e`, `Cylinder::holds_segment`, `cylinder_of` and `tangent_leaving` (and the cap's use of `turned_back_vertex`). At a corner `v` whose round ends on its end face `P`, the rail on support `S` may cross the line of `S`'s side edge `E` past `E`'s far vertex `W`, at `R`. The pin then ends the rail at `R`, removes `E`, and caps `S` and `P` with the line `R -> W`. scx built that corner as an ordinary end and returned a valid solid of the wrong volume: in `arm_foot_corner` (a corner round under a foot round, ending past the top), the error grows from 3e-9 at r 10.8 to 1.4 at r 20 and 6.1 at r 24.
+
+**Built.** `scx_blend::turned_back` (new):
+- `turned_back` reads the pin's conditions in its order: the round is one size between two planes along a line spine and `E` is a line; `R` (the rail's crossing with `E`'s line) lies past `W` by more than the tolerance (the larger of the body's zone and the round's); every open edge at `W` between `P` and a face other than `S` leaves `E` by more than 45 degrees (`leaves_off_e`, at least one such edge); `P` is a plane, or a cylinder that holds `W..R`; `R` is inside `S`; no edge of `S` comes near the segment.
+- `plan::ready` reads it for an `End(OnEndFace)` corner that is not capped and has no seam. The rail's run ends at `R`, the rib is marched on `P` extended, and the end is `EndAt::Cut(v, P)`. The face carries it (`BlendFace::turned`).
+- `Insert::cap_turned_back` (insert.rs, its own function): `E` leaves `S`'s and `P`'s loops and goes; the cap line `R -> W` (origin `E`) closes `S`'s gap, and the cut and the cap close `P`'s.
+- **Clearance proved for every curve.** Lines are read as the pin reads them. Every other edge of `S` is proved clear of the segment by interval enclosures, halved adaptively (at most 4096 pieces, 52 halvings). An edge at `W` is proved to stay on one side by a second-order Taylor form from each piece's end. An edge not proved clear refuses the end, as the pin's.
+
+**Census (local side-channel counter, removed before commit).** Over the fillets, blend_replay and booleans corpora (980 cases) and scx-blend's tests, the new end fires only in `arm_foot_corner`. A rail running past a side edge whose far vertex has an edge leaving more than 45 degrees off it, without the other conditions, was seen in `stepped_chamfers` (cylinder supports), `ledge`, `bend_ends` and 31 corpus run-past cases (cove and ladder supports). Each of those is checked against the pin and against truth or a closed form and is correct. No corpus row moves.
+
+**Results.** Truth is the block's volume less `5 r^2 (1 - pi/4)` for the corner round. After the change the error is within 1e-6 at every size from r 10.8 to 24.9 (1.1e-12 at 24.5) and at `R` 5e-6 past `W` (-5.6e-12).
+
+**Differences from the pin.**
+- A rail 1e-3 past `W` is refused by the plan (an end overflow onto the foot round), where the pin builds it. The test is ignored and the gap reported.
+- With a slot in the side, scx names fits 12.49 (the closed form is 12.5, less the margin), where the pin names 10.68.
+- With a hole in the side, both refuse.
+
+**Tests.**
+- `arm_foot_corner` (new; committed failing first): the round past the top at r 10.8 to 24.9, the controls short of `W`, `R` within the tolerance of `W`, the hole refused, and the slot refused at r 15 while r 12 builds with the cap.
+- `turned_back` unit tests: the 45 degree split of `leaves_off_e`, and a cylinder holding a segment only within the tolerance.
+
+**Cost.** Case-cost over the fillets, booleans and blend_replay corpora (980 cases): no case over threshold, total ratio 1.000 (4655.6 vs 4655.3 Ginstr). The check runs only at `End(OnEndFace)` corners: a few dot products and, on a hit, one segment test per edge of the support. `arm_foot_corner` is not a corpus case, and on main it built a wrong solid.
+
+Sampled: none. Solidcore bugs: none.
 ## io-2 port slice 1 as built (12-05): control lines that turn back within the allowance are unfolded
 
 **The pin.** `topology::unfold_line`, `unfolded_curve`, `unfolded_surface` and `moved_points` (#19471). An exporter's refinement can leave a spline's control polygon, or a row or column of its net, stepping back on itself by a fraction of the file's uncertainty. The pin's check then refused the body: "Bad NonMonotonic CPts" on the surface, and a cusp on the pcurve made from the curve. The reader moves such steps out before anything is measured. The ledger had these rows as ported or partial under `build_closing_gaps`, but scx had no counterpart: a folded net was read as written, and its face failed `Flaw::Folds` (test 5) in the import check.
@@ -30221,3 +30271,57 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 **Cost.** The four shells were refused before (`NoNormal`), so there is no main figure to compare. Against the pin, whole test (both parts built, four shells, their checks; instructions:u, one pinned core): the pin's `tight_corner_filleted_parts_shell_in_both_directions` 310.6e9; scx's `tight_corner_parts_shell_in_both_directions` 1.06e12 (opt 2 test profile against the pin's release), about 3.4x, over the 1.5x guard. The op alone (scx, part built and not shelled taken off): concave in 167.9e9, out 181.3e9; convex in 361.5e9, out 336.0e9. Where it goes: about 48% is the certified fit of the patches' offsets (`approximate::decide` over `procedural::offset::Source`, the pole factor's `Pole::reduced` in box jets about 10%); about 20% is reading the rounds (`seam_angle`'s cones, slice 5); `Offset::new` about 9%. The fix is a follow-up row (asked of the coordinator). Other cases: `case-cost.sh` on fillets, blend_replay and booleans (below).
 
 **Sampled.** None: the factor is exact algebra on the net, and the fold check's forms are enclosed as before. **Solidcore bugs.** None.
+
+## blend-removal port slice 14 as built
+
+PF1113 (12-05). Deleting the bevel of #20656's ball on a plate, with a cavity ball of radius 0.1 about (3.4, 0, -0.1) whose poles are turned so that its touch on the new top z = 0 falls inside its face, built a body whose void touches the outer skin at one point. That is a non-manifold pinch. The pin refuses it as `PatchIntersectsFace` (#20656, "reject point contacts"). The cause was in `delete::plan`. The cavity's box overlaps the heal's by less than the gate's four-zone `touch`, so the box gate left it to `patch_meets`, and that test certifies only from a face's vertices. Neither pole lies on the plane.
+
+- `delete::ball_meets` (new, called from `patch_meets`): a whole sphere face (each edge collapsed or a seam of the face alone) against a plane, cylinder or sphere carrier. Its gap to the carrier's surface in closed form is `max(|d| - r, r - rho - R)`, where `d` is the carrier's signed distance from the centre, `rho` the centre's distance from the axis or centre, and `R` the carrier's radius. A gap within the tolerance, with the ball's nearest point inside a gap box, is `PatchIntersectsFace`. No new constant.
+- Checker gap found on the way: `scx_check::check` at `Scope::Full` classed the pinched body `Solid` with no finding. `cross.rs` keeps only `Contact::Transversal` curves (about line 450): a tangent point between faces of two shells that share no vertex counts as a contact, not a crossing. `nest.rs` passes over a sample point within coincidence of the other shell. So a void touching the skin at one interior point is never named. Reported to the coordinator for a row.
+
+Pin tests of #20656 (`issue_3218_defeature_limits.rs`):
+- `the_bevel_between_a_ball_and_a_plate_leaves_one_sharp_circle`: ported as `delete::a_bevel_between_a_ball_and_a_plate_deleted_leaves_one_sharp_circle` (no cavity and both buried cavities: volume, area, face count, one plane/sphere edge on x^2 + y^2 = 8). The removed feature is `defeature::a_bevel_separated_is_the_ring_it_stood_out_with` (11 pi / 3, area (14 + 7 sqrt 2) pi). The repeated `do_defeature` is not portable: scx reads its input only.
+- `a_cavity_in_the_removed_bevel_keeps_the_original_body`: z = 0.25 was already covered (`delete::a_cavity_in_the_material_a_removal_takes_off_is_refused_as_enclosed`, now on the shared `common::beveled_ball_on_plate`). z = -0.1 (pole and turned) and z = 0 are ported as `delete::a_cavity_the_bevel_s_closure_touches_or_crosses_is_refused_by_name`. The turned case is the PF1113 one.
+- `the_two_caps_of_a_through_hole_fill_the_plate_separately`: already covered (`delete::a_through_hole_deleted_closes`).
+- Kernel `deleting_a_bevel_keeps_the_ball_and_plate_face_origins`: not portable (the app kernel's record history).
+
+sampled: none. solidcore bugs: none (the pin is right; scx was wrong).
+
+## blend-removal port slice 15 as built
+
+PT1700, PF1112 (12-05, coordinator ruling): the twelve not-ported patch-machinery rows of `blend/feature_executive.rs` are all marked "replaced". In the pin, `do_defeature` builds a patch B-rep per loop (`build_patches`, `build_base_patches`, `build_patch`), joins crossing or failing ones (`closed_patches_cross`, `join_patches`, `piecewise_merge`), trims them (`trim_patches`), makes a patch's inner loop by `manifold_xor`, and copies, stitches and de-rims them into the base (`apply_patches`, `remove_patch_rims`; `open_piece_limit` names why a patch stays open). scx closes each gap piece in place, with one closure over all its loops, written into one draft (`delete::plan`, `close`, `apply`).
+
+| pin fn | scx | proving test |
+|---|---|---|
+| build_patches | defeature::defeature over delete::plan | defeature::two_holes_capped_by_their_planes_both_come_off |
+| build_base_patches | delete::close | delete::a_through_hole_deleted_closes |
+| finish_patches | defeature::separate | defeature::a_bevel_separated_is_the_ring_it_stood_out_with |
+| build_patch | delete::close (Extend closures, capped) | delete::a_chamfer_deleted_meets_at_the_corner_edge |
+| open_piece_limit | delete::collapse (GapDoesNotClose, TangentMeet) | delete::a_box_top_is_refused_as_its_walls_never_meet |
+| apply_patches | delete::apply (patch_meets before it) | delete::a_boss_deleted_gives_the_block_back |
+| remove_patch_rims | delete::apply (no rim made) | delete::a_ring_groove_deleted_fuses_the_shaft_into_one_face |
+| trim_patches | delete::meet_edge | delete::a_chamfer_deleted_meets_at_the_corner_edge |
+| piecewise_merge | delete::apply (one draft) | delete_gaps::two_flats_deleted_give_the_shaft |
+| manifold_xor | delete::apply (loop rewritten) | delete::a_pocket_deleted_closes |
+| closed_patches_cross | delete::ring | delete::a_bevel_between_a_ball_and_a_plate_deleted_leaves_one_sharp_circle |
+| join_patches | delete::ring | the same, delete_gaps::a_shaft_ring_groove_deleted_gives_the_shaft |
+
+PF1112 evidence: the only pin case that reaches the crossing join is #20656's bevel between a ball and a plate (`remove_feature_with_crossing_patches`, `issue_3218_defeature_limits.rs`). The pin builds it, and scx builds it through the ring closure with the same volume, area and faces (slice 14's tests). The non-crossing join (`!base_rebuilt`, several loops) is the ring groove, which `ring` and `ring_fuse` close. Gap noted: TangentMeet has no test (coord test-gaps). Ledger: 12 rows not-ported -> replaced. sampled: none. solidcore bugs: none.
+## blend-session2 port slice 2 as built (12-05): where a fit's bound is (#24997)
+
+**Scope.** The face and point the pin's `FaceFit` (`largest_size_on_its_faces`) and `BandFit` (`creation_bands_meet`) carry, which the app prints with a too-large refusal. scx's `InsertError::TooLarge` named the edge and the size only.
+
+**Built.**
+- `InsertError::TooLarge` gains `site: Option<FitSite>`, with `FitSite { face, at: Option<Point3> }` (exported). Every site makes it by `InsertError::too_large(edge, fits)` (no site) or `too_large_at(edge, fits, site)`, so no site builds the struct by hand.
+- `fit::largest_size_on_its_faces` returns the face and the boundary point where the size is least (the golden-section station), as the pin's `FaceFit`. `faces_fit` names it.
+- `bands_fit`: bands met by the search of radii (`bands_meet_at`) name their shared face and no point, as the pin's `BandFit` there. Chamfer bands on a shared plane name the face and the point where the bands touch: `planar_bands::BandContact` keeps the contact point (`at`) it already checks on the face.
+- No site: the corner fits (`apart_fit`, `corner::too_large`) and the faces taken whole (`taken_whole`, `corners_take`), which the pin's fits do not place either.
+- **Departure.** For planar bands the pin replaces the contact point by `calculate_an_internal_point` of the face, an arbitrary interior point. scx names the contact point, which is on the face (checked as the pin's `sample_off_face`) and is where the bands meet.
+
+**Rows moved.** None: the corpus counts name the refusal, not its site.
+
+**Tests.** `too_large::a_fit_names_the_face_and_point_where_the_bands_meet` (new): on the 30 x 2 x 10 wall, two chamfers 1.5 name the top face at y = 1; two rounds 1.5 name the top face and no point. `fit::tests` (new): one round 3 on that wall, sized by `largest_size_on_its_faces`, fits 2 on the top face at a point of its far edge (y = 0). (scx builds that round by rolling over the far edge, so the refusal path is reached only after a failed trim; no small case reaches it.) Patterns of four tests take `..` for the new field. No tests removed.
+
+**Cost.** No new work: the face and point are values the fits already found. case-cost 4339bfdd to 00057ade (the same code as the tip): total 4652.6 to 4652.8 Ginstr (ratio 1.000), no case over the threshold.
+
+Sampled: none. Solidcore bugs: none.
