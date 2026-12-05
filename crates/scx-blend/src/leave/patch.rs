@@ -166,7 +166,8 @@ pub(super) fn root(
     let Some(station) = soft(lv.station(t.mid(), budget))? else {
         return Err(undecided);
     };
-    Ok(Some(Root { t, station, sweep }))
+    let (point, bound) = lv.reach(t, &station, &sweep)?;
+    Ok(Some(Root { t, point, bound }))
 }
 
 /// `F` and its columns at the point `y`, for Newton: the station's foot and its velocity

@@ -440,4 +440,101 @@ fn bad_equations_are_refused() {
         }),
         Err(PropertyError::Parallel)
     ));
+    for e in [
+        PairEquations::Crossing {
+            view: Vec3::new(f64::NAN, 0.0, 1.0),
+        },
+        PairEquations::Sighted {
+            eye: p(0.0, 0.0, f64::INFINITY),
+            normal: Vec3::new(0.0, 0.0, 1.0),
+        },
+        PairEquations::Sighted {
+            eye: p(0.0, 0.0, 0.0),
+            normal: Vec3::new(0.0, 0.0, 0.0),
+        },
+        PairEquations::Turned {
+            point: p(0.0, 0.0, 0.0),
+            axis: Vec3::new(0.0, 0.0, 0.0),
+        },
+    ] {
+        assert!(matches!(run(e), Err(PropertyError::Parallel)), "{e:?}");
+    }
+}
+
+#[test]
+fn skew_segments_cross_once_in_view() {
+    let a = segment(p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
+    let b = segment(p(1.0, -1.0, 5.0), p(1.0, 1.0, 5.0));
+    let e = PairEquations::Crossing {
+        view: Vec3::new(0.0, 0.0, 3.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    pairs_are(&a, &b, &r, &[[(1.0, 0.0), (1.0, 0.0)]]);
+}
+
+#[test]
+fn a_circle_crosses_a_line_twice_in_view() {
+    // the unit circle 2 above, seen along z over the line y = 1/2: x = ±√3/2
+    let a = segment(p(-2.0, 0.5, 0.0), p(2.0, 0.5, 0.0));
+    let b = circle_at(p(0.0, 0.0, 2.0), 1.0);
+    let e = PairEquations::Crossing {
+        view: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, TAU), e);
+    let x = 0.75f64.sqrt();
+    pairs_are(&a, &b, &r, &[[(x, 0.5), (x, 0.5)], [(-x, 0.5), (-x, 0.5)]]);
+}
+
+#[test]
+fn segments_overlapping_in_view_are_a_stretch() {
+    // the x axis from 0 to 2 and, 3 above, from 1 to 3: they overlap from x = 1 to 2
+    let a = segment(p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0));
+    let b = segment(p(1.0, 0.0, 3.0), p(3.0, 0.0, 3.0));
+    let e = PairEquations::Crossing {
+        view: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    assert_eq!(r.len(), 1, "{r:?}");
+    let z = r[0];
+    let end = z.to.unwrap();
+    assert!(
+        (z.at[0] - 0.5).abs() < 1e-6 && z.at[1].abs() < 1e-6,
+        "{z:?}"
+    );
+    assert!(
+        (end[0] - 1.0).abs() < 1e-6 && (end[1] - 0.5).abs() < 1e-6,
+        "{z:?}"
+    );
+}
+
+#[test]
+fn segments_seen_from_an_eye_meet_on_one_ray() {
+    // from the origin, (x, 1/2, 1) and (1, y, 2) are on one ray where x = 1/2 and y = 1
+    let a = segment(p(-1.0, 0.5, 1.0), p(1.0, 0.5, 1.0));
+    let b = segment(p(1.0, -2.0, 2.0), p(1.0, 2.0, 2.0));
+    let e = PairEquations::Sighted {
+        eye: p(0.0, 0.0, 0.0),
+        normal: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].proved, "{r:?}");
+    assert!(
+        (r[0].at[0] - 0.75).abs() < 1e-9 && (r[0].at[1] - 0.75).abs() < 1e-9,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn segments_turned_together_about_an_axis() {
+    // about the z axis, the x axis from 1 to 3 sweeps radii 1 to 3 at height 0; the
+    // segment over (0, 2) from z = −1 to 1 is at radius 2: they meet at (2, 0, 0) and (0, 2, 0)
+    let a = segment(p(1.0, 0.0, 0.0), p(3.0, 0.0, 0.0));
+    let b = segment(p(0.0, 2.0, -1.0), p(0.0, 2.0, 1.0));
+    let e = PairEquations::Turned {
+        point: p(0.0, 0.0, 4.0),
+        axis: Vec3::new(0.0, 0.0, -2.0),
+    };
+    let r = zeros(&a, ext(0.0, 1.0), &b, ext(0.0, 1.0), e);
+    pairs_are(&a, &b, &r, &[[(2.0, 0.0), (0.0, 2.0)]]);
 }

@@ -26,9 +26,16 @@
 //!   bound's far end. Equal slopes on different surfaces never meet:
 //!   [`NoClosure::NoMeet`](crate::NoClosure::NoMeet).
 //!
-//! A reach asked of a support whose closure is not such a ring (other surfaces, other
-//! closures, a meet outside the gap) is [`DeleteUnsupported::Reach`]: those closures do not
-//! measure their extension yet. A loop drop grows nothing and meets any reach.
+//! **The collapse** (`PT39`, blend-removal 9). Each neighbour of a collapse grows over its
+//! spokes' added parts and the new edge between its runs; its reach bounds the distance of
+//! every point of them from the gap edges it had (a branch and bound on their parameters, each
+//! point's distance the certified foot on those edges). Where a neighbour grows past its
+//! reach, the refusal names every neighbour with a reach, each with an upper bound of its
+//! growth within the intersection tolerance.
+//!
+//! A reach asked of a support whose closure is neither (other surfaces, other closures, a
+//! meet outside the gap) is [`DeleteUnsupported::Reach`]: those closures do not measure their
+//! extension yet. A loop drop grows nothing and meets any reach.
 //!
 //! **Cost.** Nothing when no reach is given; else, per ring with a reach, a few exact signs
 //! and interval operations.
@@ -192,7 +199,7 @@ pub(crate) fn ring(
     rims.sort_by_key(|r| r.face);
     Err(DeleteRefusal::InsufficientReach {
         faces: faces.to_vec(),
-        supports: rims,
+        supports: rims.to_vec(),
     }
     .into())
 }

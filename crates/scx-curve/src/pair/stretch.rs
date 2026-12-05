@@ -39,7 +39,7 @@ use scx_num::vector3d::Point3;
 use super::diff::{self, Dual2, derivs3};
 use super::{
     POLISH_STEPS, PairEquations, PairZero, Seen, Sys, dot, extents, holds_zero, ivl3, meet, pt,
-    square, sub, sum_sq, vc,
+    square, square_pair, sub, sum_sq, vc,
 };
 
 /// A stretch proved in one box.
@@ -90,6 +90,26 @@ impl Sys<'_> {
                     n.mul_ulp(ra.add_ulp(rb)),
                     n.mul_ulp(n).mul_ulp(ra).mul_ulp(a1).mul_ulp(b1),
                 ]
+            }
+            PairEquations::Crossing { view } => {
+                let (u, v) = square_pair(view);
+                [len(ivl3(u)), len(ivl3(v))]
+            }
+            PairEquations::Sighted { eye, normal } => {
+                // a move of B across the ray turns the cross by |A − E| per unit, of A by
+                // |B − E|
+                let (u, v) = square_pair(normal);
+                let e = ivl3(eye - Point3::ORIGIN);
+                let r = len(sub(pt(a.point), e)).add_ulp(len(sub(pt(b.point), e)));
+                [r.mul_ulp(len(ivl3(u))), r.mul_ulp(len(ivl3(v)))]
+            }
+            PairEquations::Turned { point, axis } => {
+                let nv = ivl3(axis);
+                let (n, c) = (len(nv), ivl3(point - Point3::ORIGIN));
+                let off = |p: Point3<Ivl>| len(cross(sub(pt(p), c), nv));
+                let (ra, rb) = (off(a.point), off(b.point));
+                // |N × R|² = |N|² r²: |N|² (r_A + r_B) per unit of r_A − r_B
+                [n, n.mul_ulp(n).mul_ulp(ra.add_ulp(rb))]
             }
         }
     }
