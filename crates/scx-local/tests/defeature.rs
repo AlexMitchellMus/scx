@@ -300,3 +300,66 @@ fn a_feature_cut_by_its_loop_edges_is_the_faces_on_the_seed_s_side() {
     let other = extrude(square(1.0), vec![], 1.0).body;
     assert!(Feature::bounded_by(&other, floor, &edges, Rebuild::Extend).is_err());
 }
+
+/// The pin's square groove (`issue_3218_defeature_limits.rs`): a shaft of radius 5, 20 long,
+/// turned about `z`, with a groove to radius 4 from `z = 8` to `z = 12`; and its three faces.
+fn grooved() -> (Brep, Vec<FaceId>) {
+    let pts = [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 8.0),
+        (4.0, 8.0),
+        (4.0, 12.0),
+        (5.0, 12.0),
+        (5.0, 20.0),
+        (0.0, 20.0),
+    ];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let groove: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            let bx = f.bounding_box().unwrap();
+            bx.min().z > 7.5 && bx.max().z < 12.5
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(groove.len(), 3);
+    (b, groove)
+}
+
+#[test]
+fn a_feature_s_reach_bounds_how_far_its_neighbours_grow() {
+    // The rims are 4 apart: a quarter each way does not close the gap, two each way does.
+    let (b, groove) = grooved();
+    let short = Feature::extended(groove.clone()).within(mm(0.25));
+    let err = run(&b, &[short]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Refused(LocalRefusal::Delete(
+                DeleteRefusal::InsufficientReach { .. }
+            ))
+        ),
+        "{err:?}"
+    );
+    let done = run(&b, &[Feature::extended(groove).within(mm(2.0))]).unwrap();
+    close(vol(&done.body), PI * 25.0 * 20.0);
+}
