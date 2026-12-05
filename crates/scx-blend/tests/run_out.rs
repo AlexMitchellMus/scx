@@ -613,3 +613,84 @@ fn a_smooth_end_of_a_round_wider_than_its_face_goes_to_the_crease_trim() {
     }
     assert_eq!(seen, 1, "one end at the smooth vertex");
 }
+
+/// A plate 10 high whose top edge `y = 0`, `0 <= x <= 10`, runs on collinearly past
+/// `x = 10` into an edge not asked (over a wall leaning in below it), then the top's side
+/// bends into the top along an R3 arc to a concave corner at `(23, 4)`, where a taller block
+/// stands over the top. The top edge's round ends at the smooth vertex `x = 10` with its cap:
+/// the run-on edge keeps the part, so the blend never runs on past the vertex, and nothing
+/// runs into the part behind the corner (the pin's `blend_runs_out_past_vertex` gate on its
+/// run on into the part). Rounds deeper than the corner (r >= 4) were refused as run on into
+/// the part. Every size takes off `(1 - pi/4) r^2` over the edge's 10; the pin builds each,
+/// its volumes to 1e-9 relative.
+#[test]
+fn a_round_capped_at_a_smooth_vertex_does_not_run_on_into_the_part() {
+    let plate = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+            Segment::arc(q(20.0, 3.0), q(20.0, 0.0), q(23.0, 3.0), Sense::Forward),
+            Segment::line(q(23.0, 3.0), q(23.0, 30.0)),
+            Segment::line(q(23.0, 30.0), q(0.0, 30.0)),
+            Segment::line(q(0.0, 30.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        10.0,
+    );
+    let tall = extrude(
+        poly(&[(23.0, 4.0), (23.0, 30.0), (0.0, 30.0), (0.0, 10.9)]),
+        0.0,
+        20.0,
+    );
+    // the wall under the run-on edge leans in, so the edge is no part of the round's
+    let doc = Document::default();
+    let along_x = Frame::new(
+        p(0.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let region = Region::new(
+        poly(&[(0.0, 10.0), (-1.0, -1.0), (2.0, -1.0)]),
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let wedge = made::extrude(&region, &along_x, Span::new(mm(10.0), mm(20.0)), &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&unite(&plate, &tall), &wedge, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let before = vol(&body);
+    assert!(
+        (before - 11_976.276_743_797).abs() <= 1e-9 * before,
+        "{before}"
+    );
+    let e = edge_at(&body, p(5.0, 0.0, 10.0));
+    for (r, pin) in [
+        (2.0, 11_967.692_670_333),
+        (3.0, 11_956.962_578_502),
+        (4.5, 11_932.819_871_885),
+        (5.0, 11_922.626_284_646),
+        (6.0, 11_899.020_082_620),
+    ] {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let got = vol(&twice(&body, &asks));
+        let removed = (1.0 - FRAC_PI_4) * r * r * 10.0;
+        assert!(
+            (before - got - removed).abs() <= 1e-9 * before,
+            "r {r}: {} != {removed}",
+            before - got
+        );
+        assert!(
+            (got - pin).abs() <= 1e-9 * pin,
+            "r {r}: {got} vs the pin's {pin}"
+        );
+    }
+}

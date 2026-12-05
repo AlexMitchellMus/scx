@@ -31,6 +31,9 @@ use scx_surface::Surface;
 /// `MAX_HALVINGS`).
 const MAX_HALVINGS: u32 = 4;
 
+/// Rounding room on a turn, as a fraction of it (the pin's `TURN_ROUNDING`).
+const TURN_ROUNDING: f64 = 1e-9;
+
 /// `x` wrapped into `(-pi, pi]`.
 fn wrap(x: f64) -> f64 {
     x - (x / TAU).round() * TAU
@@ -57,6 +60,11 @@ pub(super) struct Piece {
     pub(super) runs: Option<i8>,
     /// Its parameters on the form, lowest first.
     pub(super) on: [f64; 2],
+    /// The heights along the axis its control points reach (its hull's), lowest first.
+    pub(super) heights: [f64; 2],
+    /// The angles of its ends (the first and last control points, on the curve) in the order
+    /// the loop runs through it.
+    pub(super) ends: [f64; 2],
 }
 
 /// How a monotone piece's angle meets the angle of a seam ([`Perpendicular::meet`]).
@@ -64,8 +72,23 @@ pub(super) struct Piece {
 pub(super) enum Meet {
     /// The piece's angle reaches it at the form's parameter `t`, at `point`.
     At { point: Point3, t: f64 },
-    /// It does not between the piece's ends.
-    Misses,
+    /// It does not between the piece's ends: the end whose angle is nearer, at the form's
+    /// parameter `t`.
+    Nearer { point: Point3, t: f64 },
+}
+
+/// How a Bezier piece of a loop meets the ruling at angle `theta` that a seam would run along
+/// (the pin's `Meets`, [`meets`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Meets {
+    /// Not at all: the ruling's angle is clear of the piece's, padded.
+    Clear,
+    /// At one point, `d` along the ruling from the vertex: `point`, at the form's parameter `t`.
+    Once { d: f64, point: Point3, t: f64 },
+    /// Anywhere over the heights of the piece's hull, or of the hull of the part of it that
+    /// comes within its pad of the ruling's angle, from this far along the ruling (none where
+    /// that hull lies behind the vertex by more than the tolerance).
+    Hull(Option<f64>),
 }
 
 impl Perpendicular {
@@ -102,6 +125,11 @@ impl Perpendicular {
         self.turn.parameter(angle)
     }
 
+    /// `p`'s height along the axis.
+    pub(super) fn height(&self, p: Point3) -> f64 {
+        (p - self.origin).dot(self.x.cross(self.y))
+    }
+
     /// `p`'s angle about the axis.
     pub(super) fn angle(&self, p: Point3) -> f64 {
         let d = p - self.origin;
@@ -118,6 +146,8 @@ impl Perpendicular {
                 pad: 0.0,
                 runs: None,
                 on,
+                heights: [f64::NEG_INFINITY, f64::INFINITY],
+                ends: [0.0, TAU],
             }]
         };
         let Some(form) = form else {
@@ -165,11 +195,22 @@ impl Perpendicular {
                     [v.dot(self.x), v.dot(self.y)]
                 })
                 .collect();
+            let heights = points
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &p| {
+                    let z = self.height(p);
+                    [lo.min(z), hi.max(z)]
+                });
+            let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+                return whole([d.min(), d.max()]);
+            };
             out.push(Piece {
                 arc,
                 pad,
                 runs: angular_sign(&flat),
                 on: [s, t],
+                heights,
+                ends: [self.angle(first), self.angle(last)],
             });
         }
         out
@@ -247,7 +288,17 @@ impl Perpendicular {
         // The wrap is at pi: a piece under half a turn whose offsets differ in sign across it
         // does not reach theta (its angle passes theta + pi instead).
         if off_start.signum() == off_end.signum() || (off_end - off_start).abs() >= PI {
-            return Some(Meet::Misses);
+            return Some(if off_start.abs() <= off_end.abs() {
+                Meet::Nearer {
+                    point: at_start,
+                    t: start,
+                }
+            } else {
+                Meet::Nearer {
+                    point: at_end,
+                    t: end,
+                }
+            });
         }
         let (mut lo, mut hi, mut off_lo) = (start, end, off_start);
         for _ in 0..200 {
@@ -331,6 +382,133 @@ impl Piece {
     pub(super) fn blocked(&self) -> [f64; 2] {
         padded(self.arc, self.pad)
     }
+
+    /// The piece run the other way along its loop (a use against its edge).
+    pub(super) fn reversed(self) -> Self {
+        let [a, b] = self.ends;
+        Self {
+            runs: self.runs.map(|r| -r),
+            ends: [b, a],
+            ..self
+        }
+    }
+
+    /// The heights along `frame`'s axis the part of the piece between parameters `a` and `b`
+    /// of its `form` reaches: those of that part's own control points, cut out of the form by
+    /// knot insertion ([`NurbsCurve::split`]; within the piece's knot span the part is the
+    /// piece's Bezier curve cut there, as the pin cuts it). `None` where the part is empty or
+    /// cannot be cut out.
+    pub(super) fn heights_between(
+        &self,
+        frame: &Perpendicular,
+        form: &NurbsCurve<3>,
+        a: f64,
+        b: f64,
+    ) -> Option<[f64; 2]> {
+        let [s, t] = self.on;
+        let (a, b) = (a.min(b).max(s), a.max(b).min(t));
+        if a.is_nan() || b.is_nan() || a >= b {
+            return None;
+        }
+        let d = form.domain();
+        let mut part = form.clone();
+        if a > d.min() {
+            part = part.split(a).ok()?.1;
+        }
+        if b < d.max() {
+            part = part.split(b).ok()?.0;
+        }
+        let points: Vec<Point3> = match (part.weighted_points(), part.weights()) {
+            (Some(wp), Some(w)) => {
+                if w.iter().any(|w| w.is_nan() || *w <= 0.0) {
+                    return None;
+                }
+                wp.iter()
+                    .zip(w)
+                    .map(|(p, &w)| Point3::new(p[0] / w, p[1] / w, p[2] / w))
+                    .collect()
+            }
+            _ => part
+                .points()
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect(),
+        };
+        let heights = points
+            .iter()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &p| {
+                let z = frame.height(p);
+                [lo.min(z), hi.max(z)]
+            });
+        heights.iter().all(|z| z.is_finite()).then_some(heights)
+    }
+}
+
+/// How `piece` of the NURBS `form` (none: the edge has none) meets the ruling at angle
+/// `theta`, `along` giving a height's distance along the ruling from the seam's vertex (the
+/// pin's `meets`). A monotone piece under half a turn meets it once where its angle reaches
+/// `theta` between its ends. One within its pad of the ruling's angle without crossing it
+/// between its ends (a near miss), and one whose angle is not monotone, may meet it anywhere
+/// over the heights of their hull: the angle of the nearer end says nothing of where in between
+/// the piece comes near. A near miss whose angle is monotone comes within its pad only between
+/// its nearer end and where its angle is the pad away, past which it runs farther off: it may
+/// meet the ruling over the heights of that part's hull alone ([`Piece::heights_between`]), the
+/// whole piece's where the part cannot be cut out or the piece stays within its pad.
+pub(super) fn meets(
+    frame: &Perpendicular,
+    form: Option<&NurbsCurve<3>>,
+    piece: &Piece,
+    theta: f64,
+    along: impl Fn(f64) -> f64,
+    tol: f64,
+) -> Meets {
+    if (Blocked {
+        arcs: vec![piece.blocked()],
+    })
+    .clear(theta)
+    {
+        return Meets::Clear;
+    }
+    let crossing = match (piece.runs, form) {
+        (Some(_), Some(c)) => frame.meet(c, piece.on, theta),
+        _ => None,
+    };
+    if let Some(Meet::At { point, t }) = crossing {
+        return Meets::Once {
+            d: along(frame.height(point)),
+            point,
+            t,
+        };
+    }
+    let within = match (crossing, form) {
+        (Some(Meet::Nearer { point, t }), Some(c)) => {
+            // Where the angle is the pad away from the ruling's, on the nearer end's side.
+            let side = wrap(frame.angle(point) - theta);
+            match frame.meet(c, piece.on, theta + piece.pad.copysign(side)) {
+                Some(Meet::At { t: leaves, .. }) => piece.heights_between(frame, c, t, leaves),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let [lo, hi] = within.unwrap_or(piece.heights).map(along);
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    Meets::Hull((hi > -tol).then_some(lo.max(0.0)))
+}
+
+/// Whether a loop of `pieces` (in its order) winds round the axis more than a turn (the pin's
+/// `winds` of the loop's extent): followed from its first piece, the angles of its pieces'
+/// ends (points on it) reach more than a turn apart, past the pin's rounding room on a turn.
+/// Where a piece's angle is not certainly monotone a point inside it may reach farther than
+/// its ends; such a loop is taken to wind only on its ends' evidence.
+pub(super) fn winds(pieces: &[Piece]) -> bool {
+    let (mut at, mut lo, mut hi) = (0.0f64, 0.0f64, 0.0f64);
+    for p in pieces {
+        let [a, b] = p.ends;
+        at += wrap(b - a);
+        (lo, hi) = (lo.min(at), hi.max(at));
+    }
+    hi - lo > TAU * (1.0 + TURN_ROUNDING)
 }
 
 /// The sign of the angular speed of the planar Bezier curve with homogeneous control points
