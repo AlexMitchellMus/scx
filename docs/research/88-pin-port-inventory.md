@@ -36821,6 +36821,15 @@ So both arms are not needed, and the row is `ported`. One place where scx differ
 **make_end_at_smooth_vertex: stays partial, note corrected.** The pin's function has no multi-neighbour arm; the "PT15b" words in its note came from finish_nx1_end. Its parts: P is `end_cap_surface` (`corner::smooth_cap`, `held`), the rails' ends on P are `cap_by`'s `station_on`, the rib and `push_end_cap_loop` are `Insert::add_crest`, and `calc_end_cap_edges` is `corner::spoke_curve` (line; cylinder arc and slant ellipse, PF973; sphere, PF974; any other support, `section_spoke`). Left: `cap_by` asks for one edge of each support at the vertex besides the round's (`Next::One`). A support that passes through the vertex twice gives no cap, where the pin cuts the side faces by P whatever their edges.
 
 retries: none (no library code). slow-downs: not measured: test/ledger only, no corpus code changed. sampled: none. solidcore bugs: none recorded (the cusped side edge is a code-reading difference, the pin not probed).
+## sweep-surf1 port slice 3 as built (12-05)
+
+**Built.** The blend arm of the pin's `Surface::extended_by_distance_at` (`surface/extend/blend.rs`, `along`): `extend_by_distance_at` on a procedural blend continues it along its spine by its own definition (`extend()`, the blend net edited, only the added spans solved and certified) and solves the ask with the mirror solve (`mirror::solve`, made generic over what an ask builds). The length is measured on the extended net cut at the ask, so a side inside the spine is measured to the ask. An ask whose net cannot be built works as a weight not positive. The construction's rounding is the pin's `gamma(16)` of the net's size.
+
+**Left.** Across the section the pin continues the section and bounds the net by Chebyshev growth. scx's blend net does not hold that, so it is refused by name, owed by PF1203. A box on part of the section is refused, as in the pin.
+
+**Tests.** `a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder` (scx-surface tests/extend.rs): the round between two planes grown at both ends and measured at a piece of the side, on its cylinder and the run grown by the distance in closed form; across the section and part of the section refused.
+
+sampled: none. retries: RD4 (PF1208), the pin's back-off on an ask whose net is refused. slow-downs: SD6 (PF1209), each probe re-solves the added spans (the pin caches them); not measured: no corpus case. solidcore bugs: none.
 
 ## area-blend-roll4 slice 2 as built (12-05): partial rolls between prismatic faces decided without the sections
 
