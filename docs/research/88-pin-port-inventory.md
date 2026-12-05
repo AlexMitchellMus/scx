@@ -26243,3 +26243,35 @@ No test removed.
 **Cost.** None added to the read: `landing` makes the same `closes_at` calls. A partial landing costs one deletion before the move, where before the move was refused.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## core port slice 1 as built (2026-12-05): the surface caches mapped onto scx's on-demand reads
+
+**Scope.** The 75 `core` ledger rows left partial or not-ported: `surface/trim_srf_cache.rs` (36), `surface/surface_cache/p2.rs` and `p3.rs` (20), `topology/face/assert_tests.rs` (13), `error/datum.rs` (5) and `gap_wedge.rs` (1). Each pin function was read and decided. No kernel code changed. 74 rows close and one stays open.
+
+**The trimmed surface cache** (`TrimSrfCache`) implants a face's trims into a subdivision tree of its surface. Nodes a trim can reach are marked on the boundary (a whole pole side for a trim near a pole). Each other node is classified in or out by one point. A solver point is kept only when it classifies to the face, one of its edges or a vertex. scx answers all three questions on demand from the face's `Boundary` cell (research 63 §6.9). The cell holds the loops' pcurve pieces with certified boxes. `Face::side_of_cell` says Near exactly where a piece can reach a cell, and proves Inside or Outside elsewhere, with no one-point sample. `Face::contains_uv` tests a point. In space, `scx_bodyq::face_contains` counts a point on an edge or vertex, so a point at a pole is on the collapsed edge or its vertex. Every scx reader of a face's region uses these, and no caller has a measured need for a surface tree, so none is built. The polygon-edge implants are not needed: scx meshes are scx-mesh index arrays, never B-rep faces. The editing-mode switch (`implants_while_editing`) is not needed either: scx reads only finished bodies.
+
+**The surface cache, parts 2 and 3**, has five jobs. Each maps to existing scx code:
+- **Tessellation controls** (`test_against_tolerances`, `subdivide_by_block`, `block_from_splits`, `block_parent`, `subdivide_to_tolerances_*`) are replaced by `scx_tess::grid` and `curved`. Those prove each triangle's chord and angle bound and hold the spec's edge-length bound, with no subdivision tree.
+- **The tree build and read** (`build_tree_base_*`, `get_tree`) are replaced by certified enclosures on demand and the per-surface `NurbsSurface::patch_tree`, as part 1 already was.
+- **Node splits** are replaced by `NurbsSurface::restrict` and an enclosure of each half.
+- **Bezier blocks** are replaced by `Surface::bezier_patches`. The sampled bicubic approximation and its six-knot cap are not needed: scx encloses analytic surfaces in closed form and procedural ones through their net and its bound.
+- **The silhouette memo** (`add_curves_to_cache`) is not needed: scx computes silhouettes on demand.
+
+**Open.** `nth_bounding_plane` has one pin caller: the boundary-plane test `do_boundary_plane_test` (ssi area, partial, PF693). It is ported with that test, as the plane of a planar boundary row of the net.
+
+**AssertValid tests 32, 33 and 38.** The coincident-vertex pairs are `scx_check::clearance::run`, which uses 04's merged-points rule body-wide, not `SM_EFF_ZERO` per face. The uv-trim helpers of test 38 (build, box and intersect the trims) are replaced by `scx_check::loops`, which reads each pair of a face's edges in space. That is where the test's other rows already point. The coincidence checker's solution handle and the null-curve guard are not needed: an scx edge always carries its shape.
+
+**Datum refusals.** These are `scx_algo::geom::datum::DatumError`, its `kind` and its `Display`. The status number difftest compared is not needed. scx's kinds differ from the pin's on purpose. A length that cannot be certified to the tolerance (`ArcLengthNotSolved`, `LengthBelowFloor`) is Unsupported: the input is valid. The pin called it degenerate.
+
+**The gap wedge.** `gap_wedge::wedge` is ported whole at `scx_local::wedge::wedge`: the same decisions in the same order, for `delete_faces`' wedge heal (#23071). The ledger pointed at `scx_blend::wedge::unfold`, which is the chamfer fold rule, not this.
+
+**Tests.**
+- **New:** `scx_algo` `each_datum_refusal_reads_back_with_its_kind_and_name`, the pin's two `error/datum.rs` tests in scx's kinds, plus a distinct stable name for every cause.
+- **Already covered:** the pin's `gap_wedge.rs` tests, by the same two tests in `scx_local::wedge`.
+- **Not portable:**
+  - the trimmed-cache tests (20), the part 2 tests (7) and the part 3 tests (7), which assert the state of a tree that scx does not build;
+  - the test 32/33/38 tests in `assert_tests.rs`, already covered by `scx_check`'s clearance and loops tests.
+
+**Cost.** None added: the only code change is one test.
+
+**Sampled.** None. **Solidcore bugs.** None.
