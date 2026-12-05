@@ -76,7 +76,9 @@
 //!
 //! Arcs leave each node along the four null directions of the relative form (the difference
 //! of the two second fundamental forms in the common tangent plane: two crossing branches),
-//! node by node; then each unused rim seed, inward; then each unused seed left, which is on a
+//! node by node; then each unused rim seed, inward (a seed whose curve only grazes a corner,
+//! entering one extent and leaving another within the coincidence, is no arc: it is the
+//! answer's touch there, row PF1073); then each unused seed left, which is on a
 //! closed loop (or, if the march from it reaches an end, on an arc marched both ways and
 //! joined). Each branch is oriented along `n_A x n_B` at its middle chord.
 //!
@@ -155,7 +157,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
 use super::net::up;
-use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim};
+use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
 mod certify;
@@ -199,6 +201,21 @@ const MAX_MARCH_TRIES: u64 = 50_000;
 pub(crate) struct Marched {
     pub branches: Vec<Branch>,
     pub nodes: Vec<Node>,
+    /// The rim seeds whose curve only grazes a corner: the one point of it within the
+    /// extents, in the caller's order of the surfaces.
+    pub grazed: Vec<Touch>,
+}
+
+/// Which way a curve leaves a rim seed into the extents ([`March::inward`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Along this sign of `n_A x n_B`.
+    In(f64),
+    /// Neither: the curve enters one extent and leaves another within the coincidence, so
+    /// the seed is its one point within both (a grazed corner).
+    Corner,
+    /// No edge the seed is on decides it.
+    Undecided,
 }
 
 /// One surface as the march reads it.
@@ -880,7 +897,8 @@ pub(crate) fn march(
             runs.extend(m.leave_node(n, d)?);
         }
     }
-    // Arcs from the rim, inward.
+    // Arcs from the rim, inward; a seed at a grazed corner is a point of the intersection.
+    let mut grazed = Vec::new();
     for i in 0..m.seeds.len() {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
@@ -889,8 +907,13 @@ pub(crate) fn march(
         let (point, uv) = (s.point, s.uv);
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
-        if let Some(sign) = m.inward(&st, point)? {
-            runs.extend(m.walk(st, sign, Cut::Rim(rim), Some(i), None)?);
+        match m.inward(&st, point)? {
+            Way::In(sign) => runs.extend(m.walk(st, sign, Cut::Rim(rim), Some(i), None)?),
+            Way::Corner => grazed.push(Touch {
+                point,
+                uv: if swap { [uv[1], uv[0]] } else { uv },
+            }),
+            Way::Undecided => {}
         }
     }
     // The seeds left: closed loops (or arcs between nodes, marched both ways).
@@ -938,6 +961,7 @@ pub(crate) fn march(
     Ok(Marched {
         branches,
         nodes: out_nodes,
+        grazed,
     })
 }
 
@@ -1169,14 +1193,15 @@ impl March<'_, '_> {
         }
     }
 
-    /// The sign of `n_A x n_B` that enters every extent the rim seed at `st` is on; `None`
-    /// when it enters one and leaves another (the curve only grazes a corner).
+    /// The sign of `n_A x n_B` that enters every extent the rim seed at `st` is on;
+    /// [`Way::Corner`] when it enters one and leaves another (the curve only grazes a corner:
+    /// the seed is its one point within the extents, row PF1073).
     ///
     /// An edge within the seeds' reach may lie ahead of the seed rather than at it: where a
     /// branch crosses from one rim to another in less than that reach, the way in is the one
     /// that runs on for more than the coincidence before any edge. A shorter run is the
     /// grazed corner: its two ends are one seed (`Seed::same_as`).
-    fn inward(&self, st: &State, at: Point3) -> Result<Option<f64>, SsiError> {
+    fn inward(&self, st: &State, at: Point3) -> Result<Way, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
         // How far the curve runs along each sign to an edge it leaves by.
         let (mut plus, mut minus) = (f64::INFINITY, f64::INFINITY);
@@ -1208,13 +1233,14 @@ impl March<'_, '_> {
             }
         }
         Ok(match (plus.is_finite(), minus.is_finite()) {
-            (false, true) => Some(1.0),
-            (true, false) => Some(-1.0),
-            (false, false) => None,
+            (false, true) => Way::In(1.0),
+            (true, false) => Way::In(-1.0),
+            (false, false) => Way::Undecided,
             (true, true) => match (plus > self.tol, minus > self.tol) {
-                (true, false) => Some(1.0),
-                (false, true) => Some(-1.0),
-                _ => None,
+                (true, false) => Way::In(1.0),
+                (false, true) => Way::In(-1.0),
+                (false, false) => Way::Corner,
+                (true, true) => Way::Undecided,
             },
         })
     }

@@ -26976,6 +26976,46 @@ No test removed.
 
 **Solidcore bugs.** None.
 
+## ssi port slice 6 as built (2026-12-05): a curve that grazes a corner, and the trace's ledger rows
+
+The pin's `do_boundary_plane_test` answers two B-spline faces that lie on opposite sides of a
+plane holding a side of each: apart when the planes are, else the two sides intersected, each
+point a touching curve and each overlap a trimmed copy of the first side. Probed against scx
+with two quadratic patches, `(u, v, v^2)` on `y >= 0` against four on `y <= 0` (tolerance
+`5e-6`):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| sides crossing at one point | a touching curve at `(1/2, 0, 0)` | certified **empty** (both paths) | one touch at `(1/2, 0, 0)` (both paths) |
+| sides overlapping, faces crossing | the overlap, Crossing, unowed | certified refuses `Unresolved`; sampled answers it, `Owed::BoundaryCurve` | the same |
+| sides overlapping, faces tangent | the overlap, labelled Coincident | certified refuses `DegenerateForm`; sampled answers it as Tangent, `Owed::BoundaryCurve` | the same |
+| planes `0.1` apart | nothing | nothing (the survey proves the pieces apart) | the same |
+
+The empty answer was false: `Traced` documents an empty answer as a proof that the surfaces do
+not meet. The survey found the seed at the corner, and the march's `inward` saw a curve
+entering one extent and leaving the other within the coincidence (a grazed corner) and
+dropped it. Now such a seed is a touch of the answer (`Marched::grazed`, merged into the
+touches by `settled` unless a touch within the coincidence is already there). This is row
+PF1073. Two other cases still drop a rim seed as before: no edge the seed is on decides a
+way, or both ways run on past the coincidence.
+
+Ledger: `collapse_end_runs` and `run_span_keeps_accuracy` (#24082) are replaced by the march's
+approach to a node: it leaves a crossing node along the relative form's null directions, and
+reaches one with a step halfway and then one span, so no run of points within the tolerance
+of a singular end is made. `trace_step` and `trace_curve_with` are replaced by the march's
+walk, piece by piece in the ledger notes. `find_interior_curves_from_node_pairs` is ported
+(PF1053 step 2's `interior`). `do_boundary_plane_test` stays partial: a proved graze, with the
+sides' overlap as the whole intersection, is open.
+
+Tests: `march.rs` `a_curve_that_only_grazes_a_corner_is_a_touch` (walls across a floor's
+corner by 0, 4e-6 and 9e-6 at coincidence 1e-5, and the two quadratic patches whose sides
+cross; both orders, one touch, on both surfaces). None removed.
+
+Cost: none on a pair without a grazed corner; one touch, and a test against the touches
+found, per grazed corner.
+
+Sampled. None new. Solidcore bugs. None.
+
 ## local-make port slice 21 as built (2026-12-05): turned edges in the in-place sweep
 
 Slice 20 left a turned edge `SweepSolidUnsupported::TurnedEdge`. The pin's `non_manifold_rotational_sweep` turns a selected edge into a face (`RotationalSweepGeometry::edge_sweep_higher`), on the analytic surface for a line or a circular arc (its analytic revolutions, WR-448) and on a B-spline surface of revolution for any other curve.

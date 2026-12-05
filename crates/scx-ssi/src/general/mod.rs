@@ -490,6 +490,7 @@ fn settled(
             return Ok(march::Marched {
                 branches: Vec::new(),
                 nodes: Vec::new(),
+                grazed: Vec::new(),
             });
         }
         let floor = found.floor();
@@ -530,12 +531,20 @@ fn settled(
     }
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
-    let touches = touches
+    let mut touches: Vec<Touch> = touches
         .into_iter()
         .zip(lenses)
         .filter(|(t, lens)| !lens || !m.branches.iter().any(|b| surrounds(b, t.uv[0])))
         .map(|(t, _)| t)
         .collect();
+    // A curve that only grazes a corner of the extents meets them at its seed alone (row
+    // PF1073): that point is the intersection there, as the pin's boundary plane test answers
+    // it, not nothing.
+    for g in m.grazed {
+        if !touches.iter().any(|t| (t.point - g.point).length() <= tol) {
+            touches.push(g);
+        }
+    }
     Ok((
         Traced {
             branches: m.branches,
