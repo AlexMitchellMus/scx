@@ -36991,3 +36991,40 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+
+## brepmake7 port slice 1 as built (12-05): PF1047, a loft to a point on a section of more than one piece
+
+**Pin.** `solidcore_ops::sweep::loft_to_point` and `loft_to_point_tangent` build one wall per curve of any closed loop, stitch and orient the walls, and finish with `finish_closed`. That is `Contract::Closed`, which checks only `is_manifold_solid`. The pin never asks whether the walls cross at the apex.
+
+**scx before.** `loft::build::loft_to_point` and `loft::dome::loft_to_point_tangent` refused a plan of more than one wall (`LoftRefusal::ApexUndecided`). `scx_check::faces_cross` can't decide walls that meet tangent at the apex. A probe with the gate lifted built the half disc to (0, 0, 5) and the square to (5, 5, 6) and to (14, 5, -6). Each was valid, with the exact volume (pi 125/3, 400, 400). faces_cross found no crossing, but left every wall pair `SsiRefused Unresolved` within 1e-5 of the apex, after 473 s for the three.
+
+**Built (ruling 12-05, option a).** Both gates are lifted, on a construction proof written in the docs (dome.rs module doc; `loft_to_point`'s doc):
+- For the dome, `Phi(q, t) = F + cos t (q - F) + sin t (apex - F)`. For the pointed loft, `Phi(q, t) = (1 - t) q + t apex`.
+- Below the apex, `Phi` is one-to-one: the height gives `t`, and then `q` is linear in `p`.
+- Each wall is exactly `Phi` of one piece of the section, since its net is linear in the curve's control points.
+- The pieces of a simple loop meet only at their shared ends. So the walls meet only on the rulings up from shared corners and at the apex.
+
+Through stations (several sections) the walls are a general skin, as in `loft()`. As there and in the pin, no crossing check is made; a general skin self-crossing check is post-parity. A loop that crosses itself is not looked for, as in the pin. `LoftRefusal::ApexUndecided` is kept for `loft_hull_to_point` (ruling). No maker returns it today: the hull already builds mixed walls.
+
+**Mapping.** `solidcore_ops::sweep::loft_to_point_tangent -> scx_make::loft::dome::loft_to_point_tangent` (whole; ledger partial -> ported). `solidcore_ops::sweep::loft_to_point -> scx_make::loft::build::loft_to_point` (already ported; now whole for multi-piece sections).
+
+**Tests.**
+- Ported from the pin:
+  - `a_loft_to_a_point_with_a_tangent_tip_is_a_dome`, its half disc and square cases: `loft_dome::a_section_of_more_than_one_piece_is_domed`. It replaces `a_section_of_more_than_one_piece_is_refused_as_undecided_at_the_apex`, removed on purpose: it asserted the refusal.
+  - `a_curved_section_lofts_to_a_point_as_a_cone` (circle in halves, half disc in two quarters and a line), plus a square pyramid, an offset apex and a station: `loft_to_point::a_section_of_more_than_one_piece_lofts_to_a_point`.
+- Changed on purpose:
+  - `loft_to_point::a_loft_to_a_point_is_refused_by_name` drops its ApexUndecided square case, which now builds.
+  - `scx-paths helix::a_loop_that_is_not_convex_goes_to_the_loft`: the L now builds, volume 1200 and 7 faces. It used to assert ApexUndecided.
+- What the tests check: validity and the exact volume, not faces_cross (minutes, ruling). No #[ignore] probe is kept.
+
+**Cost.** Op-only instructions:u, one pinned core, best of 3. scx: the build call alone, minus an empty run of the same test binary. Pin: a release binary calling `solidcore_ops::sweep::loft_to_point_tangent` alone, minus an empty run.
+
+| dome over the square of side 10 to | pin op | scx op |
+|---|---|---|
+| (5, 5, 6) | 145.7 M | 1.61 M |
+| (8, 3, 6) | 145.8 M | 1.61 M |
+| (14, 5, -6) | 158.8 M | 1.61 M |
+
+Cases that already built go through one comparison fewer. No corpus case calls `loft_to_point` (the booleans case 3633 holds a pyramid recorded from the pin), so case-cost was not run.
+
+retries: none. slow-downs: none (no corpus case reaches the code; the newly built cases cost 0.011x the pin). sampled: none (the walls are proved apart by construction). solidcore bugs: none.
