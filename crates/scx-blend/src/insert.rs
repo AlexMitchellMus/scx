@@ -3122,22 +3122,24 @@ fn passes(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
+        // where the re-plan's note (PF1204) begins: settled on whichever result follows it
+        let mark = cx.scratch.owed_mark();
         // whether the blend was tried again on another plan, whose chains `plan` does not hold
         let mut replanned = false;
         let tried = match once(body, plan, asks, routes, opts, budget, cx) {
             // row BL23: a rail leaving past its planar end face whose roll or crease is
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
-            // retry: PF1204. A home retry, not the pin's: the pin decides the end face's trim
-            // from the corner up front. On a refused roll or crease of a leave past the end
-            // face this re-plans with that leave run out and runs the pass again (a second
-            // plan and pass). Running every such leave out up front breaks seven blend tests
-            // whose overflow builds (the #19502 full round, a pocket rim's mitres), so the
-            // up-front rule needs a test of when the overflow builds (research 88,
-            // area-blend-roll4 slice 3).
+            // Retry, declared (row PF1204, RD2, Owed::ScxRetry, recorded on the result when it
+            // runs): an scx re-plan, not the pin's, which decides the end face's trim from the
+            // corner up front. On a refused roll or crease of a leave past the end face this
+            // re-plans with that leave run out and passes again. The up-front rule (a beyond
+            // leave runs out where its end cut would gap or run on past the end face, research 88
+            // area-blend-roll5) is not built yet.
             // perf: the second plan and pass are paid by every blend that reaches here (PF1204)
             Err(e) if past_end_face(plan, &e) => {
                 replanned = true;
+                cx.scratch.owe(Owed::ScxRetry, None);
                 let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
                     .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
@@ -3167,7 +3169,7 @@ fn passes(
                 // first, then the round is trimmed on that body
                 if let Some(off) = off_among(body, plan, asks, &e) {
                     return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
-                        Some(b) => Ok(b),
+                        Some(b) => Ok(settled(b, cx, mark)),
                         None => Err(e),
                     };
                 }
@@ -3182,7 +3184,7 @@ fn passes(
                         crate::flat::run_out_flats(body, *edge, *face, budget, cx)?
                     && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
                 {
-                    return Ok(done);
+                    return Ok(settled(done, cx, mark));
                 }
                 // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
                 // chain: refused as too large where one of its Ends passes over its end face
@@ -3196,6 +3198,8 @@ fn passes(
             }
             Ok(made) => made,
         };
+        let mut out = out;
+        let _ = record_owed(&mut out, cx.scratch, mark);
         return Ok(Blended {
             done: {
                 let report = reported(&out, budget.used());
@@ -3317,6 +3321,22 @@ fn passes(
         made,
         fills,
     })
+}
+
+/// `b` with the notes made since `mark` (a re-plan's, PF1204) settled on its body, its report's
+/// warnings read again where any was. Costs nothing where none was made.
+fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended {
+    let Blended { done, made, fills } = b;
+    let (mut body, changes, report) = (done.body, done.changes, done.report);
+    let report = match record_owed(&mut body, cx.scratch, mark) {
+        Some(_) => reported(&body, report.work),
+        None => report,
+    };
+    Blended {
+        done: Done::new(body, changes, report),
+        made,
+        fills,
+    }
 }
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
@@ -3561,17 +3581,14 @@ fn once(
         rolled = rolls;
     }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
-    // the body less each region where the crease trim's test takes them, decided here once;
-    // otherwise the routed path, its answer as before (where the crease refused them, row
-    // PF1219's retry: `crease::Met::Refused`)
-    if two.is_none() && built {
-        match crate::crease::meet(body, plan, asks, budget, cx)? {
-            crate::crease::Met::Made(made) => {
-                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-                return Ok(*made);
-            }
-            crate::crease::Met::Apart | crate::crease::Met::Refused => {}
-        }
+    // the body less each region, the crease trim's route decided here once by the meeting
+    // ends, its refusal the answer (row PF1219); otherwise the routed path, as before
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
@@ -3750,6 +3767,8 @@ fn once_routed(
     cx: &mut Cx<'_>,
 ) -> Result<Pass, InsertError> {
     let tolerance = cx.doc.resolution().approx();
+    // the proofs owed for retries the corners and caps take on the way (`crate::retried`)
+    let mut retried: Vec<Owed> = Vec::new();
     // each setback corner's fill (row BL14d), or its refusal, before any face is read
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
@@ -3870,7 +3889,11 @@ fn once_routed(
         match route {
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
                 budget.charge(1)?;
-                corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
+                // a nets' mitre the march found after the intersector declined (RD48)
+                retried.extend(
+                    corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?,
+                );
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
                 budget.charge(1)?;
@@ -4001,6 +4024,8 @@ fn once_routed(
             _ => {}
         }
     }
+    // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
+    retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
     if ends == Ends::Judged
         && let Some(o) = crate::end_fits::overflow(body, plan, &all, reach, res, budget, cx.stop)?
     {
@@ -4063,6 +4088,11 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    // the retries the pass's corners and caps took (RD19, RD48, RD50), noted on
+    // the operation only for the pass that is made: the blend records them on its result
+    for owed in retried {
+        cx.scratch.owe(owed, None);
+    }
     Ok(Pass::Made(Box::new((out, changes, made, filled))))
 }
 
@@ -6668,7 +6698,7 @@ impl Insert<'_> {
             })
     }
 
-    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
+    fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<corner::SpokePiece, InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
             .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at, self.res))
@@ -6888,9 +6918,12 @@ impl Insert<'_> {
                 _ => None,
             };
             let of_next = piece.as_ref().is_some_and(|p| p.2);
-            let (line, unit) = match piece {
-                Some((c, over, _)) => (c, over),
-                None => self.spoke(cap, s, at)?,
+            // a spoke traced on its support keeps the branch's pcurve there (row `PF1250`)
+            let (line, unit, traced_on) = if let Some((c, over, _)) = piece {
+                (c, over, None)
+            } else {
+                let sp = self.spoke(cap, s, at)?;
+                (sp.curve, sp.over, sp.traced)
             };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
                 let id = me.draft.add_edge(EdgeGeom::new(
@@ -6957,8 +6990,11 @@ impl Insert<'_> {
                 .clone();
             let on_host = match of_next.then(|| self.pcurve_on(s.next, host)).flatten() {
                 Some(pc) => pc,
-                None => pcurve_of(&line, &surface, unit, self.res)
-                    .map_err(|_| InsertError::Loop { face: host })?,
+                None => match traced_on.filter(|_| host == s.face) {
+                    Some(pc) => pc,
+                    None => pcurve_of(&line, &surface, unit, self.res)
+                        .map_err(|_| InsertError::Loop { face: host })?,
+                },
             };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;

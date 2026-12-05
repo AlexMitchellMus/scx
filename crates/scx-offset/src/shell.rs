@@ -67,12 +67,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
 };
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
     LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
 };
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -166,7 +167,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// next vertex passes it, or the faces of its wrapping face no longer close or have no
 /// section: a notch beside the seam, or under it), the shell is tried once more with the
 /// seams turned clear of the features of their rims too; the first refusal stands if that one
-/// is refused as well. A face kept whose seam ended on a feature keeps its turned seam.
+/// is refused as well. A face kept whose seam ended on a feature keeps its turned seam. That
+/// second try is the pin's own retry (`shell_brep_simple_reporting`, `Clearance::Features`
+/// after `Clearance::Holes`), taken here only where a seam may cause the refusal; a shell it
+/// builds owes [`Owed::PinRetry`], recorded on the result (RD51, PF1259).
 pub fn shell(
     body: &Brep,
     open: &[FaceId],
@@ -181,6 +185,7 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    let mark = cx.scratch.owed_mark();
     // A dome in several faces opens as one (`one_dome`).
     if let Some((whole, joined)) = one_dome(body, open, cx) {
         let left: Vec<FaceId> = open
@@ -219,10 +224,20 @@ pub fn shell(
     else {
         return Err(refusal);
     };
+    // The pin's retry with the seams clear of their rims' features (RD51, PF1259): what it
+    // builds owes `Owed::PinRetry`.
     match on(Some(cleared), cx) {
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
         Err(_) => Err(refusal),
-        done => done,
+        Ok(mut done) => {
+            cx.scratch.owe(Owed::PinRetry, None);
+            if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
+                done.report.warnings.extend(warnings);
+                done.report.warnings.sort();
+                done.report.warnings.dedup();
+            }
+            Ok(done)
+        }
     }
 }
 

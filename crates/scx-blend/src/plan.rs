@@ -977,6 +977,75 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
 }
 
+/// Row PF117: whether the smooth crossing `l` of a rail of `run`, read with the run (a
+/// fence's, [`crate::leave`]), is cut by the round's section end at the smooth vertex `v`
+/// (the pin's WR-674 open end, `FilletCorner::drop_end_rib` with `runs_on_past_fillet`): an
+/// End the plan rolls to ([`at_smooth_end`]), the crossing on the End's plane or past it, and
+/// the edge the round's edge runs on into there straight and longer than the round is wide
+/// at `v` (its rails' ends' farthest distance from `v`). The rail runs alongside that edge and
+/// never meets it, so the round is cut by its section through `v` and nothing rolls on, as
+/// [`onto_ends`] caps a crossing read only there. A curved continuation bends away from the
+/// round (the pin's WR-303), which runs on past it: not cut here.
+#[allow(clippy::too_many_arguments)]
+fn section_end(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    size: f64,
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    rims: &crate::closed::Rims<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let e = run.edge();
+    if !rims.rolls_to_end(e, v) || !(at_cap(body, run, v, l) || past_end_plane(body, run, v, l)) {
+        return Ok(false);
+    }
+    let others = others_at(body, v, &[e])?;
+    let Some(o) = at_smooth(body, v, e, &others, size, bend_of, budget, stop)? else {
+        return Ok(false);
+    };
+    let (Some(edge), Some(vertex)) = (body.edge(o), body.vertex(v)) else {
+        return Ok(false);
+    };
+    let at = vertex.point();
+    let Some(far) = edge
+        .ends()
+        .into_iter()
+        .find(|&w| w != v)
+        .and_then(|w| body.vertex(w))
+    else {
+        return Ok(false);
+    };
+    let length = (far.point() - at).length();
+    let Ok((curve, [a, b])) = curve_of(body, o) else {
+        return Ok(false);
+    };
+    let tol = body.resolution().approx().mm();
+    // the edge's own span of its curve (one curve may carry a whole closed profile)
+    let straight = scx_num::extent1d::Extent1d::new(a, b).and_then(|span| {
+        let piece = curve.restrict(span).ok()?;
+        crate::flat::line_of(&piece, span, tol)
+    });
+    if straight.is_none() {
+        return Ok(false);
+    }
+    // the round's width at `v`: its rails' ends there
+    let end = usize::from(
+        body.edge(e)
+            .is_some_and(|x| x.end().id() == v && x.start().id() != v),
+    );
+    let mut width: f64 = 0.0;
+    for (j, s) in run.blend().supports().iter().enumerate() {
+        let Some(t) = run.rails().get(j).and_then(|r| r.get(end)).copied() else {
+            return Ok(false);
+        };
+        width = width.max((s.surface().point(s.rail().point(t)) - at).length());
+    }
+    Ok(length > width)
+}
+
 /// Whether the smooth crossing `l` of a rail of `run` over a seam at the smooth vertex `v`
 /// lies past the End's plane there, by more than the approximation tolerance: the cap cuts
 /// the rail before it leaves its face (row `PF1087`).
@@ -1945,7 +2014,11 @@ fn plan_body(
                         let cut = cut_at_seam(body, &ls, l, tolerance, budget, stop)?
                             || match ev.get(l.end()) {
                                 Some(&v) => {
-                                    ends_past_bend(body, run, l, v, size, &bend_of, budget, stop)?
+                                    section_end(
+                                        body, run, l, v, size, &bend_of, &rims, budget, stop,
+                                    )? || ends_past_bend(
+                                        body, run, l, v, size, &bend_of, budget, stop,
+                                    )?
                                 }
                                 None => false,
                             };

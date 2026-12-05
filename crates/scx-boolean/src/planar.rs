@@ -369,6 +369,8 @@ fn face_region_edges(
                             Reads::WithEllipses => true,
                             Reads::WithCubics => !matches!(g, Segment::Ellipse { .. }),
                         })
+                        // a hyperbola arc or a Bézier past degree 3 has no chords here yet
+                        .filter(|g| !matches!(g, Segment::Hyperbola { .. } | Segment::Bezier(_)))
                         .ok_or_else(|| unsupported(edge.id()))?;
                     segs.push((edge.id(), if forward { seg } else { seg.reversed() }));
                 }

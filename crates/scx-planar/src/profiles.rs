@@ -311,6 +311,9 @@ const ELLIPSE_TURN_CHORDS: u32 = 96;
 
 /// Where a flat piece of the arrangement came from.
 #[derive(Debug, Clone, Copy)]
+// perf: a chord carries its general segment by value (a `Copy` value; a Bézier's controls
+// make `Segment` the largest variant); one per chord, a few dozen per general segment
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Origin {
     /// An input line, arc or circle, as joined.
     Plain(usize),
@@ -518,6 +521,13 @@ fn halves(seg: Segment, depth: u32, out: &mut Vec<Segment>) {
                 halves(Segment::cubic(p0, p1, p2, p3), depth - 1, out);
             }
         }
+        Segment::Bezier(b) if depth > 0 && !crate::general::cubic_turns_less_than_half(&seg) => {
+            halves(sub_bezier(&b, 0.0, 0.5), depth - 1, out);
+            halves(sub_bezier(&b, 0.5, 1.0), depth - 1, out);
+        }
+        // Past HALVINGS a part still turning a half turn or more is kept unsplit: a looser
+        // bound only (no other route is tried), and the Region reading it refuses it by
+        // name (Degenerate::Turns), as it refuses any such general segment.
         _ => out.push(seg),
     }
 }
@@ -765,9 +775,72 @@ fn part(seg: &Segment, a: f64, b: f64) -> Segment {
             sense,
             ..
         } => Segment::ellipse(centre, major, ratio, [at(seg, lo), at(seg, hi)], sense),
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => hyperbola_part([start, apex, end], weight, lo, hi),
+        Segment::Bezier(b) => sub_bezier(&b, lo, hi),
         other => other,
     };
     if a <= b { p } else { p.reversed() }
+}
+
+/// The part of the rational quadratic `p` of middle weight `w` (end weights 1) between
+/// parameters `lo` and `hi` (within `[0, 1]`), by de Casteljau's algorithm on its
+/// homogeneous points, its end weights brought back to 1 (the middle one becomes
+/// `w1 / sqrt(w0 w2)`).
+///
+/// Every part of a hyperbola's arc lies on the same hyperbola, so its weight is above 1
+/// too; but it tends to 1 as the part shrinks (any short enough piece of a conic is a
+/// parabola's to first order), so the computed weight of a very short part (a point, at
+/// `lo == hi`) can round to 1. Such a part is the parabola of the same control points to
+/// rounding, carried as its exact cubic ([`Segment::parabola`]): a choice by the weight
+/// computed, not a fallback. Nothing else can fail: the weights stay positive (convex
+/// mixes of positive weights), so every point is finite for finite controls.
+fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
+    let [a, b, c] = p;
+    let h = [(a.x, a.y, 1.0), (b.x * w, b.y * w, w), (c.x, c.y, 1.0)];
+    let mix = |x: (f64, f64, f64), y: (f64, f64, f64), t: f64| {
+        (
+            x.0 + t * (y.0 - x.0),
+            x.1 + t * (y.1 - x.1),
+            x.2 + t * (y.2 - x.2),
+        )
+    };
+    let split = |q: [(f64, f64, f64); 3], t: f64| {
+        let (d, e) = (mix(q[0], q[1], t), mix(q[1], q[2], t));
+        let f = mix(d, e, t);
+        ([q[0], d, f], [f, e, q[2]])
+    };
+    let head = if hi < 1.0 { split(h, hi).0 } else { h };
+    let q = if lo > 0.0 && hi > 0.0 {
+        split(head, lo / hi).1
+    } else {
+        head
+    };
+    let pt = |x: (f64, f64, f64)| Point2::new(x.0 / x.2, x.1 / x.2);
+    let weight = q[1].2 / (q[0].2 * q[2].2).sqrt();
+    let (start, apex, end) = (pt(q[0]), pt(q[1]), pt(q[2]));
+    if weight > 1.0 {
+        // what Segment::hyperbola checks holds: the weight is above 1, and every point and
+        // the weight are finite (convex mixes of finite points over positive weights)
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        }
+    } else {
+        Segment::parabola(start, apex, end)
+    }
+}
+
+/// The part of the Bézier `b` between parameters `lo` and `hi`: the same degree (4 to
+/// [`crate::MAX_BEZIER_DEGREE`], as `b`'s is, so a [`Segment::Bezier`] still).
+fn sub_bezier(b: &crate::profile::Bezier, lo: f64, hi: f64) -> Segment {
+    Segment::Bezier(b.part(lo, hi))
 }
 
 fn lerp(p: Point2, q: Point2, t: f64) -> Point2 {
@@ -891,4 +964,55 @@ fn bridges(edges: &[Kept]) -> Vec<bool> {
         }
     }
     is_bridge
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point2, Segment, part};
+
+    fn hyperbola() -> Segment {
+        let p = |x, y| Point2::new(x, y);
+        Segment::hyperbola(p(0.0, 0.0), p(1.0, 2.0), p(3.0, 0.0), 2.0).expect("a hyperbola arc")
+    }
+
+    #[test]
+    fn a_part_of_a_hyperbola_arc_is_its_hyperbola_between_the_parameters() {
+        let h = hyperbola();
+        let Segment::Hyperbola { weight, .. } = part(&h, 0.25, 0.75) else {
+            panic!("a hyperbola arc's part is a hyperbola arc");
+        };
+        assert!(weight > 1.0 && weight < 2.0, "weight {weight}");
+        let q = part(&h, 0.25, 0.75);
+        for (s, t) in [(0.0, 0.25), (1.0, 0.75)] {
+            let (a, b) = (q.point_at(s), h.point_at(t));
+            assert!((a - b).length() < 1e-14, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_part_of_a_hyperbola_arc_rounds_to_its_parabola_never_the_whole_arc() {
+        // lo == hi: the three homogeneous points coincide and the weight is exactly 1
+        let h = hyperbola();
+        let q = part(&h, 0.5, 0.5);
+        let Segment::Cubic { start, end, .. } = q else {
+            panic!("the parabola's cubic, got {q:?}");
+        };
+        let at = h.point_at(0.5);
+        assert!((start - at).length() < 1e-14 && (end - at).length() < 1e-14);
+    }
+
+    #[test]
+    fn a_part_of_a_bezier_keeps_its_degree() {
+        let c: Vec<Point2> = (0..6)
+            .map(|i| Point2::new(f64::from(i), f64::from(i * (5 - i))))
+            .collect();
+        let b = Segment::bezier(&c).expect("a quintic");
+        let q = part(&b, 0.75, 0.25);
+        let Segment::Bezier(p) = q else {
+            panic!("a Bezier's part is a Bezier");
+        };
+        assert_eq!(p.degree(), 5);
+        assert!((q.point_at(0.0) - b.point_at(0.75)).length() < 1e-13);
+        assert!((q.point_at(1.0) - b.point_at(0.25)).length() < 1e-13);
+    }
 }

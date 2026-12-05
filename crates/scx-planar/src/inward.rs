@@ -151,6 +151,19 @@ fn inward(region: &Region, at: Point2, [dx, dy]: [Ivl; 2]) -> Result<f64, Inward
                     take(project(p))?;
                 }
             }
+            // in the hull of its control points (positive weights)
+            Segment::Hyperbola {
+                start, apex, end, ..
+            } => {
+                for p in [start, apex, end] {
+                    take(project(p))?;
+                }
+            }
+            Segment::Bezier(b) => {
+                for &p in b.controls() {
+                    take(project(p))?;
+                }
+            }
         }
     }
     if !lo.is_finite() {

@@ -383,7 +383,10 @@ pub(crate) fn rim(
             let turn = Extent1d::new(0.0, TAU).ok_or(MakeError::Defect(Defect::Interval))?;
             Ok((asm.edge(Curve::Circle(circle), turn, [from, from])?, sense))
         }
-        Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Hyperbola { .. }
+        | Segment::Bezier(_) => {
             let c = general_curve(place, s, z, at)?;
             let along = c.domain();
             Ok((
@@ -395,8 +398,9 @@ pub(crate) fn rim(
     }
 }
 
-/// An ellipse arc or a cubic placed at height `z` as the exact NURBS curve it is, running
-/// the way the segment runs: a cubic as its Bézier over `[0, 1]`; an ellipse arc as `n`
+/// An ellipse arc, a cubic, a hyperbola arc or a Bézier placed at height `z` as the exact
+/// NURBS curve it is, running the way the segment runs: a cubic, a Bézier or a hyperbola arc
+/// (its rational quadratic) as its Bézier over `[0, 1]`; an ellipse arc as `n`
 /// rational quadratic pieces over `[0, n]`, each a `n`-th of its sweep and at most a quarter
 /// turn of its parameter, the weight of each middle point `cos` of half the piece's sweep.
 fn general_curve(
@@ -454,6 +458,27 @@ fn general_curve(
                 }
             }
             (knots, pts, Some(weights), 2)
+        }
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => (
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![lift(start), lift(apex), lift(end)],
+            Some(vec![1.0, weight, 1.0]),
+            2,
+        ),
+        Segment::Bezier(b) => {
+            let n = b.degree();
+            let knots = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+            (
+                knots,
+                b.controls().iter().map(|&p| lift(p)).collect(),
+                None,
+                n,
+            )
         }
         _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
     };

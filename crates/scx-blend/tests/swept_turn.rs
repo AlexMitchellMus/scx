@@ -519,9 +519,16 @@ fn a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres() {
         let v = vol(&b);
         assert!(((v - pin) / pin).abs() < 1e-7, "{v} vs the pin's {pin}");
         assert!(v > swept, "{v} above the swept turn's {swept}");
-        // the rib is the march's, closing on the shared rails' crossing as a tangent end
-        for w in scx_brep::op::sampled_warnings(&b) {
-            assert!(format!("{w:?}").contains("RibTangentEnd"), "{w:?}");
+        // the rib is the march's, closing on the shared rails' crossing as a tangent end,
+        // taken after the intersector declined: scx's own retry, recorded on the result
+        // owing ScxRetry (RD48, PF1205)
+        let owed: Vec<String> = scx_brep::op::sampled_warnings(&b)
+            .iter()
+            .map(|w| format!("{w:?}"))
+            .collect();
+        for w in &owed {
+            assert!(w.contains("RibTangentEnd") || w.contains("ScxRetry"), "{w}");
         }
+        assert!(owed.iter().any(|w| w.contains("ScxRetry")), "{owed:?}");
     }
 }
