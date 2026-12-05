@@ -420,18 +420,28 @@ fn a_face_turned_about_an_axis_off_its_plane_fills_its_sweep() {
     assert_eq!(out.faces().len(), 11);
     assert_eq!(solid_regions(&out), 2);
     close(volume(&out), 1000.0 + FRAC_PI_4 * 10.0 * 100.0);
-    // About a line leaning out of the plane the sides along x turn to hyperboloids: the
-    // piece is built, but the merge does not yet decide a hyperboloid against the box's
-    // face it leaves along their edge (an unresolved pair, typed).
+    // About a line leaning out of the plane the sides along x turn to hyperboloids, which
+    // the box's faces cut in closed form (each along the edge it leaves them by, a ruling
+    // of the hyperboloid). The flux of the turn through the face is still linear in the
+    // point: `|angle| A (a x (c - o)) . n` for the unit axis `a`, `20 / sqrt(5)` here.
     let leaning = Motion::Turn {
         origin: Point3::new(0.0, -5.0, 0.0),
         axis: Vec3::new(1.0, 0.0, 0.5),
         angle: FRAC_PI_4,
     };
-    assert!(matches!(
-        run(&b, &faces(&top), &leaning),
-        Err(SweepSolidError::Boolean(_))
-    ));
+    let out = run(&b, &faces(&top), &leaning).unwrap();
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.faces().len(), 11);
+    assert_eq!(out.edges().len(), 20);
+    assert_eq!(solid_regions(&out), 2);
+    close(
+        volume(&out),
+        1000.0 + FRAC_PI_4 * 100.0 * 20.0 / 5.0_f64.sqrt(),
+    );
 }
 
 /// Not built yet, by name: a face turned about an axis off its plane that carries part of
