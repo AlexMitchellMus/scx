@@ -36,6 +36,7 @@ pub mod t_algo;
 pub mod t_bern;
 pub mod t_blend_replay;
 pub mod t_bodies;
+pub mod t_boolean_inputs;
 pub mod t_booleans;
 pub mod t_btree;
 pub mod t_cadir_replay;

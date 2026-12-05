@@ -536,6 +536,81 @@ fn a_sliver_longer_than_the_coincidence_is_a_branch() {
     }
 }
 
+/// One touch of `a` and `b` within `within` of `at`, and no branch, in both orders.
+fn one_touch(
+    what: &str,
+    a: &(Surface, Extent2d),
+    b: &(Surface, Extent2d),
+    at: [f64; 3],
+    within: f64,
+) {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for (x, y) in [(a, b), (b, a)] {
+        let t = intersect(
+            &x.0,
+            &x.1,
+            &y.0,
+            &y.1,
+            acc(1e-6),
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(t.branches.is_empty(), "{what}: {t:?}");
+        assert_eq!(t.touches.len(), 1, "{what}: {t:?}");
+        let p = t.touches[0].point;
+        let d = hypot(hypot(p.x - at[0], p.y - at[1]), p.z - at[2]);
+        assert!(d <= within, "{what}: {p:?} is {d} from {at:?}");
+        for (k, s) in [x, y].iter().enumerate() {
+            let q = s.0.point(t.touches[0].uv[k]);
+            assert!((q - p).length() <= within, "{what}: uv {k} at {q:?}");
+        }
+    }
+}
+
+/// A curve that only grazes a corner of the extents meets them at one point: the answer is
+/// that point, a touch, not nothing (row PF1073; a certified empty answer is a proof that the
+/// surfaces do not meet). A wall across a floor's corner by less than the coincidence (the
+/// slivers [`a_sliver_longer_than_the_coincidence_is_a_branch`] leaves out), and two patches on
+/// opposite sides of a plane whose sides cross in it (the pin's boundary plane test answers
+/// that point as a touching curve).
+#[test]
+fn a_curve_that_only_grazes_a_corner_is_a_touch() {
+    let floor = bilinear([
+        [[0.0, 0.0, 0.0], [0.0, 7.0, 0.0]],
+        [[5.0, 0.0, 0.0], [5.0, 7.0, 0.0]],
+    ]);
+    let across = |len: f64| {
+        let s = len * core::f64::consts::FRAC_1_SQRT_2;
+        bilinear([
+            [[s + 2.0, -2.0, -1.0], [s + 2.0, -2.0, 1.5]],
+            [[s - 2.0, 2.0, -1.0], [s - 2.0, 2.0, 1.5]],
+        ])
+    };
+    for len in [0.0, 4e-6, 9e-6] {
+        let wall = across(len);
+        one_touch("across", &floor, &wall, [0.0, 0.0, 0.0], 1e-5);
+    }
+    // The patches (u, v, v^2) on y >= 0 and (1/2 - 0.6 v (1 - v), -v, w) on y <= 0, their
+    // sides v = 0 crossing at (1/2, 0, 0) in the plane y = 0 that parts them.
+    let quadratic = |rows: [[[f64; 3]; 3]; 2]| {
+        let knots = |d: usize| {
+            let mut k = vec![0.0; d + 1];
+            k.extend(vec![1.0; d + 1]);
+            scx_nurbs::KnotVector::new(d, k).unwrap()
+        };
+        let net = scx_nurbs_surface::Net::new(2, 3, rows.concat()).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(knots(1), knots(2), net, None).unwrap();
+        let e = n.domain();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    let up = quadratic([0.0, 1.0].map(|x| [[x, 0.0, 0.0], [x, 0.5, 0.0], [x, 1.0, 1.0]]));
+    let down = quadratic([-0.5, 0.5].map(|z| [[0.5, 0.0, z], [0.2, -0.5, z], [0.5, -1.0, z]]));
+    one_touch("sides crossing", &up, &down, [0.5, 0.0, 0.0], 1e-9);
+}
+
 #[test]
 fn crossing_branches_meet_at_their_nodes() {
     // Steinmetz: two ellipses crossing at (0, +/- 1.5, 0): four arcs, each from node to node.

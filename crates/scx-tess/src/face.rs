@@ -24,6 +24,7 @@ use scx_surface::{Plane, Surface, SurfaceKind};
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, triangulate};
+pub(crate) use crate::curved::Written;
 use crate::curved::{
     Corners, Held, Lines, Points, Rules, SLACK, curved_face, folds, gather, refine,
 };
@@ -136,7 +137,7 @@ fn mesh_all(
     stop: &Stop,
 ) -> Result<Mesh, TessError> {
     let mut scratch = FaceScratch::default();
-    let mut run = rounds(body, spec, on, |mesh, lines, points| {
+    let mut run = rounds(body, spec, false, on, |mesh, lines, points| {
         for (face, work) in jobs {
             stop.check()?;
             mesh_face(
@@ -222,6 +223,22 @@ pub(crate) fn plan_with(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats), TessError> {
+    let (mesh, stats, _) = plan_run(body, spec, stations, guides, false, budget, stop)?;
+    Ok((mesh, stats))
+}
+
+/// [`plan_with`], and with `uv` the triangles the faces' meshing wrote, each with its corners'
+/// `uv` ([`Written`]), for the display isoparm lines ([`crate::isoparms`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_run(
+    body: &Brep,
+    spec: &TessSpec,
+    stations: &[Vec<f64>],
+    guides: &[FaceGuides],
+    uv: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Mesh, PlanStats, Vec<Written>), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
     let grids = Grids::new(body);
@@ -278,18 +295,18 @@ pub(crate) fn plan_with(
         }
     }
     let points = on.0.positions.len();
-    let mut made = plan_all(body, spec, &jobs, &keep, &mut on, budget, stop);
+    let mut made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
     // Any face refused for its edges' polylines, or a crack: mended, the whole is meshed once
     // more.
     let amiss = match &made {
-        Ok((_, round)) => round.unmeshed.iter().any(|r| mendable(body, &r.reason)),
+        Ok((_, round, _)) => round.unmeshed.iter().any(|r| mendable(body, &r.reason)),
         Err(e) => mendable(body, e),
     };
     if amiss {
         let ids: Vec<FaceId> = jobs.iter().map(|(face, _)| face.id()).collect();
         let on = match &made {
             // The wireframe is the mesh's first points and its polylines: shaping alone cuts it.
-            Ok((mesh, _)) if spec.min_angle().is_none() => {
+            Ok((mesh, ..)) if spec.min_angle().is_none() => {
                 let wire = Mesh {
                     positions: mesh.positions.iter().take(points).copied().collect(),
                     edges: mesh.edges.clone(),
@@ -310,7 +327,7 @@ pub(crate) fn plan_with(
         };
         let ids: Vec<FaceId> = ids.into_iter().filter(|f| kept(&keep, *f)).collect();
         let hope = match &made {
-            Ok((_, round)) => {
+            Ok((_, round, _)) => {
                 let refused = round.unmeshed.iter().filter(|r| mendable(body, &r.reason));
                 let line_of = lines_of(body, &on.0);
                 hopeful(
@@ -325,10 +342,10 @@ pub(crate) fn plan_with(
             Err(_) => true,
         };
         if hope && let Some(mut on) = mend_edges(body, spec, &ids, None, on, stop)? {
-            made = plan_all(body, spec, &jobs, &keep, &mut on, budget, stop);
+            made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
         }
     }
-    let (mesh, round) = made?;
+    let (mesh, round, written) = made?;
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
@@ -336,7 +353,7 @@ pub(crate) fn plan_with(
     stats.unshaped = round.unshaped;
     stats.averaged_poles = round.averaged_poles;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
-    Ok((mesh, stats))
+    Ok((mesh, stats, written))
 }
 
 /// The mesh of those of `jobs` that are kept and can be meshed on the wireframe `on`, and how
@@ -346,12 +363,13 @@ fn plan_all(
     spec: &TessSpec,
     jobs: &[(Face<'_>, Work<'_>)],
     keep: &[bool],
+    uv: bool,
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Mesh, PlanStats), TessError> {
+) -> Result<(Mesh, PlanStats, Vec<Written>), TessError> {
     let mut scratch = FaceScratch::default();
-    let mut run = rounds(body, spec, on, |mesh, lines, points| {
+    let mut run = rounds(body, spec, uv, on, |mesh, lines, points| {
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in jobs {
@@ -434,7 +452,11 @@ fn plan_all(
     }
     meet(body, spec, &ids, jobs, &mut run, budget, stop)?;
     on.1 = run.params;
-    Ok((run.mesh, round))
+    Ok((
+        run.mesh,
+        round,
+        run.points.written.take().unwrap_or_default(),
+    ))
 }
 
 /// How `face` is triangulated under `spec`, or `None` for a kind with no bound.
@@ -488,6 +510,7 @@ struct Run<T> {
 fn rounds<T>(
     body: &Brep,
     spec: &TessSpec,
+    uv: bool,
     on: &mut Wire,
     mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points) -> Result<T, TessError>,
 ) -> Result<Run<T>, TessError> {
@@ -495,6 +518,7 @@ fn rounds<T>(
     let mut points = Points::default();
     points.shape = spec.min_angle();
     points.vertices = body.vertices().len();
+    points.written = uv.then(Vec::new);
     if points.shape.is_none() {
         let lines = Lines {
             line_of: &line_of,
@@ -519,6 +543,9 @@ fn rounds<T>(
         };
         points.beside.clear();
         points.flat.clear();
+        if let Some(w) = points.written.as_mut() {
+            w.clear();
+        }
         let out = match run(&mut mesh, &lines, &mut points) {
             Ok(out) => out,
             Err(e) => {
@@ -733,7 +760,15 @@ fn mesh_face(
                     stop,
                 )?;
             } else {
-                plane_face(mesh, lines.line_of, face, plane, scratch, budget)?;
+                plane_face(
+                    mesh,
+                    lines.line_of,
+                    face,
+                    plane,
+                    scratch,
+                    &mut points.written,
+                    budget,
+                )?;
             }
             if !flat(mesh, from, face.id())? {
                 return Ok(());
@@ -1352,6 +1387,7 @@ fn plane_face(
     face: Face<'_>,
     plane: &Plane,
     s: &mut FaceScratch,
+    written: &mut Option<Vec<Written>>,
     budget: &mut Budget,
 ) -> Result<(), TessError> {
     let id = face.id();
@@ -1388,6 +1424,21 @@ fn plane_face(
             .push(if flip { [a, c, b] } else { [a, b, c] });
         mesh.normals.push([n; 3]);
         mesh.face_of.push(id);
+        if let Some(w) = written.as_mut() {
+            let local = tri.map(|l| s.uv.get(l as usize).copied());
+            let [Some(p), Some(q), Some(r)] = local else {
+                return Err(defect(TessDefect::Triangulation { face: id }));
+            };
+            let at = |i: u32| mesh.positions.get(i as usize).copied();
+            let (Some(x), Some(y), Some(z)) = (at(a), at(b), at(c)) else {
+                return Err(defect(TessDefect::Triangulation { face: id }));
+            };
+            w.push(if flip {
+                Written::new(id, [x, z, y], [p, r, q], [false; 3])
+            } else {
+                Written::new(id, [x, y, z], [p, q, r], [false; 3])
+            });
+        }
     }
     mesh.chord_bound.push((id, chord));
     Ok(())

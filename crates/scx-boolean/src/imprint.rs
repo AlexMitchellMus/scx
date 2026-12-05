@@ -1724,7 +1724,9 @@ impl Build<'_> {
                     return Ok(None);
                 };
                 let nh = match (normals.get(&at.to), fans.get(&at.to)) {
-                    (Some(&n), _) => next(halves, h, cand, n, zone),
+                    (Some(&n), _) => next(halves, h, cand, n, zone, &|x, out, d| {
+                        self.chord_at(x, out, d)
+                    }),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
                 };
@@ -1739,6 +1741,46 @@ impl Build<'_> {
             cycles.push(cycle);
         }
         Ok(Some(cycles))
+    }
+
+    /// From the end of half-edge `h` (its `from` when `out`, else its `to`) to the point of
+    /// it `d` away, along the half-edge: a chord of one common length for every half-edge at
+    /// a vertex, where [`next`]'s chords decide. `None` where the half-edge is not a curve or
+    /// its chord at [`CHORD`] is shorter than `d`.
+    fn chord_at(&self, h: &Half, out: bool, d: f64) -> Option<Vec3> {
+        let g = self.geometry(h.edge)?;
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            return None;
+        };
+        let (s0, s1) = (interval.min(), interval.max());
+        let step = interval.length() * CHORD;
+        // Leaving the low end runs up the parameter, leaving the high end down.
+        let low = out == (h.sense == Sense::Forward);
+        let (a, b) = if low {
+            (s0, s0 + step)
+        } else {
+            (s1, s1 - step)
+        };
+        let p = curve.point(a);
+        let off = |t: f64| curve.point(t) - p;
+        if off(b).length() < d {
+            return None;
+        }
+        // The chord's length rises from 0 at the end to at least `d` at the CHORD point:
+        // bisect for `d`.
+        let (mut lo, mut hi) = (a, b);
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            if mid == lo || mid == hi {
+                break;
+            }
+            if off(mid).length() < d {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(off(hi))
     }
 
     fn geometry(&self, e: EdgeId) -> Option<&EdgeGeom> {
@@ -2055,6 +2097,10 @@ fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<V
     path.is_empty().then_some(cycles)
 }
 
+/// The best candidate so far in [`next`]: its index, angle, curvature (if defined), chord
+/// angle (once a tie has asked for it) and slack.
+type Best = (usize, f64, Option<f64>, Option<f64>, f64);
+
 /// The half-edge after `h` among `cand` (leaving `h`'s end), about the normal `n` there:
 /// the first clockwise from the way back, its twin only when it is the only one.
 ///
@@ -2067,23 +2113,48 @@ fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<V
 /// way back the candidate leaves. Only where the curvatures tie too, or one is not to be
 /// trusted (a cusp, a curve leaving along `n`, a NURBS curve's), do the chords decide. A
 /// chord over a fixed fraction of each half-edge cannot order two tangent arcs alone: two
-/// circles' arcs of equal sweep have chords at equal angles whatever their radii.
-fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option<usize> {
+/// circles' arcs of equal sweep have chords at equal angles whatever their radii. So the
+/// chords run one common length `d` from the vertex (`chord_at`; the shortest of the
+/// half-edges' [`CHORD`] chords there): two curves in second-order contact (a G2 round
+/// leaving its body's rim) part by their third-order terms at a common distance, while
+/// chords over each half-edge's own fraction differ by the curvature times the difference
+/// of the lengths, and so would order them by length.
+fn next(
+    halves: &[Half],
+    h: usize,
+    cand: &[usize],
+    n: Vec3,
+    zone: f64,
+    chord_at: &dyn Fn(&Half, bool, f64) -> Option<Vec3>,
+) -> Option<usize> {
     let at = halves.get(h)?;
     let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
+    let d = cand
+        .iter()
+        .filter_map(|&c| halves.get(c))
+        .filter(|x| !twin(x))
+        .map(|x| x.out_chord.length())
+        .fold(at.back_chord.length(), f64::min);
+    // The chords cost a search each: found only where a tie asks for them.
+    let back_chord = core::cell::OnceCell::new();
+    let chord_of = |x: &Half| {
+        let back = *back_chord.get_or_init(|| chord_at(at, false, d).unwrap_or(at.back_chord));
+        let out = chord_at(x, true, d).unwrap_or(x.out_chord);
+        clockwise(n, back, out).unwrap_or(TAU)
+    };
     // A direction with slack has no trustworthy curvature either.
     let back_turn = (at.back_slack == 0.0)
         .then(|| turn(n, at.back_jet))
         .flatten();
     // The candidate, its angle, its curvature (if defined), its chord angle and its slack.
-    let mut best: Option<(usize, f64, Option<f64>, f64, f64)> = None;
+    let mut best: Option<Best> = None;
     for &c in cand {
         let x = halves.get(c)?;
         if twin(x) {
             continue;
         }
         let tan = clockwise(n, at.back, x.out).unwrap_or(TAU);
-        let chord = clockwise(n, at.back_chord, x.out_chord).unwrap_or(TAU);
+        let mut chord = None;
         let out_turn = (x.out_slack == 0.0).then(|| turn(n, x.out_jet)).flatten();
         let tie = TIE + at.back_slack + x.out_slack;
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
@@ -2095,7 +2166,7 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option
             match back_turn.zip(out_turn) {
                 Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
                 Some((b, o)) if !turn_tie(b, o) => TAU,
-                _ => chord,
+                _ => *chord.insert(chord_of(x)),
             }
         } else {
             tan
@@ -2104,13 +2175,22 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option
         // its clockwise angle.
         let better = match best {
             None => true,
-            Some((_, bt, bo, bc, bs))
+            Some((bi, bt, bo, bc, bs))
                 if (tan - bt).abs() < TIE + x.out_slack + bs
                     || lens_touch(tan - bt, out_turn, bo, zone) =>
             {
                 match (out_turn, bo) {
                     (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
-                    _ => chord < bc,
+                    _ => {
+                        let bc = match bc {
+                            Some(v) => v,
+                            None => chord_of(halves.get(bi)?),
+                        };
+                        if let Some((_, _, _, slot, _)) = best.as_mut() {
+                            *slot = Some(bc);
+                        }
+                        *chord.get_or_insert_with(|| chord_of(x)) < bc
+                    }
                 }
             }
             Some((_, bt, _, _, _)) => tan < bt,

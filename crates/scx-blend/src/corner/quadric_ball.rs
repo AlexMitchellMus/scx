@@ -140,7 +140,7 @@ impl Faces {
 
 /// A face's surface about the corner's vertex: its implicit form is zero on it.
 #[derive(Debug, Clone, Copy)]
-enum Quadric {
+pub(super) enum Quadric {
     /// The plane through `o` of unit normal `n`.
     Plane { o: Vec3, n: Vec3 },
     /// The cylinder (`k = 0`) or cone about `o` along the unit `z`, of radius `r + k h` at the
@@ -157,7 +157,7 @@ enum Quadric {
 }
 
 impl Quadric {
-    fn of(s: &Surface, at: Point3) -> Option<Self> {
+    pub(super) fn of(s: &Surface, at: Point3) -> Option<Self> {
         Some(match s {
             Surface::Plane(p) => Self::Plane {
                 o: p.frame().origin() - at,
@@ -188,7 +188,7 @@ impl Quadric {
     }
 
     /// The same surface with its normal the other way.
-    fn turned(mut self) -> Self {
+    pub(super) fn turned(mut self) -> Self {
         match &mut self {
             Self::Plane { n, .. } => *n = -*n,
             Self::Round { sign, .. } | Self::Sphere { sign, .. } => *sign = -*sign,
@@ -260,7 +260,7 @@ impl Quadric {
 
     /// The unit normal of the surface through `x` of the same form; `None` on the axis or the
     /// centre, and on a cone's other nappe.
-    fn normal(&self, x: Vec3) -> Option<Vec3> {
+    pub(super) fn normal(&self, x: Vec3) -> Option<Vec3> {
         let sign = match *self {
             Self::Plane { n, .. } => return Some(n),
             Self::Round {

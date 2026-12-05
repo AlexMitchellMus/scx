@@ -23,7 +23,7 @@ use scx_num::fmath::hypot;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
-use scx_ssi::analytic::Contact;
+use scx_ssi::analytic::{Contact, Intersection};
 use scx_ssi::general::{Branch, CurveBound, Ends, NodeKind, Traced};
 use scx_ssi::{Answer, SsiError, intersect};
 use scx_surface::Surface;
@@ -180,22 +180,51 @@ fn cylinder_is_tangent_to_a_plane_along_a_line() {
             [0.0, TAU],
             [-0.7, 1.3],
         );
-        each(name, &c, &pl, |f, t| {
-            let [b] = t.branches.as_slice() else {
-                panic!("{name} {f}: {t:?}")
-            };
-            assert!(t.touches.is_empty() && t.nodes.is_empty(), "{f}: {t:?}");
-            on_truth(f, b, |q| hypot(q.y, q.z + 1.0));
-            let xs: Vec<f64> = verts(b).iter().map(|q| q.x).collect();
-            let (lo, hi) = xs
-                .iter()
-                .fold((f64::MAX, f64::MIN), |(a, z), &x| (a.min(x), z.max(x)));
-            assert!(
-                (lo + 0.7).abs() <= 1e-9 && (hi - 1.3).abs() <= 1e-9,
-                "{name} {f}: [{lo}, {hi}]"
-            );
-            assert!(matches!(b.ends, Ends::Open { .. }), "{name} {f}");
-        });
+        // A B-spline cylinder or plane is an extrusion along the axis, so the swept closed
+        // form answers it ([`scx_ssi::analytic`]): one exact tangent line. The general method
+        // answers the other forms.
+        let (an, bn) = (nurbs(&c), nurbs(&pl));
+        for f in forms(&c, &an, &pl, &bn) {
+            let (r, _) = ask(&f);
+            let f = f.0;
+            match r {
+                Ok(Answer::Closed(Intersection::Pieces { curves, points })) => {
+                    let [k] = curves.as_slice() else {
+                        panic!("{name} {f}: {curves:?}")
+                    };
+                    assert!(
+                        points.is_empty() && k.contact == Contact::Tangent,
+                        "{f}: {k:?}"
+                    );
+                    let ends = [k.span.min(), k.span.max()].map(|t| k.curve.point(t));
+                    for q in ends {
+                        assert!(hypot(q.y, q.z + 1.0) <= 1e-12, "{name} {f}: {q:?}");
+                    }
+                    let (lo, hi) = (ends[0].x.min(ends[1].x), ends[0].x.max(ends[1].x));
+                    assert!(
+                        (lo + 0.7).abs() <= 1e-9 && (hi - 1.3).abs() <= 1e-9,
+                        "{name} {f}: [{lo}, {hi}]"
+                    );
+                }
+                Ok(Answer::Traced(t)) => {
+                    let [b] = t.branches.as_slice() else {
+                        panic!("{name} {f}: {t:?}")
+                    };
+                    assert!(t.touches.is_empty() && t.nodes.is_empty(), "{f}: {t:?}");
+                    on_truth(f, b, |q| hypot(q.y, q.z + 1.0));
+                    let xs: Vec<f64> = verts(b).iter().map(|q| q.x).collect();
+                    let (lo, hi) = xs
+                        .iter()
+                        .fold((f64::MAX, f64::MIN), |(a, z), &x| (a.min(x), z.max(x)));
+                    assert!(
+                        (lo + 0.7).abs() <= 1e-9 && (hi - 1.3).abs() <= 1e-9,
+                        "{name} {f}: [{lo}, {hi}]"
+                    );
+                    assert!(matches!(b.ends, Ends::Open { .. }), "{name} {f}");
+                }
+                other => panic!("{name} {f}: {other:?}"),
+            }
+        }
     }
 }
 
