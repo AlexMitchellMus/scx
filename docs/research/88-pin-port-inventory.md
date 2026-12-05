@@ -36588,3 +36588,45 @@ retries: none. sampled: none. solidcore bugs: none.
 **Tests.** Added `scx-brep` `draft::lumps::tests` (`faces_that_share_no_vertex_become_two_lumps`, `faces_joined_at_a_vertex_stay_one_lump`, `a_sheet_is_left_as_it_is`). The replay rows above are re-blessed. Removed: none.
 
 sampled: none. retries: none. solidcore bugs: `pin-extension-from-stored-extent`, `pin-every-face-empty-base` (differences by choice), `tangent-strip-removal-refused` (closed-form truth), added to docs/12.
+## fillet-corner port slice FC10-1 as built (12-05): a round on two end faces, one curved
+
+**Pin.** `finish_nx1_end` (fillet_corner/topology/nx1_end.rs): at a multi-neighbour end whose two side edges are both cliffs, the end face is the side face whose surface holds the other side edge (`face_holds_edge`, its coincidence check on the extended surface); then `edge_leaves_in_face`, then the first. The cap lies on that face's surface.
+
+**scx before.** `free_cap` (BL14i, BL38a) took every two-end-face end with a curved end face, and capped the round on the plane through the vertex square to the edge. Where the curved face holds the other side edge, this differs from the pin.
+
+**Constructed case** (no pin test reaches it): a slab whose right side is a cylinder of radius sqrt 18 about (c, 3), c = 7 (bulging out) or 13 (in). Its front top edge is rounded r = 0.5, 1, 2, ending on the cylinder.
+- plain: the slab alone;
+- cliff: a low block and a tall part right of the wall;
+- two end faces: the tall part also stands out in front, its left side the plane x = 10 for -2 <= y <= 0.
+
+The cylinder holds the plane's side edge, the line x = 10, y = 0. The truth is the round's sections taken off up to the wall: the integral from 0 to r of x_wall(y) h(y) dy, by Simpson in y = r(1 - cos phi).
+- The pin builds all 18 bodies to the truth within 1e-13.
+- scx before: cliff and plain matched. Two end faces with c = 7 kept a sliver: rel 6.6e-6 / 5.0e-5 / 3.6e-4 at r 0.5 / 1 / 2 (a wrong result, solid but not the round). c = 13 matched, since the tall part fills the sliver.
+
+**Port.** `free_cap::holding_end_face` is the pin's `face_holds_edge`: an exact `curve_on_surface` (proved or isolated) over the face's uv box, grown to the feet of the edge's ends. Where both side edges are cliffs (`Corner::same_side` false on both) and it finds a curved end face, `free_cap` leaves the end alone: it is the cut by both end faces (BL14h), which closes the round on the curved face. All 18 bodies now match the truth to 1e-15. The plain curved end is scx's fitted cut: 5.7e-10 at r = 2, where the pin's is 1e-13 (test bound 1e-9).
+
+**Ledger.**
+- `face_holds_edge` -> `free_cap::holding_end_face`: ported.
+- `tangent_leaving_vertex` -> `runout::leaving`: ported (the same tangent).
+- `pseudo_edge`: not needed (pseudo-B-rep bookkeeping).
+- `roll_over_seam_end` -> `rollover::ledge::ledges`: replaced (#10876, the same as the `rollover::seam_end` row).
+- `finish_nx1_end` stays partial, with its note extended.
+
+**Tests.** tests/curved_end_face.rs, three tests, 18 bodies. No pin test exists for this; none was removed.
+
+## fillet-corner port slice FC10-2 as built (12-05): two end faces, neither holding
+
+**The pin.** `finish_nx1_end`, where both side edges are cliffs between two end faces and neither end face holds the other side edge, picks one: the end face the side edge leaves into (`edge_leaves_in_face`), then the squarest (`squarest_end_face`), and closes the round on it (`rail_ends_on_end_face`).
+
+**The constructed case.** FC10-1's two-end-face body with the low block's front leaning back 1 in 4 (`tests/curved_end_face.rs`, `End::Leaning`). The front side edge then runs down the plane `x = 10`, off the cylinder, and the top side edge lies on the cylinder, off the plane. The truth is the cut by both end faces: at each angle round the round's axis, the section from the leaning front to the arc, run in `x` to the plane in front of `y = 0` and to the cylinder behind. The inner integral is closed and the outer one is Simpson with 200000 steps.
+
+**Pin vs truth.** At `r` = 0.5, 1 and 2, bulging out and in, the pin builds bodies its own `check(All)` calls invalid, and each takes off 3.2e-4 less than the truth. Logged as `leaning-two-end-face-round-invalid` in docs/12.
+
+**scx.** It already cuts by both end faces here and builds all six to the truth within 1e-10 of the body (worst 4e-11, at `r = 2`). The cut by the cylinder is fitted, as at FC10-1's plain end. No code change: the pin's pick is not ported, because the truth wants the cut.
+
+**Ledger.**
+- `squarest_end_face` and `rail_ends_on_end_face` become `replaced`: plane end faces as before (`end_plane`, PF922), curved ones by the cut.
+- `edge_leaves_in_face` stays partial, because its pole and degenerate-edge arms are not ported.
+- The `finish_nx1_end` note is extended.
+
+**Tests.** One added: `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`, 6 bodies. None removed.
