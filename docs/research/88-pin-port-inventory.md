@@ -32876,3 +32876,51 @@ Sampled: the fit is the existing `Owed::FitSize` (`fit::FIT_BASIS`); `rolls_thro
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+## blend-corners5 port slice 1 as built (12-05): swept turns beside elliptic and spline walls
+
+The pin's `classify_swept` asks only that the side edge be a line square to both rounded
+edges on a plane shared face. scx took cylinder and torus rounds alone and refused a round
+against any other wall `NotSquare`, so a D boss whose far wall is an ellipse's or a spline's
+extrusion was refused under `Swept` and, under `Auto`, went to the mitre, which refuses it
+too (BL14g, below). The pin builds both.
+
+- **Where** (`corner::swept::swept_round`). A round between the plane shared face and a wall
+  proved extruded along the plane's normal is taken (`extruded_along`): a procedural
+  extrusion along it, or a NURBS net of degree 1 and two rows whose rows are one vector
+  along it apart, pair by pair with equal weights (the pin's `IsNurbSurfaceSurfOfExtrusion`,
+  as scx-ssi's extrusion section reads a ruled net). It reads the stored control points, so
+  it is certified. Other walls stay `NotSquare`. The pin takes them and its build fails
+  later where the ball's feet miss. Here the route is decided before the build, with no
+  retry.
+- **The ball** (`corner::swept::net_section`). The wall holds the side edge's line along its
+  height, so the ball at the section through the vertex touches the wall at the pole (the
+  side edge's point `r` off the plane) and the plane at the vertex moved `r` along the
+  wall's normal. Its centre is the vertex moved `r` along both normals. Each normal is read
+  out of the material from the rounded edge's pcurve on its face, and signed toward the
+  side the other rail lies on. The radius is the net's constant circle radius
+  (`turn::circle_radius`, now `pub(crate)`). The pin reads the same ball from its solver's
+  offset surfaces at the section.
+- **The build** (`corner::swept::swept_turn`). A net round's rails are trimmed at their feet
+  of the two contacts (`turn::trim_net_to`, within the reach). Its end section, the
+  meridian arc, gets its pcurve on the net fitted and certified (`turn::rib_on_net`). The
+  torus, the arc on the plane and the other round are as before.
+- **Results.** Elliptic D boss (semi-axes 10 and 6 about (20, 20), cut at x = 25, 5 high, on
+  a 40 x 40 x 10 plate, base rounded r = 1): 13 faces, 16768.415359964649. The closed form is
+  16768.41535995638 (the section `A` along its centroid's path plus `M` times the turns, the
+  turns summing to `2 pi`). The pin gives 16768.415359956380, 13 faces. Cubic D boss (from
+  (25, 20 + S) by (14, 19 + S) and (14, 21 - S), `S = 6 sin 60`): scx 16333.520288380767,
+  truth 16333.520288381002, pin 16333.520288381000, 13 faces each.
+- **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 7.59 G,
+  pin 5.17 G (1.47x). Cubic: scx 7.58 G, pin 5.27 G (1.44x). Both under 1.5x the pin. Before
+  this slice both refused.
+- **Open: the mitre beside such a wall.** Under `Mitre`, the cylinder round and the net
+  round on the plate are refused `BL14g` ("a round is not between two planes along a
+  line"). The pin builds a mitre: ellipse 16768.433235707122 (11 faces), cubic
+  16333.570966346220. This is the next corner slice.
+- **Tests.** `swept_turn::a_d_boss_base_beside_an_elliptic_or_spline_wall_is_swept`: both
+  bodies, sound, 13 faces, two horn tori, volume within 1e-9 of the closed form. The pin has
+  no test of these walls (its swept tests are the boss, pocket, L prism and D boss), so
+  there was none to port. No tests removed.
+
+**Sampled.** None: the contacts are closed form, the rails' feet are checked within the
+reach, and the net rib's pcurve is certified. **Solidcore bugs.** None.
