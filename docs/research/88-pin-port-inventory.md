@@ -29858,6 +29858,23 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 7 (2026-12-05): end.rs run-on rows mapped
+
+A ledger-only slice. The pin's tests for an End at a smooth vertex already had scx counterparts in `plan.rs`; this maps those rows to them.
+
+- `end_at_smooth_vertex -> scx_blend::plan::at_smooth (ported)`: the first continuing edge that passes the run-out test gives `EndKind::AtSmooth`.
+- `continuing_edges -> plan::at_smooth + bend_runs_on + continues_at + run_on_leaves; plan::ends_past_bend (ported)`. The pin's four conditions each have an scx counterpart:
+  - along one of the edge's faces: `shares_face`, row `PF982`;
+  - leaving opposite within 10 degrees: `continues_at`;
+  - not tangential across its own faces and of the edge's convexity: `bend_runs_on`;
+  - with `run_out`, the run-on test (`run_on_leaves`). Without it, the test is as `ends_past_bend` asks it.
+- **`earlier_pass_faces` is not needed.**
+  - No scx caller hands a second pass the faces of an earlier one. The pin's own app passes none either: its `second_pass_runs_on_into_the_first_without_its_faces` runs SolidCraft's two passes that way.
+  - A round run on into an earlier round's end arc is `run_on_leaves`' case (`run_on.rs`, row `BL41`).
+- `run_on_leaves_the_part -> plan::run_on_leaves (ported)`. It computes the same heights `c1 x + c2 x^2 + c3 x^3` in the shared face's binormal over the shorter chord: the bend first, then the second orders against the third.
+  - The pin's undecided case for a tangent-field or composite curve does not arise: scx has neither curve kind.
+- `depth_under_edge_continued -> plan::depth_under (ported)`, line for line.
+
 ## blend-corner-ends port slice 6 as built (2026-12-05): a curved side edge in the cap's plane
 
 **Before.** At a smooth End, `cap_by` gives each side face a spoke beside the face's next edge at the vertex. A spoke along that edge, where the rail ends on it, was taken only for a line (`on_line`). A curved next edge in the cap's plane has `lean` zero there and was refused (row `BL10`).
