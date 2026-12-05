@@ -31016,3 +31016,47 @@ No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see
 - **Ledger.** `closed_boundary` ported; `collar::segments` and `motorcycle::traces` replaced.
 
 Sampled: none. Solidcore bugs: none.
+
+## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
+
+**Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.
+
+**Built.**
+- **Rim rounds.** An asked closed circular edge on a plane square to its axis, whose other face turns about that axis (`scx_surface::turns_about`: a cylinder, cone, sphere, torus or revolution). The round is the same in every section, so its band on the plane is the ring between the edge's circle and the circle of the ball's contact (`trace::contact`). A footprint lies in the band when its least and greatest distance from the axis lie strictly inside the ring, by more than the zone. A line's least distance is the segment's nearest point; a circle's is its centre's distance less its radius, and an arc counts as its whole circle (stricter, never wrong). `Band` is now an enum, `Strip` (slice 1's) or `Ring`.
+- **Concave edges keep bosses only.** A concave round only adds material, so a boss in its band stands through the fill: `R0 ∪ (B ∩ C)`, as slice 1. A cut under the fill has no one answer: a closed cavity (the exact set), or filled (the pin, and the morphological closing, since no ball reaches into it). It keeps the refusal (`Consumed`). A concave asked edge reads its contact only when a face of the edge has a loop whose first rim edge is concave, so a cut stays at main's cost to its refusal.
+
+**Pin runs** (the pin, `fillet_edges`, Kernel::default, a 20 x 10 cylinder with its top rim rounded 3, and the 40 x 30 x 20 block with a 40 x 10 x 10 step and its foot rounded 3):
+
+| case | pin | scx main | scx here | truth |
+|---|---|---|---|---|
+| hole r 0.5 at (18.5, 0), 2 deep, rim band | 12331.793665161726, 6 faces (void lost) | Consumed | 12330.552071411532, 6 faces | closed form, 1e-9 |
+| cylinder boss r 0.5 h 2, rim band | RoundNotSewn | Consumed | 12333.693664065122, 6 faces | closed form |
+| cone boss r 0.5..0.25 h 2, rim band | RoundNotSewn | Consumed | 12333.039165595623, 7 faces | closed form |
+| box boss 1 x 1 x 2, rim band | RoundNotSewn | Consumed | 12334.218633800210, 9 faces | closed form |
+| boss r 0.5 h 2 in a concave band | 28077.256661176911, 9 faces (boss lost) | Consumed | 28078.682879143245, 11 faces | closed form |
+| hole r 0.5 under a concave fill | 28077.256661176911, 9 faces (filled) | Consumed | Consumed | no one answer |
+| hole r 0.5 in the cylinder's wall, in the rim's band on the wall | corner failure | Consumed | Consumed | (curved support, owed) |
+
+The two pin answers that lose material are `bug:kept-hole-in-rim-band-loses-void` and `bug:concave-band-boss-lost`.
+
+**Cost** (instructions:u, op only, best of 3, one pinned core; scx on one host, the pin on another):
+
+| case | pin | scx main | scx here |
+|---|---|---|---|
+| rim hole (built) | 0.823 G | 8.5 M refused | 0.444-0.461 G (0.54-0.56x the pin) |
+| rim cylinder / cone / box boss (built; the pin refuses) | 0.835 / 0.836 / 1.685 G refused | 8.5 / 8.5 / 4.4 M refused | 0.438 / 0.441 / 0.283 G |
+| concave boss (built; the pin loses the boss) | 0.086 G | 1.8 M refused | 0.142-0.150 G (1.7x the pin's wrong answer) |
+| concave hole (refused on both scx sides) | 0.109 G | 2.007 M | 2.008-2.045 M (within run noise) |
+| upright boss clear of a rim round r 1.5 (built both) | 0.419 G | 23.4 M | 24.0-24.5 M (+2-4%: the ring's contact is read) |
+
+`coord/case-cost.sh` on the fillets, blend_replay and booleans corpora: total 3944.4 vs 3944.3 Ginstr, no case over threshold.
+
+**Still owed (PF1076):** a curved support (a cut on a cylinder wall: the band on the wall), law sizes, open arcs (a sector band), footprints of other curves, widening or overhanging bosses, features astride the band, cuts under a concave fill.
+
+**Mapping.**
+- `keep_features::FilletSession::keep_features_in_bands`, `keep_features_on` -> `scx_blend::keep_features::ahead` (partial: rim rounds and concave-edge bosses added; the owed list above left)
+- `keep_features::FilletSession::keep_features_steps` -> `scx_blend::keep_features::blend_kept` (partial, as above)
+
+**Tests** (`scx-blend/tests/keep_features.rs`, new, each a sound solid, the same twice, its volume against the closed form to 1e-9 and its face count): `a_hole_in_a_rim_round_s_band_is_kept`, `bosses_in_a_rim_round_s_band_are_kept` (cylinder, cone, box), `a_boss_in_a_concave_round_s_band_stands_through_it`, and `a_hole_in_a_concave_round_s_band_is_refused`. The pin has no tests for these kinds; none removed.
+
+sampled: none.
