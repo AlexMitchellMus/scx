@@ -613,13 +613,13 @@ impl fmt::Display for DraftUnsupported {
                 f.write_str("a swept face's drafted wall's net is not certified")
             }
             Self::Section { cause, .. } => {
-                write!(f, "the section with a NURBS face is not made: {cause}")
+                write!(
+                    f,
+                    "the general section with the other face is not made: {cause}"
+                )
             }
             Self::EdgeCut { .. } => f.write_str(
                 "the section across an edge is a NURBS curve on a NURBS surface both ways",
-            ),
-            Self::NoClosedForm { .. } => f.write_str(
-                "the intersection of a drafted face and another has no closed form here",
             ),
             Self::Coincident { .. } => f.write_str(
                 "a drafted face's new surface is the other face's surface where their boxes meet",
