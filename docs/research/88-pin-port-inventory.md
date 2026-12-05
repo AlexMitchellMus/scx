@@ -25845,6 +25845,29 @@ A feature given no reach now takes the pin's automatic distance (`extension_dist
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
 
+## bodyq port slice 10 as built (2026-12-05): display normals at poles of higher order (PF855)
+
+- **The limit on a net.** In scx-tess every triangle's corner carries its own normal (`Mesh::normals`). At a pole it was the first-order closed form `s_uv × s_v` along the triangle's way in. That form vanishes at a pole of higher order (a profile tangent to the axis, a patch whose rows beside the pole are collapsed too, a cone's apex of third order), and there the corner took the normal at the triangle's middle.
+  - On a NURBS face, or a blend whose net is its surface, the corner now takes the pin's `limit_normal`: `NurbsSurface::pole_normal`, the first term of `S_u × S_v`'s expansion certified not to vanish, to order three. It is read from the triangle's own point of the pole (the pin's `foot`: the collapsed parameter moved to the mean of the other corners, u first as `pole_dir`) toward those corners. The pole is read by `NurbsSurface::collapse` at the face's zone.
+  - Analytic poles (a sphere's, a cone's apex, a horn torus's touch) are of first order and keep the closed form.
+- **The mean past order three.** Where the net refuses the limit (`CollapseCause::HighOrderPole`, or any other refusal of the net's), every corner there takes the area-weighted mean of the normals of the face's triangles at the pole point (the pin's `averaged_normal`).
+  - `PlanStats::averaged_poles` names each such pole once per face: its point, its corners' `uv`, and the typed reason (the pin's `averaged_poles`, there a string). The stats doc no longer lists it as pin-only.
+  - Either normal is a display normal: the mesh's positions and triangles are the same.
+- **Not needed.**
+  - The pin gives each triangle its own copy of a pole node (`apply`, `split_turning`) because its vertices carry one normal each. scx's corners carry their own, so the mesh stays watertight by index, and `turning` (which poles need copies) has nothing to decide.
+  - The pin moves corners by whole periods before taking their mean (`foot` on a closed spline). scx triangulates a face in one continuous uv chart, so a triangle's corners are never a period apart.
+- **Cost** (instructions, scx-tess tests, the new tests left out):
+  - `nurbs`: 49.28G -> 49.38G (+0.2%);
+  - `poles`: 50.20G -> 50.83G (+1.2%), the certified limit at the closing rounds' pole corners;
+  - `curved`: unchanged (analytic).
+- **Tests.**
+  - Added:
+    - scx-tess `tests/poles.rs`: `a_pole_of_order_three_has_the_exact_limit_normal_per_triangle` and `a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`, the pin's, on a solid closing the pin's `collapsed` and `quartic` patches `L (u^n, u^n v, u)` with four planes. Both fail on the code before (9e-4 rad off the limit).
+    - scx-tess `tests/curved.rs`: `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`, the pin's (#24803).
+  - Not ported (`coord` test gaps): the pin's rational revolutions (`tangent`, the third-order `cone`), its 560-triangle count (the pin planner's layout), and its closed spline across its end.
+- **Ledger.** `solidcore_tess::pole`: `foot`, `limit_normal`, `pole_dir`, `plan_poles` and `averaged_normal` ported; `apply`, `turning` and `split_turning` replaced by per-corner normals.
+
+Sampled: none. Solidcore bugs: none.
 ## offset port slice 10 as built (2026-12-05): branches an inward offset erodes away (`extinct_branches`)
 
 **Scope.** The pin's `offset_executive::extinct_branches` and its `cell` module. A branch is a rib or pad: the faces cut off by one inner loop of a planar support. The question is whether an inward mitred offset leaves nothing of it. scx's winding route built this on all-plane bodies. A body with any curved face (a hole in the plate) was refused `TopologyChanges`, because the rib's walls crossed in the join.
