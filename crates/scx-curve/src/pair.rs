@@ -347,6 +347,15 @@ fn sub(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
     [a[0].sub_ulp(b[0]), a[1].sub_ulp(b[1]), a[2].sub_ulp(b[2])]
 }
 
+/// `a × b`, enclosed.
+fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
+    [
+        a[1].mul_ulp(b[2]).sub_ulp(a[2].mul_ulp(b[1])),
+        a[2].mul_ulp(b[0]).sub_ulp(a[0].mul_ulp(b[2])),
+        a[0].mul_ulp(b[1]).sub_ulp(a[1].mul_ulp(b[0])),
+    ]
+}
+
 fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
     a[0].mul_ulp(b[0])
         .add_ulp(a[1].mul_ulp(b[1]))
@@ -428,7 +437,8 @@ pub enum PairEquations {
     },
     /// The pairs on one line through `eye`: `(A − E) × (B − E)` along `normal`, its parts along
     /// `U` and `V` square to `normal` nought (the pin's `PerspectiveIntersect`, the curves seen
-    /// from the eye on a plane square to `normal`). A point at the eye is one with any point.
+    /// from the eye on a plane square to `normal`). Pairs on the plane through the eye parallel
+    /// to the picture whose rays part meet only at infinity and are left out.
     Sighted {
         /// The eye (`opt_vectors[2]`).
         eye: Point3,
@@ -503,6 +513,9 @@ impl Curve {
     /// As [`Curve::pair_extreme`]; [`PropertyError::Tolerance`] also for a distance that is
     /// not finite and not negative, and [`PropertyError::Parallel`] for a view or direction
     /// that is nought or not finite, or a direction along the view.
+    /// [`PropertyError::Horizon`] for [`PairEquations::Sighted`] where an answer's points may
+    /// both lie on the plane through the eye parallel to the picture and the search cannot
+    /// tell whether their rays part there (a meeting at infinity, left out) or not.
     pub fn pair_zeros(
         &self,
         over: Extent1d,
@@ -515,7 +528,51 @@ impl Curve {
     ) -> Result<Vec<PairZero>> {
         let tol = tolerance(tol)?;
         let sys = Sys::new([self, other], equations)?;
-        zero_search(&sys, [over, other_over], tol, &|_| true, budget, stop)
+        let zeros = zero_search(&sys, [over, other_over], tol, &|_| true, budget, stop)?;
+        match equations {
+            PairEquations::Sighted { eye, normal } => {
+                let mut kept = Vec::with_capacity(zeros.len());
+                for z in zeros {
+                    if self.seen_from(other, z, eye, normal)? {
+                        kept.push(z);
+                    }
+                }
+                Ok(kept)
+            }
+            _ => Ok(zeros),
+        }
+    }
+
+    /// Whether a zero of [`PairEquations::Sighted`] is a meeting in the picture. Its
+    /// equations say that `X = (A − E) × (B − E)` lies along the normal. Where either point's
+    /// offset from the eye has a part along the normal, `X`, square to that offset, is then
+    /// nought: the two points are on one ray, a meeting. Where neither has, both lie on the
+    /// plane through the eye parallel to the picture, which they never reach: where `X` is
+    /// not nought there, the rays part, a meeting at infinity, which is no meeting. Both are
+    /// decided over the zero's ranges, enclosed.
+    ///
+    /// # Errors
+    ///
+    /// [`PropertyError::Horizon`] where the enclosures decide neither.
+    fn seen_from(&self, other: &Self, z: PairZero, eye: Point3, normal: Vec3) -> Result<bool> {
+        let over = |c: &Self, e: Extent1d| {
+            let p = if e.length() > 0.0 {
+                c.enclose_over(e.min(), e.max())
+            } else {
+                c.point_over(Ivl::from(e.min()))
+            };
+            sub(pt(p), pt(eye.map(Ivl::from)))
+        };
+        let [a, b] = [over(self, z.within[0]), over(other, z.within[1])];
+        let n = ivl3(normal);
+        let off_zero = |v: Ivl| v.lo > 0.0 || v.hi < 0.0;
+        if off_zero(dot(a, n)) || off_zero(dot(b, n)) {
+            return Ok(true);
+        }
+        if cross(a, b).into_iter().any(off_zero) {
+            return Ok(false);
+        }
+        Err(PropertyError::Horizon)
     }
 }
 

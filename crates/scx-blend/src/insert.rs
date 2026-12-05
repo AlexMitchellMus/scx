@@ -955,6 +955,16 @@ pub fn blend_with(
     {
         return Err(refused);
     }
+    // a convex polygon face its blends take whole, refused naming the depth that leaves some
+    // of it (pin #2401, `refuse_polygons_taken_whole`)
+    if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
+        return Err(refused);
+    }
+    // a straight edge its corners take whole, refused naming the length that leaves some
+    // of it (the fork's a3d6d81, `corner_takes_per_radius`)
+    if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
+        return Err(refused);
+    }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
     if let Some(kept) = crate::keep_features::ahead(body, asks, cx)? {
@@ -1777,7 +1787,7 @@ fn edge_fit(
 
 /// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with
 /// the edge's reading; `None` where the edge does not read or has no curve.
-fn edge_ball<'b>(
+pub(crate) fn edge_ball<'b>(
     body: &'b Brep,
     e: EdgeId,
     own: f64,

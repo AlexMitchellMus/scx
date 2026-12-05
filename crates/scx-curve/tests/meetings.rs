@@ -114,6 +114,14 @@ fn ask(a: &Curve, over: Extent1d, b: &Curve, other: Extent1d) -> Meetings {
             }
         }
     }
+    // only an overlap can owe its proof
+    if !got
+        .meets
+        .iter()
+        .any(|m| matches!(m, Meeting::Overlap { .. }))
+    {
+        assert_eq!(got.owed, None, "{got:?}");
+    }
     got
 }
 
@@ -452,4 +460,20 @@ fn a_reach_that_is_no_length_and_a_budget_that_ends_are_refused() {
     assert!(matches!(ask(0.0, 1000), Err(CurveError::Degenerate(_))));
     assert!(matches!(ask(f64::NAN, 1000), Err(CurveError::NotFinite(_))));
     assert!(matches!(ask(REACH, 3), Err(CurveError::Exhausted(_))));
+}
+
+#[test]
+fn overlaps_found_are_proved_by_their_tubes() {
+    for f in homes() {
+        let l = line(&f, [0.0, 0.0], [10.0, 0.0]);
+        let m = line(&f, [17.0, 0.0], [7.0, 0.0]);
+        assert_eq!(both(&l, e(0.0, 1.0), &m, e(0.0, 1.0)).owed, None);
+        let p = polyline(&f, &[[1.0, 2.0], [1.0, 0.0], [3.0, 0.0], [4.0, 1.0]]);
+        assert_eq!(both(&l, e(0.0, 1.0), &p, e(0.0, 3.0)).owed, None);
+        let (c, n) = (circle(&f, [0.0, 0.0], 10.0), nurbs_circle(&f, 10.0));
+        for over in [e(0.5, 2.0), e(-0.5, 0.5), e(0.0, TAU)] {
+            let got = both(&c, over, &n, e(0.0, 4.0));
+            assert_eq!(got.owed, None, "{over:?} {got:?}");
+        }
+    }
 }

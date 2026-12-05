@@ -58,6 +58,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::quadric_ball::Quadric;
+
+pub(crate) mod certify;
 use super::{BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing};
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
 
@@ -111,12 +113,18 @@ pub(crate) struct CurvedEnd {
 }
 
 /// A corner beside curved faces at its setbacks ([`curved_setbacks`]).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CurvedCorner {
     /// Each round's end, in the corner's order of its rounds.
     pub ends: Vec<CurvedEnd>,
     /// Each face at the corner and its shape.
     pub faces: Vec<(FaceId, FaceShape)>,
+    /// The vertex.
+    at: Point3,
+    /// `1` at a convex corner, `-1` at a concave one.
+    s: f64,
+    /// Each face's surface about the vertex, its normal out of the material.
+    forms: Vec<(FaceId, Quadric)>,
 }
 
 impl CurvedCorner {
@@ -672,5 +680,12 @@ pub(crate) fn curved_setbacks(
         .iter()
         .map(|s| (s.id, shape_of(&s.form, ring.at)))
         .collect();
-    Ok(Some(CurvedCorner { ends, faces }))
+    let forms = ring.sides.iter().map(|s| (s.id, s.form)).collect();
+    Ok(Some(CurvedCorner {
+        ends,
+        faces,
+        at: ring.at,
+        s: ring.s,
+        forms,
+    }))
 }
