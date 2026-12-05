@@ -30404,4 +30404,6 @@ Second slice of the reach plan (coord notes area-offset-loops-handoff), after th
 
 **Tests.** `scx-local` `replace::reach::bound::tests`, against closed forms: `a_plane_raised_over_a_line_is_as_far_as_it_rose`, `a_tilted_plane_is_farthest_at_the_lines_far_end`, `a_round_moved_out_is_as_far_as_its_radius_grew` (the pin's `a_round_moved_out_is_reached_on_its_cylinder` at the bound, analytic and NURBS edge), `a_sphere_is_farthest_from_a_lines_far_end`, `a_cones_distance_at_a_point_is_along_its_meridian`, `a_line_is_one_piece`, `a_slanted_edge_on_its_plane_moves_nothing`. The pin's driver tests (`a_round_moved_out_is_reached_on_its_cylinder`, `a_seamed_cylinder_moved_out_...`) build an analytic kept face, which scx does not widen: not portable as driver tests. Removed: none.
 
+**Cost.** `coord/case-cost.sh` main f8d3c9a76 against the branch (same code as the tip): 980 cases, net 4652.6 to 4652.5 Ginstr (1.000), none over the thresholds. In the fillets corpus the certified shift is asked 10 times, each a slanted degree-1 edge on a new plane, decided in one piece; the offset replay asks it nowhere.
+
 **Sampled.** No new site; `ReachSampled` narrows as above. **Solidcore bugs.** None.
