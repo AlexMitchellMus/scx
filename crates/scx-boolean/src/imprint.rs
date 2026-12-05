@@ -75,9 +75,6 @@ const TIE: f64 = 1e-7;
 /// The fraction of a half-edge its chord runs over, for ties.
 const CHORD: f64 = 1.0 / 64.0;
 
-/// Samples per use when a loop is measured in uv.
-pub(crate) const SAMPLES: usize = 16;
-
 /// What the imprint built: the draft, and where each operand face went.
 #[derive(Debug, Clone)]
 pub(crate) struct Imprint {
@@ -2273,27 +2270,6 @@ fn fan_next(
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))
     })
-}
-
-/// A loop's `samples` per use in uv, in its own direction.
-pub(crate) fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(lp.uses.len() * samples);
-    for u in &lp.uses {
-        match &u.geom {
-            UseGeom::Pcurve { curve, interval } => {
-                for k in 0..samples {
-                    let f = k as f64 / samples as f64;
-                    let t = match u.sense {
-                        Sense::Forward => interval.min() + f * interval.length(),
-                        Sense::Reversed => interval.max() - f * interval.length(),
-                    };
-                    out.push(curve.point(t));
-                }
-            }
-            UseGeom::Point(p) => out.push(*p),
-        }
-    }
-    out
 }
 
 /// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test
