@@ -26743,3 +26743,28 @@ No test removed.
 **Sampled.** No new site. The spine path carries the existing `Owed::SpineFrame`.
 
 **Solidcore bugs.** None.
+
+## bodyq port slice 12 as built (2026-12-05): near misses on curved faces (untangle on every face)
+
+- **Every face.** scx-tess's boundary mend (`boundary`) placed a face's polylines in a plane's frame, so it looked only at planar faces.
+  - A face of any other surface now has its boundary placed by its pcurves, at the samples' parameters, as `curved::gather` places the face's own boundary.
+  - Chords that cross in its (u, v) are cut on their curves where the curves are proved apart. This is the pin's `untangle` and `crossing_parameters`, which work in any face's (u, v).
+  - There are no period copies (scx places a face's boundary in one continuous chart). A collapsed use (a pole) has no chord.
+- **No pinch on a curved face.** Slice 11's pinch (`snap_touches`) stays on planar faces.
+  - A node put into a curved face's edge lies off that surface. On the wrong round whose rail crosses an upright (`wrong_rail_crosses_an_upright`), the round's pinches cracked its neighbour, and the display plan failed (`Crack`) where it had named the face.
+  - That face is now refused as before. `Reach::on` drops the chord on a curved face.
+- **In space.** The pinch's distance and fraction are read from the nodes' positions, and `inside_out`'s size uses Newell's area in space over the length, as the pin does. Only the winding is read in the face's places. On a plane these are what they were.
+- **Cost** (instructions, scx-tess tests, against slice 11):
+  - `mend` 2.193G -> 2.367G (+7.9%): the wrong bodies' round faces are now looked at before they are refused;
+  - `plan` 1.801G -> 1.802G;
+  - `truth` unchanged.
+  - A body whose faces all mesh never reaches the mend.
+- **Tests.** `a_crossing_of_edges_is_told_from_one_of_chords` now also reads the wrong round's crossing in its own places. It asserts the crossing is found there, the curves are not proved apart, and the face has no mend.
+  - No body in scx's tests has a near miss on a curved face that the cut mends. A probe of crossed cylinders (equal and near-equal radii, axes 0 to 0.2 apart, union, subtract, intersect, at 0.5% and 2% chords) met none: every body meshed.
+  - The pin reached these on blend and fillet bodies (88 PT-tess2's probe). `coord` test gaps has the row.
+- **Ledger.**
+  - `untangle`, `crossing_parameters`, `edges::insert_crossings` and `edges::insert` are ported.
+  - `tangle::*` (8) are replaced by `boundary::crossing` and `close`.
+  - `snap_touches` stays partial (planar faces).
+
+Sampled: none. Solidcore bugs: none.
