@@ -35175,3 +35175,15 @@ Ruled 12-05 (coordinator, revising (b)): the generator stays the hyperbola's exa
 - `scx-testkit/tests/mesh.rs` `a_touch_along_a_named_edge_is_a_pinch_and_nothing_else_is` (new): two tetrahedra touching along an edge.
 
 Removed: none (one renamed and changed on purpose, above). Sampled: none. Solidcore bugs: none.
+
+## blend misc 7 port slice 3 as built (12-05): PF808, one frame for all of a piece's deleted faces
+
+**The regression.** Slice 1 picked a piece's frame from its first deleted face alone. offset-finish2's slice 1 deletes four mitred 45 degree chamfers together (scx-offset `chamfers_consumed.rs`: `a_pocket_floor_raised_past_its_chamfers_consumes_them`, `a_block_top_lowered_past_its_chamfers_cuts_them_away`). Their piece was held in the first chamfer's frame, where the other three are loose, and the heal refused `TopologyChanges` where it built in world coordinates.
+
+**The fix.** `scx-local` `delete/held.rs`, `Held::of` decides the frame from all the piece's deleted faces up front: the first of their surfaces' frames along whose axes every face's own direction lies (a plane's normal; a cylinder's, cone's or torus's axis; a sphere, NURBS or procedural face has none), within `ALONG_AXES`. Where no frame holds them all, the piece is held in world coordinates, as on main before slice 1, bit for bit. A turned body's holes, rim rounds and walls share one frame, so slice 1's 22 turned cases keep it.
+
+**Tests.** Added: scx-local `delete::held::tests::faces_along_different_frames_share_none` (four mitred chamfer frames share none; two facing chamfers share either's). Checked on offset-finish2 slice 1's tip with this change: its two chamfer tests, scx-offset `pin_move_pm1_5c`, scx-local `delete::`. None removed.
+
+**Mapping.** None (scx's heal gate; the pin has no box gate).
+
+sampled: none. solidcore bugs: none.
