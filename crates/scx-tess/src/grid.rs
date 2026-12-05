@@ -1055,7 +1055,68 @@ impl Grid {
             parts.swap_remove(worst);
             parts.extend(halves);
         }
+        if self.angle.is_some() {
+            self.tight_turn(net, lo, hi, parts);
+        }
         largest(parts)
+    }
+
+    /// [`Grid::tight`] for the normal's turning rate, where it is what binds the lattice side
+    /// and would cut the span past [`MAX_PARTS`] cells (PF631): the part of the largest rate is halved until that rate is within [`TIGHT`] of
+    /// the rate the same enclosure gives at its middle, which no box holding the middle goes
+    /// below. A box's rate encloses its first partials' cross product, whose lower bound falls
+    /// to near zero over a box much taller than the lattice side (a procedural round's net
+    /// read over its whole section in one span: a rate 200 times the middle's), so the span's
+    /// cells would be cut to [`MAX_PARTS`] each way. Adaptive refinement to a stated bound
+    /// (the middle's rate), not a retry: a box whose rate has no bound ends the halving and the
+    /// parts already bounded stand, as in [`Grid::tight`].
+    // perf: one point bound per span where the turn binds, plus up to `SPLITS` halvings
+    // (four box bounds each) on a span whose rate is loose; PF631's round face is meshed in
+    // about 19 s of grid bounds where main refused it (docs/88 PF fixes 14 slice 2).
+    fn tight_turn(&self, net: &NurbsSurface<3>, lo: Point2, hi: Point2, parts: &mut Vec<Part>) {
+        let (su, sv) = self.scale;
+        let span = ((hi.x - lo.x) * su).max((hi.y - lo.y) * sv);
+        for _ in 0..SPLITS {
+            let whole = largest(parts);
+            let side = self.side(whole);
+            // Done where the span's cells stay under `MAX_PARTS` each way at this bound (the
+            // cut it asks for is made, so it costs nothing to keep), or the chord binds.
+            if CELL * side * MAX_PARTS as f64 >= span
+                || side >= self.side(Bend { turn: 0.0, ..whole })
+            {
+                break;
+            }
+            let Some((worst, &(a, b, bend))) = parts
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.2.turn.total_cmp(&y.2.turn))
+            else {
+                break;
+            };
+            let (u, v) = (0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+            let mid = Point2::new(u, v);
+            let Some(least) = self.over(net, mid, mid) else {
+                break;
+            };
+            if TIGHT * bend.turn <= least.turn {
+                break;
+            }
+            let halves = [
+                (Point2::new(u, b.y), Point2::new(u, a.y)),
+                (Point2::new(b.x, v), Point2::new(a.x, v)),
+            ]
+            .into_iter()
+            .filter_map(|(to, from)| {
+                Some([
+                    (a, to, self.over(net, a, to)?),
+                    (from, b, self.over(net, from, b)?),
+                ])
+            })
+            .min_by(|x, y| largest(x).turn.total_cmp(&largest(y).turn));
+            let Some(halves) = halves else { break };
+            parts.swap_remove(worst);
+            parts.extend(halves);
+        }
     }
 
     /// The cells' indices `[lo, hi)` along one axis that meet `[a, b]`.
@@ -1772,6 +1833,78 @@ mod tests {
         assert_eq!(found(&across).unwrap(), vec![0.5]);
         let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
         assert_eq!(found(&along).unwrap(), Vec::<f64>::new());
+    }
+
+    /// A round's band: the curvature-continuous section of the fillets' hole-rim round (its
+    /// net's degree 7 rational column, radius 1 between the plane `z = 1` and the cylinder of
+    /// radius 5, weights down to 0.15), turned about `z` in `spans` exact arcs: the many short
+    /// spans of the procedural round's net read around the rim (PF631,
+    /// `every-hole-top-rim-r1-curvature#3` face 7).
+    fn round_band(spans: usize) -> NurbsSurface<3> {
+        let half = core::f64::consts::PI / spans as f64;
+        let w = scx_num::fmath::cos(half);
+        let mut ku = vec![0.0; 3];
+        let mut dirs = Vec::new();
+        let mut wu = Vec::new();
+        for i in 0..spans {
+            let a = 2.0 * half * i as f64;
+            dirs.push([scx_num::fmath::cos(a), scx_num::fmath::sin(a)]);
+            wu.push(1.0);
+            let m = a + half;
+            dirs.push([scx_num::fmath::cos(m) / w, scx_num::fmath::sin(m) / w]);
+            wu.push(w);
+            let t = (i + 1) as f64 / spans as f64;
+            ku.extend([t, t]);
+        }
+        dirs.push([1.0, 0.0]);
+        wu.push(1.0);
+        ku.pop();
+        ku.extend([1.0, 1.0]);
+        // (radius, height, weight) of the section's control points.
+        let section = [
+            (6.0, 1.0, 1.0),
+            (5.849_681_605_156_154, 1.0, 0.623_102_511_418_414_6),
+            (5.640_346_357_213_478, 1.0, 0.321_721_193_417_390_9),
+            (5.284_463_398_500_668, 1.0, 0.153_191_930_855_111_5),
+            (5.0, 0.715_536_601_499_330_5, 0.153_191_930_855_111_5),
+            (5.0, 0.359_653_642_786_522_4, 0.321_721_193_417_390_9),
+            (5.0, 0.150_318_394_843_843_4, 0.623_102_511_418_414_6),
+            (5.0, 0.0, 1.0),
+        ];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (d, &a) in dirs.iter().zip(&wu) {
+            for &(r, z, b) in &section {
+                points.push([r * d[0], r * d[1], z]);
+                weights.push(a * b);
+            }
+        }
+        let rows = dirs.len();
+        let mut kv = vec![0.0; 8];
+        kv.extend([1.0; 8]);
+        NurbsSurface::new(
+            KnotVector::new(2, ku).unwrap(),
+            KnotVector::new(7, kv).unwrap(),
+            Net::new(rows, 8, points).unwrap(),
+            Some(Net::new(rows, 8, weights).unwrap()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_rounds_many_spans_are_cut_by_the_turn_their_section_needs() {
+        // PF631: each span's box runs across the whole section, where the enclosure of the
+        // normal's turning rate is far above the rate at any point; the spans were cut by it
+        // to `MAX_PARTS` each way, past `MAX_CELLS`, and the face was refused.
+        let surface = Surface::Nurbs(Arc::new(round_band(640)));
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        let cells = (grid.us.len() - 1) * (grid.vs.len() - 1);
+        // 1600 x 64 cells: the section still asks for many rows, the spans for few columns.
+        assert!(cells <= MAX_CELLS / 8, "{cells} cells");
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.
