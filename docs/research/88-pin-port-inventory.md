@@ -36133,6 +36133,27 @@ sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed
 | 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
 
 sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
+
+## fillet corner p6 port slice 1 as built (12-05): the region writer
+
+**What the pin does.** Where a round's region is not a sweep (a round on a cone wall, the pin's `continued_surface` continuing a cone as itself), the pin stitches the region from its faces: the strips of both supports out to the rails, the Blend face, and planar caps. It then takes the region away with a Boolean.
+
+**What scx did before.** Nothing in scx-blend closed a solid from given trimmed faces. `scx_make::face` bounds a face only by a uv box or by iso-line segments, and the support strips of such a region end on the rails.
+
+**What scx does now.** `scx_blend::region_writer::closed_region` takes vertices, exact edges (curve, interval, end vertices, optional accuracy) and one loop per face (surface, uses with their pcurves or none). It writes one `Draft`, as `insert.rs` does.
+- A use with no pcurve gets the exact writer's closed form (`scx_surface::pcurve_of`). Nothing is fitted.
+- Each loop is turned counter-clockwise in its surface's uv by the signed area of its pcurves' samples.
+- Each face's front is the outside, read from its normal against a point the caller gives inside.
+- The draft's finish checks the rest. A refusal is typed (`RegionError`: Index, Pcurve, Turn, Finish, Full).
+- It adds no face writer to scx-brep: it uses `Draft::add_edge` and the draft's own loops. It is shared: the cone-wall region (fcp6 slice 2) and blend-exec7's curved-law region at a cliff both build on it.
+
+**Mapping.** The pin's region stitching for `continued_surface` (cone wall) -> `region_writer::closed_region` (partial: the writer only; the cone-wall region that uses it is slice 2).
+
+**Tests.** New: `region_writer::tests::a_tetrahedron_closes_whatever_turn_its_rings_are_given_in` (the unit tetrahedron with every ring given as listed, all reversed, and mixed: 4 faces, 6 edges, volume 1/6 to 1e-12) and `region_writer::tests::a_use_naming_no_edge_is_refused`. None removed.
+
+**Cost.** No corpus code changes: the writer has no caller yet.
+
+sampled: none. solidcore bugs: none. retries: none.
 ## PF fixes 12 slice 2 as built (12-05): PF781, a pinched vertex judged on the edges' own curves
 
 **Cause.** At a plane face's vertex that its loops pass more than once, `touches_hold` reads every use as a `use_segment`, whose arc takes its radius from the vertex. A move that takes the shared vertex to one of the two points where two rims now cross (the tapered boss of `a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex`, moved out 1e-5 to 4e-5) leaves two arcs that cross at the vertex and again about 1.7e-3 on, in a lens one to four zones deep. The cut grows until its corners stand `TOUCH_SPREAD` (4) zones apart; the lens's sides stay within a few zones of each other, so the cut passed its far end and the face held. `offset_faces` refused the same move.
