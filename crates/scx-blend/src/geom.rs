@@ -162,7 +162,8 @@ impl BlendFace {
 
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
-    /// `Owed::FarNetSpan`), a run across its face's seam built by the pin's sampled fit
+    /// `Owed::FarNetSpan`), or one in place that stopped there with its sampled distance within
+    /// the fit tolerance (the pin's #2406, `Owed::NetSpanFloor`), a run across its face's seam built by the pin's sampled fit
     /// (research 80 `SE1j`, `Owed::TraceAtSeam`) or traced sampled where its box test held
     /// the march (row `BB1b`, `Owed::TraceContraction`), or a run beside a mitre of two net rounds
     /// built so (row `BL61b`, `Owed::MitreNet`), as the [`Basis::Sampled`] the rails' uses
@@ -2020,6 +2021,23 @@ fn kept_bound(
     along: Extent1d,
     cut: Option<Extent1d>,
 ) -> Option<f64> {
+    let over = kept(wide, along, cut)?;
+    net.bound_over(over, false)
+        .or_else(|| net.backward().and_then(|_| net.bound_over(over, true)))
+}
+
+/// [`kept_bound`]'s part of the net, sampled where its certificate stops at the bisection
+/// floor within the fit tolerance `tol` ([`BlendNet::floor_sampled_over`]).
+fn kept_floor(net: &BlendNet, wide: Extent1d, along: Extent1d, tol: f64) -> Option<f64> {
+    let over = kept(wide, along, None)?;
+    net.floor_sampled_over(over, false, tol).or_else(|| {
+        net.backward()
+            .and_then(|_| net.floor_sampled_over(over, true, tol))
+    })
+}
+
+/// The span of the net a face on it keeps ([`kept_bound`]).
+fn kept(wide: Extent1d, along: Extent1d, cut: Option<Extent1d>) -> Option<Extent1d> {
     let mut lo = if wide.min() < along.min() {
         along.min()
     } else {
@@ -2033,9 +2051,7 @@ fn kept_bound(
     if let Some(c) = cut {
         (lo, hi) = (lo.min(c.min()), hi.max(c.max()));
     }
-    let over = Extent1d::new(lo, hi)?;
-    net.bound_over(over, false)
-        .or_else(|| net.backward().and_then(|_| net.bound_over(over, true)))
+    Extent1d::new(lo, hi)
 }
 
 /// The span of spine parameters the end faces' cuts of a net face reach (on the net, `u` is
@@ -4418,6 +4434,16 @@ impl Ctx<'_> {
                 )
             }),
         };
+        // in place, a net whose certificate stops at the bisection floor with sampled
+        // distances within the fit tolerance: a rail no other reading bounds is kept with
+        // that distance, the face then sampled (the pin's #2406 r 1.9, near a focal offset,
+        // `Owed::NetSpanFloor`)
+        let floor = if net_bound.is_none() {
+            kept_floor(&net, wide, along, self.tol)
+        } else {
+            None
+        };
+        let mut sampled = sampled;
         let [o0, _] = overs;
         let p = self.oriented(net, along, o0.mid())?;
         let proof = p.proof();
@@ -4444,8 +4470,20 @@ impl Ctx<'_> {
             let on_blend = Curve2::Line(
                 Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?,
             );
-            let (on_support, closed_form, bound) =
+            let (mut on_support, mut closed_form, mut bound) =
                 self.on_support(s, face, &curve, over, traced, sampled.is_some(), budget)?;
+            if bound.is_none()
+                && let Some(f) = floor
+            {
+                let at = Some(f + self.run.bound());
+                (on_support, closed_form, bound) =
+                    self.on_support(s, face, &curve, over, at, true, budget)?;
+                if bound.is_some() {
+                    sampled = Some(Basis::Sampled {
+                        owed: Owed::NetSpanFloor,
+                    });
+                }
+            }
             rails.push(FaceRail {
                 face,
                 curve,

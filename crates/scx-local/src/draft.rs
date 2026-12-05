@@ -34,6 +34,12 @@
 //! [`DraftUnsupported::NotAnalytic`]. Its neighbours may be NURBS: [`replace_faces`] traces
 //! those sections (`LO3n`).
 //!
+//! **A whole round wall contracting** (the pin's `contract_complete_cone`): one cylinder or
+//! cone face that is its whole wall, between two plane ends, on a pin that the draft
+//! narrows below its old surface at one end at least, is the body less the radial sweep
+//! between the old and new surfaces, chosen by geometry before the build (`contract`
+//! module): a face inside the sweep goes with it.
+//!
 //! **Break-through.** After [`replace_faces`] (which judges every face that shares a vertex
 //! with a drafted face), each other face `g` is checked against each drafted face `D`:
 //!
@@ -92,6 +98,7 @@ use crate::replace::{
 };
 use crate::roof::roof_draft;
 
+mod contract;
 mod wall;
 
 /// The largest `|n . p|` of a planar face that holds the pull.
@@ -383,6 +390,10 @@ pub fn draft_faces(
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
+    }
+    // A whole round wall contracting: the body less its radial sweep (`contract`).
+    if let Some(c) = contract::choose(body, &with)? {
+        return contract::build(body, &c, cx);
     }
     // Smooth edges between a drafted wall and a drafted wall or plane have no transverse
     // section: given (`wall`).

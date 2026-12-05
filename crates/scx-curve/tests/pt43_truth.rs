@@ -148,6 +148,36 @@ fn a_nurbs_quarter_circle_is_near_the_circle() {
     assert!(!near(&n, ext(0.0, 1.0), &c, ext(PI, PI + FRAC_PI_2), 1.0));
 }
 
+/// A NURBS quarter circle whose start lies a little before the circle's interval: that
+/// end's foot falls just outside it, and is the interval's near end, not the far one a turn
+/// on. Within a radius past the gap at that end, the two are proved together.
+#[test]
+fn a_foot_just_before_a_circles_interval_is_its_near_end() {
+    let w = FRAC_1_SQRT_2;
+    let n = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap();
+    let n = Curve::Nurbs(Arc::new(n));
+    let c = circle([0.0; 3], 1.0);
+    let (ni, ci) = (ext(0.0, 1.0), ext(1e-9, FRAC_PI_2));
+    assert!(near(&n, ni, &c, ci, 1e-6));
+    assert!(
+        n.proved_together(
+            &ni,
+            &c,
+            &ci,
+            1e-6,
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .unwrap()
+    );
+}
+
 /// Two collinear segments `[0, 10]` and `[5, 15]` overlap on `[5, 10]`.
 #[test]
 fn collinear_segments_overlap_on_their_common_part() {
