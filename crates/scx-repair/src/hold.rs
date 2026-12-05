@@ -298,10 +298,10 @@ pub fn hold_gaps(
     let limit = MAX_ACCURACY_RATIO * res.zone().mm();
     let g = max_gap.mm();
     if !(g.is_finite() && g > 0.0 && g < limit) {
-        return Err(RepairError::Cause(RepairCause::Gap {
-            gap: max_gap,
-            limit: Length::from_mm(limit),
-        }));
+        return Err(RepairError::Cause(RepairCause::gap(
+            max_gap,
+            Length::from_mm(limit),
+        )));
     }
     let checked = |e: scx_check::CheckError| match e {
         scx_check::CheckError::Exhausted { .. } => RepairError::Exhausted { item: 0, work: 0 },

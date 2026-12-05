@@ -39,13 +39,14 @@
 //! unsupported, as are NURBS faces of several faces, holes or picked edges.
 //!
 //! A sheet of **one NURBS face** that is its surface's whole box, one edge picked along a
-//! side of it, grows as the pin's `one_face` / `surface_grown` grows it, Natural only: the
+//! side of it, grows as the pin's `one_face` / `surface_grown` grows it: the
 //! surface continued past that side by [`scx_surface::extend_by_distance`] (the length across
 //! the side's middle is `by`, to `1e-9 by`), the picked edge moved to the new side and the
 //! edges along the two sides beside it run on along their iso curves. The box sides are read
 //! exactly from the uses' straight pcurves (the pin samples them within ten tolerances).
-//! Tangent and Curvature are the pin's mirror constructions, not built yet
-//! ([`ExtendUnsupported::Continuation`]).
+//! Tangent and Curvature are the pin's mirror constructions, which start at the net's end:
+//! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, a holed
+//! face and more than one picked edge are not grown.
 //!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!

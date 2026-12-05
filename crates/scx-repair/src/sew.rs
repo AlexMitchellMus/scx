@@ -74,10 +74,10 @@ pub fn sew(
     let limit = MAX_ACCURACY_RATIO * res.zone().mm();
     let g = gap.mm();
     if !(g.is_finite() && g > 0.0 && g < limit) {
-        return Err(RepairError::Cause(RepairCause::Gap {
+        return Err(RepairError::Cause(RepairCause::gap(
             gap,
-            limit: Length::from_mm(limit),
-        }));
+            Length::from_mm(limit),
+        )));
     }
     let sewn = sew_within(body, gap, Want::Closed, cx).map_err(stitch_error)?;
     let mut budget = cx.budget();

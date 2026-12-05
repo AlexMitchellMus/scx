@@ -2114,3 +2114,82 @@ fn the_work_of_an_arc_against_a_many_span_edge_does_not_grow_with_the_spans() {
     println!("work {few} on 64 spans, {many} on 2048");
     assert!(many < 2000 && many < 3 * few, "{few} {many}");
 }
+
+/// A ruled triangle with one side collapsed to one point (the pin's `collapsed_triangle`,
+/// #24097): between the cubics `a` and `b`, cubic along them and linear across, both starting
+/// at that point (the patch a loft between two curves that meet at one end gives, at the size
+/// of the pin's report: a quarter circle of radius 6 m in `z = 0` and a line to a corner 5 m
+/// up). The curves run along `u`, at `v = 0` and `v = 1`, and the side `u = 0` is collapsed;
+/// `transposed`, they run along `v` and the side `v = 0` is. Every control point has
+/// `z >= 0`, so the surface (in their hull) has too.
+fn collapsed_triangle(transposed: bool) -> (Surface, [[f64; 3]; 4], [[f64; 3]; 4]) {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let r = 6000.0;
+    // a cubic Bezier quarter circle (its own curve: the test needs no circle)
+    let k4 = 0.552_284_749_830_793_4 * r;
+    let a = [[0.0, -r, 0.0], [k4, -r, 0.0], [r, -k4, 0.0], [r, 0.0, 0.0]];
+    let (s, e) = (a[0], [3000.0, -1500.0, 5000.0]);
+    let b: [[f64; 3]; 4] = std::array::from_fn(|i| {
+        let t = i as f64 / 3.0;
+        std::array::from_fn(|c| s[c] + t * (e[c] - s[c]))
+    });
+    let cubic = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let linear = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = if transposed {
+        let pts = a.iter().chain(b.iter()).copied().collect();
+        NurbsSurface::new(linear(), cubic(), Net::new(2, 4, pts).unwrap(), None)
+    } else {
+        let pts = (0..4).flat_map(|i| [a[i], b[i]]).collect();
+        NurbsSurface::new(cubic(), linear(), Net::new(4, 2, pts).unwrap(), None)
+    }
+    .unwrap();
+    (Surface::Nurbs(Arc::new(n)), a, b)
+}
+
+/// The cubic Bezier curve through the control points `p` on `[0, 1]`.
+fn bezier3(p: &[[f64; 3]; 4]) -> Curve {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(kv, p.to_vec(), None).unwrap()))
+}
+
+/// The pin's `a_side_from_a_collapsed_corner_is_bounded_by_its_distance` (#24097): each side
+/// of a triangle with a side collapsed to a point is bounded by its distance from the
+/// surface, whichever parameter the collapsed side is across and whichever way the side runs.
+/// The pin's sampled correspondence could take another parameter of the collapsed side at
+/// the corner and swing across the net (a bound of 11.6 on a line lying on its face); scx
+/// bounds each piece through the certified feet of its ends or either foot held, so the
+/// corner's free parameter only costs a piece's held bound. Both sides lie on the surface
+/// (rows of its net at clamped ends): gap 0, bounded within the pin's `2 floor`. The quarter
+/// circle moved `d` down has gap `d` (the surface is in `z >= 0` and the circle's own points
+/// are on it): the bracket holds `d` within the width asked.
+#[test]
+fn a_side_from_a_collapsed_corner_is_bounded_by_its_distance() {
+    let floor = 1e-6;
+    let rev = |p: &[[f64; 3]; 4]| [p[3], p[2], p[1], p[0]];
+    for transposed in [false, true] {
+        let (s, a, b) = collapsed_triangle(transposed);
+        let bound = |side: &[[f64; 3]; 4]| ngap(&bezier3(side), over(0.0, 1.0), &s, floor);
+        for (name, side) in [
+            ("a", a),
+            ("b", b),
+            ("a reversed", rev(&a)),
+            ("b reversed", rev(&b)),
+        ] {
+            let g = bound(&side);
+            assert!(
+                g.upper() <= 2.0 * floor,
+                "{name} (transposed {transposed}): {g:?}"
+            );
+        }
+        let d = 0.5;
+        for (name, side) in [("a moved", a), ("a moved, reversed", rev(&a))] {
+            let g = bound(&side.map(|[x, y, z]| [x, y, z - d]));
+            assert!(
+                g.lower() <= d * (1.0 + 1e-12) && d <= g.upper() && g.width() <= floor,
+                "{name} (transposed {transposed}): {g:?} against {d:e}"
+            );
+        }
+    }
+}
