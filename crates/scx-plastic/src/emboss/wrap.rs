@@ -173,7 +173,8 @@ impl Laid {
 }
 
 /// The least and greatest of `p . d` over a segment: exact for lines, arcs and circles, the
-/// control polygon's for a cubic and the major circle's for an ellipse (both hold the curve).
+/// control polygon's for a cubic, a hyperbola arc and a Bezier, and the major circle's for an
+/// ellipse (each holds the curve).
 fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
     let along = |p: Point2| p.x * d.x + p.y * d.y;
     let span = |pts: &[Point2]| {
@@ -185,6 +186,11 @@ fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
     match *seg {
         Segment::Line { start, end } => span(&[start, end]),
         Segment::Cubic { start, c1, c2, end } => span(&[start, c1, c2, end]),
+        // a hyperbola arc (positive weight) and a Bezier lie in their control hulls
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => span(&[start, apex, end]),
+        Segment::Bezier(b) => span(b.controls()),
         Segment::Circle { centre, radius, .. } => {
             let (c, k) = (along(centre), radius * d.length());
             (c - k, c + k)

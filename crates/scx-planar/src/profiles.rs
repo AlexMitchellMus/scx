@@ -311,6 +311,9 @@ const ELLIPSE_TURN_CHORDS: u32 = 96;
 
 /// Where a flat piece of the arrangement came from.
 #[derive(Debug, Clone, Copy)]
+// perf: a chord carries its general segment by value (a `Copy` value; a Bézier's controls
+// make `Segment` the largest variant); one per chord, a few dozen per general segment
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Origin {
     /// An input line, arc or circle, as joined.
     Plain(usize),
@@ -516,6 +519,16 @@ fn halves(seg: Segment, depth: u32, out: &mut Vec<Segment>) {
             let (a, b) = split([start, c1, c2, end], 0.5);
             for [p0, p1, p2, p3] in [a, b] {
                 halves(Segment::cubic(p0, p1, p2, p3), depth - 1, out);
+            }
+        }
+        Segment::Bezier(b) if depth > 0 && !crate::general::cubic_turns_less_than_half(&seg) => {
+            let half = |lo, hi| Segment::bezier(&crate::general::sub_bezier(b.controls(), lo, hi));
+            match (half(0.0, 0.5), half(0.5, 1.0)) {
+                (Some(x), Some(y)) => {
+                    halves(x, depth - 1, out);
+                    halves(y, depth - 1, out);
+                }
+                _ => out.push(seg),
             }
         }
         _ => out.push(seg),
@@ -765,9 +778,49 @@ fn part(seg: &Segment, a: f64, b: f64) -> Segment {
             sense,
             ..
         } => Segment::ellipse(centre, major, ratio, [at(seg, lo), at(seg, hi)], sense),
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => hyperbola_part([start, apex, end], weight, lo, hi).unwrap_or(*seg),
+        Segment::Bezier(b) => {
+            let piece = crate::general::sub_bezier(b.controls(), lo, hi);
+            Segment::bezier(&piece).unwrap_or(*seg)
+        }
         other => other,
     };
     if a <= b { p } else { p.reversed() }
+}
+
+/// The part of the rational quadratic `p` of middle weight `w` (end weights 1) between
+/// parameters `lo` and `hi`, by de Casteljau's algorithm on its homogeneous points, its end
+/// weights brought back to 1 (the middle one becomes `w1 / sqrt(w0 w2)`); `None` where that
+/// is no hyperbola arc.
+fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Option<Segment> {
+    let [a, b, c] = p;
+    let h = [(a.x, a.y, 1.0), (b.x * w, b.y * w, w), (c.x, c.y, 1.0)];
+    let mix = |x: (f64, f64, f64), y: (f64, f64, f64), t: f64| {
+        (
+            x.0 + t * (y.0 - x.0),
+            x.1 + t * (y.1 - x.1),
+            x.2 + t * (y.2 - x.2),
+        )
+    };
+    let split = |q: [(f64, f64, f64); 3], t: f64| {
+        let (d, e) = (mix(q[0], q[1], t), mix(q[1], q[2], t));
+        let f = mix(d, e, t);
+        ([q[0], d, f], [f, e, q[2]])
+    };
+    let head = if hi < 1.0 { split(h, hi).0 } else { h };
+    let q = if lo > 0.0 && hi > 0.0 {
+        split(head, lo / hi).1
+    } else {
+        head
+    };
+    let pt = |x: (f64, f64, f64)| Point2::new(x.0 / x.2, x.1 / x.2);
+    let weight = q[1].2 / (q[0].2 * q[2].2).sqrt();
+    Segment::hyperbola(pt(q[0]), pt(q[1]), pt(q[2]), weight)
 }
 
 fn lerp(p: Point2, q: Point2, t: f64) -> Point2 {

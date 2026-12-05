@@ -15,8 +15,11 @@
 //!   surface the type names;
 //! - **a sphere** is the whole surface: its seam meridian and two poles;
 //! - **a ring torus** is the whole surface: its outer equator and the meridian through the
-//!   frame's x axis, meeting at one vertex, as scx-make's torus. A horn torus is the
-//!   `iso_tool` module's (its exact image, the pole an iso-line inside the face).
+//!   frame's x axis, meeting at one vertex, as scx-make's torus. A horn torus's sheet is the
+//!   `iso_tool` module's (its exact image, the pole an iso-line inside the face); its solid
+//!   ([`horn_solid`]) is two faces, the halves above and below the equator plane, each from
+//!   the outer equator to the pole, so a body face through the pole and the equator meets
+//!   the solid along an edge and at a vertex, which divide it (PF1249).
 //!
 //! **The solid** ([`solid`]) is the same face with the solid it bounds behind it (the face
 //! is written with its normal outward, away from the axis or the centre): a sphere's ball, a
@@ -74,6 +77,20 @@ pub(crate) fn solid(
     doc: Document,
 ) -> Result<Option<Brep>, BooleanError> {
     written(body, by, doc, true)
+}
+
+/// The solid a horn torus bounds (module docs), its face's normal outward when `by` is
+/// [`Sense::Forward`]; `None` for any other surface.
+pub(crate) fn horn_solid(by: &Surface, doc: Document) -> Result<Option<Brep>, BooleanError> {
+    let Surface::Torus(t) = by else {
+        return Ok(None);
+    };
+    if t.pole().is_none() {
+        return Ok(None);
+    }
+    let mut w = Writer::new(doc, true)?;
+    horn(&mut w, t)?;
+    w.finish().map(Some)
 }
 
 /// Whether `by` is a surface [`sheet`] and [`solid`] take.
@@ -359,6 +376,48 @@ fn sphere(w: &mut Writer, s: &Sphere) -> Result<(), BooleanError> {
             (sp, Sense::Forward),
             (meridian, Sense::Forward),
             (np, Sense::Forward),
+        ],
+    )
+}
+
+/// A horn torus as two faces: `v` over `[0, 1/2]` (the outer equator up to the pole) and
+/// over `[1/2, 1]` (the pole down to the equator), each with its own collapsed edge at the
+/// pole, as the sphere's poles are; the outer equator and the two halves of the meridian
+/// through the frame's x axis are shared.
+fn horn(w: &mut Writer, s: &Torus) -> Result<(), BooleanError> {
+    let f = upright(s.frame(), s.sense())?;
+    let r = s.major().mm();
+    let surface = Surface::Torus(Torus::horn(f, s.major(), Sense::Forward).map_err(defect)?);
+    let (equator, e) = w.circle(f, 2.0 * r)?;
+    let pole = w.vertex(f.origin())?;
+    // The meridian about the tube's centre on the x axis, from the equator (t = 0) up over
+    // the top to the pole (t = pi) and down under it back (scx-make's torus meridian).
+    let (x, y) = (f.x().as_vec(), f.y().as_vec());
+    let plane = frame(f.origin() + x * r, -y, x)?;
+    let circle = Circle::new(plane, s.major(), Sense::Forward).map_err(defect)?;
+    let up = Extent1d::new(0.0, PI).ok_or_else(built)?;
+    let down = Extent1d::new(PI, core::f64::consts::TAU).ok_or_else(built)?;
+    let over = w.edge(Curve::Circle(circle), up, [e, pole])?;
+    let under = w.edge(Curve::Circle(circle), down, [pole, e])?;
+    let (top, bottom) = (w.collapsed(pole)?, w.collapsed(pole)?);
+    // Each counter-clockwise in uv: along its low side, up the meridian a period on in u,
+    // back along its high side, down the meridian.
+    w.face(
+        surface.clone(),
+        vec![
+            (equator, Sense::Forward),
+            (over, Sense::Forward),
+            (top, Sense::Forward),
+            (over, Sense::Reversed),
+        ],
+    )?;
+    w.face(
+        surface,
+        vec![
+            (bottom, Sense::Forward),
+            (under, Sense::Forward),
+            (equator, Sense::Reversed),
+            (under, Sense::Reversed),
         ],
     )
 }

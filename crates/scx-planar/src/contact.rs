@@ -120,7 +120,10 @@ impl Shape {
                     full: true,
                 })
             }
-            Segment::Ellipse { .. } | Segment::Cubic { .. } => Self::General(*seg),
+            Segment::Ellipse { .. }
+            | Segment::Cubic { .. }
+            | Segment::Hyperbola { .. }
+            | Segment::Bezier(_) => Self::General(*seg),
         }
     }
 

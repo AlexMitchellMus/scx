@@ -340,6 +340,35 @@ fn a_cubic_outline_is_refused_by_name() {
     assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
 }
 
+#[test]
+fn a_hyperbola_or_bezier_outline_is_refused_by_name() {
+    let rest = |mid: Segment| {
+        region(vec![
+            Segment::line(p2(0., 0.), p2(10., 0.)),
+            mid,
+            Segment::line(p2(10., 10.), p2(0., 10.)),
+            Segment::line(p2(0., 10.), p2(0., 0.)),
+        ])
+    };
+    let h = Segment::hyperbola(p2(10., 0.), p2(14., 5.), p2(10., 10.), 2.0).unwrap();
+    assert_eq!(
+        corners(&rest(h)).unwrap_err(),
+        CornersError::General { segment: 1 }
+    );
+    let b = Segment::bezier(&[
+        p2(10., 0.),
+        p2(13., 2.),
+        p2(14., 5.),
+        p2(13., 8.),
+        p2(10., 10.),
+    ])
+    .unwrap();
+    assert_eq!(
+        corners(&rest(b)).unwrap_err(),
+        CornersError::General { segment: 1 }
+    );
+}
+
 // The box: a 4 x 2 rectangle in the z = 0 plane, corners at (0,0), (4,0), (4,2), (0,2).
 fn rect(scale: f64) -> [Point3; 4] {
     [(0., 0.), (4., 0.), (4., 2.), (0., 2.)].map(|(x, y)| Point3::new(x * scale, y * scale, 0.0))
