@@ -1805,6 +1805,108 @@ fn a_linear_law_past_a_cliff_is_the_balls_cone_cut_by_the_block() {
     }
 }
 
+/// The 10 x 20 x 30 block with the curved radius law `l` (Bernstein values, from its value at
+/// (0, 0, 30)) on its top edge along y, checked as a solid: its faces, the volume it removes,
+/// and how far that volume may be from the true envelope's: the round face's recorded bound
+/// (the certified net's) times a bound of its area (a quarter turn of the largest radius
+/// along the region's whole run, at most the edge and one more largest radius past each end).
+fn curved_law_past_a_cliff(l: &[f64]) -> (usize, f64, f64) {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, [mm(10.0), mm(20.0), mm(30.0)], &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, Point3::new(0.0, 10.0, 30.0));
+    let from = vertex_at(&body, Point3::new(0.0, 0.0, 30.0));
+    let vals: Vec<Length> = l.iter().map(|&x| mm(x)).collect();
+    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &vals, from).unwrap();
+    let got =
+        run(&body, &[edge_ask(e, Size::law(law))]).unwrap_or_else(|err| panic!("{l:?}: {err:?}"));
+    let out = got.done.body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{l:?}: {report:?}");
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let round = out
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Procedural(_)))
+        .unwrap_or_else(|| panic!("{l:?}: no round face"));
+    let bound = round.accuracy().map_or(0.0, |a| a.length().mm());
+    let most = l.iter().copied().fold(0.0, f64::max);
+    let area = core::f64::consts::FRAC_PI_2 * most * (20.0 + 2.0 * most);
+    (out.faces().count(), 6000.0 - v, bound * area)
+}
+
+#[test]
+fn a_curved_law_past_a_cliff_is_its_net_cut_by_the_block() {
+    // row `PF1092` (ruled 12-05): the 10 x 20 x 30 block's top edge along y, a cubic law 2, 4,
+    // 9, 11 and a quadratic 2, 6, 11, so that the top rail runs off the block's side. The
+    // round is the certified net of its balls (the trace route's surface), cut by the block.
+    // The pin's volumes (its round a skin through the balls' circles): 201.015333969 and
+    // 188.066519243 removed, both 7 faces; each within the net's volume bound of the pin's
+    for (l, pin) in [
+        (&[2.0, 4.0, 9.0, 11.0][..], 201.015_333_969),
+        (&[2.0, 6.0, 11.0][..], 188.066_519_243),
+    ] {
+        let (faces, removed, within) = curved_law_past_a_cliff(l);
+        assert_eq!(faces, 7, "{l:?}");
+        assert!(
+            (removed - pin).abs() <= within,
+            "{l:?}: removed {removed} ({faces} faces) vs the pin's {pin}, bound {within}"
+        );
+    }
+}
+
+#[test]
+fn a_curved_law_past_a_cliff_refuses_an_end_face_not_square_to_the_edge() {
+    // row `PF1092`: the net's rails are curved, and its region is cut only by planes square to
+    // the edge, where the chord rail is exact. The block of the test above with its y = 0 end
+    // face turned about z (through y = x / 5) is refused before any region is made
+    let doc = Document::default();
+    let points = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 2.0, 0.0),
+        Point3::new(10.0, 20.0, 0.0),
+        Point3::new(0.0, 20.0, 0.0),
+        Point3::new(0.0, 0.0, 30.0),
+        Point3::new(10.0, 2.0, 30.0),
+        Point3::new(10.0, 20.0, 30.0),
+        Point3::new(0.0, 20.0, 30.0),
+    ];
+    let rings: [&[usize]; 6] = [
+        &[0, 3, 2, 1],
+        &[4, 5, 6, 7],
+        &[0, 4, 7, 3],
+        &[1, 2, 6, 5],
+        &[3, 7, 6, 2],
+        &[0, 1, 5, 4],
+    ];
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_make::polyhedron(&points, &rings, &mut cx).unwrap().body;
+    let e = edge_at(&body, Point3::new(0.0, 10.0, 30.0));
+    let from = vertex_at(&body, Point3::new(0.0, 0.0, 30.0));
+    let vals: Vec<Length> = [2.0, 4.0, 9.0, 11.0].iter().map(|&x| mm(x)).collect();
+    let law = EdgeLaw::new(Measure::Radius, LawRound::RollingBall, &vals, from).unwrap();
+    // the far end runs on past the body (the rail leaves the top across x = 10), and a run-on
+    // whose region is not made answers its cap's refusal, as the square block's would
+    let far = vertex_at(&body, Point3::new(0.0, 20.0, 30.0));
+    match run(&body, &[edge_ask(e, Size::law(law))]) {
+        Err(InsertError::Unrolled { why, .. }) => {
+            assert_eq!(why, scx_blend::RollWhy::Cap { vertex: far }, "{why:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_linear_law_on_a_plates_edge_past_its_top_is_trimmed() {
     // row `PF1092`, the pin's `a_variable_round_past_a_box_top_is_trimmed` (wr631): the

@@ -133,7 +133,12 @@
 //! wall's axis side and outside its circle ([`walled`]); `W` is then the wall's section as above.
 //!
 //! **Certified.** Every surface is exact: the planes, and the run's cylinder (a turned
-//! round's torus or cone) for a circular round; the Boolean's sections and its classification certify the rest. Nothing is fitted.
+//! round's torus, or a linear law's cone) for a circular round; the Boolean's sections and its
+//! classification certify the rest. Nothing is fitted except the certified net of a curved
+//! law's round ([`crate::crease_net`], row `PF1092`, ruled 12-05), the same [`Blend`] net the
+//! trace route builds for that round: its rails, ruled faces, planes and end rows stay exact,
+//! and the volume it removes is within the net's bound times the round's area of the true
+//! envelope's. A route that would need any other fitted surface is not taken.
 //! A NURBS line or plane is read only under a proof: the convex hull of its control points,
 //! and [`scx_surface::recognize`]'s certificate within the approximation tolerance.
 //!
@@ -172,8 +177,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::blend::{Blend, ExactRound, Law, LawRound, Measure, Section, Support, linear};
-use scx_surface::{Surface, pcurve_of};
+use scx_surface::blend::{
+    Blend, ExactRound, Law, LawRound, Measure, NetError, Section, Support, linear,
+};
+use scx_surface::{ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
@@ -196,6 +203,14 @@ pub enum CreaseError {
     NoRound,
     /// The NURBS faces proved planes were not put on their planes (row `BL16n`).
     Flatten(LocalError),
+    /// A curved law's net was not made ([`crate::crease_net`]).
+    Net(NetError),
+    /// A curved law's net is no procedural surface.
+    Surface(ProceduralError),
+    /// A curved law's region's faces do not close a solid: a defect.
+    Region,
+    /// Stopped.
+    Stopped,
 }
 
 impl CreaseError {
@@ -205,8 +220,11 @@ impl CreaseError {
         match self {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::NoRound => ErrorKind::Defect,
+            Self::NoRound | Self::Region => ErrorKind::Defect,
             Self::Flatten(e) => e.kind(),
+            Self::Net(e) => e.kind(),
+            Self::Surface(e) => e.kind(),
+            Self::Stopped => ErrorKind::Cancelled,
         }
     }
 }
@@ -218,6 +236,10 @@ impl core::fmt::Display for CreaseError {
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
             Self::NoRound => write!(f, "a round's region has no face on the round"),
             Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
+            Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
+            Self::Surface(e) => write!(f, "a curved law's net is no surface: {e}"),
+            Self::Region => write!(f, "a curved law's region does not close"),
+            Self::Stopped => write!(f, "stopped"),
         }
     }
 }
@@ -277,13 +299,45 @@ struct Round {
 /// square to the edge is the start's scaled about that point: by `1 + grow x` at `x` along
 /// the edge.
 #[derive(Clone, Copy)]
-struct Taper {
-    /// The section's scale per unit length along the edge, past 1 at the start.
-    grow: f64,
+enum Taper {
+    /// A linear law's: its exact cone.
+    Cone {
+        /// The section's scale per unit length along the edge, past 1 at the start.
+        grow: f64,
+        /// The edge's length.
+        len: f64,
+        /// The round's cone.
+        cone: scx_surface::Cone,
+    },
+    /// A curved law's (row `PF1092`, ruled 12-05): the certified net of the round's
+    /// [`Blend`], the same surface the trace route builds ([`crate::crease_net`]). Every
+    /// section square to the edge is the start's scaled by `law(x) / r0` about the edge.
+    Net {
+        /// The law, on the spine's parameter (the length from the edge's start).
+        law: Law,
+        /// The law at the start.
+        r0: f64,
+        /// The edge's length.
+        len: f64,
+    },
+}
+
+impl Taper {
     /// The edge's length.
-    len: f64,
-    /// The round's cone.
-    cone: scx_surface::Cone,
+    fn len(&self) -> f64 {
+        match *self {
+            Self::Cone { len, .. } | Self::Net { len, .. } => len,
+        }
+    }
+
+    /// The most the section is scaled over the edge: a bound for a net's (its largest
+    /// Bernstein value bounds the law).
+    fn most(&self) -> f64 {
+        match *self {
+            Self::Cone { grow, len, .. } => (1.0 + grow * len).max(1.0),
+            Self::Net { law, r0, .. } => (law.largest() / r0).max(1.0),
+        }
+    }
 }
 
 impl Round {
@@ -294,18 +348,28 @@ impl Round {
 
     /// How much larger than at the start the section is at `x` along the edge.
     fn scale(&self, x: f64) -> f64 {
-        self.taper.map_or(1.0, |t| 1.0 + t.grow * x)
+        match self.taper {
+            None => 1.0,
+            Some(Taper::Cone { grow, .. }) => 1.0 + grow * x,
+            Some(Taper::Net { law, r0, .. }) => law.at(x) / r0,
+        }
     }
 
     /// Rail `k`: its point at the edge's start and its direction per unit length along the
-    /// edge (the foot's scaled copy runs on with the section).
+    /// edge (the foot's scaled copy runs on with the section). A net's rail is curved: this is
+    /// its chord from the start to the end, exact at both ends' sections, which is where its
+    /// cuts are (a net's round is cut only square to the edge, [`region`]).
     fn rail(&self, k: usize) -> (Point3, Vec3) {
         let foot = self
             .feet
             .get(k)
             .copied()
             .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-        let grow = self.taper.map_or(0.0, |t| t.grow);
+        let grow = match self.taper {
+            Some(Taper::Cone { grow, .. }) => grow,
+            Some(t @ Taper::Net { len, .. }) if len > 0.0 => (self.scale(t.len()) - 1.0) / len,
+            None | Some(Taper::Net { .. }) => 0.0,
+        };
         (self.start + foot, self.dir + foot * grow)
     }
 }
@@ -357,7 +421,7 @@ fn at_end(r: &Round, v: VertexId) -> (Vec3, [Vec3; 2], Option<(Vec3, f64)>) {
         let (d, x) = if r.ends[0] == v {
             (r.dir, 0.0)
         } else {
-            (-r.dir, r.taper.map_or(0.0, |t| t.len))
+            (-r.dir, r.taper.map_or(0.0, |t| t.len()))
         };
         let k = r.scale(x);
         return (
@@ -813,7 +877,8 @@ fn prepare(
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
             };
-            region(r, &[c0, c1], cx)
+            let [c0, c1] = [c0, c1].map(|c| net_cut(r, body, c));
+            region(r, &[c0, c1], budget, cx)
         };
         // a run-on that does not make its region answers the refusal it had before
         let ran_on = r
@@ -915,6 +980,9 @@ fn take(
         cx.stop.check()?;
         let pasts = cuts_of.get(i).copied().unwrap_or([None; 2]);
         let ran_on = pasts.iter().flatten().map(|(_, v)| *v).next();
+        // perf: PF1215 (SD7): a curved law's net region costs 3.3-21.4x the pin's op, nearly
+        // all of it this Boolean's tangent contact between each support plane and the net
+        // along its v rim (the rail)
         let done = match boolean(&at, w, op, cx) {
             Ok(done) => done,
             // a run-on the Boolean does not finish answers the refusal it had before
@@ -1257,8 +1325,7 @@ fn section(
                     && walls.iter().all(Option::is_none)
                     && ask.section == Section::Circle
                     && x.measure() == Measure::Radius
-                    && x.round() == LawRound::RollingBall
-                    && linear(x.values()))
+                    && x.round() == LawRound::RollingBall)
                 {
                     return Ok(Err(RollWhy::Section));
                 }
@@ -1378,9 +1445,15 @@ fn section(
             .iter()
             .map(|foot| match law {
                 // the rail is the foot's scaled copy, a line through the cone's apex
-                Some(_) => Line::new(start + *foot, dir + *foot * grow)
+                Some(x) if linear(x.values()) => Line::new(start + *foot, dir + *foot * grow)
                     .ok()
                     .map(|l| (Curve::Line(l), Extent1d::new(-reach, len + reach))),
+                // or a curved law's, the polynomial `start + dir x + foot law(x) / law(0)`
+                Some(x) => {
+                    let over = Extent1d::new(-reach, len + reach);
+                    over.and_then(|o| crate::crease_net::law_rail(start, dir, *foot, &x, o))
+                        .map(|c| (c, over))
+                }
                 None => rail(curve, *interval, start, dir, *foot, reach, turned),
             })
             .collect();
@@ -1415,7 +1488,24 @@ fn section(
     let taper = match (law, &blend) {
         (None, _) => None,
         (Some(_), Some(b)) => match b.exact() {
-            Some(ExactRound::Cone(cone)) => Some(Taper { grow, len, cone }),
+            Some(ExactRound::Cone(cone)) => Some(Taper::Cone { grow, len, cone }),
+            // a curved law (no cone): the certified net, where no ball folds over the edge
+            None => {
+                let (Some(x), Some(run)) = (law, Extent1d::new(0.0, len)) else {
+                    return Ok(Err(RollWhy::NotExact));
+                };
+                let folds = b
+                    .balls_fold(run, cx.stop)
+                    .map_err(|_| InsertError::Stopped)?;
+                if linear(x.values()) || folds.is_some() {
+                    return Ok(Err(RollWhy::Section));
+                }
+                Some(Taper::Net {
+                    law: x,
+                    r0: x.at(0.0),
+                    len,
+                })
+            }
             _ => return Ok(Err(RollWhy::NotExact)),
         },
         (Some(_), None) => return Ok(Err(RollWhy::NotExact)),
@@ -2229,9 +2319,28 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         return Err(cap);
     };
     // a law's section at its larger end
-    let most = r.taper.map_or(1.0, |t| r.scale(t.len).max(1.0));
+    let most = r.taper.map_or(1.0, |t| t.most());
     let size = most * r.feet[0].length().max(r.feet[1].length());
     let reach = (at - b.mid()).length() + (b.max() - b.min()).length() + 2.0 * size + 1.0;
+    // a net's law is a polynomial read past the edge's end only as far as the region must
+    // run: just past the body's box (its corners' farthest beyond the end plane), as the
+    // region is cut by the creases beyond
+    let reach = match r.taper {
+        Some(Taper::Net { .. }) => {
+            let (lo, hi) = (b.min(), b.max());
+            let mut far: f64 = 0.0;
+            for i in 0..8 {
+                let c = Point3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                );
+                far = far.max((at - c).dot(d));
+            }
+            far + 0.1 * size
+        }
+        _ => reach,
+    };
     if !reach.is_finite() {
         return Err(cap);
     }
@@ -3011,14 +3120,93 @@ fn with_gaps(
     Ok(Ok(slab))
 }
 
+/// A net's cut at an end face that bounds the body moved out past it by a twentieth of the
+/// section: the region past the plane lies off the body, and the body's end face then
+/// crosses the net inside the round face's uv box. Cut at the plane itself, the round face's
+/// box ends where that crossing turns along the spine (the middle of each touch circle leans
+/// past the circle's ends), the crossing runs tangent to the box's rim there, and the
+/// certified plane-net intersection refuses it (`Unresolved` on the rim). The body bounds the
+/// end face when every corner of its box lies on the inner side within the box's own margin
+/// (the resolution's zone and the largest face accuracy, as [`Brep::bounding_box`] grows
+/// it). Any other cut as given.
+///
+/// A workaround for row `PF1214` (the plane-net intersection's refusal of a crossing tangent
+/// to the extent's rim), chosen up front from the geometry, not a retry: remove it when that
+/// row is fixed.
+fn net_cut(r: &Round, body: &Brep, c: Cut) -> Cut {
+    if !matches!(r.taper, Some(Taper::Net { .. })) || c.past.is_some() || c.on.is_none() {
+        return c;
+    }
+    let Some(b) = body.bounding_box() else {
+        return c;
+    };
+    let size = r.feet[0].length().max(r.feet[1].length());
+    let acc = body
+        .faces()
+        .filter_map(scx_brep::Face::accuracy)
+        .map(|a| a.length().mm())
+        .fold(0.0, f64::max);
+    let margin = acc + body.resolution().zone().mm();
+    let (lo, hi) = (b.min(), b.max());
+    // the rounding of the box's corners and of the product, at the box's and the cut's scale
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let scale = (lo - origin).length() + (hi - origin).length() + (c.at - origin).length();
+    let round = 8.0 * f64::EPSILON * scale.max(margin);
+    let bounds = (0..8).all(|i| {
+        let p = Point3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        );
+        (p - c.at).dot(c.normal) >= -(margin + round)
+    });
+    if !bounds {
+        return c;
+    }
+    Cut {
+        at: c.at - c.normal * (0.05 * size),
+        ..c
+    }
+}
+
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
 fn region(
     r: &Round,
     cuts: &[Cut; 2],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
-    if let Some(t) = r.taper {
-        return cone_region(r, &t, cuts, cx);
+    match r.taper {
+        Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, grow, &cone, cuts, cx),
+        Some(t @ Taper::Net { law, .. }) => {
+            // the net's rails are curved: its chord rail is exact only at sections square to
+            // the edge, so only such cuts are taken: one whose tilt moves the section's far
+            // side (the largest section) off square by more than the resolution is refused
+            let size = t.most() * r.feet[0].length().max(r.feet[1].length());
+            let tol = cx.doc.resolution().approx().mm();
+            if cuts
+                .iter()
+                .any(|c| c.normal.cross(r.dir).length() * size > tol)
+            {
+                return Ok(Err(RollWhy::Section));
+            }
+            let Some(blend) = &r.blend else {
+                return Ok(Err(RollWhy::NotExact));
+            };
+            return crate::crease_net::net_region(
+                &crate::crease_net::NetRound {
+                    start: r.start,
+                    dir: r.dir,
+                    feet: r.feet,
+                    law,
+                    blend,
+                },
+                [cuts[0].at, cuts[1].at],
+                budget,
+                cx,
+            );
+        }
+        None => {}
     }
     let doc = cx.doc;
     let [fa, fb] = r.feet;
@@ -3191,7 +3379,8 @@ fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
 /// supports lies outside the corner, where the body has nothing for the region to take.
 fn cone_region(
     r: &Round,
-    t: &Taper,
+    grow: f64,
+    cone: &scx_surface::Cone,
     cuts: &[Cut; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
@@ -3204,7 +3393,7 @@ fn cone_region(
     if !(sa > 0.0 && sb > 0.0) {
         return Ok(Err(RollWhy::Section));
     }
-    let Some((apex, w, k)) = apex_axis(&t.cone) else {
+    let Some((apex, w, k)) = apex_axis(cone) else {
         return Ok(Err(RollWhy::NotExact));
     };
     // the corner point stays on the apex's far side along the cone's axis (a steep law leans
@@ -3227,7 +3416,7 @@ fn cone_region(
     let mut corners = Vec::with_capacity(6);
     for c in cuts {
         for w in tri {
-            let (o, d) = (r.start + w, r.dir + w * t.grow);
+            let (o, d) = (r.start + w, r.dir + w * grow);
             let den = d.dot(c.normal);
             let x = (c.at - o).dot(c.normal) / den;
             if !(den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0) {
@@ -3533,11 +3722,11 @@ fn turned_region(
 fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
     let [fa, fb] = r.feet;
     if let Some(t) = r.taper {
-        // a law's cone: the same apex, axis and opening
-        let Surface::Cone(k) = s else {
+        // a law's cone: the same apex, axis and opening (a net's region names its round)
+        let (Surface::Cone(k), Taper::Cone { cone, .. }) = (s, t) else {
             return false;
         };
-        return match (apex_axis(k), apex_axis(&t.cone)) {
+        return match (apex_axis(k), apex_axis(&cone)) {
             (Some((a, w, m)), Some((b, v, n))) => {
                 (a - b).length() <= tol
                     && w.cross(v).length() <= 1e-9
