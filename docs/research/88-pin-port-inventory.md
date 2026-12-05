@@ -36503,3 +36503,31 @@ Ruling 12-05 ("skinned_sheet start under leaves"). The pin's `loft_sheet_leaving
 **Ledger.** No pin function: a reach shared by two scx readers. The pin reads the piece against its own merged tolerances.
 
 sampled: none. solidcore bugs: none.
+
+## blend-corner-ends2 slice 2 as built (2026-12-05): a failed chain refused as passing over its end face (#19454)
+
+**Row.** `end::largest_ball_ending_on_end_face` (partial) and the pin's `session::end_passing_over_end_face`. The pin asks, after any failure of an End's vertices, edges or face, whether the End's rail passes over its end face. It names the least such fit over every End. scx asked only at its two run-out sites (`geom::missed_end` and the crest cap), and named only that End's fit.
+
+**Built.**
+- New `geom::passes_over`. It is asked by `insert::passes` on a chain's `Geom` failure, once nothing else built the chain: not the off-face trims (BL63c/d), not the flattened walls (PF835), and not a run-out replan (BL23, whose chains the plan does not hold). A failure that already names a fit (`Grazes`, `PastSideEdge`, `OverflowsSideEdge`, `PassesOverEndFace`) stands. So does `MidRun`, which the blend's fit on its faces sizes later (PF1143's partway roll-off keeps its `TooLarge`). Running out of budget and a stop also stand. For every other failure, every End of the chain on an end face is judged (`EndKind::RunsOut` by `runout::end_face`, `EndKind::OnEndFace` by `geom::end_face`), each rail by `runout::over_end_fit`. The least fit over them is named as `PassesOverEndFace` at that End's edge and end face. With no fit, the failure stands. The judgement is a fact of the rail's geometry, asked after the failure as the pin does, so it never refuses a chain that builds. It is no retry.
+- **A seed-order bug fixed.** `over_end_fit` and both `past_side` fits seeded `Blend::station_from` with `[rail k, rail 1 - k]`. The seeds are taken in support order, so for `k = 1` each support's Newton started from the other support's uv. That station failed on the wall-on-tiles corner arc, and rail 1 was never judged. They now seed in support order. `past_side` reads only the station's radius, so its results change only where the station failed before.
+
+**Pin tests ported** (`tests/run_out.rs`, with the pin's `wall_on_rounded_tiles` and `passes_over_its_end_face` helpers):
+- `a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`. Before: r 1 refused `RibTrace` (Uncertified at the arc's end) and r 1/2 refused `RunOut`. Now both are `PassesOverEndFace` 0.49, as the pin, and 0.49 builds a solid.
+- `a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing`. The line alone already gave 2/3 - 0.01, as the pin. The line with its corner arc at r 1/2 was `RunOut` and is now 0.49, the least over the chain's Ends, as the pin. The line at its fit builds a solid.
+
+**Tolerance.** Where the largest ball is at the end face's rim, the rim is located within the zone of its edge. That gives a ball up to a third of the zone larger: 0.5000033 for 1/2, named as 0.4900033. The pin's 1e-6 is met only to the zone, so the ported helper checks to the zone. The named size is still the fit margin under the true limit.
+
+**Left (partial).** The pin takes the least over every End of the session, across chains. scx takes it over the failed chain's Ends.
+
+retries: none. sampled: none. solidcore bugs: none.
+
+## BCE15 as built (2026-12-05): an open corner whose free edge leaves its section is refused
+
+**Row.** Test gap BCE15: an open end (`EndKind::Open`, #24959) whose free edges leave the section through the end vertex had no test of its refusal. The pin builds that end on its Hermite end curve (`calc_fillet_end`); scx does not build it (OpenOffSection).
+
+**Test.** `sheet_tube::an_open_corner_whose_free_edge_leaves_its_section_is_refused` builds a prism on (0, 0), (80, 0), (80, 20), (0, 10) in xz, runs it 80 along -y, and takes off its top and bottom. At the corner edge's top end (0, 0, 10), the wall y = 0's free edge rises off the section; the wall x = 0's free edge lies in it. A round of 2 and a chamfer of 2 are each refused `OpenOffSection` at that edge and vertex. Asked after the failure, `geom::passes_over` finds no end face there, so the refusal stands. No code changed.
+
+**Left.** The pin's Hermite end itself (OpenOffSection built). An open end on a curved support. An open cylinder-to-plane sheet corner.
+
+retries: none. sampled: none. solidcore bugs: none.

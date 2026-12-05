@@ -181,7 +181,7 @@ pub(crate) fn fit(
     };
     let Ok(st) = run
         .blend()
-        .station_from(tv, [sf.rail().point(tv), sg.rail().point(tv)])
+        .station_from(tv, supports.each_ref().map(|s| s.rail().point(tv)))
     else {
         return Ok(None);
     };
@@ -262,7 +262,7 @@ pub(crate) fn overflow(
     };
     let Ok(st) = run
         .blend()
-        .station_from(tv, [sf.rail().point(tv), sg.rail().point(tv)])
+        .station_from(tv, supports.each_ref().map(|s| s.rail().point(tv)))
     else {
         return Ok(None);
     };

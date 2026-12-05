@@ -3052,11 +3052,14 @@ fn passes(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
+        // whether the blend was tried again on another plan, whose chains `plan` does not hold
+        let mut replanned = false;
         let tried = match once(body, plan, asks, routes, opts, budget, cx) {
             // row BL23: a rail leaving past its planar end face whose roll or crease is
             // refused runs out at the end face instead (row BL35's end); a blend the roll
             // builds keeps its route
             Err(e) if past_end_face(plan, &e) => {
+                replanned = true;
                 let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
                     .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
@@ -3103,7 +3106,15 @@ fn passes(
                 {
                     return Ok(done);
                 }
-                return Err(e);
+                // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
+                // chain: refused as too large where one of its Ends passes over its end face
+                return Err(match e {
+                    InsertError::Geom { chain, cause } if !replanned => InsertError::Geom {
+                        chain,
+                        cause: crate::geom::passes_over(body, plan, chain, cause, budget, cx.stop),
+                    },
+                    e => e,
+                });
             }
             Ok(made) => made,
         };
