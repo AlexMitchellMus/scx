@@ -140,6 +140,9 @@ impl Search<'_> {
                 CurveError::Stopped => Halt::Stopped,
                 _ => undecided,
             })?;
+        // the meetings only split the walk (an overlap's ends as two splits): the walk's own
+        // checks decide each stretch, and its answer is Sampled already (`CoincidentRange`),
+        // so an overlap's owed proof (`met.owed`, row PF1082) adds no claim to pass on
         for m in met.meets {
             match m {
                 Meeting::Point { t: [t, _], .. } => at.push(t),

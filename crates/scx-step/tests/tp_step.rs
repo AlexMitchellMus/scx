@@ -3507,10 +3507,11 @@ fn spline_area(k: &[f64], pts: &[V], p: usize) -> f64 {
 /// Pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`:
 /// a tetrahedron A B C D whose face A B D (on y = 0) is a degree 1 spline whose side at v = 1
 /// should be the vertex D, but whose control point over A lies 2e-4 mm off it, in a file of
-/// uncertainty 1e-3 mm. Built with no findings, the spline face recognised as its plane; the
-/// volume is the tetrahedron's, 1000 / 6.
+/// uncertainty 1e-3 mm. That side is made an exact pole at D (the side's farthest point 2e-4
+/// off it), then the face is recognised as its plane: one `Recognized` note of the pole's
+/// move, built with no findings; the volume is the tetrahedron's, 1000 / 6.
 #[test]
-fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads() {
+fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole() {
     let (a, bp, c, d) = (
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -3550,10 +3551,10 @@ fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads() {
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
     let s = built(&w.file_in(&[solid], 1e-3, false));
-    // Every control point is on y = 0: the face is that plane, recognised within a rounding,
-    // so it has no side to close (the pin made it an exact pole on the spline).
+    // The pole moved the side's off point by 2e-4 onto D; every control point is then on
+    // y = 0, the plane recognised within a rounding.
     assert!(
-        matches!(s.notes[..], [Note::Recognized { deviation, .. }] if deviation < 1e-12),
+        matches!(s.notes[..], [Note::Recognized { deviation, .. }] if (deviation - 2e-4).abs() < 1e-12),
         "{:?}",
         s.notes
     );
