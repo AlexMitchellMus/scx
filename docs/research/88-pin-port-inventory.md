@@ -27752,3 +27752,27 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+## offset-gaps port slice 3 as built (2026-12-05): a periodic seam that vanishes in a shell (S1983)
+
+**Scope.** The pin's `offset_executive::periodic_boundary`: when an offset face's periodic chart seam ends on a rim that the offsets pull past it (stress corpus S1983, a half torus with a blind hole 0.00002 from its outer rim, shelled 0.8 open at its bottom), the pin rebuilds that face's boundary in its executive. It drops the seam's two incidences and the rim arc across the chart cut, and keeps the rim between the two roots. Its retained-seam twin (the drill at 37, wall 0.01) keeps the seam.
+
+**Where scx stood.** The retained-seam case already shelled to the pin's volume through the face-by-face offset (`replace_faces`), with one inset torus face and one seam kept. The vanishing case was refused `TopologyChanges`: the offset changes topology there, and the topology-change routes of the shell (`regions`, `thin`, `consumed`, `terms`) read no torus.
+
+**Built.** `scx_offset::terms` gets a ring-torus side (`Side::Ring`):
+- inside or outside the tube, moved by the wall on its minor radius, its depth the distance to the tube's circle, and its solid `scx_make::torus`.
+- With a ring side in the body, an open plane is moved out by the wall instead of dropped from the cavity, as with a sphere. Every term lies inside that plane, so the cavity is the same in the body, but it stops just past the opening instead of running over the torus's lower half. Dropped, it fails to build: the union of two cavity terms that share the whole inset torus is refused by the Boolean.
+- The certificate is unchanged: each kept term is inside the body, and the kept terms cover it, both proved by the Boolean.
+- The drilled half torus is read as two terms (the drill's wall and its ceiling are its one concave pair). The shell is the body less the moved union: the pin's 3607.14296142514 to 1e-9, `Class::Solid`.
+
+**Route.** The pin rebuilds the seam inside its executive's face images and gap closer, which scx does not have: scx's offset keeps topology, and the shell settles a change of topology by a Boolean of the faces' sides. One implementation per behaviour: the vanished seam is not reconstructed, since the Boolean writes the cavity's faces fresh. The pin's own seam limit (one seam on one closed rim, other incidence graphs refused) becomes terms' limits: plane, cylinder, cone, sphere or ring-torus sides, at most four concave pairs, the certificate proved.
+
+**Tests**, new `scx-offset/tests/shell_periodic_seam.rs`, the pin's two `drilled_half_torus` tests:
+- S1983 at 37.04998, wall 0.8: volume 3607.14296142514, Solid. It was refused before.
+- 37.0, wall 0.01: volume 47.4980209984037, Solid, one inset torus face, one seam whose ends both lie beyond x = 37.
+
+**Ledger.** The 12 `periodic_boundary` keys move from partial to replaced:
+- 11 target `scx_offset::terms::by_terms` (the vanishing seam);
+- `separated_rim_plan` (two closed rims sharing a seam's vertex, untested in the pin) also targets `by_terms`, its note saying no test reaches it.
+
+**Sampled.** None (closed-form sides, Boolean certificate). **Solidcore bugs.** None.

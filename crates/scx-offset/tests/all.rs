@@ -45,6 +45,7 @@ mod pin_move_pm1_8c_d;
 mod relations;
 mod shell_cut_ball;
 mod shell_open_smooth;
+mod shell_periodic_seam;
 mod shell_seam;
 mod shell_smooth_vertex;
 mod slant_cut_round;
