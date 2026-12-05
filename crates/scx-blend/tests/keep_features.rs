@@ -539,3 +539,163 @@ fn a_band_clear_of_a_boss_leaves_it() {
         assert!((v - want).abs() <= 1e-9 * want, "volume {v}, want {want}");
     }
 }
+
+/// A 20 x 10 cylinder, its top rim rounded r 3, with a feature on the top inside the ring
+/// r 17..20 the round takes (PF1076, a rim round; the pin keeps a hole there but loses its
+/// void, and refuses a boss as `RoundNotSewn`): one sound solid, the same twice; its volume
+/// and face count.
+fn rim_rounded_with(feature: &Brep, how: BooleanOp) -> (f64, usize) {
+    let b = op(&cylinder([0.0; 3], UP, 20.0, 10.0), feature, how);
+    let e = pick_on_rim(&b, 20.0, 10.0);
+    let out = round(&b, vec![e], 3.0).unwrap().done.body;
+    sound(&out);
+    let again = round(&b, vec![e], 3.0).unwrap().done.body;
+    assert_eq!(volume_of(&again), volume_of(&out));
+    (volume_of(&out), out.faces().count())
+}
+
+/// The cylinder less its rim round r 3: the spandrel revolved about its centroid (Pappus).
+fn rim_rounded_r3() -> f64 {
+    let r = 3.0;
+    let centroid = 20.0 - r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+    PI * 400.0 * 10.0 - 2.0 * PI * centroid * spandrel(r)
+}
+
+/// The depth of the rim round r 3 below the top at distance `rho` from the axis: the round's
+/// surface is z = 7 + sqrt(9 - (rho - 17)^2).
+fn rim_depth(rho: f64) -> f64 {
+    3.0 - (9.0 - (rho - 17.0) * (rho - 17.0)).sqrt()
+}
+
+/// The column between the top and the rim round under the disc r 0.5 about (18.5, 0), in the
+/// disc's polar coordinates, Simpson's rule 400 x 400 spans.
+fn rim_column_under_disc() -> f64 {
+    simpson(
+        |s| {
+            s * simpson(
+                |t| {
+                    let (x, y) = (18.5 + s * fmath::cos(t), s * fmath::sin(t));
+                    rim_depth((x * x + y * y).sqrt())
+                },
+                0.0,
+                2.0 * PI,
+                400,
+            )
+        },
+        0.0,
+        0.5,
+        400,
+    )
+}
+
+/// The same column under the square 18..19 x -0.5..0.5.
+fn rim_column_under_square() -> f64 {
+    simpson(
+        |x| simpson(|y| rim_depth((x * x + y * y).sqrt()), -0.5, 0.5, 400),
+        18.0,
+        19.0,
+        400,
+    )
+}
+
+#[test]
+fn a_hole_in_a_rim_round_s_band_is_kept() {
+    let hole = cylinder([18.5, 0.0, 8.0], UP, 0.5, 3.0);
+    let (v, faces) = rim_rounded_with(&hole, BooleanOp::Subtract);
+    println!("rim hole: volume {v:.17}, faces {faces}");
+    // the hole 2 deep less the column the round takes over it
+    assert_near_closed_form(
+        v,
+        rim_rounded_r3() - (PI * 0.25 * 2.0 - rim_column_under_disc()),
+    );
+    assert_eq!(faces, 6);
+}
+
+#[test]
+fn bosses_in_a_rim_round_s_band_are_kept() {
+    let boss = cylinder([18.5, 0.0, 10.0], UP, 0.5, 2.0);
+    let (v, faces) = rim_rounded_with(&boss, BooleanOp::Union);
+    println!("rim boss: volume {v:.17}, faces {faces}");
+    assert_near_closed_form(
+        v,
+        rim_rounded_r3() + PI * 0.25 * 2.0 + rim_column_under_disc(),
+    );
+    assert_eq!(faces, 6);
+    let boss = cone([18.5, 0.0, 10.0], 0.5, 0.25, 2.0);
+    let (v, faces) = rim_rounded_with(&boss, BooleanOp::Union);
+    println!("rim cone boss: volume {v:.17}, faces {faces}");
+    assert_near_closed_form(
+        v,
+        rim_rounded_r3() + frustum(0.5, 0.25, 2.0) + rim_column_under_disc(),
+    );
+    assert_eq!(faces, 7);
+    let boss = block([18.0, -0.5, 10.0], [1.0, 1.0, 2.0]);
+    let (v, faces) = rim_rounded_with(&boss, BooleanOp::Union);
+    println!("rim box boss: volume {v:.17}, faces {faces}");
+    assert_near_closed_form(v, rim_rounded_r3() + 2.0 + rim_column_under_square());
+    assert_eq!(faces, 9);
+}
+
+/// The 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half, the concave edge at its
+/// foot (y = 10, z = 20) rounded r 3 with a feature on the top inside the strip y 10..13 the
+/// round fills (PF1076, a concave edge): its volume and face count, or the refusal.
+fn step_rounded_with(feature: &Brep, how: BooleanOp) -> Result<(f64, usize), InsertError> {
+    let step = op(
+        &the_block(),
+        &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let b = op(&step, feature, how);
+    let e = pick(&b, [20.0, 10.0, 20.0]);
+    let out = round(&b, vec![e], 3.0)?.done.body;
+    sound(&out);
+    let again = round(&b, vec![e], 3.0).unwrap().done.body;
+    assert_eq!(volume_of(&again), volume_of(&out));
+    Ok((volume_of(&out), out.faces().count()))
+}
+
+/// The concave round r 3's material over the disc r 0.5 about (20, 12): the round's surface
+/// is z = 23 - sqrt(9 - (13 - y)^2), in the disc's polar coordinates, Simpson's rule.
+fn fill_over_disc() -> f64 {
+    simpson(
+        |s| {
+            s * simpson(
+                |t| {
+                    let u = 13.0 - (12.0 + s * fmath::sin(t));
+                    3.0 - (9.0 - u * u).sqrt()
+                },
+                0.0,
+                2.0 * PI,
+                400,
+            )
+        },
+        0.0,
+        0.5,
+        400,
+    )
+}
+
+/// A boss in a concave round's band stands through the round: the step, the round's fill and
+/// the boss above it. The pin's figure is the step and its fill alone (the boss is lost; a
+/// concave round only adds material).
+#[test]
+fn a_boss_in_a_concave_round_s_band_stands_through_it() {
+    let boss = cylinder([20.0, 12.0, 20.0], UP, 0.5, 2.0);
+    let (v, faces) = step_rounded_with(&boss, BooleanOp::Union).unwrap();
+    println!("concave boss: volume {v:.17}, faces {faces}");
+    let want = 28000.0 + 40.0 * spandrel(3.0) + PI * 0.25 * 2.0 - fill_over_disc();
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 11);
+}
+
+/// A hole under a concave round's fill has no one answer (closed in as a cavity, or filled as
+/// the pin fills it): the blend as it was refuses its footprint.
+#[test]
+fn a_hole_in_a_concave_round_s_band_is_refused() {
+    let hole = cylinder([20.0, 12.0, 18.0], UP, 0.5, 3.0);
+    let refused = step_rounded_with(&hole, BooleanOp::Subtract).unwrap_err();
+    assert!(
+        matches!(refused, InsertError::Consumed { .. }),
+        "{refused:?}"
+    );
+}
