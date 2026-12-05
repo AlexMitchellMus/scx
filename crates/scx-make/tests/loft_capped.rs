@@ -20,7 +20,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::loft::{End, LoftCapped, LoftError, LoftRefusal, loft_capped};
+use scx_make::loft::{End, LoftCapped, LoftError, LoftRefusal, loft_capped, loft_capped_loops};
 use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -251,5 +251,125 @@ fn capped_lofts_without_caps_are_refused() {
     assert_eq!(
         refused(&[circle(1.0, 0.0, true), circle(2.0, 0.0, true)], 1),
         LoftRefusal::CapFlat
+    );
+}
+
+/// The circle of radius `r` about `(x, 0, z)`, counter-clockwise about +z or not.
+fn circle_at(x: f64, r: f64, z: f64, ccw: bool) -> Vec<PatchSide> {
+    let frame = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let sense = if ccw { Sense::Forward } else { Sense::Reversed };
+    let c = Circle::new(frame, Length::from_mm(r), sense).unwrap();
+    vec![PatchSide::new(
+        Curve::Circle(c),
+        Extent1d::new(0.0, TAU).unwrap(),
+    )]
+}
+
+/// The square of half-width `h` about the z axis at `z`, counter-clockwise about +z.
+fn square_at(h: f64, z: f64) -> Vec<PatchSide> {
+    ring(&[[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]])
+}
+
+#[track_caller]
+fn built_loops(sections: &[Vec<Vec<PatchSide>>], degree: usize) -> Made<LoftCapped> {
+    let m = loft_capped_loops(sections, degree, &mut PlainCx::new().cx(&cx_doc())).unwrap();
+    let found =
+        scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Import).unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    assert_eq!(found.class, Class::Solid);
+    m
+}
+
+#[track_caller]
+fn refused_loops(sections: &[Vec<Vec<PatchSide>>]) -> LoftRefusal {
+    match loft_capped_loops(sections, 1, &mut PlainCx::new().cx(&cx_doc())) {
+        Err(MakeError::Loft(LoftError::Refused(r))) => r,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// The app's tapered round passage (#2435): a ring of radii 20 and 12 at z = 0 lofted to one of
+/// 14 and 8 at z = 30, the walls the cones between, so the solid is the outer frustum less the
+/// inner, `pi h / 3 (R^2 + R r + r^2)` each. Either winding of either loop, either way along.
+#[test]
+fn a_loft_through_rings_keeps_its_passage() {
+    let want = PI * 30.0 / 3.0 * ((400.0 + 280.0 + 196.0) - (144.0 + 96.0 + 64.0));
+    for (outer_ccw, hole_ccw) in [(true, true), (true, false), (false, true)] {
+        let a = vec![circle(20.0, 0.0, outer_ccw), circle(12.0, 0.0, hole_ccw)];
+        let b = vec![circle(14.0, 30.0, outer_ccw), circle(8.0, 30.0, hole_ccw)];
+        for sections in [vec![a.clone(), b.clone()], vec![b, a]] {
+            let m = built_loops(&sections, 1);
+            near(volume(&m.body), want);
+            assert_eq!(m.faces.holes.len(), 1);
+            assert!(!m.faces.holes[0].faces.is_empty());
+            for cap in m.faces.caps {
+                let cap = cap.unwrap();
+                assert_eq!(m.body.face(cap).unwrap().loops().count(), 2);
+            }
+        }
+    }
+}
+
+/// A square passage through three sections, as the app's (#2435) but half-widths 20, 12, 20 at
+/// z = 0, 20, 40 about a hole half as wide (the app's 20, 10, 20 puts the skin's middle control
+/// row on the axis, a row `scx_check` flags as degenerate: coord test gaps). The sections are
+/// evenly apart in every column, so the quadratic skin's half-width at `z = 40 t` is
+/// `12 + 8 (2t - 1)^2` and its section `3 h^2`: `40 * 3 * (144 + 64 + 64 / 5)` = 26496.
+#[test]
+fn a_loft_through_square_rings_narrows_both_walls_together() {
+    let sections: Vec<Vec<Vec<PatchSide>>> = [(20.0, 0.0), (12.0, 20.0), (20.0, 40.0)]
+        .iter()
+        .map(|&(h, z)| vec![square_at(h, z), square_at(h / 2.0, z)])
+        .collect();
+    let m = built_loops(&sections, 2);
+    near(volume(&m.body), 26_496.0);
+    assert_eq!(m.faces.walls.len(), 4);
+    assert_eq!(m.faces.holes[0].faces.len(), 4);
+}
+
+/// Two holes, paired by order: a square of half-width 20 with circles of radius 3 at x = -8 and
+/// 5 at x = 8, lofted straight up 20, is the prism `(1600 - 34 pi) 20`.
+#[test]
+fn holes_pair_by_order() {
+    let at = |z| {
+        vec![
+            square_at(20.0, z),
+            circle_at(-8.0, 3.0, z, true),
+            circle_at(8.0, 5.0, z, false),
+        ]
+    };
+    let m = built_loops(&[at(0.0), at(20.0)], 1);
+    near(volume(&m.body), (1600.0 - 34.0 * PI) * 20.0);
+    assert_eq!(m.faces.holes.len(), 2);
+}
+
+/// What a loft with holes refuses, before any skin: sections without as many loops, a hole off
+/// its end's cap plane, and a hole that closes to a point.
+#[test]
+fn lofts_with_holes_are_refused_up_front() {
+    let ring_at = |z| vec![circle(20.0, z, true), circle(12.0, z, true)];
+    assert_eq!(
+        refused_loops(&[ring_at(0.0), vec![circle(14.0, 30.0, true)]]),
+        LoftRefusal::Loops {
+            section: 1,
+            count: 1
+        }
+    );
+    assert_eq!(
+        refused_loops(&[Vec::new(), ring_at(30.0)]),
+        LoftRefusal::Loops {
+            section: 0,
+            count: 0
+        }
+    );
+    let tilted = vec![circle(20.0, 0.0, true), circle_at(0.0, 12.0, 1.0, true)];
+    assert_eq!(
+        refused_loops(&[tilted, ring_at(30.0)]),
+        LoftRefusal::CapOffPlane { end: End::Start }
+    );
+    let pinched = vec![circle(20.0, 30.0, true), dot([0.0, 0.0, 30.0])];
+    assert_eq!(
+        refused_loops(&[ring_at(0.0), pinched]),
+        LoftRefusal::CapOpen
     );
 }
