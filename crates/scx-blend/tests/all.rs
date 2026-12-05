@@ -110,6 +110,7 @@ mod short_end;
 mod side_edge_turn;
 mod size;
 mod slant_rim;
+mod slot_by_wide_sheet;
 mod sphere_rim_seam;
 mod spindle_round;
 mod stepped_chamfers;
