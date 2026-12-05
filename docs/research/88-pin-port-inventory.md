@@ -29858,6 +29858,27 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 9 (2026-12-05): an End at a smooth vertex handed to the crease trim
+
+This change unblocks blend-cliff slice 2, whose section end in a cliff overflow is the pin's `fillet_cliff_overflow::section_end`.
+
+**What failed.** The corner route gave `Unsupported { row: "BL10" }` for an `EndKind::AtSmooth` end whose round is wider than its face. On blend-cliff's plate (1 thick, top edge r 1.5, running on into an arc that bulges out of the part), `smooth_cap` is the first check that fails. The wall's spoke lies off the wall, so no plane cap closes the round. `spokes_hold` therefore fails with it, while `join_read` holds. As a result, `refuse_corners` refused the end before `crease::leaves` was reached.
+
+**What changed.** `corner::crease_takes` routes the end as `Built` and hands it to the crease trim. It applies only to a convex ball round (the pin's section end is a fillet's), and only where all three of these hold:
+- every overflow of the plan is the trim's kind (`Off` or `Leaves`);
+- the trim takes one of them (`crease::leaves`);
+- one of them is on the chain of `e`.
+
+The decision is read from the plan's overflows and the trim's own test: no sample, no new tolerance. The cap route still comes first.
+
+Two cases stay on their other paths:
+- A concave round keeps `rollover::concave`. That path runs only while some route is `Unsupported`, and the trim refuses a concave round (`fin_top_round`).
+- A chamfer keeps the pin's `ROLLS_INTO_SMOOTH_END` refusal (`rails_off_faces`).
+
+**What the trim does with it.** Until blend-cliff slice 2 lands, the trim's `end_cut` refuses an `AtSmooth` end (`RollWhy::Corner`), so such a body is still refused, now by the trim. With slice 2 on top, blend-cliff's `cliff_section_end` test passes: it was checked on the slice 2 WIP rebased onto this change.
+
+**Test.** `run_out.rs a_smooth_end_of_a_round_wider_than_its_face_goes_to_the_crease_trim` checks that the route is `Built(End(AtSmooth))` on the plate.
+
 ## blend-corner-ends slice 7 (2026-12-05): end.rs run-on rows mapped
 
 A ledger-only slice. The pin's tests for an End at a smooth vertex already had scx counterparts in `plan.rs`; this maps those rows to them.
@@ -32565,3 +32586,23 @@ The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` ru
 **Cost.** Nothing new where the fold check decides: the Bernstein test runs only where that check would answer `Undecided`, which refused the offset before. #21215 at 6 pays it once on the flare's corner face, after the interval check has spent its piece cap as before. A case still refused pays the test on top (at most `MAX_REGULARITY_PATCHES` patches). The tight-corner shells decide in the interval check and do not reach it. case-cost on the corpora: in the slice report.
 
 **Sampled.** None. **Solidcore bugs.** None.
+## STEP assembly port slice 2 as built (12-05): hull-certified seam angles, once_start
+
+- **Angles about the axis from Bezier hulls** (new `scx_step::assemble::seam::about`, ported from the pin's `Perpendicular`, `Piece`, `padded`, `angular_sign`, `overlapping_pairs`, `overlap`, `Blocked` and the kernel's `ruling::angle_crossing`). Each edge's exact NURBS form (`Curve::nurbs_form`) is cut into its knot spans by knot insertion. A span that reaches half a turn is halved by de Casteljau, up to the pin's 4 halvings. Each piece's arc is its control points' wedge, widened by the rounding and by the tolerance at the least radius its hull reaches. Its way round is a Bernstein sign certificate of `A x A'`.
+- **Where it is read.** Cylinders, cones and spheres only (the pin's `Kind::Ruled` and `Kind::Sphere`). `Assembler::hull` is the pin's `blocked_angles`: every piece of every other loop, every face point off the poles, and of the seam's own loops each piece not certainly one way plus the angles two non-neighbour pieces both reach.
+  - `band`: a vertex's line is blocked when its angle is not clear, in all three steps.
+  - The last step takes `Blocked::widest_clear`. With nothing clear, the band's seam runs through its loops (`band_through`), as the pin's `seam_through_loops` does.
+  - This replaces the sampled spans of slice 1 and `blocked()`'s sample band on these surfaces. Spline and torus faces keep their own routes (torus and revolution are S4 and S5).
+- **Deviation:** the pin picks a direction square to the axis and offsets angles by a vertex's parameter. Here angles are measured from the surface's own frame and mapped to `u` through its quarter arcs (`Arcs::turn`), so no offset is needed. With nothing blocked, the seam is at `u = 0`, where the form starts.
+- **`once_start`** (`Assembler::once_start`, from `seam_to_pole` on a cone or sphere): the first vertex off the pole at a clear angle. Else the middle of the widest clear range, found on the monotone piece whose arc holds it (`Perpendicular::meet`, bisection on the form), and the edge split there. Where nothing is clear, the first vertex off the pole. This replaces the sampled widest-gap search on those surfaces.
+- **`widest_free`** now folds a span past the turn's end over the next turn's start, as the pin's `widest_clear` merges it. Before, a gap under such a tail could be chosen.
+- **Tests.**
+  - Ported the pin's `a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once` (tp_step; refused on main, built now).
+  - Ported the unit tests `a_ruling_is_not_certified_one_way_by_its_rounding`, `blocked_arcs_keep_a_seam_off_by_the_tolerance`, `a_piece_half_way_round_the_axis_is_halved_for_its_arcs` and `an_arc_of_points_not_finite_is_none` (`seam::about::tests`).
+  - New: `overlapping_arcs_are_paired_round_the_turn`, and a `widest_free` wrap case.
+  - Not yet ported: `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`, which goes with `meets` in the wound band (next slice).
+- **Mapping:**
+  - ported: blocked_angles -> `Assembler::hull`; once_start -> `Assembler::once_start`; Perpendicular::{about, angle, pieces, span, point_arc}, padded, angular_sign, overlapping_pairs, overlap, Blocked::{clear, widest_clear} -> `seam::about`;
+  - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
+  - partial: pole_seam (revolution and spline starts are S4).
+- Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
