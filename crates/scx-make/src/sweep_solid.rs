@@ -40,7 +40,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, Segment, edge_segment};
+use scx_planar::{Region, RegionBooleanError, Segment, edge_segments};
 use scx_stitch::{StitchError, join_lines};
 use scx_surface::{Plane, Surface};
 
@@ -944,8 +944,9 @@ pub(crate) fn prism(
 
 /// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines and
 /// arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
-/// as the line, arc or single cubic it is proved to be (`scx_planar::edge_segment`, the
-/// pin's `prism::read::read_pieces`); any other is refused by name.
+/// as the line, arc or single cubic it is proved to be, or a polynomial one span by span
+/// (`scx_planar::edge_segments`, the pin's `prism::read::read_pieces` with `each_span`); any
+/// other is refused by name.
 pub(crate) fn face_region(
     face: Face<'_>,
     frame: &Frame,
@@ -995,9 +996,13 @@ pub(crate) fn face_region(
                     // read in the curve's own direction, then turned the way the use runs
                     let reversed = u.sense() == Sense::Reversed;
                     let ends = if reversed { [e, s] } else { [s, e] };
-                    let seg = edge_segment(curve, *interval, frame, ends, res.zone().mm())
+                    let read = edge_segments(curve, *interval, frame, ends, res.zone().mm())
                         .ok_or(unsupported)?;
-                    segs.push(if reversed { seg.reversed() } else { seg });
+                    if reversed {
+                        segs.extend(read.iter().rev().map(Segment::reversed));
+                    } else {
+                        segs.extend(read);
+                    }
                 }
                 _ => return Err(unsupported),
             }

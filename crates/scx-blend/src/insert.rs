@@ -329,6 +329,16 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// A closed concave round at a tangent cliff `cliff` (row `FC12-1`,
+    /// [`crate::crease::tangent_ring`]) one of whose rails lies within rounding of the
+    /// tolerance from the cliff's plane: neither proved clear of it (the round's region cut
+    /// by the plane) nor proved to reach it (the cut route), so no route is taken.
+    CliffTouch {
+        /// The vertex.
+        vertex: VertexId,
+        /// The cliff.
+        cliff: FaceId,
+    },
     /// Two blends of opposite convexity leave `vertex` along one tangent, their common face
     /// closing to a cusp, so their rails cross before the corner
     /// ([`CornerRoute::RailsCross`], research 80 "`BL35j` as built"): no corner is built there.
@@ -616,6 +626,7 @@ impl InsertError {
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
             | Self::Corner { .. }
+            | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
             | Self::Crowded { .. }
@@ -663,6 +674,7 @@ impl InsertError {
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
+            Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::BandsCross { .. } => "blend_bands_cross",
@@ -773,6 +785,11 @@ impl fmt::Display for InsertError {
             Self::SplitApex { .. } => write!(
                 f,
                 "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
+            ),
+            Self::CliffTouch { .. } => write!(
+                f,
+                "a rail of the closed round at the tangent cliff lies within rounding of the \
+                 tolerance from the cliff's plane, so neither its cut nor its region is taken"
             ),
             Self::FaceClosesToPoint { .. } => write!(
                 f,
@@ -1491,13 +1508,15 @@ fn turned_over_in_turns(
 /// planes keeps a half-space near the corner, and intersections commute. The changes and
 /// each [`MadeFace`] are as [`turned_over_in_turns`] gives them.
 ///
-/// `None` where no two asked edges meet that way, a setback is asked, or a turn is refused
-/// or fails (the chamfers are then built together, as before). The turns are decided from
-/// the geometry before anything is built.
+/// `None` where no two asked edges meet that way or a setback is asked (the chamfers are
+/// then built together). The turns are decided from the geometry before anything is built,
+/// so a refused turn is the answer, as the pin's `crossing_end_passes` returns it; it is
+/// not built again another way (PF1218).
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, in the decision or a turn.
+/// A convexity that cannot be read, and a turn's refusal ([`in_turns`]), including a spent
+/// budget or a stop.
 fn crossing_ends_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1513,11 +1532,7 @@ fn crossing_ends_in_turns(
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    match in_turns(body, asks, &turns, budget.used(), opts, cx) {
-        Ok(made) => Ok(Some(made)),
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-        Err(_) => Ok(None),
-    }
+    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
@@ -3452,6 +3467,20 @@ fn once(
         return Ok(made);
     }
     refuse_corners(body, plan, asks, opts, routes)?;
+    // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
+    // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
+    // pin's crease trim builds it; decided from the geometry before anything is built (a rail
+    // that reaches the cliff keeps the cut route)
+    if let [c] = plan.corners()
+        && c.kind() == CornerKind::Join(JoinKind::Cliff)
+        && let [(_, CornerRoute::Built(_))] = routes
+        && let Some(cliff) = crate::cliff::tangent_cliff(body, plan, c)
+        && let Some(made) =
+            crate::crease::tangent_ring(body, plan, asks, c.vertex(), cliff, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
@@ -3478,13 +3507,16 @@ fn once(
     }
     // two rounds whose rails run out on one planar end face from either side (row PF978):
     // the body less each region where the crease trim's test takes them, decided here once;
-    // otherwise the routed path, its answer as before
-    if two.is_none()
-        && built
-        && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
-    {
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
-        return Ok(made);
+    // otherwise the routed path, its answer as before (where the crease refused them, row
+    // PF1219's retry: `crease::Met::Refused`)
+    if two.is_none() && built {
+        match crate::crease::meet(body, plan, asks, budget, cx)? {
+            crate::crease::Met::Made(made) => {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(*made);
+            }
+            crate::crease::Met::Apart | crate::crease::Met::Refused => {}
+        }
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
@@ -10143,12 +10175,15 @@ impl Insert<'_> {
                 .record()
                 .surface
                 .clone();
-            // a B-spline rail on a procedural round: fitted on the round's net (row PF959)
+            // a B-spline rail on a procedural round: fitted on the round's net (row PF959);
+            // no closed form is an answer from the surface kind, any other refusal stands
+            // (as in `add_fill`; PF1218)
             let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                 Ok(pc) => pc,
-                Err(_) => self
+                Err(PcurveError::NoClosedForm { .. }) => self
                     .on_net_within(&curve, &surface, interval, budget)?
                     .ok_or_else(|| lost.clone())?,
+                Err(_) => return Err(lost),
             };
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
@@ -10267,7 +10302,10 @@ fn chain_between(
 
 /// The recorded bound of a use within `bound`, `None` inside the tolerance; refused where
 /// the bound is not certified.
-fn use_bound(bound: Option<f64>, tol: f64) -> Result<Option<Arc<Recorded>>, Uncertified> {
+pub(crate) fn use_bound(
+    bound: Option<f64>,
+    tol: f64,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
     let b = bound.ok_or(Uncertified)?;
     if b <= tol {
         return Ok(None);
@@ -10329,7 +10367,7 @@ fn off_domain(surface: &Surface, pc: &Curve2, over: Extent1d) -> f64 {
 }
 
 /// A use whose bound is not certified, or not a length.
-struct Uncertified;
+pub(crate) struct Uncertified;
 
 /// Where `f` runs on over closing pieces at a tangent end ([`TraceEnd::Vanishes`]), their
 /// backward bound ([`scx_surface::blend::BlendNet::backward`]).

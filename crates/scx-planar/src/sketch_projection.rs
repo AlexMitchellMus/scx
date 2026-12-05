@@ -1260,6 +1260,91 @@ pub fn edge_segment(
     Some(Segment::cubic(s, p(1)?, p(2)?, e))
 }
 
+/// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from
+/// `ends[0]` to `ends[1]`: the one [`edge_segment`] reads, or else, for a polynomial curve of
+/// several spans and degree at most 3, one segment per Bezier span (the pin's
+/// `prism::read::read_pieces` with `each_span`, its `span_by_span`). Each span is the line
+/// along its chord where its control points are within `zone` of it and run along it one
+/// way ([`Curve::line_within`]), else the cubic it is (a lower degree raised exactly); each
+/// segment starts where the one before ended, an inner span's end its last control point.
+/// A span lying within `zone` of its start (every control point) is left out, as the pin
+/// leaves out a span whose ends meet; one whose ends meet but whose hull reaches farther (a
+/// loop) is not read (the pin drops it on its ends alone).
+///
+/// `None` where [`edge_segment`] reads nothing and the curve is rational, of degree past 3,
+/// not in a plane parallel to `frame` within `zone`, or its ends past `zone` from `ends`.
+#[must_use]
+pub fn edge_segments(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<Vec<Segment>> {
+    if let Some(one) = edge_segment(curve, extent, frame, ends, zone) {
+        return Some(vec![one]);
+    }
+    // Retry (RD3, PF1207): the whole edge read (`edge_segment`) refused, so the edge is read
+    // again span by span: the pin's own fallback chain in `prism::read::read_pieces`
+    // (`proved`, then `free_form`, then `span_by_span` with `each_span`). Named here so the
+    // sampled ledger lists the site; the segments carry no basis to record it on.
+    #[allow(clippy::no_effect_underscore_binding)] // names the kind for the ledger
+    let _retry = scx_num::cert::Owed::PinRetry;
+    if !has_parallel_projection(curve, extent, frame, zone) {
+        return None;
+    }
+    let (lo, hi) = (extent.min(), extent.max());
+    let [s, e] = ends;
+    if !(local2(frame, curve.point(lo)).distance(s) <= zone
+        && local2(frame, curve.point(hi)).distance(e) <= zone)
+    {
+        return None;
+    }
+    let l = local_form(curve, extent, frame)?;
+    if is_rational(&l) || l.degree() > 3 {
+        return None;
+    }
+    let degree = l.degree();
+    let mut spans = Vec::new();
+    for span in scx_nurbs::bezier::bezier_spans(&l)? {
+        let pts: Vec<Point2> = span.iter().map(|(q, _)| Point2::new(q[0], q[1])).collect();
+        let first = *pts.first()?;
+        if pts.iter().all(|q| q.distance(first) <= zone) {
+            continue;
+        }
+        if pts.last()?.distance(first) <= zone {
+            return None;
+        }
+        spans.push(pts);
+    }
+    if spans.len() < 2 {
+        return None;
+    }
+    let bezier = KnotVector::new(
+        degree,
+        [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat(),
+    )
+    .ok()?;
+    let count = spans.len();
+    let mut out = Vec::with_capacity(count);
+    let mut start = s;
+    for (i, pts) in spans.into_iter().enumerate() {
+        let end = if i + 1 == count { e } else { *pts.last()? };
+        let points = pts.iter().map(|q| [q.x, q.y, 0.0]).collect();
+        let span = NurbsCurve::new(bezier.clone(), points, None).ok()?;
+        let image = Curve::Nurbs(std::sync::Arc::new(span.clone()));
+        out.push(if image.line_within(span.domain(), zone).is_some() {
+            Segment::line(start, end)
+        } else {
+            let cubic = span.elevate(3 - degree).ok()?;
+            let p = |i: usize| cubic.points().get(i).map(|q| Point2::new(q[0], q[1]));
+            Segment::cubic(start, p(1)?, p(2)?, end)
+        });
+        start = end;
+    }
+    Some(out)
+}
+
 /// Whether `curve` over `extent` lies in a plane parallel to `target` within `tol`: every
 /// control point of its exact form at the first's height within `tol` past its rounding (the
 /// curve lies in their hull). The pin's `spline_projection::has_parallel_projection` (its

@@ -234,7 +234,11 @@ fn renamed(mut b: Blended, plan: &Plan) -> Blended {
     b
 }
 
-/// Whether `e` is a concave sharp edge of `body`.
+/// Whether `e` is a concave sharp edge of `body`. An edge without two faces, or whose
+/// two faces put the material on different sides ([`crate::PlanError::NoBend`]), is no
+/// concave sharp edge: answers from the topology and the sides, decided up front. Any
+/// other failure to read the edge refuses (the pin's `concave_chain` propagates
+/// `is_concave_edge`'s error), rather than being read as "not concave" (PF1218).
 fn is_concave(
     body: &Brep,
     e: EdgeId,
@@ -246,7 +250,14 @@ fn is_concave(
         Ok(c) => Ok(c == Character::Sharp(Bend::Concave)),
         Err(crate::PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(crate::PlanError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(false),
+        Err(
+            crate::PlanError::NoBend { .. }
+            | crate::PlanError::Read {
+                cause: crate::TraceError::NotTwoFaces { .. },
+                ..
+            },
+        ) => Ok(false),
+        Err(e) => Err(InsertError::Plan(e)),
     }
 }
 

@@ -308,6 +308,10 @@ pub(crate) enum Missed {
     Exhausted(Exhausted),
     /// The read was stopped.
     Stopped,
+    /// A foot or a side the module's root function needs could not be read (an inversion
+    /// or a region test that failed for a cause other than the budget or a stop). Never
+    /// read as no crossing or off the face: the end is refused (retry audit PF1219).
+    Unread,
 }
 
 /// The parameter where rail `k` of `run`, which ran out at end `end` (vertex `v` at spine
@@ -881,7 +885,8 @@ fn nearest_on_surface(
 }
 
 /// The signed side of support `s`'s rail point at `t` from the surface `fs`: along `fs`'s
-/// normal at the point's foot on it. `None` where the foot or its normal is not read.
+/// normal at the point's foot on it. `None` where the normal is not defined there; a foot
+/// not read is [`Missed::Unread`].
 fn side_of_surface(
     s: &Support,
     fs: &Surface,
@@ -894,7 +899,7 @@ fn side_of_surface(
         Ok(i) => i.into_foot(),
         Err(SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
         Err(SurfaceError::Stopped) => return Err(Missed::Stopped),
-        Err(_) => return Ok(None),
+        Err(_) => return Err(Missed::Unread),
     };
     let Some(n) = fs.normal(foot.at, [Approach::Above; 2]) else {
         return Ok(None);

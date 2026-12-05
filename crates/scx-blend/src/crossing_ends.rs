@@ -217,7 +217,8 @@ fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
 ///
 /// # Errors
 ///
-/// A spent budget or a stop while reading a convexity.
+/// A spent budget or a stop while reading a convexity, and a convexity that cannot be
+/// read (the pin's `crossing_ends::plan` propagates `is_concave_edge`'s error; PF1218).
 pub(crate) fn passes(
     body: &Brep,
     asks: &[BlendAsk],
@@ -276,8 +277,8 @@ pub(crate) fn passes(
     for p in &picks {
         match crate::plan::character(body, p.edge, p.size, budget, stop) {
             Ok(Character::Sharp(crate::Bend::Convex)) => {}
-            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => return Err(e),
-            Ok(_) | Err(_) => return Ok(None),
+            Ok(_) => return Ok(None),
+            Err(e) => return Err(e),
         }
     }
     let roundoff = gamma(64);

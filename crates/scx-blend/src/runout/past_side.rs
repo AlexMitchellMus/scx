@@ -69,16 +69,15 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Ball>, Missed> {
-        let Some(foot) = foot_on(self.f.surface(), p, budget, stop)? else {
-            return Ok(None);
-        };
+        let foot = foot_on(self.f.surface(), p, budget, stop)?;
         let Some(n) = self.f.surface().normal(foot.0, [Approach::Above; 2]) else {
             return Ok(None);
         };
         let m = Vec3::from(n) * self.f.side().sign();
         let gap = |rho: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {
             let c = p + m * rho;
-            Ok(foot_on(self.g, c, budget, stop)?.map(|(_, q)| (c - q).length() - rho))
+            let (_, q) = foot_on(self.g, c, budget, stop)?;
+            Ok(Some((c - q).length() - rho))
         };
         let (Some(at_lo), Some(at_hi)) = (gap(0.0, budget)?, gap(self.radius, budget)?) else {
             return Ok(None);
@@ -112,21 +111,22 @@ impl Pair<'_> {
     }
 }
 
-/// The foot of `p` on `s` continued as itself (no domain), with its point.
+/// The foot of `p` on `s` continued as itself (no domain), with its point. An inversion
+/// that fails is [`Missed::Unread`], never a point off the surface.
 pub(super) fn foot_on(
     s: &Surface,
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(scx_num::vector2d::Point2, Point3)>, Missed> {
+) -> Result<(scx_num::vector2d::Point2, Point3), Missed> {
     match s.invert(p, None, None, budget, stop) {
         Ok(i) => {
             let foot = i.into_foot();
-            Ok(Some((foot.at, foot.point)))
+            Ok((foot.at, foot.point))
         }
         Err(scx_surface::SurfaceError::Exhausted(x)) => Err(Missed::Exhausted(x)),
         Err(scx_surface::SurfaceError::Stopped) => Err(Missed::Stopped),
-        Err(_) => Ok(None),
+        Err(_) => Err(Missed::Unread),
     }
 }
 
@@ -274,8 +274,10 @@ pub(crate) fn overflow(
             Ok(Character::Sharp(b)) => Ok(Some(b)),
             Err(PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
             Err(PlanError::Stopped) => Err(Missed::Stopped),
-            // a smooth edge, or one whose bend is not read: no convexity
-            Ok(Character::Smooth) | Err(_) => Ok(None),
+            // a smooth edge: no convexity; a bend not read is refused, as the pin's
+            // `same_convexity_edges` fails
+            Ok(Character::Smooth) => Ok(None),
+            Err(_) => Err(Missed::Unread),
         }
     };
     if bend(run.edge(), budget)? != Some(Bend::Concave)
