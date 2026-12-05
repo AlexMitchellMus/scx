@@ -31549,8 +31549,26 @@ Row `surface::offset_definition::OffsetDefinition::to_record`: ported as scx-rec
   - the two weight tests became `a_rational_net_is_read_by_the_surface_it_is`. A net with every weight one reads back with its bound. Every weight two is the same surface: the pin refuses it (its certificate takes polynomial nets only), scx reads it (truth over pin). One changed weight is refused (`NotAsStated`);
   - `an_offset_by_zero_is_refused_when_read`: not portable. scx's `Offset` holds a zero distance, and the pin record's zero distance is refused where pin records are read (`scx_import_sc`, `OffsetDistance`);
   - `a_certified_sheet_keeps_its_offset_definition`: already covered by scx-surface's offset tests (`offset/tests.rs`).
-- Format version tests now read `FORMAT_VERSION` instead of a literal 4 (scx-record blend, sweep, roundtrip and corrupt tests; scx-fates record).
+- Format version tests now read `FORMAT_VERSION` instead of a literal 4 (scx-record blend, body, primitives, sweep, roundtrip and corrupt tests; scx-fates record). The body text fuzz compares through `current_text`, as its binary half already did through `current`.
 - sampled: none (the read proof is certified).
+- solidcore bugs: none.
+
+## surface port slice 23 as built (12-05): blend record rows, foot and tight corner rows, the line memo
+
+Ledger and test only: 31 keys of `surface::procedural_blend::{convert, record, corner}`, `surface::surface::certified_line` and `surface::surface::p2`.
+
+- **Blend face records (#24818 partials):**
+  - `convert::nurbs_record`, `surface_of_support`: replaced by `scx_record::blend::put_face`, which writes each support as its own surface record (exact, not a NURBS form);
+  - `convert::from_record_at`, `exact_from_record`: replaced by `scx_record::blend::take_face`;
+  - `record::validate_support_form`, `ProceduralBlendRecord::validate_at`, `ExactRoundRecord::validate`: duplicates of `scx_import_sc::record::validate::blend::{support_form, definition, exact}`, where pin records are read;
+  - `convert::corner_surface_of`, `record::corner_surface`, `CornerRecord::validate`: not needed. Their only pin callers are tests: `corner_to_record` and `corner_rebuild` are reached only from `tight_corner.rs`'s tests.
+- **UV trims (PF84):** `convert::take_uv_trims` and `put_back_uv_trims` are not needed. The pin lifts a blend face's trim curves off its record and puts them back on read; scx keeps each use's pcurve on the face's own loop record. New test `scx-record blend::a_rounded_bodys_blend_faces_keep_their_pcurves`: a rounded body read, written and read again, text and binary, gives back each blend face's loops, pcurve and interval to the bit.
+- **Foot blend records:** `convert::foot_blend_to_record`, `foot_blend_from_record`, `foot_blend_rebuild`, `face_surface_of`, `record::FootBlendRecord::validate`, `SupportKindRecord::is_free` and `BlendRef::foot_blend`: not needed. Their only pin callers are tests (`solidcore/tests/blend_bead_section.rs`).
+- **Tight corner:** `TightCornerDefinition::{base, cylinder, walls, spec, tol}` and `CornerDefinition::as_tight_corner`: replaced by `scx_blend::tight::Tight`, the closed-form corner held as its fields; `TightCornerDefinition::recertify` by `Tight::patch`, which builds the exact patch again; `CornerDefinition::tight_corner` by `Tight::new`.
+- **Left not-ported:**
+  - `certified_line::shared_memo`, `<NetMemo as Clone>::clone`, `LineNet::partials`: the pin's per-thread memo of enclosure middles. Perf only, the same answers. Post-parity, docs/13 "A line solved again against a face it was just solved against".
+  - `p2::Surface::set_foot_blend_definition`: the pin keeps a weld foot blend's definition on its certified net. scx_weld's crown is a plain NURBS fitted to the sampled foot (Owed `FootNet`), so this waits on the weld area porting the certified foot net.
+- sampled: none.
 - solidcore bugs: none.
 ## io3 port slice 1 as built (12-05)
 
