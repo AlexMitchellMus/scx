@@ -33512,6 +33512,10 @@ sampled: none. solidcore bugs: none.
 
 **Rows.** No defeature-replay row moves (78 rows compared by name after re-blessing). The ring-piece extension moves no corpus row: the ring_chain and ring_fuse cases in the replay were not refused by a box.
 
+**Mapping.**
+- `blend::fillet_removal::run_on_drop` -> replaced by `scx_local::replace::Work::edge` (through `delete::extend`): the spoke reaches the moved vertex by a certified foot within the tolerance, else the closure refuses `GapDoesNotClose` `NoMeet`. The pin's split into refused and stopped (by the drop's status) has no counterpart: no unproved stop arises.
+- `blend::fillet_removal::curved_side_edge` -> replaced by the same: a curved spoke that cannot reach the new corner refuses `NoMeet`, decided.
+
 **Tests.** scx-local `delete::tests` (BRM19a): a torus's inner quarter as exact NURBS (4 patches, 4 pieces, each holding the surface); the same net with 19 knots inserted along the tube (80 patches, over the cap of 64): 40 pieces, each holding its part, none reaching across the axis; a square across the axis, whose patch's feet span more than half the circle, falls back to the one box. The non-positive-weight fallback has no test (a net with such a weight is refused by the NURBS constructor).
 
 sampled: none. solidcore bugs: none.
