@@ -35974,3 +35974,38 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 ## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
 
 The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
+## blend-session5 port slice 2 as built (2026-12-05): the knife chamfer past its faces, and its keeps-nothing limit (PF1078)
+
+**What.** The pin's 851 knife part (`chamfer_knife_edge_equal_distances.rs`, #2793, #15250): a plate whose wall, an arc of R 21, runs out tangent into the back face at a knife edge, chamfered at equal distances `d`. scx built d 2 and 5 by the trace's cusp seed and refused every size whose contacts leave their faces (`Unrolled { Off, Section }`, d 30 to 200). The pin builds them up to `TIP²/R` and names that limit less the margin past it.
+
+**Built.**
+- `crease::section`: a knife edge on a wall (no wedge, so `size.at_wedge` fails) takes the cusp ball of the asked size (`trace::in_cusp`, the trace's own seed): an equal chamfer's offsets are its distance. `walled` places it at the cusp off the plane on the wall's axis side, outside its circle (`R + q`); the wall's tangent there gives no side. The rest is the crease trim on a wall as it was: `B \ W`, `W` the section (plane side, chord, short arc of the wall) along the edge.
+- `keeps_nothing` (new): the pin's `knife_chamfer_keeps_nothing` and its helpers. The limit is read off the geometry, and an equal chamfer at or past it, less the edge's accuracy, is refused before the blend as `TooLarge`, naming the limit less the fit margin. The pin names it after its build keeps nothing (`OverflowKeepsNothing`); the bound is the same.
+- `RollWhy::KeepsNothing` (new): a crease Boolean that leaves no solid is refused at once, ahead of the other post-Boolean checks. `blend_turned` then names the faces' fit (`faces_fit`, the pin's fallback `largest_size_on_its_faces`). `edge_fit` sizes an equal chamfer in a cusp as the ball of its distance (FitKind::Radius), as the pin does.
+
+**Results, scx = pin = closed form** (pin probe with every fix on; volumes to 1e-9 relative, the sliver to 1e-6 of itself):
+- d 2: 9432.157648674 (7 faces); d 5: 9027.684392452.
+- d 30: 5148.562749253 (6 faces); d 40: 3925.432649901. This is the trapezoid beyond the chord, `R (2 TIP - 3s) H / 2`.
+- d 100: 611.831894475 (5 faces); d 184.02: 8.23e-6. This is the far-corner triangle.
+- d 184.04 and 200: refused `TooLarge` fits 184.023068783 (pin `TooLarge { size 184.02306878306874, why OverflowKeepsNothing }`).
+- Wall split along its length: the same limit.
+- Spherical dimple in the bottom (limit not read): refused naming R - margin = 20.99, as the pin.
+
+**Mapping.**
+- `fit_size::knife_chamfer_keeps_nothing` -> `scx_blend::keeps_nothing::limit` (whole; the refusal is `keeps_nothing::keeps_nothing`, before the blend)
+- `fit_size::knife_chamfer_distance_through` -> `keeps_nothing::distance_through` (whole)
+- `fit_size::knife_frame`, `KnifeFrame::{profile, parallel, square}`, `arc_candidates` -> `keeps_nothing` (whole)
+- `fit_size::support_of` -> `keeps_nothing::support_of` (planes and cylinders). The pin's cone-that-is-a-cylinder and extruded circle are kinds scx does not make: it makes them as exact cylinders.
+- `fit_size::circle_of` -> replaced by `keeps_nothing::support_of` (no ellipse-circle or extrusion surface kind to read)
+
+**Differs from the pin.** None in results. The keeps-nothing refusal is decided up front, not after a failed build.
+
+**Tests.** 9 new, none removed.
+- `scx-blend/src/keeps_nothing.rs`, 2 unit tests: the pin's `the_chord_pivots_about_the_point_opposite_the_tip` and `the_issue_parts_corners_are_reached_in_closed_form`.
+- `scx-blend/tests/knife_chamfer.rs`, 7 tests.
+  - Ported from the pin: `equal_distances_are_the_chord_between_the_balls_contacts`, `the_distance_named_builds_the_sliver_the_chord_keeps`, `a_chamfer_wider_than_the_part_names_where_it_keeps_nothing` (with `a_chamfer_just_past_the_distance_named_is_refused`), `the_limit_holds_with_the_wall_split_along_its_length`, `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`, `other_sizes_stay_refused`.
+  - New: `a_chamfer_past_the_wall_s_foot_is_trimmed_on_the_bottom` (d 30, 40).
+- `the_limit_is_read_off_the_geometry` is covered by the refusal tests. Its plane-edge `None` case has no public entry point.
+- `a_distance_below_resolution_is_refused_on_a_knife_edge` is not portable yet. scx has no chamfer-size-below-resolution check (#21004) for any edge, and the knife chamfer at the zone fails in its corner (`Rib`). Listed in test-gaps.
+
+**Sampled:** none. **Solidcore bugs:** none.

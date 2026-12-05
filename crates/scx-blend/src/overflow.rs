@@ -217,6 +217,13 @@ pub enum RollWhy {
         /// The edge.
         edge: EdgeId,
     },
+    /// Taking the blend's region away leaves nothing of the body: the chamfer or round
+    /// takes the whole part (the pin's `OverflowKeepsNothing`). A refusal of the asked size,
+    /// named by the faces' fit where one reads.
+    KeepsNothing {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The ball of a concave round rolling on the far edge of the face it is off (row
     /// `LP1-NG2`) has its foot on the kept `face`'s surface but off the face itself, past its
     /// boundary (the pin's `rolled_rails_on_their_faces`): no ball of the asked size touches
@@ -234,7 +241,10 @@ impl RollWhy {
     pub const fn refuses(self) -> bool {
         matches!(
             self,
-            Self::Folds { .. } | Self::Loose { .. } | Self::OffFace { .. }
+            Self::Folds { .. }
+                | Self::Loose { .. }
+                | Self::KeepsNothing { .. }
+                | Self::OffFace { .. }
         )
     }
 }
@@ -296,6 +306,7 @@ impl fmt::Display for RollWhy {
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
+            Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
             Self::OffFace { .. } => {
                 write!(
                     f,
