@@ -41,6 +41,7 @@
 //!   bit-identical across runs and platforms.
 
 mod coincide;
+pub mod axial;
 mod field;
 mod flat;
 mod implicit;
