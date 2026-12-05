@@ -78,14 +78,14 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
-    pcurve_through,
+    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, Surface, SurfaceError, intersect_curve,
+    pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -650,9 +650,13 @@ pub(crate) fn run(
                     // a still ball's circle inside a NURBS round's domain
                     Err(_) if matches!(s.surface(), Surface::Nurbs(_)) => {
                         let mid = rail.point(over.mid());
-                        let Some(pc) = foot_on(s.surface(), mid, None, budget, stop)?
-                            .and_then(|(uv, _)| pcurve_through(rail, s.surface(), uv, over, res))
-                        else {
+                        let through = foot_on(s.surface(), mid, None, budget, stop)?
+                            .and_then(|(uv, _)| pcurve_through(rail, s.surface(), uv, over, res));
+                        let pc = match through {
+                            Some(pc) => Some(pc),
+                            None => traced_on(rail, s.surface(), over, res, budget, stop)?,
+                        };
+                        let Some(pc) = pc else {
                             return Ok(None);
                         };
                         pc
@@ -690,6 +694,70 @@ pub(crate) fn run(
             still: centre,
         },
     }))
+}
+
+/// The sections [`traced_on`] takes along the circle.
+const TRACED: usize = 65;
+
+/// The pcurve of a still ball's circle `rail` on a NURBS round whose iso it is across a span
+/// break (row `PF1021`), where no one span's arc carries it ([`pcurve_through`]). The pin
+/// traces the round there (#2652, `fillet_exact.rs` `ball_on_face_along_arc`): the ball's
+/// sections at the still centre, its feet on the round along the contact arc, give the
+/// pcurve. Here the feet are the circle's own points, found on the round section by section
+/// (each from the last), and the pcurve is the cubic through their parameters, held to the
+/// tolerance by a certified bound on its same-parameter gap ([`pcurve_edge_gap`]). `None`
+/// where a foot is not on the round within the tolerance or the bound is not proved within
+/// it: the run then is not closed form.
+fn traced_on(
+    rail: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve2>, TraceError> {
+    let tol = res.approx().mm();
+    let (lo, hi) = (over.min(), over.max());
+    let mut ts = Vec::with_capacity(TRACED);
+    let mut uvs = Vec::with_capacity(TRACED);
+    let mut near = None;
+    for i in 0..TRACED {
+        let t = match i {
+            0 => lo,
+            i if i == TRACED - 1 => hi,
+            i => lo + (hi - lo) * (i as f64 / (TRACED - 1) as f64),
+        };
+        let p = rail.point(t);
+        let Some((uv, foot)) = foot_on(surface, p, near, budget, stop)? else {
+            return Ok(None);
+        };
+        if !((foot - p).length() <= tol) {
+            return Ok(None);
+        }
+        near = Some(uv);
+        ts.push(t);
+        uvs.push([uv.x, uv.y]);
+    }
+    let end = scx_nurbs::fit::End::Point;
+    let Ok(fit) = scx_nurbs::fit::interpolate(&uvs, &ts, 3, &end, &end) else {
+        return Ok(None);
+    };
+    let Ok(fit) = fit.into_curve() else {
+        return Ok(None);
+    };
+    let pc = Curve2::Nurbs(Arc::new(fit));
+    match pcurve_edge_gap(surface, &pc, rail, &over, Aim::Against(tol), budget, stop) {
+        Ok(b) if b.exceeds(tol) == Some(false) => Ok(Some(pc)),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(TraceError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(TraceError::Stopped),
+        _ => Ok(None),
+    }
 }
 
 /// One rail of a closed-form run: the spine's rigid copy through its foot, or the one point
