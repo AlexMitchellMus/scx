@@ -32162,3 +32162,16 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 - PF57's second half (#24203, a network cross curve) is local-make's PF1056.
 - sampled: none.
 - solidcore bugs: none.
+## tess port slice 8 as built (2026-12-05): a fold halves the edge segments it leans on (PF503 fold)
+
+- **Cause.** At chords 0.5 to 1 the knurled cap (PF503) was refused `Folded` on a cylinder face (f426) that narrows to a wedge where a circle edge at the cap's end meets a flank helix 1.9 degrees off the end plane. At chord 1 the circle's segment is 9.6 long with a sag of 1, against a wedge about 0.35 high there, so the triangle on its chord lies almost flat and folds onto the plane's. Its inner points cannot mend it: the face's unfold splits an inner side each time and the fold stays, then the mend across faces leaves it too.
+- **Fix (ruled (b)).** A fold is one more reason to halve an edge segment in the existing cut rounds (`face::rounds`, same `CUT_ROUNDS`, no new constant):
+  - in the face, where `curved::unfold` cannot mend a fold (stuck, or moved for the last time), the boundary segments its folded triangles lean on (`shape::cuttable`, now shared) are asked as edge cuts while rounds remain (`Points::cut_folds`, `Points::leaned`), and the face is meshed as it is until the run is made again;
+  - across faces, the folds `meet` leaves after its one mend are answered to `rounds`, which halves the edge segments they lean on and runs again.
+  - A fold left once `CUT_ROUNDS` are spent is still `TessDefect::Folded`. Unshaped runs now loop too: the first run is still on the wireframe itself, and the wireframe is taken back off the mesh's first points (`Run::wire_points`, which `plan_run`'s mend now reads in place of the count before the run).
+- **Seeding up front not chosen.** The wedge rule (sag under `L tan(a) / 2`, so `L < 4 r tan(a)`) would seed every curved edge that meets another at a small angle, on bodies that do not fold today, and the angle is only known at the vertex while the wedge narrows along the edge. It is also only one cause of a fold. Cutting after the fold is found changes only bodies refused today: one round of one or two halves on the cap at each chord.
+- **Test.** New difftest `t_tess_bodies::a_knurled_cap_meshes_closed`: the cap (built as scx-make's `a_knurled_cap_unites_with_its_inner_thread` builds it) meshes with every triangle side used twice at chords 1, 0.7, 0.5 and 0.2. It covers slice 7's crack too. `curved::a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one` now checks the stuck triangle's boundary segments are kept, and none past the shortest a zone allows.
+- **Cost** (instructions:u, best of 3, one pinned core). The cap, whole probe per spec (reading its 3 MB record included): chord 1 2196M (refused) -> 2582M, 0.7 2092M (refused) -> 2452M, 0.5 2508M (refused) -> 2979M; chords 0.3 and 0.2, display, export and previews within +0.02%. scx-tess test programs, main -> branch: curved +0.03%, mend +0.03%, plan +0.04%, poles +0.02%, truth +0.05%, others within 0.02%.
+
+Sampled: none. Solidcore bugs: none.
+
