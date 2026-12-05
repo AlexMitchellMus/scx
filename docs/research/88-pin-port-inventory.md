@@ -29858,6 +29858,27 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 9 (2026-12-05): an End at a smooth vertex handed to the crease trim
+
+This change unblocks blend-cliff slice 2, whose section end in a cliff overflow is the pin's `fillet_cliff_overflow::section_end`.
+
+**What failed.** The corner route gave `Unsupported { row: "BL10" }` for an `EndKind::AtSmooth` end whose round is wider than its face. On blend-cliff's plate (1 thick, top edge r 1.5, running on into an arc that bulges out of the part), `smooth_cap` is the first check that fails. The wall's spoke lies off the wall, so no plane cap closes the round. `spokes_hold` therefore fails with it, while `join_read` holds. As a result, `refuse_corners` refused the end before `crease::leaves` was reached.
+
+**What changed.** `corner::crease_takes` routes the end as `Built` and hands it to the crease trim. It applies only to a convex ball round (the pin's section end is a fillet's), and only where all three of these hold:
+- every overflow of the plan is the trim's kind (`Off` or `Leaves`);
+- the trim takes one of them (`crease::leaves`);
+- one of them is on the chain of `e`.
+
+The decision is read from the plan's overflows and the trim's own test: no sample, no new tolerance. The cap route still comes first.
+
+Two cases stay on their other paths:
+- A concave round keeps `rollover::concave`. That path runs only while some route is `Unsupported`, and the trim refuses a concave round (`fin_top_round`).
+- A chamfer keeps the pin's `ROLLS_INTO_SMOOTH_END` refusal (`rails_off_faces`).
+
+**What the trim does with it.** Until blend-cliff slice 2 lands, the trim's `end_cut` refuses an `AtSmooth` end (`RollWhy::Corner`), so such a body is still refused, now by the trim. With slice 2 on top, blend-cliff's `cliff_section_end` test passes: it was checked on the slice 2 WIP rebased onto this change.
+
+**Test.** `run_out.rs a_smooth_end_of_a_round_wider_than_its_face_goes_to_the_crease_trim` checks that the route is `Built(End(AtSmooth))` on the plate.
+
 ## blend-corner-ends slice 7 (2026-12-05): end.rs run-on rows mapped
 
 A ledger-only slice. The pin's tests for an End at a smooth vertex already had scx counterparts in `plan.rs`; this maps those rows to them.
