@@ -37995,3 +37995,8 @@ In each of the first three, a boundary vertex lies on the ruling: a rim circle e
 - `a_front_blend_ends_at_its_tangent_end` and `a_concave_chamfer_ends_at_its_tangent_ends` replace the two `..._is_refused_today` tests on purpose: those held the refusals this slice clears.
 
 sampled: none. retries: none. solidcore bugs: none.
+
+### Ledger rest 1 port slice 1 as built (12-05)
+- Ledger only. At pin 08ddd4cd09 plate_contact, section_reach (ops and geom), bore_copies (ops and geom), frame_trim (run_on, gap_moves) and develop (hole_sheet) are app crate code (feature-fabrication, feature-drawing, feature-holes, feature-frames, doc). No solidcore crate depends on a feature crate, so these 74 rows stay not-ported and deferred as app-level (OP4), each with a re-check note.
+- Nine solidcore_ops::develop keys (set_back_past_with_history, retarget_corner_tail_with_history, flat_hole_masses, hole_masses, cut_holes, zone_middle, zones_cross, overlap_across, shared_edge_ways) are the same pin functions as the solidcore::develop::{corner_tail,perforation,meet} rows, already ported to scx_sheetmetal: now duplicate.
+- tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
