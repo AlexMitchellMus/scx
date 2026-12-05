@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
-//! [`NurbsSurface::shape`], the pin's `surface_type` (`N_SrfType`): every kind its goldens'
+//! [`surface_shape`], the pin's `surface_type` (`N_SrfType`): every kind its goldens'
 //! generator reaches (`nlib.srf_nurb`: planes, cylinders, cones, spheres, tori, general
 //! revolutions, extrusions, ruled and free-form surfaces), built here from curves as the
-//! generator builds them, and the pin's own `normal_and_type_of_plane`.
+//! generator builds them, and the pin's own `normal_and_type_of_plane`. The analytic kinds
+//! come from [`scx_surface::recognize`], proved; the others from stations.
 
 #![allow(
     missing_docs,
@@ -14,13 +15,31 @@
     clippy::panic
 )]
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::units::{Accuracy, Length};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::shape::{Revolved, Rulings, SurfaceShape};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::{RevolvedShape, Rulings, Surface, SurfaceShape, surface_shape};
 
 const TOL: f64 = 1e-6;
 const S: f64 = core::f64::consts::FRAC_1_SQRT_2;
+
+fn shape(s: &NurbsSurface<3>) -> SurfaceShape {
+    let acc = Accuracy::new(Length::from_mm(TOL)).unwrap();
+    surface_shape(s, acc, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// The analytic surface [`surface_shape`] proved, its deviation within the accuracy.
+fn analytic(s: &NurbsSurface<3>) -> Surface {
+    match shape(s) {
+        SurfaceShape::Analytic(r) => {
+            assert!(r.deviation.mm() <= TOL, "{:?}", r.deviation);
+            r.surface
+        }
+        other => panic!("{other:?}"),
+    }
+}
 
 fn kv(p: usize, k: &[f64]) -> KnotVector {
     KnotVector::new(p, k.to_vec()).unwrap()
@@ -64,8 +83,8 @@ fn revolved(profile: &NurbsCurve<2>) -> NurbsSurface<3> {
     NurbsSurface::swung(profile, &circle([0.0, 0.0], 1.0), 1.0).unwrap()
 }
 
-fn revolution(s: &NurbsSurface<3>) -> scx_nurbs_surface::shape::Revolution {
-    match s.shape(TOL).unwrap() {
+fn revolution(s: &NurbsSurface<3>) -> RevolvedShape {
+    match shape(s) {
         SurfaceShape::Revolution(r) => {
             assert_eq!(r.circles_along, ParamAxis::V);
             assert_eq!(r.owed, Owed::SurfaceShapeSamples);
@@ -102,20 +121,18 @@ fn the_pins_flat_patch_is_a_plane() {
         None,
     )
     .unwrap();
-    let SurfaceShape::Plane { corners } = s.shape(TOL).unwrap() else {
+    let Surface::Plane(p) = analytic(&s) else {
         panic!()
     };
-    assert_eq!(corners[2], [2.0, 1.0, 0.0]);
-    assert_eq!(
-        corners,
-        [[0.0; 3], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
-    );
+    let z = p.frame().z().as_vec();
+    assert!(z.x.abs() < 1e-12 && z.y.abs() < 1e-12, "{z:?}");
+    assert!(p.frame().origin().z.abs() < 1e-12);
 }
 
-/// A flat net with a curved boundary is not a plane here (its boundary is not straight),
-/// and not a revolution or ruled surface either.
+/// A flat net with a curved boundary is a plane here, proved: the pin also asks the
+/// boundary rows to be straight and answers no plane (module docs of `surface_shape`).
 #[test]
-fn a_flat_net_with_a_bent_side_is_not_a_plane() {
+fn a_flat_net_with_a_bent_side_is_a_plane() {
     let mut pts = Vec::new();
     for i in 0..3 {
         for j in 0..3 {
@@ -126,7 +143,12 @@ fn a_flat_net_with_a_bent_side_is_not_a_plane() {
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let s =
         NurbsSurface::<3>::new(kv(2, &k), kv(2, &k), Net::new(3, 3, pts).unwrap(), None).unwrap();
-    assert!(!matches!(s.shape(TOL).unwrap(), SurfaceShape::Plane { .. }));
+    assert!(matches!(analytic(&s), Surface::Plane(_)));
+}
+
+/// The axis of an analytic kind's frame, `z` up to sign.
+fn on_z(z: scx_num::vector3d::Vec3) -> bool {
+    z.x.abs() < 1e-9 && z.y.abs() < 1e-9 && (z.z.abs() - 1.0).abs() < 1e-9
 }
 
 #[test]
@@ -137,16 +159,11 @@ fn a_straight_profile_parallel_to_the_axis_is_a_cylinder() {
         &[[2.0, 0.0], [2.0, 3.0]],
         None,
     ));
-    let Revolved::Cylinder(l) = revolution(&s).revolved else {
+    let Surface::Cylinder(c) = analytic(&s) else {
         panic!()
     };
-    assert!(
-        close(l.radii[0], 2.0) && close(l.radii[1], 2.0),
-        "{:?}",
-        l.radii
-    );
-    assert!(close(l.height, 3.0));
-    assert_eq!(l.start, [2.0, 0.0, 0.0]);
+    assert!(close(c.radius().mm(), 2.0), "{:?}", c.radius());
+    assert!(on_z(c.frame().z().as_vec()));
 }
 
 #[test]
@@ -157,19 +174,19 @@ fn a_slanted_profile_is_a_cone() {
         &[[1.0, 0.0], [3.0, 3.0]],
         None,
     ));
-    let Revolved::Cone(l) = revolution(&s).revolved else {
+    let Surface::Cone(c) = analytic(&s) else {
         panic!()
     };
+    // radius 1 at z = 0, 3 at z = 3: the half-angle's tangent is 2/3
     assert!(
-        close(l.radii[0], 1.0) && close(l.radii[1], 3.0),
-        "{:?}",
-        l.radii
+        close(c.half_angle().tan().abs(), 2.0 / 3.0),
+        "{}",
+        c.half_angle()
     );
-    // the radial direction is to the end further from the axis
-    assert!(close(l.x_axis[0], 1.0), "{:?}", l.x_axis);
+    assert!(on_z(c.frame().z().as_vec()));
 }
 
-/// A half circle with its ends on the axis: the circles there are poles and are skipped.
+/// A half circle with its ends on the axis: a sphere, its poles included.
 #[test]
 fn a_half_circle_on_the_axis_is_a_sphere() {
     let half = curve2(
@@ -178,23 +195,27 @@ fn a_half_circle_on_the_axis_is_a_sphere() {
         &[[0.0, -2.0], [2.0, -2.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
         Some(&[1.0, S, 1.0, S, 1.0]),
     );
-    let Revolved::Sphere(c) = revolution(&revolved(&half)).revolved else {
+    let Surface::Sphere(c) = analytic(&revolved(&half)) else {
         panic!()
     };
-    assert!((c.radius - 2.0).abs() < TOL && c.offset < TOL, "{c:?}");
-    assert!((c.angle - 180.0).abs() < TOL);
+    assert!(close(c.radius().mm(), 2.0), "{:?}", c.radius());
+    let o = c.frame().origin();
+    assert!(
+        o.x.abs() < 1e-9 && o.y.abs() < 1e-9 && o.z.abs() < 1e-9,
+        "{o:?}"
+    );
 }
 
 #[test]
 fn a_circle_off_the_axis_is_a_torus() {
-    let Revolved::Torus(c) = revolution(&revolved(&circle([5.0, 0.0], 1.0))).revolved else {
+    let Surface::Torus(t) = analytic(&revolved(&circle([5.0, 0.0], 1.0))) else {
         panic!()
     };
     assert!(
-        (c.radius - 1.0).abs() < TOL && (c.offset - 5.0).abs() < TOL,
-        "{c:?}"
+        close(t.minor().mm(), 1.0) && close(t.major().mm(), 5.0),
+        "{t:?}"
     );
-    assert!((c.angle - 360.0).abs() < TOL);
+    assert!(on_z(t.frame().z().as_vec()));
 }
 
 #[test]
@@ -206,13 +227,8 @@ fn any_other_profile_is_a_general_revolution_in_its_plane() {
         &[[1.0, 0.0], [2.0, 1.0], [1.5, 2.0], [3.0, 3.0]],
         None,
     );
-    let Revolved::General {
-        profile,
-        plane_normal,
-    } = revolution(&revolved(&profile)).revolved
-    else {
-        panic!()
-    };
+    let r = revolution(&revolved(&profile));
+    let (profile, plane_normal) = (r.profile, r.plane_normal);
     assert_eq!(profile.points()[0], [1.0, 0.0, 0.0]);
     let n = plane_normal.unwrap();
     assert!(
@@ -235,13 +251,13 @@ fn a_tilted_cylinder_is_still_one() {
         .points()
         .map(|&[x, y, z]| [x, c * y - sn * z, sn * y + c * z]);
     let s = s.with_points(pts).unwrap();
-    let SurfaceShape::Revolution(r) = s.shape(TOL).unwrap() else {
+    let Surface::Cylinder(k) = analytic(&s) else {
         panic!()
     };
-    assert!(matches!(r.revolved, Revolved::Cylinder(_)));
-    let a = r.axis;
+    assert!(close(k.radius().mm(), 2.0));
+    let a = k.frame().z().as_vec();
     assert!(
-        a[0].abs() < TOL && (a[1].abs() - sn).abs() < TOL && (a[2].abs() - c).abs() < TOL,
+        a.x.abs() < 1e-9 && (a.y.abs() - sn).abs() < 1e-9 && (a.z.abs() - c).abs() < 1e-9,
         "{a:?}"
     );
 }
@@ -256,7 +272,7 @@ fn a_curve_moved_along_a_line_is_an_extrusion() {
     );
     let path = curve3(1, &[0.0, 0.0, 1.0, 1.0], &[[0.0; 3], [0.0, 1.0, 4.0]]);
     let s = NurbsSurface::translational(&section, &path).unwrap();
-    let SurfaceShape::Ruled(r) = s.shape(TOL).unwrap() else {
+    let SurfaceShape::Ruled(r) = shape(&s) else {
         panic!()
     };
     assert_eq!(r.rulings_along, ParamAxis::V);
@@ -287,7 +303,7 @@ fn lines_between_two_unlike_curves_are_ruled() {
         None,
     )
     .unwrap();
-    let SurfaceShape::Ruled(r) = s.shape(TOL).unwrap() else {
+    let SurfaceShape::Ruled(r) = shape(&s) else {
         panic!()
     };
     assert_eq!(r.rulings_along, ParamAxis::U);
@@ -320,5 +336,5 @@ fn a_bump_is_free_form() {
     let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let s =
         NurbsSurface::<3>::new(kv(2, &k), kv(2, &k), Net::new(3, 3, pts).unwrap(), None).unwrap();
-    assert_eq!(s.shape(TOL).unwrap(), SurfaceShape::FreeForm);
+    assert_eq!(shape(&s), SurfaceShape::FreeForm);
 }

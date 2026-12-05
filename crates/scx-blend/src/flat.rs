@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Line};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -52,6 +52,65 @@ use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
 /// ([`Curve::line_within`]).
 pub(crate) fn line_of(curve: &Curve, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
     curve.line_within(interval, tol)
+}
+
+/// Why [`proved_plane`] stopped short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The call was stopped.
+    Stopped,
+}
+
+/// The plane `face`'s surface is: a plane as it is, or a NURBS surface proved within `acc`
+/// of one over the face's uv box (clipped to the surface's own domain) by
+/// [`scx_surface::recognize`]'s certificate. `None` where none is proved, or for another
+/// surface.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn proved_plane(
+    body: &Brep,
+    face: FaceId,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Plane>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    if let Surface::Plane(p) = s {
+        return Ok(Some(*p));
+    }
+    if !matches!(s, Surface::Nurbs(_)) {
+        return Ok(None);
+    }
+    let dom = s.domain();
+    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => (lo, hi),
+    };
+    let over = f.uv_box().and_then(|b| {
+        let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
+        let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    });
+    let Some(over) = over else {
+        return Ok(None);
+    };
+    match recognize(s, &over, acc, budget, stop) {
+        Ok(Some(Recognized {
+            surface: Surface::Plane(p),
+            deviation,
+            ..
+        })) if deviation <= acc.length() => Ok(Some(p)),
+        Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(Halt::Stopped),
+        Ok(_) | Err(_) => Ok(None),
+    }
 }
 
 /// Faces to put on planes, each with its plane.
@@ -95,31 +154,16 @@ impl Flats {
         if let Some((_, p)) = self.read.get(&face) {
             return Ok(*p);
         }
-        let dom = s.domain();
-        let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
-            ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-            _ => (lo, hi),
-        };
-        let over = f.uv_box().and_then(|b| {
-            let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
-            let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
-            Extent2d::from_bounds(u0, v0, u1, v1)
-        });
-        let (Some(over), Some(acc)) = (over, Accuracy::new(cx.doc.resolution().approx())) else {
+        let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
             return Ok(None);
         };
-        let p = match recognize(s, &over, acc, budget, cx.stop) {
-            Ok(Some(Recognized {
-                surface: Surface::Plane(p),
-                deviation,
-                ..
-            })) if deviation <= acc.length() => Some(p),
-            Err(SurfaceError::Exhausted(e)) => return Err(e.into()),
-            Err(SurfaceError::Stopped) => {
+        let p = match proved_plane(body, face, acc, budget, cx.stop) {
+            Ok(p) => p,
+            Err(Halt::Exhausted(e)) => return Err(e.into()),
+            Err(Halt::Stopped) => {
                 cx.stop.check()?;
                 None
             }
-            Ok(_) | Err(_) => None,
         };
         self.read.insert(face, (chain, p));
         Ok(p)
