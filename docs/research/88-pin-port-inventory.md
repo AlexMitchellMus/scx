@@ -36980,3 +36980,21 @@ scx (`corner::open_cut`, `geom::EndAt::OpenCut`): when the section at the vertex
 - Mapping: `calc_fillet_end_with_lookup` and `calc_fillet_end` -> `corner::open_cut` + `geom::EndAt::OpenCut` (partial: non-planar free edges); `side_edge_tangent` -> replaced (the plane carries the tangents).
 - Test: `sheet_tube.rs` `an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane` replaces `an_open_corner_whose_free_edge_leaves_its_section_is_refused` on purpose. The refusal it held is now a build. It covers the round and the chamfer at the truths, plus a clean `scx_check` (Sheet).
 - Sampled: none. Retries: none.
+
+## bc-ends3 slice 2 as built (12-05): the least pass-over fit over every chain (BCE3-2)
+
+- `session::end_passing_over_end_face` -> `geom::passes_over` + `least_over_end` (whole). The pin judges the failed End first. If it is no such End, the failure stands. Otherwise the pin names the least fit over every End of the session, each End judged on its own topology. scx does the same: the failed chain's own fit comes first, either its End's own `PassesOverEndFace` from `end_fit` (which `passes_over` returned unchanged before) or the least over its Ends. Then it takes the least over the Ends of every other chain of the plan, each judged on its own trace (no second build). Case: two bars under one wall, with fits 0.49 and 0.29, asked in both orders. Before this slice, the order with the 0.49 chain first named 0.49. Now both orders name 0.29 at the second bar's edge (`run_out.rs` `passing_over_end_faces_names_the_least_fit_over_every_chain`).
+- `largest_ball_ending_on_end_face` (`runout::over_end_fit`): unchanged. The rim is still classified within the zone as the pin does, so a fit at the rim can be up to the zone's share high (4.8e-6 on the short bars of `bend_ends.rs`). An exact crossing tried here fell back to the zone point when its secant failed, which is a home-grown retry, so it was backed out. It is PF1210 (post-parity): it needs a route decided up front.
+- Sampled: none. Retries: none (the backed-out rim refinement was a fallback; nothing of it remains). Slow-downs: see the slice report (case-cost).
+
+## bc-ends3 slice 3 as built (12-05): the End rollover rows decided (ledger only)
+
+The pin's End-at-a-smooth-vertex rollover helpers in `blend_corner/end.rs` (#2406) are decisions over its pipeline. scx makes the same decisions in the plan, before the trace (row PF1002):
+- `end_past_tangent_edge` -> `plan::at_smooth_end` + `closed::Rims::rolls_to_end` (replaced). The End's cap face has its other edge at the vertex tangent to the face beyond.
+- `end_rolls_over` -> `plan::at_smooth_end` + `before_cap` + `onto_ends` (replaced). The rail leaves its face across that edge at the vertex, short of the End's plane, and the piece beyond is traced to the plane once (`trace::roll_on`, `Toward::End`).
+- `end_awaits_rollover` and `end_can_await_rollover` (forwarders of `end_rolls_over`, with and without the rail end off its face) -> `before_cap` / `at_smooth_end` (replaced).
+- `place_rolled_rail_end` -> not needed. The pin parks a failed crossing's rail end at its traced end until its rollover retraces it. scx traces the rolled piece in the plan, so it never parks a rail end.
+
+A rollover the march does not build is refused `RollOn`. That gap belongs to `trace::roll_on`, not to these decisions. Left in `end.rs` for this area: `calc_end_edge_geom` (the cliff overflow's open end, `note_open_end`, and the GlobalMerge past a side edge), `calc_end_cap_edges` (a NURBS side face's spoke pcurve), and `cap_end_whose_rail_misses_side_edge` (the at-vertex branch, no case).
+
+Also in slice 3: slice 1's `corner::open_cut` used to find each rail's crossing of the free edges' plane by `station_on` and fall back to `crossing_in_spans`. That was a fallback after a failure, so it now takes `station_on` alone, the straight-spine route chosen up front. Where that does not settle, the end is refused `OpenOffSection` as before. Retries: none. Slow-downs: none measured (the case-cost of the three slices against main is in the slice report).
