@@ -25592,3 +25592,21 @@ A Boolean that does not finish is the new `LocalError::Boolean(BooleanError)`, i
 A feature given no reach now takes the pin's automatic distance (`extension_distance`, coordinator 12-05): twice the largest side of its loop edges' box. Each neighbour takes it as its reach, but not strictly. It bounds the closures that measure their growth (rings, through `ring_reach`). The others (collapse, corner, band, mouths) do not measure growth yet; they take no reach, as before, rather than being refused `DeleteUnsupported::Reach` as a reach the caller gives would be. Slice 9 makes them measure it (coordinator ruling (b)). `delete_by` takes a `strict` flag: `delete_faces_within` and a feature's own reach are strict.
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
+
+## blend-corners port slice 5 as built (2026-12-05)
+
+Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
+
+**The refusal** (`scx-blend` `runout/past_side.rs`, `runout::overflow_fit`; `GeomError::OverflowsSideEdge`, refused, `geom_overflows_side_edge`). A run-out rail that misses its support's edge `e_k` on the end face, where the round is concave and `e_k` convex (the pin's `same_convexity_edges` false; both read by `plan::character`), passes over `e_k`, and the round would run on past the end face, adding material over it. As the pin, it is refused naming the largest radius whose rail still ends on `e_k`: the most, over `e_k` and the edges continuing it across seams' vertices (`chain::across_seam_vertex`, the pin's `side_edge_chain_to`), of the ball touching `F` on the edge and the other support (`Pair::ball`, slice 3's `ball_touching_on`), each by golden section over its interval (at most 200 steps), less the part's resolution (the pin's `target.tolerance()`). It is asked first in `geom::end_fit`, before the side-edge radius and the end-face ball, as the pin refuses the mixed End before the rest of its edges.
+
+**Left.** The pin walks the chain up to the edge use the rail's end was last looked for on; scx walks the whole seam-split run. Near the bound the pin builds where scx does not: at 0.2625 (r* = 0.262524174) the wall rail's trace ends on a boundary bracket and the plate rail runs out, neither leaving onto the cap, so `runout::end_face` finds no end face and the End is `Corner { End(RunsOut) }`; at 0.262514174 the rib is `RibNeedsGeneral`; with the seam turned 170, 0.262514174 is `PastFace`. The pin's `tilt_40_wall_split_short_of_the_rail_end_refused` (a wall split by a plane) is not ported (no plane split of a face in scx's test kit).
+
+**Corpus.** Fillets and blend replay: no row moves.
+
+**Cost.** `case-cost` base `9ef29404d` against `4be1000b8`: 980 cases, 4622.8 against 4622.8 Ginstr (ratio 1.000), no case over threshold.
+
+**Ledger.** `end::refuse_end_overflowing_side_edge` ported, target `scx_blend::runout::overflow_fit + GeomError::OverflowsSideEdge`; `end::side_edge_chain_to` partial (the seam-split chain for this refusal).
+
+**Tests.** New `scx-blend/tests/mixed_end_overflow.rs`, from the pin's `issue_2358_mixed_end_overflow`: `tilt_20_is_refused_naming_the_largest_radius` (1.5 and 0.27, fits 0.262514174 to 1e-9, the closed form r* less 1e-5), `tilt_20_seam_over_the_rim_refused_on_the_whole_rim` (the split rim: 0.262514174; the first edge alone gave 0.26174), `tilt_20_below_the_bound_builds` (0.25, 11 faces, the pin's volume to 1e-7), `tilt_40_rail_continued_across_the_seam_vertex` (10 faces, the pin's volume to 1e-7). The fillets test names an `OverflowsSideEdge` refusal's fit. None removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
