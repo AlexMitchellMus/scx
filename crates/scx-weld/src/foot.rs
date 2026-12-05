@@ -1507,6 +1507,8 @@ impl Joint<'_> {
     /// below the least of the lower ends [`Self::bound_over`] encloses over each span, the
     /// bound at the check stations, `upper`, the one it closes on. A span where no lower end
     /// above 0 is enclosed is refused as not certified, its feet's proof's own refusal first.
+    /// The fit is the least over all the spans (the pin's `sagitta_that_fits`), named once
+    /// the feet are proved over each.
     fn sagitta_within(
         &self,
         sagitta: f64,
@@ -1533,6 +1535,12 @@ impl Joint<'_> {
             }
         }
         if sagitta.abs() > fit {
+            // the size is named only once the feet are proved over the spans, as the build
+            // proves them: a size it could not build is not a fit (the pin's
+            // `sagitta_that_fits` and `sagitta_within`, `prove_within`)
+            for &[a, b] in &plan.within {
+                self.prove_law(LegLaw::whole(legs), a, b, budget, cx)?;
+            }
             return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
                 asked: Length::from_mm(sagitta.abs()),
                 fit: Length::from_mm(fit),
