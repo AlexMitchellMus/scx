@@ -266,7 +266,14 @@ impl FaceFace {
     }
 }
 
-/// Which merged points pass through which faces and edges, per side: read once.
+/// The touched faces of one side each vertex bounds, and each edge.
+type Bounds = (
+    BTreeMap<VertexId, Vec<FaceId>>,
+    BTreeMap<EdgeId, Vec<FaceId>>,
+);
+
+/// Which merged points pass through which faces and edges, per side: read once, and the
+/// points stage 4 adds as it makes them.
 struct Index {
     /// The points through each face (its interior, an edge or a vertex of it), ascending.
     faces: [BTreeMap<FaceId, Vec<usize>>; 2],
@@ -274,6 +281,8 @@ struct Index {
     edges: [BTreeMap<EdgeId, Vec<(f64, usize)>>; 2],
     /// The point at each vertex.
     vertices: [BTreeMap<VertexId, usize>; 2],
+    /// The touched faces each vertex and each edge bounds.
+    bounds: [Bounds; 2],
     /// Each touched face's boundary edges with their boxes, in a tree.
     rims: [BTreeMap<FaceId, Rim>; 2],
     /// The curved NURBS edges a sample was placed on through its foot, by side
@@ -350,14 +359,16 @@ impl Index {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
+            bounds: [
+                (BTreeMap::new(), BTreeMap::new()),
+                (BTreeMap::new(), BTreeMap::new()),
+            ],
             rims: Side::BOTH.map(|side| rims(ops, touched, side)),
             feet: Mutex::new(BTreeSet::new()),
             runs: Mutex::new(BTreeSet::new()),
         };
-        for (k, side) in Side::BOTH.into_iter().enumerate() {
-            // The faces each vertex and edge bounds, among the touched.
-            let mut of_vertex: BTreeMap<VertexId, Vec<FaceId>> = BTreeMap::new();
-            let mut of_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+        // The faces each vertex and edge bounds, among the touched.
+        for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
             for (&f, parts) in touched.faces(side) {
                 for &v in &parts.vertices {
                     of_vertex.entry(v).or_default().push(f);
@@ -366,39 +377,44 @@ impl Index {
                     of_edge.entry(e).or_default().push(f);
                 }
             }
-            let (Some(faces), Some(edges), Some(vertices)) = (
-                ix.faces.get_mut(k),
-                ix.edges.get_mut(k),
-                ix.vertices.get_mut(k),
+        }
+        for (i, p) in points.iter().enumerate() {
+            ix.add(i, p);
+        }
+        ix
+    }
+
+    /// Indexes the merged point `p`, numbered `i`: in order, after every point before it.
+    fn add(&mut self, i: usize, p: &Point) {
+        for (k, on) in p.on.iter().enumerate() {
+            let (Some(faces), Some(edges), Some(vertices), Some((of_vertex, of_edge))) = (
+                self.faces.get_mut(k),
+                self.edges.get_mut(k),
+                self.vertices.get_mut(k),
+                self.bounds.get(k),
             ) else {
                 continue;
             };
-            for (i, p) in points.iter().enumerate() {
-                let Some(on) = p.on.get(k) else {
-                    continue;
-                };
-                let mut through: Vec<FaceId> = Vec::new();
-                for o in on {
-                    match *o {
-                        On::Vertex(v) => {
-                            vertices.insert(v, i);
-                            through.extend(of_vertex.get(&v).into_iter().flatten());
-                        }
-                        On::Edge { edge, t } => {
-                            edges.entry(edge).or_default().push((t, i));
-                            through.extend(of_edge.get(&edge).into_iter().flatten());
-                        }
-                        On::Face { face, .. } => through.push(face),
+            let mut through: Vec<FaceId> = Vec::new();
+            for o in on {
+                match *o {
+                    On::Vertex(v) => {
+                        vertices.insert(v, i);
+                        through.extend(of_vertex.get(&v).into_iter().flatten());
                     }
-                }
-                through.sort_unstable();
-                through.dedup();
-                for f in through {
-                    faces.entry(f).or_default().push(i);
+                    On::Edge { edge, t } => {
+                        edges.entry(edge).or_default().push((t, i));
+                        through.extend(of_edge.get(&edge).into_iter().flatten());
+                    }
+                    On::Face { face, .. } => through.push(face),
                 }
             }
+            through.sort_unstable();
+            through.dedup();
+            for f in through {
+                faces.entry(f).or_default().push(i);
+            }
         }
-        ix
     }
 
     /// The points on the edge `ed` of `side`, each with its parameter: inside it, then at its
@@ -2652,10 +2668,11 @@ fn pairs(
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
     let touched = &found.touched;
-    let ix = Index::of(ops, touched, &found.points);
+    let mut ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
     let mut out = FaceFace::default();
     let mut beside = Vec::new();
+    let mut fresh = Vec::new();
     let mut readings = Readings::default();
     for &(fa, fb) in &found.pairs {
         stop.check()?;
@@ -2851,7 +2868,16 @@ fn pairs(
                 stop,
                 &mut out.sections,
                 (&found.spans, &mut beside, spreads),
+                &mut fresh,
             )?;
+            // The open ends made points (`PF1124`): merged points from here on, for this
+            // pair's later curves and the pairs after it, and for `lying`.
+            for point in fresh.drain(..) {
+                let i = found.points.len() + added.len();
+                ix.add(i, &point);
+                near.push(i);
+                added.push(point);
+            }
         }
         crossing_runs(
             ops,
@@ -2903,7 +2929,7 @@ fn pairs(
             ops,
             touched,
             &ix,
-            &found.points,
+            [&found.points, added],
             span,
             budget,
             stop,
@@ -3181,7 +3207,8 @@ pub(crate) fn speck<'a>(
     }
 }
 
-/// The kept pieces of one curve of a pair, into `out`.
+/// The kept pieces of one curve of a pair, into `out`. An open end made a merged point of its
+/// own ([`edge_end`]) goes to `fresh`, numbered after `points` in order.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn sections(
     ops: Operands<'_>,
@@ -3199,6 +3226,7 @@ fn sections(
     stop: &Stop,
     out: &mut Vec<Section>,
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
+    fresh: &mut Vec<Point>,
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
@@ -3374,10 +3402,35 @@ fn sections(
                                 BooleanRefusal::ThinnerThanResolution { faces },
                             ));
                         }
+                        // An open end on a boundary edge that runs along the other face
+                        // from its next point: a point of its own (`PF1124`).
                         None => {
-                            return Err(BooleanError::Defect(BooleanDefect::LooseSection {
-                                faces,
-                            }));
+                            let mut got = ends;
+                            for (slot, at) in got.iter_mut().zip([t.min(), t.max()]) {
+                                if slot.is_some() {
+                                    continue;
+                                }
+                                let p = curve.point(at);
+                                let Some(EdgeEnd { point, span }) =
+                                    edge_end(ops, ix, points, of, p, acc, budget, stop)?
+                                else {
+                                    return Err(BooleanError::Defect(
+                                        BooleanDefect::LooseSection { faces },
+                                    ));
+                                };
+                                let [found, added] = points;
+                                *slot = Some(found.len() + added.len() + fresh.len());
+                                fresh.push(point);
+                                beside.push(span);
+                            }
+                            match got {
+                                [Some(i), Some(j)] => Some([i, j]),
+                                _ => {
+                                    return Err(BooleanError::Defect(
+                                        BooleanDefect::LooseSection { faces },
+                                    ));
+                                }
+                            }
                         }
                     },
                 };
@@ -3758,6 +3811,138 @@ fn spread_end(
     Ok(None)
 }
 
+/// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).
+struct EdgeEnd {
+    /// The new merged point.
+    point: Point,
+    /// The edge's stretch from the point next to it on the edge to the new one, lying on the
+    /// other face.
+    span: Span,
+}
+
+/// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`
+/// runs within the coincidence of the other face's surface from the merged point next to the
+/// end on `E` to the end (`PF1124`, WR-580).
+///
+/// Stage 2 reads an edge that crosses a surface at a very small angle as one crossing: the
+/// seat tube's end circle crosses the top tube's wall at about 1e-4 rad, within 3e-9 of it for
+/// 0.018 mm either way, and the two true crossings 2.8e-4 apart are read as one point `q`. The
+/// section of the two walls ends at the other crossing, `p0`, which then has no point: the
+/// piece is left open. Here `p0` becomes a merged point on `E` at its foot and on the other
+/// face, and `E`'s stretch from `q` to `p0` lies on the other face (pushed as a span, which
+/// [`lying`] judges): `E` is cut at both, a short edge between them, as the pin builds it (12
+/// edges, 8 vertices). The end is within the edge's coincidence of `E` (a certified foot), farther
+/// than `q`'s reach from `q` (nearer, the cut was missed: a different failure), `q` is a
+/// contact of the other face, and the stretch between them is proved within `reach` and
+/// `q`'s gap of the other face's surface ([`curve_surface_gap`]), never sampled. Read only on
+/// the way to a refusal. `None` where the end is no such crossing.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn edge_end(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    of: &[Of<'_>; 2],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeEnd>, BooleanError> {
+    let [oa, ob] = *of;
+    for (mine, other) in [(oa, ob), (ob, oa)] {
+        let side = mine.side;
+        let k = usize::from(side == Side::B);
+        let Some(rim) = ix.rims.get(k).and_then(|r| r.get(&mine.face.id())) else {
+            continue;
+        };
+        for (e, reach) in rim.near(ops, p, acc) {
+            let Some(ed) = ops.of(side).edge(e) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                continue;
+            };
+            let Some(foot) = edge_foot(ed, side, p, reach, budget, stop)?
+                .map(|f| f.certified(e, side))
+                .transpose()?
+                .filter(|f| f.distance <= reach)
+            else {
+                continue;
+            };
+            let mut cuts = ix.along(side, ed, interval);
+            cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            let after = cuts.partition_point(|&(t, _)| t < foot.t);
+            let next = after
+                .checked_sub(1)
+                .and_then(|b| cuts.get(b))
+                .into_iter()
+                .chain(cuts.get(after));
+            for &(tn, j) in next {
+                let Some(n) = merged(points, j) else {
+                    continue;
+                };
+                let within = reach + n.gap;
+                if n.at.distance(p) <= within || !touches(other, &n.on) {
+                    continue;
+                }
+                let Some(over) = Extent1d::new(tn.min(foot.t), tn.max(foot.t)) else {
+                    continue;
+                };
+                let mid = curve.point(over.mid());
+                if face_foot(other.face, other.side, mid, budget, stop)?.distance > within {
+                    continue;
+                }
+                let proved = match curve_surface_gap(
+                    curve,
+                    &over,
+                    other.face.surface(),
+                    Aim::Against(within),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) => gap.exceeds(within) == Some(false),
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    Err(_) => false,
+                };
+                if !proved {
+                    continue;
+                }
+                let at = face_foot(other.face, other.side, p, budget, stop)?;
+                let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
+                if let Some(slot) = on.get_mut(k) {
+                    slot.push(On::Edge { edge: e, t: foot.t });
+                }
+                if let Some(slot) = on.get_mut(1 - k) {
+                    slot.push(On::Face {
+                        face: other.face.id(),
+                        uv: at.uv,
+                    });
+                }
+                return Ok(Some(EdgeEnd {
+                    point: Point {
+                        at: p,
+                        anchor: None,
+                        gap: foot.distance.max(at.distance),
+                        on,
+                        tangent: false,
+                    },
+                    span: Span {
+                        side,
+                        edge: e,
+                        face: other.face.id(),
+                        t: over,
+                        ranged: false,
+                        read: reach,
+                    },
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether a kept piece of a section ends open on a seam edge of one face that runs within
 /// the coincidence of the other face's surface all the way from a tangent merged point to
 /// the end (PF1115, #25023 at 1e-6 and 5e-6: a notch's wall crossing a torus's seam
@@ -3876,9 +4061,9 @@ fn seam_sliver(
 /// 11-30, SS4 thin lens) that lens is a touch, and the tangent point stands for it, so the
 /// piece adds nothing. Its length is `sqrt(2 r depth)`, which grows with the size, so judging
 /// it by its length (the stub rule of [`pieces`]) made the answer change with the scale.
-fn touch_end(points: &[Point], ends: [Option<usize>; 2]) -> bool {
+fn touch_end(points: [&[Point]; 2], ends: [Option<usize>; 2]) -> bool {
     match ends {
-        [Some(i), None] | [None, Some(i)] => points.get(i).is_some_and(|p| p.tangent),
+        [Some(i), None] | [None, Some(i)] => merged(points, i).is_some_and(|p| p.tangent),
         _ => false,
     }
 }
@@ -4176,7 +4361,7 @@ fn lying(
     ops: Operands<'_>,
     touched: &Touched,
     ix: &Index,
-    points: &[Point],
+    points: [&[Point]; 2],
     span: &Span,
     budget: &mut Budget,
     stop: &Stop,
@@ -4254,7 +4439,7 @@ fn lying(
     };
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
         let t = home(t);
-        let at = ends.map(|i| i.and_then(|i| points.get(i)));
+        let at = ends.map(|i| i.and_then(|i| merged(points, i)));
         let along = match judge(
             ops,
             ix,

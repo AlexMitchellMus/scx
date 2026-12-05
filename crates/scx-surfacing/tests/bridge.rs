@@ -1918,3 +1918,77 @@ fn crossing_curves_carry_the_section_past_the_operator() {
         "{largest}"
     );
 }
+
+/// A line of length `l` along x, a tangent arc of radius `r` turning left by 90 degrees and a
+/// line of length `l`, in the plane z = `z`, as one exact degree-2 curve on `[0, 1]` with its
+/// joints at their fractions of the length (the pin's network test `Fillet`).
+fn fillet(l: f64, r: f64, z: f64) -> BoundaryCurve {
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let total = 2.0 * l + r * core::f64::consts::FRAC_PI_2;
+    let x = l / total;
+    let knots = KnotVector::new(
+        2,
+        vec![0.0, 0.0, 0.0, x, x, 1.0 - x, 1.0 - x, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let points = vec![
+        [0.0, 0.0, z],
+        [0.5 * l, 0.0, z],
+        [l, 0.0, z],
+        [l + r, 0.0, z],
+        [l + r, r, z],
+        [l + r, r + 0.5 * l, z],
+        [l + r, r + l, z],
+    ];
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let c = NurbsCurve::new(knots, points, Some(vec![1.0, 1.0, 1.0, w, 1.0, 1.0, 1.0])).unwrap();
+    BoundaryCurve {
+        source: CurveSource::Side(scx_make::PatchSide::new(
+            Curve::Nurbs(std::sync::Arc::new(c)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )),
+        order: EndOrder::G0,
+        strength: 1.0,
+    }
+}
+
+/// From the pin's `a_joint_just_past_a_table_sample_is_placed_at_steady_speed` (#24647) and
+/// `fillets_between_lines_are_lofted` (#24604 review): a fillet whose first joint falls 2e-9 or
+/// 2e-8 past sample 104 of the pin's 256-cell arc-length table (`l = (pi r / 2) x / (1 - 2 x)`
+/// puts it at `x`, about 17 mm, R5), and the 17 + R5 + 17 and 500 + R10 + 500 fillets, each
+/// lofted with its copy 10 mm up. The pin placed the curves by an arc-length table, whose cell
+/// beside such a joint was singular or amplified rounding; scx keeps each curve exact in its own
+/// parameter (`scx_make::loft_curves`), so there is no table: the loft is the ruled surface
+/// between them, its sides the curves exactly (at the joints, the arc's middle and its mid
+/// height), every case built and proved.
+#[test]
+fn a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface() {
+    let cell = 1.0 / 256.0;
+    let mut cases: Vec<(f64, f64)> = [2e-9, 2e-8]
+        .iter()
+        .map(|past| {
+            let x = 104.0 * cell + past;
+            (
+                5.0 * core::f64::consts::FRAC_PI_2 * x / (1.0 - 2.0 * x),
+                5.0,
+            )
+        })
+        .collect();
+    cases.extend([(17.0, 5.0), (500.0, 10.0)]);
+    for (l, r) in cases {
+        let made = surface(&[fillet(l, r, 0.0), fillet(l, r, 10.0)], &[]).unwrap();
+        let total = 2.0 * l + r * core::f64::consts::FRAC_PI_2;
+        let x = l / total;
+        let tol = 1e-9 * (l + r);
+        let mid = core::f64::consts::FRAC_1_SQRT_2 * r;
+        for (w, z) in [(0.0, 0.0), (0.5, 5.0), (1.0, 10.0)] {
+            at_point(on(&made, 0.0, w), 0.0, 0.0, z, tol);
+            at_point(on(&made, x, w), l, 0.0, z, tol);
+            at_point(on(&made, 0.5, w), l + mid, r - mid, z, tol);
+            at_point(on(&made, 1.0 - x, w), l + r, r, z, tol);
+            at_point(on(&made, 1.0, w), l + r, r + l, z, tol);
+        }
+    }
+}

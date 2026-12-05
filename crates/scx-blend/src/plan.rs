@@ -29,7 +29,8 @@
 //! - `n = 1`, open: an [`CornerKind::End`]: [`EndKind::AtSmooth`] where the edge runs on
 //!   without turning into an edge not asked of its convexity, along a face of both (a fact of
 //!   the body, so first),
-//!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`].
+//!   else [`EndKind::RunsOut`] where a rail runs out there, else [`EndKind::OnEndFace`]; an
+//!   [`EndKind::Open`] first where an edge there is a sheet's free edge.
 //! - `n = 2`: linked, a [`CornerKind::Join`]; of opposite convexity, [`CornerKind::Mixed`]; of
 //!   one convexity running on into each other but asked with different sizes or sections,
 //!   [`JoinKind::Unequal`]; else a [`CornerKind::Turn`]. Edges running on into each other are
@@ -109,6 +110,10 @@ pub enum EndKind {
     /// The faces meet tangentially at the vertex: each round run there vanishes, its rails
     /// meeting at the vertex ([`TraceEnd::Vanishes`], research 80 `BL52d`).
     Vanishes,
+    /// An edge not asked at the vertex is a sheet's free edge (one face): the round stops
+    /// open there, its section the free edge between its rails' ends (the pin's open
+    /// corner, `#24959`).
+    Open,
 }
 
 impl fmt::Display for EndKind {
@@ -118,6 +123,7 @@ impl fmt::Display for EndKind {
             Self::RunsOut => "a chain whose rail runs out of its reach",
             Self::AtSmooth { .. } => "a chain ending where its edge runs on smoothly",
             Self::Vanishes => "a chain whose round vanishes where the faces meet tangentially",
+            Self::Open => "a chain ending open at a sheet's free edge",
         })
     }
 }
@@ -1570,7 +1576,11 @@ fn plan_body(
                 let mut ends_to: Vec<(usize, Leave, Run)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
                     let ev = ends(body, run.edge())?;
-                    let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)));
+                    // an open end's rails stop at its section, no crossing read (the free
+                    // edge has no face across)
+                    let bridged = ev.map(|v| {
+                        bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v)
+                    });
                     let crate::leave::Leaves {
                         read: mut ls,
                         unsettled,
@@ -2054,6 +2064,15 @@ fn one_surface(body: &Brep, x: EdgeId) -> bool {
 }
 
 /// The edges at `v` besides the `blended` ones, each once.
+/// Whether an edge at vertex `v` is a sheet's free edge: one fin, on one face, and a curve
+/// (a pole's collapsed edge bounds no side of its face).
+pub(crate) fn open_at(body: &Brep, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges()
+            .any(|e| e.fins().nth(1).is_none() && matches!(e.shape(), EdgeShape::Curve { .. }))
+    })
+}
+
 fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>, PlanError> {
     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
     let mut others = Vec::new();
@@ -2119,6 +2138,11 @@ fn end_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerKind, PlanError> {
+    // A sheet's free edge at the vertex leaves the round open there (the pin's open corner,
+    // #24959): no face across it ends the round, and none of the other ends' tests reads it
+    if open_at(body, v) {
+        return Ok(CornerKind::End(EndKind::Open));
+    }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is. Only an

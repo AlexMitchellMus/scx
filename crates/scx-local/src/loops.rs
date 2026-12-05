@@ -7,7 +7,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -22,7 +22,20 @@ use scx_surface::Surface;
 /// is not on a plane, or an edge is other than a line, a circle or an ellipse arc
 /// ([`use_segment`]).
 pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
-    plane_use_pieces(face)?
+    one_segment_a_use(plane_use_pieces(face)?)
+}
+
+/// [`plane_loops`] of a face of a draft: `None` also where a use's end is not in it.
+pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Segment>>> {
+    one_segment_a_use(pieces_with(face, |u| {
+        let (a, b) = (u.start()?, u.end()?);
+        Some((u.edge()?.shape()?, [a.point(), b.point()], a.id() == b.id()))
+    })?)
+}
+
+/// Each use's pieces as its one segment: `None` where a use has several.
+fn one_segment_a_use(pieces: Vec<Vec<Vec<Segment>>>) -> Option<Vec<Vec<Segment>>> {
+    pieces
         .into_iter()
         .map(|lp| {
             lp.into_iter()
@@ -48,6 +61,18 @@ pub(crate) fn plane_region_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 /// or an ellipse arc ([`use_segment`]), a polynomial NURBS edge's Bezier spans over the edge's
 /// interval. `None` when the face is not on a plane or an edge is of another kind.
 fn plane_use_pieces(face: Face<'_>) -> Option<Vec<Vec<Vec<Segment>>>> {
+    pieces_with(face, |u| {
+        let (a, b) = (u.start(), u.end());
+        Some((u.edge().shape(), [a.point(), b.point()], a.id() == b.id()))
+    })
+}
+
+/// [`plane_use_pieces`] at any stage, each use's edge shape, end points and whether it is
+/// closed read by `ends`.
+fn pieces_with<'a, S: Stage>(
+    face: Face<'a, S>,
+    ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool)>,
+) -> Option<Vec<Vec<Vec<Segment>>>> {
     let Surface::Plane(pl) = face.surface() else {
         return None;
     };
@@ -56,21 +81,14 @@ fn plane_use_pieces(face: Face<'_>) -> Option<Vec<Vec<Vec<Segment>>>> {
     for lp in face.loops() {
         let mut uses = Vec::new();
         for u in lp.uses() {
-            let ends = (u.start(), u.end());
-            let closed = ends.0.id() == ends.1.id();
-            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            let (shape, points, closed) = ends(u)?;
+            let EdgeShape::Curve { curve, interval } = shape else {
                 return None;
             };
             let piece = if let Curve::Nurbs(n) = curve {
                 nurbs_spans(n, *interval, u.sense(), fr)?
             } else {
-                vec![use_segment(
-                    curve,
-                    u.sense(),
-                    [ends.0.point(), ends.1.point()],
-                    closed,
-                    fr,
-                )?]
+                vec![use_segment(curve, u.sense(), points, closed, fr)?]
             };
             uses.push(piece);
         }
