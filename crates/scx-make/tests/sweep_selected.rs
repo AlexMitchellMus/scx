@@ -915,3 +915,58 @@ fn a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused() {
         }
     }
 }
+
+/// The pin's `edge_sweep_higher` of a slid curve other than a line or a circle along its
+/// axis: the quarter ellipse `(3 cos t, 2 sin t, 4)` slid by `v` sweeps the exact NURBS
+/// surface `C(t) + s v` (its form extruded). Seen along `v` the arc runs one way across its
+/// chord, so the surface is built; its area is `int |C'(t) x v| dt` (by quadrature, to well
+/// past the check), the volume unchanged. Straight up, the sheet continues the prism's
+/// elliptic wall; slanted out and up, it leaves it.
+#[test]
+fn a_curve_slid_one_way_across_its_chord_sweeps_its_extrusion() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
+    for v in [Vec3::new(0.0, 0.0, 3.0), Vec3::new(1.0, 1.5, 2.0)] {
+        let out = run(&b, &edges(&e), &Motion::Translate(v)).unwrap();
+        assert_eq!(out.faces().len(), b.faces().len() + 1, "{v:?}");
+        assert_eq!(others(&out), others(&b) + 1, "{v:?}");
+        let element = |t: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            Vec3::new(-3.0 * s, 2.0 * c, 0.0).cross(v).length()
+        };
+        close(
+            face_areas(&out),
+            before + simpson(element, 0.0, FRAC_PI_2, 20_000),
+        );
+        close(volume(&out), volume(&b));
+    }
+}
+
+/// Not built: the quarter ellipse slid along its own chord, in the top's plane (seen along
+/// the slide the arc's ends coincide, so it turns back), and the half ellipse slid straight up (its
+/// ends' tangents lie square to its chord, so it is not proved to run strictly one way).
+#[test]
+fn a_curve_slid_where_it_turns_back_across_the_slide_is_named() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    assert!(matches!(
+        unsupported(run(
+            &b,
+            &edges(&e),
+            &Motion::Translate(Vec3::new(-3.0, 2.0, 0.0))
+        )),
+        SweepSolidUnsupported::SlidEdge { .. }
+    ));
+    let h = half_ellipse_prism();
+    let e = [top_arc(&h)];
+    assert!(matches!(
+        unsupported(run(
+            &h,
+            &edges(&e),
+            &Motion::Translate(Vec3::new(0.0, 0.0, 3.0))
+        )),
+        SweepSolidUnsupported::SlidEdge { .. }
+    ));
+}

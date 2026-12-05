@@ -455,6 +455,23 @@ pub fn pcurve_standing(
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
+    // A line that is a straight iso curve of a NURBS face, in the face's own parameter (the
+    // side of an extrusion's net, `C(u) + v d` at a fixed `u`, a slid edge's end path): the
+    // iso line its degree-1 form is, when it lifts onto the line; otherwise as before.
+    if let (Curve::Line(_), Surface::Nurbs(s)) = (curve, surface)
+        && let Ok(form) = curve.nurbs_over(over)
+        && let Some(pc) = iso_line(
+            &form,
+            s,
+            |a: ParamAxis| s.period(a).is_some(),
+            points[0],
+            over,
+            tol,
+        )
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
     // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
     // face's own (the sweep of a conic): the exact angle line through that arc's map, in
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
@@ -2392,7 +2409,8 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         // Through the chart (no other closed form here): a plane's section of a cone (an
         // ellipse), one of its hyperbolas, a small circle of a sphere tilted off its axis.
-        // A curve on a NURBS surface has none.
+        // A curve on a NURBS surface has none, but for a row of the net's own (a line that
+        // is a straight iso curve is that iso line).
         let y = *f.y();
         let (r, m) = (1.0, 0.5);
         let cone = Cone::new(f, mm(r), 0.4, Sense::Forward).unwrap();
@@ -2430,7 +2448,10 @@ mod tests {
                 .to_nurbs(&scx_num::extent2d::Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap())
                 .unwrap(),
         ));
-        let e = pcurve_of(&on, &nurbs, span(0.0, 1.0), tol).unwrap_err();
+        let iso = pcurve_of(&on, &nurbs, span(0.0, 1.0), tol);
+        assert!(matches!(iso, Ok(Curve2::Line(_))), "{iso:?}");
+        let across = Curve::Line(Line::new(o, x + y).unwrap());
+        let e = pcurve_of(&across, &nurbs, span(0.0, 1.0), tol).unwrap_err();
         assert_eq!(
             e,
             PcurveError::NoClosedForm {
