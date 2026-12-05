@@ -62,7 +62,7 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
+use scx_surface::blend::{BlendError, Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_surface::{NetProof, Surface};
 use scx_tess::{TessSpec, tessellate};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -416,7 +416,7 @@ fn envelope_area(k: f64) -> f64 {
 }
 
 #[test]
-fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
+fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_conic_one_is_refused_by_name() {
     // the envelope of the balls is built where it is a cone, a linear radius law between
     // two planes (row BL56c), and refused elsewhere; with equal values it is the same body as
     // the cross-section round
@@ -442,7 +442,10 @@ fn a_linear_rolling_ball_law_is_its_cone_and_a_curved_one_is_refused_by_name() {
             envelope_area(k.abs()) * (r1 * r1 * r1 - r0 * r0 * r0).abs() / (3.0 * k.abs());
         m.mass(removed);
     }
-    let err = run(&block(), &[ask(&ball(&[1.0, 3.0, 2.0]), Section::Circle)]).unwrap_err();
+    // a curved law's envelope takes a circle (its touch circles, row PF1092) or a chord;
+    // a conic section of it is refused by name
+    let conic = Section::Conic(Rho::new(0.5).unwrap());
+    let err = run(&block(), &[ask(&ball(&[1.0, 3.0, 2.0]), conic)]).unwrap_err();
     assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
     // a constant one is the cylinder of its radius (row PT200: a constant piece of a law
     // with a corner)
@@ -760,8 +763,27 @@ fn rounds_that_all_run_to_zero_at_a_vertex_meet_there() {
         &[0.0, 1.0, 0.0].map(mm),
         v0,
     );
-    let err = run(&body, &[edge_ask(edges[0], Size::law(curved.unwrap()))]).unwrap_err();
-    assert!(format!("{err:?}").contains("RollingBallLaw"), "{err:?}");
+    // a curved rolling-ball law zero at both ends is the net of its touch circles (row
+    // PF1092), from the vertex's corner to the far one's
+    let out = run(&body, &[edge_ask(edges[0], Size::law(curved.unwrap()))]).unwrap();
+    let got = 1000.0
+        - volume(
+            &solid(out.done.body),
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+    // ARGUED: the corner each section takes off is the integral over the ray angle of half
+    // the squared distance to the nearest ball along the ray; at 8x16 and 16x32 Gauss panels
+    // it removes 0.2855803 and 0.2855916, rising toward 0.285598 at the panels' rate (on
+    // wr685's spline, 2.8 per halving)
+    assert!(
+        (got - 0.285_598).abs() < 2e-6,
+        "{got} vs the envelope's 0.285598"
+    );
     for beside in [law(Measure::Radius, &[1.0, 2.0], v0), Size::Radius(mm(1.0))] {
         let asks = [
             edge_ask(edges[0], cross.clone()),
@@ -1827,5 +1849,86 @@ fn a_rolling_ball_cone_ending_in_an_ellipse_meshes_at_each_chord() {
         );
         let got = run(&body, &[edge_ask(e, Size::law(law.unwrap()))]).unwrap();
         meshes(&solid(got.done.body), &[0.002, 0.001, 0.0005, 0.0002]);
+    }
+}
+
+/// The 10 x 20 x 30 block after the cubic rolling-ball law `r` (a clamped B-spline, knots
+/// `0, 0, 0, 0, 1/2, 1, 1, 1, 1`, from `y = 0`) rounds its top edge `x = 10, z = 30` (the
+/// pin's `spline_round`, wr685; the fork's capi test `section_variable_round_spline_folds`):
+/// the body checked as a solid, and its volume; or the refusal.
+fn spline_round(r: [f64; 5]) -> Result<f64, InsertError> {
+    let doc = Document::default();
+    let body = made::block(&Frame::WORLD, [mm(10.0), mm(20.0), mm(30.0)], &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&body, Point3::new(10.0, 10.0, 30.0));
+    let v = vertex_at(&body, Point3::new(10.0, 0.0, 30.0));
+    let vals: Vec<Length> = r.iter().map(|&x| mm(x)).collect();
+    let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let law =
+        EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, 3, &knots, &vals, v).unwrap();
+    let got = run(&body, &[edge_ask(e, Size::law(law))])?;
+    let out = got.done.body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{r:?}: {report:?}");
+    scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
+    Ok(volume(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value)
+}
+
+#[test]
+fn a_progressive_spline_rolling_ball_law_is_its_balls_envelope() {
+    // row `PF1092`, the pin's `a_progressive_spline_round_builds` (wr685): the law 2, 2, 6,
+    // 3, 0 rolls its balls along the edge, each section the circle the ball touches their
+    // envelope along (its centre moved along the centres' tangent by `-r r' / |c'|^2`, the
+    // pin's touch circle), to the vertex at y = 20 where the law is zero. The envelope's
+    // volume is 5957.718502 (the fork's quadrature, `HOLDS_VOLUME`; the pin builds within
+    // 3.1e-8 of it). ARGUED independently: the corner each section y takes off is the
+    // integral over the ray angle phi of half the squared distance from the corner to the
+    // nearest ball along the ray, quadrature at 4x8, 8x16, 16x32 Gauss panels: 5957.72622,
+    // 5957.72123, 5957.71945, converging on it.
+    let v = spline_round([2.0, 2.0, 6.0, 3.0, 0.0]).unwrap();
+    let truth = 5_957.718_502;
+    assert!(
+        (v - truth).abs() < 3.1e-8 * truth,
+        "{v} vs the envelope's {truth}"
+    );
+}
+
+#[test]
+fn folding_balls_are_refused_naming_the_radius() {
+    // row `PF1092`, the pin's `folding_balls_are_refused_naming_the_radius` (wr685, its
+    // `BallsFold`): the law peaking at 40 (and at 13.2) between 2s rolls balls whose touch
+    // circles cross before the peak, so the envelope folds; refused from the law and the
+    // block's planes before any net, naming the radius where the arc's progress first falls
+    // to zero (the pin's 19.63563, the fork's capi 19.6356317; 7.838673, capi 7.8386732)
+    for (law, radius) in [
+        ([2.0, 2.0, 40.0, 3.0, 2.0], 19.635_631_7),
+        ([2.0, 2.0, 13.2, 3.0, 2.0], 7.838_673_2),
+    ] {
+        let err = spline_round(law).unwrap_err();
+        let InsertError::Plan(PlanError::Trace {
+            cause:
+                TraceError::Blend {
+                    cause: BlendError::BallsFold { radius: got },
+                },
+            ..
+        }) = err
+        else {
+            panic!("{law:?}: {err:?}");
+        };
+        assert!(
+            (got - radius).abs() < 1e-6 * radius,
+            "{law:?}: {got} vs the pin's {radius}"
+        );
     }
 }

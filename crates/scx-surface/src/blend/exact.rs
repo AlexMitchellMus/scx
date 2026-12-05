@@ -1213,7 +1213,8 @@ pub(super) fn law_cone(
 }
 
 /// Whether Bernstein values lie on a line: the polynomial is of degree one at most. A
-/// varying rolling-ball law off a line has no closed form ([`super::BlendError::RollingBallLaw`]).
+/// varying rolling-ball law off a line has no closed form: a net of its touch circles
+/// (row `PF1092`).
 #[must_use]
 pub fn linear(values: &[f64]) -> bool {
     let (Some(&first), Some(&last)) = (values.first(), values.last()) else {

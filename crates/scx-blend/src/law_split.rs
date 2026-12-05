@@ -173,7 +173,7 @@ pub(crate) fn cut(
 /// [`SizeError::LawNotPositive`], naming the law's edge: at a vertex shared with a round of
 /// some width, on a closed chain (its ends are one vertex), and under a [`Section::Smooth`]
 /// (its control points are read over the wedge of its size, which is not one at no width).
-/// [`TraceError::Blend`] for a curved rolling-ball law, and [`InsertError::ViaSetback`] for
+/// [`TraceError::Blend`] for a curved rolling-ball law of another section, and [`InsertError::ViaSetback`] for
 /// two rounds whose rails cross at once from the vertex (the rest is [`apart_at_zeros`]'s).
 pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
     let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
@@ -187,8 +187,11 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
         if matches!(a.section, Section::Smooth { .. }) {
             return Err(not_positive(i, first));
         }
-        // a curved rolling-ball law is an envelope with no closed form on any supports
-        if law.round() == LawRound::RollingBall && (0..law.pieces()).any(|j| !linear(law.values(j)))
+        // a curved rolling-ball law is the net of its touch circles (row PF1092), with a
+        // circle or a chord section only
+        if law.round() == LawRound::RollingBall
+            && !matches!(a.section, Section::Circle | Section::Chord)
+            && (0..law.pieces()).any(|j| !linear(law.values(j)))
         {
             return Err(InsertError::Plan(PlanError::Trace {
                 ask: i,

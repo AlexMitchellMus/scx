@@ -710,9 +710,9 @@ pub enum GeomError {
     },
     /// The tolerance is not finite and above zero.
     Tolerance,
-    /// A rolling ball of varying radius whose face is not its exact cone cut by end faces
-    /// at each end (research 80 rows `BL56c`, `BL7n-b`): the envelope's net, its joins and its
-    /// corners are not built.
+    /// A rolling ball of varying radius closed on itself, or not cut by end faces at each
+    /// end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
+    /// are not built.
     RollingBallLaw {
         /// The traced edge.
         edge: EdgeId,
@@ -951,8 +951,8 @@ impl fmt::Display for GeomError {
             ),
             Self::RollingBallLaw { .. } => write!(
                 f,
-                "the rolling ball of varying radius along the edge is built only as its \
-                 cone cut by an end face at each end (row BL56c)"
+                "the rolling ball of varying radius along the edge is built only open \
+                 and cut by an end face at each end (rows BL56c, PF1092)"
             ),
             Self::Tolerance => write!(f, "the tolerance is not finite and above zero"),
             Self::Empty { .. } => write!(f, "the rails along the edge span nothing"),
@@ -1965,8 +1965,9 @@ fn ready(
         }
         // a rolling ball of varying radius at a break of its law (row PT200): the touch
         // circles either side differ, so the corner ball's builder ends both pieces
-        // ([`crate::law_corner`])
-        if plain && law_varies(blend) {
+        // ([`crate::law_corner`]); a net's at a smooth break (its slope the same either side)
+        // share their touch circle, a join (row PF1092)
+        if plain && law_varies(blend) && (run.exact().is_some() || law_corner_at(body, plan, v)) {
             return Ok(EndAt::Corner(v));
         }
         match (a, b) {
@@ -2087,16 +2088,18 @@ fn ready(
     {
         return Err(GeomError::RunOut { edge: e, face: f });
     }
-    // a rolling ball of varying radius is its exact cone alone (row BL56c): no net (the
-    // envelope's is not built), and each end the cone's cut by an end face (or two, row
+    // a rolling ball of varying radius is its exact cone (row BL56c), or elsewhere the net
+    // of its touch circles (row PF1092), and each end cut by an end face (or two, row
     // `BL7n-b`), not a section of the cross-section round, or a law corner's (row PT200)
     if law_varies(blend)
-        && (exact.is_none()
-            || run.closed().is_some()
+        && (run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {
                 matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
                     || kind == Some(CornerKind::End(EndKind::Vanishes))
                     || (matches!(at, EndAt::Corner(..))
+                        && run.exact().is_some()
+                        && kind == Some(CornerKind::Join(JoinKind::Plain)))
+                    || (matches!(at, EndAt::Join(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain)))
             }))
     {
@@ -3114,7 +3117,12 @@ impl Ctx<'_> {
             .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
             .map_err(|cause| GeomError::Station { edge: e, cause })?;
         let [f0, f1] = st.feet();
-        self.rib_between(surface, [f0, f1], st.centre(), st.radius())
+        // a rolling ball of varying radius's section is its touch circle (row PF1092)
+        let (c, r) = self
+            .blend
+            .section_circle(&st)
+            .map_err(|cause| GeomError::Station { edge: e, cause })?;
+        self.rib_between(surface, [f0, f1], c, r)
     }
 
     /// The section from `f0` to `f1`: the ball's arc about `c` of radius `r`, or the chord.
@@ -5197,6 +5205,43 @@ fn law_varies(blend: &Blend) -> bool {
     matches!(blend.size(), scx_surface::blend::Size::Law(law)
         if law.round() == scx_surface::blend::LawRound::RollingBall && law.varies())
 }
+
+/// Whether the rolling-ball law of the two rounds at the plain join `v` has a corner there:
+/// their radii's slopes along the edges, each away from `v`, do not cancel (the pin's
+/// `corner_parameters` test, a share of their size). A touch circle reads the radius and its
+/// slope alone, so where they cancel the two pieces' circles are one. Unread: a corner.
+fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId) -> bool {
+    let slope = |e: EdgeId| -> Option<f64> {
+        let (run, _) = plan.chains().iter().find_map(|c| c.run_ending(e, v))?;
+        let edge = body.edge(e)?;
+        let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+            return None;
+        };
+        let scx_surface::blend::Size::Law(law) = run.blend().size() else {
+            return None;
+        };
+        let start = edge.start().id() == v;
+        let (t, side) = if start {
+            (interval.min(), Approach::Above)
+        } else {
+            (interval.max(), Approach::Below)
+        };
+        let speed = run.blend().spine().jet::<1>(t, side).d[0].length();
+        let s = law.rate(t) / speed;
+        s.is_finite().then_some(if start { s } else { -s })
+    };
+    match plan.corner(v).map(crate::Corner::blended) {
+        Some(&[a, b]) => match (slope(a), slope(b)) {
+            (Some(x), Some(y)) => (x + y).abs() > LAW_SLOPE_SHARE * (1.0 + x.abs() + y.abs()),
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// Two slopes of a law at a break cancel within this share of their size: the law's
+/// pieces, placed on the cut edges, read back to rounding.
+const LAW_SLOPE_SHARE: f64 = 1e-9;
 
 /// Sub-boxes of a spoke end's lower piece in its room check (row `BL35s`).
 const SPOKE_BOXES: usize = 16;
