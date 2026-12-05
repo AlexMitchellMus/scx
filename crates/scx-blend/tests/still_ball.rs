@@ -426,7 +426,20 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
         }
         for d in [1e-10, -1e-10, 1e-7, -1e-7, 1e-3, -1e-3] {
             let what = format!("{wall:?} {first:?} {d:e}");
-            marched(&what, &corner(wall, first, [2.0, 2.0 + d], None));
+            let got = corner(wall, first, [2.0, 2.0 + d], None);
+            // wider than the first round's tube by more than the tolerance: the ball does not
+            // fit it, and the round's radius is named (the pin's
+            // `ball_wider_than_a_face_along_the_edge`)
+            if let Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::TooTight { offset, fits, .. },
+                ..
+            })) = &got
+            {
+                assert!(d > 1e-5, "{what}: {got:?}");
+                assert_eq!((*offset, *fits), (2.0 + d, 2.0), "{what}");
+                continue;
+            }
+            marched(&what, &got);
         }
     }
 }
