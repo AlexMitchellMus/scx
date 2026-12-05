@@ -29091,3 +29091,28 @@ Cost: one interval comparison on each monotone piece.
 Cost: the work added per call is a few dot products and one square root in the cylinder and cone branches. In single-threaded runs of the scx-offset suite, the slice 19 base made 1478 `lens::empty` calls, 10.9 ms in all, at most 0.059 ms each, with 42 convex reads. With the change it made 1486 calls (the new test's), 9.6 ms, at most 0.049 ms each, with 46 convex reads (the new test's 4). The difference is within run-to-run noise.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## fillet-corner port slice 1 as built (12-05): a sphere's seam inside a closed round's band (PF1)
+
+**Scope.** The join.rs rows `seams_short_of_rails` and `seam_point_farthest_from_plane` (#21940). A whole closed rim of a sphere on a plate, rounded, meets itself at one vertex (a Join). Where the sphere's seam runs from that vertex to a pole and lies wholly inside the band the round takes off the sphere, the pin drops the seam, its pole and the pole's collapsed edge with the band. scx refused every such round `AtSeam` (the 24 cases of turns 5e-4 to 0.23 rad, nub and socket, both ways).
+
+**Built.** `scx_blend::short_seam` (new):
+- `short_seams` is read in `plan::corner_at` for a Join of one closed blended edge whose one other edge is such a seam. The checks: both fins on the round's sphere support, the other support a plane, the far vertex reached only by collapsed edges, and the seam inside the band. The seam then leaves the corner's others, and the corner carries it (`Corner::short_seams`).
+- `Insert::drop_short_seams` (insert.rs, its own function, run after the rolls are cleared) takes the seam's and the collapsed edges' uses out of the sphere's loops and removes them and the pole.
+- **Decided in closed form, not bisected.** The pin bisects the ball touching the sphere and the plane along the seam (`ball_touching_with`, 100 steps). The largest such ball sits at the seam's point farthest from the plane (`farthest_from_plane`, the pin's closed form). The seam is inside the band exactly where the round's ball touching the sphere there reaches past the plane, `|n . (p + R m - o)| < R`. That is one comparison. A point on the plane, within the body's zone, is not inside (the pin's `on_g`).
+- **Supports.** Sphere against plane only, as in the pin: `seams_short_of_rails` reads no other pair. A seam running over the sphere's top reaches the contact line and stays a side edge.
+
+**Tests.**
+- `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds` (was ignored) builds turns 3e-5 to 0.23 rad, both ways, nub and socket. Each gives a sound solid whose volume changes within 1e-9 of the ring's closed form.
+- `short_seam` unit tests: the pin's closed-form test, and an arc with no plane.
+- Still ignored, `..._turned_a_little_or_a_quarter_about_z_builds`:
+  - At 1e-5 rad the Boolean keeps the ball's great circle through both poles as the rim, two edges with collapsed edges at the poles, and the plan does not join them there (Read Collapsed).
+  - The quarter-about-z socket is refused `TooLarge` (fits 0.098 at 0.1 rad), where the pin builds it.
+  - Both are left for a later slice.
+
+**Cost.**
+- Case-cost over the fillets, booleans and blend_replay corpora: no case over threshold, total ratio 1.000.
+- Op-only cost on one host (instructions:u, one pinned core, best of 3): turned 0.1 rad, pin 8.58G vs scx 7.7M (Union) and pin 6.45G vs scx 9.3M (Subtract); turned 0.01 rad, pin 9.29G vs 7.5M and pin 6.96G vs 9.0M.
+- On main these cases were refused.
+
+Sampled: none. Solidcore bugs: none.

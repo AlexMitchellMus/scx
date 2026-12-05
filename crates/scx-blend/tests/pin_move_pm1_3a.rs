@@ -195,12 +195,13 @@ fn rim(b: &Brep, r: f64, tol: f64) -> (Vec<EdgeId>, f64) {
 }
 
 /// Rounds the whole rim of the turned sphere by `f` and holds the volume to the ring. Below
-/// 1e-4 rad the Boolean keeps the ball's own great circle as the rim, a few resolutions off
-/// the plane, so the rim is found within 1e-4 there.
+/// 2e-5 rad the Boolean keeps the ball's own great circle as the rim, a few resolutions off
+/// the plane, so the rim is found within 1e-4 there; above it the seam, as near the plane,
+/// would be taken for the rim within 1e-4.
 fn rounds_turned_rim(case: &str, z: [f64; 3], x: [f64; 3], op_: BooleanOp) {
     let (r, f) = (0.975, 0.3);
     let b = turned_sphere_on_plate(r, z, x, op_);
-    let tol = if z[1].abs() < 1e-4 { 1e-4 } else { 1e-9 };
+    let tol = if z[1].abs() < 2e-5 { 1e-4 } else { 1e-9 };
     let (edges, total) = rim(&b, r, tol);
     assert!(
         (total - 1.0).abs() < 1e-9,
@@ -256,16 +257,16 @@ fn a_round_on_a_turned_spheres_rim_builds() {
 /// `seams_short_of_rails`).
 #[test]
 fn a_round_on_a_spheres_rim_turned_its_seam_into_the_round_builds() {
-    rounds_turned_rims(&TURNS[2..8]);
+    rounds_turned_rims(&TURNS[1..8]);
 }
 
-/// #23000: the smallest turns, where the Boolean's rim and seam are read as collapsed or
-/// smooth, and a quarter about z first (the seam runs over the top and crosses the contact
-/// line).
+/// #23000: the smallest turn, where the Boolean keeps the ball's great circle through both
+/// poles as the rim, and a quarter about z first (the seam runs over the top and crosses the
+/// contact line).
 #[test]
-#[ignore = "Open: below 5e-4 rad the plan does not read the Boolean's rim (Read Collapsed / Smooth); a quarter about z is refused TooLarge, research 88 fillet-corner slice 1"]
+#[ignore = "Open: at 1e-5 rad the rim's two edges through the poles do not join there (Read Collapsed); a quarter about z is refused TooLarge, research 88 fillet-corner slice 1"]
 fn a_round_on_a_spheres_rim_turned_a_little_or_a_quarter_about_z_builds() {
-    rounds_turned_rims(&TURNS[..2]);
+    rounds_turned_rims(&TURNS[..1]);
     for t in [1e-2, 0.1] {
         let (s, c) = fmath::sin_cos(t);
         let case = format!("a quarter about z, then {t} rad about x, socket");
