@@ -38391,3 +38391,21 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
 - Mapping: no pin function maps one to one (the pin's SMLib trace finds boundary crossings by sampling). No ledger keys.
 - Tests: run_out `the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net` (replaces the WIP's `..._rounds_as_the_pin`, which never landed). Also the leave::iso unit test for lines of constant u/v.
 - sampled: none. retries: none (the `seams` gate is a route chosen up front; the first-pass `continue` reads no crossing, as the analytic double root does). slow-downs: see the slice report (case-cost). solidcore bugs: none.
+
+## split2 port slice 2 as built (2026-12-05, area-split2-2): a horn torus whose pole lies on a body face (PF1249)
+
+**Wrong refusal fixed.** `split` by a horn torus wrote the tool as the `iso_tool` sheet: one face over the whole domain, its seam on the outer equator and the pole an iso-line collapsed inside the face. A body face through the pole and along the equator (a box top at z = 0, the torus about z with its pole at the origin) met that face only along its seam (an edge lying in the top face) and at the pole point, so nothing parted the face's upper half from its lower half: one face lay on both sides, a solid region was left unnamed, and the split answered `DoesNotDivide`.
+
+**Pin route.** The pin's `split_body` takes a whole torus as a closed tool (`by_closed_tool`): the body's intersection with the solid it bounds behind, their difference in front.
+
+**scx.** A horn torus now goes the closed-tool way, as a ring torus does (`split::by_horn`, `by_block`): the solid it bounds is written by `quadric::horn_solid` as two faces, `v` over [0, 1/2] and [1/2, 1] (outer equator to pole above the equator plane, pole to equator below), each with its own collapsed edge at the pole (as a sphere's poles), sharing the equator and the two halves of the meridian. The pole is a vertex and the equator an edge, so a face through both divides it, and a cut across either face traces one collapsed edge per face (the one-face form, two collapsed edges at one vertex, is `HornPole` in the imprint). The sheet tool for `split_faces` stays the `iso_tool` one.
+
+**Mapping.** `split::by_closed_tool`: ported (by_quadric, by_horn).
+
+**Tests.** scx-boolean `split::a_box_by_a_horn_torus_whose_pole_is_on_its_top` (new; main: `DoesNotDivide`): behind, the lower half of the solid, pi^2 r^3, and with the torus reversed the same volume in front. `split::a_box_by_a_horn_torus` (the torus inside the box; the box top at z = 1 across it) is unchanged and passes on the new route. None removed.
+
+**Cost** (scx-boolean `all`, instructions:u, one pinned core, best of 3, whole test processes; an empty run is 2.0M): `split::a_box_by_a_horn_torus` 44,504M -> 804M (the closed-form two-face solid in place of the NURBS image sheet); `split::a_box_by_a_horn_torus_whose_pole_is_on_its_top` newly built, 774M (main: refused). The pin's op was not measured.
+
+Sampled: none. Retries: none (the route is chosen from the surface kind). Slow-downs: none (the one changed case is 55x cheaper). Solidcore bugs: none.
+
+**Not mine, noted.** `horn::a_block_whose_face_passes_through_the_pole_is_not_built_yet` (the boolean with the one-face horn solid) is the boolean area's; the two-face form here may serve it.
