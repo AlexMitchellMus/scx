@@ -448,17 +448,14 @@ fn a_shell_that_turned_its_seam_keeps_the_input_seam() {
 // ------------------------------------------------------------------- #23690
 
 /// #23690 (solidcraft#22787): a boss r 2.4, 4.8 high (seam at [`SEAM`]) on a 60 x 40 x 25
-/// block, its axis at x = 27.6 + `over`, overhanging the +X side by 1e-6 and 1e-5, shelled
-/// closed with walls of 0.5 and 1: the block and boss less the block's inset and the boss's
-/// cavity of radius 2.4 - t, 4.8 high (the side trims it by a lens under 1e-7 mm^3).
-#[test]
-#[ignore = "Open (PF1179): at exactly 1e-5 the boolean reads the overhang one ulp past the \
-            contact tolerance, so the union keeps the sliver and the shell refuses it \
-            (TopologyChanges); the pin reads it as a touch"]
-fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
+/// block, its axis at x = 27.6 + `over`, overhanging the +X side by `over`, shelled closed
+/// with walls of 0.5 and 1: the block and boss less the block's inset and the boss's cavity
+/// of radius 2.4 - t, 4.8 high (the side trims it by a lens under 1e-7 mm^3). Fails are
+/// collected per overhang and wall.
+fn boss_overhang_fails(overs: &[f64]) -> Vec<String> {
     let body = 60.0 * 40.0 * 25.0 + PI * 2.4 * 2.4 * 4.8;
     let mut fails = Vec::new();
-    for over in [1e-6, 1e-5] {
+    for &over in overs {
         let b = op(
             &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
             &cylinder([27.6 + over, 0.0, 25.0], 2.4, 4.8, SEAM),
@@ -481,5 +478,24 @@ fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
             }
         }
     }
+    fails
+}
+
+/// #23690 below the resolution: the boss over the edge by 1e-8 and 1e-6 unions to the
+/// block's side untouched (the lens is within coincidence of the side) and shells.
+#[test]
+fn a_boss_overhanging_the_outer_edge_below_the_resolution_shells() {
+    let fails = boss_overhang_fails(&[1e-8, 1e-6]);
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// #23690 at the resolution: over by 1e-5 the union keeps the lens on the side (9 faces, a
+/// valid solid), and the shell's cavity loops cross on the side face.
+#[test]
+#[ignore = "Open (PF612): a boss over the edge by the resolution (1e-5) keeps its lens on \
+            the side face and the shell's cavity loops cross there (TopologyChanges); the pin \
+            reads it as a touch within its contact tolerance"]
+fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
+    let fails = boss_overhang_fails(&[1e-5]);
     assert!(fails.is_empty(), "{fails:#?}");
 }
