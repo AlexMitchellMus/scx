@@ -81,12 +81,8 @@ impl Walk<'_> {
     ) -> Result<Option<(Point3, Vec3)>, Missed> {
         let mut p = guess;
         for _ in 0..SOLVE_STEPS {
-            let (Some((uf, a)), Some((ue, b))) = (
-                foot_on(self.f, p, budget, stop)?,
-                foot_on(self.e, p, budget, stop)?,
-            ) else {
-                return Ok(None);
-            };
+            let (uf, a) = foot_on(self.f, p, budget, stop)?;
+            let (ue, b) = foot_on(self.e, p, budget, stop)?;
             let (Some(nf), Some(ne)) = (
                 self.f.normal(uf, [Approach::Above; 2]),
                 self.e.normal(ue, [Approach::Above; 2]),
@@ -129,16 +125,16 @@ impl Walk<'_> {
                 }
                 Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
                 Err(CurveError::Stopped) => return Err(Missed::Stopped),
-                Ok(_) | Err(_) => {}
+                Err(_) => return Err(Missed::Unread),
+                Ok(_) => {}
             }
         }
-        let Some((uv, _)) = foot_on(self.f, p, budget, stop)? else {
-            return Ok(None);
-        };
+        let (uv, _) = foot_on(self.f, p, budget, stop)?;
         Ok(match crate::trace::side_on(face, uv, None) {
             Ok(UvSide::Inside) => Some(false),
             Ok(UvSide::Near) => Some(true),
-            Ok(UvSide::Outside) | Err(_) => None,
+            Ok(UvSide::Outside) => None,
+            Err(_) => return Err(Missed::Unread),
         })
     }
 

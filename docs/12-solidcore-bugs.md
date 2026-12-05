@@ -1517,6 +1517,14 @@ Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 1
 - scx cuts by both end faces and builds every body to the truth within 1e-10 of the body (`crates/scx-blend/tests/curved_end_face.rs`, `a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both`).
 
 Evidence: a run of the pin on that body, research 88, "fillet-corner port slice FC10-2 as built". Current pin.
+### `open-end-off-its-cap-plane`
+
+**At an open corner of a sheet whose free edges leave the section through the corner's end, the pin ends the blend on a curve interpolated in the blend surface's parameters, not on the plane the free edges lie in.** The body is `sheet_tube.rs`'s `slanted_tube`: the walls x = 0, y = 0, x = 80, y = -80 of a prism whose top `z = 10 + x / 8` and bottom were taken off; the corner edge x = y = 0 is blended at 2. The pin's `calc_fillet_end` joins the rails' ends by a UV conic or Hermite curve whose UV tangents are the free edges' tangents dropped into the surface's parameters. For the chamfer that is a circular arc on the flat bevel (the UV tangent lines meet at the middle), so the sheet's open boundary leaves its plane. The truth is the closed prism blended and then cut by its top, the free edges' plane: the round's end is that plane's cut of the quarter cylinder, the chamfer's a straight line.
+- Round r 2: the sheet's area is `4800 - 40.25 + 10 pi + (pi - 2) / 4` = 4791.451325. The pin gives 4791.480456, 0.029 over.
+- Chamfer 2: the truth is `4800 - 40.25 + 2 sqrt 2 * 10.125` = 4788.387806. The pin gives 4788.269974, 0.118 under (the arc's segment).
+- scx ends the blend on that plane's cut (`geom` `EndAt::OpenCut`, `corner::open_cut`) at both truths to 1e-8, and the sheet checks clean (`an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane`). Where the free edges lie on no one plane, scx refuses `OpenOffSection` and the pin builds its interpolated end.
+
+Evidence: a run of the pin's `blend` on that sheet (every upstream fix) and research 88, "bc-ends3 slice 1 as built". Current pin.
 
 ## Fixed in solidcore
 

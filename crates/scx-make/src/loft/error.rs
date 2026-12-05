@@ -293,10 +293,11 @@ pub enum LoftRefusal {
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
     /// A loft to a point whose walls the face-crossing check cannot yet decide where they
-    /// meet at the apex, so not certified: in [`loft_to_point`](super::loft_to_point) more
-    /// than one wall (a section of more than one piece), in
-    /// [`loft_hull_to_point`](super::loft_hull_to_point) a ruled wall beside any other (a
-    /// flat wall's plane holds the cone's apex).
+    /// meet at the apex, so not certified. Kept for
+    /// [`loft_hull_to_point`](super::loft_hull_to_point)'s walls (ruling 12-05). No maker
+    /// returns it today: [`loft_to_point`](super::loft_to_point) and
+    /// [`loft_to_point_tangent`](super::loft_to_point_tangent) build sections of more than
+    /// one piece, their walls proved apart by construction (PF1047).
     ApexUndecided,
     /// A spiral guide not finite, within the resolution of its axis at an end, or not rising
     /// ([`loft_spirals`](super::loft_spirals)).
