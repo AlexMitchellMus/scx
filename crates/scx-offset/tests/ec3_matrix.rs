@@ -302,7 +302,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("tangent boolean intersect", "TRUTH"),
     ("tangent boolean subtract", "TRUTH"),
     ("tangent boolean union", "TRUTH"),
-    ("tangent blend chamfer", "REFUSED Corner"),
+    ("tangent blend chamfer", "REFUSED FaceClosesToPoint"),
     ("tangent shell", "TRUTH"),
     ("tangent offset", "TRUTH"),
     ("tangent sweep", "TRUTH"),
