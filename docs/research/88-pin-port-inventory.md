@@ -24792,6 +24792,63 @@ In `crates/scx-surface/src/procedural/fold/tests.rs`:
 
 No tests were removed.
 
+## brep port slice 17 as built (2026-12-05): a point inside a face, one scan for the Boolean and for callers
+
+The pin's `CalculateAnInternalPoint` (`face::p2::internal_point`) is a public query: kernel `face_internal_point`, and ops `Body::face_internal_point(s)`. scx's scan for a point inside a face lived only inside the Boolean (`classify::inner_uv`), so no caller could ask for one.
+
+**Built** (`scx_brep::inner`).
+- The Boolean's scan moved unchanged into scx-brep: its constants, the loop sampling, and the run search. It is now public as:
+  - `FaceRecord::inner_uv` and `FaceRecord::inner_uvs`;
+  - `Face::inner_uv`;
+  - `Face::inner_point`, the surface at `inner_uv`.
+- The Boolean calls these now: classify, pinch, and imprint_curves. Its copies (`inner_uv`, `inner_uv_of`, `inner_uvs`, `scan_uv`, `scan_each`, `ring_of`, `SAMPLES`) are deleted. One implementation, and the same points as before.
+
+**Differences from the pin.**
+- The pin classifies 20 constant-v and then 20 constant-u lines at `j / 21` of the uv domain, exactly against the trims, and takes the point at 0.45 of the first interval inside.
+- scx scans lines at off-middle fractions of the loops' box and takes the middle of the widest run that the face's boundary test proves inside. It samples the loops finer when no line finds one.
+- Either way the point is inside the face. The point itself may differ.
+
+**Tests** (scx-boolean `corner_ball`). Two come from the pin's tests; the box test is a new scx test.
+- `an_inner_point_of_a_ball_face_with_a_vertex_lies_on_the_ball` (the pin's #19189 case: block joined to a ball). The point and every scan point are on the ball and outside the block.
+- `an_inner_point_of_a_whole_ball_lies_on_it`. The point is on the ball and off both poles.
+- `every_face_of_a_box_has_an_inner_point_away_from_its_edges` (the ops box test). Each point is at least 1e-6 inside its face, and the six points are on six different sides.
+
+**Ledger (38 keys, `face::p2`; every partial row of the file but the two PF90 rows).**
+- Ported at `scx_brep::inner::Face::inner_point`:
+  - `internal_point`
+  - `calculate_an_internal_point_snapshot`
+- Replaced by `FaceRecord::inner_uv`:
+  - both `QueryBrep::classify_uv_line`
+  - `UvLineObjects::set_classify_curves`
+- Replaced by `FaceRecord::inner_uvs`: `points_in_face`.
+- Replaced by `scx_bodyq::shell_side::shell_side`: `points_in_face_drawing`.
+- Not-needed: `rand_dither`.
+- Replaced by `scx_mass::breaks::curve_breaks`: `trim_curve_breaks`. The mass integral breaks each trim at its own knots and at its crossings of the surface's break lines.
+- Replaced by `scx_bodyq::cap::curve_lies_on_face`:
+  - `classify_curve_on_face` and its `_in_place` and `_cached` forms
+  - `classification_init`
+  - `classify_interval_on_face`
+  - both `QueryBrep::classify_curve`
+- Replaced by `scx_boolean::boolean::boolean`: `classify_free_curve_on_face`. The crease trim cuts the round's region away with the Boolean.
+- Replaced by `scx_brep::boundary::Tree::area_sign`. These are the seam shifts of the loop-orientation samples; scx pcurves are continuous across seams.
+  - `check_seam_crossing`
+  - `are_connected`
+  - `review_start_and_stop_on_seam_crv_classifies`
+
+- Replaced by `scx_brep::pcurve::Draft::write_pcurves_fitting`. In the pin these make or pick a face's uv trim curves and move their ends onto the corners. scx writes each pcurve once, exact or fitted with its reach recorded:
+  - `fix_uv_trim_curves_notified`, `find_best_uv_curve`, `keep_trim_covered`, `trim_before`
+  - `edit_uv_end_point`, `edit_end_point`, `spread_end_move`
+  - `notify_around_edit`, `notified_end_point_edit`
+  - `uv_trim_curve_holder`, `held_curve`, `held_curve_mut`, `RescueSurfaceOwner::restore`
+  - Their callers in `face::p3`, `edgeuse::p3` and the blend were already replaced the same way. The surface-measured end move stays `PF90` (`surface_stop`, `edgeuse_surface_copy`).
+- Replaced by `Draft::write_pcurves`: `remove_suspect_split_at_seam_uv_trim_curves`. scx pcurves are continuous across a seam.
+- Replaced by `scx_bodyq::project::project_curve_onto_body`. It cuts a curve's image at its certified boundary crossings, or by its sampled trim.
+  - `create_curves_by_trimming`, its `_snapshot` form, and `curves_by_trimming`
+- Replaced by `scx_brep::record::EdgeShape`: `create_curves_from_face`. An edge holds its own curve.
+
+The ops rows `measure::Body::face_internal_point(s)` belong to area ops. They can now target `Face::inner_point`.
+
+No tests were removed.
 ## blend-solver port slice 5 as built
 
 **Scope.** Row `BL36d`, the concave crease, and row `PF1058`. The concave crease is the pin's WR-631 finite wall: `create_cliff_roll_over_side_fg`, `Recovery::segments` and `rails_fit_their_faces_with_crossings_with_ops` were each left partial for it at slice 1.
