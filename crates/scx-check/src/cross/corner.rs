@@ -55,6 +55,25 @@
 //! of `V`; a point at least `inner` from `V` is seen from `V` within `asin(e / inner)` of
 //! its direction from its apex, so every set is widened by that angle.
 //!
+//! **A shared edge decides its own band** (#21215 shelled 2, ruled 12-06). Where the two
+//! faces share an edge `E` from `V`, one face's out edge and the other's in edge (opposite
+//! senses, as a manifold edge is used), both are graphs over the plane in the ball with
+//! their normals the same way along `n`, and their sectors share no bin outside `E`'s cone,
+//! then every point of both faces in the ball lies over the band between the two faces'
+//! trims of `E`. Each face's domain over the plane ends at its own trim of `E`: within the
+//! ball no other edge of it comes near, so it lies on its own side of that trim, the left of
+//! its loop, and the two loops run `E` opposite ways, so the sides are opposite. Two domains
+//! on opposite sides of two curves meet only between the curves, and each trim lies within
+//! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened): a point
+//! of both faces off that band would have to lie over both domains, which do not meet there.
+//! A point over the band is within `2 acc` of `E`'s projection in the plane, so within
+//! `acc + 2 acc g` of `E` in space, `g` the larger slope bound `sqrt(1 + |grad h|^2)`; `E`
+//! bounds both faces, so it scores at most that, plus the vertex's edge-end gap. Then the
+//! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
+//! common point past the inner disc, and the ball's bound is the larger of the inner disc's
+//! and the band's; past the allowance, or with the sectors meeting outside `E`'s cone (the
+//! faces folded onto one side, or crossing beside `E`), the verdict is as without it.
+//!
 //! **Verdict.** Where the cone shares no bin with both sectors, no point of both faces lies
 //! in the ball past the inner disc: every true crossing point of a piece within the ball
 //! scores at most the inner bound. Where it does and the normals are not proved apart, the
@@ -62,7 +81,7 @@
 //! ([`Why::TangentCorner`](crate::Why::TangentCorner)). Otherwise nothing is proved and the
 //! search goes on as without the ball.
 
-use scx_brep::{Brep, EdgeShape, Face, UseGeom, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -162,6 +181,16 @@ impl Dirs {
             .any(|((x, y), z)| *x && *y && *z)
     }
 
+    /// Whether all three share a bin that `skip` does not hold.
+    fn meets_outside(&self, a: &Self, b: &Self, skip: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(&a.0)
+            .zip(&b.0)
+            .zip(&skip.0)
+            .any(|(((x, y), z), w)| *x && *y && *z && !*w)
+    }
+
     fn is_empty(&self) -> bool {
         !self.0.iter().any(|x| *x)
     }
@@ -228,6 +257,8 @@ fn cos_sin(t0: f64, t1: f64) -> (Ivl, Ivl) {
 struct Passage {
     foot: Point2,
     edges: [(Vec3<Ivl>, f64); 2],
+    /// The out edge's id, then the in edge's.
+    ids: [EdgeId; 2],
 }
 
 /// The parameter run of `curve` over `over` from its end at `t_v` that lies within `r` of
@@ -292,6 +323,7 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                 return None;
             }
             let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
+            let ids = [w.edge().id(), u.edge().id()];
             let mut foot = None;
             for (k, x) in [w, u].into_iter().enumerate() {
                 let e = x.edge();
@@ -320,10 +352,36 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                     *slot = (d, end);
                 }
             }
-            found = Some(Passage { foot: foot?, edges });
+            found = Some(Passage {
+                foot: foot?,
+                edges,
+                ids,
+            });
         }
     }
     found
+}
+
+/// The shared edge of the band (module doc): `E` and its cone in the plane, where the faces share an edge `E` from the vertex, one's out edge and the other's in edge,
+/// both turn the same way about `n` (`ccw`), and their sectors share no bin outside `E`'s
+/// cone; `None` otherwise.
+fn shared_edge(
+    [pa, pb]: [&Passage; 2],
+    ccw: [bool; 2],
+    [e1, e2]: [Vec3<Ivl>; 2],
+    [sa, sb]: [&Dirs; 2],
+) -> Option<(EdgeId, Dirs)> {
+    if ccw[0] != ccw[1] {
+        return None;
+    }
+    let k = (0..2).find(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(1 - k))?;
+    let id = *pa.ids.get(k)?;
+    let mut own = Dirs::none();
+    for d in [pa.edges.get(k)?.0, pb.edges.get(1 - k)?.0] {
+        let (from, len) = cone(d.dot(e1), d.dot(e2))?;
+        own.arc(from, len);
+    }
+    (!sa.meets_outside(sb, sb, &own)).then_some((id, own))
 }
 
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
@@ -411,6 +469,7 @@ pub(super) fn local(
     let mut ccw = [true; 2];
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
+    let mut slope = 1.0_f64;
     for (k, (s, foot)) in [(sa, feet[0]), (sb, feet[1])].into_iter().enumerate() {
         let reach_k = r + (s.point(foot) - v).length();
         let Some(h) = general::height_hessian(s, foot, reach_k, [e1, e2, n]) else {
@@ -434,6 +493,7 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+        slope = slope.max(steep);
         if let (Some(c), Some(g), Some(l)) = (ccw.get_mut(k), grads.get_mut(k), lifts.get_mut(k)) {
             *c = up;
             *g = (gx, gy);
@@ -527,6 +587,23 @@ pub(super) fn local(
         sec_a.widened(smear),
         sec_b.widened(smear),
     );
+    // A shared edge decides the band beside it (module doc).
+    // `E`'s recorded tolerance as the body gives it: none recorded is an exact edge.
+    if let Some((id, own)) = shared_edge([&pa, &pb], ccw, [ie1, ie2], [&sec_a, &sec_b])
+        && let Some(band) = body
+            .edge(id)
+            .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+            .filter(|b| b.is_finite())
+    {
+        let bound = in_bound.max((band * (1.0 + 2.0 * slope) + gap) * (1.0 + 16.0 * f64::EPSILON));
+        if bound <= allowed && !ca.meets_outside(&sa_, &sb_, &own.widened(smear)) {
+            return Local::Ball {
+                at: v,
+                r,
+                inner: bound,
+            };
+        }
+    }
     if cone_dirs.is_empty() || !ca.meets(&sa_, &sb_) {
         Local::Ball {
             at: v,
@@ -568,6 +645,7 @@ mod tests {
         let p = Passage {
             foot: Point2::new(0.0, 0.0),
             edges: [(x, 0.0), (y, 0.0)],
+            ids: [EdgeId::from_raw(0), EdgeId::from_raw(1)],
         };
         let Some(ccw) = sector(&p, true, [x, y]) else {
             panic!("the cones are apart")
@@ -597,10 +675,12 @@ mod tests {
 
     /// The four quads of a block's split face meet at its middle vertex: two that touch
     /// only there lie in opposite quarters, so the geometry proves a ball there (the
-    /// apex case, faces meeting at a vertex alone); two that share an edge from it meet
-    /// along that edge, and coplanar they are tangent there, so nothing is separated.
+    /// apex case, faces meeting at a vertex alone); two that share an edge from it are
+    /// coplanar, tangent all along it, so the cone holds every direction, but they lie on
+    /// opposite sides of the edge and it decides its band (12-06): a ball too, its bound the
+    /// exact edge's (the vertex's gap, zero here, and the inner disc's).
     #[test]
-    fn quads_meeting_only_at_a_vertex_get_a_ball_and_quads_sharing_an_edge_do_not() {
+    fn quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball() {
         use scx_brep::Document;
         use scx_testkit::bodies::{Kind, generate};
         use std::collections::BTreeSet;
@@ -613,9 +693,7 @@ mod tests {
             scx_surface::Surface::Plane(p) => Some(p.normal(Point2::new(0.0, 0.0)).as_vec()),
             _ => None,
         };
-        let edges = |f: Face<'_>| -> BTreeSet<scx_brep::EdgeId> {
-            f.uses().map(|u| u.edge().id()).collect()
-        };
+        let edges = |f: Face<'_>| -> BTreeSet<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
         // A face's middle vertex: four faces use it, all of one plane's normal.
         let found = body.vertices().find_map(|v| {
             let at: Vec<Face<'_>> = body
@@ -642,24 +720,67 @@ mod tests {
             panic!("four quads")
         };
         let mut balls = 0;
-        let mut tangent = 0;
+        let mut by_edge = 0;
         for &q in quads.iter().skip(1) {
             let shares_edge = !edges(q0).is_disjoint(&edges(q));
             match ask(q0, q) {
                 Local::Ball { inner, .. } => {
-                    assert!(!shares_edge, "a ball for quads sharing an edge");
                     assert!(inner <= 1e-5, "{inner:e}");
-                    balls += 1;
+                    if shares_edge {
+                        by_edge += 1;
+                    } else {
+                        balls += 1;
+                    }
                 }
-                Local::Tangent { vertex, .. } => {
-                    assert!(shares_edge, "the opposite quad is not separated");
-                    assert_eq!(vertex, middle);
-                    tangent += 1;
-                }
+                Local::Tangent { .. } => panic!("quad {:?} not separated", q.id()),
                 Local::Open => panic!("nothing proved for quad {:?}", q.id()),
             }
         }
-        assert_eq!((balls, tangent), (1, 2));
+        assert_eq!((balls, by_edge), (1, 2));
+    }
+
+    /// A shared edge decides its band only where the two faces lie on opposite sides of it:
+    /// `A` from the shared edge `E` (along +x) round to +y, `B` from -y round to `E`. `B`
+    /// folded onto `A`'s side (its sector reaching into the first quadrant), so that the
+    /// faces may cross just beside `E`, keeps the cone's verdict; so do faces turning
+    /// opposite ways about the plane's normal, or an edge used the same way by both.
+    #[test]
+    fn a_shared_edge_decides_only_faces_on_opposite_sides_of_it() {
+        let d = |x: f64, y: f64| iv(Vec3::new(x, y, 0.0));
+        let (ex, ey) = (d(1.0, 0.0), d(0.0, 1.0));
+        let e = EdgeId::from_raw(7);
+        let pass = |out: (Vec3<Ivl>, EdgeId), inn: (Vec3<Ivl>, EdgeId)| Passage {
+            foot: Point2::new(0.0, 0.0),
+            edges: [(out.0, 0.0), (inn.0, 0.0)],
+            ids: [out.1, inn.1],
+        };
+        let a = pass((ex, e), (ey, EdgeId::from_raw(1)));
+        let b = pass((d(0.0, -1.0), EdgeId::from_raw(2)), (ex, e));
+        let secs = |p: &Passage| sector(p, true, [ex, ey]);
+        let (Some(sa), Some(sb)) = (secs(&a), secs(&b)) else {
+            panic!("the cones are apart")
+        };
+        let Some((id, own)) = shared_edge([&a, &b], [true; 2], [ex, ey], [&sa, &sb]) else {
+            panic!("opposite sides of E")
+        };
+        assert_eq!(id, e);
+        assert_eq!(own.0.get(Dirs::bin(0.0)).copied(), Some(true));
+        assert_eq!(own.0.get(Dirs::bin(45.0 * DEG)).copied(), Some(false));
+        // Folded: B from a direction in A's quadrant round to E, the faces overlapping
+        // beside it.
+        let folded = pass((d(1.0, 0.05), EdgeId::from_raw(2)), (ex, e));
+        let Some(sf) = sector(&folded, false, [ex, ey]) else {
+            panic!("the cones are apart")
+        };
+        assert!(shared_edge([&a, &folded], [true, false], [ex, ey], [&sa, &sf]).is_none());
+        assert!(shared_edge([&a, &folded], [true; 2], [ex, ey], [&sa, &sf]).is_none());
+        // Opposite turns about n, and E run the same way by both.
+        assert!(shared_edge([&a, &b], [true, false], [ex, ey], [&sa, &sb]).is_none());
+        let same = pass((ex, e), (d(0.0, -1.0), EdgeId::from_raw(2)));
+        let Some(ss) = sector(&same, false, [ex, ey]) else {
+            panic!("the cones are apart")
+        };
+        assert!(shared_edge([&a, &same], [true; 2], [ex, ey], [&sa, &ss]).is_none());
     }
 
     /// The cosine and sine over a bin hold every value inside it, an extremum included.
