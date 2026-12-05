@@ -32704,6 +32704,7 @@ The planar half of the pin's asked-setback refusal in `make_setback_topology`
   - The 4c-4 test now matches the new variant. No tests removed.
 
 **Sampled.** None. **Solidcore bugs.** None recorded.
+
 ## offset-loops port slice 7 as built (2026-12-05): reach R6 vertices, certified corners of the kept net
 
 Fourth slice of the reach plan, after slices 5 and 6. Ruling (a) holds: the kept face is always a NURBS net.
@@ -32939,3 +32940,48 @@ Each checks the lift to 1e-12 of the size at 101 parameters.
 - `writing_a_cone_as_its_form_keeps_the_nurbs_surface`.
 
 sampled: none. solidcore bugs: none.
+
+## blend-setback port slice 4c-6 as built (12-05): a curved corner's round jets on any spine, and its feet on cones
+
+The pin's `round_jets`, ported in full.
+
+- **Any spine.** `fill::ball_jets` gives a round's jets at its end section, to order 2, for
+  any path of its ball. It replaces 4c-2b's closed forms, which covered only a line or a
+  circle that the faces are symmetric about. Those spines refused `SpineNotSymmetric`; that
+  refusal is gone.
+  - The section is the ball's arc between the faces' distance fields. Each face's distance
+    is constant along the path.
+  - The centre runs along `sigma g0 x g1`, using the distances' gradients `g`, Hessians and
+    third derivatives (`corner::curved::{gradient, hessian_times, hessian_turn}`).
+  - The feet, the arc's middle point and its weight are differentiated by the product and
+    quotient rules. They are then taken by the rails' mean arc length.
+  - It is exact and needs no sampling. The pin reads the round's NURBS here instead.
+  - On the line and circle spines the result is the old closed form: the earlier test,
+    renamed, still holds to 1e-12.
+- **The one refusal left.** `CurvedFillWhy::NoBallPath`: the faces' normals are parallel at
+  the centre, or the centre lies on an axis or a centre.
+- **Feet on cones.** `corner::curved` `end_at` now takes the feet, the path and the rails
+  from the gradient of the faces' distances. It used to take them from the implicit form's
+  normal.
+  - On a cone, off its surface, that normal is not the distance's gradient (the levels of
+    the implicit form are not its offsets). So the feet missed the cone by about
+    `r (1 - cos a)`, with `a ~ r k / (R sqrt(1 + k^2))`.
+  - The pin's `Face::distance` normal field was right. scx was wrong here and the pin was
+    not.
+  - The cause is scx's own bug, not the pin's (so it is recorded here, not in docs/12). It
+    came in with blend-setback slice 2's `end_at`, which took the implicit form's normal
+    to be the distance's gradient. On a cone the two agree only on the surface.
+  - Planes, cylinders and spheres are unchanged.
+- **Tests.**
+  - `corner::curved::tests::a_round_s_feet_on_a_cone_lie_on_it`: a plane over a cone
+    about z with radius `5 + z/2`, the round along their circle set back 1. The feet lie
+    on both faces to 1e-9. This test fails on main, where the cone foot misses by about
+    7e-4 (computed by hand for the old normal).
+  - The gradient, `H a` and its turn match central differences on every face kind.
+  - Beside a plane and a tilted cone, where the path is no line or circle, the ball's jets
+    are the arcs' derivatives along the path by a quadratic through neighbouring centres.
+    Toward the other way, the first derivatives turn and the second do not.
+  - The cylinder corner's jets still follow its rails.
+  - No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None. The cone feet were scx's own error.
