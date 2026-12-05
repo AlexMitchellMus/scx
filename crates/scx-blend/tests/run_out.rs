@@ -460,9 +460,12 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
 /// torus's edge on the wall lies in the cap's plane, and the spoke is that edge's piece (the
 /// pin's `side_edge_in_cap`). At `c = 0` the top End's next edge, the torus's circle on the
 /// top, leaves along the cap's plane and bends off it (`lean` zero, its second derivative
-/// leaning): the spoke is the plane's spiric section as for a lean (row `PF1131`). At
-/// `c = 0` the rounds build to the pin's volumes (row `PF1136`): the cap plane's cut of the
-/// net bulges past where the rails leave, so the net is grown to the run's traced spans.
+/// leaning): the spoke is the plane's spiric section as for a lean (row `PF1131`). The
+/// rounds build to the pin's volumes at every `c` (row `PF1136`): the cap plane's cut of
+/// the net bulges past where the rails leave, so the net runs on over the run's traced spans
+/// (row `PF1087`). The volumes are read to 1e-11: at 1e-12 the mass integrator's step
+/// control does not settle on the trimmed torus face at `c > 0` (`StepControl`), a
+/// limit of the integrator, not of the body.
 #[test]
 fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
     for c in [0.0, 1.0, 3.0] {
@@ -518,18 +521,37 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
             seen += 1;
         }
         assert_eq!(seen, 2, "c {c}");
-        if c == 0.0 {
-            // the pin's volumes
-            for (r, want) in [(1.0, 1756.046429831446), (0.5, 1756.835573258348)] {
-                let asks = [BlendAsk {
-                    edges: vec![front.unwrap().id()],
-                    size: Size::Radius(mm(r)),
-                    section: Section::Circle,
-                }];
-                let out = run(&rounded, &asks).unwrap().done.body;
-                let got = vol(&out);
-                assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
-            }
+        // the pin's volumes
+        let pin = match c {
+            0.0 => [1756.046429831446, 1756.835573258348],
+            1.0 => [1557.958155047649, 1558.891705886627],
+            _ => [1165.748785233005, 1167.119156179866],
+        };
+        for (r, want) in [1.0, 0.5].into_iter().zip(pin) {
+            let asks = [BlendAsk {
+                edges: vec![front.unwrap().id()],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let out = run(&rounded, &asks).unwrap().done.body;
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "c {c} r {r}: {report:?}");
+            let got = volume(
+                &out,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "c {c} r {r}: {got} vs {want}"
+            );
         }
     }
 }
