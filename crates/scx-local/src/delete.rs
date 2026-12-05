@@ -1182,7 +1182,7 @@ fn patch_meets(
                         .is_some_and(|e| gaps.iter().any(|g| !e.are_disjoint(g, 0.0)))
             });
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
-            if on_in_hull || (wide && both) {
+            if on_in_hull || (wide && both) || ball_meets(body, f, c, gaps, tol)? {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
             // Wholly on the material side: every corner of the box (the farthest point of a
@@ -1222,6 +1222,64 @@ fn patch_meets(
         }
     }
     Ok(None)
+}
+
+/// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that
+/// touches or crosses carrier `c` where the heal reaches: its closed-form distance to the
+/// carrier's surface within `tol`, and its point nearest that surface in a gap box. Its
+/// vertices (the poles) need not be on the carrier, so the vertex certificates miss a touch
+/// inside the face (the pin refuses a point contact, `ValidatePatch`, #20656). A plane's,
+/// cylinder's or sphere's distance from the ball's centre `d`, with `rho` the centre's distance
+/// from the axis or centre (none for a plane) and `big` the carrier's radius, gives the gap
+/// `max(|d| - r, r - rho - big)`.
+fn ball_meets(
+    body: &Brep,
+    f: FaceId,
+    c: &Carrier,
+    gaps: &[Extent3d],
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Sphere(ball) = face.surface() else {
+        return Ok(false);
+    };
+    let whole = face.uses().all(|u| {
+        matches!(u.edge().shape(), EdgeShape::Collapsed) || u.edge().fins().all(|x| x.face == f)
+    });
+    if !whole {
+        return Ok(false);
+    }
+    let (o, r) = (ball.frame().origin(), ball.radius().mm());
+    let Some(d) = c.dist(o) else {
+        return Ok(false);
+    };
+    // The unit direction in which the carrier's distance grows at the centre, and the
+    // centre's distance from its axis or centre with the carrier's radius.
+    let (up, inner) = match &c.surface {
+        Surface::Plane(s) => (*s.frame().z(), None),
+        Surface::Cylinder(s) => {
+            let z = *s.frame().z();
+            let q = o - s.frame().origin();
+            let radial = q - z * q.dot(z);
+            (radial, Some((radial.length(), s.radius().mm())))
+        }
+        Surface::Sphere(s) => {
+            let q = o - s.frame().origin();
+            (q, Some((q.length(), s.radius().mm())))
+        }
+        _ => return Ok(false),
+    };
+    let near = d.abs() - r;
+    let gap = inner.map_or(near, |(rho, big)| near.max(r - rho - big));
+    if gap > tol {
+        return Ok(false);
+    }
+    // A centre on the axis or at the centre has no nearest point; no certificate then.
+    let Some(up) = up.normalized() else {
+        return Ok(false);
+    };
+    let foot = if d > 0.0 { o - up * r } else { o + up * r };
+    Ok(gaps.iter().any(|g| g.contains_point(foot, tol)))
 }
 
 /// A box holding deleted face `g`: its stored box, met, on a NURBS surface, with the box of
