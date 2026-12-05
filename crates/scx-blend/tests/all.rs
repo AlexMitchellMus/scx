@@ -44,6 +44,7 @@ mod ellipse_rim;
 mod end;
 mod end_rail_rollover;
 mod end_section;
+mod extrusion_round;
 mod far_crown;
 mod fin_top_round;
 mod foot_past_top;

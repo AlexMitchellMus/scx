@@ -57,7 +57,8 @@ pub use close::TangentClose;
 pub use exact::{ExactRound, Still, linear};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use net::{
-    BlendNet, NetError, NetFit, NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
+    BlendNet, ExtrusionRound, NetError, NetFit, NetParts, PartsCause, SpanBound, SpanClaim,
+    SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{

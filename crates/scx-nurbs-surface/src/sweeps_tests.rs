@@ -7,7 +7,9 @@ use scx_num::fmath;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use crate::sweeps::SweepError;
-use crate::{Boundary, NurbsSurface};
+use scx_num::vector3d::Vec3;
+
+use crate::{Boundary, Net, NurbsSurface};
 
 const AT: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -173,4 +175,53 @@ fn the_derivative_strip_is_the_curve_and_the_field() {
         NurbsSurface::derivative_strip(&cur, &other, Boundary::UMin).unwrap_err(),
         SweepError::FieldKnots
     );
+}
+
+/// A degree-1 by degree-1 surface on the net `rows x cols` of `points`, rational with
+/// `weights`.
+fn net(rows: usize, points: Vec<[f64; 3]>, weights: Option<Vec<f64>>) -> NurbsSurface<3> {
+    let cols = points.len() / rows;
+    let knots = |n: usize| {
+        let mut k = vec![0.0];
+        k.extend((0..n).map(|i| i as f64));
+        k.push((n - 1) as f64);
+        KnotVector::new(1, k).unwrap()
+    };
+    let weights = weights.map(|w| Net::new(rows, cols, w).unwrap());
+    NurbsSurface::new(
+        knots(rows),
+        knots(cols),
+        Net::new(rows, cols, points).unwrap(),
+        weights,
+    )
+    .unwrap()
+}
+
+/// A net swept by one translation names its direction, across rows or columns and with
+/// equal paired weights; a pair off the translation by an ulp, unequal paired weights,
+/// or a net swept in neither direction names none.
+#[test]
+fn a_net_swept_by_one_translation_names_its_axis() {
+    let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
+    let up = |p: [f64; 3]| [p[0], p[1], p[2] + 3.0];
+    let rows: Vec<[f64; 3]> = base
+        .iter()
+        .copied()
+        .chain(base.iter().map(|&p| up(p)))
+        .collect();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    assert_eq!(net(2, rows.clone(), None).extrusion_axis(), Some(z));
+    let cols: Vec<[f64; 3]> = base.iter().flat_map(|&p| [p, up(p)]).collect();
+    assert_eq!(net(3, cols, None).extrusion_axis(), Some(z));
+    let w = vec![1.0, 0.5, 1.0, 1.0, 0.5, 1.0];
+    assert_eq!(net(2, rows.clone(), Some(w)).extrusion_axis(), Some(z));
+    let mut off = rows.clone();
+    off[4][2] = f64::from_bits(off[4][2].to_bits() + 1);
+    assert_eq!(net(2, off, None).extrusion_axis(), None);
+    let unequal = vec![1.0, 0.5, 1.0, 1.0, 0.7, 1.0];
+    assert_eq!(net(2, rows, Some(unequal)).extrusion_axis(), None);
+    let bent: Vec<[f64; 3]> = (0_u8..9)
+        .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
+        .collect();
+    assert_eq!(net(3, bent, None).extrusion_axis(), None);
 }
