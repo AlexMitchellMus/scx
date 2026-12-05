@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
+- [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -228,6 +229,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 312773.035762, short by 0.0277, or 7.0e-4 of what the round adds. The body passes its own check.
 - scx: 312773.063434, within 2e-8 of the truth.
 - Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_pipe_with_a_chord_rounded_branch_shells_inward`; research 88, "PF742 as built".
+- Seen: current pin.
+
+### `equal-radius-round-end-groin`
+
+**A round run on into a round of its own radius meets it in a sharp groin, not the corner ball.**
+
+- Input: a block 36 by 16 by 20 with a notch along y through its bottom (x 0 to 16, 6 high, top corners rounded 2.5); the notch's outline rounded 1 on the front and back faces, then its two straight bottom edges rounded 1 (#22150's `bottom_notch_edges_fillet_at_matching_radius_between_outline_fillets`).
+- Truth: over each outline round's end arc on the bottom face the ball's centre is fixed on that round's axis (its offset collapses there), so the round is that ball, tangent to the straight round and to the outline round. In each of the four unit corner cubes it leaves an eighth of the ball, `pi/6`. Taken by the second rounds: `28 (1 - pi/4) + pi/3` = 7.056048, a closed form.
+- solidcore: 6.483777411997 taken, the closed form of the straight rounds' cylinders run on to the front and back faces and crossing the outline rounds' cylinders, `24 (1 - pi/4) + 4/3`: each corner keeps the two cylinders' common part, `2/3`, with a sharp groin. The body passes its own check; the pin's test asks only that material is taken.
+- scx: the same as solidcore, 6.483777411795 (parity, row PF1094 for the ball).
+- Evidence: `crates/scx-blend/tests/notch_equal_rounds.rs`; research 88, "blend-feet port slice 26 as built".
 - Seen: current pin.
 
 ### `thin-step-shell-cavity-too-big`

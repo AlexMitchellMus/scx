@@ -24,7 +24,9 @@
 //! 3. At the first point meeting, each continuation is cut there (its zone range); with no
 //!    point meeting (an overlap only) they stay as continued. The new end is, by `fix`,
 //!    this curve's end ([`GapFix::ToThis`]), the other's ([`GapFix::ToOther`]), or the
-//!    midpoint of the two cut ends ([`GapFix::Both`]).
+//!    midpoint of the two cut ends ([`GapFix::Both`]). Closed on an overlap the meetings
+//!    found by samples and did not prove, the result carries their owed proof
+//!    ([`Owed::MeetingOverlapSampled`], row PF1082): the pin's solver claims nothing more.
 //! 4. The end control point of each curve that moves becomes the new end, weight `1`.
 //!
 //! Deviations from the pin:
@@ -37,6 +39,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::EFF_ZERO;
@@ -72,6 +75,11 @@ pub enum GapClosed {
         curves: Box<[NurbsCurve<3>; 2]>,
         /// The common end.
         end: [f64; 3],
+        /// The missing proof when the gap was closed on an overlap that [`Curve::meetings`]
+        /// found by samples and did not prove (its [`Meetings::owed`](crate::Meetings)):
+        /// `None` at a point meeting or a proved overlap. A caller that records the curves
+        /// records them Sampled with it.
+        owed: Option<Owed>,
     },
 }
 
@@ -125,6 +133,8 @@ pub fn close_gap(
         return Ok(GapClosed::Apart);
     }
     let (mut r0, mut r1) = (over0, over1);
+    // an overlap only: the curves stay as continued, which is as sure as the overlap is
+    let mut owed = meetings.owed;
     if let Some(&Meeting::Point { t: [t0, t1], .. }) = meetings
         .meets
         .iter()
@@ -132,6 +142,7 @@ pub fn close_gap(
     {
         r0 = a_ext.zone_range(kept(over0, t0, start0)?, ZONE_DEFAULT)?;
         r1 = b_ext.zone_range(kept(over1, t1, start1)?, ZONE_DEFAULT)?;
+        owed = None;
     }
     let p0 = a_ext.point(end_of(r0, start0), Approach::Above)?;
     let p1 = b_ext.point(end_of(r1, start1), Approach::Above)?;
@@ -159,6 +170,7 @@ pub fn close_gap(
     Ok(GapClosed::Closed {
         curves: Box::new([with_end(a, start0, end)?, with_end(b, start1, end)?]),
         end,
+        owed,
     })
 }
 
