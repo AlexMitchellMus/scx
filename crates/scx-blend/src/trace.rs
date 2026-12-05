@@ -3240,12 +3240,22 @@ impl<'a> Tracer<'a> {
     /// pin's sampled trace (`blend::fillet_solver`) takes tens. Such a trace is the pin's
     /// (row `BB1b`, [`Owed::TraceContraction`]).
     ///
+    /// So is one whose first knot's contraction step, taken [`MAX_SPANS`] times, falls short
+    /// of the longer leg from the knot to the edge's ends (row `PF1077`): the march could not
+    /// reach the end under its own cap, and would stop with [`TraceError::Stalled`]. A
+    /// cylinder's rim rounded just short of its radius is one (a spindle torus, traced): its
+    /// rail on the cap circles the axis at `R - r`, and the step shrinks with that distance
+    /// (3e-6 at 1e-3), where its own shape asks only about a hundred times more.
+    ///
     /// [`own_step`]: Tracer::own_step
     fn contracted(&self, k0: &RailKnot) -> bool {
         let own = self
             .own_step(k0)
             .min((self.edge_t[1] - self.edge_t[0]).abs());
-        !self.sampled() && CONTRACTED * CONTRACTION / k0.row_rate() < own
+        let step = CONTRACTION / k0.row_rate();
+        let [a, b] = self.edge_t;
+        let leg = (k0.t() - a).abs().max((b - k0.t()).abs());
+        !self.sampled() && (CONTRACTED * step < own || step * (MAX_SPANS as f64) < leg)
     }
 
     fn station_at(
