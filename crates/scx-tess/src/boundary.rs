@@ -777,4 +777,57 @@ mod tests {
         // Pinched at the loop's own next corner, nothing turns.
         assert!(!inside_out(&ring(2.0, 0.1), 0, 2, 0.05));
     }
+
+    /// The pin's `terminal_touch_keeps_a_strictly_interior_near_end_node`: another loop's node
+    /// on a chord, 2^-20 of the way along from its start, is the one put in, at that fraction,
+    /// whichever way the face runs the loops; within no chord at all, as it is on the chord.
+    #[test]
+    fn a_node_on_a_chord_near_its_end_is_put_in_strictly_inside() {
+        use scx_brep::EdgeId;
+        use scx_num::vector3d::Vec3;
+
+        use crate::mesh::EdgePolyline;
+
+        // 2^-20.
+        let f = 1.0 / 1_048_576.0;
+        let at = [(0.0, 0.0), (1.0, 0.0), (1.0, -1.0), (0.0, -1.0)]
+            .into_iter()
+            .chain([(f, 0.0), (f, 1.0), (-1.0, 1.0), (-1.0, 0.0)])
+            .map(|(x, y)| Point2::new(x, y))
+            .collect::<Vec<_>>();
+        let wire = Mesh {
+            positions: at.iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect(),
+            edges: vec![EdgePolyline {
+                edge: EdgeId::from_raw(0),
+                points: vec![0, 1],
+                chord: Length::from_mm(0.0),
+            }],
+            ..Mesh::default()
+        };
+        let line =
+            Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        for (sense, order) in [
+            (Sense::Forward, [[0, 1, 2, 3], [4, 5, 6, 7]]),
+            (Sense::Reversed, [[1, 0, 3, 2], [5, 4, 7, 6]]),
+        ] {
+            let rings: Vec<Ring> = order
+                .iter()
+                .map(|r| r.iter().map(|&i| (i, at[i as usize])).collect())
+                .collect();
+            let side = Side {
+                line: 0,
+                segment: 0,
+                ends: [0, 1],
+                uv: [at[0], at[1]],
+                sense,
+                curve: &line,
+                over: [0.0, 1.0],
+                ring: 0,
+                from: 0,
+            };
+            let cut = pinch(&side, &rings, &wire, 0.0).unwrap();
+            assert_eq!((cut.line, cut.segment, cut.at), (0, 0, f));
+            assert_eq!(cut.vertex.map(|v| v.0), Some(4));
+        }
+    }
 }

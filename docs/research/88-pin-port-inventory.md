@@ -25914,3 +25914,32 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+## bodyq port slice 11 as built (2026-12-05): coaxial overlap (PF97) and touching edges on planar faces (snap_touches)
+
+- **Coaxial overlap.** `scx_bodyq::measure::coaxial_overlap` takes two stretches of axis (`AxisSpan`: origin, direction, parameter span). It gives the length they share when they lie on one line, whichever way each runs. It gives 0 when the directions turn past `turn_tol`, when an origin is off the other axis by more than `dist_tol`, or when the stretches do not meet (the pin's `edge_turn::coaxial_overlap` and the ops forwarder, #24278).
+  - It refuses bad tolerances (`Tolerance`), non-finite input (`NotFinite`), and a zero or non-finite direction (`NoDirection`). The pin reads a zero direction as no overlap.
+  - `cone_radius` is not needed: it is `Cone::slope` times the distance from the apex.
+- **Touching edges.** scx-tess's planar mend (`boundary`) cut two edges' segments where their chords cross. It did so only where the curves are proved apart, and refused the face (`Crossing`) where they meet.
+  - Where they meet (a common point found within the zone, or not proved apart), the boundary node nearest the crossing chord goes into that chord's edge (the pin's `snap_touches`, `touch`, `edges::snap`). The node must be within the spec's chord of the chord, strictly between its ends, and not already on that edge's polyline.
+  - Both edges then share the point, and the boundary passes it twice (a pinch).
+  - A node whose pinch would leave part of its loop wound against the loop by more than the chord (twice its area over its length, the pin's `inside_out`) is not put in. Edges that cross at an angle stay refused (`edges_that_cross_stay_refused` unchanged).
+  - The node's distance from the curve is added to the polyline's chord, as for a vertex put in. `face::cut_edges` keeps one mesh index for a node of another polyline put into a segment.
+- **Not mended.** A pinch carried along an upright edge, where the touch is extruded, is refused as `Crack`. This is a notch's corner within the resolution of the round wall: the wall's triangles run along the notch's edge, a side of three faces. The pin meshes it with four triangles on that side.
+  - Curved faces are not mended, as before (the pin's `untangle` and `crossing_parameters` work in any face's (u, v)). The ledger rows stay partial.
+- **Replaced.** `split_thin_loops`: scx samples every curved edge to at least two segments, and a closed one to three. No loop of edges is then a boundary of no area (`a_lens_between_two_short_arcs_keeps_an_area_or_is_refused`).
+- **Cost** (instructions, scx-tess tests, the two changed tests left out):
+  - `mend` 1.981G -> 1.979G;
+  - `plan` 1.810G -> 1.801G;
+  - `truth` 12.16G -> 12.13G.
+- **Tests.**
+  - Added:
+    - scx-bodyq `tests/measure.rs`: `stretches_of_one_line_overlap_whatever_the_direction_sign` and `apart_off_axis_or_tilted_is_nothing`;
+    - scx-tess `boundary`: `a_pinch_that_turns_a_part_inside_out_past_the_chord_is_not_made` (the pin's `inside_out`), and `a_node_on_a_chord_near_its_end_is_put_in_strictly_inside` (the pin's `terminal_touch_keeps_a_strictly_interior_near_end_node`, either way round). Each side's place in its loop is also checked in `a_crossing_of_edges_is_told_from_one_of_chords`.
+  - Changed on purpose:
+    - `a_vertex_within_the_resolution_of_an_edge_it_runs_back_along_is_put_in` now also puts in a vertex 1.05 and 10 times the resolution past the edge, where it was refused, and refuses one 1.5 and 4 chords past it.
+    - `the_resolution_parts_edges_mended_from_edges_refused` now names the refusal nearer than the resolution as the `Crack` at the notch's upright edge, where it was the cap's `Crossing`.
+  - The pin has no test that drives `snap_touches` through a face to a mesh (`coord` test gaps).
+- **Ledger.** `touch`, `inside_out` and `edges::snap` are ported. `snap_touches`, `crossing_parameters` and `edges::insert_crossings` are partial (planar faces). `split_thin_loops` is replaced. `edge_turn::coaxial_overlap` and `measure::coaxial_overlap` are ported; `cone_radius` (both) is not needed.
+
+Sampled: none. Solidcore bugs: none.
