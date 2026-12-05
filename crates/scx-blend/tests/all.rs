@@ -10,6 +10,7 @@ mod basin_walls;
 mod bend_ends;
 mod boss_round_fit;
 mod boss_seam;
+mod bspline_ball;
 mod cap_at_cliff;
 mod cap_on_end_face;
 mod carried;

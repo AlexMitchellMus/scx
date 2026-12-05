@@ -8,6 +8,7 @@
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -19,10 +20,12 @@ use scx_surface::blend::{Fullness, NetError, NetFit, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
-    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, TooShortWhy, Work, corner_fill,
-    curved_graph, pieces_hold, round_jets, setback_fill_g2, spring_off_face,
+    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, TooShortWhy, Work, arc_bezier,
+    ball_jets, corner_fill, curved_graph, pieces_hold, round_jets, setback_fill_g2,
+    spring_off_face,
 };
-use crate::corner::curved::curved_setbacks;
+use crate::corner::curved::{curved_setbacks, distance, gradient};
+use crate::corner::quadric_ball::Quadric;
 use crate::setback::{scaled_options, setback_hole};
 use crate::{BlendAsk, BlendOptions, Corner, Plan, Size, plan};
 
@@ -379,13 +382,13 @@ fn curved_corner() -> (Brep, Vec<BlendAsk>, Plan) {
     (body, asks, plan)
 }
 
-/// Each round's closed-form jets at its end section agree with its rails there: the
+/// Each round's jets at its end section agree with its rails there: the
 /// derivative at each foot is along the rail toward the corner (the rail's tangent from the
 /// setbacks' own closed form), of speed 1 along a line and `rho / S` about a circle (`rho` the
 /// foot's distance from the axis, `S` the feet's mean); the second derivative is square to it
 /// and the rail's curvature, `|j2| / |j1|^2`, is `0` along a line and `1 / rho` about a circle.
 #[test]
-fn closed_form_round_jets_follow_their_rails() {
+fn round_jets_follow_their_rails() {
     let (body, asks, plan) = curved_corner();
     let corner = corner_at(&body, &plan, p(15.0, 5.0, 4.0));
     let opts = BlendOptions::default();
@@ -393,12 +396,11 @@ fn closed_form_round_jets_follow_their_rails() {
     let curved = curved_setbacks(&body, &plan, &asks, corner, &opts)
         .unwrap()
         .unwrap();
-    let tol = body.resolution().approx().mm();
     let axis = Point3::new(10.0, 5.0, 0.0);
     let mut circles = 0;
     for (i, section) in hole.sections.iter().enumerate() {
         let forms = section.faces.map(|f| curved.world_form(f).unwrap().0);
-        let [j0, j1, j2] = round_jets(&body, section, i, forms, tol).unwrap();
+        let [j0, j1, j2] = round_jets(section, i, forms).unwrap();
         let end = curved
             .ends
             .iter()
@@ -421,7 +423,7 @@ fn closed_form_round_jets_follow_their_rails() {
             assert!((Point3::new(h[0], h[1], h[2]) - foot).length() < 1e-12);
             let d1 = Vec3::new(j1[col][0], j1[col][1], j1[col][2]);
             let d2 = Vec3::new(j2[col][0], j2[col][1], j2[col][2]);
-            assert_eq!((j1[col][3], j2[col][3]), (0.0, 0.0));
+            assert!(j1[col][3].abs() < 1e-15 && j2[col][3].abs() < 1e-15);
             let r = end
                 .set
                 .faces
@@ -649,4 +651,94 @@ fn asked_setbacks_too_short_beside_a_cylinder_name_the_scale_that_builds() {
     let named = scaled_options(&body, &plan, &asks, corner, &opts, 0.8 * k).unwrap();
     let (made, _) = routed(&body, &asks, &plan, v, &named);
     assert_eq!(made.unwrap().faces.len(), 6);
+}
+
+/// Beside a plane and a tilted cone, where the ball's path is no line or circle, the ball's
+/// jets ([`ball_jets`]) are the derivatives of its arc along its path by its rails' mean arc
+/// length: by a quadratic through the arcs at the centres a thousandth before and after
+/// (each solved on the plane square to the path), to 1e-5.
+#[test]
+fn ball_jets_beside_a_tilted_cone_are_its_arcs_derivatives() {
+    let c0 = Vec3::new(1.0, 2.0, -0.5);
+    let sr = 0.5;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let plane = Quadric::Plane {
+        o: c0 + up * sr,
+        n: up,
+    };
+    let (o, z, k, sign) = (
+        Vec3::new(-6.0, 0.0, -3.0),
+        Vec3::new(1.0, 0.2, 0.7).normalized().unwrap().as_vec(),
+        0.4,
+        -1.0,
+    );
+    let w = c0 - o;
+    let h = w.dot(z);
+    let rho = (w - z * h).length();
+    // the cone through which c0's distance is -sr
+    let r = rho - k * h + sign * sr * fmath::hypot(1.0, k);
+    let cone = Quadric::Round { o, z, r, k, sign };
+    let forms = [plane, cone];
+    for q in &forms {
+        assert!((distance(q, c0) + sr).abs() < 1e-12);
+    }
+    let g = |c: Vec3| [gradient(&plane, c).unwrap(), gradient(&cone, c).unwrap()];
+    let [a, b] = g(c0);
+    let path = a.cross(b).normalized().unwrap().as_vec();
+    // the centre on the plane square to the path through c0 + t path
+    let centre = |t: f64| {
+        let base = c0 + path * t;
+        let u = a.normalized().unwrap().as_vec();
+        let u = (u - path * u.dot(path)).normalized().unwrap().as_vec();
+        let v = path.cross(u);
+        let mut x = base;
+        for _ in 0..50 {
+            let f = [distance(&plane, x) + sr, distance(&cone, x) + sr];
+            let [g0, g1] = g(x);
+            let (a, b, c, e) = (g0.dot(u), g0.dot(v), g1.dot(u), g1.dot(v));
+            let det = a * e - b * c;
+            x = x - u * ((f[0] * e - b * f[1]) / det) - v * ((a * f[1] - c * f[0]) / det);
+        }
+        x
+    };
+    let arc = |c: Vec3| {
+        let [g0, g1] = g(c);
+        let feet = [c + g0 * sr, c + g1 * sr].map(|f| Point3::ORIGIN + f);
+        (arc_bezier(Point3::ORIGIN + c, feet).unwrap(), feet)
+    };
+    let (p0, f0) = arc(c0);
+    let step = 1e-3;
+    let (pp, fp) = arc(centre(step));
+    let (pm, fm) = arc(centre(-step));
+    let mean = |f: [Point3; 2]| 0.5 * ((f[0] - f0[0]).length() + (f[1] - f0[1]).length());
+    let (sp, sm) = (mean(fp), -mean(fm));
+    let [j1, j2] = ball_jets(forms, Point3::ORIGIN + c0, path).unwrap();
+    // toward the other way: the first derivatives turn, the second do not
+    let [k1, k2] = ball_jets(forms, Point3::ORIGIN + c0, -path).unwrap();
+    for i in 0..3 {
+        for c in 0..4 {
+            assert!((j1[i][c] + k1[i][c]).abs() < 1e-12, "{i} {c}");
+            assert!((j2[i][c] - k2[i][c]).abs() < 1e-12, "{i} {c}");
+        }
+    }
+    for i in 0..3 {
+        for c in 0..4 {
+            let (dp, dm) = (pp[i][c] - p0[i][c], pm[i][c] - p0[i][c]);
+            let b2 = (dp / sp - dm / sm) / (sp - sm);
+            let a1 = dp / sp - b2 * sp;
+            assert!(
+                (j1[i][c] - a1).abs() < 1e-5,
+                "j1 {i} {c}: {} {a1}",
+                j1[i][c]
+            );
+            assert!(
+                (j2[i][c] - 2.0 * b2).abs() < 1e-5,
+                "j2 {i} {c}: {} {}",
+                j2[i][c],
+                2.0 * b2
+            );
+        }
+    }
+    // not a line or circle: the rails curve and the middle weight moves
+    assert!(j1[1][3].abs() > 1e-4, "{:?}", j1[1]);
 }

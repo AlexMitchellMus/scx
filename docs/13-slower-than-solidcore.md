@@ -1058,6 +1058,16 @@ at the pin's volumes for all nine radii, at 1.7x to 3.3x the pin's op cost (r 1.
 march to the spine's own limits already took about 35% off. These radii were refused before, so no built case got
 slower. Post-parity: PF1134.
 
+### Auto sweeps two-net joins (blend-corners5 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (blend-corners5 port slice 1), **deferred, measured.** Swept turns are now built where a net round
+meets a wall extruded along the side edge. If the default (`Auto`) also swept a join between two such walls, the window
+rim's joins (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins`) would cost 7.7x
+(d 0.02 to 0.2: 4.4G to 33.9G) and 2.3x (d 0: 88.8G to 206.9G). They would still build within the case's 1e-6 volume.
+Nearly all of the extra cost is the net-series certification (`scx_surface::blend::net::ser`, `system_series`,
+`de_boor`) of the two long nets. So `Auto` still mitres a turn of two net rounds, and only an asked `Swept` sweeps
+it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. No row yet.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

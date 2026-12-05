@@ -37,6 +37,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, FaceId, UvSide, VertexId};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -56,6 +57,8 @@ use super::{
 use crate::chain::curve_of;
 use crate::{Run, TraceError};
 
+mod focal;
+
 /// The run along the ball's great circle: its blend on that spine, its limits and middle
 /// there, and its shape.
 pub(super) struct Turned {
@@ -64,6 +67,8 @@ pub(super) struct Turned {
     pub(super) lims: [f64; 2],
     pub(super) tm: f64,
     pub(super) shape: Shape,
+    /// The proof owed where the ball was read by the face's curvature ([`focal`]).
+    pub(super) sampled: Option<Owed>,
 }
 
 /// The still ball's run (module docs), or `None` where the edge has none.
@@ -80,7 +85,10 @@ pub(super) fn turned(
         return Ok(None);
     }
     let r = r.mm();
-    let Some((still, off)) = read(ask, budget, stop)? else {
+    let Some(Reading::Still {
+        still, off, focal, ..
+    }) = read(ask, budget, stop)?
+    else {
         return Ok(None);
     };
     let (c, axis, k) = (still.centre(), still.along(), still.collapsed());
@@ -177,6 +185,7 @@ pub(super) fn turned(
                 uv: tip.0,
             }),
         },
+        sampled: focal.then_some(focal::OWED),
     }))
 }
 
@@ -250,6 +259,18 @@ pub(crate) fn held(
     Ok(None)
 }
 
+/// A still ball's open zone, as [`open_zone`] names it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Open {
+    /// The face as wide as the ball.
+    pub(super) face: FaceId,
+    /// The largest radius that fits.
+    pub(super) fits: f64,
+    /// Whether the face is as wide as the ball along part of the edge only (pin #2652):
+    /// the radius named is the face's least there, and no lower size past an end is read.
+    pub(super) partial: bool,
+}
+
 /// The pin's open zone of a still ball (`ball_zone_open_at_an_end`, row `PF952`): where the
 /// ball stands still along an open edge ([`read`]) and its round is not built as its piece
 /// ([`turned`]), the face as wide as the ball and the largest radius that fits, where an end
@@ -262,9 +283,17 @@ pub(crate) fn held(
 /// named is the face's less the fit margin ([`crate::plan::FIT_MARGIN`] of the edge's
 /// tolerances), open as below it the ball rolls.
 ///
-/// The pin also reads a sphere's point offset and a B-spline face's focal curve, and lowers
-/// the size named to where the ball first has a section between the ends (#14846); neither
-/// is read here.
+/// The ball stands still where one face is a cylinder or torus of its radius (or proved
+/// one), and also, as the pin reads them:
+/// - on a sphere of its radius, its centre the sphere's (the pin's point offset);
+/// - on a NURBS face as wide as the ball along the whole edge by its curvature ([`focal`],
+///   pin #2652). An end is then judged on the focal curve read again at the end's own foot:
+///   closed where it is a point there, where its tangent is square to the edge (the plane
+///   square to the edge holds it), or where it meets the other face's offset (the pin's
+///   end test for a focal curve).
+///
+/// A NURBS face as wide as the ball along part of the edge only is open whatever its ends
+/// ([`Open::partial`], pin #2652), naming the face's least radius there.
 ///
 /// # Errors
 ///
@@ -273,10 +302,11 @@ pub(super) fn open_zone(
     ask: &Ask<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(FaceId, f64)>, TraceError> {
+) -> Result<Option<Open>, TraceError> {
     let (Section::Circle, Size::Constant(r)) = (ask.blend.section(), ask.blend.size()) else {
         return Ok(None);
     };
+    let r = r.mm();
     let Some(edge) = ask.body.edge(ask.edge) else {
         return Ok(None);
     };
@@ -284,10 +314,29 @@ pub(super) fn open_zone(
     if ends[0].id() == ends[1].id() {
         return Ok(None);
     }
-    let Some((still, _)) = read(ask, budget, stop)? else {
-        return Ok(None);
+    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
+    let (c, k, named, focal) = match read(ask, budget, stop)? {
+        Some(Reading::Partial { k, least }) => {
+            let Some(&face) = ask.faces.get(k) else {
+                return Ok(None);
+            };
+            return Ok(Some(Open {
+                face,
+                fits: (least - margin).max(0.0),
+                partial: true,
+            }));
+        }
+        Some(Reading::Still {
+            still,
+            named,
+            focal,
+            ..
+        }) => (still.centre(), still.collapsed(), named, focal),
+        None => match point(ask, r) {
+            Some((c, k, gap)) => (c, k, r - gap, false),
+            None => return Ok(None),
+        },
     };
-    let (c, k) = (still.centre(), still.collapsed());
     let pk = 1 - k;
     let (Some(&face), Some(other)) = (ask.faces.get(k), ask.blend.supports().get(pk)) else {
         return Ok(None);
@@ -345,7 +394,26 @@ pub(super) fn open_zone(
             }
         }
         let side_holds = crossed > 0 && hold;
-        if side_holds || !((c - v).dot(*along).abs() <= ask.tol) {
+        let closes = if side_holds {
+            false
+        } else if focal {
+            // the focal curve at this end's own foot
+            let Some((here, dir)) = focal::at_end(ask, k, v, r, budget, stop)? else {
+                return Ok(None);
+            };
+            let meets = foot_on(
+                other.surface(),
+                here,
+                ask.seeds.get(pk).copied(),
+                budget,
+                stop,
+            )?
+            .is_some_and(|(_, p)| ((p - here).length() - r).abs() <= ask.tol);
+            dir.is_none_or(|d| d.dot(*along).abs() <= EFF_ZERO_SQRT) || meets
+        } else {
+            (c - v).dot(*along).abs() <= ask.tol
+        };
+        if !closes {
             open = true;
             break;
         }
@@ -353,8 +421,29 @@ pub(super) fn open_zone(
     if !open {
         return Ok(None);
     }
-    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
-    Ok(Some((face, (r.mm() - still.gap() - margin).max(0.0))))
+    Ok(Some(Open {
+        face,
+        fits: (named - margin).max(0.0),
+        partial: false,
+    }))
+}
+
+/// The ball of radius `r` standing still in a sphere of its radius (to a share of the
+/// tolerance) on its concave side: its centre, the sphere's support and the sphere's radius's
+/// gap from the ball's (the pin's point offset).
+fn point(ask: &Ask<'_, '_>, r: f64) -> Option<(Point3, usize, f64)> {
+    ask.blend
+        .supports()
+        .iter()
+        .enumerate()
+        .find_map(|(k, s)| match s.surface() {
+            Surface::Sphere(sphere) => {
+                let away = sphere.sense().sign();
+                let gap = (sphere.radius().mm() + away * s.side().sign() * r).abs();
+                (gap <= SHARE * ask.tol).then(|| (sphere.frame().origin(), k, gap))
+            }
+            _ => None,
+        })
 }
 
 /// The pin's `EFF_ZERO_SQRT` (`solidcore-kernel` `math.rs`).
@@ -369,7 +458,7 @@ fn read(
     ask: &Ask<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Still, f64)>, TraceError> {
+) -> Result<Option<Reading>, TraceError> {
     let rounding = Length::from_mm(0.0);
     let [s0, s1] = ask.blend.supports();
     let quadric = |s: &Support| {
@@ -380,7 +469,12 @@ fn read(
     };
     let nurbs = |s: &Support| matches!(s.surface(), Surface::Nurbs(_));
     let k = match (nurbs(s0), nurbs(s1)) {
-        (false, false) => return Ok(ask.blend.still(rounding).map(|s| (s, s.gap()))),
+        (false, false) => {
+            return Ok(ask
+                .blend
+                .still(rounding)
+                .map(|s| Reading::of(s, s.gap(), ask)));
+        }
         (true, false) if quadric(s1) => 0,
         (false, true) if quadric(s0) => 1,
         _ => return Ok(None),
@@ -402,7 +496,8 @@ fn read(
         rim.round.get_or_init(|| read).clone()
     };
     let Some((surface, deviation)) = read else {
-        return Ok(None);
+        // not proved a cylinder or torus over its box: read along the edge by its curvature
+        return by_curvature(ask, k, budget, stop);
     };
     let Some((uv, _)) = foot_on(&surface, own.surface().point(seed), None, budget, stop)? else {
         return Ok(None);
@@ -427,7 +522,71 @@ fn read(
     Ok(blend
         .still(Length::from_mm(SHARE * ask.tol))
         .filter(|s| s.collapsed() == k)
-        .map(|s| (s, deviation + s.gap())))
+        .map(|s| Reading::of(s, deviation + s.gap(), ask)))
+}
+
+/// What [`read`] finds of a still ball.
+enum Reading {
+    /// The still ball, with how far the collapsed face is from the surface it was read as
+    /// and that surface's radius from the ball's, summed (`off`), the face's radius the zone
+    /// names (`named`), and whether it was read by the face's curvature ([`focal`]).
+    Still {
+        still: Still,
+        off: f64,
+        named: f64,
+        focal: bool,
+    },
+    /// Support `k`'s NURBS face is as wide as the ball along part of the edge only, its
+    /// least radius there `least` ([`focal::Match::Partial`]).
+    Partial { k: usize, least: f64 },
+}
+
+impl Reading {
+    /// The still ball read off a surface, the face's radius the ball's less its gap.
+    fn of(still: Still, off: f64, ask: &Ask<'_, '_>) -> Self {
+        let r = match ask.blend.size() {
+            Size::Constant(r) => r.mm(),
+            _ => 0.0,
+        };
+        Self::Still {
+            still,
+            off,
+            named: r - still.gap(),
+            focal: false,
+        }
+    }
+}
+
+/// The still ball on support `k`'s NURBS face read by its curvature along the edge
+/// ([`focal`], pin #2652), or the face as wide as the ball along part of the edge only.
+/// `None` where it is as wide nowhere, or its offset collapses to a point (the pin builds no
+/// piece for one and judges no end on it).
+fn by_curvature(
+    ask: &Ask<'_, '_>,
+    k: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reading>, TraceError> {
+    let Size::Constant(r) = ask.blend.size() else {
+        return Ok(None);
+    };
+    let r = r.mm();
+    Ok(match focal::along(ask, k, r, budget, stop)? {
+        focal::Match::Full {
+            centre,
+            along: Some(along),
+            radius,
+        } => focal::still(ask, k, (centre, along, radius), r, budget, stop)?.map(|(still, off)| {
+            Reading::Still {
+                still,
+                off,
+                named: radius,
+                focal: true,
+            }
+        }),
+        focal::Match::Partial(least) => Some(Reading::Partial { k, least }),
+        focal::Match::Full { along: None, .. } | focal::Match::None => None,
+    })
 }
 
 /// The cylinder or torus the NURBS `face` is, with the proved distance from it.
