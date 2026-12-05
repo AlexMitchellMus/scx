@@ -50,6 +50,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
+- [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 
 **Wrong intersections, projections and sections**
 
@@ -168,6 +169,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`signed-angle-candidates-only`](#signed-angle-candidates-only): the least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.
 
 ## Wrong solids
+
+### `edge-sweep-overlaps-its-own-face`
+
+**An edge turned in place over its own face gives a body with two faces lying on each other.**
+
+- Input: a box of side 5 at the origin. The four edges of its bottom face are turned 90° about the z axis through the origin by `non_manifold_rotational_sweep`, with the region B-rep given and no merge.
+- Truth: the edge along x from the origin sweeps the quarter disc of radius 5 about the origin in the plane z = 0. That disc lies inside the bottom face, the square [0, 5]², over its whole area of 25π/4. A valid body cannot hold two faces that cover the same area.
+- solidcore: writes the four swept faces beside the box without cutting them. Each has the area 25π/4, and the pin's test reads them back as faces of a body. Two of them lie over the bottom face.
+- scx: `sweep_selected` refuses with `Boolean(Unsupported(NonManifold))`, because the sector's fin cannot be ordered against the bottom face's at the edge (the two leave in one direction and bend alike). The edges that are not in a plane through the axis are `SweepSolidUnsupported::TurnedEdge`.
+- Evidence: the pin's `solidcore/tests/precise_area_holds_its_accuracy.rs`, `quarter_annuli_hold_every_requested_accuracy`; `crates/scx-make/tests/sweep_selected.rs`, `an_edge_turned_over_its_own_face_is_refused`; research 88, "local-make port slice 22 as built".
+- Seen: current pin.
 
 ### `part-island-under-removed-lump-placed-outside`
 
