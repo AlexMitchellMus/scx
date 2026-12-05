@@ -133,6 +133,9 @@ pub struct BlendFace {
     pub(crate) sampled: Option<Basis>,
     pub(crate) rails: [FaceRail; 2],
     pub(crate) ends: [FaceEnd; 2],
+    /// Per end, the rail that ends past its side edge's far end, where one does (the pin's
+    /// #15767, [`crate::turned_back`]): that end is a [`FaceEnd::Cut`] whose rib runs to it.
+    pub(crate) turned: [Option<crate::turned_back::TurnedBack>; 2],
 }
 
 impl BlendFace {
@@ -1377,6 +1380,8 @@ struct Ready {
     /// Per end, whether a rail ran past the end face onto its surface beyond (row `TB16`):
     /// the face's cut there runs on the extended face ([`OnFace::Extended`]).
     crossed: [bool; 2],
+    /// Per end, the rail that ends past its side edge's far end (the pin's #15767).
+    turned: [Option<crate::turned_back::TurnedBack>; 2],
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -1754,6 +1759,30 @@ fn ready(
         budget,
     )?;
     seam_runs(&mut runs, seams);
+    // a rail that ends past its side edge's far end, where the end face stops (the pin's
+    // #15767): it ends where it crosses that edge's line, on the end face's surface beyond
+    // the face, and the end face cuts the round there ([`crate::turned_back`])
+    let turned = [(0, verts.0), (1, verts.1)].map(|(end, v)| {
+        if kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
+            || capped.get(end).copied().unwrap_or(true)
+            || seams.get(end).is_some_and(Option::is_some)
+        {
+            return None;
+        }
+        let f = end_face(body, plan, v, run.faces())?;
+        let others = plan.corner(v)?.others();
+        crate::turned_back::turned_back(body, run, v, f, others, tol)
+    });
+    for (end, tb) in turned.iter().enumerate() {
+        if let Some(tb) = tb {
+            if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {
+                *slot = tb.t;
+            }
+            if let Some(slot) = crossed_past.get_mut(end) {
+                *slot = true;
+            }
+        }
+    }
     let [[e00, e01], [e10, e11]] = run.ends();
     let [[r00, r01], [r10, r11]] = runs;
     let at_ends = [
@@ -1788,6 +1817,9 @@ fn ready(
                 (None, Some(k)) => Ok(EndAt::Crest(v, *f, k)),
                 (None, None) => Ok(EndAt::Cut(v, *f)),
             };
+        }
+        if let Some(tb) = turned.get(end).copied().flatten() {
+            return Ok(EndAt::Cut(v, tb.end_face));
         }
         // a round that vanishes at the vertex (research 80 `BL52d`): no rib, both rails end
         // at the vertex (insert reads the plan's kind)
@@ -1941,6 +1973,7 @@ fn ready(
         ends,
         caps,
         crossed: crossed_past,
+        turned,
         along,
         overs: [o0, o1],
         exact,
@@ -1959,9 +1992,28 @@ enum NetBy {
     MitreSampled,
 }
 
-/// A ready run's face built: a pole's, an exact round's, else a net.
+/// A ready run's face built ([`build_face`]), with its turned-back ends.
 #[allow(clippy::too_many_arguments)]
 fn build(
+    body: &Brep,
+    run: &Run,
+    r: Ready,
+    tol: f64,
+    fit: NetFit,
+    net: NetBy,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BlendFace, GeomError> {
+    let turned = r.turned;
+    let mut face = build_face(body, run, r, tol, fit, net, res, budget, stop)?;
+    face.turned = turned;
+    Ok(face)
+}
+
+/// A ready run's face built: a pole's, an exact round's, else a net.
+#[allow(clippy::too_many_arguments)]
+fn build_face(
     body: &Brep,
     run: &Run,
     r: Ready,
@@ -2739,6 +2791,7 @@ impl Ctx<'_> {
             sampled: None,
             rails,
             ends,
+            turned: [None, None],
         })
     }
 
@@ -2850,6 +2903,7 @@ impl Ctx<'_> {
             sampled: None,
             rails,
             ends,
+            turned: [None, None],
         })
     }
 
@@ -4695,6 +4749,7 @@ impl Ctx<'_> {
             sampled,
             rails,
             ends,
+            turned: [None, None],
         })
     }
 }

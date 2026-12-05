@@ -3725,3 +3725,139 @@ fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths
         sheet_area(&across)
     );
 }
+
+/// The pin's `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back`
+/// (#19471): a 10 × 20 × 30 mm block, in a file of uncertainty 0.01 mm, whose edge from
+/// (0, 0, 30) to (0, 20, 30) is a cubic spline that first runs 1 µm the wrong way (and 1e-9 mm
+/// down) before going on to its end, all inside its first Bézier piece. Read, the run out is
+/// mirrored through the edge's start, so its curve leaves the vertex the way the edge goes; the
+/// block builds with no findings and its volume.
+#[test]
+fn a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    // The first edge box_faces writes runs from corner 4 to corner 6, on its first LINE.
+    let (a, z) = ([0.0, 0.0, 30.0], [0.0, 20.0, 30.0]);
+    let line =
+        w.s.lines()
+            .find(|l| l.contains("=LINE("))
+            .map(str::to_string)
+            .unwrap();
+    let id = line.split_once('=').unwrap().0.to_string();
+    // Two Bézier pieces along the edge: the first, 1e-4 of the parameter, holds the run out
+    // and the turn back.
+    let polygon = [
+        a,
+        [0.0, -1e-3, 30.0 - 1e-9],
+        [0.0, 2e-3, 30.0],
+        [0.0, 4e-3, 30.0],
+        [0.0, 8.0, 30.0],
+        [0.0, 14.0, 30.0],
+        z,
+    ];
+    let ids: Vec<u64> = polygon.iter().map(|&p| w.pt(p)).collect();
+    let spline = format!(
+        "{id}=B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,1.E-4,1.),.UNSPECIFIED.);",
+        list(&ids)
+    );
+    w.s = w.s.replace(&line, &spline);
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+    let b = built(&w.file_in(&[solid], 1e-2, false));
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
+    let v = vol(&b);
+    assert!((v - 6000.0).abs() < 1e-6 * 6000.0, "{v}");
+    let nurbs: Vec<_> = b
+        .body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(n),
+                ..
+            } => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    let [n] = &nurbs[..] else {
+        panic!("one spline edge: {nurbs:?}")
+    };
+    let mirrored = [0.0, 1e-3, 30.0 + 1e-9];
+    assert!(
+        n.points()[1]
+            .iter()
+            .zip(mirrored)
+            .all(|(p, q)| (p - q).abs() <= 1e-12),
+        "its run out mirrored through its start: {:?}",
+        n.points()[1]
+    );
+}
+
+/// A cylinder of radius 2 and height 5 whose two rims are each written as five quarter turns
+/// of the rational quadratic circle from (0, -2), a turn whose seam moved written as a spline
+/// that runs on past it (the pin's `loop_on_open_curve`, #17808). Each rim is a closed edge
+/// whose vertex, on the seam at (2, 0), the spline passes at 1 and at 5: the edge is the
+/// turn between. Refused on main as an edge of no length; built now with no findings, the
+/// cylinder's counts and its volume, 20 pi.
+#[test]
+fn a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder() {
+    let (r, h) = (2.0, 5.0);
+    let mut w = W::default();
+    let solid = cylinder_body(&mut w, r, h);
+    let corners = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+    ];
+    let circles: Vec<String> =
+        w.s.lines()
+            .filter(|l| l.contains("=CIRCLE("))
+            .map(str::to_string)
+            .collect();
+    assert_eq!(circles.len(), 2);
+    for (line, z) in circles.iter().zip([0.0, h]) {
+        let id = line.split_once('=').unwrap().0.to_string();
+        let pts: Vec<String> = (0..=10)
+            .map(|i| corners[(6 + i) % 8])
+            .map(|(x, y)| format!("#{}", w.pt([r * x, r * y, z])))
+            .collect();
+        let ws: Vec<String> = (0..=10)
+            .map(|i| {
+                real(if i % 2 == 0 {
+                    1.0
+                } else {
+                    std::f64::consts::FRAC_1_SQRT_2
+                })
+            })
+            .collect();
+        let spline = format!(
+            "{id}=(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,2,3),(0.,1.,2.,3.,4.,5.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+             REPRESENTATION_ITEM(''));",
+            pts.join(","),
+            ws.join(",")
+        );
+        w.s = w.s.replace(line.as_str(), &spline);
+    }
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    let want = PI * r * r * h;
+    assert!(
+        (vol(&s) - want).abs() < 1e-9 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}

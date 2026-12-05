@@ -65,7 +65,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor};
 
 use super::ProceduralError;
 use super::base::{
@@ -102,6 +102,8 @@ pub struct Offset {
     net: Arc<NurbsSurface<3>>,
     bound: f64,
     proof: OffsetProof,
+    /// The base's smooth poles, each with its factor ([`PoleFactor`]).
+    poles: Arc<[PoleFactor]>,
 }
 
 /// What [`Offset::new`] proved.
@@ -194,12 +196,14 @@ impl Offset {
             return Err(ProceduralError::Fit(ApproximateError::Domain));
         }
         let base = opened(base, &over);
-        let fold = fold(&base, d, over, cap, budget, stop)?;
+        let poles = poles_of(&base);
+        let fold = fold(&base, &poles, d, over, cap, budget, stop)?;
         let def = Def {
             base: &base,
             distance: d,
             place: &Affine::IDENTITY,
             flip: [false, false],
+            poles: &poles,
         };
         let source = Source::new(def, over);
         let fit = approximate(
@@ -237,6 +241,7 @@ impl Offset {
             net: Arc::new(fit.surface),
             bound,
             proof,
+            poles,
         })
     }
 
@@ -289,12 +294,14 @@ impl Offset {
             }
         }
         let base = opened(base, &over);
-        let fold = fold(&base, d, over, MAX_FOLD_PIECES, budget, stop)?;
+        let poles = poles_of(&base);
+        let fold = fold(&base, &poles, d, over, MAX_FOLD_PIECES, budget, stop)?;
         let def = Def {
             base: &base,
             distance: d,
             place: &Affine::IDENTITY,
             flip: [false, false],
+            poles: &poles,
         };
         let net = net.opened([true, true]);
         let proved = net_bound(&Source::new(def, over), &net, stated, budget, stop)
@@ -326,6 +333,7 @@ impl Offset {
             net: Arc::new(net),
             bound: if within { stated } else { bound },
             proof,
+            poles,
         })
     }
 
@@ -386,12 +394,13 @@ impl Offset {
         self.proof
     }
 
-    const fn def(&self) -> Def<'_> {
+    fn def(&self) -> Def<'_> {
         Def {
             base: &self.base,
             distance: self.distance,
             place: &self.place,
             flip: self.flip,
+            poles: &self.poles,
         }
     }
 
@@ -786,6 +795,25 @@ struct Def<'a> {
     distance: f64,
     place: &'a Affine,
     flip: [bool; 2],
+    poles: &'a [PoleFactor],
+}
+
+/// The smooth poles of a base whose points are a net ([`PoleFactor`]).
+fn poles_of(base: &Surface) -> Arc<[PoleFactor]> {
+    net_of(base)
+        .map_or_else(Vec::new, NurbsSurface::pole_factors)
+        .into()
+}
+
+/// The one pole whose band holds the box `uv` of the base's uv, if one does.
+fn pole_at<T: Ranged>(
+    poles: &[PoleFactor],
+    uv: [T; 2],
+    side: [Approach; 2],
+) -> Option<&PoleFactor> {
+    let mut held = poles.iter().filter(|p| p.holds(uv, side));
+    let one = held.next()?;
+    held.next().is_none().then_some(one)
 }
 
 impl Def<'_> {
@@ -795,15 +823,32 @@ impl Def<'_> {
         let [fu, fv] = self.flip;
         let (bu, su) = flipped(u, side[0], fu);
         let (bv, sv) = flipped(v, side[1], fv);
-        let b = base_eval::<D1<T>, N>(self.base, D1::u(bu), D1::v(bv), [su, sv]);
-        let bu = [b.x.du, b.y.du, b.z.du];
-        let bv = [b.x.dv, b.y.dv, b.z.dv];
-        let m = cross(bu, bv);
+        let (b, m) = if let Some(pole) = pole_at(self.poles, [bu, bv], [su, sv]) {
+            // On a pole's band the normal is the factor's `m~` (module docs of [`scx_nurbs_surface::pole_factor`]).
+            let b = base_eval::<T, N>(self.base, bu, bv, [su, sv]);
+            let r = pole.factor().point_over([D1::u(bu), D1::v(bv)], [su, sv]);
+            let c = match pole.across() {
+                ParamAxis::U => D1::u(bu),
+                ParamAxis::V => D1::v(bv),
+            };
+            let l = pole.lambda(c);
+            let m = pole.reduced(
+                r.map(|x| x.v),
+                r.map(|x| x.du),
+                r.map(|x| x.dv),
+                [l.v, l.du, l.dv],
+            );
+            (b, m)
+        } else {
+            let b = base_eval::<D1<T>, N>(self.base, D1::u(bu), D1::v(bv), [su, sv]);
+            let m = cross([b.x.du, b.y.du, b.z.du], [b.x.dv, b.y.dv, b.z.dv]);
+            (Point3::new(b.x.v, b.y.v, b.z.v), m)
+        };
         let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
         let d = T::lift(self.distance);
         // Each component of a unit vector is in [-1, 1]: a free tightening of an enclosure.
         let n = m.map(|c| (c / len).clip(-1.0, 1.0));
-        let p = Point3::new(b.x.v + d * n[0], b.y.v + d * n[1], b.z.v + d * n[2]);
+        let p = Point3::new(b.x + d * n[0], b.y + d * n[1], b.z + d * n[2]);
         if *self.place == Affine::IDENTITY {
             p
         } else {
@@ -836,7 +881,9 @@ impl Def<'_> {
             let b = base_eval::<BoxJet<W>, Below>(self.base, bu, bv, [su, sv]);
             [b.x, b.y, b.z]
         };
-        let m = cross(b.map(|x| x.partial::<V>(0)), b.map(|x| x.partial::<V>(1)));
+        let m = self
+            .pole_normal::<W, V>(u, v)
+            .unwrap_or_else(|| cross(b.map(|x| x.partial::<V>(0)), b.map(|x| x.partial::<V>(1))));
         // The partials are in the offset's (u, v): a flip turns its axis's slope, and with
         // it the cross product, which [`eval`](Self::eval) reads in the base's.
         let m = if fu == fv { m } else { m.map(|c| -c) };
@@ -856,6 +903,40 @@ impl Def<'_> {
             placed(self.place, p)
         };
         [p.x, p.y, p.z]
+    }
+}
+
+impl Def<'_> {
+    /// `m~` over the box `u x v` in an order-`V - 1` box jet, its partials in the offset's
+    /// (u, v), where a pole's band holds the box and its factor's partials are enclosed; `None`
+    /// otherwise.
+    fn pole_normal<const W: usize, const V: usize>(
+        &self,
+        u: Ivl,
+        v: Ivl,
+    ) -> Option<[BoxJet<V>; 3]> {
+        let [fu, fv] = self.flip;
+        let (bu, su) = flipped(u, Approach::Above, fu);
+        let (bv, sv) = flipped(v, Approach::Above, fv);
+        let pole = pole_at(self.poles, [bu, bv], [su, sv])?;
+        let j = nurbs_partials::<W>(pole.factor(), u, v, self.flip)?;
+        let at = |i, k, c: usize| {
+            j.get(i, k)
+                .and_then(|x| x.get(c).copied())
+                .unwrap_or_else(Ivl::whole)
+        };
+        let r = [0, 1, 2].map(|c| BoxJet::<W>::from_partials(|i, k| at(i, k, c)));
+        let c = match pole.across() {
+            ParamAxis::U => flipped(BoxJet::<W>::variable(u, 0), Approach::Above, fu).0,
+            ParamAxis::V => flipped(BoxJet::<W>::variable(v, 1), Approach::Above, fv).0,
+        };
+        let l = pole.lambda(c);
+        Some(pole.reduced(
+            r.map(BoxJet::to_order::<V>),
+            r.map(|x| x.partial::<V>(0)),
+            r.map(|x| x.partial::<V>(1)),
+            [l.to_order::<V>(), l.partial::<V>(0), l.partial::<V>(1)],
+        ))
     }
 }
 
@@ -910,6 +991,64 @@ fn shape<T: Trig>(base: &Surface, d: f64, u: T, v: T) -> Shape<T> {
     shape_of(second(base, u, v), d)
 }
 
+/// [`shape`] on a pole's band, from its factor ([`pole::shape`]): the quantities divided by
+/// their powers of `λ`, which keep their signs.
+fn pole_shape<T: Trig>(pole: &PoleFactor, d: f64, u: T, v: T) -> Shape<T> {
+    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
+    let uu = D1 {
+        v: D1::u(u),
+        du: one,
+        dv: zero,
+    };
+    let vv = D1 {
+        v: D1::v(v),
+        du: zero,
+        dv: one,
+    };
+    let c = pole.factor().point_over([uu, vv], [Approach::Above; 2]);
+    let j = [
+        c.map(|x| x.v.v),
+        c.map(|x| x.v.du),
+        c.map(|x| x.v.dv),
+        c.map(|x| x.du.du),
+        c.map(|x| x.du.dv),
+        c.map(|x| x.dv.dv),
+    ];
+    let l = pole.lambda(match pole.across() {
+        ParamAxis::U => u,
+        ParamAxis::V => v,
+    });
+    pole::shape(pole, j, l, d)
+}
+
+/// [`pole_shape`] over the box `u x v` with its slopes, from the factor's centred form;
+/// `None` where that is not enclosed.
+fn pole_shape_over(pole: &PoleFactor, d: f64, u: Ivl, v: Ivl) -> Option<Shape<D1<Ivl>>> {
+    let j = nurbs_partials::<3>(pole.factor(), u, v, [false, false])?;
+    let at = |i, k, c: usize| {
+        j.get(i, k)
+            .and_then(|x| x.get(c).copied())
+            .unwrap_or_else(Ivl::whole)
+    };
+    let p = |i, k| {
+        [0, 1, 2].map(|c| D1 {
+            v: at(i, k, c),
+            du: at(i + 1, k, c),
+            dv: at(i, k + 1, c),
+        })
+    };
+    let l = pole.lambda(match pole.across() {
+        ParamAxis::U => D1::u(u),
+        ParamAxis::V => D1::v(v),
+    });
+    Some(pole::shape(
+        pole,
+        [p(0, 0), p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2)],
+        l,
+        d,
+    ))
+}
+
 /// [`shape`] over the box `u x v` with its slopes, the base's partials from its net's
 /// centred form where it is a net ([`net_partials`]), else read in a dual of a dual of a
 /// dual.
@@ -956,7 +1095,16 @@ fn net_partials<const N: usize>(
     v: Ivl,
     [fu, fv]: [bool; 2],
 ) -> Option<SurfaceJet<[Ivl; 3], N>> {
-    let net = net_of(base)?;
+    nurbs_partials(net_of(base)?, u, v, [fu, fv])
+}
+
+/// [`net_partials`] of a net.
+fn nurbs_partials<const N: usize>(
+    net: &NurbsSurface<3>,
+    u: Ivl,
+    v: Ivl,
+    [fu, fv]: [bool; 2],
+) -> Option<SurfaceJet<[Ivl; 3], N>> {
     let bu = if fu { -u } else { u };
     let bv = if fv { -v } else { v };
     let j = net.partials_over::<N>([bu, bv], 0, About::Middle).ok()?;
@@ -1003,6 +1151,7 @@ fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
 /// [`ProceduralError::SelfIntersecting`].
 fn fold(
     base: &Surface,
+    poles: &[PoleFactor],
     d: f64,
     over: Extent2d,
     cap: usize,
@@ -1034,7 +1183,10 @@ fn fold(
             budget
                 .charge(1)
                 .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
-            let w2 = shape(base, d, u, v).w2;
+            let w2 = match pole_at(poles, [u, v], [Approach::Above; 2]) {
+                Some(p) => pole_shape(p, d, u, v).w2,
+                None => shape(base, d, u, v).w2,
+            };
             if w2.is_nan() || w2 <= 0.0 {
                 return Err(ProceduralError::NoNormal {
                     at: Point2::new(u, v),
@@ -1051,8 +1203,15 @@ fn fold(
             .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
         pieces += 1;
         let (um, vm) = (u0 + (u1 - u0) / 2.0, v0 + (v1 - v0) / 2.0);
-        let at = shape(base, d, Ivl::from(um), Ivl::from(vm));
-        let s = shape_over(base, d, Ivl::new(u0, u1), Ivl::new(v0, v1));
+        let (bu, bv) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
+        let pole = pole_at(poles, [bu, bv], [Approach::Above; 2]);
+        let (at, s) = match pole.and_then(|p| Some((p, pole_shape_over(p, d, bu, bv)?))) {
+            Some((p, s)) => (pole_shape(p, d, Ivl::from(um), Ivl::from(vm)), s),
+            None => (
+                shape(base, d, Ivl::from(um), Ivl::from(vm)),
+                shape_over(base, d, bu, bv),
+            ),
+        };
         let (hu, hv) = (Ivl::new(u0 - um, u1 - um), Ivl::new(v0 - vm, v1 - vm));
         if above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv) {
             continue;
@@ -1065,7 +1224,7 @@ fn fold(
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
             return Err(ProceduralError::SelfIntersecting {
                 at: Point2::new(um, vm),
-                radius: least_radius(base, d, um, vm),
+                radius: least_radius(base, pole, d, um, vm),
             });
         }
         let room = um > u0 && um < u1 && vm > v0 && vm < v1;
@@ -1087,8 +1246,8 @@ fn fold(
 
 /// The least radius of curvature at `(u, v)` on the offset's side: `1 / k` for the principal
 /// curvature `k` with the largest `k d`.
-fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
-    let s = shape(base, d, u, v);
+fn least_radius(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f64) -> f64 {
+    let s = pole.map_or_else(|| shape(base, d, u, v), |p| pole_shape(p, d, u, v));
     let w = s.w2.sqrt();
     let h = s.mean / (2.0 * s.w2 * w);
     let k = s.gauss / s.w2.sqr();
@@ -1199,6 +1358,8 @@ impl SurfaceFn<3> for Source<'_> {
         true
     }
 }
+
+mod pole;
 
 #[cfg(test)]
 mod tests;
