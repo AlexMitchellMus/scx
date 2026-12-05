@@ -35344,3 +35344,16 @@ The pin's `split_body` takes any record surface as its tool; a sphere or a whole
 - **Cost.** The plane route is the same code moved into `by_block`; no corpus case has a quadric or torus tool, so no corpus case is reached by new code (case-cost not run).
 
 sampled: none. solidcore bugs: none.
+
+## ops-blend port slice 2 as built (2026-12-05, area-ops-blend-2): blend room, roll-over and result rows mapped
+
+Ledger only; no code changes.
+
+- `blend::room::room`, `room::end_room` -> not needed: they only convert the kernel's band room for ops `band_room`, which has no non-test caller (already not-needed).
+- `blend::room::refusal` -> replaced by `scx_blend::InsertError::BandsCross`: its one live arm is `RoundsCross`, from the pass's `rounds_cross`; `TaperEndUnsupported`, `FacesCloseAtBothEnds` and `RoomRunsOut` come only from the kernel `band_room`, reached only through the dead ops `band_room`.
+- `blend::room::runs_back` -> replaced by `scx_blend::size::EdgeLaw::on`: which end of the edge a law starts from is that function's match of `from` against the edge's ends (`LawNotOnEdge` where it is neither).
+- `blend::roll_over` -> ported, `scx_blend::rollover::cusp::roll` (and `rollover::ledge`): the lead pass of every asked edge but B2, the cusp's one-surface splits taken out first (`cusp::splits_out`, #23441, the note's missing piece, since built), B2's concave remnants grown into the chain (`cusp::concave_chain`), one size or the refusal stands, the ledge's cliff end. The pin's dropped flags are not reported: scx refuses rather than drops (`spread_dropped` row).
+- `blend::done` -> replaced by `scx_blend::insert::blend_with`: `done` is `finish_under` on the body in place; scx's insert finishes its draft once under the document, a body that does not finish refused as `InsertError::Finish`.
+- Left partial, with notes unchanged: `blend_on_body` (its overflow-first and chain-alone routes), `overflow_first` (no scx route for the general case: blends that overflow alone built first on the input, the rest handed their faces in a second pass; no corpus or pin test case shows it building where scx refuses, the scx crease/ran_out/meet routes cover the #12342 family), `chain_alone` (scx `rollover::concave` covers a plane and a square cylinder only), `turned_over_in_turns` (PF889: a refused turn is refused).
+
+sampled: none. solidcore bugs: none.
