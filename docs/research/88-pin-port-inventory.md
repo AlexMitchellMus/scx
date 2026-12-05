@@ -33248,6 +33248,24 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+
+FC6 case-cost (corpus, whole process): total ratio 1.000; the two `tangent_rollover` boss cases r 38 and r 40 are flagged, 0.020 -> 0.026 G each, both refused on both sides (the fit above). The difftest's `blend_replay_count.txt` re-blessed for those two cases (`BL16: blend_unrolled_OffFace` -> `blend_too_large`).
+
+## fillet-corner port slice 7 as built (12-05): an unequal join names the smaller radius (#2905, PF1137); join.rs mapped
+
+**Scope.** The pin's `join.rs` rows: `tangent_cliff_join`, `unequal_blends`, `join_sides`, `rolled_sides`, `largest_ball_on_side_edge`, `far_end_on_face`, `FilletCorner::make_join_topology`, `FilletCorner::join_rail_misses_side_edge`. The pin's #2905 tests (`issue_2905_spline_chamfer.rs`): a 40 x 30 x 20 box, its top front edge rounded 3, and the chain round x = 40 (top edge, the round's end arc, the vertical edge). On one radius it builds; on 0.4/0.6/0.4 the pin refuses `JoinOffsetsDiffer`, naming 0.4 on the arc. scx refused it `ViaSetback { Join(Unequal), UnequalSizes }` with no size.
+
+**Built.** `insert::unequal_join_fit`: where the setback fill does not take a join of two circular rounds of unequal radii (row BL14e builds the line join between planes; a curved neighbour, or asked setbacks 3 apart or more, are not taken), the corner is refused `TooLarge` on the larger round naming the smaller radius, at which the join is a plain one. Other sizes (chamfers, chords, laws) keep `ViaSetback`.
+
+**Mapping.**
+- `unequal_blends -> scx_blend::insert::unequal_join_fit` (partial: the pin's per-face offsets of a two-offset round and the chord comparison of chamfers at a cliff join are not ported).
+- `tangent_cliff_join -> scx_blend::cliff::tangent` (partial: the same gates; a rim edge written as a degree-1 NURBS line and the rim's convexity check are not ported).
+- `largest_ball_on_side_edge`, `far_end_on_face`, `join_rail_misses_side_edge`: not ported, PF1138. The pin's #17224 body (a sphere r 25 less a cylinder r 15 along y, axis at z = 10.1; the pin's engine test `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits`) is refused by scx at every radius, 2 included, as `Plan(Trace(Folds))` on the long loop edge at its middle: the knife tip (-2.716, 0, 24.851980), where sphere and cylinder meet at about 4.2 degrees. The pin builds r 2 (36554.03, its own number) and refuses 6 and 8 naming 297.99/80 less the margin. Those rows cannot be reached in scx until the trace passes the tip.
+- `join_sides`, `rolled_sides`, `make_join_topology`: unchanged (partial).
+
+**Tests.** New `unequal_join_chain`: the chain on one radius (0.4, 0.473) builds sound solids taking the closed form (two prisms of the section `(1 - pi/4) r^2` along 27 and 17, and the section turned a quarter about the arc's axis, Pappus at `R - c`, `c = r (5/6 - pi/4)/(1 - pi/4)`); 0.4/0.6/0.4 and 0.6/0.4/0.6 are refused `TooLarge` naming 0.4 on a larger edge. Changed on purpose: `insert::unequal_sizes_at_a_join_go_to_the_vertex_blend` (now `unequal_sizes_at_a_join_name_the_smaller`, also building at the named 0.5) and `join_setback::a_seam_off_the_springs_middle_stays_refused_by_name` (now `..._names_the_smaller_round`) expect `TooLarge` naming the smaller instead of `ViaSetback`. No tests removed.
+
+Sampled: none. Solidcore bugs: none.
 ## io4 port slice 1 as built (12-05): swept surfaces of spline and askew profiles
 
 - **Ruling (coordinator, 12-05).** Extrusions use the exact NURBS net. Revolutions use the procedural `Revolution`, the one implementation, with its axis kept for seams and closed forms.

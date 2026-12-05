@@ -3348,10 +3348,15 @@ fn once_routed(
                 corner_fill(body, plan, asks, c, opts, budget, cx.stop).map_err(|cause| {
                     // a corner no fill takes: the pin builds no Setback there (`classify_setback`;
                     // rows BL14g, PF1005)
-                    let via = InsertError::ViaSetback {
-                        vertex: *vertex,
-                        event: *event,
-                        why: *why,
+                    // a join of unequal radii no fill takes names the smaller as the size
+                    // that builds (row PF1137, the pin's `join::unequal_blends`)
+                    let via = match unequal_join_fit(plan, asks, c, *why) {
+                        Some((edge, fits)) => InsertError::too_large(edge, fits),
+                        None => InsertError::ViaSetback {
+                            vertex: *vertex,
+                            event: *event,
+                            why: *why,
+                        },
                     };
                     match cause {
                         FillError::Hole(h)
@@ -3652,6 +3657,43 @@ struct SetbackCorner {
     vertex: VertexId,
     fill: CornerFill,
     ends: Vec<At>,
+}
+
+/// A join of two rounds of unequal radii (row `PF1137`, the pin's `join::unequal_blends`,
+/// solidcore-blend `fillet_corner/topology/join.rs`): each round is on its own radius, so no
+/// section ends both at the join. Where the setback fill does not take it, the round of the
+/// larger radius is too large and the smaller is the size that builds: the join is then a
+/// plain one. The larger edge and the smaller radius; `None` for any other corner, other
+/// sizes (a chamfer, a chord, a law) or radii the plan did not part (`why` not
+/// [`SetbackWhy::UnequalSizes`]).
+fn unequal_join_fit(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &crate::plan::Corner,
+    why: SetbackWhy,
+) -> Option<(EdgeId, f64)> {
+    if c.kind() != CornerKind::Join(JoinKind::Unequal) || why != SetbackWhy::UnequalSizes {
+        return None;
+    }
+    let [a, b] = c.blended() else {
+        return None;
+    };
+    let radius = |e: EdgeId| match corner::ask_of(plan, asks, e)? {
+        BlendAsk {
+            size: crate::Size::Radius(r),
+            section: scx_surface::blend::Section::Circle,
+            ..
+        } => Some(r.mm()),
+        _ => None,
+    };
+    let (ra, rb) = (radius(*a)?, radius(*b)?);
+    if ra > rb {
+        Some((*a, rb))
+    } else if rb > ra {
+        Some((*b, ra))
+    } else {
+        None
+    }
 }
 
 /// Refuses each corner not routed to a builder here ([`classify`]); the overflows are
