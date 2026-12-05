@@ -27,6 +27,7 @@ use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
 use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
+use scx_boolean::BooleanError;
 
 /// Why a local operation did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,9 @@ pub enum LocalError {
     Defect(LocalDefect),
     /// The caller's stop flag was set.
     Stopped,
+    /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
+    /// is [`LocalError::Stopped`]).
+    Boolean(BooleanError),
 }
 
 /// Why the input was refused. Each is checkable before the call.
@@ -54,6 +58,8 @@ pub enum LocalRefusal {
     EveryFace,
     /// The body has no such face.
     NoFace(FaceId),
+    /// The body has no such edge.
+    NoEdge(EdgeId),
     /// The loop is not an inner loop of the face (the outer loop, or past the last).
     NotAHole {
         /// The face.
@@ -157,7 +163,7 @@ pub enum LocalDefect {
 
 impl LocalError {
     /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
-    /// or [`ErrorKind::Cancelled`].
+    /// or [`ErrorKind::Cancelled`]; a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -165,6 +171,7 @@ impl LocalError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Boolean(e) => e.kind(),
         }
     }
 }
@@ -320,6 +327,9 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::NoFace(face)) => {
                 write!(f, "{face}: not a face of the body")
             }
+            Self::Refused(LocalRefusal::NoEdge(_)) => {
+                f.write_str("an edge named is not the body's")
+            }
             Self::Refused(LocalRefusal::NotAHole { face, hole }) => {
                 write!(f, "{face}: loop {} is not an inner loop", hole.index())
             }
@@ -378,6 +388,7 @@ impl fmt::Display for LocalError {
             Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u}"),
             Self::Defect(d) => write!(f, "defect: {d}"),
             Self::Stopped => f.write_str("stopped"),
+            Self::Boolean(e) => write!(f, "boolean: {e}"),
         }
     }
 }
@@ -487,6 +498,10 @@ impl fmt::Display for DeleteRefusal {
                 "the reach given a ring's supports does not close its gap"
             }
             Self::BadReach { .. } => "a reach is not a length of zero or more",
+            Self::LoopNotPlanar { .. } => "a gap cycle a planar cap is asked for lies in no plane",
+            Self::LoopDoesNotSplit { .. } => {
+                "a feature's loop edge does not part its faces from the rest of the body"
+            }
         })
     }
 }
@@ -532,6 +547,9 @@ impl fmt::Display for DeleteUnsupported {
             Self::Reach { .. } => {
                 f.write_str("a reach is given a face whose growth this closure does not measure")
             }
+            Self::PlanarCap { .. } => {
+                f.write_str("a planar cap's cycle has no control hull to show its plane on")
+            }
         }
     }
 }
@@ -557,6 +575,10 @@ impl fmt::Display for DraftRefusal {
                 "the neutral plane meets a cone's axis at or past its apex"
             }
             Self::ConeCloses { .. } => "a drafted cone's half-angle reaches a quarter turn",
+            Self::NotSweptAlongPull { .. } => {
+                "a NURBS face is not swept straight along the pull from a section across it"
+            }
+            Self::WallFolds { .. } => "a swept face's drafted wall folds over its heights",
             Self::BreaksThrough { .. } => {
                 "a drafted face's new surface meets another face it shares no vertex with"
             }
@@ -570,8 +592,14 @@ impl fmt::Display for DraftRefusal {
 impl fmt::Display for DraftUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotAnalytic { .. } => {
-                f.write_str("a drafted face is not analytic, or a face it may cross is procedural")
+            Self::NotAnalytic { .. } => f.write_str(
+                "a drafted face is not analytic or NURBS, or a face it may cross is procedural",
+            ),
+            Self::WallUndecided { .. } => {
+                f.write_str("the fold check of a swept face's drafted wall did not decide")
+            }
+            Self::WallNotCertified { .. } => {
+                f.write_str("a swept face's drafted wall's net is not certified")
             }
             Self::Section { cause, .. } => {
                 write!(f, "the section with a NURBS face is not made: {cause}")
@@ -627,7 +655,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::Curve(_) => "an edge's curves at the distance are not known in closed form on this face",
             Self::Neighbour(_) => "a NURBS neighbour edge would leave a curved surface",
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
-            Self::Continuation(_) => "a NURBS face continues only naturally: tangent and curvature extensions are not built",
+            Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",

@@ -262,6 +262,12 @@ impl Slabs {
     }
 }
 
+/// Whether `body` and `asks` are this path's input: every face a plane with solid on one side,
+/// every edge a line between two faces ([`inputs`]).
+pub(crate) fn takes(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
+    inputs(body, asks).is_some()
+}
+
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {

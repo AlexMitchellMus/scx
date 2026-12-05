@@ -129,6 +129,12 @@ pub enum BodyqRefusal {
     },
     /// A coordinate past ±1e9 (#23124).
     OutOfRange,
+    /// A region Boolean of circle joint `circle` could not be decided at the resolution
+    /// (`join_on_circles`).
+    Joint {
+        /// The circle, an index into those given.
+        circle: usize,
+    },
     /// An item whose axis is not parallel to the first item's (#23124).
     NotParallel {
         /// The item, an index into those given.
@@ -281,6 +287,12 @@ pub enum BodyqDefect {
     /// A coincidence or accuracy that is not a finite length: a body whose recorded
     /// accuracy is not valid.
     Tolerance,
+    /// A region Boolean of circle joint `circle` gave pieces that do not close
+    /// (`join_on_circles`).
+    Joint {
+        /// The circle, an index into those given.
+        circle: usize,
+    },
 }
 
 impl BodyqError {
@@ -324,6 +336,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::Singular { .. }) => "singular",
             Self::Refused(BodyqRefusal::Items { .. }) => "items",
             Self::Refused(BodyqRefusal::OutOfRange) => "out_of_range",
+            Self::Refused(BodyqRefusal::Joint { .. }) => "joint_undecided",
             Self::Refused(BodyqRefusal::NotParallel { .. }) => "not_parallel",
             Self::Refused(BodyqRefusal::SharedCentre { .. }) => "shared_centre",
             Self::Refused(BodyqRefusal::NotOnFace { .. }) => "not_on_face",
@@ -350,6 +363,7 @@ impl BodyqError {
             Self::Defect(BodyqDefect::NoEdgeBox { .. }) => "no_edge_box",
             Self::Defect(BodyqDefect::Betti { .. }) => "betti",
             Self::Defect(BodyqDefect::Tolerance) => "bad_accuracy",
+            Self::Defect(BodyqDefect::Joint { .. }) => "joint_open",
         }
     }
 
@@ -447,6 +461,10 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::OutOfRange) => {
                 f.write_str("a coordinate is past the limit of 1e9")
             }
+            Self::Refused(BodyqRefusal::Joint { circle }) => write!(
+                f,
+                "circle joint {circle}: a region Boolean could not be decided at the resolution"
+            ),
             Self::Refused(BodyqRefusal::NotParallel { item }) => {
                 write!(f, "item {item}: its axis is not parallel to the first")
             }
@@ -529,6 +547,10 @@ impl fmt::Display for BodyqError {
             Self::Defect(BodyqDefect::Tolerance) => {
                 f.write_str("a coincidence or accuracy is not a finite length")
             }
+            Self::Defect(BodyqDefect::Joint { circle }) => write!(
+                f,
+                "circle joint {circle}: a region Boolean's pieces did not close"
+            ),
             Self::Defect(BodyqDefect::Betti { shell }) => {
                 write!(f, "{shell}: the cells give a negative first Betti number")
             }

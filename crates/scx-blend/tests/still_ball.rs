@@ -218,18 +218,15 @@ fn round(body: &Brep, at: &[Point3], r: f64) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    // the contract is the input's to keep: a crowned wall's NURBS round, its image over a box
-    // a rounding (3e-14) past the quarter, has a sliver span on which the volume's sign is
-    // not decided before the round (row PF995)
-    let proved = scx_check::contract(body, &mut cx, Contacts::Refused).is_ok();
+    // the input keeps the contract, a crowned wall's NURBS round too (its image over a box a
+    // rounding past the quarter has a span 3e-14 wide, row PF1020)
+    scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
     let body = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?
         .done
         .body;
     let report = scx_check::check(&body, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    if proved {
-        scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
-    }
+    scx_check::contract(&body, &mut cx, Contacts::Refused).unwrap();
     Ok(body)
 }
 
@@ -429,7 +426,20 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
         }
         for d in [1e-10, -1e-10, 1e-7, -1e-7, 1e-3, -1e-3] {
             let what = format!("{wall:?} {first:?} {d:e}");
-            marched(&what, &corner(wall, first, [2.0, 2.0 + d], None));
+            let got = corner(wall, first, [2.0, 2.0 + d], None);
+            // wider than the first round's tube by more than the tolerance: the ball does not
+            // fit it, and the round's radius is named (the pin's
+            // `ball_wider_than_a_face_along_the_edge`)
+            if let Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::TooTight { offset, fits, .. },
+                ..
+            })) = &got
+            {
+                assert!(d > 1e-5, "{what}: {got:?}");
+                assert_eq!((*offset, *fits), (2.0 + d, 2.0), "{what}");
+                continue;
+            }
+            marched(&what, &got);
         }
     }
 }
@@ -461,9 +471,15 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
                 Err(e) => panic!("{what} {lift:e} {d:e}: {e:?}"),
             }
         }
-        // over the share: today's path, which marches no still ball
+        // over the share: today's path, which marches no still ball; or, where a turn's range
+        // a few ulps past it is the turn (PF1062: the crown at 4e-9 and 2.4e-9), a round that
+        // builds and is judged as those within it
         for (lift, d) in [(0.0, 2.6e-9), (0.0, -2.6e-9), (4e-9, 2.4e-9)] {
             let got = go(lift, d);
+            if let Ok(b) = &got {
+                judge(&format!("{what} {lift:e} {d:e}"), b, wall, 2.0, None);
+                continue;
+            }
             assert!(
                 matches!(
                     got,

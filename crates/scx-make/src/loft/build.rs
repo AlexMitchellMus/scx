@@ -291,24 +291,11 @@ fn loft_to_point_within(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let doc = cx.doc;
-    let stop = cx.stop;
-    leave::plain_only([start, LoftEnd::Free])?;
-    let plan = Plan::build(
-        sections,
-        [start, LoftEnd::Free],
-        Holds {
-            apex: Some(apex),
-            ..Holds::default()
-        },
-        *doc,
-        budget,
-        stop,
-    )?;
+    let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     if plan.walls() > 1 {
         return Err(LoftError::Refused(LoftRefusal::ApexUndecided).into());
     }
-    made(&plan, *doc)
+    made(&plan, *cx.doc)
 }
 
 /// The plain loft's body of `plan`.
@@ -373,6 +360,29 @@ impl Plan {
             way: Way::Step,
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
+    }
+
+    /// The plan through `sections` and on to `apex`, leaving the first by `start`.
+    pub(super) fn to_apex(
+        sections: &[Section],
+        apex: Point3,
+        start: LoftEnd,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, LoftError> {
+        leave::plain_only([start, LoftEnd::Free])?;
+        Self::build(
+            sections,
+            [start, LoftEnd::Free],
+            Holds {
+                apex: Some(apex),
+                ..Holds::default()
+            },
+            doc,
+            budget,
+            stop,
+        )
     }
 
     /// The plan through `sections` left and reached by `ends` and held `to` what is given.
@@ -509,6 +519,35 @@ impl Plan {
                 walls,
             },
         ))
+    }
+}
+
+impl Plan {
+    /// The open sheet of `skin`'s walls alone, with no caps: each wall's first and last rows
+    /// are the sheet's boundary (the pin's skin primitive without `cap`).
+    pub(super) fn sheet(
+        &self,
+        doc: Document,
+        skin: &NurbsSurface<3>,
+    ) -> Result<(Brep, Vec<FaceId>), MakeError> {
+        let dom = skin.domain();
+        // Wall `j`'s part of every section is over `[j, j + 1]`.
+        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
+        let mut asm = Assembly::one_sheet(&doc)?;
+        let Cells { faces: walls, .. } = Grid {
+            skin,
+            us: &us,
+            vs: &[dom.y_min(), dom.y_max()],
+            round: true,
+            across: false,
+            points: Points {
+                rows: [None, self.apex],
+                columns: [None, None],
+            },
+            flat: None,
+        }
+        .write(&mut asm)?;
+        Ok((asm.finish()?, walls))
     }
 }
 

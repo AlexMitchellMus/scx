@@ -220,7 +220,10 @@ fn knots(
     })
 }
 
-/// The B-spline surface a file writes, as a kernel NURBS surface.
+/// The B-spline surface a file writes, as a kernel NURBS surface: unclamped knots (a periodic
+/// surface written with uniform knots, its first lines repeated at its end) clamped on the same
+/// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
+/// and a closed one's are one.
 fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
     let bad = |e| surface_err(SurfaceError::Nurbs(e));
     let (rows, cols) = (b.points.len(), b.points.first().map_or(0, Vec::len));
@@ -235,6 +238,8 @@ fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
         net,
         weights,
     )
+    .map_err(bad)?
+    .clamped()
     .map_err(bad)
 }
 
@@ -289,6 +294,17 @@ pub(crate) fn surface(
         }
         geom::Surface::Sphere { position, radius } => exact(Surface::Sphere(
             Sphere::new(placed(position)?, mm(*radius), Sense::Forward).map_err(surface_err)?,
+        )),
+        // A torus of equal radii is the horn torus, its tube touching its axis at the centre
+        // (the pin's `conic_side_arc`): the touch is the radii being equal, never worked out
+        // from the circle's centre, which off the origin misses by a unit in the last place.
+        geom::Surface::Torus {
+            position,
+            major_radius,
+            minor_radius,
+        } if major_radius == minor_radius => exact(Surface::Torus(
+            Torus::horn(placed(position)?, mm(*minor_radius), Sense::Forward)
+                .map_err(surface_err)?,
         )),
         geom::Surface::Torus {
             position,
@@ -912,6 +928,69 @@ mod tests {
             Err(NotMade::Waits(Waits::OffsetSurface))
         );
         assert_eq!(rec.budget.used(), 0);
+    }
+
+    /// The pin's `assembly::spline_surface`: a closed tube written periodically, its cubic ring
+    /// on uniform knots from -3 with its first three rows again at its end, is read clamped on
+    /// the same domain `[0, 8]`, the same surface there; its end rows then meet, so it has its
+    /// period. Written as it is, unclamped, it has none.
+    #[test]
+    fn a_periodic_bspline_surface_is_read_clamped_and_closed() {
+        let n = 8;
+        let ring = |k: usize| {
+            let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
+            let r = if k.is_multiple_of(2) { 5.0 } else { 6.0 };
+            [r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a)]
+        };
+        let file = geom::BSplineSurface {
+            u_degree: 3,
+            v_degree: 1,
+            points: (0..n + 3)
+                .map(|i| {
+                    let [x, y] = ring(i);
+                    vec![[x, y, 0.0], [x, y, 10.0]]
+                })
+                .collect(),
+            weights: None,
+            u_knots: (0..n + 7).map(|i| i as f64 - 3.0).collect(),
+            u_multiplicities: vec![1; n + 7],
+            v_knots: vec![0.0, 1.0],
+            v_multiplicities: vec![2, 2],
+            form: SurfaceForm::Unspecified,
+            u_closed: Logical::True,
+            v_closed: Logical::False,
+            self_intersect: Logical::False,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        let got = nurbs(&file).unwrap();
+        let written = NurbsSurface::new(
+            knots(ParamAxis::U, 3, &file.u_knots, &file.u_multiplicities).unwrap(),
+            knots(ParamAxis::V, 1, &file.v_knots, &file.v_multiplicities).unwrap(),
+            Net::new(n + 3, 2, file.points.iter().flatten().copied().collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            assert!(got.knot_vector(axis).is_clamped());
+            assert_eq!(
+                got.knot_vector(axis).ends(),
+                written.knot_vector(axis).ends()
+            );
+        }
+        let side = [Approach::Above, Approach::Above];
+        for i in 0..=16 {
+            for v in [0.0, 0.4, 1.0] {
+                let uv = [f64::from(i) * 0.5, v];
+                let (a, b) = (
+                    got.point(uv, side).unwrap(),
+                    written.point(uv, side).unwrap(),
+                );
+                let d = hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+                assert!(d < 1e-12, "{uv:?}: {a:?} against {b:?}");
+            }
+        }
+        assert_eq!(got.with_periods().period(ParamAxis::U), Some(8.0));
+        assert_eq!(written.with_periods().period(ParamAxis::U), None);
     }
 
     /// An `OFFSET_SURFACE` of a B-spline (the pin's `offset_of_a_spline_is_its_certified_offset`,

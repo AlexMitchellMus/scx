@@ -42,6 +42,9 @@ use crate::import::{BuildError, Waits};
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
 const MAX_SPLITS: usize = 8;
+/// The largest distance of a vertex from its surface a seam's start is moved across (the
+/// pin's `MAX_TOLERANCE`, the largest tolerance its record takes), in mm.
+const MAX_TOLERANCE: f64 = 1.0;
 /// Steps per use in a lifted chain (the pin's `SAMPLES`, `assembly::seams`).
 const STEPS: usize = 16;
 /// The most rulings a band's seam through its other loops tries (the pin's 100).
@@ -381,7 +384,11 @@ impl Assembler<'_> {
         else {
             return Ok(None);
         };
-        let v = self.draft.add_vertex(VertexRecord::new(curve.point(at)))?;
+        let point = curve.point(at);
+        let v = self.draft.add_vertex(VertexRecord::new(point))?;
+        // Measured by the gaps step as a vertex of the file's is: a seam that ends there ends on
+        // the surface, which the split edge need not be.
+        self.vertices.push((entity, v, point));
         let piece = |draft: &mut Draft, interval: Extent1d, ends: [VertexId; 2]| {
             draft.add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
@@ -1064,6 +1071,7 @@ impl Assembler<'_> {
         if !matches!(
             surface,
             Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
+        ) && !matches!(surface, Surface::Torus(t) if t.pole().is_some()
         ) {
             return Ok(None);
         }
@@ -1082,8 +1090,17 @@ impl Assembler<'_> {
             .flat_map(|u| &u.pts)
             .fold((0.0, 0.0), |(s, n), p| (s + p.y, n + 1.0));
         let mean = sum / n;
+        // On a surface closed round `v` too (a horn torus), the pole's copy next on the
+        // face's side of the loop.
         let Some(pole) = poles(surface)
             .into_iter()
+            .map(|p| match pers[1] {
+                Some(pv) => Pole {
+                    v: mean + side * ((p.v - mean) * side).rem_euclid(pv),
+                    ..p
+                },
+                None => p,
+            })
             .find(|p| (p.v - mean) * side > 0.0)
         else {
             return Ok(None);
@@ -1218,14 +1235,27 @@ impl Assembler<'_> {
             }
             (d > 0.0).then_some(d)
         };
-        // First a vertex of the second loop on the iso line through a vertex of the first.
+        // First a vertex of the second loop on the iso line through a vertex of the first: within
+        // the zone of it, or within the vertex's own distance from the surface of its foot (the
+        // pin's `seam_start`): a surface a little off its edges puts each loop's vertex that far
+        // off every line of it, and the loop then crosses the line too near the vertex for a
+        // split. The gaps step raises the vertex to the seam's end.
         for ua in &la.uses {
             let Some(pa) = ua.first() else { continue };
             let c = co(pa, k);
             for ub in &lb.uses {
                 let Some(pb) = ub.first() else { continue };
                 let on = with(pb, k, c);
-                if (surface.point(on) - surface.point(pb)).length() > zone {
+                let foot = surface.point(pb);
+                // On a NURBS face only: the pin widens only its spline seam's (`Kind::Iso`).
+                let off = match surface {
+                    Surface::Nurbs(_) => {
+                        self.point_of(ub.start).map_or(0.0, |p| (p - foot).length())
+                    }
+                    _ => 0.0,
+                };
+                let reach = zone.max(off).min(MAX_TOLERANCE);
+                if (surface.point(on) - foot).length() > reach {
                     continue;
                 }
                 let Some(d) = span(pa, on) else { continue };
