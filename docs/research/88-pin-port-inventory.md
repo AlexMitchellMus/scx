@@ -34145,3 +34145,29 @@ Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledg
 **Tests.** Added `knife_tip_loop::a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip`, which asserts the typed refusal and the truth figure. No tests removed. No code changed, so no cost or case-cost was run.
 
 sampled: none. solidcore bugs: none new (the pin's r8 refusal names the cylinder's seam like its r6 refusal; see `round-refused-on-a-seam`).
+
+## blend-pf2 slice 2 as built (12-05): blend session leftovers decided
+
+Docs and ledger only, no code.
+
+**Partial tangent roll-over: the pin builds, scx refuses (parity gap, next port).** The body is the L step of `tests/tangent_rollover.rs`: a wall at x = 0 and a strip y in [-5, 0], L = 10. It is cut by the half-space x < w0 + k z, so the strip's rim runs slanted from w0 to w1 along z. The rim is rounded at r1 = 1, then the wall's foot at r. Pin probe (the pin's extrude, Boolean and blend, all upstream fixes on):
+
+| w0 -> w1, r | pin | scx (main) |
+|---|---|---|
+| 2 -> 4, r 2 | builds, 1655.932, valid | `RibNeedsGeneral { edge 11, face 6 }` |
+| 2.5 -> 3.5, r 2 | builds, 1656.299, valid | `RibNeedsGeneral { edge 11, face 6 }` |
+| 2 -> 4, r 1.5 | `TooLarge { RailLeavesFace }`, fit 0.0368 | `Crossing { edge 11, other 41 }` |
+
+The pin's two volumes are plausible against the sections: 1900 - 250 for the cut, less the rim round, plus the foot round, is about 1656. There is no independent truth yet. This is the pin's `roll_over_tangent_edges` taking a roll-over over part of the edge, where scx's `tangent_roll::decide` takes only the whole length. The ledger keys `roll_over_tangent_edges`, `rails_wholly_past`, `carried` and `end_inset_clear_of` stay partial and are marked as this gap. The r1.5 fit of 0.0368 looks too small for a round that does not roll at its far end. Check it against truth when the port lands.
+
+**Decided, left without a case** (reached by no pin test or corpus case; not built, per the 12-05 brief):
+- keep_features (`keep_features_in_bands`, `_steps`, `_on`): every pin test (`fork_eb883ad_keep_features.rs`, `issue_2370_keep_features_band_clear_of_boss.rs`) is replayed in `tests/keep_features.rs`, including the two 12-05 ruled items (a boss the concave fill covers in part, and a cut sealed under it, already on main in b06db0118). Left: curved supports, law sizes, open arcs, other footprint curves, widening bosses.
+- tight_corner `classify_base_quadric`: the pin's "other quadric bases" are NURBS or offset faces that stand for a plane base and a cylinder corner (`BlendQuadric::from_surface`). The pin still bridges only plane + cylinder. The port is to read `crate::stand_in` in `tight::bridge_at`. `contact_in_face` is unchanged.
+- chain_seams `spline_seam_in_gap`: the chain-only gap. 19691 is refused earlier (blend-corners).
+- session.rs `band_kept_beyond`: #21937. The pin refuses it too (BL16 NotLine). `end_passing_over_end_face`: waits on end.rs `largest_ball_ending_on_end_face` (bc-ends).
+- p5 (4 keys): as blend-session5 recorded (no case; `calc_edge_on_tangent_seam` waits for a case).
+- p3 `refuse_corner_past_its_face` and `refuse_irregular_balls`: owned by blend-setback4 and blend-exec5.
+
+**PF80 / NG3** `end_running_on_past_end_face` is already `not-needed` (blend-session4 slice 2: scx cuts the End on the earlier round face). Its helper `blend_corner::end::end_face_runs_on_past_a_side_edge` still reads `not-ported` in the ledger, although blend-session4 says bc-ends mapped it (BCE13). That key belongs to bc-ends.
+
+sampled: none. solidcore bugs: none.
