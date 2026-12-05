@@ -32672,3 +32672,25 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
   - partial: pole_seam (revolution and spline starts are S4).
 - Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
+## bodyq port slice 2-1 as built (2026-12-05): the curve probe of closest_to_members
+
+**`scx_bodyq::curve_contact`** (new `contact/probe.rs`): how near a curve over its range comes to chosen faces (trimmed, their edges and vertices included) and edges (over their intervals, vertices included) of a body. It ports the pin's `query::api_queries::closest_to_members` with `Probe::Curve` (`TopologySolver::shape_curve_solve` for `Minimize`), which scx lacked: only the point probe (`closest_to_point`) was there, although the kernel row read ported.
+
+- **Method, the scx way.** The probe is a part of the existing contact search (`contact.rs`, research 74 §48), not a second solver: a stretch of the probe curve stands where a stretch of an edge does (`Piece::of` is `Of::Edge` or `Of::Probe`). It is bounded (boxes, ranges along the line between the parts, circle levels and profiles), halved, and projected onto exactly as an edge's piece is; the faces' rims join when a cell is set aside. The answer is a proved bracket on the least distance to the caller's `Aim`, with a witness: the probe's parameter and point, and the member's point and face, edge or vertex.
+- **Shape changes in `contact.rs`.** The search's own points are an internal `Spot` (a body entity or a probe parameter) and its result an internal `Found`; `contact` and `faces_contact` map them to the public `BoundaryGap` unchanged. `ContactError` gains a type parameter for what was reached (`ContactError<R = BoundaryGap>`, so existing uses read the same), and a `Reached` trait gives `Display` its bracket. `geom::edge_foot`'s body moved into `curve_foot`, shared by the probe's foot. New refusal-side variant `BodyqUnsupported::ProbeCurve` (a NURBS probe the foot search does not take; unreachable for a curve the NURBS constructor accepted).
+- **Pin outputs.** `MembersClosest { distance, on_probe, on_members }` -> `CurveGap { gap, witness: CurveWitness { at, on_curve, on_body } }`. `NoClosestPoint` -> `EmptyBody` for no members (a search with members always finds points); `ClosestPointNotEvaluated` -> `NotFinite` up front for a probe whose box is not finite; a range off the curve's domain -> `OutOfRange`.
+- **Ops rows.** `measure::Body::closest_to_curve` and `closest_to_segment` (the app's distance tool) are this call: a segment is a `Curve::Line` over its length, equal ends the point probe.
+
+**Tests** (`tests/curve_contact.rs`): the pin's three `closest_to_members` tests ported (concentric circles 15 apart; shifted circles nearest at the arc's end, 13; an arc nearest past its end, at the end), against a cylinder's rim for the pin's whole circle. Added: a segment over a block's top face (its height; reaching past the face, nearest the edge at sqrt 8; through the face, 0); a segment beside a cylinder's wall (17) and above it (the rim, sqrt 298); refusals (no members, a missing edge, a point range).
+
+**Mapping.**
+- `query::api_queries::closest_to_members` -> `scx_bodyq::curve_contact` + `closest_to_point` (whole)
+- `TopologySolver::shape_curve_solve` -> Minimize: `curve_contact`; intersect operations as before (replaced)
+- ops `measure::Body::closest_to_curve`, `closest_to_segment` -> `curve_contact` (whole)
+- `surface::side::form_of` -> replaced by `Surface::to_nurbs` (exact images) + `Procedural::bound`
+- `surface::face_surface::wound_label`, `turn_pieces` -> not needed: no non-test caller; they read back the pin's own `wound_surface` (replaced: scx keeps the multi-turn face's kind)
+- `offset::draft::definition::wall_of` -> whole (`wall_draft` + `DraftWall`); the source-parameter span served only `recertify_wall` (replaced by `Procedural::proof`)
+- `prism::member::{to_point, to_line, gap_moves, run_on}` -> not needed: app crate feature-frames, not in the pin's solidcore (OP4)
+- `surface_cache::p2::PatchBoundaryBoundingPlanes::nth_bounding_plane` -> still not-ported: waits on ssi `do_boundary_plane_test`
+
+**Cost.** No corpus case reaches the new call (no scx caller yet; `contact`/`faces_contact` keep their search, only the witness type is internal now). **Sampled.** None: every bound is proved. **Solidcore bugs.** None.
