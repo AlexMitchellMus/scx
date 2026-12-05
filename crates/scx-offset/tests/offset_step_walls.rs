@@ -295,3 +295,115 @@ fn a_step_on_the_imprinted_piece_is_built() {
         assert_eq!(class, Class::Solid, "{what}");
     }
 }
+
+/// An `r x h` cylinder whose side is imprinted with a box over `z > cut`: the side split in
+/// two by the circle at `cut`.
+fn split_cylinder(r: f64, h: f64, cut: f64) -> Brep {
+    let body = scx_make::cylinder(
+        &at([0.0; 3]),
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let tool = scx_make::block(
+        &at([-2.0 * r, -2.0 * r, cut]),
+        [4.0 * r, 4.0 * r, h].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body;
+    assert_eq!(body.faces().count(), 4, "the side is split in two");
+    body
+}
+
+/// The side piece of the split cylinder below `cut` (or above it).
+fn side_piece(b: &Brep, cut: f64, below: bool) -> FaceId {
+    let pieces: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .filter(|f| {
+            let zs: Vec<f64> = f.uses().map(|u| u.start().point().z).collect();
+            let (lo, hi) = zs
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), &z| (a.min(z), b.max(z)));
+            ((lo + hi) / 2.0 < cut) == below
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(pieces.len(), 1);
+    pieces[0]
+}
+
+/// A step across a circle (the pin's `is_step_across_edge` / `create_step_wall` with curved
+/// rails): an r5 x 10 cylinder, its side split at z = 5, one piece moved out or in by 1. The
+/// pieces stay coaxial and apart, and the wall between the two circles is the plane annulus
+/// at z = 5 (the pin rules it between the circles, a surface of revolution of the same
+/// place). The pin builds each as a checked solid of 5 faces (probed on the pin):
+/// `pi (lo^2 5 + hi^2 5)`.
+#[test]
+fn a_step_across_a_circle_on_a_split_cylinder_is_built() {
+    for (below, d) in [(true, 1.0), (false, 1.0), (true, -1.0)] {
+        let b = split_cylinder(5.0, 10.0, 5.0);
+        let piece = side_piece(&b, 5.0, below);
+        let moved_r = 5.0 + d;
+        let (lo, hi) = if below {
+            (moved_r, 5.0)
+        } else {
+            (5.0, moved_r)
+        };
+        let want = PI * (lo * lo + hi * hi) * 5.0;
+        let what = format!("piece below {below} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, want, 5, &what);
+    }
+}
+
+/// A 40 x 30 x 10 block whose top is imprinted with an r5 cylinder standing at (20, 15) from
+/// z = 5: the top split by the circle into the disk and the rest.
+fn disked_block() -> Brep {
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [40.0, 30.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let tool = scx_make::cylinder(
+        &at([20.0, 15.0, 5.0]),
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body;
+    assert_eq!(tops(&body, 10.0).len(), 2, "the top is split in two");
+    body
+}
+
+/// A step across a circle on a plane (curved rails between planes): the disked block's disk,
+/// or the rest of its top, moved up or down 2. The wall between the two circles is the r5
+/// cylinder, its seam a new edge. The pin builds each as a checked solid of 8 faces (probed
+/// on the pin): the disk adds or takes off `25 pi 2`, the rest `(1200 - 25 pi) 2`.
+#[test]
+fn a_step_across_a_circle_on_a_plane_is_built() {
+    let disk = 25.0 * PI;
+    for (moves_disk, d) in [(true, 2.0), (true, -2.0), (false, 2.0), (false, -2.0)] {
+        let b = disked_block();
+        let piece = tops(&b, 10.0)
+            .into_iter()
+            .find(|&f| (b.face(f).unwrap().uses().count() == 1) == moves_disk)
+            .unwrap();
+        let area = if moves_disk { disk } else { 1200.0 - disk };
+        let what = format!("disk {moves_disk} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 8, &what);
+    }
+}
