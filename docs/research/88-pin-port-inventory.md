@@ -36686,3 +36686,40 @@ The cylinder holds the plane's side edge, the line x = 10, y = 0. The truth is t
 - Tests: `pocket_rims::both_pocket_rims_roll_onto_their_floor_rounds_in_one_fillet` is un-ignored and now also checks edge and vertex counts, as the pin does. The other two #18411 tests were already ported and pass.
 - Ledger: no pin function moves. This is the pin's tangent roll-over end, which scx reads through its own run-out end.
 - sampled: none. retries: none new (BL23's existing run-out retry is reused). solidcore bugs: none.
+
+## fillet-corner port slice FC10-3 as built (12-05): the corner of an opposite round larger, compared
+
+**The question.** The pin has a corner patch for an opposite round larger: p2 `make_variable_radius_fillet`, with radius law `FilletLaw::bspline_elliptical`. Its closed form is `r(t) = R - ab / sqrt(b^2 cos^2 t + a^2 sin^2 t)`, with `a = R - r0` and `b = R - r1`. That patch sits behind `analytic_corner_surface` and is not-needed by ruling (04 row 112). This slice settles it by truth.
+
+**The constructed case** (`crates/scx-blend/tests/pocket_corner.rs`). A slab `[-10, 10]^2 x [-4, 8]` less the pocket `[0, 11]^2 x [0, 9]`. The pocket's vertical corner edge is rounded `R`; its floor edges are rounded `r0` and `r1`. The added volume with the law's corner is
+`8 k R^2 + (10 - R) k (r0^2 + r1^2) + int_0^{pi/2} k rho^2 (R - c rho) dt`,
+with `k = 1 - pi/4`, `c = (10 - 3 pi) / (12 - 3 pi)` (the spandrel's centroid) and `rho` the law's radius (Pappus on each wedge).
+
+At `r0 = r1` the law is constant and the corner is the torus round the vertical round's foot. scx's sequential build gives that torus: the vertical round first, then the floor chain as one tangent chain. It matches the formula within 1e-12 at `(R, r)` = (3, 1), (4, 1), (3, 2) and (3, 0.5).
+
+**One op.** All three edges rounded together, added volume:
+
+| R, r0, r1 | law / torus | scx | pin |
+|---|---|---|---|
+| 3, 1, 1 | 19.39175 | 20.45216 | 20.00612 |
+| 4, 1, 1 | 31.31734 | 33.73753 | 32.71544 |
+| 3, 2, 2 | 30.91181 | 31.93057 | 31.93057 |
+| 3, 0.5, 0.5 | 16.44585 | 17.36623 | 16.93014 |
+| 3, 1, 2 | 25.39124 | 25.93771 | 26.06582 |
+| 3, 0.5, 1.5 | 20.41245 | 21.10394 | 21.23874 |
+| 4, 1, 2 | 37.08103 | 38.75887 | 38.75887 |
+
+**Reading.** Neither kernel builds the law's corner in one op. Both build a setback-style patch:
+- scx's is six faces, and its body is a valid solid.
+- The pin's bodies pass its own check, and it agrees with scx to about 1e-8 at (3, 2, 2) and (4, 1, 2).
+
+A three-edge vertex blend's patch is not unique, so this is a design difference and not a wrong result. Row 112 stays not-needed, and there is no docs/12 entry (coordinator ruling 12-05). The test proves that scx's one-op patch meets its neighbours tangent within 1e-6 rad along every edge inside the pocket (`scx_bodyq::tangent_all_along`, a proof, not a sample), and that the body checks Solid.
+
+**Ledger.** `find_surface_extension_dist_at_corner` becomes `replaced` (`runout::continued`). The pin sizes its end face extension at 7.5 times the largest radius, cut to a tenth for a constant round or raised to twice a turned-back overrun. scx sizes the continuation from where the rail ends fall (geom `end_box`, PT10c), and the mixed 3x2 sides need none.
+
+**Tests.** Two added:
+- `a_pocket_floor_rounded_round_its_rounded_corner_is_the_torus`, 4 bodies;
+- `a_pocket_corner_rounded_in_one_op_is_a_solid_tangent_along_its_patch`, 3 bodies.
+
+None removed.
+
