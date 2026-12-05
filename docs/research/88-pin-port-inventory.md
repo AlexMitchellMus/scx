@@ -35785,6 +35785,27 @@ sampled: none. solidcore bugs: none.
 
 **Corpus and cost.** case-cost a4248a0e vs 803749f6: 980 cases, total ratio 0.994, no status change (928 built both sides: booleans 343, blend_replay 270, fillets 315). Two booleans cases built on both sides rose: 012-loft-ribs-joined-to-a-rounded-pad 1.78G to 3.86G (2.17x) and 4092-loft-ribs-rounded-pad-union-panics 1.86G to 3.94G (2.12x). On the branch's test-profile build the case costs 5.16G, and 2.74G with the tie-break off (operand order, as main), so the rise is the order-independent choice: the r1.5 is now the net side in both orders, and its extent passes a knot by 0.0028, which leaves the sliver piece. The sliver's squares keep its 1200:1 shape through the quadtree, so tiling the node to node squares (diagonal within half the tolerance) takes 1024 node squares and 1971 graph squares there. Making the larger box the net side instead refuses w1 and w3. Making the sliver cheap needs anisotropic splitting in `zeros` (split only a square's long side), docs/13 "Sliver pieces traced to node squares".
 
+## PF fixes 10 slice 1 as built (12-05): PF1161, a column end at a knot crossing takes its series
+
+**Cause.** A column end where a trim crosses a surface's u or v knot is bisected in f64, so the cells at that end straddle the knot by a few ulps. Every such cell met two patches and took the on-line route: a full `patch::nurbs` per patch and an area hull, refined far below where the series route would have settled (1207: 8.7G instructions after BCE18).
+
+**Built** (ruling (i) of 12-05).
+- `breaks::crossings` returns each crossing with its line and the samples that straddle it; `breaks::bracket` proves an interval holding it, from certified point enclosures of the trim (`Piece::coeffs` at a point) on both sides of the line, doubling a step of a few ulps outward. Pieces on a NURBS or procedural net keep the proved brackets (`FaceData::piece_brackets`).
+- `Engine::slivers`: a span cell with an end at a bracketed crossing splits off the part inside the bracket. That part is bounded by its area x `u'` x `(v_b - v_a)` x the range of `(z0 - z) J` over every knot span its box meets, read from the span's control net and difference (hodograph) nets with the quotient rule for rational nets (weights must be positive) (`net_range`, `span_g`, memoised per face and span). No `patch::nurbs`; the bound holds wherever the crossing really lies inside the bracket, so no continuity argument is needed. The rest of the cell takes the normal choice and, off the knot, the main patch's series.
+- `patch::nurbs` accumulates the power coefficients separably (sum over v, then over u): about 7x fewer interval products, same enclosure up to rounding.
+
+**Cost** (instructions, one core, main box): 1207 (fillet bar top edge and boss arc) 8.73G -> 1.92G; `box_diff_cyl` 80.03G -> 30.37G. On 1207, 256 of 611 cells take a bracket apart and 23 still take the on-line route; brackets alone gave 5.55G, the separable `patch::nurbs` 2.40G, memoised span ranges 1.92G.
+
+**Still above the pin-era 0.99G.** What is left is the series route itself: 353 series parts at about 4M instructions each, now mostly interval products in `patch::nurbs` (the degree-21 power form of a rational patch about the cell) and `Ser::product`, and the rational tensor jets that place the cell. Nothing in it is repeated work across cells; cutting it further needs a cheaper series per cell (a lower order where the cell is small, or reusing a patch's power form across neighbouring cells), not more bracket work.
+
+**Mapping.** None in the pin (the pin's mass properties are sampled); this is scx's certified enclosure keeping its cost.
+
+**Tests.**
+- `scx-mass/src/breaks.rs` `a_crossing_has_a_proved_bracket` (new).
+- `scx-mass/src/enclose.rs` `a_spans_net_range_holds_its_integrand` (new): a sheared rational half-cylinder with a C0 knot; the net range holds sampled values of the integrand on both spans, and a box across the knot takes both spans.
+- `scx-mass/tests/knot_spans.rs` `an_enclosure_across_a_c0_u_knot_holds_its_closed_form` (new): a C0 u knot crossed by the trim; the enclosure holds the closed form at widths 1e-9 and 1e-12 (37 cells, 153 to 217 before).
+
+Removed: none. Sampled: none. Solidcore bugs: none.
 ## offset-finish3 slice 1 as built (12-05): a conic bridged to a straight edge by its exact distance (PF612 part; PF1179 open)
 
 **Was.** A boss whose foot circle passed a block side's plane by 9.9e-6 up to just under the contact tolerance (1e-5) failed the union with `Defect(LooseSpan)`. This was a bug on main. `faceface::bridged` carries an open end of the foot circle, where the top's uv window cut it, to the tangent point the merge holds on the side's top edge. It bounded the gap arc's distance from that straight edge by the chord ends' distance plus the arc's sagitta. Near the tolerance the bound read past the edge's coincidence although the arc itself lies within it.

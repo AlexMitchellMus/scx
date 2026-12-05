@@ -248,10 +248,17 @@ fn nurbs<const L: usize>(
         Some(_) => *n.points().get(i0, j0).ok_or(PatchFail::Table)?,
         None => [0.0; 3],
     };
-    // c[comp][k][l], the homogeneous point's power coefficients.
+    // c[comp][k][l], the homogeneous point's power coefficients: `Σ_a Nu_a(k) Σ_b Nv_b(l)
+    // val[a][b]`, the inner sums over `b` first (one pass per direction, as the tensor
+    // product is separable), with `val` the control point's `w (P - o)` and `w`.
     let mut c = vec![vec![vec![zero; q + 1]; p + 1]; comps];
     let mut local_w = Vec::new();
+    // row[comp][l] = Σ_b Nv_b(l) val[a][b][comp], for the current `a`.
+    let mut row = vec![vec![zero; q + 1]; comps];
     for (a, bu) in nu.iter().enumerate() {
+        for r in &mut row {
+            r.fill(zero);
+        }
         for (b, bv) in nv.iter().enumerate() {
             let pt = points.get(i0 + a, j0 + b).ok_or(PatchFail::Table)?;
             let wt = match weights {
@@ -262,21 +269,23 @@ fn nurbs<const L: usize>(
                 }
                 None => None,
             };
-            for (k, &x) in bu.iter().enumerate() {
-                for (l, &y) in bv.iter().enumerate() {
-                    let xy = x * y;
-                    // `w (P - o)` from the homogeneous point `w P`, then `w`.
-                    let w = Ivl::from(wt.unwrap_or(1.0));
-                    let vals = pt
-                        .iter()
-                        .zip(o)
-                        .map(|(&x, oc)| Ivl::from(x) - w * Ivl::from(oc))
-                        .chain(wt.map(Ivl::from));
-                    for (cc, val) in c.iter_mut().zip(vals) {
-                        if let Some(slot) = cc.get_mut(k).and_then(|r| r.get_mut(l)) {
-                            *slot = *slot + xy * val;
-                        }
-                    }
+            // `w (P - o)` from the homogeneous point `w P`, then `w`.
+            let w = Ivl::from(wt.unwrap_or(1.0));
+            let vals = pt
+                .iter()
+                .zip(o)
+                .map(|(&x, oc)| Ivl::from(x) - w * Ivl::from(oc))
+                .chain(wt.map(Ivl::from));
+            for (rc, val) in row.iter_mut().zip(vals) {
+                for (slot, &y) in rc.iter_mut().zip(bv) {
+                    *slot = *slot + y * val;
+                }
+            }
+        }
+        for (cc, rc) in c.iter_mut().zip(&row) {
+            for (ck, &x) in cc.iter_mut().zip(bu) {
+                for (slot, &r) in ck.iter_mut().zip(rc) {
+                    *slot = *slot + x * r;
                 }
             }
         }

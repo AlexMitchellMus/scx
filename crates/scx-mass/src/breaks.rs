@@ -6,6 +6,8 @@
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2, ParamShift};
+use std::cmp::Ordering;
+
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
@@ -149,16 +151,25 @@ fn inside(knots: &[f64], lo: f64, hi: f64) -> Vec<f64> {
     out
 }
 
-/// The parameters in `(lo, hi)` where `coord(t)` crosses one of `lines` (ascending), from a sign change
+/// Where a trim crosses a break line: the bisected parameter (`f64`, not proved), the line,
+/// and the two parameters it was found between, whose coordinates lie on either side of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Crossing {
+    pub(crate) at: f64,
+    pub(crate) line: f64,
+    pub(crate) pair: (f64, f64),
+}
+
+/// Where `coord(t)` crosses one of `lines` (ascending) in `(lo, hi)`, from a sign change
 /// between `samples` (sorted, spanning `[lo, hi]`, each `(t, coord)`), bisected to the
-/// last bit. A sample that lies on a line, with its neighbours on either side of it, is
-/// the crossing itself (no pair of samples changes sign there). A tangent touch shows no
-/// sign change and is not split.
+/// last bit; in order of `at`, one per parameter. A sample that lies on a line, with its
+/// neighbours on either side of it, is the crossing itself (no pair of samples changes
+/// sign there). A tangent touch shows no sign change and is not split.
 pub(crate) fn crossings(
     samples: &[(f64, f64)],
     lines: &[f64],
     mut coord: impl FnMut(f64) -> f64,
-) -> Vec<f64> {
+) -> Vec<Crossing> {
     let mut out = Vec::new();
     for pair in samples.windows(2) {
         let [(t0, c0), (t1, c1)] = pair else {
@@ -171,7 +182,7 @@ pub(crate) fn crossings(
         let z = lines.partition_point(|&x| x < hi).max(a);
         for &b in lines.get(a..z).unwrap_or(&[]) {
             let (f0, f1) = (c0 - b, c1 - b);
-            if (f0 * f1).partial_cmp(&0.0) != Some(std::cmp::Ordering::Less) {
+            if (f0 * f1).partial_cmp(&0.0) != Some(Ordering::Less) {
                 continue;
             }
             let (mut a, mut z, fa) = (*t0, *t1, f0);
@@ -186,23 +197,61 @@ pub(crate) fn crossings(
                     z = m;
                 }
             }
-            out.push(0.5 * (a + z));
+            out.push(Crossing {
+                at: 0.5 * (a + z),
+                line: b,
+                pair: (*t0, *t1),
+            });
         }
     }
     for w in samples.windows(3) {
-        let [(_, c0), (t, c), (_, c1)] = w else {
+        let [(t0, c0), (t, c), (t1, c1)] = w else {
             continue;
         };
         for &b in lines {
-            if *c == b && ((c0 - b) * (c1 - b)).partial_cmp(&0.0) == Some(std::cmp::Ordering::Less)
-            {
-                out.push(*t);
+            if *c == b && ((c0 - b) * (c1 - b)).partial_cmp(&0.0) == Some(Ordering::Less) {
+                out.push(Crossing {
+                    at: *t,
+                    line: b,
+                    pair: (*t0, *t1),
+                });
             }
         }
     }
-    out.sort_by(f64::total_cmp);
-    out.dedup();
+    out.sort_by(|x, y| x.at.total_cmp(&y.at));
+    out.dedup_by(|x, y| x.at == y.at);
     out
+}
+
+/// A proved bracket `[lo, hi]` about crossing `c`, inside its pair: `side(t)` is the
+/// certified side of the line the trim's coordinate lies on at `t` (`None` where its
+/// enclosure holds the line), and the bracket's ends lie on the sides of the pair's ends.
+/// Each end is stepped out from `at` by a growing number of ulps until its side is proved;
+/// `None` when a pair end's own side is not.
+pub(crate) fn bracket(
+    c: &Crossing,
+    mut side: impl FnMut(f64) -> Option<Ordering>,
+) -> Option<(f64, f64)> {
+    let (t0, t1) = c.pair;
+    let s0 = side(t0).filter(|o| o.is_ne())?;
+    let s1 = side(t1).filter(|o| *o == s0.reverse())?;
+    if !(t0 <= c.at && c.at <= t1) {
+        return None;
+    }
+    let step = 4.0 * f64::EPSILON * c.at.abs().max(t1 - t0);
+    let mut reach = |end: f64, want: Ordering, toward: f64| {
+        let mut d = step;
+        loop {
+            let t = (c.at + toward * d).clamp(t0, t1);
+            if t == end || side(t) == Some(want) {
+                return t;
+            }
+            d *= 2.0;
+        }
+    };
+    let lo = reach(t0, s0, -1.0);
+    let hi = reach(t1, s1, 1.0);
+    Some((lo, hi))
 }
 
 #[cfg(test)]
@@ -220,13 +269,45 @@ mod tests {
         let lines: Vec<f64> = (-500..500).map(|k| f64::from(k) + 0.5).collect();
         let samples = [(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)];
         let mut calls = 0;
-        let found = crossings(&samples, &lines, |t| {
+        let found: Vec<f64> = crossings(&samples, &lines, |t| {
             calls += 1;
             t
-        });
+        })
+        .iter()
+        .map(|c| c.at)
+        .collect();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0] - 0.5).abs() <= 1e-15, "{found:?}");
         assert!(calls <= 80, "{calls}");
+    }
+
+    /// A crossing's bracket has the pair's sides proved at its ends, a few ulps apart
+    /// about the bisected parameter; none where a pair end's side is not proved.
+    #[test]
+    fn a_crossing_has_a_proved_bracket() {
+        use scx_num::interval::Ivl;
+        let samples: Vec<(f64, f64)> = (0..=4)
+            .map(|i| (f64::from(i), f64::from(i) * 0.3))
+            .collect();
+        let found = crossings(&samples, &[0.45], |t| t * 0.3);
+        let [c] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!((c.line, c.pair), (0.45, (1.0, 2.0)));
+        let side = |t: f64| {
+            let x = Ivl::from(t) * Ivl::from(0.3);
+            (x.hi < 0.45)
+                .then_some(Ordering::Less)
+                .or_else(|| (x.lo > 0.45).then_some(Ordering::Greater))
+        };
+        let (lo, hi) = bracket(c, side).unwrap();
+        assert!(lo <= c.at && c.at <= hi && lo < hi, "{lo} {} {hi}", c.at);
+        assert_eq!(
+            (side(lo), side(hi)),
+            (Some(Ordering::Less), Some(Ordering::Greater))
+        );
+        assert!(hi - lo <= 64.0 * f64::EPSILON * 1.5, "{lo} {hi}");
+        assert_eq!(bracket(c, |_| None), None);
     }
 
     /// The base is the line where the trims run along it or stay above it, and the lowest
@@ -274,7 +355,10 @@ mod tests {
         let samples: Vec<(f64, f64)> = (0..=4)
             .map(|i| (f64::from(i), f64::from(i) * 0.3))
             .collect();
-        let t = crossings(&samples, &[0.45, 2.0], |t| t * 0.3);
+        let t: Vec<f64> = crossings(&samples, &[0.45, 2.0], |t| t * 0.3)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(t.len(), 1);
         assert!((t[0] - 1.5).abs() < 1e-15);
     }
@@ -284,7 +368,9 @@ mod tests {
     #[test]
     fn a_crossing_at_a_sample_is_that_sample() {
         let samples: Vec<(f64, f64)> = (0..=4).map(|i| (f64::from(i), f64::from(i))).collect();
-        assert_eq!(crossings(&samples, &[1.0, 4.0], |t| t), vec![1.0]);
+        let at = crossings(&samples, &[1.0, 4.0], |t| t);
+        assert_eq!(at.iter().map(|c| c.at).collect::<Vec<_>>(), vec![1.0]);
+        assert_eq!(at[0].pair, (0.0, 2.0));
         // a touch at a sample is not a crossing
         let touch: Vec<(f64, f64)> = [(0.0, 0.0), (1.0, 1.0), (2.0, 0.0)].to_vec();
         assert!(crossings(&touch, &[1.0], |t| 1.0 - (t - 1.0).abs()).is_empty());

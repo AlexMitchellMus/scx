@@ -291,6 +291,24 @@ fn an_enclosure_across_a_c0_knot_holds_its_closed_form() {
     .unwrap();
 }
 
+/// A trim crossing a `C0` knot line in `u` (88 `PF1161`): the top edge of the bumped face
+/// crosses the double knot at `0.4`, its column ends a bisected parameter there, and its
+/// cells at that end take the proved bracket apart (no series over it, each span's range
+/// from its net) instead of hulling both patches at every split. The enclosure holds
+/// `1 + added` to 1e-9 and to 1e-12.
+#[test]
+fn an_enclosure_across_a_c0_u_knot_holds_its_closed_form() {
+    let u = [0.0, 0.0, 0.0, 0.4, 0.4, 1.0, 1.0, 1.0];
+    let cu = [0.0, 1.0, 0.6, 0.8, 0.0];
+    let (b, _, added) = bumped_on((2, &u, &cu), (2, &V, &CV));
+    let want = 1.0 + added;
+    assert!(added.abs() > 0.01, "the bump moves the volume: {added}");
+    for w in [1e-9, 1e-12] {
+        let e = scx_mass::enclose_volume(&b, w, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(e.holds(want) && e.width() <= w, "{e:?} against {want}");
+    }
+}
+
 /// A net ending in a span far shorter than the rest (88 `PF99`: a blend's net whose last
 /// station falls 1.6e-7 short of its run, SD1b's fillets case 1): there its partials are
 /// sums of control points over the gap, which round at the polygon's size over it, far
