@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
+- [`blend-separate-ends-turned-fit-short`](#blend-separate-ends-turned-fit-short): two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.
 - [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
@@ -334,6 +335,18 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore, as its Booleans leave it: square 16/41/26 at 2 and 4.2, the first cap a face of its own beside its wall, the same volume; triangle refused (`CornerUnsupported`) at 4.2.
 - scx: both caps in their walls (the read-back answer) and the closed-form volume for both orders of the edges; one body, so one answer.
 - Evidence: `crates/scx-blend/tests/separate_ends.rs` (`caps_on_split_spokes_are_both_built_into_their_walls`); research 88, "PF1018 as built".
+- Seen: current pin.
+
+### `blend-separate-ends-turned-fit-short`
+
+**Two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.**
+
+- Input: the pin's post-foot plate with its square opening (a 10 x 10 post on a 50 x 50 x 4 plate, a 5 x 5 opening through the plate at the post's corner), turned 30 degrees about z. The two foot edges are rounded or chamfered together.
+- Truth: turning changes nothing. The largest size is the rim's length, 5. A chamfer of 5 is 13150 and a round of 2 is 12917.168146928.
+- solidcore, square: round 2 at 12917.168146928205, chamfer 5 at 13150, and asked 6, `TooLarge` naming 5.
+- solidcore, turned: round 2 at 12917.168146928208. Chamfer 5 is refused, and asked 6, round or chamfer, `TooLarge` names 4.99994 (`RailLeavesFace`). Its exact read of the corner's vertices (`resolved_vertex`, #21240) takes only planes square to a world axis. The turned body goes to the placed-polygon path, which loses 6e-5.
+- scx: reads every face in the sweep's own frame with the body's tolerances. Turned, it builds as square: chamfer 5 and round 2 at the closed form, and asked 6, it names 5 to 1e-9.
+- Evidence: `crates/scx-blend/tests/separate_ends.rs` (`a_turned_post_foot_blends_as_the_square_one`); research 88, "blend-corners3 port slice 2 as built".
 - Seen: current pin.
 
 ### `near-tangent-boolean-wrong-solid`

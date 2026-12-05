@@ -30832,3 +30832,27 @@ Cost, op only, instructions:u, best of 3 on one pinned core:
 Before this slice, scx's Auto on this body fell back to the mitre. It now sweeps, at 6.55M.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-corners3 port slice 2 as built (12-05): separate ends off the world axes
+
+**Before.** `separate_ends::corridor::resolved_vertex` was not ported. The pin (#21240) intersects the three planes at a corner vertex, one coordinate from each, only where every plane is square to a world axis. Otherwise it reads placed polygons in a turned frame. `independent_separate_ends` was partial.
+
+**Built.** No kernel code. scx reads the stored vertices in the sweep's own frame with the body's tolerances (`free_cap::runs_on`, `Frame::face`), in any orientation, so no cardinal read is needed. A new test turns the pin's post foot 30 degrees about z.
+
+Probes on the pin:
+
+| post foot (5 x 5 opening) | pin, square | pin, turned 30 degrees | scx, turned |
+|---|---|---|---|
+| round 2 | 12917.168146928205 | 12917.168146928208 | the closed form to 1e-9 |
+| chamfer 5 | 13150 | refused, `TooLarge` 4.99994 | 13150 to 1e-9 |
+| asked 6, round or chamfer | `TooLarge` 5 | `TooLarge` 4.99994 | `TooLarge` 5 to 1e-9 |
+
+The pin's turned fit is 6e-5 short (docs/12 `blend-separate-ends-turned-fit-short`).
+
+**Mapping.**
+- `resolved_vertex` -> replaced by `scx_blend::free_cap::runs_on` and `Frame::face`. Test: `separate_ends` `a_turned_post_foot_blends_as_the_square_one`.
+- `independent_separate_ends` stays partial. Still left: the pin's check that two pairs' swept envelopes are disjoint. Where they are not, the pin falls back to its general corner, while scx proves each corner on its own.
+
+No tests removed. Cost: no library code changed.
+
+**Sampled.** None. **Solidcore bugs.** `blend-separate-ends-turned-fit-short` (new).
