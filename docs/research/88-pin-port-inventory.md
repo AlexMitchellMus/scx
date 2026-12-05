@@ -37529,3 +37529,23 @@ sampled: none. solidcore bugs: none.
 - Removed: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
+
+## blend-trace1 port slice 1 as built (12-05): PF1211, a straight NURBS edge with no speed at an end
+
+**Cause** (fcorner12's diagnosis, area-fillet-corner-handoff). A blended edge written as a degree 2 NURBS line whose first or last control point is repeated has `C'(t) = 0` at that end. The trace reads the edge as its spine by its own parameter, so: the station's plane row `(v - C).C'` loses its rank at the end (Station Undecided at `t = end + 2.7e-12`); the march's box test over a span reaching the end sees `C'` run from zero to its full length and contracts only on spans far shorter than their distance from the end (the steps collapse, Rail Order on a zero-width span at `t = 12.9 + 2e-15`); and past the end the end piece's polynomial turns back along the line (`C(t0 - h) = C(t0 + h)`), so the stations' planes fold (Tracer::folds). Normalising the plane row (layer a) alone gets the station solved but not the march.
+
+**Fix: the spine reparametrised up front** (one of the two routes the row allowed). `scx_blend::still_line::straightened`, run first in `blend_asked`: an asked edge that is a NURBS curve whose first derivative is exactly zero at an end of its interval, and whose control points lie on the line through its ends running one way (`Curve::line_within` at distance 0, positive weights), is the segment between its ends point for point. It is written as the degree 1 NURBS line through those ends over the same interval (so `Curve::as_line` reads it as a line by that parameter, as for any imported straight edge), and its faces' pcurves of it are written again exact (`Draft::exact_loops_kept`, the faces' other uses kept as they are). Every id is kept, nothing else of the body changes, and the point set is the same, so no tolerance or geometry moves. The decision reads the edge alone, before any blend step.
+
+Layer (a), normalising `scx-surface blend/station.rs system()`'s plane row, is not in this slice: with the edge a line, no station meets a zero derivative, and changing every station's Newton row scaling would reach every corpus case for no row.
+
+**Mapping.** pin `solidcore::blend` spine evaluation (SMLib `Evaluate` with nonzero tangents, the limiting direction at a zero-speed end, with the sampled march) -> `scx_blend::still_line::straightened` (partial: straight edges only; a curved NURBS edge with no speed at an end still refuses at its trace, follow-up row requested).
+
+**Not this step's.** An edge whose new pcurve the exact writer refuses on one of its faces is left as it is (the blend then refuses at its trace as on main). That is the only skip and it is not a retry: nothing is tried again after a refusal.
+
+**Rows.** PF1211: chamfer 1 and round 1 on a 10 mm cube's edge written `[p, p, q]` or `[p, q, q]` (knots 12.9/38.7) build and remove 5 and `10 (1 - pi/4)` = 2.1460183660256, the pin's; the cap_on_end_face slab's blended edge written so builds the same as the plain line (chamfer 1, round 1).
+
+**Tests.** Added `zero_speed_spine::an_edge_with_no_speed_at_an_end_blends_as_its_line` (both still ends, chamfer and round, closed-form volume, Solid, contract) and `cap_on_end_face::a_blended_edge_with_no_first_derivative_at_the_vertex_ends_the_same`. The doc of `an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same` no longer says the blended edge is refused. No test removed. No pin test to port (the row came from fcorner12's pin probe, not a pin PR).
+
+**Cost.** case-cost (fillets, booleans, blend_replay; 0d5652cd vs 3e4ff984): total 3799.0 -> 3799.1 Ginstr, ratio 1.000, no case over threshold. The step costs two curve jets per asked NURBS edge on every blend; the face scan and pcurve writes run only for an edge it rewrites. The newly built cases (refused on main) were not measured against the pin's op; both build in well under 0.1 s.
+
+sampled: none. retries: none (the one skip above is declared; checked the diff for the retry shapes). slow-downs: none measured (case-cost ratio 1.000). solidcore bugs: none.
