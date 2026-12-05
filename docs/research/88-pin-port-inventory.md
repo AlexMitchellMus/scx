@@ -35995,6 +35995,23 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 ## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
 
 The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
+
+## PF1182 as built (2026-12-05): a NURBS end face proved a plane is continued as its plane
+
+**Cause.** Since blend-corner-ends slice 20, `runout::continued` reads an end face past its edge on its `scx_surface::extend` continuation. A NURBS end face is then read through the certified branch-and-bound foot search on the extended net at every rail point of a scan (`side_of_surface`, by `past_vertex` and `beyond`). On the 1080 sloped basin, whose walls are written as nets by a loft, each read refined many patch pieces (about 3M instructions; profile: `nurbs_invert::Piece::new`, `Bernstein2::mul_within` under `runout::crossing` -> `beyond`), so the chamfer case cost 2.27x and the fillet case 1.34x.
+
+**Change.** `runout::continued` proves the continuation a plane over the whole grown box it reads (`scx_surface::recognize`'s certificate, within the approximation tolerance, as `flat::proved_plane` proves a wall over its face) and then reads that plane. Every foot and normal past the face is then a closed form. A net that is flat on its face but bends past it within the grown box stays the continued net: only the whole continuation proved a plane is read as one. A budget or stop in the proof is passed on as `Missed::Exhausted`/`Stopped`; `end_surface_crossing` passes these on too, where before a failed continuation was taken as no crossing. Analytic, procedural and refused continuations are unchanged.
+
+**Where results could move.** A rail end found on the plane is within the approximation tolerance of one on the net's continuation. Both cases still build to the truth (`built truth`).
+
+| case (op-only, instructions:u, one core) | main 59f94d190 | branch | before slice 20 |
+|---|---|---|---|
+| 1080-chamfer-sloped-basin-1-mm-rim-half-its-width | 0.405 G | 0.165 G | 0.176 G |
+| 1080-fillet-sloped-basin-1-mm-rim-r0-5 | 0.872 G | 0.636 G | 0.650 G |
+
+**Tests** (`runout::tests`, new): `a_planar_net_end_face_is_continued_as_its_plane` (a block whose front is a flat degree-2 x 1 net reads as the plane y = 0); `a_net_flat_on_its_face_but_bent_past_it_is_continued_as_the_net` (a bulge of 1.2x the tolerance: `flat::proved_plane` proves the face a plane, but the continuation, 4x the bulge off at the grown box's ends, stays the net). Removed: none.
+
+sampled: none. solidcore bugs: none.
 ## surf5 port slice 1 as built (12-05): PF1180, a conic on the revolution of its own form; the turned spindle arc
 
 **What the pin does.** `edge_sweep_higher` turns any arc that misses the axis. An arc whose circle crosses the axis outside the arc (a spindle torus's outer arc) becomes a torus patch over the tube angles of the arc (`analytic_revolution`, a `Torus` whose minor radius passes its major), with pcurves affine in radians.
