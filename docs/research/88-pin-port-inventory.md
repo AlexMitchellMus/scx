@@ -28677,3 +28677,54 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## blend-session port slice 4 as built (2026-12-05): chamfer bands that overlap on a plane, refused before the build (planar_bands_overlap)
+
+**Scope.** The pin's session rows of the planar band overlap check left `partial` (5 keys):
+- `SessionObjects::planar_bands_overlap`;
+- `planar_bands::{prepare_straight_band, overlap_candidate}`;
+- `planar_bands::opposing::{overlap_candidate_prepared, OpposingBisector::scale_at}`.
+
+**Found.** scx read the bands' closed form ([`planar_bands`], blend-exec slice 3) only after a failed build: a `BandsCross` from the trace, or a trim that did not stitch. Two cases got through:
+- Equal chamfers on a skewed or tapered face, pin #21417 (**PF1088**). scx found no crossing in the trace, so it built a roof past the fit: 7 faces, the top used up and the setback not as asked. It did so at skews 1e-6, 1e-3 and 0.5. At 1e-14 it refused, naming 1. The pin refuses at every skew, naming `2 cos / (1 + cos)`.
+- Unequal (3, 1.5) chamfers on a 2-wide top (**PF1089**), each band wider than the face. scx refused this as `Unrolled { Off, Interacts }`, naming nothing. The pin names the scale.
+
+**Built.**
+- `insert::bands_before`, a hook in `blend_with` (blend-exec's `insert.rs`, agreed with blend-exec 12-05). It runs after `corners_take` and before `keep_features`, and is the pin's `refuse_overlapping_bands` run before the build.
+  - Read first, from topology alone: whether two asked chord edges share a face and no vertex.
+  - Where two do, the chamfers are measured (`chamfered_edges`) and their planar contacts read (`chamfer_bands_fit`).
+  - Any overlap is refused with what `bands_fit` names, the same least a failed build's refusal names.
+- `planar_bands::straight` and `overlap_candidate`: the pin's `prepare_straight_band` and its O(1) prune, ahead of each pair's contact in `chamfer_bands_fit`.
+  - Each band is read once.
+  - A parallel pair is a candidate where its lines lie nearer than the sum of the widths. This is tested exactly: `|(pb - pa) x t|^2 < (wa + wb)^2 |t|^2` in expansions.
+  - An opposing pair is a candidate where its bisector reaches a scale under 1 at the start of its domain (`Bisector::scale_at`).
+  - It keeps the 128-edge outline (#16645) to the pairs that can meet.
+
+**Differs from the pin.** None found on its cases.
+- The face 1e-9 narrower than two 1 chamfers is now refused, as in the pin, naming its half width.
+- The coordinator had allowed building it as a departure (under the zone). The certificate's exact gap reads it as overlapping by more than the feet's rounding, so the pin's answer stands.
+
+**Mapping.**
+- `SessionObjects::planar_bands_overlap` -> `scx_blend::insert::bands_before` with `chamfer_bands_fit` (ported)
+- `planar_bands::prepare_straight_band` -> `scx_blend::planar_bands::straight` (ported)
+- `planar_bands::overlap_candidate`, `planar_bands::opposing::overlap_candidate_prepared` -> `scx_blend::planar_bands::overlap_candidate` (ported)
+- `planar_bands::opposing::OpposingBisector::scale_at` -> `scx_blend::planar_bands::opposing::Bisector::scale_at` (ported)
+
+**Tests.** 7 new, none removed, none changed. `scx-blend/tests/chamfer_band_scale.rs` holds the pin's `chamfer_band_scale.rs` cases, each fit built against its closed form:
+- unequal (1.5, 3) and (3, 1.5) name `lambda = (2 - margin) / (2 d0)` and build at 600 less the two triangles;
+- equal 1.5 names 1 and builds at 570;
+- #20450: 2 wide, and 2 only to rounding, build at 570; 2 - 1e-9 names its half;
+- the 100 x 4 plate chamfered 3 names 2;
+- the 128-edge outline builds at its closed form with 258 faces;
+- #21417 at skews 1e-14, 1e-6, 1e-3 and 0.5:
+  - equal 1.5 names `2 cos / (1 + cos)`, and builds there and 0.01 below at the prism less `d^2/2` along both edges;
+  - 80 deg distance-angle chamfers name `(2 d - margin) / 3` of 1.5 and build there.
+- Not ported:
+  - the pin's selected-corner cases (`..._with_selected_endpoint_corners_...`, `parallel_chamfers_name_a_fit_beyond_a_selected_corner_strip`, `an_equal_pair_in_an_unequal_chamfer_call_...`);
+  - its curved-tip cases, whose curve-solver arm is not ported (blend-exec slice 3's deviation).
+  - They are listed in coord test gaps.
+
+**Cost.** Case-cost over 980 cases, 9ced81258 against fd4f6927f: 3941.4 Ginstr on both sides, ratio 1.000, no case over threshold. The check reads nothing unless two asked chord edges share a face and no vertex; then each band is read once and the pin's prune passes only the pairs that can meet. The 128-edge outline builds in about a quarter second, as before.
+
+- sampled: none new.
+- solidcore bugs: none.
