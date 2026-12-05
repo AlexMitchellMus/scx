@@ -1010,38 +1010,28 @@ fn inside_column(
     }
 }
 
-/// Whether NURBS `n` is swept along a direction `along` accepts: degree 1 with two rows (or
-/// two columns), each pair across them of one weight and apart along that direction. Every
-/// point of it is then a point of its first row's curve moved along the direction, so a wall
-/// standing on the rim keeps over the rim. Unlike [`scx_nurbs_surface::NurbsSurface::extrusion_axis`]
-/// the pairs need not be one translation, and are compared within the direction's tilt (a
-/// Boolean's net carries rounding in its last bits).
+/// Whether NURBS `n` is swept along a direction `along` accepts: a ruled net
+/// ([`scx_nurbs_surface::NurbsSurface::ruling_pairs`], the reading `extrusion_axis` shares),
+/// each ruling's two points of one weight and apart along that direction. Every point of it
+/// is then a point of its first row's curve moved along the direction, so a wall standing on
+/// the rim keeps over the rim. Unlike [`scx_nurbs_surface::NurbsSurface::extrusion_axis`] the
+/// rulings need not be one translation, and are compared within the direction's tilt (a
+/// Boolean's net carries rounding in its last bits, which the exact test refuses).
 fn swept_along(n: &scx_nurbs_surface::NurbsSurface<3>, along: impl Fn(Vec3) -> bool) -> bool {
-    use scx_nurbs_surface::ParamAxis;
     let points = n.points();
     let weights = n.weights();
-    let by_rows = n.degree(ParamAxis::U) == 1 && points.nrows() == 2;
-    let by_cols = n.degree(ParamAxis::V) == 1 && points.ncols() == 2;
-    let count = match (by_rows, by_cols) {
-        (true, _) => points.ncols(),
-        (false, true) => points.nrows(),
-        (false, false) => return false,
-    };
-    let at = |i: usize, j: usize| -> Option<(Point3, f64)> {
+    let at = |(i, j): (usize, usize)| -> Option<(Point3, f64)> {
         let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
         let p = points.get(i, j)?;
         Some((Point3::new(p[0], p[1], p[2]), w))
     };
-    (0..count).all(|k| {
-        let pair = if by_rows {
-            at(0, k).zip(at(1, k))
-        } else {
-            at(k, 0).zip(at(k, 1))
-        };
-        pair.is_some_and(|((a, wa), (b, wb))| {
-            let d = b - a;
-            let len = d.length();
-            wa > 0.0 && (wa - wb).abs() <= 1e-12 * wa && len > 0.0 && along(d * (1.0 / len))
+    n.ruling_pairs().is_some_and(|pairs| {
+        pairs.into_iter().all(|[p, q]| {
+            at(p).zip(at(q)).is_some_and(|((a, wa), (b, wb))| {
+                let d = b - a;
+                let len = d.length();
+                wa > 0.0 && (wa - wb).abs() <= 1e-12 * wa && len > 0.0 && along(d * (1.0 / len))
+            })
         })
     })
 }

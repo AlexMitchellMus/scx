@@ -350,8 +350,7 @@ fn straight_edges_written_as_nurbs_build_the_same() {
 /// reads the raw first derivative and answers that such an edge does not leave in the face,
 /// where scx reads its direction from the first derivative that is not zero
 /// (`scx_curve::Curve::tangent_dir`). Each of the vertex's three edges other than the blended
-/// one is written so alone. (The blended edge written so is refused by its trace, `Folds` at
-/// its zero-speed end: a trace matter, not the end's, reported for its own row.)
+/// one is written so alone. (The blended edge written so: the next test.)
 #[test]
 fn an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same() {
     let plain = body(0.25);
@@ -367,6 +366,23 @@ fn an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same() {
         built(&b, &[ask(&b, q, Kind::Chamfer(1.0))], want, &what);
         let want = PLAIN - round_takes(1.0);
         built(&b, &[ask(&b, q, Kind::Round(1.0))], want, &what);
+    }
+}
+
+/// The blended edge itself written with no first derivative at the vertex is the line it is
+/// (row `PF1211`): the blend ends on the same wall and takes off the same, as the pin's does.
+#[test]
+fn a_blended_edge_with_no_first_derivative_at_the_vertex_ends_the_same() {
+    let plain = body(0.25);
+    let blended = edge_at(&plain, middle(0.25));
+    let b = cusped_nurbs(&plain, |g| g == blended);
+    for (kind, takes) in [
+        (Kind::Chamfer(1.0), chamfer_takes(0.25, 1.0, Stops::X)),
+        (Kind::Round(1.0), round_takes(1.0)),
+    ] {
+        let mut asked = ask(&plain, middle(0.25), kind);
+        asked.edges = vec![blended];
+        built(&b, &[asked], PLAIN - takes, &format!("{kind:?}"));
     }
 }
 
