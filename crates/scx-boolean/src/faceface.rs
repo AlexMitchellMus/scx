@@ -241,6 +241,10 @@ pub(crate) struct FaceFace {
     /// face classification does, so what builds from them owes
     /// [`Owed::RunAlongSampled`](scx_num::cert::Owed::RunAlongSampled).
     pub(crate) runs: BTreeSet<(Side, EdgeId)>,
+    /// The boundary edges a piece was proved to run along only by the pin's second try,
+    /// within its end vertex's ball after the coincidence failed ([`RunProof::Retried`]): what
+    /// builds from them owes [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) (RD1).
+    pub(crate) retried: BTreeSet<(Side, EdgeId)>,
     /// The face pairs whose answer is sampled ([`general::intersect_sampled`]), with the proof
     /// it owes, in the pairs' order: the result owes it wherever it is built from the answer,
     /// which may be that the faces do not cross, so each pair is recorded even where no section
@@ -292,6 +296,9 @@ struct Index {
     /// The boundary edges a piece was read as running along by its samples alone
     /// ([`FaceFace::runs`]).
     runs: Mutex<BTreeSet<(Side, EdgeId)>>,
+    /// The boundary edges a piece was proved along by the pin's retry
+    /// ([`FaceFace::retried`]).
+    retried: Mutex<BTreeSet<(Side, EdgeId)>>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -367,6 +374,7 @@ impl Index {
             rims: Side::BOTH.map(|side| rims(ops, touched, side)),
             feet: Mutex::new(BTreeSet::new()),
             runs: Mutex::new(BTreeSet::new()),
+            retried: Mutex::new(BTreeSet::new()),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -737,9 +745,13 @@ fn judge(
             // `classify_edge_interval`). Where it does not close, the pin classifies the
             // piece by its midpoint against the face, which reads it on the boundary too: the
             // verdict stands, owing the proof.
-            if !runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)? {
-                ix.runs
-                    .lock()
+            let owing = match runs_along(ops, side, nearest, curve, t, ends, acc, budget, stop)? {
+                RunProof::Proved => None,
+                RunProof::Retried => Some(&ix.retried),
+                RunProof::Unproved => Some(&ix.runs),
+            };
+            if let Some(set) = owing {
+                set.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert((side, nearest));
             }
@@ -792,9 +804,32 @@ fn line_on_line(
     })
 }
 
+/// What [`runs_along`] proved of a piece read along a boundary edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunProof {
+    /// Within the edge's coincidence, or the gap the merge holds an end at.
+    Proved,
+    /// Only by the pin's second try (`tail_gap_within_vertex_ball` after
+    /// `curve_piece_runs_along_edge` in `classify_edge_interval`): within the ball of an end
+    /// vertex of the edge, after the coincidence failed. A retry with a wider tolerance,
+    /// declared as [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) (RD1).
+    Retried,
+    /// Not proved: the samples alone put it there.
+    Unproved,
+}
+
+/// [`RunProof::Proved`] where `proved`, else [`RunProof::Unproved`].
+const fn along(proved: bool) -> RunProof {
+    if proved {
+        RunProof::Proved
+    } else {
+        RunProof::Unproved
+    }
+}
+
 /// Whether the piece of `curve` over `t` is proved to run along `side`'s boundary edge `e`
 /// within the edge's coincidence (the pin's `classify_edge_interval`, WR-305, #15718), never
-/// on samples. `false` proves nothing.
+/// on samples. [`RunProof::Unproved`] proves nothing.
 ///
 /// - **Both straight** (the pin's `straight_run_on_line`): the distance from a point moving
 ///   along the piece to the edge's line is convex, so the piece's two ends bound it.
@@ -815,7 +850,7 @@ fn line_on_line(
 /// (the pin's `tail_gap_within_vertex_ball`, which raises the edge's tolerance to the gap a
 /// piece's tail keeps inside a vertex's ball).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
-fn runs_along(
+pub(crate) fn runs_along(
     ops: Operands<'_>,
     side: Side,
     e: EdgeId,
@@ -825,16 +860,16 @@ fn runs_along(
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<RunProof, BooleanError> {
     let Some(ed) = ops.of(side).edge(e) else {
-        return Ok(false);
+        return Ok(RunProof::Unproved);
     };
     let EdgeShape::Curve {
         curve: edge,
         interval,
     } = ed.shape()
     else {
-        return Ok(false);
+        return Ok(RunProof::Unproved);
     };
     let (t0, t1) = (t.min(), t.max());
     let (p, q) = (curve.point(t0), curve.point(t1));
@@ -851,55 +886,81 @@ fn runs_along(
     // the proof by the pair's kinds: closed forms for lines and for circles; otherwise the
     // paired path, whose steering drops fall on an analytic side where there is one
     let drops_on_piece = match (curve, edge) {
-        (Curve::Line(a), Curve::Line(b)) => return Ok(straight_run_on_line(a, [t0, t1], b, reach)),
+        (Curve::Line(a), Curve::Line(b)) => {
+            return Ok(along(straight_run_on_line(a, [t0, t1], b, reach)));
+        }
         // two circles one within half the coincidence of the other: the closed form; two
         // farther apart (a run along a stretch only) take the paired path
         (Curve::Circle(a), Curve::Circle(b))
             if 2.0 * circles_apart(a, b) * (1.0 + gamma(2)) <= reach =>
         {
-            return circles_run_along(a, [p, q], b, edge, interval, closed, reach, budget, stop);
+            return circles_run_along(a, [p, q], b, edge, interval, closed, reach, budget, stop)
+                .map(along);
         }
         (Curve::Nurbs(_), Curve::Nurbs(_)) => false,
         (_, Curve::Nurbs(_)) => true,
         _ => false,
     };
-    let proved = |from: [f64; 2], to: [f64; 2], budget: &mut Budget| {
+    let proved_within = |from: [f64; 2], to: [f64; 2], within: f64, budget: &mut Budget| {
         let [a, b] = from;
         let [c, d] = to;
         if drops_on_piece {
-            edge.proved_along(curve, [b, a], [d, c], reach, budget, stop)
+            edge.proved_along(curve, [b, a], [d, c], within, budget, stop)
         } else {
-            curve.proved_along(edge, from, to, reach, budget, stop)
+            curve.proved_along(edge, from, to, within, budget, stop)
         }
         .or_else(proves_nothing)
     };
+    let proved =
+        |from: [f64; 2], to: [f64; 2], budget: &mut Budget| proved_within(from, to, reach, budget);
     let apart = p.distance(q);
     if apart.is_nan() {
-        return Ok(false);
+        return Ok(RunProof::Unproved);
     }
     if apart <= reach {
         // one point: all the way round a closed edge, either way
-        return Ok(
-            closed && (proved([t0, e0], [t1, e1], budget)? || proved([t0, e1], [t1, e0], budget)?)
-        );
+        return Ok(along(
+            closed && (proved([t0, e0], [t1, e1], budget)? || proved([t0, e1], [t1, e0], budget)?),
+        ));
     }
     let mut feet = [0.0; 2];
     for (x, s) in [p, q].into_iter().zip(&mut feet) {
         *s = match foot_within(edge, interval, x, budget, stop) {
             Ok(at) => at,
-            Err(err) => return proves_nothing(err),
+            Err(err) => return proves_nothing(err).map(along),
         };
     }
     let [s0, s1] = feet;
     // written so that a NaN parameter refuses
     if !(s0 < s1 || s1 < s0) {
-        return Ok(false);
+        return Ok(RunProof::Unproved);
     }
     if proved([t0, s0], [t1, s1], budget)? {
-        return Ok(true);
+        return Ok(RunProof::Proved);
     }
     if !closed {
-        return Ok(false);
+        // A curved piece leaving the edge tangentially at its end, as a round's arc leaves a
+        // straight edge, departs from it quadratically and leaves the coincidence only inside
+        // the ball its end vertex already has (the pin's `tail_gap_within_vertex_ball`,
+        // #18065). Proved within the widest recorded accuracy of the edge's end vertices whose
+        // ball holds an end of the piece, it runs along the edge: the edge is not taken past
+        // what its end already allows. The pin then raises the edge's tolerance to the gap;
+        // here the pcurve writer records the edge's measured gap (`imprint`'s `record_gap`).
+        // RETRY (declared, RD1, PF1206): this proves the same paired path again with a wider
+        // tolerance after it failed at the coincidence, as the pin's `classify_edge_interval`
+        // calls `tail_gap_within_vertex_ball` after `curve_piece_runs_along_edge`. The edge is
+        // recorded owing `Owed::PinRetry` (`imprint`'s `record_sampled`). It changes no verdict
+        // (the piece is read along the edge either way) and only certifies more pieces.
+        // perf: a second paired path, only where the first failed and a vertex ball holds an
+        // end; no corpus case reaches it (not measured: none to measure).
+        let ball = vertex_ball(ops, side, [v, w], [p, q]);
+        return Ok(
+            if ball > reach && proved_within([t0, s0], [t1, s1], ball, budget)? {
+                RunProof::Retried
+            } else {
+                RunProof::Unproved
+            },
+        );
     }
     // Through the seam: a foot on the seam is at either end of the edge's interval. A foot
     // within the coincidence of the seam's point is taken as on it (a foot of the seam's
@@ -917,20 +978,38 @@ fn runs_along(
     .flatten()
     {
         if (u0 < u1 || u1 < u0) && proved([t0, u0], [t1, u1], budget)? {
-            return Ok(true);
+            return Ok(RunProof::Proved);
         }
     }
     let tm = match curve.invert_within(seam, Some(&t), budget, stop) {
         Ok(inv) => inv.foot().at,
-        Err(err) => return proves_nothing(err),
+        Err(err) => return proves_nothing(err).map(along),
     };
     if !(t0 < tm && tm < t1) {
-        return Ok(false);
+        return Ok(RunProof::Unproved);
     }
     // the piece's start runs to the seam's end of the edge's interval past its own foot, its
     // end from the interval's other end
     let (first, second) = if s1 < s0 { (e1, e0) } else { (e0, e1) };
-    Ok(proved([t0, s0], [tm, first], budget)? && proved([tm, second], [t1, s1], budget)?)
+    Ok(along(
+        proved([t0, s0], [tm, first], budget)? && proved([tm, second], [t1, s1], budget)?,
+    ))
+}
+
+/// The widest coincidence of the vertices `ends` of `side`'s edge that record an accuracy and
+/// whose ball holds one of `points` (the pin's vertex ball in `tail_gap_within_vertex_ball`);
+/// zero where none does.
+fn vertex_ball(ops: Operands<'_>, side: Side, ends: [VertexId; 2], points: [Point3; 2]) -> f64 {
+    ends.into_iter()
+        .filter_map(|id| ops.of(side).vertex(id))
+        .filter_map(|v| {
+            let r = ops.coincidence(Some(recorded(v.accuracy())?), None);
+            points
+                .iter()
+                .any(|x| x.distance(v.point()) <= r)
+                .then_some(r)
+        })
+        .fold(0.0, f64::max)
 }
 
 /// The foot of `x` on `edge` over `interval`, which only chooses the edge's stretch. A foot
@@ -2992,6 +3071,10 @@ fn pairs(
     out.lying.dedup();
     out.feet = ix.feet.into_inner().unwrap_or_else(PoisonError::into_inner);
     out.runs = ix.runs.into_inner().unwrap_or_else(PoisonError::into_inner);
+    out.retried = ix
+        .retried
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
     Ok((out, made))
 }
 

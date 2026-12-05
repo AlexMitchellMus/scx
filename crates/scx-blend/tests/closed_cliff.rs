@@ -292,3 +292,63 @@ fn a_closed_chamfer_is_cut_by_a_tangent_cliff_written_as_nurbs() {
         assert!(b.faces().all(|f| !matches!(f.surface(), Surface::Nurbs(_))));
     }
 }
+
+/// The shoulder with its rim, the two lines from the touching point along the plate's top on
+/// `x = R`, written as NURBS lines of degree 1 over an interval that is not their length, as
+/// an import writes a straight edge (the pin's rim is whatever curve the edge carries).
+fn nurbs_rim_shoulder() -> Brep {
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let body = shoulder();
+    let on_rim = |p: Point3| (p.x - R).abs() < 1e-9 && p.z.abs() < 1e-9;
+    let rim: Vec<EdgeId> = body
+        .edges()
+        .filter(|g| on_rim(g.start().point()) && on_rim(g.end().point()))
+        .filter(|g| {
+            matches!(
+                g.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            )
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rim.len(), 2);
+    let doc = Document::default();
+    let mut draft = body.edit();
+    for &x in &rim {
+        let g = body.edge(x).unwrap();
+        let ends = [g.start().point(), g.end().point()].map(|p| [p.x, p.y, p.z]);
+        let knots = KnotVector::new(1, vec![2.5, 2.5, 9.25, 9.25]).unwrap();
+        let line = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+        draft.edge_mut(x).unwrap().shape = EdgeShape::Curve {
+            interval: line.domain(),
+            curve: Curve::Nurbs(std::sync::Arc::new(line)),
+        };
+    }
+    for f in body.faces() {
+        draft
+            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// A rim written as NURBS lines is the same tangent cliff (the pin's `tangent_cliff_join`
+/// reads the rim's edges whatever their curve): the chamfer is cut twice to the same
+/// closed form.
+#[test]
+fn a_rim_written_as_nurbs_lines_is_the_same_tangent_cliff() {
+    let body = nurbs_rim_shoulder();
+    let base = 12.0 * 12.0 * 9.0 + 17.0 * PI * R * R;
+    for d in [0.5, 1.0] {
+        let out = run(&body, &chamfer(&body, d)).unwrap();
+        let b = &out.done.body;
+        sound(b);
+        let v = vol(b);
+        let want = base + added(d);
+        assert!((v - want).abs() <= 1e-9 * want, "d {d}: {v} != {want}");
+    }
+}

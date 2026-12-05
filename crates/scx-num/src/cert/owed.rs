@@ -73,4 +73,5 @@ owed_kinds! {
     FocalSampled = 139, "focal", "solidcore::blend::fillet_exact::edge_match";
     BallsFold = 141, "balls_fold", "solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular";
     RollSections = 142, "roll_sections", "solidcore::blend::fillet_executive::session::tangent_rollover::sides_wholly_off";
+    PinRetry = 143, "pin_retry", "solidcore::intersect::curve_class::p3::CurveClassification::classify_edge_interval";
 }

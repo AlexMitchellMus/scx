@@ -15,12 +15,10 @@
 //! tolerance.
 //!
 //! Below the bound, and the pair at the fit its refusal names, the pair and a single round
-//! build, their rails past the fitted edges' open ends on the centre curve. Open (ignored
-//! test below): the pin builds the three edges with the upright edge x|y at 0.09 and 0.095,
-//! and a single round with or without x|y at 0.1. scx refuses them: the three-edge corner
-//! beside the torus is the pin's N-sided corner, the turn of a torus round and the upright
-//! round is no turn scx takes yet (`ViaSetback NotPlanar`), and a single round at 0.1 has
-//! its rail leave at its far end.
+//! build, their rails past the fitted edges' open ends on the centre curve. A torus round and
+//! the upright round x|y turn with their side rails reaching the sharp edge apart, the pin's
+//! side-face turn (row `PF1144`). Open (ignored test below): the pin builds a single round,
+//! alone or with x|y, at 0.1; scx refuses it, its rail leaving at its far end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -54,6 +52,11 @@ const PIN_PAIR_FIT: f64 = 0.814_427_266_553_396;
 const PIN_ONE_09: f64 = 0.814_490_775_511_393;
 const PIN_ONE_095: f64 = 0.814_477_818_149_001;
 const PIN_ONE_0959: f64 = 0.814_475_360_805_918;
+
+/// The pin's volumes of a torus round (x|torus or y|torus) and the upright round x|y, at
+/// either corner (they agree with the sides swapped), by radius.
+const PIN_TURN_09: f64 = 0.812_926_361_486_223;
+const PIN_TURN_095: f64 = 0.812_731_930_941_731;
 
 /// How near the pin's volume scx's must be.
 const PIN_AGREES: f64 = 2e-8;
@@ -285,21 +288,38 @@ fn the_pair_at_its_named_fit_builds() {
     }
 }
 
-/// #20314 and #20359, the sizes the pin builds that scx does not yet: the three edges with
-/// the upright edge at 0.09 and 0.095, refused at 0.0958 and 0.0959 as the pair is; one
-/// round, alone or with the upright edge, at 0.1.
+/// #20314 and #20359: a torus round and the upright round x|y turn at the corner past the
+/// sharp edge between the other side face and the torus, their side rails reaching it apart
+/// (the pin's `FilletXSideFace`, row `PF1144`): the upright cylinder is cut by the torus,
+/// the torus round ending on the mitre. Each within [`PIN_AGREES`] of the pin's volume, at
+/// both corners and with x and y swapped.
 #[test]
-#[ignore = "Open: the three-edge corner beside the torus is the pin's N-sided corner (ViaSetback Ball NotPlanar); the turn of a torus round and the upright round (ViaSetback Turn NotPlanar, row PF1144); one round alone at 0.1 (Unrolled Leaves at its far end)"]
-fn the_corner_and_the_turn_beside_the_torus_build() {
+fn a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart() {
+    use Which::{XTorus, Xy, YTorus};
+    let body = box_in_torus();
+    for (r, pin) in [(0.09, PIN_TURN_09), (0.095, PIN_TURN_095)] {
+        for near in [LOW, HIGH] {
+            for which in [[XTorus, Xy], [YTorus, Xy]] {
+                let v = builds(&body, near, &which, r);
+                assert!(
+                    (v - pin).abs() < PIN_AGREES,
+                    "{which:?} at {near:?} r {r}: {v}, pin {pin}"
+                );
+            }
+        }
+    }
+}
+
+/// #20314 and #20359, the sizes the pin builds that scx does not yet: one round, alone or
+/// with the upright edge, at 0.1. (The three edges are `torus_ball_corner`'s; a torus round
+/// with the upright one at 0.09 and 0.095 is
+/// [`a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart`].)
+#[test]
+#[ignore = "Open: one round alone at 0.1 (Unrolled Leaves at its far end)"]
+fn one_round_at_a_tenth_builds() {
     use Which::{XTorus, Xy, YTorus};
     let body = box_in_torus();
     for near in [LOW, HIGH] {
-        for r in [0.09, 0.095] {
-            builds(&body, near, &[Xy, XTorus, YTorus], r);
-        }
-        for r in [0.0958, 0.0959] {
-            refused_fit(&body, near, &[Xy, XTorus, YTorus], r);
-        }
         for which in [&[XTorus][..], &[XTorus, Xy][..], &[YTorus, Xy][..]] {
             builds(&body, near, which, 0.1);
         }
