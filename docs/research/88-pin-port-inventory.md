@@ -28478,3 +28478,24 @@ away from the touch and at it, volume `pi r^2 R pi / 2` to 1e-9 and a clean soli
 by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_touches`;
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
+
+## local-make port slice 24 as built (2026-12-05): corners between free-form runs (PF921)
+
+`scx_paths::sweep_point_path` sweeps a region along a free-form path with corners, where it refused `PathSweepCause::Corner`. A joint is a corner by the exact sweep's one rule, `scx_make::is_smooth_joint`, for the profile's reach (`scx_make::profile_reach`) times its largest scale. The closing join of a closed path stays `Corner { join: last }`.
+
+- **Departure from the pin.** The pin's curve sweep skins the one B-spline through the corner, rounding it (`sweep_scale` has no mitre). Here the walls meet on the corner's mitre, as the exact sweep's do along lines and arcs.
+- **The mitre.** `scx_make::placement_at_corner` (new, the exact sweep's `law` with the corner) places the section half turned and stretched by `Corner::stretch` onto the bisecting plane. `scx_surface::frames::corner_turn` (new, split out of `meet`) gives the corner and its whole and half rotations. The frame chain keeps the arriving and the leaving station at a corner, with the leaving frame turned by the whole rotation; a closed path's closing turn is spread over both.
+- **Runs.** The path is cut at its corners. Each run is lofted as a sheet (`loft_sheet`) from its start or mitre to its next mitre or end. Neighbouring runs share the one mitre section, so their sheets' edges are one.
+- **Ramps.** The mitre moves each profile point along the path from the square section at the corner, affinely in the point. Square stations within `RAMP` (2) times the largest such move are slid the same way, less the farther they are, so each row of the skin reaches the mitre at an even pace. Without this a cubic row through an uneven step turns back (the check's `Folds`). On a straight run the slid sections stay on the walls, so the volumes there are exact. A run shorter than its two ends' moves is `Refusal::MitresMeet` (the exact sweep's refusal, the run's first segment as the piece).
+- **Sections.** Each loop is placed in rational form: a circle's NURBS form in the profile plane with its control points carried by the section's affine map. Every section of a loop then shares knots and weights, and the loft pairs images of one profile point (a stretched circle's own ellipse starts its angle elsewhere).
+- **One joining route.** Every loop's sheets of every run, and an open path's two end caps (`scx_make::sheet`, the region scaled by the end scale), are stitched into one solid by `scx_stitch::stitch(Want::Solid)`. The closed route of slice 23 uses it too, so a hole's tube round a closed path is a cavity of the solid, not a Boolean. An open path with no corner keeps the loft and Boolean route. `PathSweepCause::Cap` names a scaled cap region that is not a region.
+- **Mapping.**
+  - `construct::curve_sweep`: partial, corners mitred (a departure). Left: a closed path's closing corner.
+  - `cornered::*`, `smooth_runs`: unchanged (the exact sweep's).
+- **Tests.** `crates/scx-paths/tests/path_sweep.rs`, judged by area times length (a mitre on a profile centred on the path gains on the outer side what it loses on the inner):
+  - `a_corner_between_free_form_runs_is_mitred`: a span, then a line at a right angle. Circle and square to 1e-6, a square with a round hole to 1e-3, each a valid Solid.
+  - `a_closed_path_with_corners_mitres_each`: a 10 by 10 square loop started mid-side with a straight span side. Square to 1e-6, circle to 1e-3.
+  - `a_corner_with_an_end_scale_caps_each_end_at_its_scale`: end scale 1.5 through a corner.
+  - `what_a_free_form_path_refuses_is_named`: the span-then-line corner refusal is gone, replaced by a hairpin whose middle run is shorter than its mitres (`mitres_meet`).
+
+**Sampled.** Unchanged: `Owed::PathSkin`. The slide of the ramped stations on a curved run is part of the skin between stations. **Solidcore bugs.** None new.

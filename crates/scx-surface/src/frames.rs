@@ -586,6 +586,25 @@ fn meet(
     if (t1.as_vec() - t0.as_vec()).length() <= smooth {
         return Ok((None, Rotation::IDENTITY, Rotation::IDENTITY));
     }
+    let (corner, whole, half) = corner_turn(t0, t1, at, index)?;
+    Ok((Some(corner), whole, half))
+}
+
+/// The corner at `at` where a piece leaving along `t1` follows one arriving along `t0`
+/// (`index` the leaving piece's, for the error), at fraction 0, with the rotations that turn
+/// `t0` onto `t1` and onto their bisector (about `t0 x t1`): the mitre of a path's corner,
+/// for a caller that reads its own corners (a free-form path).
+///
+/// # Errors
+///
+/// [`FrameError::DoublesBack`] where the tangents leave no axis between them: equal ones, or
+/// a half turn.
+pub fn corner_turn(
+    t0: UnitVec3,
+    t1: UnitVec3,
+    at: Point3,
+    index: usize,
+) -> Result<(Corner, Rotation, Rotation), FrameError> {
     let cross = t0.cross(*t1);
     // past G1 the axis t0 x t1 vanishes only where the path doubles back
     let axis = cross
@@ -602,7 +621,7 @@ fn meet(
         fraction: 0.0,
     };
     Ok((
-        Some(corner),
+        corner,
         Rotation::about(axis, angle),
         Rotation::about(axis, half),
     ))
