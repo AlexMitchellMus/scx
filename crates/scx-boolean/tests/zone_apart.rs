@@ -149,7 +149,7 @@ fn lens(r: f64, c: f64) -> f64 {
 /// (`faceface::circle_on_arc`).
 #[test]
 fn two_pins_a_zone_apart_join_a_plate() {
-    let (mut fails, mut open) = (Vec::new(), 0);
+    let mut fails = Vec::new();
     let r = 0.07;
     for (k, turn) in Turn::all().iter().enumerate() {
         let plate = turn.block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
@@ -164,20 +164,10 @@ fn two_pins_a_zone_apart_join_a_plate() {
                 let slack = if z < 1.0 + 1e-3 { shared } else { 0.0 };
                 for swap in [false, true] {
                     let made = union(&plate, &pin(-y), swap).and_then(|b| union(&b, &pin(y), swap));
-                    // Open (PF605): the overlap a few units in its last places off a zone, in
-                    // the turned pins one way round. One gap is measured several ways, each
-                    // rounded its own way, and they disagree on which side of the zone it is.
-                    // The loops' writer reads an edge off a face past the zone, and its
-                    // certified distance straddles the zone: unproven, not a defect (PF1022).
-                    let at_zone = k == 1 && !swap && d > 0.0 && (z - 1.0).abs() < 2e-11;
-                    if at_zone
-                        && made
-                            .as_ref()
-                            .is_err_and(|e| e.starts_with("Unsupported(Pcurve"))
-                    {
-                        open += 1;
-                        continue;
-                    }
+                    // Once open (PF605, PF1022): the overlap a few units in its last places
+                    // off a zone, the turned pins one way round, the loops' writer read an
+                    // edge off a face past the zone and refused it. The edge's ends are merged
+                    // points, so it now lies on the face within their gap (PF1156).
                     if let Some(f) = fault(&made, want, slack) {
                         fails.push(format!("turn {k}, overlap {d:e}, swap {swap}: {f}"));
                     }
@@ -186,7 +176,6 @@ fn two_pins_a_zone_apart_join_a_plate() {
         }
     }
     assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
-    assert_eq!(open, 6, "the open rows");
 }
 
 /// PF605, PF740: two bosses side by side on a block, one higher by the gap. Up to one zone
