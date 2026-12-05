@@ -3876,7 +3876,6 @@ fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
 /// first from `a` to `b` and the second from `b` back to `a`, both the curve's way, in a file
 /// of 1e-3: the sheet built.
 fn square_on_a_closed_spline(a: V, b: V) -> Built {
-    let mut w = W::default();
     let corners = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -3884,9 +3883,16 @@ fn square_on_a_closed_spline(a: V, b: V) -> Built {
         [0.0, 10.0, 0.0],
         [0.0, 0.0, 0.0],
     ];
+    square_on_a_closed_polygon(&corners, "(2,1,1,1,2),(0.,1.,2.,3.,4.)", a, b)
+}
+
+/// [`square_on_a_closed_spline`] with the square's closed degree-1 spline through `corners` on
+/// the multiplicities and knots `knots` (as written in the file).
+fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
+    let mut w = W::default();
     let pts: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
     let curve = w.add(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,{knots},.UNSPECIFIED.)",
         list(&pts)
     ));
     let (va, vb) = (w.vertex(a), w.vertex(b));
@@ -3932,6 +3938,39 @@ fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths
         "{}",
         sheet_area(&across)
     );
+}
+
+/// The pin's `a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced`: the square's
+/// last 1 µm (down x = 0 to the closing point) is the knot span from 4 to 100, 96 % of the
+/// parameter range. The edge from 0.75 µm before the closing point to 0.5 µm after it is still
+/// those 1.25 µm across the seam, not the rest of the square, and the sheet is the square. And
+/// the pin's `a_point_a_hair_before_a_closed_curves_seam_projects_before_the_seam`, on the even
+/// square: edges from 0.5 mm up the last side round to 0.5 mm along the first, and from 0.2 µm
+/// up to 0.2 µm along, each read across the seam, the sheet the square either way.
+#[test]
+fn a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 1e-3, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let uneven = square_on_a_closed_polygon(
+        &corners,
+        "(2,1,1,1,1,2),(0.,1.,2.,3.,4.,100.)",
+        [0.0, 7.5e-4, 0.0],
+        [5e-4, 0.0, 0.0],
+    );
+    assert_eq!(uneven.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&uneven)[2..], [1, 2, 2]);
+    near(sheet_area(&uneven), 100.0);
+    for y in [0.5, 2e-4] {
+        let b = square_on_a_closed_spline([0.0, y, 0.0], [y, 0.0, 0.0]);
+        assert_eq!(counts(&b)[2..], [1, 2, 2], "{y}");
+        near(sheet_area(&b), 100.0);
+    }
 }
 
 /// The pin's `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back`
@@ -5071,4 +5110,197 @@ fn a_torus_bounded_by_seams_off_its_start_is_the_whole_torus() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
     near(vol(&s), 2.0 * PI * PI * big * small * small);
+}
+
+/// A strip of the cylinder of radius `radius` between two helices of `pieces` quarter turns,
+/// `gap` apart in height, starting at angle `from`, closed by two line edges: an open shell of
+/// one face, in a file of uncertainty `uncertainty` mm.
+fn wound_strip(
+    radius: f64,
+    from: f64,
+    gap: f64,
+    rise: f64,
+    pieces: usize,
+    uncertainty: f64,
+) -> Exchange {
+    let mut w = W::default();
+    let (low_curve, [low_start, low_end]) =
+        rising_quarters(&mut w, radius, from, 0.0, rise, pieces);
+    let (high_curve, [high_start, high_end]) =
+        rising_quarters(&mut w, radius, from, gap, rise, pieces);
+    let (ls, le, hs, he) = (
+        w.vertex(low_start),
+        w.vertex(low_end),
+        w.vertex(high_start),
+        w.vertex(high_end),
+    );
+    let low = w.add(format!("EDGE_CURVE('',#{ls},#{le},#{low_curve},.T.)"));
+    let high = w.add(format!("EDGE_CURVE('',#{hs},#{he},#{high_curve},.T.)"));
+    let start = w.line_edge((ls, low_start), (hs, high_start), true);
+    let end = w.line_edge((le, low_end), (he, high_end), true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(radius)));
+    let uses = [(low, true), (end, true), (high, false), (start, false)].map(|(e, f)| w.oe(e, f));
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], cylinder, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('wound strip',(#{shell}))"
+    ));
+    w.file_in(&[model], uncertainty, false)
+}
+
+/// The pin's `a_cylinder_face_that_winds_150_turns_is_read`: a strip between two helices of
+/// 150 turns (600 rational quarters), 1 mm apart, under a 1e-5 mm uncertainty. The pin refused
+/// it at 64 turns, past the turns its form took, and then for its pieces; scx builds the face
+/// on the cylinder itself, and the body check follows each helix's pcurve however many turns
+/// it makes (PF1132), so it is one face of the strip's area: the gap times the helix unrolled.
+#[test]
+fn a_cylinder_face_that_winds_150_turns_is_read() {
+    let s = built(&wound_strip(8.0, 0.0, 1.0, 5.0 / 4.0, 600, 1e-5));
+    assert_eq!(s.findings.class, scx_check::Class::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 4, 4]);
+    near(sheet_area(&s), 600.0 * PI / 2.0 * 8.0);
+}
+
+/// The pin's `a_cylinder_face_that_winds_is_written_as_its_cylinder` (its read half): a strip
+/// ten quarters long, started at each quarter line, is one face on its cylinder of the file's
+/// radius, not on a spline (the pin keeps the face on a winding form and writes it back as the
+/// cylinder; scx holds the cylinder throughout, so the write is the cylinder's own).
+#[test]
+fn a_cylinder_face_that_winds_is_its_cylinder() {
+    for from in [0.0, PI / 2.0, PI, 1.5 * PI] {
+        let s = built(&wound_strip(3.0, from, 0.5, 0.25, 10, 1e-7));
+        let faces: Vec<_> = s.body.faces().collect();
+        let [face] = faces.as_slice() else {
+            panic!("from {from}: {} faces", faces.len())
+        };
+        match face.surface() {
+            scx_surface::Surface::Cylinder(c) => {
+                assert!(
+                    (c.radius().mm() - 3.0).abs() <= 16.0 * f64::EPSILON * 3.0,
+                    "from {from}"
+                )
+            }
+            other => panic!("from {from}: {other:?}"),
+        }
+        near(sheet_area(&s), 0.5 * 10.0 * PI / 2.0 * 3.0);
+    }
+}
+
+/// The pin's `cancelling_step_import_interrupts_the_shell_volume_check`: a build whose stop
+/// is set is cancelled (the shell volume sign, the last step, polls it too), not finished on
+/// a guess, and the same file builds whole once the stop is clear.
+#[test]
+fn cancelling_step_import_interrupts_the_shell_volume_check() {
+    use scx_num::error::ErrorKind;
+    let ex = cube(BoxStyle::default());
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let e = build(&ex, &r.bodies[0], &mut cx)
+        .map(|b| counts(&b))
+        .expect_err("a set stop cancels the build");
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e} ({})", e.name());
+    assert_eq!(counts(&built(&ex)), [2, 2, 6, 12, 8]);
+}
+
+/// The pin's `a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder`: a disc of
+/// radius 30 from z = -5 to 20 with a flat at y = 19.719, its wall the part of the cylinder
+/// from the flat round through -y. Its tight box reaches y = 19.719 at the flat, not the
+/// cylinder's 30. The pin holds it to the file's 1e-7 mm; scx's box is grown by the
+/// document's resolution (1e-5 mm), so it is held to that plus the file's uncertainty.
+#[test]
+fn a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder() {
+    let (r, c, z) = (30.0_f64, 19.719, [-5.0, 20.0]);
+    let x = (r * r - c * c).sqrt();
+    let mut w = W::default();
+    // a: the flat's corner at +x, b: at -x; 0 bottom, 1 top.
+    let (a0, b0, a1, b1) = ([x, c, z[0]], [-x, c, z[0]], [x, c, z[1]], [-x, c, z[1]]);
+    let (va0, vb0, va1, vb1) = (w.vertex(a0), w.vertex(b0), w.vertex(a1), w.vertex(b1));
+    // The arcs run counterclockwise about +z from b to a, through -y.
+    let arc = |w: &mut W, (vb, va): (u64, u64), h: f64| {
+        let k = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{vb},#{va},#{k},.T.)"))
+    };
+    let arc0 = arc(&mut w, (vb0, va0), z[0]);
+    let arc1 = arc(&mut w, (vb1, va1), z[1]);
+    let flat0 = w.line_edge((va0, a0), (vb0, b0), true);
+    let flat1 = w.line_edge((va1, a1), (vb1, b1), true);
+    let up_a = w.line_edge((va0, a0), (va1, a1), true);
+    let up_b = w.line_edge((vb0, b0), (vb1, b1), true);
+    // Each loop runs counterclockwise about its face's outward normal.
+    let uses = [w.oe(flat0, false), w.oe(arc0, false)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[0]], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bound], plane, true);
+    let uses = [w.oe(arc1, true), w.oe(flat1, true)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[1]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(flat0, true),
+        w.oe(up_b, true),
+        w.oe(flat1, false),
+        w.oe(up_a, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, c, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(arc0, true),
+        w.oe(up_a, true),
+        w.oe(arc1, false),
+        w.oe(up_b, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(r)));
+    let wall = w.face(&[bound], cyl, true);
+    let shell = closed_shell(&mut w, &[bottom, top, flat, wall]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('disc',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bx = scx_bodyq::tight_body_box(&b.body, &mut cx).unwrap();
+    let (lo, hi) = (bx.min(), bx.max());
+    let got = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z];
+    let want = [-r, -r, z[0], r, c, z[1]];
+    assert!(
+        got.iter()
+            .zip(want)
+            .all(|(g, w)| (g - w).abs() <= 1e-5 + 1e-7),
+        "{got:?} against {want:?}"
+    );
+}
+
+/// The pin's `a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance`:
+/// a 10 x 20 x 30 cube whose file states an uncertainty of 1, 5, 5.1, 7 and 20 mm. The pin reads
+/// it at a quarter of its shortest edge once the stated tolerance's balls would overlap (#3212);
+/// scx builds at the document's resolution whatever the file states, so the cube is whole, with
+/// its volume, at every one of them.
+#[test]
+fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance() {
+    for uncertainty in [1.0, 5.0, 5.0 * (1.0 + 1e-12), 5.1, 7.0, 20.0] {
+        let mut w = W::default();
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+        let ex = w.file_in(&[solid], uncertainty, false);
+        let s = try_built(&ex).unwrap_or_else(|e| panic!("{uncertainty}: {e} ({})", e.name()));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{uncertainty}");
+        near(vol(&s), 6000.0);
+    }
 }
