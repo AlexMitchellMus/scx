@@ -34866,3 +34866,32 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+## fillet-corner5 port slice 2 as built (12-05, finished by fillet-corner6): the three-round corner beside a torus is the ball (PF1144)
+
+**What.** The pin's #20314 test builds the box ∩ torus corner with all three edges (x|y, x|torus, y|torus) rounded at 0.09 and 0.095. It uses an N-sided hole fill (fillet_corner), because its `classify_ball` takes no torus. scx refused it `ViaSetback NotPlanar`.
+
+In truth, three equal convex rounds at a vertex of three faces meet on one ball: the ball touching all three faces. The corner is the sphere between its feet, exactly, whatever the faces are. So `corner::quadric_ball` now takes a torus too. A private `Support` (a `Quadric` or a torus) carries:
+- the torus's quartic implicit form and gradient;
+- its offset (tube radius plus or minus the ball's);
+- its normal;
+- `holds` (the tube wider than the ball, and the offset tube narrower than its circle).
+
+The centre on a torus is Newton's root from the vertex, proved alone by Krawczyk (`proved`), as with fewer than two planes. `Quadric` itself is unchanged; the setback curved fill uses it.
+
+**Most correct, not the pin's.** The sphere is the exact rolling-ball corner. The pin's N-sided fill approximates it.
+
+**Builds end to end.** On main with blend-setback4's slice 2 (the run-on past fitted open ends), the torus rounds run on to the box's bottom or top and are cut there. All three edges at either corner, at 0.09 and 0.095, build a sound solid (check and contract), whose corner is the sphere of radius r about the closed-form centre.
+
+**Truth.** The volume taken off is checked against an independent integral. Near the low corner (z < 0.5), the rounded body is the body less the points that no ball of radius r inside the planes x = 1, y = 1 and the torus reaches: the points farther than r from the ball centres' set, which is convex there. That set's distance is computed in closed form from its faces, its edges (the plane-tube curves by golden section) and its corner. Above z = 0.5 it is the region between the upright round and its edge (that round runs on and is cut by the torus at the high corner). The truth integrates the cut length along x over a midpoint grid in y and z. scx takes off 0.00173042123 at 0.09 and 0.00193376497 at 0.095, against the 300 x 600 grid's 0.00172938631 and 0.00193246384 (6e-4 relative; the midpoint grid on a kinked integrand at h = 1e-3 errs by about this much, not separately bounded). The test holds them to 1e-3 relative. Both corners give the same volume (the part is symmetric about z = 0.5).
+
+**Tests.**
+- `corner::quadric_ball::tests::a_torus_corner_s_centre_is_the_closed_form`: the centre `(1 - r, 1 - r, 0.5 - d)` to 1e-12 at 0.05, 0.09 and 0.095, with the foot on the tube.
+- `torus_ball_corner::three_rounds_beside_a_torus_meet_on_the_ball`: the build, the sphere and the truth volume (the RunOut arm is gone).
+
+None removed.
+
+**Cost.** case-cost f179078e vs 5d4fefd1 (fillets, booleans, blend_replay; 980 cases): total 4533.2 -> 4533.4 Ginstr, ratio 1.000, no case over threshold. The box-torus corner is no corpus case; on main it was refused at once (ViaSetback NotPlanar) and now builds. Its op against the pin's op (the pin's #20314 builds at 0.09 and 0.095) is not measured yet.
+
+Mapping: `blend_corner::ball::classify_ball` (torus) -> `scx_blend::corner::quadric_ball::takes` (most correct: the exact ball in place of the pin's N-sided fill, for a torus support).
+
+Sampled: none. Solidcore bugs: none.
