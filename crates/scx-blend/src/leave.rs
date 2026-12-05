@@ -383,6 +383,12 @@ pub(crate) fn leave_partway(
 /// rail's plane past the crossing, half the ball's radius on along the rail's way there from
 /// the run's middle, has its foot on the face across's surface on the ball's side of the plane.
 /// A foot not found turns nowhere.
+///
+/// Sampled, owed `Owed140` (`TurnsInFoot`): the foot is one surface inversion and its side
+/// one sign, not certified. The proof owed is the face beyond's turn sign certified, e.g. a
+/// certified normal or curvature enclosure at the foot. It decides only between the end face's
+/// cut and the pin's own refusal (`refuse_rollover_past_its_fit`); no `Basis` is recorded yet,
+/// as nothing built carries it.
 fn turns_in(
     body: &Brep,
     run: &Run,
