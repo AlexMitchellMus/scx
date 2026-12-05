@@ -44,8 +44,8 @@ mod roll_on;
 mod sections;
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
-    Crossing, Toward, chained as roll_on_chained, next_of as roll_on_next, piece as roll_on_piece,
-    to_end as roll_on_to_end,
+    Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
+    next_of as roll_on_next, piece as roll_on_piece, to_end as roll_on_to_end,
 };
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{Chord, chords_at, span as station_span};
@@ -1961,8 +1961,9 @@ fn run<R: Reach>(
         }
         None => (tracer, seeds),
     };
-    // the march along the edge's own spine; where its stations' planes fold (row BL44) round
-    // a ring, once more along a spine through the ball's centres. A march that stalls is
+    // the march along the edge's own spine; where its stations' planes fold (row BL44), once
+    // more along a spine through the ball's centres (round a ring, or from end to end of an
+    // open link: the pin traces along the centre curve, PF1029). A march that stalls is
     // tried again too: where the fold begins the planes turn tangent to the centre's path
     // and the steps shrink before a knot shows the fold. Should the second march fail, the
     // first one's error stands.
@@ -1983,10 +1984,11 @@ fn run<R: Reach>(
         )
     };
     let traced = match go(&tracer, budget) {
-        Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) if ring => {
+        Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
             let spine = centre_spine(
                 curve,
                 [ta, tb],
+                ring,
                 tracer.blend.supports(),
                 reading.uv,
                 at.offsets,
@@ -2447,8 +2449,10 @@ fn centre_on(
     None
 }
 
-/// A spine through the ball's centres around the ring edge `e` (row `BL44`), used where the
-/// edge's own stations' planes fold. The centre curve, where the supports' offsets by the
+/// A spine through the ball's centres along edge `e` (row `BL44`), used where the edge's own
+/// stations' planes fold. An open link (`ring` false, row `PF1029`) is marched the same way
+/// from the centre in the edge's normal plane at `ta` until it passes the one at `tb`, which
+/// it ends on, and parametrized by arc length over `[ta, tb]`; the rest of this is the ring's. The centre curve, where the supports' offsets by the
 /// centre's `offsets` meet, is marched once round from the centre at the edge's start
 /// `ta` (predictor along its tangent, [`centre_on`] as corrector in the plane normal to it)
 /// and parametrized by its arc length, scaled so one lap spans the edge's period
@@ -2461,6 +2465,7 @@ fn centre_on(
 fn centre_spine(
     curve: &Curve,
     [ta, tb]: [f64; 2],
+    ring: bool,
     supports: &[Support; 2],
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
@@ -2469,6 +2474,10 @@ fn centre_spine(
     stop: &Stop,
 ) -> Result<Curve, TraceError> {
     let refuse = |t: f64| TraceError::Folds { edge: e, t };
+    if !ring {
+        return open_centre_spine(curve, [ta, tb], supports, uv_seed, offsets, budget, stop)
+            .ok_or_else(|| refuse(ta));
+    }
     let period = tb - ta;
     let mid = curve.jet::<1>(ta, Approach::Above);
     let n = (0..=8).fold(0.0, |l, i| {
@@ -2541,6 +2550,119 @@ fn centre_spine(
     .into_curve()
     .map_err(|_| refuse(ta))?;
     Ok(Curve::Nurbs(Arc::new(fit)))
+}
+
+/// [`centre_spine`] of an open link: the centres from the edge's normal plane at `ta` to
+/// the one at `tb`, by arc length over `[ta, tb]`, leaving and reaching them square to the
+/// edge's own planes there. The march stops at
+/// the step that would pass the end plane, and the end's centre is found in that plane from
+/// the last centre (or is the last centre, within a step of the plane, where the supports
+/// turn tangent at the end). `None` where a centre is not found or the march does not reach
+/// the end.
+fn open_centre_spine(
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    supports: &[Support; 2],
+    uv_seed: [Point2; 2],
+    offsets: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Curve> {
+    let span = tb - ta;
+    let n = (0..=8).fold(0.0, |l, i| {
+        let t = ta + span * f64::from(i) / 8.0;
+        l + curve.jet::<1>(t, Approach::Above).d[0].length() * span / 8.0
+    });
+    let h = n / CENTRE_STEPS;
+    let scale = n.max(1.0);
+    let (start, end) = (
+        curve.jet::<1>(ta, Approach::Above),
+        curve.jet::<1>(tb, Approach::Below),
+    );
+    let mut uv = uv_seed;
+    let (x0, mut tan) = centre_on(
+        supports,
+        &mut uv,
+        offsets,
+        start.point,
+        start.point,
+        start.d[0],
+        scale,
+        budget,
+        stop,
+    )?;
+    if tan.dot(start.d[0]) < 0.0 {
+        tan = -tan;
+    }
+    let mut path = vec![(0.0, x0, tan)];
+    let (mut x, mut s) = (x0, 0.0);
+    let most = 4 * CENTRE_STEPS as usize;
+    loop {
+        let pred = x + tan * h;
+        if (pred - end.point).dot(end.d[0]) >= 0.0 {
+            // the end's centre, in the edge's plane at `tb`, from the last one; where the
+            // supports turn tangent there (a round running on into an earlier one) it is not
+            // found, and the last centre, within a step of that plane, is the end
+            if let Some((y, t1)) = centre_on(
+                supports, &mut uv, offsets, x, end.point, end.d[0], scale, budget, stop,
+            ) {
+                let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+                s += (y - x).length();
+                path.push((s, y, t1));
+            } else {
+                let off = (x - end.point).dot(end.d[0]) / end.d[0].length();
+                if !(off.abs() <= h) || path.len() < 2 {
+                    return None;
+                }
+            }
+            break;
+        }
+        let (y, t1) = centre_on(
+            supports, &mut uv, offsets, pred, pred, tan, scale, budget, stop,
+        )?;
+        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+        s += (y - x).length();
+        x = y;
+        tan = t1;
+        path.push((s, x, tan));
+        if path.len() > most {
+            return None;
+        }
+    }
+    // a last step shorter than a tenth of one is folded into the one before it
+    if let [.., (sa, _, _), (sb, _, _)] = path.as_slice()
+        && path.len() > 2
+        && sb - sa < 0.1 * h
+    {
+        let last = path.pop()?;
+        let prev = path.last_mut()?;
+        *prev = last;
+    }
+    if !(s > 0.0) {
+        return None;
+    }
+    let rate = s / span;
+    let ts: Vec<f64> = path.iter().map(|(si, _, _)| ta + si / rate).collect();
+    let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
+    // its end planes are the edge's own there, so the link's end sections are the ones its
+    // neighbours and caps meet
+    let unit = |d: Vec3| d * (1.0 / d.length());
+    let (d_lo, d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
+    let fit = scx_nurbs::fit::interpolate(
+        &pts,
+        &ts,
+        3,
+        &scx_nurbs::fit::End::Tangent {
+            d1: d_lo.to_array(),
+        },
+        &scx_nurbs::fit::End::Tangent {
+            d1: d_hi.to_array(),
+        },
+    )
+    .ok()?
+    .into_curve()
+    .ok()?;
+    Some(Curve::Nurbs(Arc::new(fit)))
 }
 
 /// How far past its ends, in its parameter, a curve leaving `low` against its derivative

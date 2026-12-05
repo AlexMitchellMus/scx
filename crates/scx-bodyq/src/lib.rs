@@ -186,7 +186,8 @@ pub use measure::{
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use one_surface::{
-    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, faces_on_one_surface,
+    NotCrossed, NotOneSurface, OneSurface, Stopped, face_covers, face_covers_grown,
+    faces_on_one_surface,
 };
 pub use outline_cuts::outline_cuts;
 pub use pick::{RayPicked, pick};
@@ -212,9 +213,9 @@ pub use round_face::{
     stands_over, whole_band,
 };
 pub use round_joint::{
-    Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder, along_axis_to_plane,
-    area_left, band_coverage, circle_joint_bands, circle_off_plane, circle_on_plane,
-    ellipse_in_frame, onto_cylinder, plane_meets_cylinder,
+    CircleJoints, Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder,
+    along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
+    circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{ShellSide, shell_box, shell_side};

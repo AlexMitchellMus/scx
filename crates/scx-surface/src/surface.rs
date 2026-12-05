@@ -309,6 +309,22 @@ impl Surface {
         matches!(self, Self::Nurbs(n) if n.boundary_collapsed(side, 0.0).unwrap_or(false))
     }
 
+    /// The iso lines at constant `v` that collapse to a point: a sphere's two poles, a cone's
+    /// apex, a horn or spindle torus's pole; none for another kind. A NURBS surface's or a
+    /// procedural surface's collapsed rows are not listed (an open question in research 63
+    /// §6.7).
+    #[must_use]
+    pub fn pole_lines(&self) -> [Option<crate::Pole>; 2] {
+        match self {
+            Self::Sphere(k) => k.poles().map(Some),
+            Self::Cone(k) => [Some(k.pole()), None],
+            Self::Torus(k) => [k.pole(), None],
+            Self::Plane(_) | Self::Cylinder(_) | Self::Nurbs(_) | Self::Procedural(_) => {
+                [None, None]
+            }
+        }
+    }
+
     /// The parameter's domain: the kind's, and for a NURBS surface its knots' range in
     /// each direction, periodic where its period was proved
     /// ([`NurbsSurface::with_period`]) and bounded elsewhere.
