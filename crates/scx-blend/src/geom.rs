@@ -449,7 +449,8 @@ pub enum FaceEnd {
     },
     /// The chain ends open at a sheet's free edges ([`EndKind::Open`], the pin's open corner,
     /// `#24959`): the round stops at the vertex's section, whose ends lie on the free edges
-    /// there, and the section stays a free edge of the round.
+    /// there, or where the free edges leave that section, at the cut of the plane they lie on
+    /// (row `BCE3-1`), and the rib stays a free edge of the round.
     Open {
         /// The vertex.
         vertex: VertexId,
@@ -642,8 +643,9 @@ pub enum GeomError {
         face: FaceId,
     },
     /// At an open end ([`EndKind::Open`]) a rail's point at the vertex's section is not on a
-    /// free edge of its support there: the free edges leave the section, and the end between
-    /// them (the pin's interpolated end curve) is not built.
+    /// free edge of its support there, and the free edges lie on no one plane whose cut of the
+    /// round would end it ([`crate::corner::open_cut`]): the end between them (the pin's
+    /// interpolated end curve) is not built.
     OpenOffSection {
         /// The traced edge.
         edge: EdgeId,
@@ -1137,6 +1139,11 @@ fn least_over_end(
                         return Err(GeomError::Exhausted(x));
                     }
                     Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
+                    // Retry, declared (RD46, retry audit PF1219, the pin's own; Owed::PinRetry
+                    // once it is in the tree): an End whose fit is not read is skipped while
+                    // the least fit is named, as the pin's `end_passing_over_end_face` does
+                    // (`Err(_) => None`: another End's failed judgement proves nothing). It
+                    // only names the refusal; nothing is built from it.
                     Ok(_) | Err(_) => {}
                 }
             }
@@ -1345,6 +1352,9 @@ enum EndAt {
     OnPlane(VertexId, FaceId),
     /// An open end at a sheet's free edges, at the spine's parameter ([`EndKind::Open`]).
     Open(VertexId, f64),
+    /// An open end whose free edges leave the vertex's section on one plane (row `BCE3-1`):
+    /// the round cut by that plane is the rib, its ends on the free edges.
+    OpenCut(VertexId, Frame),
     /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
     /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
@@ -1770,6 +1780,19 @@ fn ready(
     let capped = [0, 1].map(|end| {
         capped.get(end).copied().unwrap_or(false) && seams.get(end).is_some_and(Option::is_none)
     });
+    // an open end whose free edges leave the vertex's section, both on one plane (row
+    // BCE3-1, the pin's `calc_fillet_end`): the round cut by that plane, each rail ending
+    // where it crosses it, on its free edge
+    let mut open_cut: [Option<(Frame, [f64; 2])>; 2] = [None, None];
+    let at = open_cut.iter_mut().zip(capped).zip(kinds).zip(tv);
+    for ((((slot, cap), kind), t), v) in at.zip([verts.0, verts.1]) {
+        if cap
+            && kind == Some(CornerKind::End(EndKind::Open))
+            && open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound()).is_err()
+        {
+            *slot = crate::corner::open_cut(body, run, e, v, tol);
+        }
+    }
     // the spine's length per unit of its parameter, a straight one's where a cap is on an end face
     let rate = match edge.shape() {
         scx_brep::EdgeShape::Curve { curve, interval } => {
@@ -1790,13 +1813,15 @@ fn ready(
                 .zip(capped)
                 .zip(tv)
                 .zip(on_plane)
-                .zip([-1.0, 1.0]);
-            for (((((slot, at), cap), t), plane), out) in at_ends {
+                .zip(open_cut)
+                .zip([(-1.0, verts.0), (1.0, verts.1)]);
+            for ((((((slot, at), cap), t), plane), open), (out, v)) in at_ends {
                 if !cap {
                     continue;
                 }
                 let on = plane.and_then(|(f, ts)| Some((f, *ts.get(j)?)));
-                let t = on.map_or(t, |(_, t)| t);
+                let cut = open.and_then(|(_, ts)| ts.get(j).copied());
+                let t = on.map(|(_, t)| t).or(cut).unwrap_or(t);
                 let reached = match at {
                     TraceEnd::Boundary {
                         bracket: [_, t_out],
@@ -1810,6 +1835,13 @@ fn ready(
                     // agree to the rail's own bound
                     Some((face, _)) if !(past * rate >= -(4.0 * tol + run.bound())) => {
                         return Err(GeomError::EndPlane { edge: e, face });
+                    }
+                    // an open end's rail crosses the free edges' plane where it leaves its
+                    // face across its free edge: the two agree to the rail's own bound
+                    None if cut.is_some() => {
+                        if !(past * rate >= -(4.0 * tol + run.bound())) {
+                            return Err(GeomError::OpenOffSection { edge: e, vertex: v });
+                        }
                     }
                     None if !(past >= -rounding) => {
                         return Err(GeomError::CapShort { edge: e, face });
@@ -2048,6 +2080,9 @@ fn ready(
             }
             let t = if end == 0 { ta.min(tb) } else { ta.max(tb) };
             if kind == Some(CornerKind::End(EndKind::Open)) {
+                if let Some((frame, _)) = open_cut.get(end).copied().flatten() {
+                    return Ok(EndAt::OpenCut(v, frame));
+                }
                 open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound())?;
                 return Ok(EndAt::Open(v, t));
             }
@@ -3088,6 +3123,17 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
                 },
+                EndAt::OpenCut(vertex, frame) => FaceEnd::Open {
+                    vertex,
+                    rib: self.square_cut(
+                        &surface,
+                        round_box(&rails),
+                        &rails,
+                        end,
+                        (rails[0].face, frame),
+                        budget,
+                    )?,
+                },
                 EndAt::OnPlane(vertex, f) => FaceEnd::Capped {
                     vertex,
                     rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
@@ -3213,6 +3259,7 @@ impl Ctx<'_> {
                 | EndAt::Cuts(vertex, ..)
                 | EndAt::Capped(vertex, ..)
                 | EndAt::Open(vertex, _)
+                | EndAt::OpenCut(vertex, _)
                 | EndAt::OnPlane(vertex, _)
                 | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
@@ -5090,6 +5137,15 @@ impl Ctx<'_> {
                     vertex,
                     rib: section(t, budget)?,
                 },
+                EndAt::OpenCut(vertex, frame) => {
+                    let f = rails[0].face;
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Open {
+                        vertex,
+                        rib: self.square_cut(&net, Some(re), &rails, end, (f, frame), budget)?,
+                    }
+                }
                 EndAt::OnPlane(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
                     let (net, re) = exact_net(&surface).ok_or(general)?;

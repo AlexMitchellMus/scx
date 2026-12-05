@@ -36991,6 +36991,59 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+## bc-ends3 slice 1 as built (12-05): an open end whose free edges leave its section ends on their plane (BCE3-1)
+
+The pin's `calc_fillet_end` (`fillet_geom/p6.rs`) ends a blend at an open corner whose free edges leave the section through the end. It drops the rails' end points into the blend surface's parameters, drops the side edges' tangents there too, joins them by `interpolate_endpts_and_tangents` (a line, a UV conic or a UV Hermite), and lifts that to a fitted 3-D curve.
+
+scx (`corner::open_cut`, `geom::EndAt::OpenCut`): when the section at the vertex fails (`open_on_free_edges`), it takes each support's one free edge at the vertex. If both are proved within the tolerance of one plane (`scx_curve::plane_of::plane_of`), each rail is ended where it crosses that plane (`station_on`, else `crossing_in_spans`), and the end rib is the plane's cut of the round (`square_cut`, on the exact round or its net). The rib leaves each rail end along that support's free edge: the round is tangent to its support along the rail, and the plane meets the support's tangent plane in the free edge's tangent. That is the pin's tangency condition, met exactly. The free edges then lie on the plane of the cap that was taken off, and the end is the closed body's blend cut by that cap.
+
+- Departure from the pin, checked against truth: on the slanted tube, the pin's round adds 0.029 too much and its chamfer 0.118 too little. Its chamfer end is a circular arc on the flat bevel. scx meets the closed forms to 1e-8 (docs/12 `open-end-off-its-cap-plane`).
+- Partial: if the free edges lie on no one plane, the end is still refused `OpenOffSection`. The pin interpolates there and lifts a fit (a Sampled curve, no case yet).
+- Mapping: `calc_fillet_end_with_lookup` and `calc_fillet_end` -> `corner::open_cut` + `geom::EndAt::OpenCut` (partial: non-planar free edges); `side_edge_tangent` -> replaced (the plane carries the tangents).
+- Test: `sheet_tube.rs` `an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane` replaces `an_open_corner_whose_free_edge_leaves_its_section_is_refused` on purpose. The refusal it held is now a build. It covers the round and the chamfer at the truths, plus a clean `scx_check` (Sheet).
+- Sampled: none. Retries: none.
+
+## bc-ends3 slice 3 as built (12-05): the End rollover rows decided (ledger only)
+
+The pin's End-at-a-smooth-vertex rollover helpers in `blend_corner/end.rs` (#2406) are decisions over its pipeline. scx makes the same decisions in the plan, before the trace (row PF1002):
+- `end_past_tangent_edge` -> `plan::at_smooth_end` + `closed::Rims::rolls_to_end` (replaced). The End's cap face has its other edge at the vertex tangent to the face beyond.
+- `end_rolls_over` -> `plan::at_smooth_end` + `before_cap` + `onto_ends` (replaced). The rail leaves its face across that edge at the vertex, short of the End's plane, and the piece beyond is traced to the plane once (`trace::roll_on`, `Toward::End`).
+- `end_awaits_rollover` and `end_can_await_rollover` (forwarders of `end_rolls_over`, with and without the rail end off its face) -> `before_cap` / `at_smooth_end` (replaced).
+- `place_rolled_rail_end` -> not needed. The pin parks a failed crossing's rail end at its traced end until its rollover retraces it. scx traces the rolled piece in the plan, so it never parks a rail end.
+
+A rollover the march does not build is refused `RollOn`. That gap belongs to `trace::roll_on`, not to these decisions. Left in `end.rs` for this area: `calc_end_edge_geom` (the cliff overflow's open end, `note_open_end`, and the GlobalMerge past a side edge), `calc_end_cap_edges` (a NURBS side face's spoke pcurve), and `cap_end_whose_rail_misses_side_edge` (the at-vertex branch, no case).
+
+Also in slice 3: slice 1's `corner::open_cut` used to find each rail's crossing of the free edges' plane by `station_on` and fall back to `crossing_in_spans`. That was a fallback after a failure, so it now takes `station_on` alone, the straight-spine route chosen up front. Where that does not settle, the end is refused `OpenOffSection` as before. Retries: none. Slow-downs: none measured (the case-cost of the three slices against main is in the slice report).
+
+## bc-ends3 slice 4 as built (12-05): calc_end_edge_geom mapped; a smooth End beside a NURBS wall (BCE3-4)
+
+- `blend_corner::end::calc_end_edge_geom` -> ported. Every branch now has an scx home:
+  - the seam-vertex refusal: `runs_on_across_seam`;
+  - the cap edges: `calc_end_cap_edges`;
+  - the mixed-convexity overflow refusal: `refuse_end_overflowing_side_edge`;
+  - the global merge past a side edge: `blend_runs_out_past_vertex` and `run_on_into_the_part`;
+  - the rolled side edge: `rail_rolls_on_past_side_edge` and `end_section_rolls_over`;
+  - the refusal naming the radius: `refuse_end_past_side_edge`.
+  The cliff overflow's open end (`note_open_end`) is `scx_blend::overflow`, which takes the pin's `fillet_cliff_overflow` as its one behaviour (the blend-roll area).
+- `calc_end_cap_edges` stays partial. New test `run_out.rs` `a_smooth_end_beside_a_cubic_wall_matches_the_pin`: a block whose right wall is an extruded cubic, its top edge rounded 3, ending at the smooth vertex where the cubic runs into the back line. The body matches the pin's 1757.308209476742 to 1e-10 relative. The spoke on the NURBS wall there is the wall's upright edge (`side_edge_in_cap`). Still untested: a cap plane that cuts a NURBS face in a curve.
+- Found: the same block's front edge on the round, rounded 1 or 0.5, is refused in the trace (`Station { cause: Undecided { t: 0.5 } }` on the edge), where the pin builds 1756.263867473248 and 1757.051483515603. This is a trace gap, not an End. It is reported to the coordinator for a PF row.
+- Retries: none. Sampled: none. Slow-downs: none (test and ledger only; no corpus code changed).
+
+## bc-ends3 slice 5 as built (12-05): run-out reads that fail now refuse (retry audit PF1219)
+
+The retry audit (PF1219) found home-grown swallows in `runout`. Each now propagates as a new `runout::Missed::Unread`, which the run-out end's judgement refuses (`fit_missed`, `RunOut`):
+- `runout.rs` `side_of_surface`: a foot not read was "no side", read as no crossing.
+- `runout/over_end.rs` `Walk::on_face`: an edge foot not read fell through to the region test, and a region test that failed was read as off the face.
+- `runout/past_side.rs` `foot_on`: an inversion that failed was read as off the surface. It now returns the foot, not an Option.
+- `runout/past_side.rs` `overflow`: an edge whose bend is not read was taken as having no convexity. Now it refuses, as the pin's `same_convexity_edges` fails with `?`.
+
+`geom::least_over_end`'s skip of an End whose fit is not read is the pin's own (`end_passing_over_end_face`, `Err(_) => None`). It is declared at the site as RD46.
+
+Tests: all 1129 scx-blend tests pass unchanged. Retries: one declared (above). Slow-downs: see the slice report (case-cost).
+
+## bc-ends3 slice 2 (12-05): superseded by BE9-2; only its test kept
+
+blend-exec9's BE9-2 ported `session::end_passing_over_end_face` (geom::passes_over and least_over_end), so bc-ends3's own version was dropped at the rebase. Its test stays as a second case: `run_out.rs` `passing_over_end_faces_names_the_least_fit_over_every_chain` asks two bars under one wall (fits 0.49 and 0.29) in every edge order, and each order names 0.29 at the second bar's edge. That includes the order where the failed End's own `PassesOverEndFace` comes first.
 ## PF fixes 14 slice 1 as built (12-05): PF1194, a crossing on an arc's own circle
 
 **Was.** `scx_local::crossing::carrier_meets` (the crossings of a plane face's loops once its walls have moved) read an arc's carrier circle with the radius `(start - centre).length()`: the distance of the arc's vertex end from the centre. `use_segment` builds an arc's segment from the vertex points, and a vertex may stand off the edge's circle by its gap, so every meet with that carrier could be off by up to the gap. A meet off by more than the zone was then judged `On::Off` by `on_edge` and lost, and one within the zone was moved onto the vertex the cut makes. This was found in the pf12 audit, beside PF781.

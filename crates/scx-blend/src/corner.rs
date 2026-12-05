@@ -2417,6 +2417,61 @@ fn crossing_in_spans(
     None
 }
 
+/// The plane an open end's free edges lie in, and each rail's spine parameter where it
+/// crosses it (row `BCE3-1`, the pin's `calc_fillet_end` where its end curve is planar): at
+/// the open vertex `v` of `run`'s edge `e` ([`crate::EndKind::Open`]), each support's one
+/// free edge there (an edge of one fin, on that support), and both edges proved within `tol`
+/// of one plane ([`scx_curve::plane_of`]), as the edges a planar cap left when it was taken
+/// off. The round cut by that plane is then the end: its ends are the rails' crossings of the
+/// plane, which lie on the free edges, and it leaves each there along its free edge, since the
+/// round is tangent to its support along the rail. `None` where a support has no one free
+/// edge at `v`, the edges single out no plane, or a rail does not cross it.
+pub(crate) fn open_cut(
+    body: &Brep,
+    run: &Run,
+    e: EdgeId,
+    v: VertexId,
+    tol: f64,
+) -> Option<(Frame, [f64; 2])> {
+    let vertex = body.vertex(v)?;
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (t, side) = if edge.start().id() == v {
+        (interval.min(), Approach::Above)
+    } else {
+        (interval.max(), Approach::Below)
+    };
+    let mut pieces = Vec::with_capacity(2);
+    for face in run.faces() {
+        let mut free = vertex.edges().filter(|x| {
+            x.id() != e && x.fins().nth(1).is_none() && x.fins().any(|f| f.face == face)
+        });
+        let x = free.next()?;
+        if free.next().is_some() {
+            return None;
+        }
+        let (c, [a, b]) = crate::chain::curve_of(body, x.id()).ok()?;
+        pieces.push((c, Extent1d::new(a, b)?));
+    }
+    let plane = scx_curve::plane_of::plane_of(&pieces, tol).ok()??;
+    let n = Vec3::from(plane.normal);
+    let point = vertex.point();
+    let rate = curve.jet::<1>(t, side).d[0];
+    let mut ts = [t; 2];
+    for (slot, s) in ts.iter_mut().zip(run.blend().supports()) {
+        let rail = |t: f64| s.surface().point(s.rail().point(t));
+        *slot = station_on(rail, (point, n), t, rate, tol)?;
+    }
+    let hint = if n.cross(Vec3::X).length() > 0.5 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    Some((Frame::new(point, n, hint)?, ts))
+}
+
 /// Whether the curve `nc`, leaving its vertex at `nt` (from `side`) along a plane square to
 /// unit `m`, bends off it to `m`'s side: its second derivative there leans along `m` by more
 /// than [`LEAN`] of its length, the second order of the first-order test `lean > LEAN` on its
