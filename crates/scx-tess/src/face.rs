@@ -77,7 +77,7 @@ pub fn tessellate(
 /// [`TessDefect::Refinement`] when a curved
 /// face still has a triangle outside its bound after the most rounds;
 /// [`TessDefect::Folded`] when two triangles still fold back on each other after the most rounds
-/// of mending; [`TessDefect::Doubled`] when two faces' triangles still share a chord off every edge after
+/// of mending and of halving the edge segments they lean on; [`TessDefect::Doubled`] when two faces' triangles still share a chord off every edge after
 /// one of them was meshed again with a point on it; otherwise as
 /// [`wireframe`](crate::wireframe).
 pub fn tessellate_faces(
@@ -137,7 +137,7 @@ fn mesh_all(
     stop: &Stop,
 ) -> Result<Mesh, TessError> {
     let mut scratch = FaceScratch::default();
-    let mut run = rounds(body, spec, false, on, |mesh, lines, points| {
+    let meshed = |mesh: &mut Mesh, lines: &Lines<'_>, points: &mut Points, budget: &mut Budget| {
         for (face, work) in jobs {
             stop.check()?;
             mesh_face(
@@ -153,12 +153,14 @@ fn mesh_all(
             )?;
         }
         Ok(())
-    })?;
-    if let Some(&face) = run.points.flat.first() {
-        return Err(TessError::Defect(TessDefect::Duplicate { face }));
-    }
-    meet(body, spec, ids, jobs, &mut run, budget, stop)?;
-    Ok(run.mesh)
+    };
+    let met = |run: &mut Run<()>, budget: &mut Budget| {
+        if let Some(&face) = run.points.flat.first() {
+            return Err(TessError::Defect(TessDefect::Duplicate { face }));
+        }
+        meet(body, spec, ids, jobs, run, budget, stop)
+    };
+    Ok(rounds(body, spec, false, on, budget, meshed, met)?.mesh)
 }
 
 /// The wireframe `on` with its polylines [`repair`]ed, `None` for nothing to mend.
@@ -294,21 +296,21 @@ pub(crate) fn plan_run(
             }
         }
     }
-    let points = on.0.positions.len();
     let mut made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
     // Any face refused for its edges' polylines, or a crack: mended, the whole is meshed once
     // more.
     let amiss = match &made {
-        Ok((_, round, _)) => round.unmeshed.iter().any(|r| mendable(body, &r.reason)),
+        Ok((_, round, ..)) => round.unmeshed.iter().any(|r| mendable(body, &r.reason)),
         Err(e) => mendable(body, e),
     };
     if amiss {
         let ids: Vec<FaceId> = jobs.iter().map(|(face, _)| face.id()).collect();
         let on = match &made {
-            // The wireframe is the mesh's first points and its polylines: shaping alone cuts it.
-            Ok((mesh, ..)) if spec.min_angle().is_none() => {
+            // The wireframe is the mesh's first points and its polylines, as a fold's cuts left
+            // it: unshaped, nothing else cuts it.
+            Ok((mesh, _, _, points)) if spec.min_angle().is_none() => {
                 let wire = Mesh {
-                    positions: mesh.positions.iter().take(points).copied().collect(),
+                    positions: mesh.positions.iter().take(*points).copied().collect(),
                     edges: mesh.edges.clone(),
                     ..Mesh::default()
                 };
@@ -327,7 +329,7 @@ pub(crate) fn plan_run(
         };
         let ids: Vec<FaceId> = ids.into_iter().filter(|f| kept(&keep, *f)).collect();
         let hope = match &made {
-            Ok((_, round, _)) => {
+            Ok((_, round, ..)) => {
                 let refused = round.unmeshed.iter().filter(|r| mendable(body, &r.reason));
                 let line_of = lines_of(body, &on.0);
                 hopeful(
@@ -345,7 +347,7 @@ pub(crate) fn plan_run(
             made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
         }
     }
-    let (mesh, round, written) = made?;
+    let (mesh, round, written, _) = made?;
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
@@ -356,8 +358,9 @@ pub(crate) fn plan_run(
     Ok((mesh, stats, written))
 }
 
-/// The mesh of those of `jobs` that are kept and can be meshed on the wireframe `on`, and how
-/// each was meshed or why not. Leaves the mesh's polylines' parameters in `on`.
+/// The mesh of those of `jobs` that are kept and can be meshed on the wireframe `on`, how each
+/// was meshed or why not, and the count of the mesh's first points that are the wireframe's.
+/// Leaves the mesh's polylines' parameters in `on`.
 fn plan_all(
     body: &Brep,
     spec: &TessSpec,
@@ -367,9 +370,9 @@ fn plan_all(
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Mesh, PlanStats, Vec<Written>), TessError> {
+) -> Result<(Mesh, PlanStats, Vec<Written>, usize), TessError> {
     let mut scratch = FaceScratch::default();
-    let mut run = rounds(body, spec, uv, on, |mesh, lines, points| {
+    let meshed = |mesh: &mut Mesh, lines: &Lines<'_>, points: &mut Points, budget: &mut Budget| {
         let mut round = PlanStats::default();
         let mut ids = Vec::with_capacity(jobs.len());
         for (face, work) in jobs {
@@ -432,30 +435,38 @@ fn plan_all(
             }
         }
         Ok((ids, round))
-    })?;
-    let (mut ids, mut round) = core::mem::take(&mut run.out);
-    for face in core::mem::take(&mut run.points.flat) {
-        // Out of the finished mesh, as a face that failed is out of its round's.
-        replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
-            mesh.chord_bound.push((face, Length::from_mm(0.0)));
-            Ok(())
-        })?;
-        run.mesh.chord_bound.retain(|c| c.0 != face);
-        ids.retain(|f| *f != face);
-        round.unshaped.retain(|u| u.face != face);
-        round.averaged_poles.retain(|a| a.face != face);
-        round.planar -= 1;
-        round.unmeshed.push(RefusedFace {
-            face,
-            reason: TessError::Defect(TessDefect::Duplicate { face }),
-        });
-    }
-    meet(body, spec, &ids, jobs, &mut run, budget, stop)?;
+    };
+    let met = |run: &mut Run<(Vec<FaceId>, PlanStats)>, budget: &mut Budget| {
+        let (ids, round) = &mut run.out;
+        for face in core::mem::take(&mut run.points.flat) {
+            // Out of the finished mesh, as a face that failed is out of its round's.
+            replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
+                mesh.chord_bound.push((face, Length::from_mm(0.0)));
+                Ok(())
+            })?;
+            run.mesh.chord_bound.retain(|c| c.0 != face);
+            ids.retain(|f| *f != face);
+            round.unshaped.retain(|u| u.face != face);
+            round.averaged_poles.retain(|a| a.face != face);
+            round.planar -= 1;
+            round.unmeshed.push(RefusedFace {
+                face,
+                reason: TessError::Defect(TessDefect::Duplicate { face }),
+            });
+        }
+        let ids = core::mem::take(&mut run.out.0);
+        let met = meet(body, spec, &ids, jobs, run, budget, stop);
+        run.out.0 = ids;
+        met
+    };
+    let mut run = rounds(body, spec, uv, on, budget, meshed, met)?;
+    let (_, round) = core::mem::take(&mut run.out);
     on.1 = run.params;
     Ok((
         run.mesh,
         round,
         run.points.written.take().unwrap_or_default(),
+        run.wire_points,
     ))
 }
 
@@ -501,67 +512,105 @@ struct Run<T> {
     points: Points,
     /// What the faces' closure returned.
     out: T,
+    /// The count of the mesh's first points that are the wireframe's.
+    wire_points: usize,
 }
 
-/// Meshes the faces by `run` onto the wireframe `on`, taken out of it,
-/// and, while a shaped face asks for an edge cut and [`CUT_ROUNDS`] allow, cuts those edges
-/// and runs again from the wireframe. Unshaped, one run on `wire` itself. An error leaves the
-/// wireframe in `on`, unshaped with what was added to it, unless an edge of it was cut.
+/// Meshes the faces by `run` onto the wireframe `on`, taken out of it, and checks them by
+/// `finish`, which answers the triangles still folded back on another face's ([`meet`]).
+/// While a shaped face asks for an edge cut, or a fold is left, and [`CUT_ROUNDS`] allow, cuts
+/// those edges and runs again from the wireframe. A fold left after the mend leans on an edge
+/// segment, which is halved: a long segment of a curved edge leaves the triangle on its chord
+/// nearly flat where its face narrows to a wedge against the next face, and a shorter one sags
+/// less than the wedge is wide. A fold left at the last round is [`TessDefect::Folded`].
+/// Unshaped, the first run is on `wire` itself. An error leaves the wireframe in `on`, unshaped
+/// with what was added to it, unless an edge of it was cut or the faces were meshed.
 fn rounds<T>(
     body: &Brep,
     spec: &TessSpec,
     uv: bool,
     on: &mut Wire,
-    mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points) -> Result<T, TessError>,
+    budget: &mut Budget,
+    mut run: impl FnMut(&mut Mesh, &Lines<'_>, &mut Points, &mut Budget) -> Result<T, TessError>,
+    mut finish: impl FnMut(&mut Run<T>, &mut Budget) -> Result<Vec<Again>, TessError>,
 ) -> Result<Run<T>, TessError> {
     let line_of = lines_of(body, &on.0);
     let mut points = Points::default();
     points.shape = spec.min_angle();
     points.vertices = body.vertices().len();
     points.written = uv.then(Vec::new);
-    if points.shape.is_none() {
-        let lines = Lines {
-            line_of: &line_of,
-            params: &on.1,
-        };
-        let out = run(&mut on.0, &lines, &mut points)?;
-        let (mesh, params) = core::mem::take(on);
-        return Ok(Run {
-            mesh,
-            params,
-            points,
-            out,
-        });
-    }
     let (mut wire, mut params) = core::mem::take(on);
     let mut cuts = 0;
     loop {
-        let mut mesh = wire.clone();
+        // Unshaped and uncut, the faces are meshed onto the wireframe itself: it is the mesh's
+        // first points and its polylines.
+        let first = points.shape.is_none() && cuts == 0;
+        let mut mesh = if first {
+            core::mem::take(&mut wire)
+        } else {
+            wire.clone()
+        };
+        let wire_points = mesh.positions.len();
         let lines = Lines {
             line_of: &line_of,
             params: &params,
         };
+        points.cut_folds = cuts < CUT_ROUNDS;
         points.beside.clear();
         points.flat.clear();
         if let Some(w) = points.written.as_mut() {
             w.clear();
         }
-        let out = match run(&mut mesh, &lines, &mut points) {
+        let out = match run(&mut mesh, &lines, &mut points, budget) {
             Ok(out) => out,
             Err(e) => {
                 if cuts == 0 {
-                    *on = (wire, params);
+                    *on = (if first { mesh } else { wire }, params);
                 }
                 return Err(e);
             }
         };
-        if points.splits.is_empty() || cuts >= CUT_ROUNDS {
-            return Ok(Run {
-                mesh,
-                params,
-                points,
-                out,
+        let mut done = Run {
+            mesh,
+            params,
+            points,
+            out,
+            wire_points,
+        };
+        if done.points.splits.is_empty() || cuts >= CUT_ROUNDS {
+            let folds = finish(&mut done, budget)?;
+            let Some(fold) = folds.first() else {
+                return Ok(done);
+            };
+            let face = fold.face;
+            if cuts >= CUT_ROUNDS {
+                return Err(TessError::Defect(TessDefect::Folded { face }));
+            }
+            let leaned = folds.iter().map(|f| Split {
+                ends: f.side,
+                at: 0.5,
             });
+            done.points.splits.extend(leaned);
+            done.points
+                .splits
+                .retain(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
+            if done.points.splits.is_empty() {
+                return Err(TessError::Defect(TessDefect::Folded { face }));
+            }
+        }
+        let Run {
+            mesh,
+            params: p,
+            points: q,
+            ..
+        } = done;
+        (params, points) = (p, q);
+        if first {
+            wire = Mesh {
+                positions: mesh.positions.into_iter().take(wire_points).collect(),
+                edges: mesh.edges,
+                ..Mesh::default()
+            };
         }
         let halves = halves(&wire, &mut points.splits);
         cut_edges(body, &mut wire, &mut params, &halves)?;
@@ -843,8 +892,8 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
 /// that corner's three points, one on the other, and the chord across it is a side of four
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
 /// A chord still shared then is [`TessDefect::Doubled`]. A folded triangle's face gets the
-/// normal it folds back on ([`Points::across`]); one still folded then is
-/// [`TessDefect::Folded`].
+/// normal it folds back on ([`Points::across`]); those still folded then are answered, for
+/// [`rounds`] to cut the edge segments they lean on.
 fn meet<T>(
     body: &Brep,
     spec: &TessSpec,
@@ -853,7 +902,7 @@ fn meet<T>(
     run: &mut Run<T>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TessError> {
+) -> Result<Vec<Again>, TessError> {
     let doubled = cracks(body, &run.mesh, ids)?;
     if !doubled.is_empty() {
         // The first curved one: a point in a plane would leave its two triangles where they were.
@@ -876,14 +925,11 @@ fn meet<T>(
     // After the chords: two triangles on one chord fold on each other too.
     let folds = folded(&run.mesh, &run.points);
     if folds.is_empty() {
-        return Ok(());
+        return Ok(folds);
     }
     mend(body, spec, folds, jobs, run, budget, stop)?;
     meets(body, &run.mesh, ids)?;
-    match folded(&run.mesh, &run.points).first() {
-        None => Ok(()),
-        Some(&Again { face, .. }) => Err(TessError::Defect(TessDefect::Folded { face })),
-    }
+    Ok(folded(&run.mesh, &run.points))
 }
 
 /// Refuses a chord two of the meshed faces `ids` still share inside.

@@ -13,7 +13,7 @@ use scx_num::invert::Inversion;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_ssi::analytic::Intersection;
-use scx_ssi::general::{Branch, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_ssi::{Answer, SsiError, intersect};
 
 use crate::case::{Case, P3};
@@ -72,6 +72,11 @@ pub struct BranchCert {
     pub to_intersection: f64,
     /// Per pcurve: the observed residual on its surface, and the claim (`None` = exact).
     pub residual: [(f64, Option<f64>); 2],
+    /// Where the branch claims only to lie within `to_intersection` of each surface (a
+    /// touch, `CurveBound::ToSurfaces`), the samples' observed largest distance from the two
+    /// surfaces: the claim is held to that, not to the truth's curve, which a contact fixes
+    /// across it only to about the square root of the tolerance.
+    pub to_surfaces_seen: Option<f64>,
 }
 
 pub struct Row {
@@ -220,10 +225,24 @@ fn branch_output(b: &Branch, case: &Case) -> (Vec<P3>, BranchCert) {
         };
         *slot = (worst, claim);
     }
+    let to_surfaces_seen = matches!(b.certificate.curve, CurveBound::ToSurfaces(_)).then(|| {
+        let stop = Stop::new();
+        samples.iter().fold(0.0f64, |worst, p| {
+            case.sides.iter().fold(worst, |w, side| {
+                let mut budget = Budget::new(BUDGET);
+                let q = scx_num::vector3d::Point3::new(p[0], p[1], p[2]);
+                side.surface
+                    .invert(q, None, Some(&side.extent), &mut budget, &stop)
+                    .map_or(f64::INFINITY, |inv| inv.foot().distance)
+                    .max(w)
+            })
+        })
+    });
     let cert = BranchCert {
         samples: samples.clone(),
         to_intersection: b.certificate.curve.to_surfaces().mm(),
         residual,
+        to_surfaces_seen,
     };
     (samples, cert)
 }
@@ -559,11 +578,12 @@ pub fn judge(case: &Case, out: &Output) -> Row {
     // The certificates, against the truth.
     let mut certs_ok = 0;
     for c in &out.certs {
-        let observed = c
-            .samples
-            .iter()
-            .map(|p| set_dist(*p, &truth_polys))
-            .fold(0.0f64, f64::max);
+        let observed = c.to_surfaces_seen.unwrap_or_else(|| {
+            c.samples
+                .iter()
+                .map(|p| set_dist(*p, &truth_polys))
+                .fold(0.0f64, f64::max)
+        });
         let resid_ok = c.residual.iter().all(|(seen, claim)| match claim {
             Some(b) => *seen <= b * (1.0 + 1e-9) + 1e-12,
             None => *seen <= 1e-9,

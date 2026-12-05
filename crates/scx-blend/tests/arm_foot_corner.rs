@@ -230,12 +230,15 @@ fn a_corner_round_whose_rail_meets_the_top_within_the_tolerance_of_w_builds() {
 }
 
 /// 1e-3 past W, where the side's lobe under the foot round is 3.9e-8 thick at R, the pin
-/// builds the turned-back end. Here the plan refuses it first, reading the rail's end as
-/// running over the foot round's contact circle (an end overflow, `Unrolled` `Concave`).
+/// builds the turned-back end, and so does scx, from 1e-4 to 1e-2 past (row `PF1117`). The rib on the top passes within
+/// 5e-8 of W, where the foot round's edge on the top ends: that contact is the end's own
+/// vertex on the cap edge, not the rib running onto the foot round (before, an end overflow,
+/// `Unrolled` `Concave`).
 #[test]
-#[ignore = "PF1117: the plan reads a rail 1e-3 past W as an end overflow onto the foot round"]
 fn a_corner_round_whose_rail_ends_just_past_w_builds() {
-    corner_round_builds(CORNER_ROUND_REACHES_W + 1e-3);
+    for past in [1e-4, 3e-4, 1e-3, 3e-3, 1e-2] {
+        corner_round_builds(CORNER_ROUND_REACHES_W + past);
+    }
 }
 
 /// The input with the box `[at, at + (7, 1, 1)]` cut out of it, through the side.

@@ -96,7 +96,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
@@ -1955,9 +1955,10 @@ fn ring(
             [] => {}
             [s] => {
                 let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
-                let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 };
+                let curve = &spoke_curve(work, s, curve, *interval)?;
                 if spokes.iter().any(|q| q.0 == s) || !shared_ok(body, plan, s, x.from)? {
                     return Err(DeleteUnsupported::Junction { vertex: x.from }.into());
                 }
@@ -2403,9 +2404,10 @@ fn ring_chain(
                 [] => {}
                 [s] => {
                     let edge = body.edge(s).ok_or_else(|| absent(s.into()))?;
-                    let EdgeShape::Curve { curve, .. } = &edge.geometry().shape else {
+                    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                         return Err(DeleteUnsupported::Junction { vertex: v }.into());
                     };
+                    let curve = &spoke_curve(work, s, curve, *interval)?;
                     if spokes.iter().any(|q| q.0 == s) || !shared_ok(body, plan, s, v)? {
                         return Err(DeleteUnsupported::Junction { vertex: v }.into());
                     }
@@ -3359,7 +3361,7 @@ fn farthest(
         // `far^2 + 2 |(p - q).C'(mid)| h + (far a + v^2) h^2`: second order where the
         // distance keeps still, as a ring beside a ring.
         let jet = curve.enclose_derivs_over::<2>(Ivl::new(lo, hi));
-        let mag = |v: &scx_num::vector3d::Vec3<Ivl>| {
+        let mag = |v: &Vec3<Ivl>| {
             let [x, y, z] = [v.x.mag(), v.y.mag(), v.z.mag()];
             (x * x + y * y + z * z).sqrt()
         };
@@ -4639,6 +4641,95 @@ fn meet_point(
 /// surfaces); a NURBS edge curve itself stops at its knots, so a meet past them is found on
 /// the faces' meet. `None` for any other curve, which runs on as it is, and where no piece
 /// passes through both ends (the spoke keeps its curve, as before).
+/// The curve a spoke runs on: the edge's own, except a seam written as a spline, which runs
+/// on its surface's closed-form line ([`seam_iso`]). Decided before any tracing.
+fn spoke_curve(
+    work: &mut Work<'_, '_>,
+    s: EdgeId,
+    curve: &Curve,
+    interval: Extent1d,
+) -> Result<Curve, LocalError> {
+    if let Curve::Nurbs(n) = curve {
+        let [fa, fb] = work.fins(s)?;
+        if fa == fb
+            && let Some(iso) = seam_iso(work, fa, n, curve, interval)?
+        {
+            return Ok(iso);
+        }
+    }
+    Ok(curve.clone())
+}
+
+/// The closed-form line a spline seam runs on (the pin's ring removal, `SeamIso` with
+/// `extend_line_seam` and `extend_circular_seam` in `blend/fillet_removal/ring.rs`): the seam
+/// of one face on a sphere, a torus (major radius above minor), a cylinder or a cone lies on
+/// the meridian or ruling in the half-plane through the axis that holds it. A file may write
+/// that seam as a spline, which its two fins on the one face give no meet to trace by.
+///
+/// The half-plane is the one through the edge's middle. The spline lies in it to `allow` (the
+/// tolerance, or the face's accuracy where wider) when every control point does and every
+/// weight is positive, a NURBS curve lying in its control points' hull; the face's accuracy
+/// holds it on the surface, so it is that surface's line in the half-plane, run the edge's
+/// way. `None` otherwise, and the spline is kept.
+fn seam_iso(
+    work: &mut Work<'_, '_>,
+    face: FaceId,
+    n: &scx_nurbs::NurbsCurve<3>,
+    curve: &Curve,
+    interval: Extent1d,
+) -> Result<Option<Curve>, LocalError> {
+    let f = work.body.face(face).ok_or_else(|| absent(face.into()))?;
+    let allow = work.tol.max(f.accuracy().map_or(0.0, |a| a.length().mm()));
+    let surface = work.surface_of(face)?;
+    let frame = match surface {
+        Surface::Sphere(s) => *s.frame(),
+        Surface::Torus(t) if t.major().mm() > t.minor().mm() => *t.frame(),
+        Surface::Cylinder(c) => *c.frame(),
+        Surface::Cone(c) => *c.frame(),
+        _ => return Ok(None),
+    };
+    if n.weights()
+        .is_some_and(|w| w.iter().any(|&w| w <= 0.0 || w.is_nan()))
+    {
+        return Ok(None);
+    }
+    let (o, z) = (frame.origin(), frame.z().as_vec());
+    let rel = curve.point(interval.mid()) - o;
+    let Some(d) = (rel - z * rel.dot(z)).normalized() else {
+        return Ok(None);
+    };
+    let d = d.as_vec();
+    let Some(normal) = z.cross(d).normalized() else {
+        return Ok(None);
+    };
+    let normal = normal.as_vec();
+    for p in n.points() {
+        let q = Point3::new(p[0], p[1], p[2]) - o;
+        if q.dot(normal).abs() > allow || q.dot(d) < -allow {
+            return Ok(None);
+        }
+    }
+    let line = |at: Point3, along: Vec3| scx_curve::Line::new(at, along).ok().map(Curve::Line);
+    let circle = |at: Point3, r: Length| {
+        Frame::new(at, normal, d)
+            .and_then(|fr| scx_curve::Circle::new(fr, r, Sense::Forward).ok())
+            .map(Curve::Circle)
+    };
+    let iso = match surface {
+        Surface::Sphere(s) => circle(o, s.radius()),
+        Surface::Torus(t) => circle(o + d * t.major().mm(), t.minor()),
+        Surface::Cylinder(c) => line(o + d * c.radius().mm(), z),
+        Surface::Cone(c) => line(o + d * c.radius().mm(), z + d * c.slope()),
+        _ => None,
+    };
+    let Some(iso) = iso else { return Ok(None) };
+    let t0 = interval.min();
+    let at = work.foot_on(&iso, curve.point(t0))?.foot().at;
+    let along = curve.jet::<1>(t0, Approach::Above).d[0];
+    let ahead = iso.jet::<1>(at, Approach::Above).d[0].dot(along) > 0.0;
+    Ok(Some(if ahead { iso } else { iso.reversed() }))
+}
+
 fn run_on(
     work: &mut Work<'_, '_>,
     e: EdgeId,
@@ -4655,6 +4746,12 @@ fn run_on(
     let (t0, t1) = (interval.min(), interval.max());
     let ends = [curve.point(t0), curve.point(t1)];
     let [fa, fb] = work.fins(e)?;
+    if fa == fb
+        && let Curve::Nurbs(n) = curve
+        && let Some(iso) = seam_iso(work, fa, n, curve, *interval)?
+    {
+        return Ok(Some(iso));
+    }
     let NewCurve::Pieces(pieces, _) = work.section(e, fa, fb, corners)? else {
         return Ok(None);
     };

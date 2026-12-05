@@ -555,6 +555,13 @@ fn ball_on_plate() -> (Brep, EdgeId, FaceId) {
 /// `body` joined to a 60 square plate whose top is z = 0, the joint between them the
 /// circle of radius [`ROD`] about the z axis at z = 0, and the plate's top.
 fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
+    let body = plate_with(body);
+    let (joint, plate_top) = joint_at(&body, ROD);
+    (body, joint, plate_top)
+}
+
+/// `body` joined to a 60 square plate 10 thick whose top is z = 0.
+fn plate_with(body: &Brep) -> Brep {
     let doc = Document::default();
     let plate = {
         let r = [
@@ -578,16 +585,14 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
+    scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
-        .body;
-    let (joint, plate_top) = foot_circle(&body);
-    (body, joint, plate_top)
+        .body
 }
 
-/// The circle of radius [`ROD`] about the z axis at z = 0 on `body`, and the plate's top
+/// The circle of radius `radius` about the z axis at z = 0 on `body`, and the plate's top
 /// along it.
-fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
+fn joint_at(body: &Brep, radius: f64) -> (EdgeId, FaceId) {
     let joint = body
         .edges()
         .find(|e| {
@@ -599,9 +604,9 @@ fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
                 }
             ) && [e.start().point(), e.end().point()]
                 .iter()
-                .all(|q| q.z.abs() < 1e-9 && (fmath::hypot(q.x, q.y) - ROD).abs() < 1e-9)
+                .all(|q| q.z.abs() < 1e-9 && (fmath::hypot(q.x, q.y) - radius).abs() < 1e-6)
         })
-        .unwrap();
+        .unwrap_or_else(|| panic!("no joint of radius {radius}"));
     let plate_top = joint
         .uses()
         .map(scx_brep::Use::face)
@@ -651,7 +656,7 @@ fn a_convex_bead_under_a_face_beyond_its_toe_is_refused() {
             .unwrap()
             .body;
     }
-    let (edge, plate) = foot_circle(&part);
+    let (edge, plate) = joint_at(&part, ROD);
     let joint = rod_joint(edge, plate, legs(4.0, 4.0));
     let err = run(&part, joint, Crown::Convex(mm(1.0))).unwrap_err();
     let BeadError::Unsupported(BeadUnsupported::FaceBeyondToe { face, .. }) = err else {
@@ -1352,4 +1357,195 @@ fn a_flat_sheet_joint_is_refused() {
         run(&body, j, Crown::Flat),
         Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
     ));
+}
+
+// ---- beads on a ball, a cone and a torus (pin parity) ----------------------------------
+
+/// The legs of the beads on a ball, a cone and a torus.
+const LEG: f64 = 2.0;
+
+/// The frame at `(0, 0, z)` with the world's axes.
+fn up_at(z: f64) -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A cone standing in the plate: radius 12 at z = -5 to 4 at z = 15, so the joint is the
+/// circle of radius 10 at z = 0, and the cone's line from the joint runs up at
+/// `(-8, 20)` in the (r, z) half plane.
+fn cone_on_plate() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let cone = scx_make::cone(
+        &up_at(-5.0),
+        [mm(12.0), mm(4.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = plate_with(&cone);
+    let (joint, top) = joint_at(&body, ROD);
+    (body, joint, top)
+}
+
+/// The bead of legs [`LEG`] on the joint of radius [`ROD`], its section in the (r, z) half
+/// plane turned about the axis (Pappus, `2π r̄ A`): the triangle on the joint `(R, 0)`, the
+/// plate's toe `(R + L, 0)` and the support's toe `toe`, less the support's own bulge into
+/// it (`bulge`: its area and the r of its centroid), with the crown's circular segment over
+/// the chord added (convex, `sagitta > 0`) or taken away.
+fn bead_turned(toe: (f64, f64), bulge: (f64, f64), sagitta: f64) -> f64 {
+    let (o, q) = ((ROD, 0.0), (ROD + LEG, 0.0));
+    let triangle = 0.5 * ((q.0 - o.0) * (toe.1 - o.1) - (toe.0 - o.0) * (q.1 - o.1)).abs();
+    let mut moment = triangle * (o.0 + q.0 + toe.0) / 3.0 - bulge.0 * bulge.1;
+    if sagitta != 0.0 {
+        let h = sagitta.abs();
+        let (dr, dz) = (toe.0 - q.0, toe.1 - q.1);
+        let chord = fmath::hypot(dr, dz);
+        let (r, turn) = arc(chord, h);
+        let segment = 0.5 * r * r * (turn - fmath::sin(turn));
+        let d =
+            4.0 * r * fmath::powi(fmath::sin(0.5 * turn), 3) / (3.0 * (turn - fmath::sin(turn)));
+        // the chord's normal away from the joint, and the segment's centroid along it
+        let (nr, nz) = (dz / chord, -dr / chord);
+        let mid = (0.5 * (q.0 + toe.0), 0.5 * (q.1 + toe.1));
+        let away = if nr * (mid.0 - o.0) + nz * (mid.1 - o.1) < 0.0 {
+            -nr
+        } else {
+            nr
+        };
+        let sign = sagitta.signum();
+        moment += sign * segment * (mid.0 + sign * (d - (r - h)) * away);
+    }
+    2.0 * PI * moment
+}
+
+/// Pin parity on a ball and a cone (#15129's beads on the outside of a sphere and a cone,
+/// probed on the pin with the same bodies): a ball of radius 10 half sunk in the plate and
+/// the cone of [`cone_on_plate`], legs 2. Each bead is the section turned about the axis,
+/// against Pappus to 5e-4 (the net holds to 0.01 mm), and against the pin's volume to 1e-4.
+/// The concave bead on the ball is past its bound: both refuse it, naming a fit at or below
+/// the bound in closed form, `(c/2) tan(β/2)` at the ball's toe (0.4875388).
+#[test]
+fn beads_on_a_ball_and_a_cone_are_their_sections_turned() {
+    // the ball's toe at chord LEG up its meridian, and the ball's segment under that chord
+    let t = 2.0 * fmath::asin(0.5 * LEG / ROD);
+    let ball_toe = (ROD * fmath::cos(t), ROD * fmath::sin(t));
+    let d = 4.0 * ROD * fmath::powi(fmath::sin(0.5 * t), 3) / (3.0 * (t - fmath::sin(t)));
+    let ball_bulge = (
+        0.5 * ROD * ROD * (t - fmath::sin(t)),
+        d * fmath::cos(0.5 * t),
+    );
+    // the cone's toe LEG up its line, which has no bulge
+    let run_len = fmath::hypot(8.0, 20.0);
+    let cone_toe = (ROD - LEG * 8.0 / run_len, LEG * 20.0 / run_len);
+    let ball = ball_on_plate();
+    let cases = [
+        (
+            "ball",
+            &ball,
+            ball_toe,
+            ball_bulge,
+            0.0,
+            Some(128.366436459127016),
+        ),
+        (
+            "ball",
+            &ball,
+            ball_toe,
+            ball_bulge,
+            0.5,
+            Some(198.464583481425478),
+        ),
+        ("ball", &ball, ball_toe, ball_bulge, -0.5, None),
+    ];
+    let cone = cone_on_plate();
+    let cone_cases = [
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            0.0,
+            Some(121.565383652893999),
+        ),
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            0.5,
+            Some(197.423100244723884),
+        ),
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            -0.5,
+            Some(47.303262323473106),
+        ),
+    ];
+    for (what, (body, edge, top), toe, bulge, h, pin) in cases.into_iter().chain(cone_cases) {
+        let crown = match h {
+            0.0 => Crown::Flat,
+            h if h > 0.0 => Crown::Convex(mm(h)),
+            h => Crown::Concave(mm(-h)),
+        };
+        let got = run(body, rod_joint(*edge, *top, legs(LEG, LEG)), crown);
+        let Some(pin) = pin else {
+            let Err(BeadError::Refused(BeadRefusal::BeadCutsFace { fit, .. })) = &got else {
+                panic!("{what} {h}: {got:?}");
+            };
+            assert!(
+                fit.mm() > 0.4874 && fit.mm() <= 0.487_538_83,
+                "{what} {h}: {fit:?}"
+            );
+            continue;
+        };
+        let b = got.unwrap_or_else(|e| panic!("{what} {h}: {e:?}"));
+        assert_solid(&b.done.body);
+        let v = volume(&b.done.body);
+        close(v, bead_turned(toe, bulge, h), 5e-4);
+        close(v, pin, 1e-4);
+    }
+}
+
+/// On a torus lying in the plate (major radius 15, minor 4, its centre 2 above the top, so
+/// the outer joint is the circle of radius `15 + sqrt 12`) the pin refuses each bead of
+/// legs 2: the flat one is not certified (4 halvings, 8 stations), and an arc is not proved
+/// off the torus, whose sections are not convex. scx refuses each the same way.
+#[test]
+fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
+    let doc = Document::default();
+    let torus = scx_make::torus(&up_at(2.0), mm(15.0), mm(4.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let body = plate_with(&torus);
+    let (edge, top) = joint_at(&body, 15.0 + 12.0_f64.sqrt());
+    let j = || rod_joint(edge, top, legs(LEG, LEG));
+    let flat = run(&body, j(), Crown::Flat);
+    assert!(
+        matches!(
+            flat,
+            Err(BeadError::Unsupported(BeadUnsupported::NotCertified {
+                halvings: 4,
+                stations: 8
+            }))
+        ),
+        "{flat:?}"
+    );
+    for crown in [Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+        let got = run(&body, j(), crown);
+        assert!(
+            matches!(
+                got,
+                Err(BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. }))
+            ),
+            "{crown:?}: {got:?}"
+        );
+    }
 }

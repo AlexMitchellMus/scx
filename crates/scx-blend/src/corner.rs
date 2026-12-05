@@ -89,7 +89,8 @@ use crate::mixed::MixedError;
 use crate::rib_march::Miss;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::{
-    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
+    Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Overflow,
+    Plan, Rib,
 };
 use crate::{Run, TraceEnd, TraceError};
 
@@ -506,6 +507,17 @@ pub fn classify(
             match blended {
                 [e] if smooth_cap(body, plan, v, *e).is_some_and(|c| spokes_hold(body, &c))
                     && join_read(body, plan, v, *e) =>
+                {
+                    CornerRoute::Built(event)
+                }
+                // a convex ball round wider than its face, or leaving it, that the crease trim
+                // takes: cut there by its section through the vertex (the pin's section end in a
+                // cliff overflow, `fillet_cliff_overflow::section_end`, a fillet's). A concave
+                // round or a chamfer stays with its other paths (`crate::rollover::concave`, the
+                // refusal)
+                [e] if ball_round(plan, asks, *e)
+                    && bend_of(plan, *e) == Some(Bend::Convex)
+                    && crease_takes(body, plan, *e) =>
                 {
                     CornerRoute::Built(event)
                 }
@@ -1631,6 +1643,25 @@ fn mitre_ends(
     }
 }
 
+/// Whether the crease trim takes the round of `e` ([`crate::crease::leaves`]): every
+/// overflow of the plan is a rail leaving its face or a round wider than its face, the trim
+/// takes one, and one is on `e`'s chain. The trim then builds the round continued and cut at
+/// its creases, its ends included, before any corner is built here.
+fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
+    let Some(mine) = plan
+        .chains()
+        .iter()
+        .position(|c| c.chain().links().iter().any(|l| l.edge() == e))
+    else {
+        return false;
+    };
+    crate::crease::leaves(body, plan).is_some()
+        && plan.overflows().iter().any(|o| match o {
+            Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
+            Overflow::Unsettled { .. } | Overflow::End { .. } => false,
+        })
+}
+
 /// The planned chain holding `e`.
 pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
     plan.chains()
@@ -2240,6 +2271,85 @@ pub(crate) fn straight_rate(curve: &Curve, interval: Extent1d, tol: f64) -> Opti
     Some(chord * (1.0 / interval.length()))
 }
 
+/// The most work [`curved_in_plane`] may take to find the foot on the next edge.
+const IN_PLANE_WORK: u64 = 100_000;
+
+/// Whether a curved next edge `nc` (over `ni`, at the vertex at `nt`) that leaves the vertex
+/// along the cap's plane through `point` square to `m` lies in that plane up to the rail's
+/// foot, so that the spoke on its face is a piece of it (the pin's `side_edge_in_cap`, the
+/// cap edge `SM_FE_ON_EDGE`): `Some(true)` where the edge runs on past the foot
+/// ([`SpokeKind::Split`]), `Some(false)` where the foot is its far end ([`SpokeKind::Whole`]),
+/// `None` where the edge misses the foot or is not proved in the plane between
+/// ([`proved_in_plane`]).
+fn curved_in_plane(
+    nc: &Curve,
+    ni: Extent1d,
+    nt: f64,
+    foot: Point3,
+    point: Point3,
+    m: Vec3,
+    tol: f64,
+) -> Option<bool> {
+    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
+    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
+    if i.foot().distance > tol {
+        return None;
+    }
+    let tf = i.foot().at;
+    let over = Extent1d::new(nt.min(tf), nt.max(tf))?;
+    if !proved_in_plane(nc, over, point, m, tol) {
+        return None;
+    }
+    let far = if (nt - ni.min()).abs() < (nt - ni.max()).abs() {
+        ni.max()
+    } else {
+        ni.min()
+    };
+    let room = (nc.point(far) - foot).length();
+    Some(room > tol)
+}
+
+/// Whether every point of `curve` over `over` is proved within `tol` of the plane through
+/// `point` square to `m`. A line by its two ends (the distance is affine along it); a circle
+/// or ellipse in a frame of normal `n` by its centre's distance plus its larger semi-axis
+/// times `|n x m|`, which bounds how far any point of it leans off the plane past the
+/// centre; a NURBS curve with positive weights by its control points over `over`
+/// ([`scx_nurbs::NurbsCurve::trimmed`]), whose convex hull holds that piece. Any other kind
+/// proves nothing.
+fn proved_in_plane(curve: &Curve, over: Extent1d, point: Point3, m: Vec3, tol: f64) -> bool {
+    let len = m.length();
+    if !(len > 0.0 && len.is_finite()) {
+        return false;
+    }
+    let m = m / len;
+    let off = |p: Point3| (p - point).dot(m).abs();
+    let conic = |frame: &Frame, semi: f64| {
+        let n = Vec3::from(frame.z());
+        off(frame.origin()) + semi * n.cross(m).length() <= tol
+    };
+    match curve {
+        Curve::Line(_) => {
+            off(curve.point(over.min())) <= tol && off(curve.point(over.max())) <= tol
+        }
+        Curve::Circle(c) => conic(c.frame(), c.radius().mm()),
+        Curve::Ellipse(e) => conic(e.frame(), e.semi_x().mm().max(e.semi_y().mm())),
+        Curve::Nurbs(n) => {
+            if n.weights()
+                .is_some_and(|w| w.iter().any(|w| w.is_nan() || *w <= 0.0))
+            {
+                return false;
+            }
+            n.trimmed(over).is_ok_and(|piece| {
+                piece
+                    .points()
+                    .iter()
+                    .all(|p| off(Point3::new(p[0], p[1], p[2])) <= tol)
+            })
+        }
+        _ => false,
+    }
+}
+
 /// The most moves [`station_on`] makes.
 const STATION_STEPS: usize = 32;
 
@@ -2340,12 +2450,21 @@ pub(crate) fn cap_by(
             || (along.is_some() && crate::flat::line_of(nc, *ni, tol).is_some());
         let on_line = line && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
         let len = (g.start().point() - g.end().point()).length();
+        let m = along.map_or(out, |(m, _)| m);
         let kind = if on_line && len > d + tol {
             SpokeKind::Split
         } else if on_line && next_rule == Next::InLoop && len >= d - tol {
             SpokeKind::Whole
         } else if on_line && next_rule == Next::InLoop {
             SpokeKind::Short { room: len }
+        } else if !line && lean.abs() <= LEAN {
+            // a curved next edge along the cap's plane at the vertex (a round's tangent edge
+            // across the End): the spoke is its piece where it lies in the plane up to the foot
+            match curved_in_plane(nc, *ni, nt, foot, point, m, tol) {
+                Some(true) => SpokeKind::Split,
+                Some(false) => SpokeKind::Whole,
+                None => return None,
+            }
         } else if lean > LEAN {
             SpokeKind::Lean
         } else {
@@ -5517,6 +5636,24 @@ mod spokes {
         let foot = Point3::new(8.0, 7.0, (9.0 - (rho - 10.0) * (rho - 10.0)).sqrt());
         let curve = spoke_on(&plane, &support, point, foot);
         assert!(matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+    }
+
+    /// A circle lies in the cap's plane by its frame (`proved_in_plane`): its own plane, or
+    /// one leaning off it by less than the tolerance over its radius; tilted farther, or
+    /// off the plane, it is not, and the next edge is no spoke's.
+    #[test]
+    fn a_circle_is_proved_in_the_cap_plane_by_its_frame() {
+        let circle = |n: Vec3| {
+            let f = Frame::new(Point3::new(0.0, 0.0, 7.0), n, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap())
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (tol, z) = (1e-5, Vec3::new(0.0, 0.0, 1.0));
+        let on = |c: &Curve, at: f64| proved_in_plane(c, over, Point3::new(5.0, 3.0, at), z, tol);
+        assert!(on(&circle(z), 7.0));
+        assert!(on(&circle(Vec3::new(0.0, 0.5e-6, 1.0)), 7.0));
+        assert!(!on(&circle(Vec3::new(0.0, 2e-6, 1.0)), 7.0));
+        assert!(!on(&circle(z), 7.0 + 2e-5));
     }
 
     /// A slanted plane cuts a cone in an ellipse: the spoke is its short arc.

@@ -457,8 +457,10 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
 /// 1 alone: at the top it ends at a smooth vertex where the cap's plane cuts the torus in a
 /// spiric section, the spoke the general intersector's branch (the pin's
 /// `calc_end_cap_edges`), and the End routes to its cap. At the wall it ends where the
-/// torus's edge on the wall lies along the cap's plane (`lean` zero), which the cap still
-/// refuses (row `BL10`), as at `c = 0` both ends do.
+/// torus's edge on the wall lies in the cap's plane, and the spoke is that edge's piece (the
+/// pin's `side_edge_in_cap`). At `c = 0` the top End's next edge, the torus's circle on the
+/// top, leaves along the cap's plane and bends away (`lean` zero, not in the plane), which
+/// the cap still refuses (row `BL10`; its spiric spoke is row `PF1131`).
 #[test]
 fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
     for c in [0.0, 1.0, 3.0] {
@@ -510,10 +512,104 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
                 route,
                 CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
             );
-            let lean_zero = c == 0.0 || z < 9.0;
+            let lean_zero = c == 0.0 && z > 9.0;
             assert_eq!(capped, !lean_zero, "c {c} z {z}: {route:?}");
             seen += 1;
         }
         assert_eq!(seen, 2, "c {c}");
     }
+}
+
+/// A round's tangent edge across a smooth End that lies in the cap's plane (the pin's
+/// `side_edge_in_cap`, the cap edge `SM_FE_ON_EDGE`): the arc-walled block's top edge rounded
+/// 3, its top cut off at `z = 9`, then the front plane's edge on the torus rounded. At the
+/// bottom End the cap's plane `z = 7` holds the torus's circle edge on the wall, which the rail
+/// ends on, and the spoke there is that circle's piece. The section of the round varies along
+/// the edge (the torus bends across it by its parallel's radius), so there is no closed form;
+/// the pin builds the same bodies (1598.922930563809 at r 1, 1599.356519460739 at r 0.5,
+/// valid), and each run passes the check twice over with the same bytes.
+#[test]
+fn a_tangent_edge_in_the_cap_plane_is_the_end_s_spoke() {
+    let segs = vec![
+        Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+        Segment::arc(q(10.0, 0.0), q(20.0, 0.0), q(10.0, 10.0), Sense::Forward),
+        Segment::line(q(10.0, 10.0), q(0.0, 10.0)),
+        Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+    ];
+    let body = extrude(segs, 0.0, 10.0);
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(10.0 + 10.0 * s, 10.0 * s, 10.0))],
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    };
+    let rounded = run(&body, &[ask]).unwrap().done.body;
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cut = extrude(rect(30.0, 20.0), 9.0, 11.0);
+    let body = boolean(&rounded, &cut, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    // the front edge from the wall (angle 0) to the cut, at its middle angle
+    let mid = 0.5 * fmath::asin(2.0 / 3.0);
+    let front = edge_at(
+        &body,
+        p(
+            17.0 + 3.0 * fmath::cos(mid),
+            0.0,
+            7.0 + 3.0 * fmath::sin(mid),
+        ),
+    );
+    for (r, pin) in [(1.0, 1598.922930563809), (0.5, 1599.356519460739)] {
+        let asks = [BlendAsk {
+            edges: vec![front],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let v = vol(&twice(&body, &asks));
+        assert!((v - pin).abs() <= 1e-9 * pin, "r {r}: {v} against {pin}");
+    }
+}
+
+/// A round wider than its face that runs on tangentially into an edge not asked: the
+/// plate 1 thick, its top edge `y = 0` rounded r 1.5 (the wall 1 high: a round off its face),
+/// running on into an arc that bulges out of the part. The End at the smooth vertex has no
+/// plane cap (the wall's spoke is off the wall), but the crease trim takes the round, and cuts
+/// it by its section through the vertex: the end is routed as built, handed to the trim.
+#[test]
+fn a_smooth_end_of_a_round_wider_than_its_face_goes_to_the_crease_trim() {
+    let body = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+            Segment::arc(q(20.0, -5.0), q(20.0, 0.0), q(25.0, -5.0), Sense::Reversed),
+            Segment::line(q(25.0, -5.0), q(25.0, 10.0)),
+            Segment::line(q(25.0, 10.0), q(0.0, 10.0)),
+            Segment::line(q(0.0, 10.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        1.0,
+    );
+    let asks = [BlendAsk {
+        edges: vec![edge_at(&body, p(10.0, 0.0, 1.0))],
+        size: Size::Radius(mm(1.5)),
+        section: Section::Circle,
+    }];
+    let pl = plan(
+        &body,
+        &asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let mut seen = 0;
+    for c in pl.corners() {
+        if let CornerKind::End(kind @ EndKind::AtSmooth { .. }) = c.kind() {
+            seen += 1;
+            let route = classify(&body, &pl, &asks, c, &scx_blend::BlendOptions::default());
+            assert_eq!(route, CornerRoute::Built(CornerEvent::End(kind)));
+        }
+    }
+    assert_eq!(seen, 1, "one end at the smooth vertex");
 }

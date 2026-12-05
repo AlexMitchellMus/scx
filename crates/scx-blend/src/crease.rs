@@ -55,8 +55,11 @@
 //! to the foot, so `W` is still that section run along the edge, its surfaces the planes,
 //! the wall's cylinder and the round's. A wall is not mirrored at a turn, not cut by another
 //! round's wall and not proved apart from another region; a wall that runs on smoothly into
-//! the next face is the rollover's ([`RollWhy::Rollover`]). Two walls, a chord on a wall, and
-//! cones, spheres and tori stay refused ([`RollWhy::NotPlane`]).
+//! the next face is the rollover's ([`RollWhy::Rollover`]). A chord on a wall (a chamfer) is the
+//! line between the feet of the ball its offsets place, as across two planes; a chord width
+//! is the feet's distance there, so its ball is bisected on that distance ([`wall_width`]), not
+//! read off the wedge at the edge. Two walls, and cones, spheres and tori stay refused
+//! ([`RollWhy::NotPlane`]).
 //!
 //! **Turned (row `BL36e`).** A circular edge between faces coaxial with it (planes square
 //! to its axis, coaxial cylinders and cones) has the same section in every plane through
@@ -165,7 +168,7 @@ use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
-    PlanError, RollWhy,
+    PlanError, RollWhy, Size,
 };
 
 /// Why a crease trim the checks took did not finish.
@@ -1075,7 +1078,8 @@ fn section(
                 // a plane
                 None => match body.face(f).map(scx_brep::Face::surface) {
                     Some(s @ Surface::Cylinder(cy))
-                        if wall.is_none() && ask.section == Section::Circle =>
+                        if wall.is_none()
+                            && matches!(ask.section, Section::Circle | Section::Chord) =>
                     {
                         along(cy, start, dir, tol).map(|(centre, radius)| {
                             wall = Some(Wall { k, centre, radius });
@@ -1137,13 +1141,21 @@ fn section(
     } else {
         None
     };
-    // on a wall, the ball is placed on the plane and the wall's circle
+    // on a wall, the ball (a chord's offsets' meet) is placed on the plane and the wall's
+    // circle; a chord width is the feet's distance there, not across the edge's wedge
     if let Some(w) = wall {
-        let Some((at_feet, centre)) = walled(w, [ia, ib], at.offsets[0]) else {
+        let offsets = match ask.size {
+            Size::ChordWidth(width) => match wall_width(w, [ia, ib], width.mm()) {
+                Some(r) => [r; 2],
+                None => return Ok(Err(RollWhy::Section)),
+            },
+            _ => at.offsets,
+        };
+        let Some((at_feet, centre)) = walled(w, [ia, ib], offsets) else {
             return Ok(Err(RollWhy::Section));
         };
         feet = at_feet;
-        circle = Some((centre, at.offsets[0]));
+        circle = circle.map(|_| (centre, offsets[0]));
     }
     // a circle's section lies on the axis's one side
     if let Some(t) = turned {
@@ -1222,22 +1234,25 @@ fn along(cy: &scx_surface::Cylinder, start: Point3, dir: Vec3, tol: f64) -> Opti
     ((centre.length() - radius).abs() <= tol).then_some((centre, radius))
 }
 
-/// The feet and the ball's centre of a round of radius `r` on a plane and the wall `w`, in
-/// the section square to the edge, from the edge (`into`: the directions into the two
-/// faces there, the wall's its tangent). The plane is the line along its direction; the
-/// centre lies `r` off it towards the wall's side, and `R - r` from the axis where the
-/// plane runs into the wall's circle (`R + r` where it runs outside). Of the two such centres
-/// the one whose foot on the plane is nearest past the edge, as the plane's round's is; its
-/// foot on the wall is on the line from the axis through it. `None` where there is none (a
-/// ball as wide as the wall).
-fn walled(w: Wall, into: [Vec3; 2], r: f64) -> Option<([Vec3; 2], Vec3)> {
+/// The feet and the centre of a round on a plane and the wall `w` whose offsets from the
+/// two supports are `offsets` (in the supports' order: a ball's radius twice, or a chord's
+/// two offsets, whose meet its feet are dropped from), in the section square to the edge,
+/// from the edge (`into`: the directions into the two faces there, the wall's its
+/// tangent). The plane is the line along its direction; the centre lies its offset `r` off
+/// it towards the wall's side, and `R - q` from the axis where the plane runs into the
+/// wall's circle (`R + q` where it runs outside), `q` the wall's offset. Of the two such
+/// centres the one whose foot on the plane is nearest past the edge, as the plane's round's
+/// is; its foot on the wall is on the line from the axis through it. `None` where there is
+/// none (an offset as wide as the wall).
+fn walled(w: Wall, into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3; 2], Vec3)> {
     let (k, j) = (w.k, 1 - w.k);
     let (dp, dw) = (*into.get(j)?, *into.get(k)?);
+    let (r, q) = (*offsets.get(j)?, *offsets.get(k)?);
     let n = unit(dw - dp * dw.dot(dp))?;
     let d = if dp.dot(w.centre) > 0.0 {
-        w.radius - r
+        w.radius - q
     } else {
-        w.radius + r
+        w.radius + q
     };
     if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return None;
@@ -1261,6 +1276,37 @@ fn walled(w: Wall, into: [Vec3; 2], r: f64) -> Option<([Vec3; 2], Vec3)> {
     let mut feet = [dp * t; 2];
     *feet.get_mut(k)? = w.centre + unit(c - w.centre)? * w.radius;
     Some((feet, c))
+}
+
+/// The radius of the round on a plane and the wall `w` ([`walled`]) whose feet lie `width`
+/// apart (the pin's chord-width round, its feet on the supports themselves): the feet's
+/// distance grows with the radius, so the root is bisected between 0 and the first
+/// doubling past it, to adjacent floats. `None` where no ball that fits reaches it.
+fn wall_width(w: Wall, into: [Vec3; 2], width: f64) -> Option<f64> {
+    let apart = |r: f64| walled(w, into, [r; 2]).map(|([a, b], _)| (a - b).length());
+    // a radius whose ball does not fit counts as past the root: the bisection then ends on
+    // the widest that fits, refused below if it falls short
+    let past = |r: f64| apart(r).is_none_or(|d| d >= width);
+    let (mut lo, mut hi) = (0.0_f64, width);
+    while !past(hi) {
+        lo = hi;
+        hi *= 2.0;
+        if !hi.is_finite() {
+            return None;
+        }
+    }
+    loop {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if past(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    apart(hi).filter(|d| *d >= width).map(|_| hi)
 }
 
 /// Whether `s` is a surface the section of a circular edge about `t`'s axis may stand on:

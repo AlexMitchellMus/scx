@@ -86,7 +86,8 @@ impl Region {
     /// 2. every loop closes ([`PlanarError::Open`]): each segment ends within `res` of
     ///    where the next starts, the outer loop first, then the holes, the first joint
     ///    first. The joints are then made exact: each segment's end becomes the next
-    ///    segment's start;
+    ///    segment's start. A cubic or ellipse arc proved a line or a circular arc within
+    ///    `res` is then that line or arc ([`Segment::exact_form`]), its ends kept;
     /// 3. no segment is degenerate ([`PlanarError::Degenerate`]);
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
     ///    ([`PlanarError::Touching`]), within or between loops: a crossing anywhere is
@@ -116,6 +117,7 @@ impl Region {
         }
         for l in &mut loops {
             close(l, r)?;
+            exact_forms(l, r);
         }
         for l in &loops {
             check_degenerate(l, r)?;
@@ -220,6 +222,16 @@ impl Region {
             }
         }
         Ok(Place::Inside)
+    }
+}
+
+/// Each general segment of the closed loop `l` as the line or arc it is proved within `r`
+/// ([`Segment::exact_form`]): its ends are kept, so the loop stays closed exactly.
+fn exact_forms(l: &mut Pending, r: f64) {
+    for s in &mut l.segments {
+        if s.is_general() {
+            *s = s.exact_form(r);
+        }
     }
 }
 

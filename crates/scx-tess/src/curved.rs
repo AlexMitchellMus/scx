@@ -688,9 +688,16 @@ pub(crate) struct Points {
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
     pub(crate) shape: Option<f64>,
-    /// The boundary segments shaping and the pole caps asked to cut, kept across faces until
-    /// the edges are cut.
+    /// The boundary segments shaping, the pole caps and folds against the boundary asked to
+    /// cut, kept across faces until the edges are cut.
     pub(crate) splits: Vec<Split>,
+    /// Whether the edges may still be cut ([`crate::face::CUT_ROUNDS`] not reached): a fold
+    /// [`unfold`] cannot mend then asks the edge segments it leans on halved
+    /// ([`Points::leaned`]); past it, it is refused.
+    pub(crate) cut_folds: bool,
+    /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
+    /// the last [`unfold`] lean on.
+    pub(crate) leaned: Vec<[u32; 2]>,
     /// The triangles of the face's pole caps ([`crate::cap`]), kept as they are: each round's
     /// triangulation leaves them out (they lie beyond the caps' rings) and takes them in.
     pub(crate) fans: Vec<[u32; 3]>,
@@ -1370,11 +1377,18 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
-        match unfold(s, &leaning, unfolds == 0, surface).ok_or_else(lost)? {
+        match unfold(s, &leaning, unfolds == 0, zone, surface).ok_or_else(lost)? {
             Unfold::None => break,
             Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
             Unfold::Moved | Unfold::Stuck => {
-                return Err(defect(TessDefect::Folded { face: id }));
+                // Folded against the boundary: while the edges may be cut, the run is made
+                // again on them halved, this face meshed as it is till then.
+                if !s.cut_folds || s.leaned.is_empty() {
+                    return Err(defect(TessDefect::Folded { face: id }));
+                }
+                let asked = s.leaned.drain(..).map(|ends| Split { ends, at: 0.5 });
+                s.splits.extend(asked);
+                break;
             }
         }
     }
@@ -1541,9 +1555,19 @@ enum Unfold {
 /// close creases, a sliver between two edges) and a point inside is out of step with the
 /// points beside it. The first time, the folded triangles' inner points are taken out; what is
 /// folded with none gets a point of the surface at the middle of its longest side that is no
-/// boundary's. `None` for an index out of range.
+/// boundary's. The folded triangles' boundary segments that may be cut (longer than the `zone`
+/// allows, [`crate::shape::cuttable`]) are kept in [`Points::leaned`], for the edges to be cut
+/// where the folds are not mended: a long segment of a curved edge leaves the triangle on its
+/// chord nearly flat where the face narrows to a wedge against the next one, and a shorter one
+/// sags less than the wedge is wide. `None` for an index out of range.
 #[inline(never)]
-fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) -> Option<Unfold> {
+fn unfold(
+    s: &mut Points,
+    leaning: &[[u32; 3]],
+    first: bool,
+    zone: f64,
+    surface: &Surface,
+) -> Option<Unfold> {
     // A seam's or a pole's points are two in `uv` and one in the mesh.
     let key = |i: u32| {
         let m = s.mesh.get(i as usize).copied().flatten();
@@ -1595,7 +1619,8 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
         .collect();
     segments.sort_unstable();
     let mut cut = Vec::with_capacity(folded.len());
-    for k in folded {
+    s.leaned.clear();
+    for &k in &folded {
         let mut longest = (0.0, None);
         for [p, q] in sides(*leaning.get(k)?) {
             let side = [p.min(q), p.max(q)];
@@ -1607,6 +1632,8 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
                 .count()
                 == 1
             {
+                let leaned = crate::shape::cuttable(s, p, q, zone);
+                s.leaned.extend(leaned);
                 continue;
             }
             let long = (*s.at.get(p as usize)? - *s.at.get(q as usize)?).length_squared();
@@ -2253,28 +2280,47 @@ mod tests {
     fn a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one() {
         let (mut s, surface) = sliver(true);
         let tris = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
-        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::None));
+        assert_eq!(
+            unfold(&mut s, &tris, true, 0.0, &surface),
+            Some(Unfold::None)
+        );
         let back = |s: &Points, t| -normal_of(s, t).unwrap();
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         let (points, _) = sliver(true);
-        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::Moved));
+        assert_eq!(
+            unfold(&mut s, &tris, true, 0.0, &surface),
+            Some(Unfold::Moved)
+        );
         assert_eq!(s.uv, points.uv.get(..3).unwrap());
         assert_eq!(s.segments, points.segments);
 
         // Its inner point kept, its longest side inside is split on the surface.
         let (mut s, _) = sliver(true);
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
-        assert_eq!(unfold(&mut s, &tris, false, &surface), Some(Unfold::Moved));
+        assert_eq!(
+            unfold(&mut s, &tris, false, 0.0, &surface),
+            Some(Unfold::Moved)
+        );
         assert_eq!(s.uv.len(), 5);
 
         // Three boundary sides and no inner point: nothing to mend it with.
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, &surface),
+            unfold(&mut s, &[[0, 1, 2]], true, 0.0, &surface),
             Some(Unfold::Stuck)
         );
         assert_eq!(s.uv.len(), 3);
+        // Its boundary segments are kept for the edges to be cut where they may be: past the
+        // shortest a zone allows, none.
+        assert_eq!(s.leaned, vec![[0, 1], [1, 2], [0, 2]]);
+        let (mut s, _) = sliver(false);
+        s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
+        assert_eq!(
+            unfold(&mut s, &[[0, 1, 2]], true, 1.0, &surface),
+            Some(Unfold::Stuck)
+        );
+        assert_eq!(s.leaned, Vec::<[u32; 2]>::new());
     }
 
     /// A display guide's chain follows its points through mending: a point taken out before

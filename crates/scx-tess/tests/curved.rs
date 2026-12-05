@@ -344,6 +344,22 @@ fn every_primitive_is_closed_on_its_surfaces_and_within_the_chord() {
     }
 }
 
+/// The pin's `a_small_cylinder_mesh_stays_closed_at_a_coarse_chord` (its
+/// `overlapping_seam_edges`): a cylinder of radius 0.25 meshed at a chord as coarse as twice
+/// its radius, whose seam's two copies in `(u, v)` are a few segments apart, still has every
+/// side of its mesh a side of two triangles.
+#[test]
+fn a_small_cylinder_mesh_stays_closed_at_a_coarse_chord() {
+    let d = Document::default();
+    let body = cylinder(&at(), mm(0.25), mm(2.0), &d).unwrap().body;
+    for chord in [0.1, 0.5] {
+        let mesh = mesh_of(&body, &spec(chord));
+        assert!(!mesh.triangles.is_empty());
+        let v = oracle::violations(&adapt(&mesh), oracle::Limits::default());
+        assert!(v.is_empty(), "chord {chord}: {v:?}");
+    }
+}
+
 #[test]
 fn an_extrusion_with_circular_holes_is_closed() {
     for (tag, f) in [("at", at()), ("tilted", tilted())] {
