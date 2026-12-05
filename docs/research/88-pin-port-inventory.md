@@ -28908,3 +28908,19 @@ The first half of the staged taper (coordinator ruling 12-05): `scx_planar::Offs
 - Departure from the pin: the pin answers a wall collision with ruled surfaces of the untrimmed offsets, merged and united (`surface_intersection_method`). scx continues from the exact section above the event. It is recorded here and in the slice 3 row.
 
 Tests: 7 new in scx-planar tests/offset.rs, all closed forms: a chamfer vanishing, a V notch's tip splitting the base, the dumbbell neck dropped with joined sides, an arc reaching 0, four arcs at once, a hole opening into the outer loop, and refusals (closes, no event, apart, pinch). The pin has no test of this path to port. Sampled: none. Solidcore bugs: none. Cost: a new entry point only; `offset_within` keeps the region's resolution (one copy), and no existing path calls `past`.
+## offset port slice 19 as built (2026-12-05): an empty lens on a mitred cylinder
+
+**Before.** `scx_offset::lens::meet_top` had a closed form for a cylinder only when the neighbour plane lay across its axis, where the meet is a circle. A cylinder mitred by a slanted plane meets that plane in an ellipse, so the lens cut from its rim was not decided up front. The face-by-face offset then refused it with `TopologyChanges`.
+
+**Built.** For a cylinder of axis `z` through `o`, moved radius `r'`, and a moved plane (normal `m`) not along the axis, the meet is the ellipse `c + r' u - z r' (m·u)/(m·z)` for unit `u` square to `z`. Its centre `c` is the axis's point on the plane. Its greatest height along the lens's normal `n` is `n·c + r' |n - m (n·z)/(m·z)|`; that vector is already square to `z`. Across the axis (`m = ±z`) this is the circle's `n·c + r' |n - (n·m)m|`. A plane along the axis (`m` square to `z`) has no such meet, and the face keeps the face-by-face offset. The cone keeps its across-the-axis form.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty (partial: a cylinder and any plane not along its axis)`
+
+**Tests.**
+- `scx-offset` `offset_topology.rs`: `a_mitred_rim_cut_lens_moved_in_past_its_offset_goes`. The body is a cylinder of radius 10, mitred by `z = 20 + x/2`, with its low rim cut by `z - x = 24.5`. The lens empties from `d ≈ 2.45`, where `25 - (1/2 + √1.25) d` meets `24.5 - √2 d`. At `d` = 3 and 4 the volume is `π(10 − d)²(20 − √1.25 d − d)` with three faces, Solid and equal bytes. At `d` = 1 the lens stays (four faces, Solid). Without the change the test fails with `TopologyChanges`.
+- No tests removed.
+
+Cost: the work added is the same few dot products in the cylinder's branch. The scx-offset suite on the base made 1469 `lens::empty` calls, 11.7 ms in all, at most 0.062 ms each, with 38 convex reads. With the change it made 1477 calls (the new test's 8), 12.2 ms, at most 0.050 ms each, with 42 convex reads (the new test's 4). A repeat of the base run gave 12.7 ms, so the difference is within run-to-run noise.
+
+**Sampled.** None. **Solidcore bugs.** None.

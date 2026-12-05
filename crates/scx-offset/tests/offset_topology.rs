@@ -451,6 +451,44 @@ fn beyond(p: Point3, n: Vec3, u: Vec3) -> Brep {
     .body
 }
 
+/// A cylinder of radius 10 mitred by the plane `z = 20 + x / 2`, its rim at the low side cut
+/// by the plane `z - x = 24.5`: a lens of a line on the mitre and an ellipse arc on the
+/// cylinder, whose neighbours meet in an ellipse.
+fn mitred_cut() -> Brep {
+    let tall = scx_make::cylinder(&plain(), mm(10.0), mm(30.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let m = Vec3::new(-0.5, 0.0, 1.0) * (1.0 / 1.25_f64.sqrt());
+    let mu = Vec3::new(1.0, 0.0, 0.5) * (1.0 / 1.25_f64.sqrt());
+    let mitred = subtract(&tall, &beyond(Point3::new(0.0, 0.0, 20.0), m, mu));
+    let n = Vec3::new(-1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    let u = Vec3::new(1.0, 0.0, 1.0) * core::f64::consts::FRAC_1_SQRT_2;
+    subtract(&mitred, &beyond(Point3::new(-12.25, 0.0, 12.25), n, u))
+}
+
+/// The mitred cylinder moved in by `d`: the moved cylinder (radius `10 - d`) meets the moved
+/// mitre `z = 20 + x / 2 - d √1.25` in an ellipse whose greatest `z - x` is
+/// `25 - (1/2 + √1.25) d`, at or below the moved lens's `24.5 - √2 d` from `d ≈ 2.45`. Past
+/// it the lens goes, and the offset is the cylinder of radius `10 - d` from `z = d` to the
+/// moved mitre, `π (10 - d)² (20 - √1.25 d - d)`, three faces. Short of it, at `d = 1`, the
+/// lens stays (four faces). Before, the ellipse had no closed form and the offset was
+/// refused.
+#[test]
+fn a_mitred_rim_cut_lens_moved_in_past_its_offset_goes() {
+    let b = mitred_cut();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(faces.len(), 4);
+    for d in [3.0, 4.0] {
+        let want =
+            core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 1.25_f64.sqrt() * d - d);
+        let done = offset(&b, &all(&faces, -d), want);
+        assert_eq!(done.faces().len(), 3);
+    }
+    let done = off(&b, &all(&faces, -1.0)).unwrap();
+    assert_eq!(done.body.faces().len(), 4);
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
 /// A frustum from radius 10 at `z = 0` to 6 at `z = 20` whose top rim is cut by the plane
 /// `z - x = 25`: a lens of a line on the top and an arc on the cone.
 fn frustum_cut() -> Brep {
