@@ -755,3 +755,78 @@ fn a_prism_refuses_pieces_that_touch_after_the_union() {
     .unwrap_err();
     assert_eq!(e.name(), "regions_touch");
 }
+
+/// From the pin's `a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out`
+/// (#24571): the inside of a 58.3 x 67.3 frame less an L-shaped strip and a slot, with r 5
+/// circles touching the frame's sides from inside (both, only the right, only the left), the
+/// circles either way round and the list starting at the frame or at a circle. The circles are
+/// holes, so the material narrows to the touch point: the pin builds a solid with two edges
+/// lying on top of each other along the touch line. scx's `find_profiles` refuses each by type
+/// ([`RegionBooleanError::Pinched`]: no region holds a loop touching itself), so nothing is
+/// extruded; whether scx builds the pinched solid's true topology is open (88 "brepmake4 port
+/// slice 1 as built").
+#[test]
+fn a_loop_round_circles_touching_its_sides_from_inside_is_pinched() {
+    use scx_planar::{ProfilesError, RegionBooleanError, find_profiles};
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::from(a), Point2::from(b));
+    let arc = |c: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        Segment::arc(
+            Point2::from(c),
+            Point2::from(a),
+            Point2::from(b),
+            Sense::Forward,
+        )
+    };
+    let (y, r) = (45.3, 5.0);
+    let slot = [
+        arc([29.15, 45.3], [35.15, 45.3], [23.15, 45.3]),
+        l([35.15, 45.3], [35.15, 20.3]),
+        arc([29.15, 20.3], [23.15, 20.3], [35.15, 20.3]),
+        l([23.15, 20.3], [23.15, 45.3]),
+    ];
+    for (left, right) in [(true, true), (false, true), (true, false)] {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for from_circle in [false, true] {
+                let mut p = vec![
+                    l([0.0, 0.0], [24.0, 0.0]),
+                    l([24.0, 0.0], [24.0, 8.0]),
+                    l([24.0, 8.0], [53.3, 8.0]),
+                    l([53.3, 8.0], [53.3, 37.3]),
+                    l([53.3, 37.3], [58.29999999999493, 37.3]),
+                ];
+                if right {
+                    p.push(l([58.29999999999493, 37.3], [58.3, y]));
+                    p.push(Segment::circle(Point2::from([58.3 - r, y]), r, sense));
+                    p.push(l([58.3, y], [58.3, 67.3]));
+                } else {
+                    p.push(l([58.29999999999493, 37.3], [58.3, 67.3]));
+                }
+                p.push(l([58.3, 67.3], [0.0, 67.3]));
+                if left {
+                    p.push(l([0.0, 67.3], [0.0, y]));
+                    p.push(Segment::circle(Point2::from([r, y]), r, sense));
+                    p.push(l([0.0, y], [0.0, 0.0]));
+                } else {
+                    p.push(l([0.0, 67.3], [0.0, 0.0]));
+                }
+                p.extend(slot.iter().copied());
+                if from_circle {
+                    p.rotate_left(if right { 6 } else { 8 });
+                }
+                let found = find_profiles(
+                    &p,
+                    doc().resolution(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert!(
+                    matches!(
+                        found,
+                        Err(ProfilesError::Arrangement(RegionBooleanError::Pinched))
+                    ),
+                    "left {left}, right {right}, {sense:?}, from circle {from_circle}: {found:?}"
+                );
+            }
+        }
+    }
+}

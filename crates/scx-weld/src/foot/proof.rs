@@ -219,8 +219,10 @@ fn extent(u: Ivl, v: Ivl) -> Option<Extent2d> {
 /// torus's over its whole domain ([`Surface::to_nurbs`]). Their own enclosures
 /// ([`Surface::jet1_over`]) are the rational arcs' formulas in intervals, several times
 /// wider over the proof's small boxes than the form's piece about its middle; the other
-/// kinds keep their own (a plane's are exact, and a cylinder's or a cone's domain has no
-/// ends to make a form over).
+/// kinds keep their own. A plane's are exact. A cylinder's or a cone's are tighter than
+/// the form's (its `v` partial exact, its `u` partial narrower), so the pin's form route
+/// for them would only widen the proof's boxes
+/// (`a_cylinders_and_a_cones_own_enclosures_are_no_wider_than_their_form`).
 pub(super) fn nurbs_form(surface: &Surface) -> Option<Arc<NurbsSurface<3>>> {
     if !matches!(surface, Surface::Sphere(_) | Surface::Torus(_)) {
         return None;
@@ -1430,6 +1432,49 @@ mod tests {
             within: vec![[0.0, 10.0]],
             cuts: Vec::new(),
             owed: Owed::FootNet,
+        }
+    }
+
+    /// Why a cylinder or a cone keeps its own enclosure (the pin's `ProofSupport::of` reads
+    /// every support through its NURBS form): its form, made over a whole turn and a `v`
+    /// range (linear in `v`, so its end piece continued past it is the surface too),
+    /// encloses the point and first partials over small boxes inside and past that range,
+    /// but the surface's own enclosure ([`Surface::jet1_over`]) of the partials is no wider:
+    /// its `v` partial exact to rounding, its `u` partial narrower.
+    #[test]
+    fn a_cylinders_and_a_cones_own_enclosures_are_no_wider_than_their_form() {
+        use scx_num::frame::Sense;
+        use scx_surface::{Cone, Cylinder};
+        let r = Length::from_mm(5.0);
+        let cylinder = Surface::Cylinder(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let cone = Surface::Cone(Cone::new(Frame::WORLD, r, 0.4, Sense::Forward).unwrap());
+        for s in [&cylinder, &cone] {
+            assert!(nurbs_form(s).is_none());
+            let ParamDomain::Periodic { period, .. } = s.domain().u else {
+                panic!("periodic in u")
+            };
+            let over = Extent2d::from_bounds(0.0, -3.0, period, 7.0).unwrap();
+            let form = s.to_nurbs(&over).unwrap();
+            let width = |v: Vec3<Ivl>| [v.x, v.y, v.z].iter().map(|c| c.hi - c.lo).sum::<f64>();
+            for (u, v) in [(0.13, 2.0), (0.61, -2.9), (0.87, 21.0), (0.3, -9.0)] {
+                let (u, w) = (u * period, 1e-3 * period);
+                let (ui, vi) = (Ivl::new(u, u + w), Ivl::new(v, v + 1e-2));
+                let j = form_jet::<1>(&form, &s.domain(), ui, vi).unwrap();
+                let own = s.jet1_over(extent(ui, vi).unwrap()).unwrap();
+                let mid = Point2::new(u + 0.5 * w, v + 5e-3);
+                let truth: SurfaceJet<Vec3, 1> = s.jet(mid, [Approach::Above; 2]);
+                for (i, k) in [(0, 0), (1, 0), (0, 1)] {
+                    let got = form_at(&j, i, k).unwrap();
+                    let want = truth.get(i, k).unwrap();
+                    for (c, x) in [(got.x, want.x), (got.y, want.y), (got.z, want.z)] {
+                        let slack = 1e-12 * (1.0 + x.abs());
+                        assert!(c.lo - slack <= x && x <= c.hi + slack, "{s:?} {i}{k}");
+                    }
+                }
+                let (su, sv) = (form_at(&j, 1, 0).unwrap(), form_at(&j, 0, 1).unwrap());
+                assert!(width(own.su) <= width(su), "{s:?} su");
+                assert!(width(own.sv) <= width(sv), "{s:?} sv");
+            }
         }
     }
 

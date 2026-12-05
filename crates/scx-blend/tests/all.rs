@@ -128,6 +128,7 @@ mod setback_fill;
 mod setback_insert;
 mod setback_overlap;
 mod sheet_tube;
+mod short_edge_mitre;
 mod short_end;
 mod side_edge_turn;
 mod size;

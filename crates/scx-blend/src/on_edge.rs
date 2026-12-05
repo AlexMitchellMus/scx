@@ -209,6 +209,19 @@ struct Touch {
     kept_side: Side,
 }
 
+/// Edge `e` as a line: its own line, or a curve proved to lie within `tol` of one
+/// ([`crate::flat::line_of`]; a straight edge an import wrote as a degree-1 NURBS curve).
+fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    if let Curve::Line(l) = curve {
+        return Some(*l);
+    }
+    let (o, du) = crate::flat::line_of(curve, *interval, tol)?;
+    Line::new(o, du).ok()
+}
+
 /// The touch of `plan`'s one chain on its far edge, where the gates take it (module docs).
 #[allow(clippy::too_many_lines)]
 fn touch(
@@ -245,7 +258,21 @@ fn touch(
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
     };
-    let (spine, over) = (curve.clone(), *interval);
+    let p3 = ed.start().point();
+    // a straight edge of any kind is a line (the pin's `edge_is_curved`, which samples it):
+    // here proved by its control points ([`crate::flat::line_of`]), else left to the routed
+    // path, as the pin leaves a curved edge to its sections
+    let (spine, over) = match curve {
+        Curve::Line(_) | Curve::Circle(_) => (curve.clone(), *interval),
+        _ => {
+            let (o, du) = crate::flat::line_of(curve, *interval, tol)?;
+            let length = (ed.end().point() - o).dot(du);
+            (
+                Curve::Line(Line::new(o, du).ok()?),
+                Extent1d::new(0.0, length).filter(|x| x.length() > 0.0)?,
+            )
+        }
+    };
     let kept = faces_of(body, e).into_iter().find(|f| *f != off)?;
     if !matches!(
         body.face(off).map(scx_brep::Face::surface),
@@ -255,7 +282,6 @@ fn touch(
     }
     let s_kept = body.face(kept)?.surface().clone();
     let off_edges = face_edges(body, off);
-    let p3 = ed.start().point();
     let circle = matches!(spine, Curve::Circle(_));
     let (sect, far, ends, length) = match &spine {
         Curve::Circle(c) => {
@@ -304,13 +330,7 @@ fn touch(
             let mut far = None;
             let mut ends = Vec::new();
             for x in others {
-                let Some(EdgeShape::Curve {
-                    curve: Curve::Line(lx),
-                    ..
-                }) = body.edge(x).map(scx_brep::Edge::shape)
-                else {
-                    return None;
-                };
+                let lx = straight(body, x, tol)?;
                 if lx.direction().cross(du).length() <= 1e-9 * lx.direction().length() {
                     far = Some(x);
                     continue;
@@ -332,7 +352,7 @@ fn touch(
                 return None;
             }
             // x along the kept face's normal; y follows
-            let rd = read(body, e, over.min(), budget, stop);
+            let rd = read(body, e, interval.min(), budget, stop);
             let Ok(rd) = rd else {
                 return None;
             };
@@ -345,7 +365,7 @@ fn touch(
     let onto = faces_of(body, far).into_iter().find(|f| *f != off);
     let onto = onto?;
     // the section at the edge's start: the kept face's way and the ball's side
-    let Ok(rd) = read(body, e, over.min(), budget, stop) else {
+    let Ok(rd) = read(body, e, interval.min(), budget, stop) else {
         return None;
     };
     let Ok((sides, _)) = decide_sides(body, e, &rd, r) else {
@@ -365,25 +385,19 @@ fn touch(
     let k = sect.vec(*into_k);
     let m = sect.vec(*n_k * side_k.sign());
     // the far edge's point in the section
-    let q3 = match body.edge(far).map(scx_brep::Edge::shape) {
-        Some(EdgeShape::Curve {
-            curve: Curve::Circle(c2),
-            ..
-        }) => {
-            let a: Vec3 = sect.frame.y().into();
-            let x: Vec3 = sect.frame.x().into();
-            let lvl = (c2.frame().origin() - sect.frame.origin()).dot(a);
-            sect.frame.origin() + x * c2.radius().mm() + a * lvl
-        }
-        Some(EdgeShape::Curve {
-            curve: Curve::Line(l2),
-            ..
-        }) => {
-            let du: Vec3 = sect.frame.z().into();
-            let o2 = l2.origin();
-            o2 - du * (o2 - rd.p).dot(du)
-        }
-        _ => return None,
+    let q3 = if let Some(EdgeShape::Curve {
+        curve: Curve::Circle(c2),
+        ..
+    }) = body.edge(far).map(scx_brep::Edge::shape)
+    {
+        let a: Vec3 = sect.frame.y().into();
+        let x: Vec3 = sect.frame.x().into();
+        let lvl = (c2.frame().origin() - sect.frame.origin()).dot(a);
+        sect.frame.origin() + x * c2.radius().mm() + a * lvl
+    } else {
+        let o2 = straight(body, far, tol)?.origin();
+        let du: Vec3 = sect.frame.z().into();
+        o2 - du * (o2 - rd.p).dot(du)
     };
     let q = sect.flat(q3);
     let c = centre_on_edge(p, k, m, q, r)?;
