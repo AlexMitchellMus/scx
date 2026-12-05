@@ -387,15 +387,12 @@ fn a_rim_cut_lens_deleted_gives_the_shaft() {
     assert_eq!(done.body.faces().count(), 3);
 }
 
-/// A lens across the shaft's seam holds the seam's top vertex inside its side run: not built,
-/// refused for its two neighbours as before.
+/// A lens across the shaft's seam holds the seam's top vertex inside its side run, and both
+/// junctions take the one rim arc left: the seam runs up to the top and the arc on round the
+/// whole turn from there, the shaft again, three faces.
 #[test]
-fn a_rim_cut_lens_across_the_seam_is_refused() {
+fn a_rim_cut_lens_across_the_seam_deleted_gives_the_shaft() {
     let (b, g) = rim_cut(1.0);
-    assert!(matches!(
-        delete(&b, &g),
-        Err(LocalError::Unsupported(scx_local::LocalCause::Delete(
-            scx_local::DeleteUnsupported::NeighbourCount { count: 2, .. }
-        )))
-    ));
+    let done = healed(&b, &g, PI * 100.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
 }
