@@ -36503,6 +36503,37 @@ Ruling 12-05 ("skinned_sheet start under leaves"). The pin's `loft_sheet_leaving
 **Ledger.** No pin function: a reach shared by two scx readers. The pin reads the piece against its own merged tolerances.
 
 sampled: none. solidcore bugs: none.
+## brepmake6 port slice 2 as built (12-05): PF28b, tubes and capped solids through sections in space
+
+Carries brepmake5's work in progress (`area-brepmake5-3`, b431aa520) to the end, under the coordinator's rulings of 12-05 ("loft_rails_space tube: one entry"; cap API option (a)).
+
+**One entry.** `scx_make::loft::loft_rails_space(sections, rails, fit, tolerance, ends, cx)` returns `Made<SpaceLoft>`: `skin: SpaceSkin` (`Sheet(FaceId)`, `Tube(walls)` or `Solid { walls, ends }`) and the `LoftCertificate`. Closedness is read from the sections: the first one's ends within the resolution, every other one the same, else `Mixed { section }` (was `SectionClosed` for a closed section among open ones). `SpaceEnds::{Open, Capped}` is the pin's `RailLoftOptions::cap`. Capped asks for closed sections and a plane on the first and last, else `NoCap { section }`. The ops front sets `closed = cap`, so it makes only capped tubes. The kernel's open tube is `SpaceEnds::Open` through closed sections. The separate `loft_rails_space_tube` / `TubeSheet` of the work in progress are gone.
+
+**The seam (decided up front).** The pin certifies a rail's span between two wires on the uv chord between its nodes, read straight across the skin's domain. So a rail whose run between two sections crosses the closed sections' seam (`u = 0`) is never proved: its chord spans the whole of `u`. Before the rounds, `clear_seam` takes each rail's runs: from its `u` at one section to its `u` at the next, the shorter way round, as `around` (the pin's `interpolate_g`) places the stations. If `u = 0` lies in none of them, nothing changes and the result is the same as main's. Otherwise the seam goes into the widest stretch no run covers, at the full-multiplicity breakpoint (a corner of every section) nearest its middle if there is one, else at the middle. `seam_at` splits every compatible curve there and joins the part above before the part below. The old ends become one point (their middle, within the resolution), on a knot of multiplicity the degree. The knots are shifted onto `[0, 1]` with exact ends, so every curve keeps the same knot vector. The plain loft is skinned again at the same `v`. Splitting is a convex combination of control points, so it is the same surface with its seam moved. The anchors' `u` shift by `s` mod 1. Runs that cover the whole loop are refused with `RailsRoundLoop`. Nodes never cross the moved seam, because every station's `u` lies on its run.
+
+**Curved closed sections and several rails** needed nothing more. Rational circles skin as they are, with their seam moved to the corner knot at `u = 0.5` when the rail is on the seam. Two rails share one free stretch.
+
+**The capped solid.** `tube` writes the two walls through `Assembly::new` and, for `Capped`, a plane face on each end row. Each face uses the section's own plane, its normal turned out of the solid against or along the plain loft's direction of travel there (`middle`), as `Plan::body` does. An inward finish maps to `InsideOut`, as there.
+
+**Mapping:**
+- `solidcore::sweep::loft_rails::loft_rails_space` -> `scx_make::loft::space::loft_rails_space` (whole: open sheet, tube, capped solid).
+- `solidcore_ops::sweep::railed::loft_rails_space` -> same (whole).
+- `interpolate_g` closed branch -> `rails::around` (already there, now reached by space tubes).
+- `skin_through` cap -> `space::tube` with `caps`.
+
+**Tests** (scx-make `loft_rails_space`, plus unit tests in `loft::space`):
+- `a_closed_loop_in_space_along_a_straight_rail_sweeps_its_tube`: area `20 sqrt 2`. The rail is on the seam corner, so the seam moves.
+- `a_rail_across_the_seam_of_a_tube_is_proved`: a rail from `u = 0.95` to `u = 0.05` across the seam. Every span is bounded within 1e-4, the nodes are never across the seam, nothing is raised, and the rail's points lie on the walls.
+- `a_tube_follows_two_rails`: `20 sqrt 2`, certified within 1e-6.
+- `circles_along_a_rail_on_their_seam_sweep_the_cylinder_wall`: `10 pi`.
+- `capped_circles_along_a_rail_close_the_cylinder`: volume `5 pi`, area `12 pi`.
+- `caps_on_open_sections_or_without_a_plane_are_refused`: `NoCap` 0 and 1.
+- `a_tube_through_an_open_section_is_refused`: `Mixed` 1.
+- `a_rail_off_a_section_turning_back_or_a_closed_section_is_refused`: its closed-section case now expects `Mixed { section: 1 }` instead of `SectionClosed { section: 0 }`. This is on purpose: a closed first section now makes a tube, and the open second one is the odd one out.
+- Unit tests: `a_seam_no_rail_crosses_stays`, `a_rail_across_the_seam_moves_it_to_the_corner_in_the_widest_gap` and `rails_round_the_whole_loop_are_refused`.
+- The pin has no test of closed or capped space lofts (its tests cover open sheets only, already ported).
+
+sampled: none. retries: none. solidcore bugs: none.
 
 ## blend-corner-ends2 slice 2 as built (2026-12-05): a failed chain refused as passing over its end face (#19454)
 

@@ -387,6 +387,15 @@ pub enum LoftRefusal {
         /// Which rail.
         rail: usize,
     },
+    /// A tube's rails between them pass every point round its closed sections, so no seam
+    /// can be put where no rail crosses it.
+    RailsRoundLoop,
+    /// A capped loft in space whose sections are open, or whose first or last section names
+    /// no plane to cap it with.
+    NoCap {
+        /// Which section.
+        section: usize,
+    },
     /// A two-rail sweep's profile does not start on one rail's start and end on the other's.
     ProfileOffRails,
     /// A two-rail sweep's rails start the opposite ways.
@@ -567,6 +576,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::SectionsMeet { .. }) => "loft_sections_meet",
             Self::Refused(LoftRefusal::Folded { .. }) => "loft_wall_folded",
             Self::Refused(LoftRefusal::RailTurnsBack { .. }) => "loft_rail_turns_back",
+            Self::Refused(LoftRefusal::RailsRoundLoop) => "loft_rails_round_loop",
+            Self::Refused(LoftRefusal::NoCap { .. }) => "loft_space_no_cap",
             Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
             Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
@@ -845,6 +856,14 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::RailTurnsBack { rail }) => write!(
                 f,
                 "rail {rail} turns back between sections: it has to run on from one section to the next"
+            ),
+            Self::Refused(LoftRefusal::RailsRoundLoop) => write!(
+                f,
+                "the rails pass every point round the closed sections: no seam is clear of them"
+            ),
+            Self::Refused(LoftRefusal::NoCap { section }) => write!(
+                f,
+                "section {section} cannot be capped: the sections are open, or it names no plane"
             ),
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
