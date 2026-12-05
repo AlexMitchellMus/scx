@@ -1298,8 +1298,8 @@ fn a_wedge_less_a_grooved_target_keeps_its_volume() {
 /// plane, with no copy of it drawn in that plane. The cut keeps the plane (it lies outside
 /// the target) and the sliver, which closes the leftover beside it: two leftovers of five
 /// faces each, the pin's counts [10, 18, 12]. The cut and the intersection `w & t` split
-/// the wedge: their volumes add up to the wedge's within 1e-9 relative (`t & w` waits on
-/// PF1148, [`a_wedge_less_a_grooved_target_keeps_its_volume`]). The cut has no finding of
+/// the wedge: their volumes add up to the wedge's within 1e-9 relative (`t & w` is
+/// [`a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round`]). The cut has no finding of
 /// `scx_check` (the full scope) and keeps the contract.
 #[test]
 fn a_wedge_less_a_grooved_target_keeps_the_groove_sliver() {
@@ -1339,5 +1339,70 @@ fn a_wedge_less_a_grooved_target_keeps_the_groove_sliver() {
             scx_check::Contacts::Refused,
         )
         .unwrap();
+    }
+}
+
+/// Pin #21931 (`resolve_tangent_patch` for `a`'s patch), the target first: the groove's
+/// sliver is then a lone piece of `a` lying on the wedge's plane. A union keeps one copy of
+/// faces facing alike; the wedge's plane beside the sliver is kept, so it is the copy and the
+/// sliver goes (the coincident rule kept both, and the build refused `Unsupported(Nurbs)` at
+/// the sliver's edge). For wedges 0-2, `t | w` is one solid of `V(t) + V(w) - V(t & w)`
+/// within 1e-9 relative, the volume of `w | t`, with no finding of `scx_check` (the full
+/// scope) and no more undecided than `w | t` (the radial order at the film's two edges,
+/// within rounding). The intersection keeps the sliver as the copy of a plane that goes: `t & w` has
+/// the counts and the volume of `w & t`, the pin's
+/// `each_traced_wedge_intersected_with_the_grooved_target_is_the_intersect_either_way_round`.
+///
+/// On a thread with the corpus workers' stack: `scx_check` recurses deeper than the test
+/// harness's default stack gives.
+#[test]
+fn a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(grooved_target_either_way_round)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn grooved_target_either_way_round() {
+    let (target, wedges) = wedge_operands();
+    let vt = scx_volume(&target).unwrap();
+    let doc = Document::default();
+    for w in &wedges[..3] {
+        let vw = scx_volume(w).unwrap();
+        let shared = boolean_of(w, &target, BooleanOp::Intersect).unwrap();
+        let other = boolean_of(&target, w, BooleanOp::Intersect).unwrap();
+        let count = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+        assert_eq!(count(&other), count(&shared));
+        let vs = scx_volume(&shared).unwrap();
+        let vo = scx_volume(&other).unwrap();
+        assert!(
+            (vo - vs).abs() <= 1e-9 * vw,
+            "t & w {vo} against w & t {vs}"
+        );
+        let union = boolean_of(&target, w, BooleanOp::Union).unwrap();
+        let mirror = boolean_of(w, &target, BooleanOp::Union).unwrap();
+        let (vu, vm) = (scx_volume(&union).unwrap(), scx_volume(&mirror).unwrap());
+        let want = vt + vw - vs;
+        assert!(
+            (vu - want).abs() <= 1e-9 * want,
+            "t | w {vu} against {want}"
+        );
+        assert!(
+            (vu - vm).abs() <= 1e-9 * want,
+            "t | w {vu} against w | t {vm}"
+        );
+        assert_eq!(union.regions().filter(|r| r.is_solid()).count(), 1);
+        let found =
+            |b: &Brep, scope| scx_check::check(b, &mut PlainCx::new().cx(&doc), scope).unwrap();
+        let import = found(&union, scx_check::Scope::Import);
+        let twin = found(&mirror, scx_check::Scope::Import);
+        assert!(import.list.is_empty(), "{import:?}");
+        assert!(
+            import.undecided.len() <= twin.undecided.len(),
+            "{import:?} against {twin:?}"
+        );
+        assert!(found(&union, scx_check::Scope::Full).list.is_empty());
     }
 }
