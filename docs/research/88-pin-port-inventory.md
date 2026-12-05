@@ -26766,6 +26766,23 @@ No test removed.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## offset port slice 13 as built (2026-12-05): the winding route reads a turned face's loops round its outward normal
+
+**Scope.** This fixes a bug in scx's own winding route (research 80 `OF3b`, `planar.rs`); it is not a pin port. The route builds the raw offset's polygon of each face from its loops in use order. A loop runs round its surface's normal. A face whose material lies on the normal's side runs the other way round its outward normal. Every pocket face a Boolean subtract leaves is such a face, because its plane is the tool's. On such a face the polygon ran the wrong way round. Its rim edges then met the neighbouring face's edges running the same way, so the raw offset "did not close" and was refused `TopologyChanges`.
+
+**Built.** `Soup::raw` reverses a turned face's polygons. Each of its edges' runs is read from its end corner to its start corner, so the step faces between coplanar neighbours stay right.
+
+**Tests.** `offset_topology.rs` gains `a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body`, which was refused `TopologyChanges` before. The body is a block 40 x 30 x 10 less a pocket 4 x 10 x 5 deep, 3 or 2 from the side `x = 40`, with every face but the top moved in 1.5. The grown pocket meets the moved side (3) or passes it (2). The test checks the volume against the closed form `37·27·8.5 − w·13·6.5`, with `w` 7 or 6. It also checks Solid and equal record bytes on a second run. The shell open at the top gives the closed-form wall, `11800 − cavity`, and is Solid. No test removed.
+
+**Cost** (measured locally on the `scx-offset` suite, run single-threaded with and without the fix).
+- The winding route was called 434 times. 66 of those calls were on bodies with a turned face. 61 of the 66 are not the route's input (curved faces) and return before the soup, as before.
+- The other 5 calls are the new test's. They build in 0.31 to 0.39 ms each, where before they were refused, and the shell then tried the region, pin and term routes before giving up.
+- No other call changed its result. The route's total time across the suite was 86.0 ms with the fix and 87.1 ms without.
+- The added work is one dot product per face.
+
+**Not built.** A stadium pocket (round ends) at the same walls keeps its refusals (`WallsTouch` at 3, `TopologyChanges` at 2). Its faces are not all planes, so the winding route does not take them.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## brep port slice 24 as built (2026-12-05): a vertex where four planes met splits with a ridge, and pole nets continue as planes (LO15, `continued_planes`)
 
 In the pin, a pyramid's side moved past its apex is rebuilt by its extended offset: the four sides no longer meet in one point, so the apex becomes two vertices joined by a new edge. A side kept on a net whose pole is at the apex continues as its plane (`local_operation::continued_planes`), because the net cannot be continued across its pole to the new vertex. Before this slice, scx's `replace_faces` refused both pyramids with `GapDoesNotClose`.
