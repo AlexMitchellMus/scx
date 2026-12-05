@@ -70,8 +70,9 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::curved::{FaceShape, curved_setbacks};
-use crate::corner::{BlendOptions, SetbackError, ask_of, smooth_planar};
+use crate::corner::curved::certify::{CurvedFillWhy, certify};
+use crate::corner::curved::curved_setbacks;
+use crate::corner::{BlendOptions, ask_of, smooth_planar};
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
@@ -153,6 +154,8 @@ pub enum FillError {
     },
     /// No order-2 fill is made between planes.
     Planar(PlanarFillRefusal),
+    /// The fill beside a curved face is not certified (#2343).
+    Curved(CurvedFillWhy),
 }
 
 impl FillError {
@@ -164,7 +167,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::Planar(_) => ErrorKind::Refused,
+            Self::Planar(_) | Self::Curved(_) => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
@@ -180,6 +183,7 @@ impl FillError {
             Self::BelowG2 { .. } => "setback_fill_below_g2",
             Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::Planar(why) => why.name(),
+            Self::Curved(why) => why.name(),
         }
     }
 }
@@ -202,6 +206,7 @@ impl core::fmt::Display for FillError {
                 "setback fill: a circular round among Gⁿ rounds is not set back"
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
+            Self::Curved(why) => write!(f, "setback fill beside a curved face: {why}"),
         }
     }
 }
@@ -311,19 +316,15 @@ pub(crate) fn corner_fill(
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
-    // beside a curved face (#2343) the fill is made ([`setback_fill`]) but not yet certified
-    // no more concave than its faces and inside them, as the pin's is before it builds: a
-    // blend pass keeps the answer it had, a face that is not a plane
-    if let Some(curved) =
-        curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
-        && let Some(&(face, _)) = curved
-            .faces
-            .iter()
-            .find(|(_, s)| !matches!(s, FaceShape::Plane))
+    // beside a curved face (#2343) the G1 fill is built only where it is certified, as the
+    // pin's is ([`certify`])
+    if !smooth
+        && let Some(curved) =
+            curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
-        return Err(FillError::Hole(HoleError::Setback(
-            SetbackError::NotPlanar { face },
-        )));
+        let fill = setback_fill(body, plan, asks, corner, opts, budget, stop)?;
+        certify(&curved, &fill.sheet, &fill.faces.fill.faces).map_err(FillError::Curved)?;
+        return Ok(fill.into());
     }
     let fill = if smooth {
         needs_exact(plan, asks, corner, opts)?;

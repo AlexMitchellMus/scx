@@ -37,7 +37,7 @@ use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::diff::{Derivs, Diff, Dual, dcross, derivs2, lift};
-use super::{Result, dot, halves, ivl3, meet, pt, spread, sub, sum_sq};
+use super::{Result, cross, dot, halves, ivl3, meet, pt, spread, sub, sum_sq};
 use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
 
@@ -405,15 +405,6 @@ impl Search<'_> {
 /// Whether an enclosure holds 0.
 fn holds(x: Ivl) -> bool {
     !(x.lo > 0.0 || x.hi < 0.0)
-}
-
-/// `a × b`, enclosed.
-fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
-    [
-        a[1].mul_ulp(b[2]).sub_ulp(a[2].mul_ulp(b[1])),
-        a[2].mul_ulp(b[0]).sub_ulp(a[0].mul_ulp(b[2])),
-        a[0].mul_ulp(b[1]).sub_ulp(a[1].mul_ulp(b[0])),
-    ]
 }
 
 /// The answers grouped where their ranges, each widened by its width on both sides, meet

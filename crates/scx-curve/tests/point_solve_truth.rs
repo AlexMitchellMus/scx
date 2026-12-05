@@ -380,3 +380,54 @@ fn a_distance_the_same_everywhere_is_one_stretch() {
     assert_eq!(feet[0].at, Zero::Along(ext(0.0, 2.0)));
     close(feet[0].value, 1.0);
 }
+
+#[test]
+fn the_least_turn_about_a_pivot_to_a_point_as_far_from_it() {
+    // the circle of radius 1 about (1.5, 0) meets the unit circle at x = 3/4, y = ±√7/4;
+    // from (0, 1) about the pivot the upper one is a turn of atan2(3/4, √7/4), the lower
+    // atan2(3/4, -√7/4); the point lies above the plane, seen along z
+    let c = circle(1.0);
+    let y = 7f64.sqrt() / 4.0;
+    let t = 0.75f64.acos();
+    let q = |side| PointQuery::Pivot {
+        at: p(1.5, 1.0, 5.0),
+        pivot: p(1.5, 0.0, 0.0),
+        normal: unit(0.0, 0.0, 1.0),
+        side,
+    };
+    let all = Vec3::new(0.0, 0.0, 0.0);
+    same(
+        &solve(&c, ext(0.0, TAU), q(all)).unwrap(),
+        &[(t, 0.75f64.atan2(y))],
+    );
+    // only the side below the pivot
+    same(
+        &solve(&c, ext(0.0, TAU), q(Vec3::new(0.0, -1.0, 0.0))).unwrap(),
+        &[(TAU - t, 0.75f64.atan2(-y))],
+    );
+    let on_axis = PointQuery::Pivot {
+        at: p(1.5, 0.0, 5.0),
+        pivot: p(1.5, 0.0, 0.0),
+        normal: unit(0.0, 0.0, 1.0),
+        side: all,
+    };
+    assert_eq!(
+        solve(&c, ext(0.0, TAU), on_axis),
+        Err(PropertyError::Parallel)
+    );
+}
+
+#[test]
+fn tangents_seen_through_a_point() {
+    // from (2, 0) the unit circle's tangents touch it at a sixth of a turn either side
+    let c = circle(1.0);
+    let q = PointQuery::TangentThrough {
+        at: p(2.0, 0.0, 3.0),
+        view: unit(0.0, 0.0, 1.0),
+    };
+    let r = 3f64.sqrt();
+    same(
+        &solve(&c, ext(0.0, TAU), q).unwrap(),
+        &[(PI / 3.0, r), (5.0 * PI / 3.0, r)],
+    );
+}
