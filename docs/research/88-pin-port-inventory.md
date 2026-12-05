@@ -26215,6 +26215,46 @@ Costs (instructions:u, before / fix / fix with slice 12): the lone curved round
 
 **Sampled.** None new. **Solidcore bugs.** None.
 
+### blend-feet port slice 20 as built (12-05): a rail at an End's plane is capped there (#2406)
+
+The pin's #2406 tests (`issue_2406_end_rail_rollover.rs`) use the #851 plate with its concave
+R21 corner wall. Its top front edge is rounded R2, then the middle edge, between that round
+and the wall, is rounded alone at r. The middle edge ends at two smooth vertices, each an End
+at a smooth vertex. At the top, the rail on the R2 round rolls over its tangent edge T onto
+the top face before the End's plane P (scx's roll-on to an End, PF1002). At the bottom, the
+same rail reaches its seam with the front face just in the End's plane, z = 8. The pin builds
+r 0.25 to just short of 2 and refuses r 2 as a collapsed offset.
+
+scx refused every size. For r up to 1.75 the corner refused `End(AtSmooth)`. The roll-on to
+an End took every rail that left its face at an open end to have a crossing that rolls on
+before the cap. The bottom crossing lies on the cap's plane (ahead 0), so it did not count,
+and the run stayed unsettled.
+
+- `plan::onto_ends` counts a smooth crossing at an End at a smooth vertex as capped where it
+  lies on the End's plane within the approximation tolerance (`at_cap`). The cap cuts the
+  rail where it reaches its seam; nothing rolls on. `before_cap` keeps its rule (more than
+  the approximation tolerance short of the plane), and both read the same distance
+  (`ahead_of_cap`).
+- r 0.25, 1 and 1.75 build to the pin's closed forms: the rolled rail on the top face's
+  circle of radius 21 + r (1e-10 off), the cap's edges in P, the end rib on the ball's
+  circle in P (3e-11) and the rollover seam on the ball's circle at Q (3e-14). r 2 is
+  refused `OffsetCollapses` naming 2 less the fit margin, as the pin does.
+
+**Cost.** `case-cost` main b7d82ef1 against the branch: no case over threshold, total 4611.9G
+against 4611.8G (the rule adds one distance per smooth crossing read at an End).
+
+**Tests.** New `tests/end_rail_rollover.rs` ports the pin's r 0.25, r 1, r 1.75 and r 2
+tests. Its `check_top_end` keeps the pin's edge closed forms and leaves out the crease and
+definition checks (coord/test-gaps.md). Not yet ported: r 42/23 - 1e-3, 1.9 and the size the
+refusal names (scx `Stalled` where the ball on the R2 round turns back short of P, next
+slice), and the definitions' round trip (records). No test removed.
+
+**Ledger.** No rows move. The pin's route is `end_past_tangent_edge` and
+`end_awaits_rollover` in blend_corner/end.rs (not this area's keys);
+`make_end_at_smooth_vertex` stays partial (multi-neighbour end faces, PT15b).
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
 ### The separated feature body (same slice)
 
 The pin's executive parts each feature from the base into a B-rep of its own (`partition_feature`), and gives those to its caller (`into_feature_breps`) (coordinator ruling 12-05: port it). `separate(body, feature, cx)` takes one feature off, as `defeature` does, and returns `Separated`:
