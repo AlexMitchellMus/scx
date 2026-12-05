@@ -1130,3 +1130,10 @@ cut builds. Follow-up: PF986.
   the certified survey of the pairs the rim step is asked about (see the PF693 entry above, 12.8 s on one pair in
   `loops::Survey::plans`). The march from the starts and its certification add about 52G.
 - Tried: nothing beyond the measurement; PF986 holds the survey's cost.
+
+Found on 2026-12-05 (nurbs port slice 25), **deferred, not measured.** The skin's columns are each fitted on their own.
+The pin's skin with end derivatives (`srf_adv::p5` `calc_matrix`, `skin_column`) factors the collocation matrix across
+the sections once and solves every control column against it. scx's `scx_nurbs_surface::fit::interpolate_rows_on`
+calls `scx_nurbs::fit::interpolate_on` for each column, which forms and solves the same matrix again. A loft has few
+sections, so the matrix is small, and no case is known to be slow for this reason. The cheap fix is to factor once
+per skin and reuse the factor, as the pin does. Post-parity; no row yet.

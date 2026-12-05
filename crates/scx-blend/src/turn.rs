@@ -83,17 +83,19 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
 /// here: the two rails beside the sharp edge leave their supports at one point, and the two
-/// faces are either both nets ([`net_mitre`], as [`closes`] reads it) or both analytic, one
-/// of them a cone or a plane ([`exact_mitre`], row `PF901`). A net with an analytic
-/// face is [`stepped`]'s where they share none, or share a curved one with their side rails
-/// apart and the net's side face a plane; it has no solve where they leave at one point.
+/// faces are both nets ([`net_mitre`], as [`closes`] reads it), both analytic, one of them
+/// a cone or a plane ([`exact_mitre`], row `PF901`), or a net and an analytic chamfer
+/// ([`net_mitre`] on the analytic one's own surface, SolidCraft #19691: the pin's
+/// `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are). A net with an
+/// analytic face whose side rails leave apart is [`stepped`]'s where they share none, or
+/// share a curved one and the net's side face is a plane.
 pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| {
         s.close
             && match s.exact {
                 [None, None] => true,
                 [Some(a), Some(b)] => chamfered([&a, &b]),
-                _ => false,
+                [Some(e), None] | [None, Some(e)] => chamfer(&e),
             }
     })
 }
@@ -594,27 +596,38 @@ pub(crate) fn net_mitre(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
+    // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
+    // is read on its own surface over its face's box (SolidCraft #19691)
+    let [a, b] = if face(all, a)?.exact.is_some() {
+        [b, a]
+    } else {
+        [a, b]
+    };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sa, da) = net_of(fa)?;
-    let (sb, db) = net_of(fb)?;
     // each face's rails as (shared support, beside the sharp edge)
     let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
         return Err(CornerError::Faces);
     };
-    let end = |r: &FaceRail, k: usize| {
-        r.curve
-            .point(if k == 0 { r.over.min() } else { r.over.max() })
-    };
-    let (xa, xb) = (end(a1, a.2), end(b1, b.2));
+    let [xa, xb] = side_ends(all, [a, b])?;
     let gap = (xa - xb).length();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
     }
     let x = xa + (xb - xa) * 0.5;
     let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let sb = widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?;
+    let (sb, db) = if fb.exact.is_some() {
+        let db = face_box(fb).and_then(|d| beyond(&d, 0.375));
+        (fb.surface.clone(), db.ok_or(CornerError::Shape)?)
+    } else {
+        let (sb, db) = net_of(fb)?;
+        let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
+        (
+            widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
+            db,
+        )
+    };
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
         s: [&sa, &sb],
@@ -654,10 +667,20 @@ pub(crate) fn net_mitre(
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
         let edge = f.edge;
+        // an analytic face's rails: their pcurves on it rebuilt over the shorter run
+        let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        trim(body, shared, at.2, ts[0], res, edge)?;
-        trim(body, side, at.2, ts[1], res, edge)?;
+        for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
+            match &exact {
+                Some(surface) => {
+                    trim(body, rail, at.2, in_run(rail, t), res, edge)?;
+                    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res)
+                        .map_err(CornerError::Pcurve)?;
+                }
+                None => trim(body, rail, at.2, t, res, edge)?,
+            }
+        }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
                 vertex: v,
@@ -674,6 +697,27 @@ pub(crate) fn net_mitre(
         }
     }
     Ok(())
+}
+
+/// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
+/// (each face's rail not on the support the two share).
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where a face is missing or the two share no one support.
+pub(crate) fn side_ends(
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<[Point3; 2], CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((_, a1)), Some((_, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+        return Err(CornerError::Faces);
+    };
+    let end = |r: &FaceRail, k: usize| {
+        r.curve
+            .point(if k == 0 { r.over.min() } else { r.over.max() })
+    };
+    Ok([end(a1, a.2), end(b1, b.2)])
 }
 
 /// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].
@@ -792,8 +836,12 @@ fn traced_mitre(
     found.ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
 }
 
-/// The crossing of shared rails `a` and `b`, by alternating feet from `a`'s end nearer
-/// `near`, then along their tangents where that runs out; with the gap left between the last two feet.
+/// The crossing of shared rails `a` and `b` nearest `near`, by alternating feet from
+/// `near`'s, then along their tangents where that runs out; with the gap left between the
+/// last two feet. From the foot of `near` (the side point or the vertex), not from the
+/// rail's end nearer it: a rail run on past the vertex can cross the other a second time
+/// beyond it, as a rim's rail run on across a notch crosses the notch's at both of its ends
+/// (SolidCraft #19691).
 fn crossing(
     a: &FaceRail,
     b: &FaceRail,
@@ -801,12 +849,7 @@ fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point3, f64), CornerError> {
-    let ends = [a.over.min(), a.over.max()].map(|t| a.curve.point(t));
-    let mut p = if (ends[0] - near).length() <= (ends[1] - near).length() {
-        ends[0]
-    } else {
-        ends[1]
-    };
+    let mut p = near;
     let mut gap = f64::INFINITY;
     for _ in 0..64 {
         let (ta, _) = rail_foot(a, p, budget, stop)?;

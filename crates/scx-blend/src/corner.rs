@@ -55,6 +55,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub(crate) mod curved;
 mod quadric_ball;
 mod support_ball;
 mod swept;
@@ -2963,6 +2964,10 @@ pub fn setbacks(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Result<Vec<EdgeSetback>, SetbackError> {
+    // beside a curved face (#2343): its own setbacks, where the corner is in its terms
+    if let Some(c) = curved::curved_setbacks(body, plan, asks, corner, opts)? {
+        return Ok(c.ends.into_iter().map(|e| e.set).collect());
+    }
     let v = corner.vertex();
     let blended = corner.blended();
     let at = body
@@ -3698,8 +3703,15 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
-    // an analytic chamfer and a net that share no support (row `PF528`)
+    // an analytic chamfer and a net: met on the analytic one's surface where their side
+    // rails leave at one point (SolidCraft #19691), else stepped where they share no
+    // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
     if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
+        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+            && (xa - xb).length() <= reach
+        {
+            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,

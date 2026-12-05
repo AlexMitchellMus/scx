@@ -18,6 +18,9 @@
 //!   edge is the closed-form intersection of the pair through both points. Exactly one
 //!   pair must close; two is [`DeleteUnsupported::Ambiguous`] and none is
 //!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so.
+//! - **Lens.** The cycle runs over two neighbours whose junctions' spokes are two edges of
+//!   one closed curve the deleted face cut short (a flat across a cylinder's rim): one spoke
+//!   runs on along the curve to the other's junction ([`lens`]).
 //! - **Ring** (LO6). The piece has two cycles of one closed edge each, on two distinct
 //!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
 //!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
@@ -106,6 +109,7 @@ use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Work, absent, is_analytic, uses_within,
 };
 
+mod lens;
 mod mouths;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
@@ -202,7 +206,8 @@ pub enum DeleteRefusal {
 #[non_exhaustive]
 pub enum DeleteUnsupported {
     /// A piece's gap runs over other than three or four neighbours in one cycle (a slot
-    /// end over five, a ring groove over two), and is not a ring of two single-edge cycles.
+    /// end over five, a ring groove over two), and is not a ring of two single-edge cycles
+    /// nor a lens whose two spokes lie on one closed curve.
     NeighbourCount {
         /// The deleted faces of the piece.
         faces: Vec<FaceId>,
@@ -2849,6 +2854,11 @@ fn collapse(
         .into());
     };
     let k = runs.len();
+    if k == 2
+        && let Some(patch) = lens::close(work, faces, &runs, given, plan)?
+    {
+        return Ok(patch);
+    }
     if k != 3 && k != 4 {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),

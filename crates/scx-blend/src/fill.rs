@@ -70,15 +70,16 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::{BlendOptions, ask_of, smooth_planar};
+use crate::corner::curved::{FaceShape, curved_setbacks};
+use crate::corner::{BlendOptions, SetbackError, ask_of, smooth_planar};
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
 };
 use crate::runout::outward;
 use crate::setback::{
-    HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole, Spring,
-    SpringForm, hole, scaled_options, search_scale, setback_hole,
+    CurvedFace, HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole,
+    Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
 
@@ -310,6 +311,20 @@ pub(crate) fn corner_fill(
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
+    // beside a curved face (#2343) the fill is made ([`setback_fill`]) but not yet certified
+    // no more concave than its faces and inside them, as the pin's is before it builds: a
+    // blend pass keeps the answer it had, a face that is not a plane
+    if let Some(curved) =
+        curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
+        && let Some(&(face, _)) = curved
+            .faces
+            .iter()
+            .find(|(_, s)| !matches!(s, FaceShape::Plane))
+    {
+        return Err(FillError::Hole(HoleError::Setback(
+            SetbackError::NotPlanar { face },
+        )));
+    }
     let fill = if smooth {
         needs_exact(plan, asks, corner, opts)?;
         gn_refusal(body, plan, asks, corner)?;
@@ -622,6 +637,24 @@ fn spring_side(body: &Brep, spring: &Spring) -> Result<(PatchSide, Neighbour), F
         SpringForm::Crease { normal, .. } => Ok((
             PatchSide::new(spring.curve.clone(), spring.over),
             Neighbour::Plane { normal },
+        )),
+        // on a curved face (#2343): the face itself, which the side runs on any way
+        SpringForm::Curved { face } => Ok((
+            PatchSide::new(spring.curve.clone(), spring.over),
+            match face {
+                CurvedFace::Round {
+                    origin,
+                    axis,
+                    radius,
+                    slope,
+                } => Neighbour::Cone {
+                    origin,
+                    axis,
+                    radius,
+                    slope,
+                },
+                CurvedFace::Sphere { centre, .. } => Neighbour::Sphere { centre },
+            },
         )),
         _ => Ok((
             bezier(spring)?,

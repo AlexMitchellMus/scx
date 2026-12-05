@@ -234,6 +234,7 @@ fn march_piece(
         scale,
         vanish: [None, None],
         zeros: [None, None],
+        runs_out: [false; 2],
         unrolled: [None, None],
         swapped: [None, None],
         sampled: run.sampled(),
@@ -363,6 +364,7 @@ fn march_piece(
             lims: lo_hi(limit),
             tol,
             swapped: [None; 2],
+            stalls: [None; 2],
         },
         whole: free || exit.is_none(),
     }))
