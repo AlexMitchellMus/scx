@@ -204,6 +204,21 @@ fn joined(
         Some(done) => Ok(done),
         None => extend_resolved(body, asks, &[], cx),
     };
+    // A branch that the inward offset erodes away whole is taken off first, and the rest
+    // offset (the pin's `extinct_branches`, `crate::extinct`).
+    if join == Join::Extend
+        && let Some(cut) = crate::extinct::without_branches(body, asks, cx)?
+    {
+        let rest: Vec<(FaceId, Length)> = asks
+            .iter()
+            .copied()
+            .filter(|&(f, _)| cut.body.face(f).is_some())
+            .collect();
+        let done = joined(&cut.body, &rest, join, cx)?;
+        let work = cut.report.work.saturating_add(done.report.work);
+        let changes = cut.changes.then(done.changes, &done.body, |o| o);
+        return Ok(Done::new(done.body, changes, Report::empty(work)));
+    }
     match join {
         // A feature standing on a moved plane over a round on it comes off, the plane moves
         // with its round following, and the feature goes back on, its underside moved with
@@ -306,7 +321,13 @@ pub(crate) fn extend_resolved(
             Ok(done)
         }
         Some(crate::passes::Squeezed::Closed(pre)) => {
-            let done = gated(&pre.body, asks, cx)?;
+            // The planes that landed are gone; the rest move on.
+            let rest: Vec<(FaceId, Length)> = asks
+                .iter()
+                .copied()
+                .filter(|&(f, _)| pre.body.face(f).is_some())
+                .collect();
+            let done = gated(&pre.body, &rest, cx)?;
             let work = pre.report.work.saturating_add(done.report.work);
             let changes = pre.changes.then(done.changes, &done.body, |o| o);
             Ok(Done::new(done.body, changes, Report::empty(work)))

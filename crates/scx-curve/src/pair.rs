@@ -27,6 +27,8 @@
 //! | `ProjectedTangency`'s squared crosses `|f′ × v|²`, `|g′ × v|²` (each answer a double zero) and its `ProjectedGapShort` refusal | [`PairEquations::Tangent`]: the signed crosses, so an answer is a simple zero the Krawczyk test can prove; a crossing seen along the view is an answer |
 //! | `SignedPivotMinimize`'s second equation, `r_f cos α_f = ±r_g cos α_g` with the sign from the tangents' sides | [`PairEquations::Pivot`]: the tangents' angles to the radii equal modulo a half turn (`σ_A κ_B = σ_B κ_A`), the stationary pairs of the angle turned; the pin's also holds at mirrored angles |
 //! | a line of answers (the pin's `RangeOfValues`) | a stretch, [`PairZero::to`] |
+//! | `ProjectedIntersect`, `PerspectiveIntersect`, `RotatedProjectedIntersect` (`CciGlobalSolver` on the projected curves: the box culls, a segment pair's closed form, the chord tests, `SimpleCoincidenceChecker` and Newton from guesses) | [`PairEquations::Crossing`], [`PairEquations::Sighted`], [`PairEquations::Turned`]: two equations whose zeros are the pairs that meet in the picture, an overlap a stretch |
+//! | `Signed3dDirectedMinimize`, `SignedPivotMinimize`, `SignedAngleMinimize` (the least signed offset along a direction, the least signed angle about a pivot, the least bearing) | [`Curve::pair_least`] with [`PairLeast`] |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -41,10 +43,13 @@ use scx_nurbs::Approach;
 use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
 
+mod diff;
 mod extremes;
+mod least;
 mod stretch;
 
 pub use extremes::PairExtreme;
+pub use least::{PairLeast, PairValue};
 
 type Result<T> = core::result::Result<T, PropertyError>;
 
@@ -414,6 +419,46 @@ pub enum PairEquations {
         /// A point of the axis (`opt_vectors[1]`).
         pivot: Point3,
     },
+    /// The pairs that meet seen along `view`: the gap along the view, `W·U = W·V = 0` for
+    /// `U`, `V` square to it ([`square_pair`]) (the pin's `ProjectedIntersect`). A line of
+    /// answers is a stretch (the curves overlap in the view).
+    Crossing {
+        /// The view (`opt_vectors[0]`).
+        view: Vec3,
+    },
+    /// The pairs on one line through `eye`: `(A − E) × (B − E)` along `normal`, its parts along
+    /// `U` and `V` square to `normal` nought (the pin's `PerspectiveIntersect`, the curves seen
+    /// from the eye on a plane square to `normal`). A point at the eye is one with any point.
+    Sighted {
+        /// The eye (`opt_vectors[2]`).
+        eye: Point3,
+        /// The view plane's normal (`opt_vectors[1]`).
+        normal: Vec3,
+    },
+    /// The pairs that one turn about the axis through `point` along `axis` brings together:
+    /// as far along the axis, `W·N = 0`, and as far from it, `|N × (A − P)|² = |N × (B − P)|²`
+    /// (the pin's `RotatedProjectedIntersect`, whose plane's x axis only places the picture).
+    Turned {
+        /// A point of the axis (`opt_vectors[0]`).
+        point: Point3,
+        /// The axis (`opt_vectors[1]`).
+        axis: Vec3,
+    },
+}
+
+/// Two vectors square to `n` and to each other: `U = n × e`, `e` the axis along which `n` is
+/// least (its components moved, so exact), and `V = n × U`.
+fn square_pair(n: Vec3) -> (Vec3, Vec3) {
+    let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
+    let e = if x <= y && x <= z {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if y <= z {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let u = n.cross(e);
+    (u, n.cross(u))
 }
 
 /// One answer of [`Curve::pair_zeros`].
@@ -581,75 +626,6 @@ enum Normal {
     Split([f64; 2]),
 }
 
-/// A value and its derivatives in `s` and `t`, enclosed.
-#[derive(Clone, Copy, Debug)]
-struct Dual {
-    v: Ivl,
-    s: Ivl,
-    t: Ivl,
-}
-
-type DVec = [Dual; 3];
-
-impl Dual {
-    fn add(self, o: Self) -> Self {
-        Self {
-            v: self.v.add_ulp(o.v),
-            s: self.s.add_ulp(o.s),
-            t: self.t.add_ulp(o.t),
-        }
-    }
-
-    fn sub(self, o: Self) -> Self {
-        Self {
-            v: self.v.sub_ulp(o.v),
-            s: self.s.sub_ulp(o.s),
-            t: self.t.sub_ulp(o.t),
-        }
-    }
-
-    fn mul(self, o: Self) -> Self {
-        Self {
-            v: self.v.mul_ulp(o.v),
-            s: self.s.mul_ulp(o.v).add_ulp(self.v.mul_ulp(o.s)),
-            t: self.t.mul_ulp(o.v).add_ulp(self.v.mul_ulp(o.t)),
-        }
-    }
-
-    fn scale(self, c: Ivl) -> Self {
-        Self {
-            v: self.v.mul_ulp(c),
-            s: self.s.mul_ulp(c),
-            t: self.t.mul_ulp(c),
-        }
-    }
-}
-
-fn ddot(a: DVec, b: DVec) -> Dual {
-    a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
-}
-
-/// `a × n` for a fixed `n`.
-fn dcross(a: DVec, n: [Ivl; 3]) -> DVec {
-    [
-        a[1].scale(n[2]).sub(a[2].scale(n[1])),
-        a[2].scale(n[0]).sub(a[0].scale(n[2])),
-        a[0].scale(n[1]).sub(a[1].scale(n[0])),
-    ]
-}
-
-/// `|n|² a − (a·n) n` for a fixed `n`: `n × a × n`, the shadow of `a` along `n` scaled by
-/// `|n|²` (the pin's projection).
-fn dshadow(a: DVec, n: [Ivl; 3]) -> DVec {
-    let nn = dot(n, n);
-    let along = a[0].scale(n[0]).add(a[1].scale(n[1])).add(a[2].scale(n[2]));
-    [
-        a[0].scale(nn).sub(along.scale(n[0])),
-        a[1].scale(nn).sub(along.scale(n[1])),
-        a[2].scale(nn).sub(along.scale(n[2])),
-    ]
-}
-
 fn ivl3(v: Vec3) -> [Ivl; 3] {
     [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)]
 }
@@ -681,6 +657,15 @@ impl<'a> Sys<'a> {
             PairEquations::Pivot { view, pivot } if !(usable(view) && pivot.is_finite()) => {
                 return Err(PropertyError::Parallel);
             }
+            PairEquations::Crossing { view } if !usable(view) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Sighted { eye, normal } if !(usable(normal) && eye.is_finite()) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Turned { point, axis } if !(usable(axis) && point.is_finite()) => {
+                return Err(PropertyError::Parallel);
+            }
             _ => {}
         }
         Ok(Self { curves, equations })
@@ -693,90 +678,8 @@ impl<'a> Sys<'a> {
         a: &scx_num::jet::CurveJet<2, Ivl>,
         b: &scx_num::jet::CurveJet<2, Ivl>,
     ) -> ([Ivl; 2], [[Ivl; 2]; 2]) {
-        let zero = Ivl::from(0.0);
-        let in_s = |v: [Ivl; 3], d: [Ivl; 3]| -> DVec {
-            [
-                Dual {
-                    v: v[0],
-                    s: d[0],
-                    t: zero,
-                },
-                Dual {
-                    v: v[1],
-                    s: d[1],
-                    t: zero,
-                },
-                Dual {
-                    v: v[2],
-                    s: d[2],
-                    t: zero,
-                },
-            ]
-        };
-        let in_t = |v: [Ivl; 3], d: [Ivl; 3]| -> DVec {
-            [
-                Dual {
-                    v: v[0],
-                    s: zero,
-                    t: d[0],
-                },
-                Dual {
-                    v: v[1],
-                    s: zero,
-                    t: d[1],
-                },
-                Dual {
-                    v: v[2],
-                    s: zero,
-                    t: d[2],
-                },
-            ]
-        };
-        let pa = in_s(pt(a.point), vc(a.d[0]));
-        let a1 = in_s(vc(a.d[0]), vc(a.d[1]));
-        let pb = in_t(pt(b.point), vc(b.d[0]));
-        let b1 = in_t(vc(b.d[0]), vc(b.d[1]));
-        let w = [pa[0].sub(pb[0]), pa[1].sub(pb[1]), pa[2].sub(pb[2])];
-        let [e0, e1] = match self.equations {
-            PairEquations::Normal(Seen::Whole) => [ddot(w, a1), ddot(w, b1)],
-            PairEquations::Normal(Seen::Along(v)) => {
-                let n = ivl3(v);
-                let sw = dshadow(w, n);
-                [ddot(sw, a1), ddot(sw, b1)]
-            }
-            PairEquations::AtDistance(d) => {
-                let dd = Ivl::from(d).mul_ulp(Ivl::from(d));
-                let ww = ddot(w, w);
-                [
-                    ddot(w, b1),
-                    Dual {
-                        v: ww.v.sub_ulp(dd),
-                        ..ww
-                    },
-                ]
-            }
-            PairEquations::Directed { normal, along } => {
-                let n = ivl3(normal);
-                let v = ivl3(along.cross(normal));
-                let wv = w[0].scale(v[0]).add(w[1].scale(v[1])).add(w[2].scale(v[2]));
-                [ddot(dcross(a1, n), b1), wv]
-            }
-            PairEquations::Tangent { view } => {
-                let n = ivl3(view);
-                [ddot(dcross(a1, n), w), ddot(dcross(b1, n), w)]
-            }
-            PairEquations::Pivot { view, pivot } => {
-                let (n, c) = (ivl3(view), ivl3(pivot - Point3::ORIGIN));
-                let ra = in_s(sub(pt(a.point), c), vc(a.d[0]));
-                let rb = in_t(sub(pt(b.point), c), vc(b.d[0]));
-                let (na, nb) = (dcross(ra, n), dcross(rb, n));
-                let (ta, tb) = (dcross(a1, n), dcross(b1, n));
-                // σ = (R × X′)·N = (X′ × N)·R; κ = (R × N)·(X′ × N).
-                let (sa, sb) = (ddot(ta, ra), ddot(tb, rb));
-                let (ka, kb) = (ddot(na, ta), ddot(nb, tb));
-                [ddot(na, na).sub(ddot(nb, nb)), sa.mul(kb).sub(sb.mul(ka))]
-            }
-        };
+        let [e0, e1] =
+            diff::equations::<diff::Dual>(self.equations, &diff::derivs2(a), &diff::derivs2(b));
         ([e0.v, e1.v], [[e0.s, e0.t], [e1.s, e1.t]])
     }
 }

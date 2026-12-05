@@ -56,6 +56,7 @@ mod bounds;
 pub mod bridge;
 pub mod cell_grid;
 mod cert;
+mod collapse;
 mod contact;
 pub mod control_spline;
 mod cross;
@@ -97,6 +98,7 @@ pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
     supporting_circle,
 };
+pub use collapse::{is_short, without_short};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
