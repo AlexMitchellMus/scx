@@ -28789,3 +28789,30 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## ssi 17118 cylinder-cylinder wedges: analysis, parked as PF1093 (12-05)
+
+No code. This records the analysis for the ignored `a_wedge_less_a_grooved_target_keeps_its_volume` (wedges 1, 2, 3, 6, 7, 8 refuse `SsiPair` Cylinder-Cylinder `Unresolved`). The coordinator parked it for parity work and filed the design as PF1093.
+
+**Truth, wedge 1.** The pair is wedge face 3, an r=5 cylinder, against target face 22, the r=1 groove cylinder. The axes are 12.9 degrees apart, at a distance of exactly 4, so the cylinders are internally tangent.
+- They touch at one point P = (9.62911, 1.09254, 15.89297), where the normals are parallel to rounding. P is a node: two curves of the intersection cross there at a small angle.
+- P lies 6.4e-5 beyond the wedge cylinder's u-max side. That is outside its extent, and more than the boolean's accuracy of 4e-5.
+- Inside both extents there are two curves. Both start on that side within about 5e-4 of P and run to the groove's v-max side, ending there about 0.01 apart.
+- Between them is a lens no deeper than 1.5e-5, which is less than the coincidence.
+- These figures come from scx's own surface evaluations. Note that a cylinder's u is its rational arc parameter, of period 2 pi r, not the angle.
+
+**Pin.** One crossing curve with 4 control points, from P to the groove's v-max side, at both 5e-6 and 8e-5. It is one of the two lens curves; the other lies within the coincidence of it. Ruled 12-05: a node-branch pair whose lens is no deeper than the coincidence along its whole length is answered as one curve. This extends SS4's thin-lens rule. It matches the pin and is not a solidcore bug.
+
+**Why scx refuses.**
+1. In `edges()`, the Iso solve on the sides through the lens ends cannot separate the two nearly tangent roots. It refuses `Unresolved`, and so do the plans.
+2. The field path refuses the whole pair. `crosses_at` reads the normals as within 5 degrees, so no march runs.
+3. The tangent pass's solve needs normals parallel within 1e-8. Only P has that, so every probe direction fails.
+4. A march forced by hand (the edges' refusal skipped, `crosses_at` bypassed) finds P as a `CriticalKind::Node`. `leave_node` steps to a point still outside the wedge's extent, and the next step stalls: `first_edge` meets the side at lam 0, and the correction onto the edge fails.
+
+**Design (PF1093, sampled only; the certified path keeps its refusal).**
+- (a) A critical node just outside an extent, with its box meeting the extent, claims the Iso floor boxes it overlaps on the sides. Those roots are its branches entering the extent.
+- (b) Where `leave_node`'s first step lands outside an extent, it is corrected onto the side it crossed, which gives a rim start.
+- (c) The thin-lens pair is answered as one curve.
+- The sampled route also needs the march to run past `crosses_at` for such a node.
+
+Tests: none. Sampled: none. Solidcore bugs: none.
