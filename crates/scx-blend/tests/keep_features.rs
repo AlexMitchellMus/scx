@@ -1008,3 +1008,90 @@ fn a_hole_in_a_straight_round_s_band_on_a_cylinder_is_kept() {
     assert_near_closed_form(v, vault_rounded_r4() - vault_void());
     assert_eq!(out.faces().count(), 9);
 }
+
+/// A smooth convex loop of four polynomial cubic Bezier spans through (18, 4), (20, 2),
+/// (22, 4) and (20, 6), counter-clockwise from (18, 4), in plane coordinates about the block's
+/// top: each span a quarter turn, the loop G1 at its joints.
+fn spline_loop() -> [[[f64; 2]; 4]; 4] {
+    [
+        [[18.0, 4.0], [18.0, 3.0], [19.0, 2.0], [20.0, 2.0]],
+        [[20.0, 2.0], [21.0, 2.0], [22.0, 3.0], [22.0, 4.0]],
+        [[22.0, 4.0], [22.0, 5.0], [21.0, 6.0], [20.0, 6.0]],
+        [[20.0, 6.0], [19.0, 6.0], [18.0, 5.0], [18.0, 4.0]],
+    ]
+}
+
+/// The prism on [`spline_loop`] from z `z0`, `h` tall.
+fn spline_prism(z0: f64, h: f64) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = |c: [f64; 2]| Point2::new(c[0], c[1]);
+    let segs = spline_loop()
+        .into_iter()
+        .map(|[a, b, c, d]| Segment::cubic(p(a), p(b), p(c), p(d)))
+        .collect();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    scx_make::extrude(
+        &region,
+        &at([0.0, 0.0, z0], UP),
+        scx_make::Span::new(mm(0.0), mm(h)),
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The integral over the spline loop's area of `f(y)`, by Green's theorem: the loop integral
+/// of -G(y) dx with G' = f, each span by Simpson's rule (smooth polynomials), 2000 spans.
+fn over_spline(g: impl Fn(f64) -> f64) -> f64 {
+    spline_loop()
+        .iter()
+        .map(|[a, b, c, d]| {
+            let y = |s: f64| {
+                let t = 1.0 - s;
+                t * t * t * a[1]
+                    + 3.0 * t * t * s * b[1]
+                    + 3.0 * t * s * s * c[1]
+                    + s * s * s * d[1]
+            };
+            let dx = |s: f64| {
+                let t = 1.0 - s;
+                3.0 * (t * t * (b[0] - a[0]) + 2.0 * t * s * (c[0] - b[0]) + s * s * (d[0] - c[0]))
+            };
+            simpson(|s| -g(y(s)) * dx(s), 0.0, 1.0, 2000)
+        })
+        .sum()
+}
+
+/// G(y) = the integral from 0 of the round r 8's depth below the top over y, 8 - sqrt(64 -
+/// (8 - y)^2) (w = 8 - y: the antiderivative of sqrt(64 - w^2) is w sqrt(64 - w^2) / 2 + 32
+/// asin(w / 8)).
+fn round_r8_depth_integral(y: f64) -> f64 {
+    let s = |w: f64| w * (64.0 - w * w).max(0.0).sqrt() / 2.0 + 32.0 * fmath::asin(w / 8.0);
+    8.0 * y + s(8.0 - y) - s(8.0)
+}
+
+/// PF1076, a polynomial NURBS footprint: a hole on [`spline_loop`] 6 deep from z 15 in the
+/// round r 8's band is kept, as a cylinder hole is. One sound solid, the rounded block less
+/// the hole down to the round (its area times 5 less the depth the round takes over it).
+#[test]
+fn a_spline_hole_in_the_band_is_kept() {
+    let body = op(&the_block(), &spline_prism(15.0, 6.0), BooleanOp::Subtract);
+    let (v, faces) = rounded(&body, 8.0).unwrap();
+    let area = over_spline(|y| y);
+    let taken = over_spline(round_r8_depth_integral);
+    println!("spline hole: volume {v:.17}, faces {faces}, area {area}, taken {taken}");
+    assert_near_closed_form(v, rounded_r8() - (5.0 * area - taken));
+}
+
+/// The same loop as a boss 5 tall on the top is not kept yet: the Boolean refuses the
+/// column's walls where they meet the boss's at a span joint (a singular pair of NURBS
+/// faces, tried 12-05), so the blend takes it as it is and refuses it as consumed, as before.
+#[test]
+fn a_spline_boss_in_the_band_takes_the_blend_as_it_is() {
+    let body = op(&the_block(), &spline_prism(20.0, 5.0), BooleanOp::Union);
+    let err = rounded(&body, 8.0).expect_err("refused");
+    assert!(matches!(err, InsertError::Consumed { .. }), "{err:?}");
+}

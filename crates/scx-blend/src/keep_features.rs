@@ -712,25 +712,28 @@ fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Ext
     band.holds(&reach, zone).then(|| boxed.finish()).flatten()
 }
 
-/// The footprint loop `l` of a support of normal `normal` as segments in a frame on the
-/// support (x along the band's edge, z along `normal`), where it is made of lines, circles and
-/// ellipses (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) in the
-/// support's plane and lies whole in `band`; `None` otherwise. A whole ellipse is two arcs (a
-/// [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A NURBS's reach
-/// is its control polygon's (which holds it): a footprint near the band's side may be read as
-/// past it, and then takes the blend as it is.
+/// The footprint loop `l` of a support of normal `normal`, where it lies in the support's
+/// plane and whole in `band` (`None` otherwise), with its segments in a frame on the support
+/// (x along the band's edge, z along `normal`) where every use is a line, a circle, an
+/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]); the
+/// segments are `None` for a footprint with another NURBS (a cut needs none). A whole ellipse
+/// is two arcs (a [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A
+/// NURBS's reach is its control polygon's (which holds it): a footprint near the band's side
+/// may be read as past it, and then takes the blend as it is.
 fn footprint(
     l: scx_brep::Loop<'_>,
     band: &Band,
     normal: Vec3,
     zone: f64,
-) -> Option<(Frame, Vec<Segment>, Extent3d)> {
+) -> Option<(Frame, Option<Vec<Segment>>, Extent3d)> {
     let (at, x_dir) = band.frame_at();
     let frame = Frame::new(at, normal, x_dir)?;
     let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
     let local = |p: Point3| Point2::new((p - at).dot(x), (p - at).dot(y));
     let mut reach = Reach::of(band);
     let mut segs = Vec::new();
+    // every use read as segments (a boss's column needs them; a cut does not)
+    let mut whole = true;
     let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     for u in l.uses() {
         let edge = u.edge();
@@ -820,21 +823,33 @@ fn footprint(
                 if pts.iter().any(|&c| (c - at).dot(normal).abs() > zone) {
                     return None;
                 }
-                let spans = elliptic_spans(n, interval, &local)?;
-                // the use runs along the curve or against it
-                let (&first, &last) = (pts.first()?, pts.last()?);
-                let along = (p - first).length() <= (p - last).length();
-                if along {
-                    segs.extend(spans);
+                let spans = if n.is_rational() {
+                    // the use runs along the curve or against it
+                    let (&first, &last) = (pts.first()?, pts.last()?);
+                    let along = (p - first).length() <= (p - last).length();
+                    elliptic_spans(n, interval, &local).map(|spans| {
+                        if along {
+                            spans
+                        } else {
+                            spans.into_iter().rev().map(reversed_ellipse).collect()
+                        }
+                    })
                 } else {
-                    segs.extend(spans.into_iter().rev().map(reversed_ellipse));
+                    // a polynomial NURBS: a cut is kept by its reach alone; a boss's column
+                    // is not made from one, the Boolean refusing the column's walls where
+                    // they meet the boss's at a span joint (PF1076)
+                    None
+                };
+                match spans {
+                    Some(spans) => segs.extend(spans),
+                    None => whole = false,
                 }
             }
             _ => return None,
         }
     }
     band.holds(&reach, zone)
-        .then(|| boxed.finish().map(|b| (frame, segs, b)))
+        .then(|| boxed.finish().map(|b| (frame, whole.then_some(segs), b)))
         .flatten()
 }
 
@@ -969,6 +984,10 @@ fn reversed_ellipse(s: Segment) -> Segment {
     }
 }
 
+/// A footprint on a plane: its support's normal, its frame and its segments where every
+/// edge is one ([`footprint`]).
+type Planar = (Vec3, Frame, Option<Vec<Segment>>);
+
 /// The feature whose footprint is the loop of rim edges `rim` on `support`: its faces, cut
 /// off from the rest of the body by the rim, and a boss's column; `None` where the rim is not
 /// all of one bend, the faces reach the support or an asked edge, a boss stands on a curved
@@ -979,7 +998,7 @@ fn feature(
     support: FaceId,
     rim: &[scx_brep::EdgeId],
     asked: &BTreeSet<scx_brep::EdgeId>,
-    (planar, footbox): (Option<(Vec3, Frame, Vec<Segment>)>, Extent3d),
+    (planar, footbox): (Option<Planar>, Extent3d),
     size: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
@@ -1047,7 +1066,7 @@ fn feature(
         }));
     }
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
-    let Some((normal, frame, segs)) = planar else {
+    let Some((normal, frame, Some(segs))) = planar else {
         return Ok(None);
     };
     // towards it from the support
@@ -1105,6 +1124,22 @@ fn mirror_y(s: Segment) -> Segment {
             radius,
             sense: sense.reversed(),
         },
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } => Segment::Ellipse {
+            centre: m(centre),
+            major: scx_num::vector2d::Vec2::new(major.x, -major.y),
+            ratio,
+            start: m(start),
+            end: m(end),
+            sense: sense.reversed(),
+        },
+        Segment::Cubic { start, c1, c2, end } => Segment::cubic(m(start), m(c1), m(c2), m(end)),
         other => other,
     }
 }
