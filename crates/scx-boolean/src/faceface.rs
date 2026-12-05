@@ -895,7 +895,8 @@ pub(crate) fn runs_along(
             if 2.0 * circles_apart(a, b) * (1.0 + gamma(2)) <= reach =>
         {
             return circles_run_along(a, [p, q], b, edge, interval, closed, reach, budget, stop)
-                .map(along);
+                .map(along)
+                .map_err(|err| curve_failed(err, e, side));
         }
         (Curve::Nurbs(_), Curve::Nurbs(_)) => false,
         (_, Curve::Nurbs(_)) => true,
@@ -909,7 +910,7 @@ pub(crate) fn runs_along(
         } else {
             curve.proved_along(edge, from, to, within, budget, stop)
         }
-        .or_else(proves_nothing)
+        .map_err(|err| curve_failed(err, e, side))
     };
     let proved =
         |from: [f64; 2], to: [f64; 2], budget: &mut Budget| proved_within(from, to, reach, budget);
@@ -927,7 +928,7 @@ pub(crate) fn runs_along(
     for (x, s) in [p, q].into_iter().zip(&mut feet) {
         *s = match foot_within(edge, interval, x, budget, stop) {
             Ok(at) => at,
-            Err(err) => return proves_nothing(err).map(along),
+            Err(err) => return Err(curve_failed(err, e, side)),
         };
     }
     let [s0, s1] = feet;
@@ -983,7 +984,7 @@ pub(crate) fn runs_along(
     }
     let tm = match curve.invert_within(seam, Some(&t), budget, stop) {
         Ok(inv) => inv.foot().at,
-        Err(err) => return proves_nothing(err).map(along),
+        Err(err) => return Err(curve_failed(err, e, side)),
     };
     if !(t0 < tm && tm < t1) {
         return Ok(RunProof::Unproved);
@@ -1036,13 +1037,15 @@ fn foot_within(
     })
 }
 
-/// What a failed certificate's `err` gives: the budget's and the stop's errors pass on, any
-/// other failure proves nothing.
-fn proves_nothing(err: scx_curve::CurveError) -> Result<bool, BooleanError> {
+/// The Boolean's error for a failed foot, inversion or certificate on `side`'s edge `e`, as
+/// the pin's `curve_piece_runs_along_edge` passes its curve errors on (`?`): the budget's and
+/// the stop's pass on, any other is the edge's NURBS refusal, as [`crate::geom`]'s edge foot
+/// reads the same inversion (PF1223: no longer read as "does not run along").
+pub(crate) fn curve_failed(err: scx_curve::CurveError, e: EdgeId, side: Side) -> BooleanError {
     match err {
-        scx_curve::CurveError::Exhausted(x) => Err(BooleanError::of_budget(x)),
-        scx_curve::CurveError::Stopped => Err(BooleanError::Cancelled),
-        _ => Ok(false),
+        scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(x),
+        scx_curve::CurveError::Stopped => BooleanError::Cancelled,
+        _ => crate::geom::nurbs_at(e, side),
     }
 }
 
@@ -1107,7 +1110,7 @@ fn circles_run_along(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<bool, scx_curve::CurveError> {
     let d = circles_apart(a, b);
     if !d.is_finite() {
         return Ok(false);
@@ -1117,10 +1120,8 @@ fn circles_run_along(
     }
     let mut gap = 0.0_f64;
     for x in [p, q] {
-        match edge.invert_within(x, Some(interval), budget, stop) {
-            Ok(inv) => gap = gap.max(x.distance(edge.point(inv.foot().at))),
-            Err(err) => return proves_nothing(err),
-        }
+        let inv = edge.invert_within(x, Some(interval), budget, stop)?;
+        gap = gap.max(x.distance(edge.point(inv.foot().at)));
     }
     Ok((2.0 * d + 2.0 * gap) * (1.0 + gamma(2)) <= reach)
 }
@@ -3763,6 +3764,11 @@ fn crossing_runs(
                             why: Short::Stopped,
                             ..
                         }) => return Err(BooleanError::Cancelled),
+                        // retry: Owed::ScxRetry (PF1223, kept): a gap search left undecided (budget
+                        // Exhausted, Precision) or not finite reads as an unproved window, and stage 2's
+                        // reading of the crossing stands, as before PF1074. No sampled record here to
+                        // carry the kind: it is recorded once the shared retry sink lands (For/Against
+                        // in docs/88 ops-misc1 slice 2).
                         Err(_) => false,
                     };
                     if proved {

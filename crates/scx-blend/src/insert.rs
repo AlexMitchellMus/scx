@@ -1037,6 +1037,10 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
+    // before anything reads it (row `PF1211`)
+    let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
+    let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
