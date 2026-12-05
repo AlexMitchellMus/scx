@@ -461,7 +461,8 @@ fn a_contact_of_order_two_along_a_line_is_a_valley_refused_as_untraced() {
 #[test]
 fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
     // z = (x - 1/2)^4 on the plane z = 0: they touch along x = 1/2, z = 0, where the
-    // relative form vanishes (the Bernstein coefficients of (x - 1/2)^4 are +-1/16).
+    // relative form vanishes (the Bernstein coefficients of (x - 1/2)^4 are +-1/16). The pin
+    // answers two touches, at the line's ends on the strip's sides (bug:flat-contact-misread).
     let h = 1.0 / 16.0;
     let quartic = bezier_strip(&[0.0, 1.0, 2.0, 3.0, 4.0].map(|i: f64| {
         let z = if i % 2.0 == 0.0 { h } else { -h };
@@ -488,6 +489,55 @@ fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
     // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
+}
+
+#[test]
+fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
+    // z = (x - 1/2)^4 + (y - 1/2)^4 on the plane z = 0: they touch at (1/2, 1/2, 0) alone,
+    // where the relative form vanishes. The pin reads such a point as a touch when it meets
+    // one (`adv_compute_singularity_point`), but its search does not meet this one and it
+    // answers nothing (bug:flat-contact-misread); the touch and a curve of such contacts
+    // (the strip above) are not told apart here, so both are refused.
+    let c = |i: usize| {
+        if i.is_multiple_of(2) {
+            1.0 / 16.0
+        } else {
+            -1.0 / 16.0
+        }
+    };
+    let knots = || {
+        scx_nurbs::KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+            .unwrap()
+    };
+    let points: Vec<[f64; 3]> = (0..5)
+        .flat_map(|i| (0..5).map(move |j| [i as f64 / 4.0, j as f64 / 4.0, c(i) + c(j)]))
+        .collect();
+    let net = scx_nurbs_surface::Net::new(5, 5, points).unwrap();
+    let n = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None).unwrap();
+    let bump = (Surface::Nurbs(Arc::new(n.clone())), n.domain());
+    let plane = bezier_strip(&[
+        [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
+        [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
+    ]);
+    let [e, swapped] = refusals(&bump, &plane);
+    assert!(
+        matches!(
+            e,
+            SsiError::Singular {
+                kind: scx_ssi::SingularKind::DegenerateForm,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let (p, q) = (refused_at(&e), refused_at(&swapped));
+    assert_eq!(arr(p).map(f64::to_bits), arr(q).map(f64::to_bits));
+    // Where the gap is within the coincidence, each of |x - 1/2| and |y - 1/2| is at most
+    // its fourth root.
+    assert!(
+        (p.x - 0.5).abs() <= 1e-2 && (p.y - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9,
+        "{p:?}"
+    );
 }
 
 /// Two walls that leave the same straight side smoothly, `gap` apart across it, in a frame no
