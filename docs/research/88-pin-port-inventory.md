@@ -26422,3 +26422,25 @@ No test removed.
 **Cost.** Nothing is added to a shell that builds. A shell that was refused now reads the plane pairs once per pass, deletes the faces and makes one offset.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## brep port slice 24 as built (2026-12-05): a vertex where four planes met splits with a ridge, and pole nets continue as planes (LO15, `continued_planes`)
+
+In the pin, a pyramid's side moved past its apex is rebuilt by its extended offset: the four sides no longer meet in one point, so the apex becomes two vertices joined by a new edge. A side kept on a net whose pole is at the apex continues as its plane (`local_operation::continued_planes`), because the net cannot be continued across its pole to the new vertex. Before this slice, scx's `replace_faces` refused both pyramids with `GapDoesNotClose`.
+
+**Vertex split** (`scx_local::replace::split`, row `LO15`). It is tried where step 3 finds no one point, before the vertex cap (`PT16c`).
+- Four faces round the vertex, in order, all on planes once replaced. The old edges span a cone there: each face's new plane (oriented as the old face) has the two edges off it on one side, both far ends past the tolerance.
+- Of the two pairs of opposite faces, the split takes the one whose two triple points each stand past the tolerance on the cone side of the face they omit. Exactly one pair must qualify; otherwise the gap goes on to the cap or its refusal.
+- The vertex is kept at one point, a new vertex is made at the other, the two edges of the omitted face move to it, and a straight edge between them goes into the two faces' loops. Every point is three planes' meet in closed form, held on each within the tolerance. Nothing is sampled.
+- A pocket's floor (the body outside the cone) takes the same test: the corners are the cone's, whichever side the body is on.
+
+**Continued planes** (`scx_local::replace::continued`, the pin's `continued_planes`). A kept face on a net, not meeting itself across a seam, with a net pole (a collapsed side, certified by `boundary_collapsed`) at a vertex a replaced face shares, takes the plane `recognize` proves the whole net within the resolution's zone of (the pin's `plane_of_net` as ported). It then moves as a replaced face does.
+
+**Tests**, new in scx-local `tests/replace.rs`, on the square pyramid over [-5, 5]² with its apex at (0, 0, 10), flat and with each side a bilinear net with a pole at the apex:
+- `a_pyramid_side_moved_past_its_apex_splits_the_apex_with_a_ridge` (the pin's gen0091): the side 2x + z = 10 moved ±1 along its normal. Five faces, nine edges, six vertices, Solid. With a = 20 ± √5, the volume is 25a − 500/3 moved out and 5a²/4 − a³/48 moved in (the slice at height z is ((a − 2z)/2)(10 − z)). The ridge's two corners are the planes' meets.
+- `a_net_pyramid_side_given_the_plane_through_its_edges_stays` (the pin's gen0044): the net side given its own plane keeps five faces, eight edges, five vertices and the volume 1000/3.
+
+No test removed.
+
+**Cost.** A replacement whose vertices all meet is unchanged. A refused vertex now reads its four planes once. `continue_planes` runs `recognize` only on a kept net with a pole at a moved vertex.
+
+**Sampled.** None. **Solidcore bugs.** None.
