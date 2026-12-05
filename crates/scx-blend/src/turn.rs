@@ -370,7 +370,7 @@ pub(crate) fn round_mitre(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 
 /// The surface the general intersector reads for a net face (its net, which the face
 /// evaluates as) and its domain.
-fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
+pub(crate) fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
     let bad = CornerError::NotNet { edge: f.edge };
     let Surface::Procedural(p) = &f.surface else {
         return Err(bad);
@@ -383,7 +383,7 @@ fn net_of(f: &BlendFace) -> Result<(Surface, Extent2d), CornerError> {
 }
 
 /// Net `s` continued over box `d`, each line past its end as its end piece's polynomial.
-fn widen(s: &Surface, d: Extent2d) -> Option<Surface> {
+pub(crate) fn widen(s: &Surface, d: Extent2d) -> Option<Surface> {
     let Surface::Nurbs(n) = s else {
         return None;
     };
@@ -402,7 +402,7 @@ fn row(r: &FaceRail) -> Option<f64> {
 /// `u` span past both ends: the mitre's ends, each on two rails and often at a run's end,
 /// are then no corner of both boxes at once, which no survey resolves. The two nets take
 /// different `k`, so their boxes' rims do not cross the mitre at one point either.
-fn beyond(d: &Extent2d, k: f64) -> Option<Extent2d> {
+pub(crate) fn beyond(d: &Extent2d, k: f64) -> Option<Extent2d> {
     let (u, v) = (d.x_interval(), d.y_interval());
     let (du, dv) = (0.125 * k * u.length(), k * v.length());
     Some(Extent2d::from_intervals(

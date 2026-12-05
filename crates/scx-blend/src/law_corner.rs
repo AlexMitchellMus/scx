@@ -33,36 +33,47 @@
 //! station's ball, and the corner is classified the same way before any face is made
 //! ([`net_kind`]). A dip ends each net on its circle, the end row its net was traced to, and
 //! the zone is the corner ball's sphere as for cones (the pin's `build_law_corners` on its
-//! skins' end sections). A peak on a net needs each piece run on past the vertex to the
-//! crossing (the pin's general intersection of its two skins), which is not built yet: the
-//! geometry refuses it before the faces are made.
+//! skins' end sections). A peak on a net ends each piece on the nets' crossing (row
+//! `PF1177`, the pin's general intersection of its two skins and `curve_between`): both nets
+//! are read past the vertex, a middle point of the crossing is found by Newton's steps
+//! between their tangent planes, and the crossing is marched from it out to each foot (the
+//! two nets touch their supports at the feet, so neither a certified trace nor a march from a
+//! foot closes there). The marched crossing is sampled (`Owed::RibTangentEnd`).
 //!
 //! Not the pin's: the pin finds the corners from its skins' C0 knots (`touch_circle`'s
 //! `fillet_curve_corners`, `find_law_corner_pieces`) after skinning the whole round and
 //! splits its faces there; here each piece is its own edge's face from the start, so the
 //! corner is the vertex between them. The zone is the corner ball's sphere, not a rational
-//! patch kept beside it, and the crossing is the closed-form conic, not a general march.
+//! patch kept beside it, and the crossing of two cones is the closed-form conic, not a
+//! general march (a net's is marched, as the pin's).
 //!
 //! One call per law-corner vertex; nothing loops beyond the two faces and the conics found.
 
 // `!(x <= reach)` refuses a NaN too
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Sphere, Surface, pcurve_of};
+use scx_surface::{Closed, Sphere, Surface, SurfaceError, pcurve_of};
 
 use crate::corner::{At, CornerError, CornerFace, SidesFrom, arc, rib_on, short_arc};
 use crate::plan::Plan;
+use crate::rib_march::Miss;
 use crate::turn::face_box;
-use crate::{BlendFace, FaceEnd};
+use crate::{BlendFace, FaceEnd, Rib};
 
 /// How a law corner's two touch circles lie (the pin's `LawCornerKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,9 +215,43 @@ pub(crate) fn solve(
             }))
         }
         Kind::Peak => {
-            let (curve, over) = crossing(all, [a, b], feet, vertex, reach, res)?;
-            for at in [a, b] {
-                rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
+            let (fa, fb) = (face(all, a)?, face(all, b)?);
+            if [fa, fb]
+                .iter()
+                .all(|f| !matches!(f.surface, Surface::Procedural(_)))
+            {
+                let (curve, over) = crossing(all, [a, b], feet, vertex, reach, res)?;
+                for at in [a, b] {
+                    rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
+                }
+                return Ok(None);
+            }
+            // a net's (row `PF1177`): marched, sampled as the pin's
+            let seed = mid(&one) + (mid(&two) - mid(&one)) * 0.5;
+            let x = net_crossing([fa, fb], feet, seed, reach, res, budget, stop)?;
+            let acc = Accuracy::new(Length::from_mm(x.gap)).unwrap_or(Accuracy::ZERO);
+            let sampled = Arc::new(Recorded {
+                acc,
+                basis: Basis::Sampled {
+                    owed: Owed::RibTangentEnd,
+                },
+            });
+            for (at, on_blend) in [a, b].into_iter().zip(x.on) {
+                let f = crate::corner::face_at(all, at)?;
+                if let Some(end) = f.ends.get_mut(at.2) {
+                    *end = FaceEnd::Rounded {
+                        vertex: v,
+                        slot: 0,
+                        rib: Rib {
+                            grown: None,
+                            curve: x.curve.clone(),
+                            over: x.over,
+                            on_blend,
+                            on_face: None,
+                            sampled: Some(Arc::clone(&sampled)),
+                        },
+                    };
+                }
             }
             Ok(None)
         }
@@ -480,4 +525,173 @@ fn crossing(
         }
     }
     best.map(|(_, c, o)| (c, o)).ok_or(CornerError::Shape)
+}
+
+/// The most alternating feet the crossing's middle point takes ([`net_crossing`]).
+const SEED_STEPS: usize = 32;
+
+/// A peak's crossing where either piece is a net: the curve in space and its pcurves on
+/// the two pieces' surfaces (each face's own parameters), and the march's sampled gap.
+struct Crossing {
+    curve: Curve,
+    over: Extent1d,
+    on: [Curve2; 2],
+    gap: f64,
+}
+
+/// The two pieces' crossing at a peak where either is a net (row `PF1177`; the pin's
+/// `global_surface_intersect` of its two skins, then `curve_between` the rails' points).
+/// Both surfaces touch each support along their rails, so at both feet they are tangent to
+/// each other: no certified intersection closes there (the general intersector cannot tell
+/// the feet from a branch point), and the march closes on one tangent end only. The crossing
+/// is therefore marched in two halves, each from a point where the surfaces cross between
+/// the feet (`seed`, put on both by alternating feet) out to one foot, closing on it as a
+/// tangent end ([`crate::rib_march::between`], row `BL7s`), and the halves joined there. Each
+/// surface is read continued a little past its rims and ends ([`crate::turn::beyond`]), as
+/// the turn mitre reads it. The rib is sampled (the caller records it,
+/// [`Owed::RibTangentEnd`](scx_num::cert::Owed::RibTangentEnd)), as the pin's is.
+///
+/// # Errors
+///
+/// [`CornerError::Trace`] where the middle point does not settle on both surfaces or either
+/// half's march declines; [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+fn net_crossing(
+    [fa, fb]: [&BlendFace; 2],
+    [p, q]: [Point3; 2],
+    seed: Point3,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Crossing, CornerError> {
+    use crate::turn::{beyond, net_of, widen};
+    let read = |f: &BlendFace, k: f64| -> Result<(Surface, Extent2d), CornerError> {
+        let not = CornerError::NotNet { edge: f.edge };
+        if matches!(f.surface, Surface::Procedural(_)) {
+            let (s, d) = net_of(f)?;
+            let d = beyond(&d, k).ok_or(not)?;
+            Ok((widen(&s, d).ok_or(not)?, d))
+        } else {
+            let d = face_box(f).and_then(|d| beyond(&d, k));
+            Ok((f.surface.clone(), d.ok_or(CornerError::Shape)?))
+        }
+    };
+    let (sa, da) = read(fa, 0.25)?;
+    let (sb, db) = read(fb, 0.375)?;
+    let pick = |k: usize| if k == 0 { (&sa, &da) } else { (&sb, &db) };
+    let tol = res.approx().mm();
+    let untraced = |at| CornerError::Trace(SsiError::Untraced { at });
+    // a point's foot on surface `k`: its parameters and place
+    let foot =
+        |k: usize, x: Point3, budget: &mut Budget| -> Result<(Point2, Point3), CornerError> {
+            let (s, d) = pick(k);
+            match s.invert(x, None, Some(d), budget, stop) {
+                Ok(i) => {
+                    let uv = i.into_foot().at;
+                    Ok((uv, s.point(uv)))
+                }
+                Err(SurfaceError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => Err(CornerError::Stopped),
+                Err(_) => Err(untraced(x)),
+            }
+        };
+    // the middle: each step to the point nearest the last on both feet's tangent planes
+    // (Newton's step for the crossing), which closes on it quadratically where the
+    // surfaces cross at an angle
+    let normal = |k: usize, uv: Point2| -> Result<Vec3, CornerError> {
+        pick(k)
+            .0
+            .normal(uv, [Approach::Above; 2])
+            .map(Vec3::from)
+            .ok_or(CornerError::Shape)
+    };
+    let mut m = seed;
+    let mut settled = None;
+    for _ in 0..SEED_STEPS {
+        budget.charge(1).map_err(CornerError::Exhausted)?;
+        let (ua, pa) = foot(0, m, budget)?;
+        let (ub, pb) = foot(1, m, budget)?;
+        if (pa - pb).length() <= 0.25 * tol && (pa - m).length() <= 0.25 * tol {
+            settled = Some((m, [ua, ub]));
+            break;
+        }
+        let (na, nb) = (normal(0, ua)?, normal(1, ub)?);
+        // m + a na + b nb on both planes: na.(x - pa) = 0, nb.(x - pb) = 0
+        let (ra, rb) = (na.dot(pa - m), nb.dot(pb - m));
+        let c = na.dot(nb);
+        let det = 1.0 - c * c;
+        if !(det > 1e-12) {
+            return Err(untraced(m));
+        }
+        let a = (ra - c * rb) / det;
+        let b = (rb - c * ra) / det;
+        m = m + na * a + nb * b;
+    }
+    let Some(mid) = settled else {
+        return Err(untraced(m));
+    };
+    let mut halves = Vec::with_capacity(2);
+    for x in [p, q] {
+        let (ua, _) = foot(0, x, budget)?;
+        let (ub, _) = foot(1, x, budget)?;
+        let half = crate::rib_march::between(
+            &sa,
+            &sb,
+            [Some(da), Some(db)],
+            [mid, (x, [ua, ub])],
+            tol,
+            reach,
+            budget,
+            stop,
+        )
+        .map_err(|miss| match miss {
+            Miss::Exhausted(x) => CornerError::Exhausted(x),
+            Miss::Stopped => CornerError::Stopped,
+            Miss::Declined => untraced(x),
+        })?;
+        halves.push(half);
+    }
+    let [one, two]: [crate::rib_march::Marched; 2] =
+        halves.try_into().map_err(|_| untraced(mid.0))?;
+    // from `p` to the middle, then on to `q`
+    let curve = joined3(&one.curve, &two.curve, tol).ok_or_else(|| untraced(mid.0))?;
+    let [a1, b1] = &one.on;
+    let [a2, b2] = &two.on;
+    let on = [
+        joined2(a1, a2, tol).ok_or_else(|| untraced(mid.0))?,
+        joined2(b1, b2, tol).ok_or_else(|| untraced(mid.0))?,
+    ];
+    let scx_num::domain::ParamDomain::Bounded(over) = curve.domain() else {
+        return Err(untraced(mid.0));
+    };
+    Ok(Crossing {
+        curve,
+        over,
+        on,
+        gap: one.gap.max(two.gap),
+    })
+}
+
+/// Marched rib `one` (from a middle point out to its far end) run backward, then `two`
+/// (from the same middle point on): one curve, C0 at the middle.
+fn joined3(one: &Curve, two: &Curve, gap: f64) -> Option<Curve> {
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (one, two) else {
+        return None;
+    };
+    a.reversed()
+        .joined(b, gap)
+        .ok()
+        .map(|c| Curve::Nurbs(Arc::new(c)))
+}
+
+/// [`joined3`] for the pcurves on one surface.
+fn joined2(one: &Curve2, two: &Curve2, gap: f64) -> Option<Curve2> {
+    let (Curve2::Nurbs(a), Curve2::Nurbs(b)) = (one, two) else {
+        return None;
+    };
+    a.reversed()
+        .joined(b, gap)
+        .ok()
+        .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
