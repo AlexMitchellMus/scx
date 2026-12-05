@@ -35362,3 +35362,32 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+
+
+## ops port slice 20 as built (2026-12-05, area-ops3-2): a face refitted, and the sweep rows re-checked
+
+**`surface_cvs::rebuild`: ported** as `scx_local::rebuild_face`. The pin refits a one-face sheet's surface to new degrees on uniform spans. It samples four points per control point each way plus one, fits by least squares through the boundary rows (the columns along u, then the rows along v), and keeps the refit when the kernel's certified bound is within `tol`. scx keeps the sampling, the fit (`scx_nurbs_surface::fit::least_squares_on`) and the certified bound (`NurbsSurface::distance`). Then the face takes the refit through the same splice an edit uses: every side's edge becomes the refit's iso curve, every corner vertex the refit's corner, and planar neighbours follow while the moved edge stays in their plane.
+
+The result is returned as `Rebuilt { done, bound }`. A refit past `tol` is `NetRefusal::PastTolerance { bound, tol }`. Bad degrees, spans or tolerance are `NetRefusal::Rebuild`.
+
+Departures, on purpose:
+- The refit keeps the surface's box instead of mapping it onto `[0, 1]²`. The face's pcurves stay exact, and the face stays on its body rather than becoming a new one-face sheet.
+- A rational surface is refused (`NetUnsupported::Rational`), as the pin refuses it. scx's `NurbsSurface::distance` does take a rational surface, but through the weights' difference, so the bound is far above the true gap: a quarter cylinder's cubic refit is off by about 1e-3 and is bounded by 4.6. A tighter rational bound would let this open up later.
+- A corner the refit leaves inside the zone of its vertex keeps that vertex, so a planar neighbour's other edges stay as they were.
+- The pin's record limits (3 to 4096 control points, the record degree) are not kept. Only the sample cap (`REBUILD_MAX_SAMPLES`) is kept.
+
+**Sweep rows re-checked against the code.**
+- `sweep::sweep_placed` and `sweep::curve_sweep` are ported (`scx_paths::path_sweep::sweep_point_path`). Closed free-form paths, mitred corners and rails were built in local-make slices 23 to 26 (PF921), so their "Left" notes were stale.
+- `sweep::joined` is replaced: scx walks the path span by span and never joins it into one B-spline.
+- Still partial, unchanged: `loft_rails_space` (PF28), `skinned_sheet`, and `loft_to_point_tangent`, whose sections of more than one piece are refused `ApexUndecided`, the same gap as PF1047.
+
+**Tests** (`scx-local/tests/net_edit.rs`). All added:
+- `a_rebuild_to_a_higher_degree_is_the_same_surface`: the bound is rounding, edges and vertices are kept, and the result is clean.
+- `a_rebuild_s_bound_holds_the_refit_and_refuses_past_the_tolerance`: every sampled distance is within the bound, and a tolerance of half the bound is refused with that bound.
+- `a_rational_face_is_not_rebuilt`: a quarter cylinder is refused `Rational`.
+- `a_rebuild_carries_a_planar_neighbour`.
+- `a_rebuild_refuses_what_it_cannot_take`: bad arguments, and a net neighbour (`Neighbour`).
+
+None removed.
+
+Cost: a new entry; the edit paths gain one flag test per side and corner. No corpus case runs it. Sampled: none (the bound is certified). solidcore bugs: none.

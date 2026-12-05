@@ -11,7 +11,8 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{
-    LocalCause, LocalError, NetUnsupported, face_net, move_face_cvs, move_face_net, tied_points,
+    LocalCause, LocalError, LocalRefusal, NetRefusal, NetUnsupported, face_net, move_face_cvs,
+    move_face_net, rebuild_face, tied_points,
 };
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -412,4 +413,172 @@ fn moved_twice_by_halves_is_moved_once() {
         nurbs_of(&twice.body, f).points()
     );
     clean(&twice.body);
+}
+
+/// The largest distance between `a` and `b` at the same parameters, on a 41 by 41 grid of
+/// `[0, 1]²`.
+fn sampled_gap(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> f64 {
+    use scx_nurbs::Approach::Below;
+    let mut most = 0.0_f64;
+    for i in 0..=40_u8 {
+        for j in 0..=40_u8 {
+            let uv = [f64::from(i) / 40.0, f64::from(j) / 40.0];
+            let (p, q) = (
+                a.point(uv, [Below, Below]).unwrap(),
+                b.point(uv, [Below, Below]).unwrap(),
+            );
+            let d = Point3::from_array(p).distance(Point3::from_array(q));
+            most = most.max(d);
+        }
+    }
+    most
+}
+
+/// The bicubic patch on two spans each way over `[0, 10]²`, its inner points waved.
+fn wave() -> NurbsSurface<3> {
+    let mut pts = Vec::new();
+    for i in 0..5_u8 {
+        for j in 0..5_u8 {
+            let z = if (1..4).contains(&i) && (1..4).contains(&j) {
+                if (i + j) % 2 == 0 { 2.0 } else { -2.0 }
+            } else {
+                0.0
+            };
+            pts.push([2.5 * f64::from(i), 2.5 * f64::from(j), z]);
+        }
+    }
+    patch(3, 3, 5, pts)
+}
+
+/// Ported from the pin (`rebuild`'s exact case): a biquadratic patch refitted to bicubic on
+/// one span is the same surface (a degree raise holds it), so the certified bound is
+/// rounding; the face keeps its edges and vertices, and the result is clean.
+#[test]
+fn a_rebuild_to_a_higher_degree_is_the_same_surface() {
+    let b = sheet(bump(0.0, 2.0));
+    let face = nurbs_faces(&b)[0];
+    let r = with_cx(|cx| rebuild_face(&b, face, (3, 3), (1, 1), 1e-9, cx).unwrap());
+    assert!(r.bound <= 1e-9, "{}", r.bound);
+    let s = nurbs_of(&r.done.body, face);
+    assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::U), 3);
+    assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::V), 3);
+    assert_eq!((s.points().nrows(), s.points().ncols()), (4, 4));
+    assert!(sampled_gap(&s, &bump(0.0, 2.0)) <= 1e-9);
+    assert_eq!(r.done.body.edges().count(), b.edges().count());
+    assert_eq!(r.done.body.vertices().count(), b.vertices().count());
+    clean(&r.done.body);
+}
+
+/// A bicubic wave refitted to a coarser biquadratic: the certified bound holds every
+/// sampled distance, and a tolerance below the bound is refused with that bound.
+#[test]
+fn a_rebuild_s_bound_holds_the_refit_and_refuses_past_the_tolerance() {
+    let b = sheet(wave());
+    let face = nurbs_faces(&b)[0];
+    let r = with_cx(|cx| rebuild_face(&b, face, (2, 2), (2, 2), 10.0, cx).unwrap());
+    let s = nurbs_of(&r.done.body, face);
+    let gap = sampled_gap(&s, &wave());
+    assert!(gap > 1e-3, "{gap}");
+    assert!(gap <= r.bound, "{gap} > {}", r.bound);
+    clean(&r.done.body);
+    // the edges are the refit's isos: a corner vertex sits on the refit's corner
+    let corner = s.points().get(0, 0).unwrap();
+    assert!(
+        r.done
+            .body
+            .vertices()
+            .any(|v| near(v.point(), *corner, 0.0))
+    );
+    let tol = r.bound / 2.0;
+    let err = with_cx(|cx| rebuild_face(&b, face, (2, 2), (2, 2), tol, cx).unwrap_err());
+    match err {
+        LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, tol: t })) => {
+            assert_eq!(bound, r.bound);
+            assert_eq!(t, tol);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A rational surface is refused, as the pin refuses it: a quarter cylinder (rational
+/// quadratic across, a line along).
+#[test]
+fn a_rational_face_is_not_rebuilt() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let quarter = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 10.0],
+                [5.0, 5.0, 0.0],
+                [5.0, 5.0, 10.0],
+                [0.0, 5.0, 0.0],
+                [0.0, 5.0, 10.0],
+            ],
+        )
+        .unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let b = sheet(quarter);
+    let face = nurbs_faces(&b)[0];
+    let err = with_cx(|cx| rebuild_face(&b, face, (3, 1), (4, 1), 1e-2, cx).unwrap_err());
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(LocalCause::Net(NetUnsupported::Rational(f))) if f == face
+        ),
+        "{err:?}"
+    );
+}
+
+/// A planar neighbour takes the refit's edge while it stays in its plane, as an edit's; the
+/// corners, refitted within the zone, keep their vertices, so the plane's other edges stay.
+#[test]
+fn a_rebuild_carries_a_planar_neighbour() {
+    let body = joined(&[&sheet(bump(0.0, 2.0)), &plane_sheet(10.0)]);
+    let fa = nurbs_faces(&body)[0];
+    let r = with_cx(|cx| rebuild_face(&body, fa, (3, 2), (2, 1), 1e-9, cx).unwrap());
+    assert_eq!(r.done.body.faces().count(), 2);
+    for (v, w) in body.vertices().zip(r.done.body.vertices()) {
+        assert_eq!(v.point(), w.point());
+    }
+    clean(&r.done.body);
+}
+
+/// Degrees of 0, no spans and a tolerance not finite or negative are refused, as a net face
+/// on its neighbour net face is (the neighbour would not follow).
+#[test]
+fn a_rebuild_refuses_what_it_cannot_take() {
+    let b = sheet(bump(0.0, 2.0));
+    let face = nurbs_faces(&b)[0];
+    for (d, n, tol) in [
+        ((0, 2), (1, 1), 1.0),
+        ((2, 2), (0, 1), 1.0),
+        ((2, 2), (1, 1), f64::NAN),
+        ((2, 2), (1, 1), -1.0),
+        ((2, 2), (4096, 4096), 1.0),
+    ] {
+        let err = with_cx(|cx| rebuild_face(&b, face, d, n, tol, cx).unwrap_err());
+        assert!(
+            matches!(
+                err,
+                LocalError::Refused(LocalRefusal::Net(NetRefusal::Rebuild))
+            ),
+            "{d:?} {n:?} {tol}: {err:?}"
+        );
+    }
+    let (body, fa, _) = two_patches(bump(10.0, 1.0));
+    let err = with_cx(|cx| rebuild_face(&body, fa, (3, 3), (1, 1), 1.0, cx).unwrap_err());
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(LocalCause::Net(NetUnsupported::Neighbour { .. }))
+        ),
+        "{err:?}"
+    );
 }
