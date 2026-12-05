@@ -31359,6 +31359,31 @@ Branch `area-ssi-12`, on `area-ssi-11`. Scorer only (`scx-ssi` `tests/corpus/sco
 **Cost.** None in the kernel. The scorer adds about 260 inversions per side, only for such answers.
 
 Sampled: none new. Solidcore bugs: none.
+
+## ssi port slice 13 as built (12-05): a closed NURBS patch as the fitted field side
+
+Branch `area-ssi-13`, on `area-ssi-12`. Follows slice 11's narrowing. No ledger rows: this is the field path's seam handling, applied to a fitted side.
+
+**Was.** Slice 11 did not fit a patch that closes on itself, such as a NURBS image of a whole cylinder. The field path cuts its field side's chains at seams by the side's period, and a NURBS domain states none. The field side's inverse then jumped a turn across the closing side, and the pcurve with it (41 mm off on a NURBS bicylinder). Such pairs went on to the sides' step and owed `BoundaryCurve`. The pin fits them: a NURBS cylinder is a quadric.
+
+**Built** (`scx-ssi` `general/field.rs` `periods`):
+- The field side's periods are its domain's. For a NURBS field side, which is only ever a fitted form's, the extent's width is read as a period across any parameter where the extent closes on itself (its two sides meet within the bar at 7 points).
+- The seam cuts, the unwrapping beside an overlap, and the pole test then work on the extent's sides, as they do on an analytic side's domain.
+- `algebraic::wraps` now declines only a patch with a side collapsed to a point (a pole). A NURBS pole has no period to read its uv jump against.
+
+**Departure from the pin.** None new. Slice 11's remaining departure is the pole patch: the pin fits it first, and scx does not fit it.
+
+**Answers.** The NURBS bicylinder (`scx-boolean` `nurbs_faces_reach_their_stage`, "bicylinder nurbs both") is now traced against the fitted quadric and owes `FittedForm`, not `BoundaryCurve`. Its branches' bounds to the surfaces are 1.5e-7, against 1.35e-6 from the sides' step, and the volume still closes. Corpus, sampled: 86 of 113, unchanged; certified: unchanged.
+
+**Tests** (`scx-ssi` `general/tests/algebraic.rs`):
+- `a_whole_nurbs_tube_has_its_extent_as_a_period`: the whole turn closes across `u` and has the extent's width as its period. It does not close across `v`, and half a turn does not close.
+- `crossing_nurbs_tubes_are_traced_against_a_fitted_quadric`: `intersect` refuses the two NURBS tubes, and `intersect_sampled` owes `FittedForm`. Every branch's samples lie on both tubes within its bound, below the zone. The image of each pcurve lies within that side's bound, the field side included (read across the seam).
+
+None removed.
+
+**Cost.** None on any pair with an analytic field side, since its domain states its periods. For a fitted NURBS field side: 14 points per parameter, once per trace and once per overlap test.
+
+Sampled: FittedForm (137), no new site. Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.
