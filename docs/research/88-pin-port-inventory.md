@@ -35680,3 +35680,20 @@ sampled: none (the 9 samples remain, now backed by a certified bound). solidcore
 sampled: none. solidcore bugs: none.
 
 **Corpus and cost.** case-cost a4248a0e vs 803749f6: 980 cases, total ratio 0.994, no status change (928 built both sides: booleans 343, blend_replay 270, fillets 315). Two booleans cases built on both sides rose: 012-loft-ribs-joined-to-a-rounded-pad 1.78G to 3.86G (2.17x) and 4092-loft-ribs-rounded-pad-union-panics 1.86G to 3.94G (2.12x). On the branch's test-profile build the case costs 5.16G, and 2.74G with the tie-break off (operand order, as main), so the rise is the order-independent choice: the r1.5 is now the net side in both orders, and its extent passes a knot by 0.0028, which leaves the sliver piece. The sliver's squares keep its 1200:1 shape through the quadtree, so tiling the node to node squares (diagonal within half the tolerance) takes 1024 node squares and 1971 graph squares there. Making the larger box the net side instead refuses w1 and w3. Making the sliver cheap needs anisotropic splitting in `zeros` (split only a square's long side), docs/13 "Sliver pieces traced to node squares".
+
+## offset-finish3 slice 1 as built (12-05): a conic bridged to a straight edge by its exact distance (PF612 part; PF1179 open)
+
+**Was.** A boss whose foot circle passed a block side's plane by 9.9e-6 up to just under the contact tolerance (1e-5) failed the union with `Defect(LooseSpan)`. This was a bug on main. `faceface::bridged` carries an open end of the foot circle, where the top's uv window cut it, to the tangent point the merge holds on the side's top edge. It bounded the gap arc's distance from that straight edge by the chord ends' distance plus the arc's sagitta. Near the tolerance the bound read past the edge's coincidence although the arc itself lies within it.
+
+**Built.** `bridged` now reads a circle or ellipse lying in the plane of the edge's line by its exact distance from that line (`conic_off_line`). In the plane, that distance and the foot along the line are sinusoids of the angle, so their extremes over the gap are at its ends or at a turn inside it (closed forms, nothing sampled). Across the plane the distance is the constant height. The gap is held when that distance is within the edge's coincidence and the feet stay on the segment. Any other placement keeps the chord-plus-sagitta bound.
+
+**Not built (PF1179).** An overhang of exactly 1e-5 reads one ulp past the tolerance: the hit is 1.0000000000003e-5 off the side. It still gives the sliver, and the shell refuses it with `TopologyChanges`. The pin (#22787: `passes_through` reads the dip with `within_contact_tol`) reads it as a touch. scx gets the touch there only if the boolean's coincidence sites read their distances by `within_contact_tol` / `coincidence_reach_3d`, the γ32 rounding past the tolerance. Moving only some of the sites was tried here: `scx_surface::intersect::Event::new`, and `contact.rs`'s `boundary_near` and its past-the-rim drop. Either change alone breaks 9-13 boolean and offset tests at exactly the resolution with new defects (LooseSpan, UndecidedSpan, Piece). So every site has to move together, and that is PF1179 (boolean7).
+
+**Mapping.** No pin function. The pin's `passes_through` unit tests are not portable: scx has no such function, and the shell reaches the rule through the boolean. `faceface::bridged` (scx's own) gains `conic_off_line`.
+
+**Tests** (`scx-boolean tests/boss_over_edge.rs`):
+- `every_overhang_within_the_contact_tolerance_touches` (1e-6, 5e-6, 9.9e-6, 9.999999e-6: 8 faces, no underside). It fails on main from 9.9e-6.
+- `a_boss_over_the_edge_past_the_contact_tolerance_keeps_its_sliver` (1.001e-5).
+- `a_boss_over_the_edge_by_the_contact_tolerance_touches_it` (1e-5, the closed-form volume), ignored as Open (PF1179). `pin_fix_pf44::a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` stays ignored, its text now Open (PF1179).
+
+No tests removed. sampled: none. solidcore bugs: none.
