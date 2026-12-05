@@ -446,7 +446,7 @@ fn crossing_nodes_are_traced_through() {
             let t = match r {
                 Ok(Answer::Traced(t)) => t,
                 Err(SsiError::Unresolved { at, .. })
-                    if core::ptr::eq(a, &ring) && f.0 == "field" =>
+                    if core::ptr::eq(a, &raw const ring) && f.0 == "field" =>
                 {
                     let d = nodes
                         .iter()

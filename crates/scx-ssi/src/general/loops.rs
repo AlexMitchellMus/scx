@@ -167,7 +167,10 @@ pub struct Survey<'s> {
 /// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
 /// charging the budget it is given: whether the pair holds a proved crossing node
 /// ([`Survey::plans_with`]).
-pub(super) type Classify<'c> = &'c mut dyn FnMut(Point3, f64, &mut Budget) -> bool;
+pub(super) type Classify<'c> = &'c mut Judge<'c>;
+
+/// The judge behind a [`Classify`], borrowed again for each pair.
+pub(super) type Judge<'c> = dyn FnMut(Point3, f64, &mut Budget) -> bool + 'c;
 
 /// One pair of pieces, settled: why it holds no loop (or which points a loop must surround)
 /// and the seeds on its edges.
@@ -429,7 +432,7 @@ impl<'s> Survey<'s> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         for &pair in self.found.pairs() {
-            let examined = self.examined(pair, node.as_deref_mut(), budget, stop);
+            let examined = self.examined(&pair, node.as_deref_mut(), budget, stop);
             let plans = match (examined, aside.as_deref_mut()) {
                 (Err(SsiError::Unresolved { .. }), Some(a)) => {
                     a.push(pair);
@@ -516,19 +519,19 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        self.examined(pair, None, budget, stop)
+        self.examined(&pair, None, budget, stop)
     }
 
     /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]).
     fn examined(
         &self,
-        pair: PiecePair,
-        mut node: Option<&mut (dyn FnMut(Point3, f64, &mut Budget) -> bool + '_)>,
+        pair: &PiecePair,
+        mut node: Option<&mut Judge<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
         let mut out = Vec::new();
-        let mut stack = vec![pair];
+        let mut stack = vec![*pair];
         while let Some(p) = stack.pop() {
             budget.charge(1)?;
             stop.check()?;

@@ -192,10 +192,12 @@ fn height_hessian(s: &Surface, uv: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -
     let (g11, g12, g22) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
     // The least stretch of the parameters: a uv step of `reach / least` moves the point by
     // at least `reach` to first order; twice that for the second order over the box.
-    let least = (0.5 * (g11 + g22) - (0.25 * (g11 - g22).powi(2) + g12 * g12).sqrt())
+    let d = g11 - g22;
+    let least = (0.5 * (g11 + g22) - (0.25 * d * d + g12 * g12).sqrt())
         .max(0.0)
         .sqrt();
-    if !(least > 0.0) {
+    // NaN partials give 0 here (`max` drops NaN), so this also refuses them.
+    if least <= 0.0 {
         return None;
     }
     let w = 2.0 * reach / least;
