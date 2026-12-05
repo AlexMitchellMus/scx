@@ -67,6 +67,7 @@ use core::fmt;
 
 use scx_curve::{Circle, Curve, Ellipse};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1317,6 +1318,9 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
 /// `None` where [`edge_segment`] reads nothing and the curve is rational of a degree other
 /// than 2 or has a span that is no ellipse arc, is of degree past 3,
 /// not in a plane parallel to `frame` within `zone`, or its ends past `zone` from `ends`.
+///
+/// A read span by span is the pin's retry after the whole read refused, so it comes back with
+/// [`EdgeRead::retried`] set: the caller notes it on its operation (`Scratch::owe`).
 #[must_use]
 pub fn edge_segments(
     curve: &Curve,
@@ -1324,16 +1328,41 @@ pub fn edge_segments(
     frame: &Frame,
     ends: [Point2; 2],
     zone: f64,
-) -> Option<Vec<Segment>> {
+) -> Option<EdgeRead> {
     if let Some(one) = edge_segment(curve, extent, frame, ends, zone) {
-        return Some(vec![one]);
+        return Some(EdgeRead {
+            segments: vec![one],
+            retried: None,
+        });
     }
-    // Retry (RD3, PF1207): the whole edge read (`edge_segment`) refused, so the edge is read
-    // again span by span: the pin's own fallback chain in `prism::read::read_pieces`
-    // (`proved`, then `free_form`, then `span_by_span` with `each_span`). Named here so the
-    // sampled ledger lists the site; the segments carry no basis to record it on.
-    #[allow(clippy::no_effect_underscore_binding)] // names the kind for the ledger
-    let _retry = scx_num::cert::Owed::PinRetry;
+    // The whole edge read (`edge_segment`) refused, so the edge is read again span by span:
+    // the pin's own fallback chain in `prism::read::read_pieces` (`proved`, then `free_form`,
+    // then `span_by_span` with `each_span`); RD3, PF1207.
+    let segments = span_by_span(curve, extent, frame, ends, zone)?;
+    Some(EdgeRead {
+        segments,
+        retried: Some(Owed::PinRetry),
+    })
+}
+
+/// An edge read by [`edge_segments`]: its segments, and the proof owed where the read was the
+/// pin's retry ([`Owed::PinRetry`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeRead {
+    /// The segments, from the read's first end to its second.
+    pub segments: Vec<Segment>,
+    /// [`Owed::PinRetry`] where the edge was read span by span after the whole read refused.
+    pub retried: Option<Owed>,
+}
+
+/// [`edge_segments`]'s read span by span (the pin's `span_by_span`).
+fn span_by_span(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<Vec<Segment>> {
     if !has_parallel_projection(curve, extent, frame, zone) {
         return None;
     }

@@ -114,3 +114,94 @@ fn a_transform_carries_sampled_never_a_bound() {
         );
     }
 }
+
+/// The retry sink (`Scratch::owe`, `settle`; RA2-1): a note on an edge, vertex or face of the
+/// result records it Sampled owing the retry's proof, an entity owing another proof keeps it,
+/// a note naming no entity is the whole body's, and an operation inside another settles only
+/// its own notes.
+#[test]
+fn a_retry_noted_in_the_scratch_is_settled_on_the_result() {
+    use scx_brep::op::{Scratch, Warning, settle};
+    let b = built();
+    let mut scratch = Scratch::new();
+    // nothing noted: the body is untouched and warns of nothing
+    let mut same = b.clone();
+    let mark = scratch.owed_mark();
+    assert!(settle(&mut same, &mut scratch, mark).is_empty());
+
+    let (sampled, rib) = produced(&b, RIB);
+    let e = sampled
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|&e| e != rib)
+        .unwrap();
+    let v = sampled.vertices().next().unwrap().id();
+    let f = sampled.faces().last().unwrap().id();
+    let mut body = sampled.clone();
+    let outer = scratch.owed_mark();
+    scratch.owe(Owed::PinRetry, Some(Entity::Edge(e)));
+    scratch.owe(Owed::PinRetry, Some(Entity::Edge(rib)));
+    // an operation inside: it settles its own note only, on its own result
+    let inner = scratch.owed_mark();
+    scratch.owe(Owed::ScxRetry, None);
+    let mut inner_body = b.clone();
+    let w = settle(&mut inner_body, &mut scratch, inner);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        matches!(
+            w[0],
+            Warning {
+                entity: Entity::Edge(_),
+                kind: WarningKind::Sampled {
+                    owed: Owed::ScxRetry
+                }
+            }
+        ),
+        "a note naming no entity is the whole body's, on its first edge: {w:?}"
+    );
+    scratch.owe(Owed::ScxRetry, Some(Entity::Vertex(v)));
+    scratch.owe(Owed::ScxRetry, Some(Entity::Face(f)));
+    let w = settle(&mut body, &mut scratch, outer);
+    let owed = |at: Entity| {
+        w.iter()
+            .filter(|w| w.entity == at)
+            .map(|w| w.kind)
+            .collect::<Vec<_>>()
+    };
+    let as_kind = |owed| vec![WarningKind::Sampled { owed }];
+    assert_eq!(owed(Entity::Edge(e)), as_kind(Owed::PinRetry));
+    assert_eq!(
+        owed(Entity::Edge(rib)),
+        as_kind(Owed::RibTrace),
+        "an edge owing a proof keeps it"
+    );
+    assert_eq!(owed(Entity::Vertex(v)), as_kind(Owed::ScxRetry));
+    let face_edges: Vec<EdgeId> = body
+        .face(f)
+        .unwrap()
+        .loops()
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect();
+    assert!(
+        face_edges.iter().any(|&fe| body
+            .edge(fe)
+            .unwrap()
+            .accuracy()
+            .and_then(|r| r.basis.owed())
+            == Some(Owed::ScxRetry)),
+        "a face's note is recorded on one of its edges"
+    );
+    // the record is the body's own: what the warnings say is what a count file reads
+    assert_eq!(
+        body.edge(e).unwrap().accuracy().unwrap().basis,
+        Basis::Sampled {
+            owed: Owed::PinRetry
+        }
+    );
+    assert!(
+        sampled.edge(e).unwrap().accuracy().is_none(),
+        "the input is untouched"
+    );
+    let again = scratch.owed_mark();
+    assert!(scratch.take_owed(again).is_empty(), "every note was taken");
+}
