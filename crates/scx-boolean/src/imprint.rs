@@ -77,6 +77,14 @@ const TIE: f64 = 1e-7;
 /// The fraction of a half-edge its chord runs over, for ties.
 const CHORD: f64 = 1.0 / 64.0;
 
+/// The fraction of a half-edge from its end over which [`next`] reads where two tied
+/// curves part: half, so the chord's length still rises along it (an arc's to its
+/// diameter).
+const REACH: f64 = 0.5;
+
+/// A half-edge's end and its chord from there ([`Build::chord_at`]).
+type Chord = Option<(Point3, Vec3)>;
+
 /// What the imprint built: the draft, and where each operand face went.
 #[derive(Debug, Clone)]
 pub(crate) struct Imprint {
@@ -1746,8 +1754,8 @@ impl Build<'_> {
                     return Ok(None);
                 };
                 let nh = match (normals.get(&at.to), fans.get(&at.to)) {
-                    (Some(&n), _) => next(halves, h, cand, n, zone, &|x, out, d| {
-                        self.chord_at(x, out, d)
+                    (Some(&n), _) => next(halves, h, cand, n, zone, &|x, out, d, within| {
+                        self.chord_at(x, out, d, within)
                     }),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
@@ -1765,17 +1773,18 @@ impl Build<'_> {
         Ok(Some(cycles))
     }
 
-    /// From the end of half-edge `h` (its `from` when `out`, else its `to`) to the point of
-    /// it `d` away, along the half-edge: a chord of one common length for every half-edge at
-    /// a vertex, where [`next`]'s chords decide. `None` where the half-edge is not a curve or
-    /// its chord at [`CHORD`] is shorter than `d`.
-    fn chord_at(&self, h: &Half, out: bool, d: f64) -> Option<Vec3> {
+    /// The end of half-edge `h` (its `from` when `out`, else its `to`), and from it to the
+    /// point of it `d` away, along the half-edge: a chord of one common length for every
+    /// half-edge at a vertex, where [`next`]'s chords decide, searched over the fraction
+    /// `within` of the half-edge ([`CHORD`] or [`REACH`]). `None` where the half-edge is not a
+    /// curve or its chord over `within` is shorter than `d`.
+    fn chord_at(&self, h: &Half, out: bool, d: f64, within: f64) -> Chord {
         let g = self.geometry(h.edge)?;
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             return None;
         };
         let (s0, s1) = (interval.min(), interval.max());
-        let step = interval.length() * CHORD;
+        let step = interval.length() * within;
         // Leaving the low end runs up the parameter, leaving the high end down.
         let low = out == (h.sense == Sense::Forward);
         let (a, b) = if low {
@@ -1802,7 +1811,7 @@ impl Build<'_> {
                 hi = mid;
             }
         }
-        Some(off(hi))
+        Some((p, off(hi)))
     }
 
     fn geometry(&self, e: EdgeId) -> Option<&EdgeGeom> {
@@ -2147,7 +2156,7 @@ fn next(
     cand: &[usize],
     n: Vec3,
     zone: f64,
-    chord_at: &dyn Fn(&Half, bool, f64) -> Option<Vec3>,
+    chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
 ) -> Option<usize> {
     let at = halves.get(h)?;
     let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
@@ -2159,10 +2168,43 @@ fn next(
         .fold(at.back_chord.length(), f64::min);
     // The chords cost a search each: found only where a tie asks for them.
     let back_chord = core::cell::OnceCell::new();
+    let back = || *back_chord.get_or_init(|| chord_at(at, false, d, CHORD));
+    let way_back = || back().map_or(at.back_chord, |(_, c)| c);
+    // Main's reading: each chord from its own end, at `d`.
     let chord_of = |x: &Half| {
-        let back = *back_chord.get_or_init(|| chord_at(at, false, d).unwrap_or(at.back_chord));
-        let out = chord_at(x, true, d).unwrap_or(x.out_chord);
-        clockwise(n, back, out).unwrap_or(TAU)
+        let out = chord_at(x, true, d, CHORD).map_or(x.out_chord, |(_, c)| c);
+        clockwise(n, way_back(), out).unwrap_or(TAU)
+    };
+    // Where two tied curves part by more than the zone, their side is read there
+    // (`PF1114`): at the first of `2d`, `4d`, ... within both curves' reach where the one's
+    // point stands farther than the zone across the other's chord, and has moved across it by
+    // more than the zone since `d`. Each point is the curve's own point at that distance from
+    // its own end, and both are seen from `r`'s end, so the offset between ends the merge put
+    // at one vertex a little apart is kept. Close in, that offset (up to the zone) and the
+    // directions' difference (within their slacks) can disagree, and only where the curves
+    // part is the side theirs: #25023's section leaves the torus's vertex 7.5e-6 off the
+    // seam meridian, tangent to it, turns towards it without crossing and parts on the
+    // offset's side; pf48's notch rim leaves 8.4e-6 off the line it ties with, 1.5e-4 rad off
+    // its direction, crosses it at 0.056 and parts on the direction's side. Curves that
+    // never part within their reach (two parallel lines a merge apart) keep main's reading.
+    // Returns `x`'s point and `r`'s, from `r`'s end.
+    let parted = |x: (&Half, bool), r: (&Half, bool)| -> Option<(Vec3, Vec3)> {
+        let at_s = |s: f64| {
+            let (xe, xc) = chord_at(x.0, x.1, s, REACH)?;
+            let (re, rc) = chord_at(r.0, r.1, s, REACH)?;
+            let xs = (xe + xc) - re;
+            let gap = xs.dot(n.cross(rc.normalized()?.as_vec()));
+            Some((xs, rc, gap))
+        };
+        let (_, _, g0) = at_s(d)?;
+        let mut s = 2.0 * d;
+        while let Some((xs, rs, g)) = at_s(s) {
+            if g.abs() > zone && (g - g0).abs() > zone {
+                return Some((xs, rs));
+            }
+            s *= 2.0;
+        }
+        None
     };
     // A direction with slack has no trustworthy curvature either.
     let back_turn = (at.back_slack == 0.0)
@@ -2188,7 +2230,10 @@ fn next(
             match back_turn.zip(out_turn) {
                 Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
                 Some((b, o)) if !turn_tie(b, o) => TAU,
-                _ => *chord.insert(chord_of(x)),
+                _ => match parted((x, true), (at, false)) {
+                    Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
+                    None => *chord.insert(chord_of(x)),
+                },
             }
         } else {
             tan
@@ -2204,14 +2249,20 @@ fn next(
                 match (out_turn, bo) {
                     (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                     _ => {
-                        let bc = match bc {
-                            Some(v) => v,
-                            None => chord_of(halves.get(bi)?),
-                        };
-                        if let Some((_, _, _, slot, _)) = best.as_mut() {
-                            *slot = Some(bc);
+                        let b = halves.get(bi)?;
+                        if let Some((xs, bs)) = parted((x, true), (b, true)) {
+                            let r = way_back();
+                            clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+                        } else {
+                            let bc = match bc {
+                                Some(v) => v,
+                                None => chord_of(b),
+                            };
+                            if let Some((_, _, _, slot, _)) = best.as_mut() {
+                                *slot = Some(bc);
+                            }
+                            *chord.get_or_insert_with(|| chord_of(x)) < bc
                         }
-                        *chord.get_or_insert_with(|| chord_of(x)) < bc
                     }
                 }
             }

@@ -34929,3 +34929,31 @@ crossing extended supports at once (PF1112). The face-count tests prove that no 
 - the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
 
 The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).
+
+## boolean6 port slice 1 as built (12-05): PF1114, tied curves read where they part
+
+- `imprint::next` orders tied half-edges at a vertex (directions within `TIE` plus their
+  slacks, curvatures tied or untrusted) by chords at one common length `d`. Where the merge put
+  two ends a little apart (up to the zone), the offset between the ends and the difference of
+  the directions can say opposite things close in. Now two tied curves (a candidate against the
+  way back, or two candidates) are read where they part: at the first of `2d`, `4d`, ... within
+  half of each half-edge (`REACH`) where one curve's point stands farther than the zone across
+  the other's chord and has moved across it by more than the zone since `d`. Both points are
+  the curves' own points at that distance from their own ends, seen from the reference curve's
+  end, so the offset is kept. Curves that never part within their reach (two parallel lines a
+  merge apart: boxes_a_hair_apart, zone_apart) keep main's reading, bit for bit (the `d` chords
+  are still searched over `CHORD`).
+- #25023 (torus 1.8/0.6 less an r0.07 notch, d = 1e-5): the section leaves the torus's vertex
+  7.52e-6 off the seam meridian, tangent to it, and turns towards it to 1.8e-7 at 0.03
+  without crossing; at 0.07 it stands 4.7e-5 off, on the offset's side. Builds at the closed
+  form (seam_hair test un-ignored).
+- pf48 (rounded cone notch, scx-make): the notch rim leaves 8.44e-6 off the line it ties with,
+  1.5e-4 rad off its direction, crosses it at about 0.056 and stands 1.28e-5 off at 0.1, on
+  the direction's side. Builds as on main.
+- EC3 `seam 0.00001 boolean` (a flat 1e-5 off a cylinder's seam line) stays Defect(Trace): its
+  tie is between straight edges that never part, where main's reading is kept (an offset
+  reading there builds it but breaks boxes_a_hair_apart and zone_apart).
+- Pin: the pin orders by uv sectors (`vertexuse::compute_uv_sector`); scx's 3D order about the
+  normal is its own design, so this has no pin counterpart and moves no ledger row. Decided up
+  front: the distance is found by one bounded search (at most log2 of the reach over `d`
+  steps), then one reading; no retry. Only ties pay it.
