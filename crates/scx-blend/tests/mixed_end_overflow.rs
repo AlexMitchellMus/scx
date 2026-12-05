@@ -167,13 +167,17 @@ fn tilt_20_seam_over_the_rim_refused_on_the_whole_rim() {
 }
 
 /// Below the bound the round builds, 11 faces (the pin's `tilt_20_below_the_bound_builds`
-/// at 0.25: the pin removes -0.576118851131; scx's volume of the same round is within 1e-7
-/// of it).
+/// at 0.25 and 0.2625: the pin removes -0.576118851131 and -0.635617720312; scx's volume
+/// of the same round is within 1e-7 of each). At 0.2625 the wall's rail crosses the rim
+/// at a shallow angle, within the rim's accuracy of it over most of the overhang: the
+/// leave's window reaches back to the exact crossing (`leave::Leaver::shallow`).
 #[test]
 fn tilt_20_below_the_bound_builds() {
-    let (removed, faces) = rounded(20.0, 0.0, 0.25).unwrap();
-    assert!((removed - -0.576_118_851_131).abs() <= 1e-7, "{removed}");
-    assert_eq!(faces, 11);
+    for (r, want) in [(0.25, -0.576_118_851_131), (0.2625, -0.635_617_720_312)] {
+        let (removed, faces) = rounded(20.0, 0.0, r).unwrap();
+        assert!((removed - want).abs() <= 1e-7, "{r}: {removed}");
+        assert_eq!(faces, 11);
+    }
 }
 
 /// Tilted 40 degrees with the seam turned 125.13 degrees onto the cap's chord side, rounded
@@ -185,4 +189,16 @@ fn tilt_40_rail_continued_across_the_seam_vertex() {
     let (removed, faces) = rounded(40.0, 125.13, 1.5).unwrap();
     assert!((removed - -33.432_507_092_853).abs() <= 1e-7, "{removed}");
     assert_eq!(faces, 10);
+}
+
+/// At the radius the refusal names, 0.262514174, the round builds, 11 faces. The rail on the
+/// wall crosses the rim and back within 0.03 of the overhang's middle, between two of the
+/// run-out's samples: its end is the first crossing, not the second. The pin builds this
+/// radius on the seam turned 170 degrees (`tilt_20_seam_over_the_rim_refused_on_the_whole_rim`:
+/// -0.635686873036 removed, 10 faces, the same round); scx's volume is within 1e-7 of it.
+#[test]
+fn tilt_20_at_the_named_radius_builds() {
+    let (removed, faces) = rounded(20.0, 0.0, 0.262_514_174).unwrap();
+    assert!((removed - -0.635_686_873_036).abs() <= 1e-7, "{removed}");
+    assert_eq!(faces, 11);
 }

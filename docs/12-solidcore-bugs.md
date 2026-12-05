@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
+- [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -50,6 +51,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
+- [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 
 **Wrong intersections, projections and sections**
 
@@ -169,6 +171,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ## Wrong solids
 
+### `edge-sweep-overlaps-its-own-face`
+
+**An edge turned in place over its own face gives a body with two faces lying on each other.**
+
+- Input: a box of side 5 at the origin. The four edges of its bottom face are turned 90° about the z axis through the origin by `non_manifold_rotational_sweep`, with the region B-rep given and no merge.
+- Truth: the edge along x from the origin sweeps the quarter disc of radius 5 about the origin in the plane z = 0. That disc lies inside the bottom face, the square [0, 5]², over its whole area of 25π/4. A valid body cannot hold two faces that cover the same area.
+- solidcore: writes the four swept faces beside the box without cutting them. Each has the area 25π/4, and the pin's test reads them back as faces of a body. Two of them lie over the bottom face.
+- scx: `sweep_selected` refuses with `Boolean(Unsupported(NonManifold))`, because the sector's fin cannot be ordered against the bottom face's at the edge (the two leave in one direction and bend alike). The edges that are not in a plane through the axis are `SweepSolidUnsupported::TurnedEdge`.
+- Evidence: the pin's `solidcore/tests/precise_area_holds_its_accuracy.rs`, `quarter_annuli_hold_every_requested_accuracy`; `crates/scx-make/tests/sweep_selected.rs`, `an_edge_turned_over_its_own_face_is_refused`; research 88, "local-make port slice 22 as built".
+- Seen: current pin.
+
 ### `part-island-under-removed-lump-placed-outside`
 
 **The part of a body that leaves out a lump puts a lump nested inside it in the outside.**
@@ -216,6 +229,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: 312773.035762, short by 0.0277, or 7.0e-4 of what the round adds. The body passes its own check.
 - scx: 312773.063434, within 2e-8 of the truth.
 - Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_pipe_with_a_chord_rounded_branch_shells_inward`; research 88, "PF742 as built".
+- Seen: current pin.
+
+### `equal-radius-round-end-groin`
+
+**A round run on into a round of its own radius meets it in a sharp groin, not the corner ball.**
+
+- Input: a block 36 by 16 by 20 with a notch along y through its bottom (x 0 to 16, 6 high, top corners rounded 2.5); the notch's outline rounded 1 on the front and back faces, then its two straight bottom edges rounded 1 (#22150's `bottom_notch_edges_fillet_at_matching_radius_between_outline_fillets`).
+- Truth: over each outline round's end arc on the bottom face the ball's centre is fixed on that round's axis (its offset collapses there), so the round is that ball, tangent to the straight round and to the outline round. In each of the four unit corner cubes it leaves an eighth of the ball, `pi/6`. Taken by the second rounds: `28 (1 - pi/4) + pi/3` = 7.056048, a closed form.
+- solidcore: 6.483777411997 taken, the closed form of the straight rounds' cylinders run on to the front and back faces and crossing the outline rounds' cylinders, `24 (1 - pi/4) + 4/3`: each corner keeps the two cylinders' common part, `2/3`, with a sharp groin. The body passes its own check; the pin's test asks only that material is taken.
+- scx: the same as solidcore, 6.483777411795 (parity, row PF1094 for the ball).
+- Evidence: `crates/scx-blend/tests/notch_equal_rounds.rs`; research 88, "blend-feet port slice 26 as built".
 - Seen: current pin.
 
 ### `thin-step-shell-cavity-too-big`
@@ -628,8 +652,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: the plane z = 0 as a bilinear patch over [-0.5, 1.5] x [-0.5, 1.5], against (1) the biquartic Bezier patch z = (x - 1/2)^4 + (y - 1/2)^4 over the unit square, and (2) the quartic-by-linear strip z = (x - 1/2)^4, 0 <= y <= 1. Each net's control heights are +-1/16 (the Bernstein coefficients of (x - 1/2)^4).
 - Truth: closed form. (1) touches the plane at (1/2, 1/2, 0) alone; (2) along the segment x = 1/2, z = 0, 0 <= y <= 1. At both the relative curvature form is zero, so neither surface's curvatures tell a touch from a curve of contact.
 - solidcore: `global_surface_intersect_with_partial` at tolerance 5e-6, in either order: (1) no curve and no point; (2) two `Touching` points, at (0.49998, 0, 0) and (0.49998, 1, 0), the line's ends on the strip's sides. Where the pin's trace meets such a point, `adv_compute_singularity_point` (`intersect/adv_surface_intersector.rs`) calls it a tangent point or a coincidence, a curve of one point, whatever the contact beyond it.
-- scx: both refused, `ssi_singular` (`DegenerateForm`) at a point of the contact, in either order (`crates/scx-ssi/tests/survey.rs`, `a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular` and `an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular`).
-- Evidence: research 88, "ssi port slice 5 as built"; the pin run directly on the two pairs.
+- scx: (1) right: one touch at (1/2, 1/2, 0), certified, in either order (the flat valley's box holds every critical point and is shallow; row PF1072; `crates/scx-ssi/tests/survey.rs`, `an_isolated_contact_of_order_four_is_a_touch`). (2) right, sampled: `intersect_sampled` answers the segment as one tangent curve from side to side, owing `TangentTrace`, the same bits in either order; `intersect` refuses it, `ssi_singular` (`DegenerateForm`), as it has no proof of a curve of contacts (`a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled`). The pin's tangent pass cannot trace it for two reasons. Its probe circle (radius 2e-3 model sizes) lies inside the band where the surfaces are within the tolerance (about the fourth root of the tolerance wide), so it sees a coincident patch. And its corrector's damping floor of 1e-12 stalls each solve about 1e-3 off the line, so the march stops halfway along.
+- Evidence: research 88, "ssi port slice 5 as built", "ssi port slice 7 as built" and "ssi port slice 8 as built"; the pin run directly on the two pairs.
 - Seen: current pin.
 
 ### `antiparallel-planes-called-coincident`

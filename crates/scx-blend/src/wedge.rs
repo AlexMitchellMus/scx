@@ -78,6 +78,14 @@ pub(crate) fn unfold(
     let zone = body.resolution().zone().mm();
     let planar = measured.iter().any(|m| m.between_planes);
     let links = chain.links();
+    if let Some(anchor) = planar_anchor(chain, asked, section, &measured, 0.5 * zone) {
+        for m in &mut measured {
+            if m.wedge.is_some() {
+                m.wedge = Some(anchor);
+                m.conflicting = false;
+            }
+        }
+    }
     if chain.is_closed() && !planar {
         narrowest(body, chain, reach(chamfer), &mut measured, budget)?;
     }
@@ -131,6 +139,56 @@ pub(crate) fn unfold(
         }
     }
     Ok(measured)
+}
+
+/// The wedge every link of `chain` is measured at where its links between planes have wedges
+/// that differ past an angle's rounding ([`crate::chain::measure_chain`]'s conflict) but
+/// whose offsets for `asked` all lie within `tol` of the first planar link's (the pin's
+/// `planar_anchor_within_tolerance`, row `NG9`): that first planar link's wedge. Plane-normal
+/// noise from a sketch or a Boolean can part two planar wedges by more than the rounding
+/// while moving the offsets by far less than the body's tolerance; the chain then keeps one
+/// pair of constant offsets (its exact surfaces) rather than each link its own wedge.
+/// `None` where the planar wedges agree within the rounding, where some planar link's
+/// offsets lie farther than `tol` from the first's, or where a planar link's size does not
+/// convert at its wedge.
+fn planar_anchor(
+    chain: &Chain,
+    asked: &Size,
+    section: Section,
+    measured: &[Measured],
+    tol: f64,
+) -> Option<f64> {
+    let mut planes = Vec::new();
+    for (link, m) in chain.links().iter().zip(measured) {
+        let (Ok(reading), Some(w), true) = (m.reading, m.wedge, m.between_planes) else {
+            continue;
+        };
+        let at = asked
+            .at_wedge(link.edge(), reading.faces, w, section)
+            .ok()?;
+        planes.push((w, at.offsets));
+    }
+    anchor_within(&planes, tol)
+}
+
+/// [`planar_anchor`] over the planar links' wedges and their offsets, in chain order.
+fn anchor_within(planes: &[(f64, [f64; 2])], tol: f64) -> Option<f64> {
+    let mut anchor: Option<(f64, [f64; 2])> = None;
+    let mut conflict = false;
+    for &(w, offsets) in planes {
+        match anchor {
+            None => anchor = Some((w, offsets)),
+            Some((a, [a0, a1])) => {
+                // the rounding of an angle measured from two unit vectors, as measure_chain's
+                conflict |= (a - w).abs() > 64.0 * f64::EPSILON / fmath::sin(w);
+                let [o0, o1] = offsets;
+                if !((a0 - o0).abs() <= tol && (a1 - o1).abs() <= tol) {
+                    return None;
+                }
+            }
+        }
+    }
+    anchor.filter(|_| conflict).map(|(w, _)| w)
 }
 
 /// How far a chamfer's sizes reach from its edge between faces at a right angle (the pin's
@@ -552,6 +610,35 @@ fn length(n: Vec3<Ivl>) -> Ivl {
 
 #[cfg(test)]
 mod tests {
+    /// The pin's `planar_wedge_noise_within_tolerance_keeps_the_constant_offset_anchor`
+    /// (row `NG9`): plane-normal noise of 2.5e-11 radians parts two planar wedges past an
+    /// angle's rounding but moves a 0.2 chamfer's offsets by about 5e-12, far within half a
+    /// 1e-5 tolerance, so the chain keeps the first planar wedge; a cut slanted by 0.075 moves
+    /// them past it, and the links keep their own; wedges within the rounding are no conflict.
+    #[test]
+    fn planar_wedge_noise_within_tolerance_keeps_the_constant_offset_anchor() {
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        use crate::size::{Chamfer, Size};
+
+        let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(0.2)));
+        let faces = [FaceId::from_raw(0), FaceId::from_raw(1)];
+        let at = |w: f64| {
+            let got = size.at_wedge(EdgeId::from_raw(0), faces, w, Section::Chord);
+            (w, got.unwrap().offsets)
+        };
+        let right = 0.5 * core::f64::consts::PI;
+        let tol = 0.5e-5;
+        let noisy = [at(right), at(right + 2.5e-11)];
+        assert_eq!(super::anchor_within(&noisy, tol), Some(right));
+        let slanted = [at(right), at(right + 0.075)];
+        assert_eq!(super::anchor_within(&slanted, tol), None);
+        let same = [at(right), at(right)];
+        assert_eq!(super::anchor_within(&same, tol), None);
+    }
+
     use super::unfolded_wedge;
     use scx_num::fmath::{cos, sin};
 

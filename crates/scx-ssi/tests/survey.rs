@@ -17,13 +17,16 @@ use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
-use scx_ssi::general::{CriticalKind, Loops, Plan, Seed, Site, Survey, intersect};
+use scx_ssi::general::{
+    CriticalKind, Loops, Plan, Seed, Site, Survey, intersect, intersect_sampled,
+};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::ssi_truth::{self as truth, Truth};
 
@@ -459,7 +462,7 @@ fn a_contact_of_order_two_along_a_line_is_a_valley_refused_as_untraced() {
 }
 
 #[test]
-fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
+fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled() {
     // z = (x - 1/2)^4 on the plane z = 0: they touch along x = 1/2, z = 0, where the
     // relative form vanishes (the Bernstein coefficients of (x - 1/2)^4 are +-1/16). The pin
     // answers two touches, at the line's ends on the strip's sides (bug:flat-contact-misread).
@@ -489,15 +492,53 @@ fn a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular() {
     // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
+    // Sampled, the tangent pass traces the line from side to side (row PF1072): its probe's
+    // circle is chosen past the band where the surfaces are within the coincidence.
+    let mut ends: Vec<[u64; 3]> = Vec::new();
+    for (a, b) in [(&quartic, &plane), (&plane, &quartic)] {
+        let (got, owed) = intersect_sampled(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(),
+            res(),
+            mm(5e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(owed, Some(Owed::TangentTrace));
+        assert!(got.touches.is_empty(), "{got:?}");
+        let [br] = got.branches.as_slice() else {
+            panic!("{got:?}");
+        };
+        let d = br.curve.domain();
+        let mut ys = Vec::new();
+        for i in 0..=16 {
+            let t = d.min() + (d.max() - d.min()) * f64::from(i) / 16.0;
+            let q = br.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+            assert!((q[0] - 0.5).abs() <= 1e-2 && q[2].abs() <= 1e-9, "{q:?}");
+            ys.push(q[1]);
+        }
+        let (lo, hi) = ys
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &y| {
+                (l.min(y), h.max(y))
+            });
+        assert!(lo <= 1e-6 && hi >= 1.0 - 1e-6, "{ys:?}");
+        ends.push([lo.to_bits(), hi.to_bits(), d.max().to_bits()]);
+    }
+    assert_eq!(ends[0], ends[1]);
 }
 
 #[test]
-fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
+fn an_isolated_contact_of_order_four_is_a_touch() {
     // z = (x - 1/2)^4 + (y - 1/2)^4 on the plane z = 0: they touch at (1/2, 1/2, 0) alone,
-    // where the relative form vanishes. The pin reads such a point as a touch when it meets
-    // one (`adv_compute_singularity_point`), but its search does not meet this one and it
-    // answers nothing (bug:flat-contact-misread); the touch and a curve of such contacts
-    // (the strip above) are not told apart here, so both are refused.
+    // where the relative form vanishes (a flat valley). The box of a touch's reach around it
+    // is shallow and holds every critical point, so it is the touch (row PF1072). The pin
+    // reads such a point as a touch when it meets one, but its search does not meet this one
+    // and it answers nothing (bug:flat-contact-misread).
     let c = |i: usize| {
         if i.is_multiple_of(2) {
             1.0 / 16.0
@@ -519,18 +560,25 @@ fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
         [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
         [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
     ]);
-    let [e, swapped] = refusals(&bump, &plane);
-    assert!(
-        matches!(
-            e,
-            SsiError::Singular {
-                kind: scx_ssi::SingularKind::DegenerateForm,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
-    let (p, q) = (refused_at(&e), refused_at(&swapped));
+    let run = |(a, ae): &(Surface, Extent2d), (b, be): &(Surface, Extent2d)| {
+        intersect(
+            a,
+            ae,
+            b,
+            be,
+            acc(),
+            res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
+            &mut Budget::new(200_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (t, swapped) = (run(&bump, &plane), run(&plane, &bump));
+    assert!(t.branches.is_empty() && t.nodes.is_empty(), "{t:?}");
+    assert_eq!(t.touches.len(), 1, "{t:?}");
+    assert_eq!(swapped.touches.len(), 1, "{swapped:?}");
+    let (p, q) = (t.touches[0].point, swapped.touches[0].point);
     assert_eq!(arr(p).map(f64::to_bits), arr(q).map(f64::to_bits));
     // Where the gap is within the coincidence, each of |x - 1/2| and |y - 1/2| is at most
     // its fourth root.
@@ -538,6 +586,10 @@ fn an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular() {
         (p.x - 0.5).abs() <= 1e-2 && (p.y - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9,
         "{p:?}"
     );
+    for (k, s) in [&bump, &plane].iter().enumerate() {
+        let on = s.0.point(t.touches[0].uv[k]);
+        assert!((on - p).length() <= 1e-9, "uv {k}: {on:?}");
+    }
 }
 
 /// Two walls that leave the same straight side smoothly, `gap` apart across it, in a frame no

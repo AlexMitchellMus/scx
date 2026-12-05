@@ -17,7 +17,7 @@
     dead_code
 )]
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 use scx_brep::Document;
@@ -1877,15 +1877,7 @@ fn a_spindle_torus_spike_is_its_apple_up_to_the_apex() {
     let pin = [[0.0; 3], [137.3, 23.7, 17.9], [0.0, 0.0, 1e4]];
     for (major, minor) in [(1.3, 1.3 + 1e-9), (1.3, 2.0), (0.5, 2.0)] {
         let want = spike_volume(major, minor);
-        // Owed: well past a horn at 1e4 from the origin, the sampled surface health check
-        // reads a crease at the form's quarter knot from the apex's rounding (a finding, not
-        // a refusal), so those run at the pin's first two centres.
-        let centres = if minor - major < 1e-6 {
-            &pin[..]
-        } else {
-            &pin[..2]
-        };
-        for &c in centres {
+        for &c in &pin {
             for outer in [None, Some(true)] {
                 let s = torus_spike(c, major, minor, outer);
                 assert_eq!(s.kind, SolidOrSheet::Solid, "{c:?} {outer:?}");
@@ -3056,4 +3048,617 @@ fn a_slit_off_its_surfaces_seam_lines_waits_for_a_seam() {
         ),
         "{e:?}"
     );
+}
+
+/// The control points of the octagon of radius 5 at height `z`, its first three repeated at
+/// the end, as exporters write a closed uniform cubic.
+fn wrapped_octagon(z: f64) -> Vec<V> {
+    let octagon: Vec<V> = (0..8)
+        .map(|k| f64::from(k) * PI / 4.0)
+        .map(|t| [5.0 * fmath::cos(t), 5.0 * fmath::sin(t), z])
+        .collect();
+    octagon
+        .iter()
+        .chain(octagon.iter().take(3))
+        .copied()
+        .collect()
+}
+
+/// The area the closed uniform cubic on `wrapped_octagon` bounds: `1/2 int (x y' - y x') dt`
+/// over its eight spans, each a cubic, so 3-point Gauss-Legendre is exact.
+fn octagon_spline_area() -> f64 {
+    let p = wrapped_octagon(0.0);
+    let gauss = [
+        (-(0.6f64.sqrt()), 5.0 / 9.0),
+        (0.0, 8.0 / 9.0),
+        (0.6f64.sqrt(), 5.0 / 9.0),
+    ];
+    let mut area = 0.0;
+    for i in 0..8 {
+        let q = &p[i..i + 4];
+        for (x, wt) in gauss {
+            let t = 0.5 * (x + 1.0);
+            let s = 1.0 - t;
+            let b = [
+                s * s * s / 6.0,
+                (3.0 * t * t * t - 6.0 * t * t + 4.0) / 6.0,
+                (-3.0 * t * t * t + 3.0 * t * t + 3.0 * t + 1.0) / 6.0,
+                t * t * t / 6.0,
+            ];
+            let d = [
+                -s * s / 2.0,
+                (9.0 * t * t - 12.0 * t) / 6.0,
+                (-9.0 * t * t + 6.0 * t + 3.0) / 6.0,
+                t * t / 2.0,
+            ];
+            let at = |c: usize, w: &[f64; 4]| (0..4).map(|j| w[j] * q[j][c]).sum::<f64>();
+            area += 0.5 * wt * 0.5 * (at(0, &b) * at(1, &d) - at(1, &b) * at(0, &d));
+        }
+    }
+    area
+}
+
+/// A closed uniform cubic on `wrapped_octagon(z)` (unclamped knots 0..14, as written) and the
+/// edge round it from its domain's start, `(P0 + 4 P1 + P2) / 6`.
+fn octagon_edge(w: &mut W, z: f64) -> u64 {
+    let knots = (0..15)
+        .map(|k| real(f64::from(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ones = vec!["1"; 15].join(",");
+    let pts: Vec<u64> = wrapped_octagon(z).iter().map(|p| w.pt(*p)).collect();
+    let k = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({ones}),({knots}),.UNSPECIFIED.)",
+        list(&pts)
+    ));
+    let o = wrapped_octagon(z);
+    let v = w.vertex([
+        (o[0][0] + 4.0 * o[1][0] + o[2][0]) / 6.0,
+        (o[0][1] + 4.0 * o[1][1] + o[2][1]) / 6.0,
+        z,
+    ]);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+}
+
+/// The ruled spline between `rows` of `wrapped_octagon`'s control points, closed in v.
+fn octagon_ruled(w: &mut W, rows: [Vec<V>; 2]) -> u64 {
+    let knots = (0..15)
+        .map(|k| real(f64::from(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ones = vec!["1"; 15].join(",");
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let pts: Vec<u64> = r.iter().map(|p| w.pt(*p)).collect();
+            format!("({})", list(&pts))
+        })
+        .collect();
+    w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,3,({}),.RULED_SURF.,.F.,.T.,.F.,(2,2),({ones}),(0.,1.),({knots}),.UNSPECIFIED.)",
+        rows.join(",")
+    ))
+}
+
+/// Pin `a_spline_closed_in_v_without_a_seam_gets_one`: a prism over a closed periodic cubic
+/// (an octagon's uniform B-spline, written unclamped with `v_closed` .T.) from z = 0 to 4,
+/// its side a ruled spline closed in v bounded by the two closed curves without a seam edge,
+/// closed by two planar caps. Built, with no findings: the side gets its seam, and the
+/// volume is the curve's area (Green, exact Gauss) times 4.
+#[test]
+fn a_spline_closed_in_v_without_a_seam_is_the_prism() {
+    let mut w = W::default();
+    let (bottom, top) = (octagon_edge(&mut w, 0.0), octagon_edge(&mut w, 4.0));
+    let surface = octagon_ruled(&mut w, [wrapped_octagon(0.0), wrapped_octagon(4.0)]);
+    // The side's normal points in: same_sense .F.; outward, the bottom curve runs
+    // counter-clockwise about +z, the top clockwise.
+    let (x, y) = (w.oe(bottom, true), w.oe(top, false));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let side = w.face(&[bx, by], surface, false);
+    let plane_b = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(bottom, false);
+    let bx = w.bound(&[x], true, true);
+    let cap_b = w.face(&[bx], plane_b, false);
+    let plane_t = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(top, true);
+    let bx = w.bound(&[x], true, true);
+    let cap_t = w.face(&[bx], plane_t, true);
+    let shell = closed_shell(&mut w, &[side, cap_b, cap_t]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('prism',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s)[2..], [3, 3, 2]);
+    let want = 4.0 * octagon_spline_area();
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// Pin `a_spline_cone_closed_in_v_gets_a_seam_to_its_apex`: a cone as a B-spline surface
+/// closed in v whose first u row collapses to its apex, bounded by its base curve alone and a
+/// planar cap. Built, with no findings: the surface is taken with u and v exchanged so its
+/// apex is a pole in v, a seam runs from the base curve's vertex to a new vertex at the apex,
+/// and the volume is a third of the base's area times the height 4.
+#[test]
+fn a_spline_cone_closed_in_v_is_the_cone_to_its_apex() {
+    let mut w = W::default();
+    let edge = octagon_edge(&mut w, 0.0);
+    let apex = vec![[0.0, 0.0, 4.0]; 11];
+    let surface = octagon_ruled(&mut w, [apex, wrapped_octagon(0.0)]);
+    let x = w.oe(edge, true);
+    let bx = w.bound(&[x], true, true);
+    let side = w.face(&[bx], surface, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(edge, false);
+    let bx = w.bound(&[x], true, true);
+    let cap = w.face(&[bx], plane, false);
+    let shell = closed_shell(&mut w, &[side, cap]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cone',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    // The base curve, the seam and the apex's collapsed edge (the pin keeps no edge there).
+    assert_eq!(counts(&s)[2..], [2, 3, 2]);
+    let want = 4.0 * octagon_spline_area() / 3.0;
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// A closed uniform cubic on `wrapped_octagon(z)` and the edge round it from the point at
+/// knot `3 + k`, `(P_k + 4 P_{k+1} + P_{k+2}) / 6`: off the curve's domain start for `k > 0`.
+fn octagon_edge_from(w: &mut W, z: f64, k: usize) -> u64 {
+    let knots = (0..15)
+        .map(|k| real(f64::from(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ones = vec!["1"; 15].join(",");
+    let pts: Vec<u64> = wrapped_octagon(z).iter().map(|p| w.pt(*p)).collect();
+    let c = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({ones}),({knots}),.UNSPECIFIED.)",
+        list(&pts)
+    ));
+    let o = wrapped_octagon(z);
+    let v = w.vertex([
+        (o[k][0] + 4.0 * o[k + 1][0] + o[k + 2][0]) / 6.0,
+        (o[k][1] + 4.0 * o[k + 1][1] + o[k + 2][1]) / 6.0,
+        z,
+    ]);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))
+}
+
+/// The closed uniform cubic on `wrapped_octagon(z)`, as written.
+fn octagon_curve(w: &mut W, z: f64) -> u64 {
+    let knots = (0..15)
+        .map(|k| real(f64::from(k)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ones = vec!["1"; 15].join(",");
+    let pts: Vec<u64> = wrapped_octagon(z).iter().map(|p| w.pt(*p)).collect();
+    w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.T.,.F.,({ones}),({knots}),.UNSPECIFIED.)",
+        list(&pts)
+    ))
+}
+
+/// The point of `octagon_curve(z)` at knot `3 + k`: `(P_k + 4 P_{k+1} + P_{k+2}) / 6`.
+fn octagon_knot_point(z: f64, k: usize) -> V {
+    let o = wrapped_octagon(z);
+    [
+        (o[k][0] + 4.0 * o[k + 1][0] + o[k + 2][0]) / 6.0,
+        (o[k][1] + 4.0 * o[k + 1][1] + o[k + 2][1]) / 6.0,
+        z,
+    ]
+}
+
+/// The prism of `a_spline_closed_in_v_without_a_seam_is_the_prism` from z = 0 to 4, each rim
+/// the loop `rim(w, z)` gives (its edges the curve's way, counter-clockwise about +z), in a
+/// file of `uncertainty`.
+fn octagon_prism(rim: impl Fn(&mut W, f64) -> Vec<u64>, uncertainty: f64) -> Built {
+    let mut w = W::default();
+    let (bottom, top) = (rim(&mut w, 0.0), rim(&mut w, 4.0));
+    let surface = octagon_ruled(&mut w, [wrapped_octagon(0.0), wrapped_octagon(4.0)]);
+    let ring = |w: &mut W, edges: &[u64], forward: bool| -> Vec<u64> {
+        let mut uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, forward)).collect();
+        if !forward {
+            uses.reverse();
+        }
+        uses
+    };
+    let (x, y) = (ring(&mut w, &bottom, true), ring(&mut w, &top, false));
+    let (bx, by) = (w.bound(&x, true, true), w.bound(&y, false, true));
+    let side = w.face(&[bx, by], surface, false);
+    let plane_b = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = ring(&mut w, &bottom, false);
+    let bx = w.bound(&x, true, true);
+    let cap_b = w.face(&[bx], plane_b, false);
+    let plane_t = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = ring(&mut w, &top, true);
+    let bx = w.bound(&x, true, true);
+    let cap_t = w.face(&[bx], plane_t, true);
+    let shell = closed_shell(&mut w, &[side, cap_b, cap_t]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('prism',#{shell})"));
+    built(&w.file_in(&[solid], uncertainty, false))
+}
+
+/// Pin `a_closed_edge_whose_vertex_is_off_its_closed_splines_seam_starts_there`: each rim is
+/// one closed edge on the closed spline, its one vertex half way round the curve (at knot 7 of
+/// the domain 3..11), not at the curve's closing point. The edge is the whole curve started
+/// at its vertex (the curve restarted there, the same points), so the prism is built with no
+/// findings and nothing raised, and its volume is the curve's area (Green, exact Gauss) times
+/// 4. Before, the edge ran from the curve's closing point, its vertex 5 mm off both ends, and
+/// the shell's volume sign was undecided.
+#[test]
+fn a_closed_edge_whose_vertex_is_off_its_closed_splines_seam_starts_there() {
+    let want = 4.0 * octagon_spline_area();
+    for k in [0, 4] {
+        let s = octagon_prism(
+            |w, z| {
+                let c = octagon_curve(w, z);
+                let v = w.vertex(octagon_knot_point(z, k));
+                vec![w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)"))]
+            },
+            1e-7,
+        );
+        assert!(s.raised.is_empty(), "{:?}", s.raised);
+        assert!(
+            (vol(&s) - want).abs() <= 1e-9 * want,
+            "{k}: {} vs {want}",
+            vol(&s)
+        );
+        // At the closing point the side's seam meets the rims at their vertices; half way
+        // round, it runs on the surface's form start line and cuts each rim there.
+        let want_counts = if k == 0 { [3, 3, 2] } else { [3, 5, 4] };
+        assert_eq!(counts(&s)[2..], want_counts, "{k}");
+    }
+}
+
+/// Pin `an_edge_to_a_vertex_a_hair_off_a_closed_splines_seam_ends_at_the_seam`: each rim is two
+/// edges on the closed spline, between a vertex half way round and one 5 µm off the curve's
+/// closing point, within the file's 1e-3 mm. The edge to that vertex runs to the curve's end
+/// and the next from its start, not refused as crossing the closing point: the prism is
+/// built with no findings, and its volume is the curve's area times 4.
+#[test]
+fn an_edge_to_a_vertex_a_hair_off_a_closed_splines_seam_ends_at_the_seam() {
+    let want = 4.0 * octagon_spline_area();
+    let s = octagon_prism(
+        |w, z| {
+            let c = octagon_curve(w, z);
+            let start = octagon_knot_point(z, 0);
+            let mid = w.vertex(octagon_knot_point(z, 4));
+            let off = w.vertex([start[0] + 5e-6, start[1], z]);
+            vec![
+                w.add(format!("EDGE_CURVE('',#{mid},#{off},#{c},.T.)")),
+                w.add(format!("EDGE_CURVE('',#{off},#{mid},#{c},.T.)")),
+            ]
+        },
+        1e-3,
+    );
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// Pin `a_closed_spline_whose_ends_meet_within_the_tolerance_restarts_at_its_vertex`'s open
+/// edge: each rim is two edges on the closed spline between vertices at knots 5 and 9 (a
+/// quarter and three quarters round), the edge from 9 to 5 the curve's way running across the
+/// curve's closing point. That edge is the curve restarted at its start, from 9 round to 5,
+/// not the piece from 5 to 9 (the other edge's) turned: the prism is built with no findings,
+/// nothing turned, and the curve's volume.
+#[test]
+fn an_edge_across_a_closed_splines_closing_point_restarts_the_curve_at_its_start() {
+    let want = 4.0 * octagon_spline_area();
+    let s = octagon_prism(
+        |w, z| {
+            let c = octagon_curve(w, z);
+            let a = w.vertex(octagon_knot_point(z, 2));
+            let b = w.vertex(octagon_knot_point(z, 6));
+            vec![
+                w.add(format!("EDGE_CURVE('',#{a},#{b},#{c},.T.)")),
+                w.add(format!("EDGE_CURVE('',#{b},#{a},#{c},.T.)")),
+            ]
+        },
+        1e-7,
+    );
+    assert!(
+        !s.notes.iter().any(|n| matches!(n, Note::TurnedEdge { .. })),
+        "{:?}",
+        s.notes
+    );
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// Pin `a_wavy_spline_prism_with_its_seam_gets_no_other`: a prism whose side is a B-spline
+/// surface closed round u (its first and last control columns the same), extruded from a
+/// closed quintic on 121 points of a wavy outline (radius 5 ± 2 mm, thirty waves round), as a
+/// fit-point spline is written; the side's loop has its seam, a line at the knots' start used
+/// both ways, in a file of 0.01 mm. The pin counted a turn the loop does not make (its
+/// parameters found from the last point's alone settled on another wave) and refused the
+/// side. Built with no findings and no seam added: three faces, three edges, two vertices, and
+/// the volume the cap's area times 5 (the cap's own area, by the mass integrals).
+#[test]
+fn a_wavy_spline_prism_with_its_seam_gets_no_other() {
+    let n: u32 = 121;
+    let outline: Vec<V> = (0..n)
+        .map(|k| {
+            // The last point is the first, exactly.
+            let t = TAU * f64::from(k % (n - 1)) / f64::from(n - 1);
+            let r = 5.0 + 2.0 * fmath::sin(30.0 * t);
+            [r * fmath::cos(t), r * fmath::sin(t), 0.0]
+        })
+        .collect();
+    // Clamped quintic knots: 0 and 1 six times, evenly between.
+    let mults: Vec<&str> = (0..n - 4)
+        .map(|k| if k == 0 || k == n - 5 { "6" } else { "1" })
+        .collect();
+    let knots: Vec<String> = (0..n - 4)
+        .map(|k| real(f64::from(k) / f64::from(n - 5)))
+        .collect();
+    let (mults, knots) = (mults.join(","), knots.join(","));
+    let at = |p: V, z: f64| [p[0], p[1], z];
+    let mut w = W::default();
+    let curve = |w: &mut W, z: f64| {
+        let pts: Vec<u64> = outline.iter().map(|p| w.pt(at(*p, z))).collect();
+        w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',5,({}),.UNSPECIFIED.,.T.,.F.,({mults}),({knots}),.UNSPECIFIED.)",
+            list(&pts)
+        ))
+    };
+    let (v0, v1) = (w.vertex(at(outline[0], 0.0)), w.vertex(at(outline[0], 5.0)));
+    let (kb, kt) = (curve(&mut w, 0.0), curve(&mut w, 5.0));
+    let bottom = w.add(format!("EDGE_CURVE('',#{v0},#{v0},#{kb},.T.)"));
+    let top = w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{kt},.T.)"));
+    let seam = w.line_edge((v0, at(outline[0], 0.0)), (v1, at(outline[0], 5.0)), true);
+    let rows: Vec<String> = outline
+        .iter()
+        .map(|p| {
+            let (a, b) = (w.pt(at(*p, 0.0)), w.pt(at(*p, 5.0)));
+            format!("(#{a},#{b})")
+        })
+        .collect();
+    let surface = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',5,1,({}),.UNSPECIFIED.,.T.,.F.,.F.,({mults}),(2,2),({knots}),(0.,5.),.UNSPECIFIED.)",
+        rows.join(",")
+    ));
+    // Along the outline (counter-clockwise about +z) and up: the side's normal points out. Its
+    // loop runs round the bottom, up the seam, back round the top and down the seam.
+    let uses = [
+        w.oe(bottom, true),
+        w.oe(seam, true),
+        w.oe(top, false),
+        w.oe(seam, false),
+    ];
+    let bx = w.bound(&uses, true, true);
+    let side = w.face(&[bx], surface, true);
+    let plane_b = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(bottom, false);
+    let bx = w.bound(&[x], true, true);
+    let cap_b = w.face(&[bx], plane_b, false);
+    let plane_t = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(top, true);
+    let bx = w.bound(&[x], true, true);
+    let cap_t = w.face(&[bx], plane_t, true);
+    let shell = closed_shell(&mut w, &[side, cap_b, cap_t]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('wavy prism',#{shell})"));
+    let s = built(&w.file_in(&[solid], 0.01, false));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+    let flat: Vec<f64> = std::iter::once(0.0)
+        .chain(std::iter::repeat_n(0.0, 5))
+        .chain((1..n - 5).map(|k| f64::from(k) / f64::from(n - 5)))
+        .chain(std::iter::repeat_n(1.0, 6))
+        .collect();
+    let want = 5.0 * spline_area(&flat, &outline, 5);
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// The area a closed plane B-spline of degree `p` on the clamped knots `k` and the points
+/// `pts` (their x and y) bounds: `1/2 int (x y' - y x') dt`, span by span, the integrand a
+/// polynomial of degree `2p - 1`, so Gauss-Legendre of `p` points is exact; the derivative
+/// from the difference curve of degree `p - 1` on the knots less their ends.
+fn spline_area(k: &[f64], pts: &[V], p: usize) -> f64 {
+    let q: Vec<V> = (0..pts.len() - 1)
+        .map(|i| {
+            let d = p as f64 / (k[i + p + 1] - k[i + 1]);
+            sub3(pts[i + 1], pts[i]).map(|x| x * d)
+        })
+        .collect();
+    let kq = &k[1..k.len() - 1];
+    let at = |knots: &[f64], ps: &[V], deg: usize, t: f64| -> V {
+        let mut v = [0.0; 3];
+        for (i, pt) in ps.iter().enumerate() {
+            let b = spline_basis(knots, i, deg, t);
+            for c in 0..3 {
+                v[c] += b * pt[c];
+            }
+        }
+        v
+    };
+    // Gauss-Legendre on [-1, 1]: the roots of P5 and their weights.
+    let r = (5.0 - 2.0 * (10.0f64 / 7.0).sqrt()).sqrt() / 3.0;
+    let s = (5.0 + 2.0 * (10.0f64 / 7.0).sqrt()).sqrt() / 3.0;
+    let wr = (322.0 + 13.0 * 70.0f64.sqrt()) / 900.0;
+    let ws = (322.0 - 13.0 * 70.0f64.sqrt()) / 900.0;
+    let gauss = [(-s, ws), (-r, wr), (0.0, 128.0 / 225.0), (r, wr), (s, ws)];
+    assert!(p <= 5);
+    let mut area = 0.0;
+    for span in k.windows(2).filter(|w| w[1] > w[0]) {
+        let (a, b) = (span[0], span[1]);
+        for (x, wt) in gauss {
+            let t = 0.5 * (a + b) + 0.5 * (b - a) * x;
+            let (c, d) = (at(k, pts, p, t), at(kq, &q, p - 1, t));
+            area += 0.5 * wt * 0.5 * (b - a) * (c[0] * d[1] - c[1] * d[0]);
+        }
+    }
+    area
+}
+
+/// Pin `a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole`:
+/// a tetrahedron A B C D whose face A B D (on y = 0) is a degree 1 spline whose side at v = 1
+/// should be the vertex D, but whose control point over A lies 2e-4 mm off it, in a file of
+/// uncertainty 1e-3 mm. That side is made an exact pole at D (the side's farthest point 2e-4
+/// off it), then the face is recognised as its plane: one `Recognized` note of the pole's
+/// move, built with no findings; the volume is the tetrahedron's, 1000 / 6.
+#[test]
+fn a_spline_face_whose_side_closes_to_its_vertex_within_the_tolerance_reads_with_an_exact_pole() {
+    let (a, bp, c, d) = (
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+    );
+    let mut w = W::default();
+    let (va, vb, vc, vd) = (w.vertex(a), w.vertex(bp), w.vertex(c), w.vertex(d));
+    let edge =
+        |w: &mut W, (vp, p): (u64, V), (vq, q): (u64, V)| w.line_edge((vp, p), (vq, q), true);
+    let ab = edge(&mut w, (va, a), (vb, bp));
+    let ac = edge(&mut w, (va, a), (vc, c));
+    let ad = edge(&mut w, (va, a), (vd, d));
+    let bc = edge(&mut w, (vb, bp), (vc, c));
+    let bd = edge(&mut w, (vb, bp), (vd, d));
+    let cd = edge(&mut w, (vc, c), (vd, d));
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let z0 = w.plane(a, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let x0 = w.plane(a, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let r3 = 1.0 / 3.0_f64.sqrt();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let slope = w.plane(bp, [r3, r3, r3], [-h, h, 0.0]);
+    let (p00, p01, p10, p11) = (w.pt(a), w.pt([2e-4, 0.0, 10.0]), w.pt(bp), w.pt(d));
+    let spline = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{p00},#{p01}),(#{p10},#{p11})),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)"
+    ));
+    let faces = [
+        face(&mut w, &[(ac, true), (bc, false), (ab, false)], z0),
+        face(&mut w, &[(ad, true), (cd, false), (ac, false)], x0),
+        face(&mut w, &[(bc, true), (cd, true), (bd, false)], slope),
+        face(&mut w, &[(ab, true), (bd, true), (ad, false)], spline),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = built(&w.file_in(&[solid], 1e-3, false));
+    // The pole moved the side's off point by 2e-4 onto D; every control point is then on
+    // y = 0, the plane recognised within a rounding.
+    assert!(
+        matches!(s.notes[..], [Note::Recognized { deviation, .. }] if (deviation - 2e-4).abs() < 1e-12),
+        "{:?}",
+        s.notes
+    );
+    assert_eq!(counts(&s)[2..], [4, 6, 4]);
+    let want = 1000.0 / 6.0;
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{} vs {want}",
+        vol(&s)
+    );
+}
+
+/// A square tube of side 10 and height 5, its side one degree-1 spline (u round it, v along
+/// it) whose first and last control columns lie `gap` apart, with a seam and two plane caps,
+/// in a file of accuracy 1e-3: the solid built.
+fn square_spline_tube(gap: f64) -> Built {
+    {
+        let mut w = W::default();
+        let sq = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let vs: Vec<[(u64, V); 4]> = [0.0, 5.0]
+            .iter()
+            .map(|&z| {
+                let mut r = [(0, [0.0; 3]); 4];
+                for (i, [x, y]) in sq.iter().enumerate() {
+                    let p = [*x, *y, z];
+                    r[i] = (w.vertex(p), p);
+                }
+                r
+            })
+            .collect();
+        let rim = |w: &mut W, r: &[(u64, V); 4]| -> Vec<u64> {
+            (0..4)
+                .map(|i| w.line_edge(r[i], r[(i + 1) % 4], true))
+                .collect()
+        };
+        let (bot, top) = (rim(&mut w, &vs[0]), rim(&mut w, &vs[1]));
+        let seam = w.line_edge(vs[0][0], vs[1][0], true);
+        let cols: Vec<String> = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [gap, 0.0],
+        ]
+        .iter()
+        .map(|[x, y]| {
+            let (a, b) = (w.pt([*x, *y, 0.0]), w.pt([*x, *y, 5.0]));
+            format!("(#{a},#{b})")
+        })
+        .collect();
+        let surface = w.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,1,1,1,2),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.)",
+            cols.join(",")
+        ));
+        let mut uses: Vec<u64> = bot.iter().map(|&e| w.oe(e, true)).collect();
+        uses.push(w.oe(seam, true));
+        for &e in top.iter().rev() {
+            uses.push(w.oe(e, false));
+        }
+        uses.push(w.oe(seam, false));
+        let bx = w.bound(&uses, true, true);
+        let side = w.face(&[bx], surface, true);
+        let plane_b = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let u: Vec<u64> = bot.iter().rev().map(|&e| w.oe(e, false)).collect();
+        let bx = w.bound(&u, true, true);
+        let cap_b = w.face(&[bx], plane_b, false);
+        let plane_t = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let u: Vec<u64> = top.iter().map(|&e| w.oe(e, true)).collect();
+        let bx = w.bound(&u, true, true);
+        let cap_t = w.face(&[bx], plane_t, true);
+        let shell = closed_shell(&mut w, &[side, cap_b, cap_t]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
+        try_built(&w.file_in(&[solid], 1e-3, false)).unwrap_or_else(|e| panic!("{gap}: {e:?}"))
+    }
+}
+
+/// A spline side whose first and last control columns meet within the file's accuracy but
+/// not exactly is closed on itself, both columns made their mean (the pin's
+/// `a_spline_surface_whose_ends_meet_within_the_tolerance_is_closed`): it reads as the tube
+/// one closed exactly does, noted as built within half the gap of the file's surface, and the
+/// volume moves by no more than that over the side. The side's corners are creases either
+/// way (a degree-1 net), the one finding both bodies share.
+#[test]
+fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
+    let exact = square_spline_tube(0.0);
+    let near = square_spline_tube(1e-4);
+    assert_eq!(counts(&near), counts(&exact));
+    assert!(
+        !exact
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::Recognized { .. }))
+    );
+    let moved: Vec<f64> = near
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::Recognized { deviation, .. } => Some(*deviation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved, [5e-5]);
+    assert_eq!(near.findings.list, exact.findings.list);
+    // The side's area times the move bounds the volume's change.
+    assert!((vol(&near) - vol(&exact)).abs() <= 200.0 * 5e-5);
+    assert!((vol(&exact) - 500.0).abs() <= 1e-9 * 500.0);
 }

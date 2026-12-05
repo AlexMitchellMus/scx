@@ -90,6 +90,13 @@ pub enum TessRefusal {
         /// The points it would need.
         needed: f64,
     },
+    /// More isoparm lines in one direction of a face than [`crate::MAX_ISOPARMS`].
+    Isoparms {
+        /// The lines asked in `u`.
+        u: usize,
+        /// The lines asked in `v`.
+        v: usize,
+    },
     /// A face id that is not a live face of the body.
     NoFace {
         /// The id.
@@ -290,6 +297,7 @@ impl TessError {
             Self::Refused(TessRefusal::MinAngle { .. }) => "min_angle",
             Self::Refused(TessRefusal::Motion) => "motion",
             Self::Refused(TessRefusal::Preview { .. }) => "preview",
+            Self::Refused(TessRefusal::Isoparms { .. }) => "isoparms",
             Self::Refused(TessRefusal::NotFinite) => "not_finite",
             Self::Refused(TessRefusal::Resolution { .. }) => "resolution",
             Self::Refused(TessRefusal::TooFine { .. }) => "too_fine",
@@ -346,6 +354,13 @@ impl fmt::Display for TessError {
                 f.write_str("the motion is not a rotation and a translation")
             }
             Self::Refused(TessRefusal::NotFinite) => f.write_str("a point is not finite"),
+            Self::Refused(TessRefusal::Isoparms { u, v }) => {
+                write!(
+                    f,
+                    "{u} by {v} isoparm lines, at most {} a direction",
+                    crate::MAX_ISOPARMS
+                )
+            }
             Self::Refused(TessRefusal::Preview { needed, remaining }) => {
                 write!(
                     f,

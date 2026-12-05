@@ -78,7 +78,7 @@ pub use face::{Bound, face};
 pub use face_nurbs::nurbs_sheet;
 pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
-    Station, Stop, frames,
+    Station, Stop, corner_turn, frames, is_smooth_joint, smooth_within,
 };
 pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
@@ -110,7 +110,8 @@ pub use spline_body::{
 };
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
-    Rail, RailFault, RailFit, Rails, Shape, SweepFaces, fractions, placement_at, placements, sweep,
+    Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, placement_at,
+    placement_at_corner, placements, profile_reach, sweep, sweep_path,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

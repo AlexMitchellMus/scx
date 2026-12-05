@@ -96,6 +96,7 @@ mod geom;
 mod handoff;
 mod insert;
 pub mod keep_edge;
+mod keep_features;
 mod law_corner;
 mod law_split;
 mod leave;
@@ -117,6 +118,7 @@ mod seam_pieces;
 mod setback;
 mod size;
 mod split_support;
+mod taken_whole;
 mod tangent_roll;
 mod tight;
 mod too_small;
@@ -131,6 +133,7 @@ pub use carried::{
     CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
 };
 pub use chain::{Chain, Link, sides};
+pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
     SetBack, SetbackError, SetbackWhy, SweptRefusal, TurnChoice, TurnKind, classify, setbacks,
@@ -141,6 +144,7 @@ pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
+pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};
 pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,
@@ -156,9 +160,9 @@ pub use planar_fill::PlanarFillRefusal;
 pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
-    HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
-    ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, open_scale, scaled_options,
-    search_scale, setback_hole,
+    CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,
+    ScaleSearch, ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, SpringWhy, open_scale,
+    scaled_options, search_scale, setback_hole,
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_PIECES, LAW_PLACES, Size, SizeError, law_at_wedge};
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};

@@ -2034,6 +2034,12 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
         return Ok(Err(Kept::Moved));
     }
     if let Some(back) = &t.spline {
+        // A lifted end is read first: the join at the vertex it left moves the loop's uses.
+        if let Some((l, _)) = &t.lifted
+            && let Err(gone) = lift::plan_back(draft, t.face, l)
+        {
+            return Ok(Err(Kept::Lift(gone)));
+        }
         return Ok(spline::plan_back(draft, t.face, back).map(|()| Plan::Spline));
     }
     let read = read_draft(draft, t.face, zone)?;
@@ -2156,7 +2162,32 @@ pub fn turn_back(
         match plan {
             Plan::Spline => {
                 if let Some(back) = &t.spline {
-                    spline::write_back(draft, t, back, *doc)?;
+                    // the face is left unchanged on a refusal
+                    let before = draft.clone();
+                    let done = spline::write_back(draft, t, back, *doc).and_then(|()| {
+                        // A lifted end goes back to the vertex it left, read from the
+                        // records as they were, and the rim's arc is joined again.
+                        let Some((l, _)) = &t.lifted else {
+                            return Ok(());
+                        };
+                        let joint = lift::plan_back(draft, t.face, l)
+                            .map_err(|_| SeamError::SeamShape {
+                                face: t.face,
+                                edge: l.seam(),
+                            })?
+                            .carry(draft, t.face);
+                        joint
+                            .join_running_on(draft)
+                            .map(|_| ())
+                            .map_err(|cause| SeamError::Join {
+                                face: t.face,
+                                cause,
+                            })
+                    });
+                    if let Err(e) = done {
+                        *draft = before;
+                        return Err(e);
+                    }
                 }
             }
             Plan::Plain => write(draft)?,

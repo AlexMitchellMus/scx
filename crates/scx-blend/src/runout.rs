@@ -323,7 +323,7 @@ pub(crate) fn crossing(
         }
         lo = (t, g);
     }
-    let touches = hi.is_none();
+    let mut touches = hi.is_none();
     let t = match hi {
         Some((b, gb)) => {
             if gb == 0.0 {
@@ -334,9 +334,20 @@ pub(crate) fn crossing(
         }
         // row PT10b: a side that falls to a least value inside the scan and rises again is a
         // rail that touches the edge there (the run-out ends tangent to it): the least is the
-        // end, kept as a crossing is, where its point is on the edge to the reach
+        // end, kept as a crossing is, where its point is on the edge to the reach. A least of
+        // the other side is a rail that crosses the edge and back between two samples, nearly
+        // tangent (#2358, a radius just under the one whose rail touches the rim): its end is
+        // the first crossing, from the sample before
         None if (1..SCAN).contains(&near.0) => {
-            least([at(near.0 - 1), at(near.0 + 1)], side, budget)?
+            let (positive, from) = (lo.1 > 0.0, at(near.0 - 1));
+            let m = least([from, at(near.0 + 1)], positive, side, budget)?;
+            match side(m, budget)? {
+                Some(g) if g != 0.0 && (g > 0.0) != positive => {
+                    touches = false;
+                    bisect(positive, [from, m], side, budget)?
+                }
+                _ => m,
+            }
         }
         None => return Err(Missed::NoCrossing),
     };
@@ -429,16 +440,19 @@ fn bisect(
     Ok(0.5 * (a + b))
 }
 
-/// Where `|g|` is least in `[a, b]`, by golden section over [`HALVINGS`] steps (`|g|` falls
-/// then rises there: the scan's least sample is inside it).
+/// Where `g`, on the side `positive` at `a` and `b`, comes least far onto that side in
+/// `[a, b]`, by golden section over [`HALVINGS`] steps (it falls then rises there: the scan's
+/// least sample is inside it). Past the edge, it is where `g` runs farthest onto the other.
 fn least(
     [mut a, mut b]: [f64; 2],
+    positive: bool,
     mut g: impl FnMut(f64, &mut Budget) -> Result<Option<f64>, Missed>,
     budget: &mut Budget,
 ) -> Result<f64, Missed> {
     const R: f64 = 0.618_033_988_749_894_8;
+    let sign = if positive { 1.0 } else { -1.0 };
     let mut size = |t: f64, budget: &mut Budget| -> Result<f64, Missed> {
-        Ok(g(t, budget)?.ok_or(Missed::NoCrossing)?.abs())
+        Ok(sign * g(t, budget)?.ok_or(Missed::NoCrossing)?)
     };
     let (mut c, mut d) = (b - R * (b - a), a + R * (b - a));
     let (mut gc, mut gd) = (size(c, budget)?, size(d, budget)?);
@@ -592,7 +606,8 @@ pub(crate) fn own_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_bre
 /// ahead of it along the edge's way out (row PF541: a rail far off a sharp edge crosses
 /// the end face's surface as far off the vertex, and Insert continues the side edge to it,
 /// `extend_past`). A crossing behind the vertex is on the edge's own side, no continuation
-/// of it, and a straight edge's is its line's: both refused as no crossing, as before.
+/// of it, and a straight edge's is its line's, left to the exact routes: both refused as no
+/// crossing, as before.
 #[allow(clippy::too_many_arguments)]
 fn past_vertex(
     body: &Brep,
@@ -612,8 +627,10 @@ fn past_vertex(
     if off.length() <= reach {
         return Ok(t);
     }
-    // a straight side edge written as a spline runs on as its line: its run-out past the
-    // vertex keeps its route as before (the straight crossing is BL35s Open)
+    // a straight side edge written as a spline (scx's own guard, not the pin's): its faces
+    // continued meet along its line, which the exact route builds where they are planes
+    // written as splines, blended as planes after the run-out (row PF835); the marched
+    // continuation, sampled, is kept for a curved edge, which has no exact route
     if curve.as_line().is_some() {
         return Err(Missed::NoCrossing);
     }

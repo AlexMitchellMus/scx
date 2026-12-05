@@ -12,12 +12,13 @@
 //!   raw derivatives; the zeros are the same where the curve's tangent is not zero.
 //! - **Zeros** ([`Curve::property_zeros`]). The range is cut at the curve's breaks (knots,
 //!   quarter turns: one enclosure each side of a break), and each piece is halved until a
-//!   piece is (a) dropped, its enclosure of `f` not holding 0; (b) monotone, its enclosure of
-//!   `f'` not holding 0: one zero where the ends' signs differ (proved, then halved to
-//!   adjacent floats as [`Zero::At`]) and none where they agree; (c) within the tolerance,
+//!   piece is (a) dropped, its enclosure of `f` not holding 0; (b) within the tolerance,
 //!   its enclosure of `f` inside `[-tol, tol]`: a [`Zero::Along`] stretch (a curve lying in
 //!   a plane, or touching one: a touch within the tolerance is the short stretch where it is
-//!   within); or (d) as narrow as two adjacent floats: a [`Zero::Near`], a zero of `f` not
+//!   within), checked first so that a span in a plane but for rounding, falling by a few
+//!   ulps, is no crossing; (c) monotone, its enclosure of `f'` not holding 0: one zero where
+//!   the ends' signs differ (proved, then halved to adjacent floats as [`Zero::At`]) and
+//!   none where they agree; or (d) as narrow as two adjacent floats: a [`Zero::Near`], a zero of `f` not
 //!   ruled out (a double zero, a touch, or a miss within rounding, where the tolerance is
 //!   below the rounding). A property that never changes sign ([`Property::Along`],
 //!   [`Property::Inflection`]) is searched the same way for the zeros of its slope where its
@@ -247,8 +248,14 @@ pub enum PropertyError {
     /// The range crosses more breaks than a search takes.
     Breaks,
     /// Two directions that must span a plane are parallel
-    /// ([`PointQuery::Directed`](crate::PointQuery::Directed)'s view and direction).
+    /// ([`PointQuery::Directed`](crate::PointQuery::Directed)'s view and direction, or
+    /// [`PointQuery::Pivot`](crate::PointQuery::Pivot)'s point offset from the pivot along
+    /// the axis).
     Parallel,
+    /// An answer seen from an eye may lie on the plane through the eye parallel to the
+    /// picture, where the search cannot tell whether the two rays part (a meeting at
+    /// infinity) or not ([`PairEquations::Sighted`](crate::PairEquations::Sighted)).
+    Horizon,
     /// The search ran out of its budget.
     Exhausted(Exhausted),
     /// The caller stopped the search.
@@ -260,9 +267,11 @@ impl PropertyError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Range { .. } | Self::Tolerance { .. } | Self::Breaks | Self::Parallel => {
-                ErrorKind::Refused
-            }
+            Self::Range { .. }
+            | Self::Tolerance { .. }
+            | Self::Breaks
+            | Self::Parallel
+            | Self::Horizon => ErrorKind::Refused,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -276,6 +285,7 @@ impl PropertyError {
             Self::Tolerance { .. } => "property_tolerance",
             Self::Breaks => "property_breaks",
             Self::Parallel => "property_parallel",
+            Self::Horizon => "property_horizon",
             Self::Exhausted(_) => "property_exhausted",
             Self::Stopped => "property_stopped",
         }
@@ -294,6 +304,10 @@ impl fmt::Display for PropertyError {
             Self::Tolerance { tol } => write!(f, "{tol} is not a positive finite tolerance"),
             Self::Breaks => write!(f, "the range crosses too many breaks of the curve"),
             Self::Parallel => write!(f, "the two directions are parallel: they span no plane"),
+            Self::Horizon => write!(
+                f,
+                "a meeting seen from the eye may lie at infinity: the search cannot tell"
+            ),
             Self::Exhausted(_) => write!(f, "the property search ran out of its budget"),
             Self::Stopped => write!(f, "the property search was stopped"),
         }
@@ -1002,12 +1016,18 @@ impl Search<'_> {
             if !holds_zero(e.f) {
                 continue;
             }
+            let inside = |f: Ivl| -self.tol <= f.lo && f.hi <= self.tol;
             if !holds_zero(e.slope) {
-                self.monotone(lo, hi, a, b, out);
+                // within the tolerance before monotone: a span lying in a plane but for
+                // rounding falls by a few ulps along it, which is no crossing
+                if e.touch.is_none() && inside(e.f) {
+                    out.extend(extent(lo, hi).map(Zero::Along));
+                } else {
+                    self.monotone(lo, hi, a, b, out);
+                }
                 continue;
             }
             let mid = 0.5 * lo + 0.5 * hi;
-            let inside = |f: Ivl| -self.tol <= f.lo && f.hi <= self.tol;
             let within = match e.touch {
                 Some(g) => g.hi <= self.tol * self.tol,
                 None => inside(e.f) || inside(self.centred(&e, lo, mid, hi, a, b)),

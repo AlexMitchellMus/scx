@@ -220,6 +220,76 @@ pub(crate) fn supports(
     }
 }
 
+/// A straight band read once before the pair loop (the pin's `PreparedBand` and
+/// `prepare_straight_band`): its face, line and width, and for a pair that is not parallel
+/// its opposing preparation (`None` where it has none).
+pub(crate) struct Straight {
+    face: FaceId,
+    point: Point3,
+    direction: Vec3,
+    width: f64,
+    opposing: Option<opposing::Prepared>,
+}
+
+/// The band of `c` on its face `rail` as a [`Straight`] (the pin's `prepare_straight_band`):
+/// `None` where it is not a planar band on a line.
+pub(crate) fn straight(
+    body: &Brep,
+    c: &Chamfered<'_>,
+    rail: usize,
+    blended: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Straight>, InsertError> {
+    let Some(b) = band(body, c, rail) else {
+        return Ok(None);
+    };
+    let Some((point, direction)) = line_of(b.curve) else {
+        return Ok(None);
+    };
+    let opposing = opposing::prepare(body, &b, blended, budget, stop)?;
+    Ok(Some(Straight {
+        face: b.face,
+        point,
+        direction,
+        width: b.width,
+        opposing,
+    }))
+}
+
+/// Whether two straight bands can overlap at their widths (the pin's `overlap_candidate`), a
+/// necessary condition read before [`contact`] so a long outline's pairs cost little (#16645):
+/// on one face, parallel lines nearer than the sum of the widths (exactly), or opposing lines
+/// whose bisector reaches a scale under 1 (the pin's `overlap_candidate_prepared`).
+pub(crate) fn overlap_candidate(a: &Straight, b: &Straight) -> bool {
+    if a.face != b.face {
+        return false;
+    }
+    let t = family::vector(a.direction);
+    let across = family::cross(&t, &family::vector(b.direction));
+    if !across.iter().all(|c| c.sign() == 0) {
+        let (Some(oa), Some(ob)) = (a.opposing.as_ref(), b.opposing.as_ref()) else {
+            return false;
+        };
+        return opposing::Bisector::from_prepared(oa, ob).is_some_and(|bisector| {
+            let s = bisector.scale_at(bisector.domain.lo);
+            s.is_finite() && s < 1.0
+        });
+    }
+    // |(pb - pa) x t|^2 < (wa + wb)^2 |t|^2, exactly
+    let d = [
+        X::difference(b.point.x, a.point.x),
+        X::difference(b.point.y, a.point.y),
+        X::difference(b.point.z, a.point.z),
+    ];
+    let numerator = family::cross(&d, &t)
+        .iter()
+        .fold(X::default(), |sum, c| sum.add(&c.mul(c)));
+    let widths = X::of(a.width).add(&X::of(b.width));
+    let length = t.iter().fold(X::default(), |sum, c| sum.add(&c.mul(c)));
+    numerator.sub(&widths.mul(&widths).mul(&length)).sign() < 0
+}
+
 /// The asked edge `edge` (of `ends`) as a neighbour on `shared`: with its straight band
 /// there where `c` is a chamfer with one against a plane (the pin's `corner_band`).
 pub(crate) fn corner_band(
@@ -1568,6 +1638,11 @@ mod opposing {
         pub(super) fn point(&self, u: f64) -> Point3 {
             self.x0 + self.u_dir * u
         }
+
+        /// The scale the bands reach at `u` along it (the pin's `scale_at`).
+        pub(super) fn scale_at(&self, u: f64) -> f64 {
+            self.s0 + self.s_slope * u
+        }
     }
 
     /// `kept` less the closed strip `|(X(u) - origin) . n_c| <= width_c s(u)` of a
@@ -1904,7 +1979,7 @@ mod opposing {
             let bisector = Bisector::from_prepared(&a, &b).unwrap();
             assert!(!bisector.domain.lo_closed);
             assert!(bisector.domain.hi_closed);
-            let s_min = bisector.s0 + bisector.s_slope * bisector.domain.lo;
+            let s_min = bisector.scale_at(bisector.domain.lo);
             assert!(s_min < 1.0, "{s_min}");
         }
     }

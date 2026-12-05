@@ -55,6 +55,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub(crate) mod curved;
 mod quadric_ball;
 mod support_ball;
 mod swept;
@@ -2963,6 +2964,10 @@ pub fn setbacks(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Result<Vec<EdgeSetback>, SetbackError> {
+    // beside a curved face (#2343): its own setbacks, where the corner is in its terms
+    if let Some(c) = curved::curved_setbacks(body, plan, asks, corner, opts)? {
+        return Ok(c.ends.into_iter().map(|e| e.set).collect());
+    }
     let v = corner.vertex();
     let blended = corner.blended();
     let at = body
@@ -3698,8 +3703,15 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
-    // an analytic chamfer and a net that share no support (row `PF528`)
+    // an analytic chamfer and a net: met on the analytic one's surface where their side
+    // rails leave at one point (SolidCraft #19691), else stepped where they share no
+    // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
     if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
+        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+            && (xa - xb).length() <= reach
+        {
+            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
@@ -3709,12 +3721,18 @@ pub(crate) fn mitre(
     {
         return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
-    // a cylinder and a torus on one plane support (row `BL54d`)
+    // a cylinder and a torus on one plane support (row `BL54d`); where their side rails
+    // leave apart, the torus cut by the cylinder's side face ([`crate::turn::exact_turn`])
     if matches!(
         (face_at(all, a)?.exact, face_at(all, b)?.exact),
         (Some(ExactRound::Cylinder(_)), Some(ExactRound::Torus(_)))
             | (Some(ExactRound::Torus(_)), Some(ExactRound::Cylinder(_)))
     ) {
+        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+            && !((xa - xb).length() <= reach)
+        {
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
         return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
@@ -4070,7 +4088,7 @@ pub(crate) fn rail_meets(rail: &FaceRail, k: usize, side: &Surface) -> Option<f6
 
 /// The pin's march of the deeper round `blend` and the side face `side` from `ends[0]` to
 /// `ends[1]` ([`crate::rib_march::between`]); `None` where it finds no cut.
-fn side_march(
+pub(crate) fn side_march(
     blend: &Surface,
     side: &Surface,
     ends: [Point3; 2],

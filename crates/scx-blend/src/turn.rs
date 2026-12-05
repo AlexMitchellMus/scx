@@ -83,17 +83,19 @@ pub(crate) fn closes(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
 /// here: the two rails beside the sharp edge leave their supports at one point, and the two
-/// faces are either both nets ([`net_mitre`], as [`closes`] reads it) or both analytic, one
-/// of them a cone or a plane ([`exact_mitre`], row `PF901`). A net with an analytic
-/// face is [`stepped`]'s where they share none, or share a curved one with their side rails
-/// apart and the net's side face a plane; it has no solve where they leave at one point.
+/// faces are both nets ([`net_mitre`], as [`closes`] reads it), both analytic, one of them
+/// a cone or a plane ([`exact_mitre`], row `PF901`), or a net and an analytic chamfer
+/// ([`net_mitre`] on the analytic one's own surface, SolidCraft #19691: the pin's
+/// `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are). A net with an
+/// analytic face whose side rails leave apart is [`stepped`]'s where they share none, or
+/// share a curved one and the net's side face is a plane.
 pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     sides(body, plan, corner).is_some_and(|s| {
         s.close
             && match s.exact {
                 [None, None] => true,
                 [Some(a), Some(b)] => chamfered([&a, &b]),
-                _ => false,
+                [Some(e), None] | [None, Some(e)] => chamfer(&e),
             }
     })
 }
@@ -235,7 +237,8 @@ const fn chamfer(f: &ExactRound) -> bool {
 /// plane: [`plane_turn`]'s and [`side_face_turn`]'s there), whose rails beside the sharp
 /// edge either leave their supports at one point, as [`closes`] reads it, or leave apart
 /// where one round is a cylinder and the other's side face a plane, which cuts it
-/// ([`exact_side_turn`]).
+/// ([`exact_side_turn`]); or a cylinder and a torus on one plane support whose rails leave
+/// apart, the torus cut by the cylinder's side face, a plane.
 pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -253,7 +256,16 @@ pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     };
     let cut = (matches!(ea, ExactRound::Cylinder(_)) && plane(s.side[1]))
         || (matches!(eb, ExactRound::Cylinder(_)) && plane(s.side[0]));
-    curved && (s.close || cut)
+    // on a plane support, a cylinder and a torus whose rails leave apart, the torus cut by
+    // the cylinder's side face, a plane (the pin's D prism; equal ones meeting at one point
+    // are [`plane_turn`]'s)
+    let flat = s.shared[0] == s.shared[1] && plane(s.shared[0]);
+    let torus_cut = match (ea, eb) {
+        (ExactRound::Cylinder(_), ExactRound::Torus(_)) => plane(s.side[0]),
+        (ExactRound::Torus(_), ExactRound::Cylinder(_)) => plane(s.side[1]),
+        _ => false,
+    };
+    (curved && (s.close || cut)) || (flat && !s.close && torus_cut)
 }
 
 /// The two runs at a sharp-1 turn read beside its sharp edge: each run's analytic form,
@@ -594,27 +606,38 @@ pub(crate) fn net_mitre(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
+    // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
+    // is read on its own surface over its face's box (SolidCraft #19691)
+    let [a, b] = if face(all, a)?.exact.is_some() {
+        [b, a]
+    } else {
+        [a, b]
+    };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sa, da) = net_of(fa)?;
-    let (sb, db) = net_of(fb)?;
     // each face's rails as (shared support, beside the sharp edge)
     let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
         return Err(CornerError::Faces);
     };
-    let end = |r: &FaceRail, k: usize| {
-        r.curve
-            .point(if k == 0 { r.over.min() } else { r.over.max() })
-    };
-    let (xa, xb) = (end(a1, a.2), end(b1, b.2));
+    let [xa, xb] = side_ends(all, [a, b])?;
     let gap = (xa - xb).length();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
     }
     let x = xa + (xb - xa) * 0.5;
     let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
-    let sb = widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?;
+    let (sb, db) = if fb.exact.is_some() {
+        let db = face_box(fb).and_then(|d| beyond(&d, 0.375));
+        (fb.surface.clone(), db.ok_or(CornerError::Shape)?)
+    } else {
+        let (sb, db) = net_of(fb)?;
+        let db = beyond(&db, 0.375).ok_or(CornerError::NotNet { edge: fb.edge })?;
+        (
+            widen(&sb, db).ok_or(CornerError::NotNet { edge: fb.edge })?,
+            db,
+        )
+    };
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
         s: [&sa, &sb],
@@ -654,10 +677,20 @@ pub(crate) fn net_mitre(
             .and_then(|f| f.get_mut(at.1))
             .ok_or(CornerError::Faces)?;
         let edge = f.edge;
+        // an analytic face's rails: their pcurves on it rebuilt over the shorter run
+        let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        trim(body, shared, at.2, ts[0], res, edge)?;
-        trim(body, side, at.2, ts[1], res, edge)?;
+        for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
+            match &exact {
+                Some(surface) => {
+                    trim(body, rail, at.2, in_run(rail, t), res, edge)?;
+                    rail.on_blend = pcurve_of(&rail.curve, surface, rail.over, res)
+                        .map_err(CornerError::Pcurve)?;
+                }
+                None => trim(body, rail, at.2, t, res, edge)?,
+            }
+        }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
                 vertex: v,
@@ -674,6 +707,27 @@ pub(crate) fn net_mitre(
         }
     }
     Ok(())
+}
+
+/// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
+/// (each face's rail not on the support the two share).
+///
+/// # Errors
+///
+/// [`CornerError::Faces`] where a face is missing or the two share no one support.
+pub(crate) fn side_ends(
+    all: &[Vec<BlendFace>],
+    [a, b]: [At; 2],
+) -> Result<[Point3; 2], CornerError> {
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (Some((_, a1)), Some((_, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+        return Err(CornerError::Faces);
+    };
+    let end = |r: &FaceRail, k: usize| {
+        r.curve
+            .point(if k == 0 { r.over.min() } else { r.over.max() })
+    };
+    Ok([end(a1, a.2), end(b1, b.2)])
 }
 
 /// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].
@@ -792,8 +846,12 @@ fn traced_mitre(
     found.ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))
 }
 
-/// The crossing of shared rails `a` and `b`, by alternating feet from `a`'s end nearer
-/// `near`, then along their tangents where that runs out; with the gap left between the last two feet.
+/// The crossing of shared rails `a` and `b` nearest `near`, by alternating feet from
+/// `near`'s, then along their tangents where that runs out; with the gap left between the
+/// last two feet. From the foot of `near` (the side point or the vertex), not from the
+/// rail's end nearer it: a rail run on past the vertex can cross the other a second time
+/// beyond it, as a rim's rail run on across a notch crosses the notch's at both of its ends
+/// (SolidCraft #19691).
 fn crossing(
     a: &FaceRail,
     b: &FaceRail,
@@ -801,12 +859,7 @@ fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point3, f64), CornerError> {
-    let ends = [a.over.min(), a.over.max()].map(|t| a.curve.point(t));
-    let mut p = if (ends[0] - near).length() <= (ends[1] - near).length() {
-        ends[0]
-    } else {
-        ends[1]
-    };
+    let mut p = near;
     let mut gap = f64::INFINITY;
     for _ in 0..64 {
         let (ta, _) = rail_foot(a, p, budget, stop)?;
@@ -2264,23 +2317,67 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 }
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
-/// `deep` from its end `k`, where it left its support: on a cylinder by
+/// `fd` from its end `k`, where it left its support: on a cylinder by
 /// [`rail_on_cylinder`]; on a torus where the rail, a line of the plane the torus is cut by,
-/// meets the cut circle `cut`. With it, whether that is proved and not read at samples: the
-/// torus's line has both its meetings in closed form.
-fn rail_stops(rail: &FaceRail, k: usize, deep: &ExactRound, cut: &Curve) -> Option<(f64, bool)> {
-    match (deep, cut) {
+/// meets the cut circle; on a torus cut off its axis, where the rail meets the torus
+/// ([`first_meeting`], every meeting isolated). With it, whether that is proved and not read
+/// at samples: the torus's line has both its meetings in closed form, and the meetings with
+/// the torus are isolated.
+#[allow(clippy::too_many_arguments)]
+fn rail_stops(
+    rail: &FaceRail,
+    k: usize,
+    fd: &BlendFace,
+    deep: &ExactRound,
+    cut: &Cut,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, bool)>, CornerError> {
+    Ok(match (deep, cut) {
         (ExactRound::Cylinder(c), _) => match past_end(rail, k, c) {
             Some(t) => Some((t, true)),
             None => rail_on_cylinder(rail, k, c),
         },
         // the line meets the circle where it meets the cylinder through it
-        (ExactRound::Torus(_), Curve::Circle(c)) => {
-            let through = Cylinder::new(*c.frame(), c.radius(), Sense::Forward).ok()?;
+        (ExactRound::Torus(_), Cut::Closed(Curve::Circle(c))) => {
+            let Ok(through) = Cylinder::new(*c.frame(), c.radius(), Sense::Forward) else {
+                return Ok(None);
+            };
             crate::corner::rail_meets(rail, k, &Surface::Cylinder(through)).map(|t| (t, true))
         }
+        (ExactRound::Torus(_), Cut::Marched) => {
+            let Some(domain) = face_box(fd) else {
+                return Ok(None);
+            };
+            let from = if k == 0 {
+                rail.over.min()
+            } else {
+                rail.over.max()
+            };
+            first_meeting(
+                &rail.curve,
+                rail.over,
+                from,
+                (&fd.surface, domain),
+                res,
+                budget,
+                stop,
+            )?
+            .map(|(t, _, once)| (t, once))
+        }
         _ => None,
-    }
+    })
+}
+
+/// The deeper round's cut by the shallower one's side plane.
+enum Cut {
+    /// In closed form ([`side_cut`]).
+    Closed(Curve),
+    /// A torus's cut by a plane off its axis, which has no closed form: the pin's march of
+    /// the torus and the plane between the cut's ends
+    /// (`fillet_geom::calc_fillet_int_side_face`, [`crate::corner::side_march`]), sampled.
+    Marched,
 }
 
 /// Where the shallower of two rounds stops on the deeper.
@@ -2288,7 +2385,7 @@ struct Turn {
     /// The shallower round's side face.
     plane: Plane,
     /// The deeper round's cut by it.
-    cut: Curve,
+    cut: Cut,
     /// The shallower side rail's end on the deeper round: its parameter, whether it is proved
     /// the rail's only one, its point.
     ts: f64,
@@ -2298,8 +2395,10 @@ struct Turn {
 
 /// The turn at `vertex` with `fd` the deeper round, run on to the side face of `fs`, whose
 /// side rail stops on it from its end `k`. `None` where that face is no plane, the cut has no
-/// closed form ([`side_cut`]), the rail misses the round, or it would end past one of the
-/// round's own rails by more than `reach` ([`between_rails`]).
+/// closed form ([`side_cut`]) and the round is no torus (whose cut is marched,
+/// [`Cut::Marched`]), the rail misses the round, or it would end past one of the round's own
+/// rails by more than `reach` ([`between_rails`]).
+#[allow(clippy::too_many_arguments)]
 fn runs_on(
     body: &Brep,
     fd: &BlendFace,
@@ -2308,22 +2407,34 @@ fn runs_on(
     vertex: Point3,
     reach: f64,
     res: Resolution,
-) -> Option<Turn> {
-    let (_, s1) = pair(fs, fd)?;
-    let Surface::Plane(plane) = body.face(s1.face)?.surface() else {
-        return None;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Turn>, CornerError> {
+    let Some((_, s1)) = pair(fs, fd) else {
+        return Ok(None);
     };
-    let round = fd.exact.as_ref()?;
-    let cut = side_cut(round, plane, vertex, res.zone().mm())?;
-    let (ts, once) = rail_stops(s1, k, round, &cut)?;
+    let Some(Surface::Plane(plane)) = body.face(s1.face).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    let Some(round) = fd.exact.as_ref() else {
+        return Ok(None);
+    };
+    let cut = match (side_cut(round, plane, vertex, res.zone().mm()), round) {
+        (Some(c), _) => Cut::Closed(c),
+        (None, ExactRound::Torus(_)) => Cut::Marched,
+        (None, _) => return Ok(None),
+    };
+    let Some((ts, once)) = rail_stops(s1, k, fd, round, &cut, res, budget, stop)? else {
+        return Ok(None);
+    };
     let fv = s1.curve.point(ts);
-    between_rails(fd, fv, reach).then_some(Turn {
+    Ok(between_rails(fd, fv, reach).then_some(Turn {
         plane: *plane,
         cut,
         ts,
         once,
         fv,
-    })
+    }))
 }
 
 /// Solves the turn at `v` of two analytic rounds on one curved support, `[a, b]`, whose
@@ -2346,16 +2457,23 @@ fn runs_on(
 /// only the shallower surface's continuation past its rail. Ends no further apart along the
 /// edge than `reach` are neither order, and refused.
 ///
-/// The other order is taken only where the right one has no closed cut, and is as right there:
-/// [`between_rails`] lets it pass only where what it leaves out is within `reach`.
+/// The other order is taken only where the right one has no cut, or a torus's marched cut
+/// where the deeper round takes no more than `reach` of the shallower side rail (a sliver
+/// under the zone), and is as right there: [`between_rails`] lets it pass only where what it
+/// leaves out is within `reach`.
+///
+/// **The cut** is the deeper round's section by the shallower one's side plane: in closed
+/// form where there is one ([`side_cut`]); a torus cut off its axis has none, and is the pin's
+/// march of the torus and the plane (`calc_fillet_int_side_face`,
+/// [`crate::corner::side_march`]), sampled and owed its certificate ([`Owed::SideFaceTurn`]).
 ///
 /// # Errors
 ///
 /// [`CornerError::Apart`] where neither round is the deeper by more than `reach`, the
-/// shallower one's side face is no plane or cuts the deeper one in no closed form
-/// ([`side_cut`]), a rail misses the other round or the side face, the shallower rail would
-/// end past a rail of the deeper round ([`between_rails`]), or the shared rails do not
-/// cross; [`CornerError::Trace`] where the march finds no mitre; [`CornerError::Shape`],
+/// shallower one's side face is no plane or cuts the deeper one, no torus, in no closed form
+/// ([`side_cut`]), the torus's march finds no cut, a rail misses the other round or the side
+/// face, the shallower rail would end past a rail of the deeper round ([`between_rails`]), or
+/// the shared rails do not cross; [`CornerError::Trace`] where the march finds no mitre; [`CornerError::Shape`],
 /// [`CornerError::Trim`], [`CornerError::Pcurve`], [`CornerError::Exhausted`] and
 /// [`CornerError::Stopped`].
 #[allow(clippy::too_many_arguments)]
@@ -2383,14 +2501,26 @@ fn exact_side_turn(
     } else {
         return Err(apart);
     };
-    let ordered = |deep: At, shallow: At| -> Result<Option<Turn>, CornerError> {
+    let mut ordered = |deep: At, shallow: At| -> Result<Option<Turn>, CornerError> {
         let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
-        Ok(runs_on(body, fd, fs, shallow.2, vertex, reach, res))
+        runs_on(body, fd, fs, shallow.2, vertex, reach, res, budget, stop)
     };
-    let (deep, shallow, turn) = if let Some(turn) = ordered(deep, shallow)? {
-        (deep, shallow, turn)
-    } else {
-        (shallow, deep, ordered(shallow, deep)?.ok_or(apart)?)
+    // where the deeper round takes no more than the reach of the shallower side rail (its
+    // end on the deeper round within the reach of its own end), the marched cut bounds a
+    // sliver under the zone: there the other order, the shallower round run on, is the true
+    // part within it, as where the right order has no cut at all
+    let first = ordered(deep, shallow)?;
+    let thin = match &first {
+        Some(turn) if matches!(turn.cut, Cut::Marched) => side_ends(all, [deep, shallow])
+            .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach)),
+        _ => false,
+    };
+    let (deep, shallow, turn) = match first {
+        Some(turn) if !thin => (deep, shallow, turn),
+        first => match ordered(shallow, deep)? {
+            Some(other) => (shallow, deep, other),
+            None => (deep, shallow, first.ok_or(apart)?),
+        },
     };
     let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
     let (Some((d0, d1)), Some((s0, s1))) = (pair(fd, fs), pair(fs, fd)) else {
@@ -2427,15 +2557,57 @@ fn exact_side_turn(
     if !(cgap <= reach) {
         return Err(CornerError::Apart { gap: cgap });
     }
-    // the cut, from the mitre's end to the deep rail's
-    let (u0, d_fv) = curve_foot(&cut, fv, budget, stop)?;
-    let (u1, d_low) = curve_foot(&cut, low, budget, stop)?;
-    if !(d_fv <= reach && d_low <= reach) {
-        return Err(CornerError::Apart {
-            gap: d_fv.max(d_low),
-        });
-    }
-    let cut_over = crate::corner::short_arc(u0, u1).ok_or(CornerError::Shape)?;
+    // the cut, from the mitre's end to the deep rail's: in closed form, its ends' feet on it
+    // within the reach; else the torus and the plane marched between those ends
+    let cut = match cut {
+        Cut::Closed(cut) => {
+            let (u0, d_fv) = curve_foot(&cut, fv, budget, stop)?;
+            let (u1, d_low) = curve_foot(&cut, low, budget, stop)?;
+            if !(d_fv <= reach && d_low <= reach) {
+                return Err(CornerError::Apart {
+                    gap: d_fv.max(d_low),
+                });
+            }
+            let over = crate::corner::short_arc(u0, u1).ok_or(CornerError::Shape)?;
+            Rib {
+                grown: None,
+                on_blend: pcurve_of(&cut, &fd.surface, over, res).map_err(CornerError::Pcurve)?,
+                on_face: Some(pcurve_of(&cut, &side, over, res).map_err(CornerError::Pcurve)?),
+                curve: cut,
+                over,
+                // it starts where the shallower round's rail meets the cylinder, which may be
+                // read at samples only (row PF853)
+                sampled: (!once).then(|| {
+                    Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(d_fv.max(f64::EPSILON)))
+                            .unwrap_or(Accuracy::ZERO),
+                        basis: Basis::Sampled {
+                            owed: Owed::RailEnd,
+                        },
+                    })
+                }),
+            }
+        }
+        Cut::Marched => {
+            let m =
+                crate::corner::side_march(&fd.surface, &side, [fv, low], reach, res, budget, stop)?
+                    .ok_or(apart)?;
+            let [on_blend, on_face] = m.on;
+            Rib {
+                grown: None,
+                curve: m.curve,
+                over: m.over,
+                on_blend,
+                on_face: Some(on_face),
+                sampled: Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO),
+                    basis: Basis::Sampled {
+                        owed: Owed::SideFaceTurn,
+                    },
+                })),
+            }
+        }
+    };
     // two plane rounds of unequal radii (row `PF933`): their section in closed form, its
     // pcurves on each round, the class decided before it is asked (row `PF1004`); else the
     // march, sampled
@@ -2521,24 +2693,6 @@ fn exact_side_turn(
         on_blend: on_d,
         on_face: None,
         sampled,
-    };
-    let cut = Rib {
-        grown: None,
-        on_blend: pcurve_of(&cut, &surface, cut_over, res).map_err(CornerError::Pcurve)?,
-        on_face: Some(pcurve_of(&cut, &side, cut_over, res).map_err(CornerError::Pcurve)?),
-        curve: cut,
-        over: cut_over,
-        // it starts where the shallower round's rail meets the cylinder, which may be read at
-        // samples only (row PF853)
-        sampled: (!once).then(|| {
-            Arc::new(Recorded {
-                acc: Accuracy::new(Length::from_mm(d_fv.max(f64::EPSILON)))
-                    .unwrap_or(Accuracy::ZERO),
-                basis: Basis::Sampled {
-                    owed: Owed::RailEnd,
-                },
-            })
-        }),
     };
     if let Some(e) = f.ends.get_mut(deep.2) {
         *e = FaceEnd::SideCut {

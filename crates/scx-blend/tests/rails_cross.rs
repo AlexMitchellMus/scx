@@ -28,7 +28,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Owed, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -313,12 +313,18 @@ fn the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_o
 
 /// The body's largest distance between an edge's curve and one of its pcurves on its
 /// surface, at one parameter, less the edge's record (row `PF841`): at 4097 stations an edge,
-/// and how many sampled edges it read.
+/// and how many edges it read, Sampled or marched from a tangent end and certified on both
+/// surfaces.
 fn past_record(b: &Brep) -> (f64, usize) {
-    let (mut worst, mut sampled) = (f64::NEG_INFINITY, 0);
+    let (mut worst, mut marched) = (f64::NEG_INFINITY, 0);
     for e in b.edges() {
         let Some(Recorded {
-            basis: Basis::Sampled { .. },
+            basis:
+                Basis::Sampled { .. }
+                | Basis::Certified(Cert {
+                    claim: Claim::CurveOnSurfaces,
+                    ..
+                }),
             acc,
         }) = e.accuracy()
         else {
@@ -327,7 +333,7 @@ fn past_record(b: &Brep) -> (f64, usize) {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
-        sampled += 1;
+        marched += 1;
         for u in e.uses() {
             let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
                 continue;
@@ -339,7 +345,7 @@ fn past_record(b: &Brep) -> (f64, usize) {
             }
         }
     }
-    (worst, sampled)
+    (worst, marched)
 }
 
 /// The concave arc rounded alone (row `PF841`; the fix is row `PF791`'s): the round fades out
@@ -368,10 +374,10 @@ fn a_peg_s_concave_arc_rounded_alone_ends_in_ribs_their_pcurves_follow() {
                     .map_err(|e| format!("{e:?}"))
             };
             let out = round(&body, &Map::IDENTITY).unwrap();
-            let (past, sampled) = past_record(&out);
+            let (past, ribs) = past_record(&out);
             assert!(
-                sampled == marched && past <= 1e-12,
-                "x{x} r{r}: {past:e} of {sampled}"
+                ribs == marched && past <= 1e-12,
+                "x{x} r{r}: {past:e} of {ribs}"
             );
             let here = measure(&out).unwrap_or_else(|e| panic!("x{x} r{r}: {e}"));
             for map in maps() {

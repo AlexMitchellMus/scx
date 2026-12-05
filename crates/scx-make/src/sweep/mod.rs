@@ -51,9 +51,11 @@
 //! ([`Unsupported::HelixPiece`]).
 
 mod along;
+mod bridges;
 pub(crate) mod rail;
 mod walls;
 
+pub use bridges::sweep_path;
 pub use rail::{Rail, RailFault};
 pub use walls::SweepFaces;
 
@@ -333,17 +335,21 @@ fn check(frame: &PathFrame, tiny: f64) -> Result<(), MakeError> {
                 }
             }
         }
-        PathFrame::Railed { rails, .. } => {
-            for (rail, r) in rails.iter().enumerate() {
-                r.check(tiny).map_err(|fault| {
-                    refused(LawFault::Rail {
-                        rail,
-                        stop: Stop::At(0.0),
-                        fault,
-                    })
-                })?;
-            }
-        }
+        PathFrame::Railed { rails, .. } => check_rails(rails, tiny)?,
+    }
+    Ok(())
+}
+
+/// Checks each rail's shape, `tiny` the resolution.
+fn check_rails(rails: &Rails, tiny: f64) -> Result<(), MakeError> {
+    for (rail, r) in rails.iter().enumerate() {
+        r.check(tiny).map_err(|fault| {
+            refused(LawFault::Rail {
+                rail,
+                stop: Stop::At(0.0),
+                fault,
+            })
+        })?;
     }
     Ok(())
 }
@@ -429,6 +435,42 @@ pub fn placement_at(
 ) -> Result<Placement, MakeError> {
     check(&PathFrame::Shaped(*shape), 0.0)?;
     law(station, None, normal, shape, start, (Stop::At(u), u))
+}
+
+/// The placement of a profile whose plane's normal is `normal` at the mitre of `corner`, a
+/// fraction `u` of the path's arc length from its start `start` (its point and unit tangent),
+/// by `shape`: [`placement_at`] for the corner's station (its tangent the bisector, its
+/// turn the arriving frame's turned half the corner, as [`frames`] gives at a
+/// [`Stop::Corner`]), the section stretched onto the mitre plane by [`Corner::stretch`] as the
+/// exact sweep's is (for a parallel profile, which does not turn, the section placed there).
+///
+/// # Errors
+///
+/// As [`placement_at`].
+pub fn placement_at_corner(
+    station: &Station,
+    corner: &Corner,
+    normal: UnitVec3,
+    shape: &Shape,
+    start: (Point3, UnitVec3),
+    u: f64,
+) -> Result<Placement, MakeError> {
+    check(&PathFrame::Shaped(*shape), 0.0)?;
+    law(
+        station,
+        Some(*corner),
+        normal,
+        shape,
+        start,
+        (Stop::At(u), u),
+    )
+}
+
+/// The farthest a point of `profile`'s outer loop is from its plane's origin: the reach a
+/// sweep's joints are read smooth for ([`is_smooth_joint`](crate::is_smooth_joint)).
+#[must_use]
+pub fn profile_reach(profile: &Region) -> f64 {
+    walls::farthest(profile.outer().segments())
 }
 
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.
@@ -529,52 +571,147 @@ fn railed(
     if path.corners().next().is_some() {
         return Err(MakeError::Unsupported(Unsupported::RailsAtCorner));
     }
-    // the anchor, and the line across from it square to the tangent, at a stop
-    let across_at = |stop: Stop| -> Result<(UnitVec3, Point3, Vec3), MakeError> {
-        let station = frames(path, &[stop])?;
-        let Some(st) = station.first() else {
-            return Err(MakeError::Refused(Refusal::Path(
+    let station = |stop: Stop| -> Result<Station, MakeError> {
+        frames(path, &[stop])?
+            .first()
+            .copied()
+            .ok_or(MakeError::Refused(Refusal::Path(
                 crate::frames::FrameError::Pieces(0),
-            )));
-        };
-        let mut hits = Vec::with_capacity(2);
-        for (rail, r) in rails.iter().enumerate() {
-            let hit = rail::crossing(r, st.at, st.tangent, tiny)
-                .map_err(|fault| refused(LawFault::Rail { rail, stop, fault }))?;
-            hits.push(hit);
-        }
-        let (anchor, v) = match *hits.as_slice() {
-            [r] => (st.at, r - st.at),
-            [a, b, ..] => (a, b - a),
-            [] => (st.at, Vec3::ZERO),
-        };
-        let t = st.tangent.as_vec();
-        Ok((st.tangent, anchor, v - t * v.dot(t)))
+            )))
     };
-    let start = Stop::At(0.0);
-    let (t0, a0, d0) = across_at(start)?;
-    let u0 = match d0.normalized() {
-        Some(u) if d0.length() > tiny => u,
-        _ => return Err(refused(LawFault::RailsMeet { stop: start })),
-    };
+    let first = station(Stop::At(0.0))?;
+    let guide = RailGuide::new(rails, fit, (s0, first.tangent), tiny)?;
     stops
         .iter()
         .map(|&stop| {
-            let (t, anchor, d) = across_at(stop)?;
-            let ud = match d.normalized() {
-                Some(u) if d.length() > tiny => u,
-                _ => return Err(refused(LawFault::RailsMeet { stop })),
-            };
-            let k = d.length() / d0.length();
-            let m = rail_map(t0.as_vec(), u0.as_vec(), t.as_vec(), ud.as_vec(), k, fit);
-            // the anchor's start lands on the anchor
-            Ok(Placement {
-                from: s0,
-                at: anchor - apply(&m, a0 - s0),
-                m,
-            })
+            let st = station(stop)?;
+            guide.place((st.at, st.tangent), stop)
         })
         .collect()
+}
+
+/// Guide rails read from a path's start (module docs): where they place the profile at a
+/// station square to the path, for a path whose stations are not [`frames`]' closed forms
+/// (a free-form path, its points and tangents the caller's) as for one that is.
+#[derive(Debug, Clone, Copy)]
+pub struct RailGuide<'a> {
+    rails: &'a Rails,
+    fit: RailFit,
+    tiny: f64,
+    /// The path's start, where the profile is drawn.
+    s0: Point3,
+    /// The start's tangent.
+    t0: UnitVec3,
+    /// The anchor at the start.
+    a0: Point3,
+    /// The line across at the start, and its direction.
+    d0: Vec3,
+    u0: UnitVec3,
+}
+
+impl<'a> RailGuide<'a> {
+    /// The rails' guide from the path's `start` (its point and unit tangent), `tiny` the
+    /// resolution.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Law`]: a rail of no shape, a rail not crossing the start's plane exactly
+    /// once, or rails meeting each other or the path there.
+    pub fn new(
+        rails: &'a Rails,
+        fit: RailFit,
+        start: (Point3, UnitVec3),
+        tiny: f64,
+    ) -> Result<Self, MakeError> {
+        check_rails(rails, tiny)?;
+        let stop = Stop::At(0.0);
+        let (a0, d0) = across(rails, start, tiny, stop)?;
+        let u0 = match d0.normalized() {
+            Some(u) if d0.length() > tiny => u,
+            _ => return Err(refused(LawFault::RailsMeet { stop })),
+        };
+        Ok(Self {
+            rails,
+            fit,
+            tiny,
+            s0: start.0,
+            t0: start.1,
+            a0,
+            d0,
+            u0,
+        })
+    }
+
+    /// How the rails size the profile.
+    #[must_use]
+    pub const fn fit(&self) -> RailFit {
+        self.fit
+    }
+
+    /// The most control points of any of the rails (a skin through the stations has at
+    /// least one station fewer, [`fractions`]).
+    #[must_use]
+    pub fn control_points(&self) -> usize {
+        self.rails
+            .iter()
+            .map(Rail::control_points)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The placement at the station at `at` (its point and unit tangent), `stop` naming it in
+    /// a refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Law`]: a rail not crossing the station's plane exactly once, or rails
+    /// meeting each other or the path there.
+    pub fn place(&self, at: (Point3, UnitVec3), stop: Stop) -> Result<Placement, MakeError> {
+        let (anchor, d) = across(self.rails, at, self.tiny, stop)?;
+        let ud = match d.normalized() {
+            Some(u) if d.length() > self.tiny => u,
+            _ => return Err(refused(LawFault::RailsMeet { stop })),
+        };
+        let k = d.length() / self.d0.length();
+        let m = rail_map(
+            self.t0.as_vec(),
+            self.u0.as_vec(),
+            at.1.as_vec(),
+            ud.as_vec(),
+            k,
+            self.fit,
+        );
+        // the anchor's start lands on the anchor
+        Ok(Placement {
+            from: self.s0,
+            at: anchor - apply(&m, self.a0 - self.s0),
+            m,
+        })
+    }
+}
+
+/// The anchor at the station through `at` (its point and unit tangent), and the line across
+/// from it square to the tangent: to the one rail from the path, or from the first rail to the
+/// second.
+fn across(
+    rails: &Rails,
+    (at, tangent): (Point3, UnitVec3),
+    tiny: f64,
+    stop: Stop,
+) -> Result<(Point3, Vec3), MakeError> {
+    let mut hits = Vec::with_capacity(2);
+    for (rail, r) in rails.iter().enumerate() {
+        let hit = rail::crossing(r, at, tangent, tiny)
+            .map_err(|fault| refused(LawFault::Rail { rail, stop, fault }))?;
+        hits.push(hit);
+    }
+    let (anchor, v) = match *hits.as_slice() {
+        [r] => (at, r - at),
+        [a, b, ..] => (a, b - a),
+        [] => (at, Vec3::ZERO),
+    };
+    let t = tangent.as_vec();
+    Ok((anchor, v - t * v.dot(t)))
 }
 
 /// Where a skin through the sweep's stations puts them, as fractions of the path's arc

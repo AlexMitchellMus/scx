@@ -20,8 +20,9 @@
 //! walls ending on the protrusion (a seam running out with it). So beyond the shoulder the
 //! body is the protrusion and the walls running through it: the body without the protrusion
 //! is the body cut at the shoulder. The protrusion's faces lie in the slab: the planes',
-//! cylinders' and cones' by their edges (a ruled face's extent along a direction is its
-//! boundary's), a sphere's by its ball, a NURBS face's by its control net over its uv box.
+//! cylinders' and cones' by their edges, each arc over its own angles (a ruled face's extent
+//! along a direction is its boundary's), a sphere's by its ball, a NURBS face's by its control
+//! net over its uv box.
 //!
 //! **The shell.** The protrusion's faces are deleted ([`scx_local::delete_faces`]: the
 //! shoulder runs on to the persistent wall), as long as protrusions are found (each pass
@@ -39,6 +40,7 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_local::LocalError;
+use scx_num::extent1d::Extent1d;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Alignment, Point3, Vec3};
@@ -68,9 +70,37 @@ impl Side {
     }
 }
 
+/// The values `o + a cos t + b sin t` takes over the angles `interval` of a circle or ellipse
+/// arc (its points read along `u`), as `(value, slack)` pairs for [`extent`]: at both ends, and
+/// at the turning angles `atan2(b, a)` and that plus a half turn where they lie inside; the
+/// whole conic, `o` give or take `hypot(a, b)`, where the interval is a turn or more. A
+/// rounding of each value is the slack, so the bounds hold.
+fn conic_reach(o: f64, a: f64, b: f64, interval: Extent1d) -> Vec<(f64, f64)> {
+    use core::f64::consts::{PI, TAU};
+    use scx_num::fmath::{atan2, cos, hypot, sin};
+    let amp = hypot(a, b);
+    let slack = 8.0 * f64::EPSILON * (o.abs() + amp);
+    let (lo, hi) = (interval.min(), interval.max());
+    if !(hi - lo).is_finite() || hi - lo >= TAU {
+        return vec![(o, amp + slack)];
+    }
+    let at = |t: f64| o + a * cos(t) + b * sin(t);
+    let mut out = vec![(at(lo), slack), (at(hi), slack)];
+    let top = atan2(b, a);
+    for turn in [top, top + PI] {
+        // the angle's copy in [lo, lo + 2 pi)
+        let k = ((turn - lo) / TAU).floor();
+        let t = turn - k * TAU;
+        if t > lo && t < hi {
+            out.push((at(t), slack));
+        }
+    }
+    out
+}
+
 /// Bounds on `u · q` over every point `q` of `face` (module docs), or `None` where the face
 /// or one of its edges is of a kind not read.
-fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
+pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |m: f64, r: f64| {
         lo = lo.min(m - r);
@@ -81,21 +111,28 @@ fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
             for e in face.uses().map(scx_brep::Use::edge) {
                 match e.shape() {
                     EdgeShape::Collapsed => take(u.dot(e.start().point().to_vec()), 0.0),
-                    EdgeShape::Curve { curve, .. } => match curve {
+                    EdgeShape::Curve { curve, interval } => match curve {
                         Curve::Line(_) => {
                             take(u.dot(e.start().point().to_vec()), 0.0);
                             take(u.dot(e.end().point().to_vec()), 0.0);
                         }
                         Curve::Circle(c) => {
-                            let fz = c.frame().z().as_vec();
-                            let r = c.radius().mm() * (u - fz * fz.dot(u)).length();
-                            take(u.dot(c.frame().origin().to_vec()), r);
+                            let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+                            let (r, s) = (c.radius().mm(), c.sense().sign());
+                            let o = u.dot(c.frame().origin().to_vec());
+                            for (m, h) in
+                                conic_reach(o, r * fx.dot(u), r * s * fy.dot(u), *interval)
+                            {
+                                take(m, h);
+                            }
                         }
                         Curve::Ellipse(c) => {
                             let (fx, fy) = (c.frame().x().as_vec(), c.frame().y().as_vec());
-                            let (a, b) = (c.semi_x().mm(), c.semi_y().mm());
-                            let r = scx_num::fmath::hypot(a * fx.dot(u), b * fy.dot(u));
-                            take(u.dot(c.frame().origin().to_vec()), r);
+                            let (a, b) = (c.semi_x().mm(), c.semi_y().mm() * c.sense().sign());
+                            let o = u.dot(c.frame().origin().to_vec());
+                            for (m, h) in conic_reach(o, a * fx.dot(u), b * fy.dot(u), *interval) {
+                                take(m, h);
+                            }
                         }
                         _ => return None,
                     },

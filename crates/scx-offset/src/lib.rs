@@ -25,6 +25,7 @@ mod error;
 mod extinct;
 mod faces;
 mod join;
+mod lens;
 mod margin;
 mod meets;
 mod moved_round;

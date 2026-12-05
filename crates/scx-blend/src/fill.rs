@@ -70,6 +70,8 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
+use crate::corner::curved::certify::{CurvedFillWhy, certify};
+use crate::corner::curved::curved_setbacks;
 use crate::corner::{BlendOptions, ask_of, smooth_planar};
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
@@ -77,8 +79,8 @@ use crate::planar_fill::{
 };
 use crate::runout::outward;
 use crate::setback::{
-    HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole, Spring,
-    SpringForm, hole, scaled_options, search_scale, setback_hole,
+    CurvedFace, HoleError, HoleSection, Monotone, ScaleGrid, ScaleSearch, SectionForm, SetbackHole,
+    Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
 };
 use crate::{BlendAsk, Corner, Plan};
 
@@ -152,6 +154,8 @@ pub enum FillError {
     },
     /// No order-2 fill is made between planes.
     Planar(PlanarFillRefusal),
+    /// The fill beside a curved face is not certified (#2343).
+    Curved(CurvedFillWhy),
 }
 
 impl FillError {
@@ -163,7 +167,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::Planar(_) => ErrorKind::Refused,
+            Self::Planar(_) | Self::Curved(_) => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
@@ -179,6 +183,7 @@ impl FillError {
             Self::BelowG2 { .. } => "setback_fill_below_g2",
             Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::Planar(why) => why.name(),
+            Self::Curved(why) => why.name(),
         }
     }
 }
@@ -201,6 +206,7 @@ impl core::fmt::Display for FillError {
                 "setback fill: a circular round among Gⁿ rounds is not set back"
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
+            Self::Curved(why) => write!(f, "setback fill beside a curved face: {why}"),
         }
     }
 }
@@ -310,6 +316,16 @@ pub(crate) fn corner_fill(
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
+    // beside a curved face (#2343) the G1 fill is built only where it is certified, as the
+    // pin's is ([`certify`])
+    if !smooth
+        && let Some(curved) =
+            curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
+    {
+        let fill = setback_fill(body, plan, asks, corner, opts, budget, stop)?;
+        certify(&curved, &fill.sheet, &fill.faces.fill.faces).map_err(FillError::Curved)?;
+        return Ok(fill.into());
+    }
     let fill = if smooth {
         needs_exact(plan, asks, corner, opts)?;
         gn_refusal(body, plan, asks, corner)?;
@@ -622,6 +638,24 @@ fn spring_side(body: &Brep, spring: &Spring) -> Result<(PatchSide, Neighbour), F
         SpringForm::Crease { normal, .. } => Ok((
             PatchSide::new(spring.curve.clone(), spring.over),
             Neighbour::Plane { normal },
+        )),
+        // on a curved face (#2343): the face itself, which the side runs on any way
+        SpringForm::Curved { face } => Ok((
+            PatchSide::new(spring.curve.clone(), spring.over),
+            match face {
+                CurvedFace::Round {
+                    origin,
+                    axis,
+                    radius,
+                    slope,
+                } => Neighbour::Cone {
+                    origin,
+                    axis,
+                    radius,
+                    slope,
+                },
+                CurvedFace::Sphere { centre, .. } => Neighbour::Sphere { centre },
+            },
         )),
         _ => Ok((
             bezier(spring)?,
