@@ -29858,6 +29858,22 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 10 (2026-12-05): lean-0 case 2 routed to its cap
+
+This is the second lean-0 case at an End at a smooth vertex. The next edge leaves the vertex along the cap's plane (`lean` zero) and is not in the plane. On the arc-walled block at `c = 0`, that edge is the top's circle on the torus.
+
+**Before.** `cap_by` refused it. After PF1131, the plane's section of the torus through the knot line traces certified.
+
+**The change.** `corner::bends_off` decides this case by the second order of the first-order lean test: the edge's second derivative at the vertex must lean along the plane's normal by more than `LEAN` of its length. Where it does, the spoke is a `Lean`: the plane's section, traced and proved on its support by `spokes_hold`. Where it bends the other way, the end is still refused.
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` now expects both Ends at every `c` to be routed to their cap.
+
+**Still open (geometry, not the route).** The rounds themselves stop at the rib with `GeomError::RibNeedsGeneral`, at `c = 0` as at `c = 1` and `c = 3`, for r 1 and r 0.5:
+- In `cut_through_on`, the cap plane's cut of the second round is one NURBS piece.
+- That piece reaches the rail end on the front plane, but stops short of the rail end on the torus.
+- At `c = 0` it misses by 6.8e-3 for r 1 and by 4.1e-4 for r 0.5, against a reach of about 2e-5.
+- The pin's uncut volumes, 1756.046429831 (r 1) and 1756.835573258 (r 0.5), wait on that rib.
+
 ## blend-corner-ends slice 8 (2026-12-05): run on into the part only past the vertex
 
 The pin refuses a blend run on into the part (#21936, `fit_of_end_into_the_part` and `run_on_into_the_part`) only at an End on its end face where `blend_runs_out_past_vertex` holds. Two things must both be true for that:

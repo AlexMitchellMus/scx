@@ -459,8 +459,10 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
 /// `calc_end_cap_edges`), and the End routes to its cap. At the wall it ends where the
 /// torus's edge on the wall lies in the cap's plane, and the spoke is that edge's piece (the
 /// pin's `side_edge_in_cap`). At `c = 0` the top End's next edge, the torus's circle on the
-/// top, leaves along the cap's plane and bends away (`lean` zero, not in the plane), which
-/// the cap still refuses (row `BL10`; its spiric spoke is row `PF1131`).
+/// top, leaves along the cap's plane and bends off it (`lean` zero, its second derivative
+/// leaning): the spoke is the plane's spiric section as for a lean (row `PF1131`). The
+/// rounds themselves stop at the rib (`RibNeedsGeneral`: the cap plane's cut of the round
+/// misses its torus rail's end), at every `c`.
 #[test]
 fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
     for c in [0.0, 1.0, 3.0] {
@@ -512,8 +514,7 @@ fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
                 route,
                 CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
             );
-            let lean_zero = c == 0.0 && z > 9.0;
-            assert_eq!(capped, !lean_zero, "c {c} z {z}: {route:?}");
+            assert!(capped, "c {c} z {z}: {route:?}");
             seen += 1;
         }
         assert_eq!(seen, 2, "c {c}");
