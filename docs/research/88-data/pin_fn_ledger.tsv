@@ -29485,7 +29485,7 @@ solidcore_ops::finger_joint::compound_tools	solidcore-ops	finger_joint.rs	358	7	
 solidcore_ops::footprint::path_runs_inside	solidcore-ops	footprint.rs	9	3	ops	replaced	scx-num, scx-planar helpers	JUDGED	PI-6	small geometric helpers of an ops workflow
 solidcore_ops::gap_wedge::v	solidcore-ops	gap_wedge.rs	49	3	ops	replaced	typed vectors and errors	JUDGED	PI-6	area-ops-10: a record-array conversion; scx takes typed points
 solidcore_ops::gap_wedge::a	solidcore-ops	gap_wedge.rs	53	3	ops	replaced	typed vectors and errors	JUDGED	PI-6	area-ops-10: a record-array conversion; scx takes typed points
-solidcore_ops::gap_wedge::wedge	solidcore-ops	gap_wedge.rs	62	29	ops	partial	scx_blend::wedge::unfold	JUDGED	PI-6	area-ops-10: waits on scx_blend::wedge (blend areas). wedge a gap face leaves between faces: scx-blend wedge
+solidcore_ops::gap_wedge::wedge	solidcore-ops	gap_wedge.rs	62	29	ops	duplicate	scx_local::wedge::wedge	JUDGED	PI-6	duplicate of the kernel gap_wedge::wedge, ported whole at scx_local::wedge::wedge (core slice 1, 12-05); the old scx_blend::wedge::unfold target was wrong
 solidcore_ops::measure::directions_aligned	solidcore-ops	measure.rs	823	3	ops	replaced	scx_num Vec3 dot against the cosine	JUDGED	PI-6	area-ops-2: kernel row replaced the same way
 solidcore_ops::measure::frame_z_deviation	solidcore-ops	measure.rs	871	3	ops	replaced	scx-num Affine comparisons	JUDGED	PI-6	area-ops-2: as the kernel row
 solidcore_ops::measure::rigid_pose_delta	solidcore-ops	measure.rs	877	3	ops	replaced	scx-num Affine comparisons	JUDGED	PI-6	area-ops-2: as the kernel row
