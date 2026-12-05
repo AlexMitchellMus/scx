@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
+- [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
@@ -207,6 +208,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: a closed, valid-looking solid of volume 73,340.867 with no hole in it, and no error. Drafted by 3° it gives 64,086.644 where the truth is 64,081.411.
 - scx: refuses (`AtSeam`, when the round is made again).
 - Evidence: `crates/scx-offset/tests/draft_rounded_rim.rs`, `a_radial_hole_in_the_round_is_never_lost`; research 88, "PF678 as built".
+- Seen: current pin.
+
+### `drafted-notch-split-low-volume`
+
+**A drafted extrusion whose notch splits the section in two is too small.**
+
+- Input: the 10 x 4 rectangle with a V notch from the top, (6, 4) to (5, 1) to (4, 4), extruded 1 with the walls drafted 45° inward (`DraftCorner::Curvature`). The notch's tip meets the base at height 1 / (1 + √10), and two parts go on.
+- Truth: volume 22.495725, in closed form: the section's area is quadratic in the height below the split and, for each part, above it (`notched_volume` in the test).
+- solidcore: a solid of volume 21.651562 with 9 faces, and no error.
+- scx: 22.495725, 10 faces (seven walls, the base and an end cap per part).
+- Evidence: `crates/scx-difftest/tests/diff/t_taper.rs`, case `v-notch-splits`; research 88, "make-primitives port slice 3 as built".
 - Seen: current pin.
 
 ### `capsule-shell-bridges-split-dome`
