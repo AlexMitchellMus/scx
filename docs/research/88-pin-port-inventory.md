@@ -30077,6 +30077,72 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
 
+## io-2 port slice 1 as built (12-05): control lines that turn back within the allowance are unfolded
+
+**The pin.** `topology::unfold_line`, `unfolded_curve`, `unfolded_surface` and `moved_points` (#19471). An exporter's refinement can leave a spline's control polygon, or a row or column of its net, stepping back on itself by a fraction of the file's uncertainty. The pin's check then refused the body: "Bad NonMonotonic CPts" on the surface, and a cusp on the pcurve made from the curve. The reader moves such steps out before anything is measured. The ledger had these rows as ported or partial under `build_closing_gaps`, but scx had no counterpart: a folded net was read as written, and its face failed `Flaw::Folds` (test 5) in the import check.
+
+**Built.** `scx_step::geom::unfold`, the pin's rules as they are:
+- A step that turns back by more than 170 degrees on the last step that had a direction is a wiggle when it is no longer than the allowance and shorter than that step. Inside the line, its inner end is moved onto its start. Where it reaches the last point, every point from the end of the last forward step is moved onto the last.
+- A run out of the first point, no longer than the allowance, that the next step turns back on and carries past the first point by more than the run is mirrored through the first point. The curve keeps its speed at its start and now leaves it the way it goes.
+- Every move is bounded against the line as the file wrote it. The ends never move, and each point keeps its weight. The surface is unfolded rows first, then columns.
+- The turn test and the zero-step test are the check's own. `scx_surface::step_turns_back` and `step_has_direction` are now public; `health::line_folds` uses the second. So the reader takes out exactly what test 5 would read as a fold.
+- **Surfaces:** in `geom::cornered`, after `poles_within`, shared by STEP and the cadir carriers. The bound (the farthest any control point moved) is added to the surface's deviation, as `closed_within` and `poles_within` do, so it shows in the `Recognized` note.
+- **Edge curves:** in `Assembler::add_edge`, shared by STEP and cadir, after the interval is mapped. This is the pin's place, after `map_edge` and in `Assembly::add_edge`. Knots and ends stay, so the interval does too. No note: the edge's certified gaps to its faces (step 2) carry the move.
+
+**Mapping.**
+- `solidcore_step::topology::unfold_line -> scx_step::geom::unfold::unfold_line (whole)`
+- `solidcore_step::topology::moved_points -> scx_step::geom::unfold::moved (whole; the farthest move, the surface's bound)`
+- `solidcore_step::topology::unfolded_surface -> scx_step::geom::unfold::surface (whole)`
+- `solidcore_step::topology::unfolded_curve -> scx_step::geom::unfold::curve (whole), called from Assembler::add_edge`
+- `open_or_closed`'s ledger note no longer lists "turn-back lines": they were these rows.
+
+**Tests.** All the pin PR's tests are ported:
+- `geom::unfold::tests` (unit, same names with "accuracy" for "tolerance"):
+  - `a_control_polygon_that_turns_back_within_the_accuracy_is_unfolded`;
+  - `a_control_net_that_turns_back_within_the_accuracy_is_unfolded`. It also asserts that `net_turns_back` reads the file's net as folding and the unfolded one as not;
+  - `a_run_back_to_a_polygons_last_point_is_moved_onto_it`;
+  - `a_control_point_moved_by_its_row_and_its_column_stays_within_the_accuracy`;
+  - `a_run_out_of_a_polygons_first_point_that_the_next_step_turns_back_past_is_turned_the_way_it_goes`;
+  - `a_line_not_the_length_of_its_original_is_left_as_it_is` (added: the pin's guard).
+- `tp_step` `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back` (pin, same name): the 10 × 20 × 30 block at 0.01 mm whose edge runs out 1 µm the wrong way. It builds with no findings, counts [2, 2, 6, 12, 8], volume 6000 to 1e-6, and the run out is mirrored to (0, 1e-3, 30 + 1e-9). The pin's check of the edge curve and pcurves (its BSplineCurve tests 11 to 14) has no scx counterpart. scx's check has no curve cusp test, so the test asserts the polygon instead.
+- Gap (test-gaps.md): no body-level case of a non-planar folded face that main refuses with `Flaw::Folds`.
+- No tests removed.
+
+**Cost.** One pass over each NURBS edge curve's polygon and each B-spline face's net as it is read, with one copy of the points. `tp_step` measured as a whole (instructions:u, one core, three runs each, the new test left out): main 2120278422614, 2121273002518, 2120822897151; slice 1 2120147606670, 2120842615137, 2119919680362. Medians 2120822897151 and 2120147606670, -0.03%, within run-to-run noise (0.05%).
+
+**Sampled.** None. Every move is exact, and its bound is the farthest control point move: the curve or surface is a convex combination of its control points.
+
+**Solidcore bugs.** None.
+
+## io-2 port slice 2 as built (12-05): a closed edge on a curve that runs on past a full turn (`loop_on_open_curve`)
+
+**The pin.** `topology::loop_on_open_curve` (#17808). A record keeps a turn whose seam moved as a spline that goes round more than once, so the curve passes the edge's one vertex twice. The edge is the loop between those two passes. A curve that passes the vertex once, or three times, does not say which loop, and is refused ("a closed edge on an open curve"). The pin finds the passes by projections over the domain less a hundredth either side of each hit found, then merges hits with no point between them past twice the tolerance, judged on 7 samples (`leaves`).
+
+**Before.** `Assembler::add_edge` refused every one-vertex edge on a curve with no period whose ends do not meet as `Degenerate`.
+
+**Built.** `Assembler::loop_on_open_curve` over `assemble::passes::passes`, certified rather than sampled:
+- The curve's hull pieces (`Curve::hull_breaks`, a NURBS curve's knots) are halved until each piece's ball (`Curve::piece_ball`) is either proved farther than the allowance from the vertex or is no wider than a quarter of it.
+- The pieces left, run together where one ends where the next starts, are the stretches. Between two stretches the curve is proved farther than the allowance from the vertex.
+- A stretch is a pass where its certified nearest point (`Curve::invert_within` over the stretch) is within the allowance. The pass's parameter is that nearest point, as the pin takes its projection.
+- Two passes: the edge runs over the interval between them, the edge's way (`same_sense`), as the pin's `with_step: same_sense`. One pass, or three or more, is `Degenerate`, the pin's refusal and main's. A search that does not settle (more than 4096 pieces, or a piece with no ball) is `Pending { waits: BSplineCurve }`, as slice 26's unsettled lengths are. No dedicated cause yet (idiom left, in the ledger note).
+- How it differs from the pin. The pin splits two passes where a sample between them lies past twice the tolerance. scx splits them where the curve is proved past the allowance between them, give or take the leaves' quarter. Both treat a wiggle within the tolerance as one pass. scx's answer is proved; the pin's could miss a pass between samples.
+
+**Mapping.**
+- `solidcore_step::topology::loop_on_open_curve -> scx_step::assemble::Assembler::loop_on_open_curve + assemble::passes::passes (whole; certified passes, no sampling)`
+- `solidcore_step::topology::open_or_closed -> ported`. Its last branch was the loop. The Pending cause for unsettled lengths is the only thing left, and it is idiom, noted in the ledger.
+
+**Tests.**
+- `tests/assemble.rs` `a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_its_passes` (pin, same name). Five quarter turns of radius 2 from (2, 0), through `Assembler::add_edge`:
+  - with the vertex at (0, 2), passed at 1 and 5, the edge's middle is (0, -2);
+  - with the vertex at (2, 0), passed at 0 and 4, the edge's middle is (-2, 0);
+  - three quarters and nine quarters through (0, 2) are refused `Degenerate`.
+- `assemble::passes::tests` (unit): `a_spline_past_a_full_turn_passes_a_point_on_it_once_a_turn`, the passes themselves to 1e-9 (five quarters: [1, 5] and [0, 4]; three: [1]; nine: [1, 5, 9]; a point 1 µm off or at the centre: none). `passes_within_no_reach_are_not_settled`.
+- `tp_step` `a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder` (added): a cylinder of radius 2 and height 5 whose rims are five-quarter rational splines from (0, -2). Each rim is a closed edge with its vertex at (2, 0) on the seam. It builds with no findings, counts [2, 2, 3, 3, 2], volume 20π to 1e-9. Refused on main (`Degenerate`).
+- No tests removed.
+
+**Cost.** Only one-vertex edges on curves whose ends do not meet do new work, and all of them were refused on main. A two-pass case now builds. A case that still refuses (one pass, three or more) runs the passes search first: a few dozen ball tests per pass and one certified nearest point per stretch. So it refuses above main's cost (main refused at once). No such case is known in any corpus. No exact earlier test tells one pass from two, since the search is the test.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## make-primitives port slice 5 as built (12-05): a curve-sweep profile kept where it lies, and its placements
 
 **Before.** `sweep_point_path` refused with `Refusal::Placement` any profile plane whose origin was not the path's start. That includes a plane that holds the start but has its origin elsewhere: a sketch profile lying round the path, which is the #1450 case. Its result reported no placements. The app's curve sweep calls the pin's `create_curve_sweep_with_placements` with `profile_at_path_start` (the only option it uses). That call keeps the profile where it lies and reports the rigid motions onto the first, middle and last sections (`profile_motions`).

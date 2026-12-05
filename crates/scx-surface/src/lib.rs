@@ -183,7 +183,10 @@ pub use gap::{
 pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
-pub use health::{Flaw, Health, flat_corners, net_turns_back, nurbs_health, procedural_health};
+pub use health::{
+    Flaw, Health, flat_corners, net_turns_back, nurbs_health, procedural_health,
+    step_has_direction, step_turns_back,
+};
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,
