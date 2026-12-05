@@ -27,6 +27,7 @@ mod chamfer_sides_chain;
 mod chamfer_turn;
 mod cliff;
 mod cliff_joins;
+mod cliff_section_end;
 mod closed_cliff;
 mod closing_on_a_seam;
 mod cone_chamfer;

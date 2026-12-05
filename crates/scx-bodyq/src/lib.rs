@@ -82,8 +82,10 @@
 //!
 //! **Contact** (research 74 §2.3, as built in §48). [`contact`] brackets the gap between
 //! two bodies' boundaries with a witness, and says whether their interiors overlap;
-//! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
-//! face tree nodes, uv cells and edge pieces, under a budget.
+//! [`faces_contact`] brackets it over chosen faces, and [`curve_contact`] the gap from a
+//! curve to chosen faces and edges (the pin's curve probe of `closest_to_members`). One
+//! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
+//! under a budget.
 //!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
@@ -156,7 +158,8 @@ pub use cap::{
 pub use classify::{PointClass, classify_point};
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
-    BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, Reached, Witness,
+    contact, curve_contact, faces_contact,
 };
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use convex_along::{ConvexAlong, convex_along};

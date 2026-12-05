@@ -623,7 +623,7 @@ fn prepare(
     // not cut at a crease
     for o in plan.overflows() {
         if let Overflow::Off { edge, face, .. } = o
-            && let Some(x) = smooth_edge(body, *face, *edge, budget, cx)?
+            && let Some(x) = smooth_edge(body, plan, *face, *edge, budget, cx)?
         {
             // a face beyond that does not carry the ball (row `PF80`): no ball of the size.
             // A wall runs on into its own cylinder continued, which carries the ball: it is
@@ -1391,9 +1391,14 @@ fn rail(
 const SMOOTH: f64 = 1e-6;
 
 /// An edge of `face` other than `rounded` across which the face runs on smoothly into the
-/// next (normals parallel at the edge's middle, the faces continuing each other).
+/// next (normals parallel at the edge's middle, the faces continuing each other). An edge at
+/// an end of `rounded` where it runs on tangentially into an edge not asked
+/// ([`EndKind::AtSmooth`]) is not one: the round is cut there by its section through that
+/// vertex ([`section_cut`]), the pin's section end in a cliff overflow, where the pin rolls
+/// nothing over (#2406), so nothing of the face past that edge is reached.
 fn smooth_edge(
     body: &Brep,
+    plan: &Plan,
     face: FaceId,
     rounded: EdgeId,
     budget: &mut Budget,
@@ -1402,11 +1407,28 @@ fn smooth_edge(
     let Some(f) = body.face(face) else {
         return Ok(None);
     };
+    let section_ends: Vec<VertexId> = body.edge(rounded).map_or_else(Vec::new, |e| {
+        [e.start().id(), e.end().id()]
+            .into_iter()
+            .filter(|v| {
+                matches!(
+                    plan.corner(*v).map(crate::Corner::kind),
+                    Some(CornerKind::End(EndKind::AtSmooth { .. }))
+                )
+            })
+            .collect()
+    });
     let mut es: Vec<EdgeId> = f.uses().map(|u| u.record().edge).collect();
     es.sort_unstable();
     es.dedup();
     for x in es {
         if x == rounded {
+            continue;
+        }
+        let at_section = body.edge(x).is_some_and(|e| {
+            section_ends.contains(&e.start().id()) || section_ends.contains(&e.end().id())
+        });
+        if at_section {
             continue;
         }
         let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape)
@@ -1529,6 +1551,9 @@ fn end_cut(
                 Some(t) => turned_cap(plan, r, &t, &es, body, v, at, n, tol),
             }
         }
+        // the edge runs on tangentially into an edge not asked: the pin's section end in a
+        // cliff overflow ([`section_cut`])
+        Some(CornerKind::End(EndKind::AtSmooth { .. })) => Ok(section_cut(r, v, at)),
         Some(_) => Err(RollWhy::Corner { vertex: v }),
     }
 }
@@ -1564,6 +1589,25 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         on: Some(g),
         gap: None,
     })
+}
+
+/// The cut of `r` at its end vertex `v` (at `at`) where its edge runs on tangentially into an
+/// edge not asked ([`EndKind::AtSmooth`]): the plane through the vertex square to the edge,
+/// keeping the round's side. The pin's section end in a cliff overflow (WR-674, WR-706:
+/// `fillet_cliff_overflow::section_end`, the open end `drop_end_rib` notes there): the round
+/// is cut by its section through the vertex and closed by the flat face from that section to
+/// the vertex (`section_end_face`), here the region's own face on the plane, which the
+/// Boolean leaves as that flat face. A turned round's plane holds its axis.
+fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
+    let (d, _, _) = at_end(r, v);
+    Cut {
+        at,
+        normal: d,
+        past: None,
+        cliff: None,
+        on: None,
+        gap: None,
+    }
 }
 
 /// Whether the two cuts lie on one planar end face, each keeping its own side of it.

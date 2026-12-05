@@ -29858,6 +29858,29 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 8 (2026-12-05): run on into the part only past the vertex
+
+The pin refuses a blend run on into the part (#21936, `fit_of_end_into_the_part` and `run_on_into_the_part`) only at an End on its end face where `blend_runs_out_past_vertex` holds. Two things must both be true for that:
+- an edge not asked continues the blended edge along one of its faces (`continuing_edges` without the run-out test);
+- every such edge is one past which the blend runs out of the part (`continuing_edges` with the test finds none).
+
+scx's `plan::into_the_part` ran first in `end_at`, ahead of `at_smooth` and without that gate. So a round that the pin caps at the smooth vertex was refused as run on into the part.
+
+**The probe body.** A plate 10 high. Its top edge runs on collinearly into an edge not asked, over a wall that leans in below it. The top's side then bends into the top along an R3 arc to a concave corner where a taller block stands.
+
+**Results before the fix:**
+- The pin builds every size, capped at the vertex. Its volumes are the closed form `(1 - pi/4) r^2 * 10` removed.
+- scx built r 2 and r 3 to every printed digit of the pin.
+- scx refused r 4.5, 5 and 6 with `IntoThePart`, fits 4.
+
+**The fix.**
+- `end_at` asks `at_smooth` first. Where it gives an edge, the end is the cap at the smooth vertex and nothing runs on.
+- `into_the_part` is then asked only where `runs_on_past` holds: an edge along a face of `e` continues it (`shares_face`, `bend_runs_on`). That is the pin's gate; `at_smooth`, having found none, gives its second half.
+
+**Test.** `run_out.rs a_round_capped_at_a_smooth_vertex_does_not_run_on_into_the_part` checks r 2, 3, 4.5, 5 and 6 against both the closed form and the pin's volumes, to 1e-9 relative. The 21936 difftest cases are unchanged, still refused as the pin refuses them.
+
+**Ledger.** `blend_runs_out_past_vertex -> scx_blend::plan::runs_on_past (ported)`.
+
 ## blend-corner-ends slice 9 (2026-12-05): an End at a smooth vertex handed to the crease trim
 
 This change unblocks blend-cliff slice 2, whose section end in a cliff overflow is the pin's `fillet_cliff_overflow::section_end`.
@@ -32785,3 +32808,71 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
 **Cost** (instructions:u, best of 3, one pinned core, op alone). Refused r 38: main 5.10M (`Unrolled`), branch 41.6M (`TooLarge` with the fit); r 40: 5.12M -> 41.4M. The rise is the pin's fit search (33 stations and 120 golden steps per boundary edge, each a 92-step radius search), only on this refusal; built cases are unchanged. The pin's op, same refusal and fit (`TooLarge` 37.39697674418604, `RailLeavesFace`): r 38 2221M, r 40 2037M; built r 37.4: scx 4.90M, pin 123M.
 
 Sampled: the fit is the existing `Owed::FitSize` (`fit::FIT_BASIS`); `rolls_through` only drops bounds under that same basis. No new site. Solidcore bugs: none.
+## bodyq port slice 2-1 as built (2026-12-05): the curve probe of closest_to_members
+
+**`scx_bodyq::curve_contact`** (new `contact/probe.rs`): how near a curve over its range comes to chosen faces (trimmed, their edges and vertices included) and edges (over their intervals, vertices included) of a body. It ports the pin's `query::api_queries::closest_to_members` with `Probe::Curve` (`TopologySolver::shape_curve_solve` for `Minimize`), which scx lacked: only the point probe (`closest_to_point`) was there, although the kernel row read ported.
+
+- **Method, the scx way.** The probe is a part of the existing contact search (`contact.rs`, research 74 §48), not a second solver: a stretch of the probe curve stands where a stretch of an edge does (`Piece::of` is `Of::Edge` or `Of::Probe`). It is bounded (boxes, ranges along the line between the parts, circle levels and profiles), halved, and projected onto exactly as an edge's piece is; the faces' rims join when a cell is set aside. The answer is a proved bracket on the least distance to the caller's `Aim`, with a witness: the probe's parameter and point, and the member's point and face, edge or vertex.
+- **Shape changes in `contact.rs`.** The search's own points are an internal `Spot` (a body entity or a probe parameter) and its result an internal `Found`; `contact` and `faces_contact` map them to the public `BoundaryGap` unchanged. `ContactError` gains a type parameter for what was reached (`ContactError<R = BoundaryGap>`, so existing uses read the same), and a `Reached` trait gives `Display` its bracket. `geom::edge_foot`'s body moved into `curve_foot`, shared by the probe's foot. New refusal-side variant `BodyqUnsupported::ProbeCurve` (a NURBS probe the foot search does not take; unreachable for a curve the NURBS constructor accepted).
+- **Pin outputs.** `MembersClosest { distance, on_probe, on_members }` -> `CurveGap { gap, witness: CurveWitness { at, on_curve, on_body } }`. `NoClosestPoint` -> `EmptyBody` for no members (a search with members always finds points); `ClosestPointNotEvaluated` -> `NotFinite` up front for a probe whose box is not finite; a range off the curve's domain -> `OutOfRange`.
+- **Ops rows.** `measure::Body::closest_to_curve` and `closest_to_segment` (the app's distance tool) are this call: a segment is a `Curve::Line` over its length, equal ends the point probe.
+
+**Tests** (`tests/curve_contact.rs`): the pin's three `closest_to_members` tests ported (concentric circles 15 apart; shifted circles nearest at the arc's end, 13; an arc nearest past its end, at the end), against a cylinder's rim for the pin's whole circle. Added: a segment over a block's top face (its height; reaching past the face, nearest the edge at sqrt 8; through the face, 0); a segment beside a cylinder's wall (17) and above it (the rim, sqrt 298); refusals (no members, a missing edge, a point range).
+
+**Mapping.**
+- `query::api_queries::closest_to_members` -> `scx_bodyq::curve_contact` + `closest_to_point` (whole)
+- `TopologySolver::shape_curve_solve` -> Minimize: `curve_contact`; intersect operations as before (replaced)
+- ops `measure::Body::closest_to_curve`, `closest_to_segment` -> `curve_contact` (whole)
+- `surface::side::form_of` -> replaced by `Surface::to_nurbs` (exact images) + `Procedural::bound`
+- `surface::face_surface::wound_label`, `turn_pieces` -> not needed: no non-test caller; they read back the pin's own `wound_surface` (replaced: scx keeps the multi-turn face's kind)
+- `offset::draft::definition::wall_of` -> whole (`wall_draft` + `DraftWall`); the source-parameter span served only `recertify_wall` (replaced by `Procedural::proof`)
+- `prism::member::{to_point, to_line, gap_moves, run_on}` -> not needed: app crate feature-frames, not in the pin's solidcore (OP4)
+- `surface_cache::p2::PatchBoundaryBoundingPlanes::nth_bounding_plane` -> still not-ported: waits on ssi `do_boundary_plane_test`
+
+**Cost.** No corpus case reaches the new call (no scx caller yet; `contact`/`faces_contact` keep their search, only the witness type is internal now). **Sampled.** None: every bound is proved. **Solidcore bugs.** None.
+
+### blend-cliff port slice 2 as built (12-05): a section end inside a crease-trimmed overflow
+
+**What the pin does.** In a cliff overflow, a round whose edge runs on tangentially into an edge not asked is cut by the plane square to the edge at the vertex (`fillet_cliff_overflow::section_end`). It is closed by the flat face from that section to the vertex (`section_end_face`, WR-674, WR-706). Nothing is rolled over the face past the vertex (#2406).
+
+**What scx does now.**
+- `crease::end_cut` gains the `EndKind::AtSmooth` arm: `section_cut` is the plane through the vertex, square to the edge, keeping the round's side. The region's own face on that plane is the flat end face the Boolean leaves.
+- `smooth_edge` skips the face's edges at an AtSmooth end of the rounded edge, so the face past the section is not taken as one the round runs on into.
+- The route to it comes from bc-ends' BCE9 (main b6cbe488): an AtSmooth end of a convex ball round whose chain overflows into the crease trim now routes Built rather than refusing at `refuse_corners`.
+
+**Tests** (`scx-blend` `tests/cliff_section_end.rs`). A plate 1 thick has its top edge at y = 0 rounded r1.5. The wall is 1 high, so the round overflows Off. The edge runs on tangentially into an R5 arc bulging out of the part (centre (20, -5)). The truth is 20 x the closed-form section area. On main before BCE9 this refused with `InsertError::Corner { kind: End(AtSmooth) }`.
+
+**Ledger.** `section_end` and `section_end_face` are now ported. The `on_section_plane` and `section_edge` notes drop their "Left" item.
+- Sampled: none added. The existing `SeamWinding` tag still marks a seam wherever a loop's use has no closed-form pcurve, also where the hull placed it (corrected in slice 3). Solidcore bugs: none.
+
+## STEP assembly port slice 3 as built (12-05): the wound band's seam
+
+- **`Assembler::wound` / `about::winds`.** This is the pin's `band_seam` test for a band on a cylinder or a cone whose loop winds round the axis more than a turn: a thread's crest that runs on into the plain cylinder past the thread's end. The loop is followed through its pieces' ends. These are points on the curve, and their angles are unwrapped piece by piece, since each piece spans under half a turn. A range wider than a turn plus the pin's `TURN_ROUNDING` winds. The pin reads the loop's extent from its pcurves instead. The ends are exact on monotone pieces. Where a piece is not certainly monotone, a point inside it may reach farther than its ends; such a loop is taken to wind only on its ends' evidence and goes to the general band.
+- **`Assembler::wound_band`** (the pin's `wound_band_seam`, with `uses_about` built inside it).
+  - Starts: a vertex of either loop where the loop runs its way round on both sides.
+  - From each start, the seam runs up the ruling to the other loop's nearest crossing. Every piece of every loop and each vertex loop's point is asked how it meets the ruling (`about::meets`, `Meets`).
+  - A piece of the other loop that may meet the ruling is excused only when it is the next piece along from the one crossed and both run one way round (the pin's "goes on" rule).
+  - The other loop is split at the crossing off its vertices (`vertex_at` at `form.map.from_form(t)`), and the seam is the ruling through the vertex's foot.
+  - The crossing comes from bisection on the form, so the seam carries no `SeamWinding` tag.
+- **`about::meets`** and **`Piece::heights_between`**: a near miss on a monotone piece may meet the ruling only over the hull of its part from the nearer end to where its angle is the pad away. That part is cut out of the form by knot insertion; within the piece's span it is the same Bezier part the pin cuts. `Perpendicular::meet`'s miss now gives the nearer end (`Meet::Nearer`), as the kernel's `angle_crossing` does. `Piece` carries its hull's heights and its ends' angles.
+- **Tests.**
+  - Ported the pin's `a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece` (tp_step, with the pin's `rising_quarters` helix): it waited `Seamless` on main and is built now. The seam ends at the closed-form height 4 - off/2 and the area is 66.25 pi, both as the pin asserts.
+  - Ported the unit test `a_near_miss_piece_blocks_a_seam_over_its_whole_height_range`.
+  - New: `a_loop_winds_by_its_pieces_ends_followed_along_it`.
+  - The pin's wound strips (`a_cylinder_face_that_winds_150_turns_is_read`, `..._is_written_as_its_cylinder`, `a_long_wound_rational_edge_...`) have one loop and no seam. They belong to the wound-surface rows (`assembly/wound.rs`), not here.
+- **Cost** (instructions:u, best of 3, one pinned core; slice 2 -> slice 3):
+  - the crest test: 9.6M refused -> 991M built (pin 988M, on another host);
+  - small band cases on cylinders and cones: +0.1% to +2.0% for the winding test (band_narrower 11.40M -> 11.63M);
+  - all other seam, cap, ball, torus and spline cases: within +-0.4%.
+- **Mapping:**
+  - ported: wound_band_seam -> `Assembler::wound_band`; meets -> `about::meets`; Piece::heights_between -> `about::Piece::heights_between`; uses_about -> inside `Assembler::wound_band`;
+  - replaced: ruling_crossing -> `about::Perpendicular::meet`.
+- Sampled: none added; the wound band's seam is untagged. Solidcore bugs: none.
+
+## STEP assembly port slice 4 as built (12-05): seams.rs helpers decided (ledger and test only)
+
+- **`seat_torus_seams` -> not needed.** The pin turns a torus face's frame so its tube and its longitude start at the face's seams, because it reads a face's box from where the form starts. scx reads the chart from the lifted loops. New test `a_torus_bounded_by_seams_off_its_start_is_the_whole_torus` (tp_step): a whole torus bounded by its seams at longitude 1 rad and tube angle 0.7 rad is one face of volume `2 pi^2 R r^2`. It passes on main.
+- **`drop_inner_slits` -> not needed.** The pin leaves an inner slit out of its face because its portable B-rep refuses a loop of no area. scx's B-rep holds the slit as an inner bound (`tp_kernel::a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed`, 81 §39). The point set is the same; scx keeps the file's slit edges where the pin drops them. A port was tried and reverted: it changed that test's counts and nothing else.
+- **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
+- **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
+- Sampled: none. Solidcore bugs: none.
