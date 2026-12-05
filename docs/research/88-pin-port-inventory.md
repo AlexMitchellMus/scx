@@ -34079,3 +34079,15 @@ sampled: none. solidcore bugs: none.
   - a quadrature in the test (`coil_in_rod`): `dV = rho drho dh dtheta` over the screw (the rise lies in the meridian plane). At fixed `theta, h` the chord meets the rod in one interval (the wall's quadratic, the caps' slab, the disc), where `int rho drho` is exact. The rest is the midpoint rule over `theta` and `h = 0.75 + 0.5 sin phi`. At (4000, 1000) it is 2.3230197736, 3.1e-6 from the oracle; at (16000, 4000), 2.3230229681. Bound used: 1e-4.
 - **scx:** 2.3230229247, 8.9e-9 from the oracle. The test now asserts it against both truths, within the walls' read bound times the part's area (1e-5 x 15; the area is 14.75) plus each truth's bound. The test takes 1.6 s.
 - Tests: `the_coil_unites_with_a_leaning_rod` tightened; none removed. No ledger keys (test-only). Sampled: none. Solidcore bugs: none (the pin is within its wall tolerance of the truth).
+
+## STEP assembly port slice 6 as built (12-05): slit arcs, ledger notes
+
+Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledger only: no code changes.
+
+- **Slits written as rational arcs.** The pin's `meridian_slit` and `torus_slit` read any curve kind from 16 samples. scx reads a slit's edges in closed form (`slit::Ring::holds`), which takes only `Curve::Circle`. A slit edge written as a rational quadratic B-spline arc still builds. The edge read turns a rational spline that is exactly a circle into that circle's arc (`build.rs` edge, `geom::circle::circle_edge`, PF1123), before assembly. So the "non-circle edges wait Seamless" notes were stale for rational arcs. A spline slit that is no circle still waits Seamless.
+- **Ledger.**
+  - `crossing`, `seat_on_ruling` and `through_pole` -> replaced (`seam::crossing`/`crossings`, `band`, `Lifted::turns`).
+  - `spline_axis_in` -> ported: a spline closed in v alone is swapped to closed in u in `seam_face` (io slice 21), so its poles are v poles. Covered by the pin tests `a_spline_closed_in_v_without_a_seam_is_the_prism` and `a_spline_cone_closed_in_v_is_the_cone_to_its_apex`.
+  - `seam_edge`, `band_seam` and `add_seams` notes: partial only for the Revolved kind (slice 7). `complete_slits`, `meridian_slit` and `torus_slit` notes updated for rational arcs.
+- **Tests.** New in tp_step: `a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface`. It covers an arc round a ring torus's tube, one round its top, and part of a sphere's meridian, each with both senses. Volume within 1e-9, no findings. Removed: none.
+- Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none.
