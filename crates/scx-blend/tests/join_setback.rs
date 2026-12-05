@@ -24,10 +24,7 @@
 
 use core::f64::consts::FRAC_PI_4;
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerEvent, InsertError, JoinKind, SetBack, SetbackWhy, Size,
-    blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, SetBack, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -192,7 +189,7 @@ fn unequal_asked_setbacks_at_a_seam_are_filled() {
 }
 
 #[test]
-fn a_seam_off_the_springs_middle_stays_refused_by_name() {
+fn a_seam_off_the_springs_middle_names_the_smaller_round() {
     // setbacks 3 apart or more: no shifted cubic keeps its middle on the seam
     let body = split_prism();
     let [a, b] = halves(&body);
@@ -205,17 +202,11 @@ fn a_seam_off_the_springs_middle_stays_refused_by_name() {
         ..BlendOptions::default()
     };
     let err = run(&body, &[ask(vec![a], 1.0), ask(vec![b], 2.0)], &opts).unwrap_err();
+    // named by the size that builds: the larger round too large, the smaller its fit (row
+    // PF1137, the pin's `join::unequal_blends`)
     assert!(
-        matches!(
-            err,
-            InsertError::ViaSetback {
-                event: CornerEvent::Join(JoinKind::Unequal),
-                why: SetbackWhy::UnequalSizes,
-                ..
-            }
-        ),
+        matches!(err, InsertError::TooLarge { edge, fits, .. } if edge == b && fits == 1.0),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14g"));
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(err.kind(), ErrorKind::Refused);
 }

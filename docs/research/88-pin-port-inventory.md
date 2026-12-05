@@ -29858,6 +29858,71 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 13 (2026-12-05): a round ending in an earlier round (#2364)
+
+The pin's `end_face_runs_on_past_side_edge` lets an End take no single end face where the end face G runs on tangentially past the side edge's far end into a face H that also bounds the rail's face. The global merge then cuts the round on G and H as one smooth surface. scx had no test for this case.
+
+**The probe.** The pin's plate from `issue_2364_round_ending_in_an_earlier_round`: 10 high, its far end a quarter arc wall of radius 21, with an upright edge at the tip. First the arc's top edge or the back's top edge is rounded 2, then the upright edge is rounded 2.
+
+**Results:**
+
+| case | scx | pin |
+|---|---|---|
+| arc, in turn | 9452.927854047934 | 9452.927854311902 |
+| arc, together | 9452.927854047640 | 9452.927854285643 |
+| back, in turn | 9428.557342809940 | 9428.557343079310 |
+| back, together | refused, `CornerSolve { cause: Shape }` | 9428.557343079308 |
+
+- In turn, both of the upright round's Ends route `OnEndFace`: the top End is cut by the earlier round's face, which runs on into the top. So scx needs no separate run-on test, and the row is recorded as not needed.
+- The three cases that build agree within 3e-11 relative.
+- The back-together refusal is at the vertex the two rounds share with the arc's top edge. That is a corner solve, not an End, so it is listed in the test gaps.
+
+**Test.** `run_out.rs a_round_ending_in_an_earlier_round_matches_the_pin` checks the routes and the three volumes.
+
+## blend-corner-ends slice 12 (2026-12-05): the torus-side rounds build (PF1136)
+
+Slice 10 routed both Ends of the arc-walled block's front round to their caps. The rounds then stopped at the rib with `RibNeedsGeneral`.
+
+**The cause.** The section piece was not clipped. The round's own net was too short:
+- The End is a `Square` end (row PF973): the cap is on the plane square to the edge.
+- The net was built over the rails' leave parameters (`along`).
+- The cap plane's cut of the round bulges past `along` near the torus rail. At `c = 0`, r 1, the general trace left the net's domain at `u = along.min`, `v = 0.9952`, short of the rail end at `v = 1`.
+- The run's spans were already traced past `along` to the run's limit, so `trace::past_end` had nothing more to march, and the net stayed at `along`.
+
+**The fix.** It landed on main with PF1087 (b) while this slice was in hand. A `Square` end runs the net ahead, and where `run_on` marches nothing, the net covers the run's own spans as far as the pin's extension, half the run's span (`spans_on`). This slice's own fix was the same idea without the half-span cap. It was dropped on rebase.
+
+**Results against the pin** (r 1, r 0.5; each a solid):
+
+| c | scx | pin |
+|---|---|---|
+| 0 | 1756.046429834599, 1756.835573258252 | 1756.046429831446, 1756.835573258348 |
+| 1 | 1557.958155048299, 1558.891705885133 | 1557.958155047649, 1558.891705886627 |
+| 3 | 1165.748785231700, 1167.119156178265 | 1165.748785233005, 1167.119156179866 |
+
+All agree to within 1.4e-12 relative.
+
+**Mass at 1e-12.** At `c > 0`, the mass integrator's step control does not settle on the trimmed torus face at a relative accuracy of 1e-12 (`StepControl`), except at c 3 r 0.5. It does settle at 1e-11 and coarser, to the same value. The face's edges lie on the torus within 4e-8, and their pcurves are smooth. This is a limit of scx-mass, not of the body. The test reads the volumes at 1e-11.
+
+**The grazing gap.** Without the half-span cap (this slice's first fix), c 1 r 1 still refused. The cap plane meets the net at a grazing angle near the torus rail end: `x` varies about 2e-5 over `v` 0.97 to 1.0. The general trace returned two branches with a gap of 0.037 mm between them, both ends at `u = 1.04100018`. With main's capped net the case builds, so the gap is latent (scx-ssi).
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` checks the pin's volumes and the solid class at every `c`.
+
+## blend-corner-ends slice 10 (2026-12-05): lean-0 case 2 routed to its cap
+
+This is the second lean-0 case at an End at a smooth vertex. The next edge leaves the vertex along the cap's plane (`lean` zero) and is not in the plane. On the arc-walled block at `c = 0`, that edge is the top's circle on the torus.
+
+**Before.** `cap_by` refused it. After PF1131, the plane's section of the torus through the knot line traces certified.
+
+**The change.** `corner::bends_off` decides this case by the second order of the first-order lean test: the edge's second derivative at the vertex must lean along the plane's normal by more than `LEAN` of its length. Where it does, the spoke is a `Lean`: the plane's section, traced and proved on its support by `spokes_hold`. Where it bends the other way, the end is still refused.
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` now expects both Ends at every `c` to be routed to their cap.
+
+**Still open (geometry, not the route).** The rounds themselves stop at the rib with `GeomError::RibNeedsGeneral`, at `c = 0` as at `c = 1` and `c = 3`, for r 1 and r 0.5:
+- In `cut_through_on`, the cap plane's cut of the second round is one NURBS piece.
+- That piece reaches the rail end on the front plane, but stops short of the rail end on the torus.
+- At `c = 0` it misses by 6.8e-3 for r 1 and by 4.1e-4 for r 0.5, against a reach of about 2e-5.
+- The pin's uncut volumes, 1756.046429831 (r 1) and 1756.835573258 (r 0.5), wait on that rib.
+
 ## blend-corner-ends slice 8 (2026-12-05): run on into the part only past the vertex
 
 The pin refuses a blend run on into the part (#21936, `fit_of_end_into_the_part` and `run_on_into_the_part`) only at an End on its end face where `blend_runs_out_past_vertex` holds. Two things must both be true for that:
@@ -33098,6 +33163,18 @@ The threshold is the zone, not the file's uncertainty: a face wider than the zon
 `measure_edges`: the off-form allowance (`form_box`, `off_form`) is not needed: `Assembler::gaps` certifies each edge against the exact surface, with no form box. `joint_groups`: not needed: only `onto_form` uses it (moving a form pcurve's control points beside a joint), and scx has no form pcurves. `add_face_with_pcurves` stays PF848.
 
 Tests (tp_step): `a_face_narrower_than_the_tolerance_that_cannot_be_read_is_left_out_its_sides_made_one`, `a_face_of_no_size_that_cannot_be_read_is_left_out_and_named`, `a_face_of_two_pairs_of_coincident_edges_that_cannot_be_read_is_left_out_and_named`, `a_face_that_runs_twice_the_same_way_round_a_triangle_is_not_a_sliver`, `a_splines_excursion_between_samples_is_not_a_short_edge`, `a_hole_goes_on_the_turn_of_the_strip_it_is_inside`, `a_hole_low_in_the_strip_stays_on_the_first_turn`. The pin's `a_splines_excursion_between_samples_is_not_within_the_long_edges_tolerance` is `curve_curve_gap`'s own certification (scx-surface gap tests).
+
+## STEP wound port slice 2 as built (12-05): long wound strips need no split (PF1132)
+
+On PF1132 (io3 slice 4: the body check follows a pcurve of any number of turns), the pin's 24-turn strip (r 4.2, pitch 1.25, 96 rational quarters, uncertainty 0.1) builds as one face with the file's four edges at the strip's area. The 150-turn strip does too (io3 slice 4 ported `a_cylinder_face_that_winds_150_turns_is_read`). Both were refused before only by the check's period-jump sampling, so nothing else fails. Splitting gives no more correct body either: the pin splits so its Hermite pcurve fit holds at its construction tolerance, and scx's pcurves are the helices' exact charts.
+
+| pin | scx |
+|---|---|
+| `Assembly::split_long_wound_edges` | not needed: no pcurve fit to hold (was mapped to `sew`) |
+| `Assembly::wound_pcurves`, `onto_form` | not needed: exact OnChart pcurves and `seam::lift` (were mapped to `sew`) |
+| `wound::pcurve`, `piece_ends`, `points_of`, `hermite_pieces` | not needed: the Hermite fit along a non-closing form |
+
+Test (tp_step): `a_long_wound_rational_edge_with_coarse_accuracy_is_split_for_its_pcurve_fit` (scx: no split, four edges, area 0.5 · 96 · π/2 · 4.2). Slice 1's `a_cylinder_face_that_winds_is_written_as_its_cylinder` is removed on purpose: it duplicated io3 slice 4's `a_cylinder_face_that_winds_is_its_cylinder` (the same ten-quarter strip from each quarter, which checks the cylinder; slice 1's checked the area). Slice 1's `wound_strip` helper gave way to io3's (gap before rise).
 ## blend-setback port slice 4c-6 as built (12-05): a curved corner's round jets on any spine, and its feet on cones
 
 The pin's `round_jets`, ported in full.
@@ -33187,3 +33264,50 @@ The pin's `round_jets`, ported in full.
 **Tests.** `scx-blend tests/identify.rs` `a_ball_corner_is_never_a_shorter_chain_when_a_tangency_is_undecided`: the ball corner identified under budgets from 1 to 2^24, each either the whole chain of four or `TangencyUndecided`, with both seen and some at the ball's edges. Before the change budget 2 gave the seed round alone. None removed.
 
 **Rows.** None expected to move: no corpus body has an undecided tangency on a chain (CI's difftests confirm the count files). Cost: no work is added (the same proofs, other match arms).
+FC6 case-cost (corpus, whole process): total ratio 1.000; the two `tangent_rollover` boss cases r 38 and r 40 are flagged, 0.020 -> 0.026 G each, both refused on both sides (the fit above). The difftest's `blend_replay_count.txt` re-blessed for those two cases (`BL16: blend_unrolled_OffFace` -> `blend_too_large`).
+
+## fillet-corner port slice 7 as built (12-05): an unequal join names the smaller radius (#2905, PF1137); join.rs mapped
+
+**Scope.** The pin's `join.rs` rows: `tangent_cliff_join`, `unequal_blends`, `join_sides`, `rolled_sides`, `largest_ball_on_side_edge`, `far_end_on_face`, `FilletCorner::make_join_topology`, `FilletCorner::join_rail_misses_side_edge`. The pin's #2905 tests (`issue_2905_spline_chamfer.rs`): a 40 x 30 x 20 box, its top front edge rounded 3, and the chain round x = 40 (top edge, the round's end arc, the vertical edge). On one radius it builds; on 0.4/0.6/0.4 the pin refuses `JoinOffsetsDiffer`, naming 0.4 on the arc. scx refused it `ViaSetback { Join(Unequal), UnequalSizes }` with no size.
+
+**Built.** `insert::unequal_join_fit`: where the setback fill does not take a join of two circular rounds of unequal radii (row BL14e builds the line join between planes; a curved neighbour, or asked setbacks 3 apart or more, are not taken), the corner is refused `TooLarge` on the larger round naming the smaller radius, at which the join is a plain one. Other sizes (chamfers, chords, laws) keep `ViaSetback`.
+
+**Mapping.**
+- `unequal_blends -> scx_blend::insert::unequal_join_fit` (partial: the pin's per-face offsets of a two-offset round and the chord comparison of chamfers at a cliff join are not ported).
+- `tangent_cliff_join -> scx_blend::cliff::tangent` (partial: the same gates; a rim edge written as a degree-1 NURBS line and the rim's convexity check are not ported).
+- `largest_ball_on_side_edge`, `far_end_on_face`, `join_rail_misses_side_edge`: not ported, PF1138. The pin's #17224 body (a sphere r 25 less a cylinder r 15 along y, axis at z = 10.1; the pin's engine test `a_round_whose_contact_line_misses_the_seam_it_joins_across_names_the_radius_that_fits`) is refused by scx at every radius, 2 included, as `Plan(Trace(Folds))` on the long loop edge at its middle: the knife tip (-2.716, 0, 24.851980), where sphere and cylinder meet at about 4.2 degrees. The pin builds r 2 (36554.03, its own number) and refuses 6 and 8 naming 297.99/80 less the margin. Those rows cannot be reached in scx until the trace passes the tip.
+- `join_sides`, `rolled_sides`, `make_join_topology`: unchanged (partial).
+
+**Tests.** New `unequal_join_chain`: the chain on one radius (0.4, 0.473) builds sound solids taking the closed form (two prisms of the section `(1 - pi/4) r^2` along 27 and 17, and the section turned a quarter about the arc's axis, Pappus at `R - c`, `c = r (5/6 - pi/4)/(1 - pi/4)`); 0.4/0.6/0.4 and 0.6/0.4/0.6 are refused `TooLarge` naming 0.4 on a larger edge. Changed on purpose: `insert::unequal_sizes_at_a_join_go_to_the_vertex_blend` (now `unequal_sizes_at_a_join_name_the_smaller`, also building at the named 0.5) and `join_setback::a_seam_off_the_springs_middle_stays_refused_by_name` (now `..._names_the_smaller_round`) expect `TooLarge` naming the smaller instead of `ViaSetback`. No tests removed.
+
+Sampled: none. Solidcore bugs: none.
+## io4 port slice 1 as built (12-05): swept surfaces of spline and askew profiles
+
+- **Ruling (coordinator, 12-05).** Extrusions use the exact NURBS net. Revolutions use the procedural `Revolution`, the one implementation, with its axis kept for seams and closed forms.
+- **Extrusions** (pin `topology::swept::extrusion`, `extruded`). A `SURFACE_OF_LINEAR_EXTRUSION` of a B-spline or polyline profile, or of a conic whose section is no cylinder, is now the exact NURBS net of the procedural `Extrusion` (`Procedural::to_nurbs`). It has the same points at the same `(u, v)` and the normal `G' x A`, as the pin's degree-1 spline. Before, it waited as `Waits::Extrusion`.
+  - **Departure: no margin.** `v` spans the face's certified box projected on the vector, less the profile's hull. The pin instead pads the sampled face span by `MARGIN` 0.1 + 1e-3/|d|.
+- **Revolutions** (pin `revolution_of`, `revolved`, `whole`). A B-spline or polyline profile, or a conic that sweeps no quadric, is the procedural `Revolution` of the whole turn. In it, `u` is the pin's quarter-arc turn parameter over [0, 1] and `v` is the profile's own parameter. A skew line uses the box's piece of its run.
+  - The surface is built only for a caller that gives the box (the build). Other callers, such as an offset base, still wait as `Waits::Revolution`.
+  - The build then stops, typed, at `gap_procedural`. The gap to a procedural surface, on the PF1135 pcurves, is io4 slice 2.
+- **The box** (pin `bounded`). For a face on a swept surface (`geom::reaches`, which sees through replicas), `build::face` hulls these into a `reach` box:
+  - each edge's certified enclosure over its interval (`Assembly::edge_box`, `Curve::enclose_over`);
+  - each `VERTEX_LOOP` point.
+
+  The extreme of a face along a direction is on its boundary, so the box holds the face. An edge with no box gives no box, so the face waits.
+- **Trimmed profiles.** A trimmed `.F.` profile is run reversed with `Curve::reversed`, which covers every kind. This replaces the local line/circle/ellipse helper, under which a reversed spline waited. The pin's `whole` ignores the trim's sense. That is not claimed as a pin bug: no file is known to differ.
+- **Still waiting:** parabola and hyperbola profiles (`ProceduralError::Generator`); the offset of a swept base.
+- **Tests.**
+  - `swept_truth` updated: the hyperboloid, the skewed torus and the ellipse revolution are procedural; the askew circle is the exact extrusion.
+  - `swept_truth` new: `a_spline_profile_revolves_to_its_exact_surface` (both senses), `a_spline_profile_extrudes_to_its_exact_surface_over_the_box`, `a_polyline_profile_extrudes_to_its_exact_strip`, `an_ellipse_extruded_askew_is_its_exact_extrusion` (the pin's askew 9 x 4).
+  - `analytic` built bodies:
+    - `a_circle_extruded_askew_builds_its_sheared_cylinder` (volume 200 pi);
+    - `a_spline_extruded_builds_its_prism` (400/3);
+    - `a_spline_revolved_builds_its_solid_of_revolution`, which asserts `gap_procedural` until slice 2. Its closed-form volume is kept in `spline_revolved_volume`.
+  - Removed on purpose: `a_circle_extruded_askew_waits_as_an_extrusion`, which proved the old wait. Its case now builds.
+- **Cost** (instructions:u, best of 3, one core). The existing analytic suite went from 16,608.6M to 16,607.4M, and the cube from 0.758M to 0.766M. Faces on no swept surface pay one `reaches` match.
+  - New bodies: prism 15.8M; spline revolved 2.0M (to the refusal); sheared cylinder 1,883M.
+  - The sheared cylinder's cost is the general certified gap and inversion on a rational periodic net (Bernstein products, `nurbs_invert`). This slice adds no work of its own there.
+- **Mapping:**
+  - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
+  - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
+- Sampled: none added. Solidcore bugs: none.
