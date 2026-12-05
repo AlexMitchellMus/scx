@@ -7,6 +7,7 @@
 //! |---|---|
 //! | [`Curve::proved_near`] | every point of this curve within a radius of the other |
 //! | [`Curve::proved_together`] | both ways |
+//! | [`Curve::proved_along`] | both within a radius along a path pairing their points |
 //! | [`Curve::proved_overlap`] | where two curves run together, and whether the run is proved both ways |
 //! | [`Curve::proved_disjoint`] | the two curves share no point (their boxes separate) |
 //! | [`Curve::proved_apart`] | the two curves are at least a gap apart (their boxes are) |
@@ -39,6 +40,21 @@
 //! **The search.** `A`'s interval is cut at its breaks. A piece whose bound exceeds the
 //! radius is halved, at most [`DEPTH`] times and [`MAX_PIECES`] pieces in all. Past those
 //! limits nothing is proved.
+//!
+//! **A paired path** (the pin's `curves_stay_within`). Between two pairs of parameters, the
+//! path runs piecewise straight in both parameters, monotone in each. Along a piece, the gap
+//! `D(s) = A(ta(s)) - B(tb(s))`, `s` in `[0, 1]`, has `D' = A' da - B' db`, enclosed from
+//! the curves' derivative hulls over the piece's stretches ([`Curve::enclose_derivs_over`]).
+//! The gap is then at most the mean of its bounds at the two ends plus half of `|D'|`'s
+//! bound (a tent). Where both curves are C1 over their stretches, it is also at most the
+//! larger end bound plus an eighth of `|D''|`'s, `D'' = A'' da^2 - B'' db^2` (the chord's
+//! error, by the Green's function of the interval). A piece neither bound proves is halved
+//! at its path fraction: this curve at that fraction of its stretch, the other at the foot
+//! of that point on the piece's stretch of it, which only steers the path. The gap at a
+//! node is enclosed from the two points in [`Ivl`]. The pin bounded `|A'| |da| + |B'| |db|`
+//! and `|A''| da^2 + |B''| db^2` from separate speed and acceleration bounds. The
+//! difference is tighter: two pieces of one curve paired point for point have a gap of
+//! nought and its derivatives' enclosures shrink with the piece.
 //!
 //! **A seam, a run and a loop** are as in the pin's module docs. Where the other curve is
 //! closed within the radius, the piece of it between two feet may run either way round its
@@ -372,6 +388,61 @@ fn conic_half_angle(curve: &Curve, a: f64, b: f64, axis: Vec3) -> Option<f64> {
     Some(widest)
 }
 
+/// A point of the path of [`Curve::proved_along`]: the path's fraction, the two parameters,
+/// and bounds above and below on the distance of the two curves' points there.
+#[derive(Clone, Copy, Debug)]
+struct PathNode {
+    l: f64,
+    t: [f64; 2],
+    above: f64,
+    below: f64,
+}
+
+/// Bounds above and below on the length of a vector enclosed by `v`.
+fn length_bounds(v: [Ivl; 3]) -> (f64, f64) {
+    let sum = |m: [f64; 3]| {
+        m.iter()
+            .map(|&x| Ivl::from(x).mul_ulp(Ivl::from(x)))
+            .fold(Ivl::from(0.0), Ivl::add_ulp)
+            .sqrt()
+    };
+    (
+        round_up(sum(v.map(Ivl::mag)).hi),
+        round_down(sum(v.map(Ivl::mig)).lo).max(0.0),
+    )
+}
+
+/// A curve's first two derivatives over a stretch of a path piece, enclosed, and whether
+/// the first is continuous there.
+struct Derivs {
+    d: [[Ivl; 3]; 2],
+    c1: bool,
+}
+
+/// [`Derivs`] of `curve` over `[x, y]`, by [`Curve::enclose_derivs_over`] (both sides at a
+/// knot); nought over no length, where the path does not move along the curve. A NURBS
+/// curve is not C1 across a knot inside `(x, y)` as many times as its degree.
+fn derivs(curve: &Curve, (x, y): (f64, f64)) -> Derivs {
+    if x >= y {
+        return Derivs {
+            d: [[Ivl::from(0.0); 3]; 2],
+            c1: true,
+        };
+    }
+    let j = curve.enclose_derivs_over::<2>(Ivl::new(x, y));
+    let c1 = match curve {
+        Curve::Nurbs(n) => !n
+            .knots()
+            .iter()
+            .any(|&k| x < k && k < y && n.knot_vector().multiplicity(k) >= n.degree()),
+        _ => true,
+    };
+    Derivs {
+        d: j.d.map(|v| [v.x, v.y, v.z]),
+        c1,
+    }
+}
+
 /// The foot of `p` on `curve` over `interval`: its parameter, and its distance. A foot
 /// outside the interval gives the interval's end nearer `p`: a closed curve's foot just
 /// before the interval may be read a turn on, past its far end. This only chooses where to
@@ -594,6 +665,119 @@ impl Curve {
             self.proved_near(interval, other, other_interval, radius, ends, budget, stop)?
                 && other.proved_near(other_interval, self, interval, radius, ends, budget, stop)?,
         )
+    }
+
+    /// Whether this curve and `other` are proved to stay within `radius` of each other along
+    /// a path of parameter pairs from `from` to `to` (this curve's parameter first) that is
+    /// continuous and monotone in both (module docs, "A paired path"; the pin's
+    /// `curves_stay_within`). Each curve's stretch between the two ends is then within
+    /// `radius` of the other's, both ways. `false` proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] from a point drop on a NURBS
+    /// curve, and [`CurveError::Stopped`] between pieces. Any other failed drop steers the
+    /// path straight on.
+    pub fn proved_along(
+        &self,
+        other: &Self,
+        from: [f64; 2],
+        to: [f64; 2],
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let [s0, s1] = from;
+        let [e0, e1] = to;
+        if !([s0, s1, e0, e1, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
+            return Ok(false);
+        }
+        let node = |l: f64, t: [f64; 2]| {
+            let [ta, tb] = t;
+            let (p, q) = (
+                self.point_over(Ivl::from(ta)),
+                other.point_over(Ivl::from(tb)),
+            );
+            let gap = [p.x.sub_ulp(q.x), p.y.sub_ulp(q.y), p.z.sub_ulp(q.z)];
+            let (above, below) = length_bounds(gap);
+            PathNode { l, t, above, below }
+        };
+        let along = |l: f64, s: f64, e: f64| {
+            if l >= 1.0 {
+                e
+            } else {
+                (s + l * (e - s)).clamp(s.min(e), s.max(e))
+            }
+        };
+        let mut stack = vec![(node(0.0, from), node(1.0, to))];
+        let mut pieces = 0_usize;
+        while let Some((n0, n1)) = stack.pop() {
+            stop.check()?;
+            if !(n0.below <= radius && n1.below <= radius) {
+                return Ok(false);
+            }
+            let ([a0, b0], [a1, b1]) = (n0.t, n1.t);
+            let stretch = |u: f64, v: f64| (u.min(v), u.max(v));
+            let [sa, sb] = [stretch(a0, a1), stretch(b0, b1)];
+            // the gap along the piece, `D(s) = A(ta(s)) - B(tb(s))` for `s` in `[0, 1]`:
+            // `D' = A' da - B' db` and `D'' = A'' da^2 - B'' db^2`, each enclosed
+            let step = |u: f64, v: f64| Ivl::from(v).sub_ulp(Ivl::from(u));
+            let [da, db] = [step(a0, a1), step(b0, b1)];
+            let [ja, jb] = [derivs(self, sa), derivs(other, sb)];
+            let gap = |x: [Ivl; 3], y: [Ivl; 3], fa: Ivl, fb: Ivl| {
+                let [x0, x1, x2] = x;
+                let [y0, y1, y2] = y;
+                [
+                    x0.mul_ulp(fa).sub_ulp(y0.mul_ulp(fb)),
+                    x1.mul_ulp(fa).sub_ulp(y1.mul_ulp(fb)),
+                    x2.mul_ulp(fa).sub_ulp(y2.mul_ulp(fb)),
+                ]
+            };
+            let ([va, aa], [vb, ab]) = (ja.d, jb.d);
+            // first order: the tent of the end bounds and the gap's Lipschitz bound
+            let (lip, _) = length_bounds(gap(va, vb, da, db));
+            let first = Ivl::from(n0.above)
+                .add_ulp(Ivl::from(n1.above))
+                .add_ulp(Ivl::from(lip))
+                .mul_ulp(Ivl::from(0.5))
+                .hi;
+            if first <= radius {
+                continue;
+            }
+            // second order, where both curves are C1 over their stretches: the gap's chord
+            // between the ends, and its second derivative over the piece
+            if ja.c1 && jb.c1 {
+                let (m2, _) = length_bounds(gap(aa, ab, da.mul_ulp(da), db.mul_ulp(db)));
+                let second = Ivl::from(n0.above.max(n1.above))
+                    .add_ulp(Ivl::from(m2).mul_ulp(Ivl::from(0.125)))
+                    .hi;
+                if second <= radius {
+                    continue;
+                }
+            }
+            pieces += 1;
+            let mid = 0.5 * (n0.l + n1.l);
+            if pieces > MAX_PIECES || !(n0.l < mid && mid < n1.l) {
+                return Ok(false);
+            }
+            // the new node: this curve at the path's fraction, the other at the foot of
+            // that point on its piece's stretch, which only steers the path
+            let ta = along(mid, s0, e0);
+            let straight = along(mid, s1, e1).clamp(sb.0, sb.1);
+            let tb = match Extent1d::new(sb.0, sb.1) {
+                Some(piece) if sb.0 < sb.1 => {
+                    match foot_on(other, &piece, self.point(ta), budget, stop)? {
+                        Some((t, _)) => t,
+                        None => straight,
+                    }
+                }
+                _ => straight,
+            };
+            let nm = node(mid, [ta, tb]);
+            stack.push((nm, n1));
+            stack.push((n0, nm));
+        }
+        Ok(true)
     }
 
     /// Where this curve over `interval` and `other` over `other_interval` run together

@@ -367,14 +367,20 @@ fn rim_cut(side: f64) -> (Brep, Vec<FaceId>) {
     .unwrap()
     .body;
     let b = minus(&shaft, &cutter);
+    let g = lens_at(&b, side);
+    (b, g)
+}
+
+/// The rim cut's lens face at `side` of `b`.
+fn lens_at(b: &Brep, side: f64) -> Vec<FaceId> {
     let (lo, hi) = if side > 0.0 {
         (9.0, 10.0)
     } else {
         (-10.0, -9.0)
     };
-    let g = faces_in(&b, [lo, -5.0, 19.0], [hi, 5.0, 20.0]);
+    let g = faces_in(b, [lo, -5.0, 19.0], [hi, 5.0, 20.0]);
     assert_eq!(g.len(), 1);
-    (b, g)
+    g
 }
 
 /// A lens away from the shaft's seam: its two neighbours' spokes are the two arcs of the
@@ -395,4 +401,21 @@ fn a_rim_cut_lens_across_the_seam_deleted_gives_the_shaft() {
     let (b, g) = rim_cut(1.0);
     let done = healed(&b, &g, PI * 100.0 * 20.0);
     assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The shaft with its rim cut at both `-x` and `+x`: each lens deleted in turn, in either
+/// order, gives the shaft back, `pi 10^2 20`, three faces.
+#[test]
+fn two_rim_cut_lenses_deleted_in_turn_give_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 10.0, 20.0);
+    let (minus_x, _) = rim_cut(-1.0);
+    let (plus_x, _) = rim_cut(1.0);
+    let b = minus(&minus_x, &minus(&shaft, &plus_x));
+    assert_eq!(b.faces().count(), 5);
+    for first in [-1.0, 1.0] {
+        let once = delete(&b, &lens_at(&b, first)).unwrap_or_else(|e| panic!("{first}: {e:?}"));
+        assert_eq!(once.body.faces().count(), 4);
+        let done = healed(&once.body, &lens_at(&once.body, -first), PI * 100.0 * 20.0);
+        assert_eq!(done.body.faces().count(), 3);
+    }
 }

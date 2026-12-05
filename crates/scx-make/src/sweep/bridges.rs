@@ -47,7 +47,7 @@ const GENUINE_BEND: f64 = 0.8;
 ///
 /// Those of [`Path::new`].
 pub fn sweep_path(pieces: &[Piece], profile: &Region, res: Resolution) -> Result<Path, FrameError> {
-    let reach = super::walls::farthest(profile.outer().segments());
+    let reach = super::profile_reach(profile);
     let zone = res.zone().mm();
     let mut out = pieces.to_vec();
     for (i, t_prev) in bridges(pieces, reach, zone) {

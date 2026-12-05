@@ -607,6 +607,8 @@ fn band_inside(
             Meeting::Point { t, .. } => t[0] > 0.0 && t[0] < 1.0,
             Meeting::Overlap { .. } => true,
         });
+        // any overlap, proved or owed (`met.owed`, row PF1082), refuses the band, as an
+        // unproved answer does: nothing sampled is used
         if !met.proved || inside {
             return Ok(false);
         }
