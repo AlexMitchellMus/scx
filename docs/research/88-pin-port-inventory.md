@@ -32294,3 +32294,20 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+
+## blend-removal port slice 18 as built (12-05): a ring round beside a spline seam (SeamIso)
+
+**Gap.** A file may write the seam of a sphere, torus, cylinder or cone face as a B-spline (STEP import keeps `B_SPLINE_CURVE_WITH_KNOTS` edges as `Curve::Nurbs`). When a ring round beside that face was deleted, the seam was a spoke. Its two fins are on the one face, so `run_on` had no meet to trace, and the spline's own continuation decided where the spoke went. The domed post (the post r 4 under the cap of the ball r 5, rim rounded 1) with its sphere seam respelled as the circle's exact rational spline was refused `GapDoesNotClose { why: NoMeet }` at turn 0.
+
+**Fix** (coordinator-approved edit to `run_on`; `close()` untouched). New `seam_iso` in scx-local `delete.rs`: the pin's `SeamIso::from_trim` with `extend_circular_seam` and `extend_line_seam` (`blend/fillet_removal/ring.rs`). A spline seam of one face on a sphere, a torus (major above minor), a cylinder or a cone runs on as that surface's meridian or ruling, in the half-plane through the axis and the edge's middle: a sphere's great circle, a torus's tube circle, a cylinder's or cone's ruling line. It is run the edge's way.
+- The test is decided before any tracing. Every control point must lie within `allow` (the tolerance, or the face's accuracy where wider) of the half-plane, and every weight must be positive. A NURBS curve lies in its control points' hull, so the spline lies in the half-plane, and the face's accuracy holds it on the surface. Otherwise the spline is kept, as today.
+- The pin tests the seam's pcurve instead: a degree-1 iso line. scx tests the 3D curve, so a seam whose pcurve was fitted passes too. The pin's `missing_arc` measures the arc its iso circle lacks past the natural boundary. scx's line is a whole `Circle`, so no arc is missing.
+- It is applied where `ring` and `ring_chain` gather their spokes (`spoke_curve`), and in `run_on` when both fins are on one face.
+
+**Tests.** New scx-blend `tests/seam_spline.rs`: `a_ring_round_beside_an_exact_spline_seam_comes_off`. The domed post at turns 0 and 1.5 (`ring` and `ring_chain`) has its sphere seam respelled as `nurbs_form` of its circle, with the faces' pcurves fitted as a file's are read. Deleting the tori gives a solid of `96 pi + 52 pi / 3` to 1e-9. Before the fix: refused NoMeet.
+
+**Ledger.** `SeamIso::from_trim`, `SeamIso::missing_arc`, `extend_line_seam` and `RingFilletRemoval::extend_circular_seam` go from partial to replaced (`scx_local::delete::seam_iso`).
+
+**Cost.** `seam_iso` runs only for a `Curve::Nurbs` spoke whose two fins are on one face, before any tracing. A count printed from it during the whole scx-local and scx-blend test suites gave 0 calls in every existing test and 2 in the new one (one per turn). Where it applies, it costs one pass over the control points and one foot, in place of a trace. Existing cases do no added work.
+
+**Sampled.** None: the closed form is exact. **Solidcore bugs.** None.
