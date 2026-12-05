@@ -55,9 +55,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
-use scx_mass::{
-    MassError, MassUnsupported, RelAccuracy, enclose_net_volume, enclose_volume, volume,
-};
+use scx_mass::{RelAccuracy, enclose_net_volume, enclose_volume, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -242,8 +240,9 @@ impl Made {
     }
 
     /// The enclosure of the body with the face as its net, at `width`, holds the block less
-    /// the `removed` closed form; the enclosure of the definition is refused by name (the
-    /// net's slope is not certified against it).
+    /// the `removed` closed form; so does the enclosure of the definition, which reads the
+    /// certified net padded by its bound times its area (`scx_mass` `net_pad`, io4 slice 3)
+    /// and so holds the net's enclosure's truth too.
     fn enclosure(&self, removed: f64, width: f64) {
         let truth = 1000.0 - removed;
         let enc =
@@ -254,15 +253,13 @@ impl Made {
             enc.lo,
             enc.hi
         );
-        let refused = enclose_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new());
+        let defined =
+            enclose_volume(&self.body, width, &mut Budget::unlimited(), &Stop::new()).unwrap();
         assert!(
-            matches!(
-                refused,
-                Err(MassError::Unsupported(
-                    MassUnsupported::ProceduralGap { .. }
-                ))
-            ),
-            "{refused:?}"
+            defined.holds(truth),
+            "definition's enclosure [{}, {}] misses {truth}",
+            defined.lo,
+            defined.hi
         );
     }
 
@@ -1046,7 +1043,7 @@ fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
 
 /// The net body's enclosure on the smallest case (a constant radius, a wide target).
 #[test]
-fn the_net_bodys_enclosure_holds_the_closed_form_and_the_definitions_is_refused() {
+fn the_net_bodys_enclosure_and_the_definitions_hold_the_closed_form() {
     let v0 = top_front(&block()).1;
     let m = made_face(ask(&law(Measure::Radius, &[1.0, 1.0], v0), Section::Circle));
     m.enclosure(CIRCLE * 10.0, 50.0);
