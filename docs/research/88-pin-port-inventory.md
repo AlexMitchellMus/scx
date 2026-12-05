@@ -33171,3 +33171,57 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+
+
+## blend-session4 port slice 1 as built (2026-12-05): partly covered concave-band bosses kept, cuts under a concave fill refused by name (PF1076)
+
+**Scope.** The two PF1076 items blend-session3 left for a ruling (ruled 12-05 by the coordinator).
+- **Q1 (a): a boss the concave fill covers in part stands through it.** `R0 ∪ (B ∩ C)`, the same re-apply rule as a boss clear of the fill (slice 1 of blend-session3). The up-front `clears_fill` test (the boss's top above the chord between the contacts at the footprint's nearest point) is gone: every boss in a concave edge's band is kept. Where the fill covers the boss's foot, the fill meets the boss's wall in a sharp edge (the fill's cylinder against the boss's wall), not a ball rolled over the boss.
+- **Q2 (c): a cut under a concave fill is refused by name.** `InsertError::Kept { face, cause: KeepError::SealedCut { edge, cut } }` (kind `Refused`) names the concave asked edge and the cut's faces. The fill would seal the cut's mouth: a closed cavity is not the kept feature (a hole open to the outside), and filling it (the pin) loses it silently. Decided in `keep_features::ahead`, before the blend: a concave asked edge now reads its contact for a loop whose first rim edge is sharp either way (a boss's or a cut's), and a cut whose footprint lies whole in the band is refused there. A cut astride the band, or of geometry the band reader does not take, keeps the blend's own refusal (`Consumed`).
+- **band_cuts.** `runs_on_smoothly` and `band_cut_of` are replaced by design, as NG10 recorded for their siblings (88 "LP1-NG7/NG10 as built"): `room::room` judges the built faces.
+
+**Pin runs** (from blend-session3's pin runs on the same bodies, `fillet_edges`, r 3):
+
+| case | pin | scx main | scx here | truth |
+|---|---|---|---|---|
+| boss r 0.5 h 2 about (20, 10.8), concave band | boss lost (`bug:concave-band-boss-lost`) | Consumed | 28078.045594982108, 11 faces | closed form, 1e-9 |
+| boss r 0.5 h 1 about (20, 10.6), top under the fill | boss lost | Consumed | 28077.289568066881, 11 faces | closed form, 1e-9 |
+| hole r 0.5 under the fill | 28077.256661176911, hole filled (`bug:concave-fill-hole-filled`) | Consumed | SealedCut (edge, 2 faces) | refused (ruled) |
+| post_foot, block boss 1 x 2 x 2 at x 10.5, foot rounds and chamfers 4.75, 5 | refused (its corridor) | refused (no fit) | built, closed form | closed form, 1e-9 |
+| post_foot, the same at 6 | refused | refused (no fit) | TooLarge naming 5, as without the boss | |
+| post_foot, cylinder boss r 0.5 at (11, 5), 4.75 | refused | refused | built, closed form | closed form, 1e-9 |
+
+The `post_foot` boss cases are the pin's `separate_ends` tests ported as truths: the pin refuses a boss across the sweep, and scx kept that refusal with no fit. With the boss now kept in the foot round's band, they build at the closed form (the plate, post and strips, plus the boss less the fill inside it), and at 6 the refusal names 5, the size without the boss.
+
+**Costs** (op-only `instructions:u`, best of 3, one pinned core, same host, main vs here):
+
+| case | main | here | pin |
+|---|---|---|---|
+| hole under the fill | 3.18 M (Consumed) | 0.42 M (SealedCut, decided before the blend) | 0.109 G (fills it) |
+| boss (20, 10.8) h 2 | 2.46 M (Consumed) | 171.7 M (built) | 0.086 G (boss lost) |
+| boss (20, 10.6) h 1 | 2.45 M (Consumed) | 90.8 M (built) | |
+| boss (20, 12) h 2, clear of the fill (control) | 153.2 M | 153.4 M | |
+| post_foot block boss, round 4.75 | 1.6 M (refused) | 27.4 M (built) | refused |
+| post_foot block boss, chamfer 4.75 | 104.2 M (refused) | 122.3 M (built) | refused |
+| post_foot cylinder boss, round 4.75 | 5.4 M (refused) | 127.0 M (built) | refused |
+
+The rises are refusals that now build (a built boss costs what a clear boss costs on main); the one refusal left is cheaper than main's.
+
+**Other ledger rows settled (no code).**
+- `two_offsets::prepare_chamfers_along` -> `scx_blend::size::law_at_wedge` + `scx_blend::wedge::unfold` (whole).
+- `blend_corner::join_tolerance_deg` -> `scx_blend::plan::turns_at_side_edge` (replaced).
+- `p2::FilletExecutive::surface_fillet_body` -> not needed: surface/surface filleting (PT201), reached only from `api::surface_surface_fillet`, whose callers are pin tests.
+- `rails_fit::rails_fit_their_faces_with_crossings_with_ops` -> `scx_blend::leave::leaves` + `overflow` + `crease` + `on_edge` (whole): the two refusals left are settled by the 12-04 rulings (RoundIntoMaterial built as the cliff overflow; ConcaveOverflow past the wall top refused), tests in `rails_off_faces.rs`.
+- `separate_ends::independent_separate_ends` -> `scx_blend::free_cap::two_caps_room` (whole): the envelope disjointness gates the pin's two-pass build; scx builds the pairs in one pass, so the gate has no job.
+
+**Mapping.**
+- `keep_features::FilletSession::keep_features_on`, `keep_features_in_bands` -> `scx_blend::keep_features::ahead` (partial: partly covered concave-band bosses kept, cuts under a concave fill refused `SealedCut`; left as blend-session3 lists, less these two)
+- `keep_features::FilletSession::keep_features_steps` -> `scx_blend::keep_features::blend_kept` (partial, as above)
+- `band_cuts::runs_on_smoothly`, `band_cuts::band_cut_of` -> `scx_blend::room::room` (replaced: NG10 by design)
+
+**Tests.**
+- `keep_features.rs`: `a_boss_the_concave_fill_covers_in_part_stands_through_it` (two bosses, closed form by Simpson's rule on each side of the kink where the fill reaches the boss's top, 1e-9; 11 faces), replacing `a_boss_the_concave_fill_covers_in_part_is_refused` on purpose (it pinned the refusal the ruling replaces); `a_hole_in_a_concave_round_s_band_is_refused` now asserts `SealedCut`, the asked edge, the cut's two faces and the kind `Refused`.
+- `separate_ends.rs`: `foot_blends_name_no_fit_past_a_boss_across_the_sweep` and `foot_blends_name_no_fit_past_a_cylinder_boss_across_the_sweep` now assert the built closed form at 4.75 and 5 and the fit 5 at 6 (they asserted a refusal with no fit; changed on purpose by the ruling).
+- No pin tests for these kinds; no tests removed beyond the replaced one above.
+
+sampled: none. Solidcore bugs: `concave-band-boss-lost` (extended: the partly covered boss), `concave-fill-hole-filled` (new).

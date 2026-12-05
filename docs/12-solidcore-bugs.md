@@ -58,6 +58,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
+- [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
 
 **Wrong intersections, projections and sections**
 
@@ -625,8 +626,19 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: the 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half; a boss of radius 0.5 and height 2 about (20, 12) on the top; the step's foot (y = 10, z = 20) rounded 3. The fill's surface over the boss is z = 23 - sqrt(9 - (13 - y)^2), at most 20.17, so the boss stands 1.8 through it.
 - Truth: a concave round only adds material: the step, its fill (40 x the spandrel) and the boss's part above the fill, 28078.682879143245 (closed form, the fill over the boss's disc by Simpson's rule).
 - solidcore: 28077.256661176911 with 9 faces, the step and its fill alone: the boss is gone. A hole of the same footprint under the fill is filled in, with the same volume.
-- scx: keeps the boss (`R0` ∪ (`B` ∩ `C`)), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_boss_in_a_concave_round_s_band_stands_through_it`). The hole under the fill keeps scx's refusal (`Consumed`): it has no one answer (a closed cavity, or filled).
+- scx: keeps the boss (`R0` ∪ (`B` ∩ `C`)), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_boss_in_a_concave_round_s_band_stands_through_it`). A boss the fill covers in part stands through it by the same rule (ruled 12-05; `a_boss_the_concave_fill_covers_in_part_stands_through_it`, bosses about (20, 10.8) h 2 and (20, 10.6) h 1). The hole under the fill: [`concave-fill-hole-filled`](#concave-fill-hole-filled).
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
+- Seen: current pin.
+
+### `concave-fill-hole-filled`
+
+**A hole under a concave round's fill is filled in.**
+
+- Input: the 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half; a hole of radius 0.5 about (20, 12) from z = 18 up through the top; the step's foot (y = 10, z = 20) rounded 3. The fill covers the band y 10..13 of the top, so it covers the hole's mouth.
+- Truth: the round re-applied with the hole kept leaves either a closed cavity (the hole 2 deep under the fill, sealed) or no hole open to the outside; neither is the hole kept. The step and fill with the sealed hole is 28077.256661176911 - pi 0.25 2 = 28075.68586985; with the hole filled, 28077.256661176911.
+- solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word.
+- scx: refuses `Kept { SealedCut { edge, cut } }`, naming the asked edge and the hole's wall and floor (ruled 12-05: a sealed void is not the kept feature, and filling it loses the feature silently). `crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_concave_round_s_band_is_refused`.
+- Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built" and "blend-session4 port slice 1 as built".
 - Seen: current pin.
 
 ### `round-end-past-step-gains-volume`
