@@ -1091,3 +1091,169 @@ fn a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation() {
         );
     }
 }
+
+/// The pin's `wall_on_rounded_tiles` (#19454): `tiles` tiles 20 x 20 x 10 side by side along
+/// `x`, each with its four top edges rounded 5, under a wall 3..`20 tiles - 3` x 3..17 x
+/// 5..15 whose four upright edges are rounded 1.
+fn wall_on_rounded_tiles(tiles: usize) -> Brep {
+    let mut plate: Option<Brep> = None;
+    for i in 0..tiles {
+        let x = 20.0 * i as f64;
+        let tile = extrude(
+            poly(&[(x, 0.0), (x + 20.0, 0.0), (x + 20.0, 20.0), (x, 20.0)]),
+            0.0,
+            10.0,
+        );
+        let rim = [
+            [x + 10.0, 0.0],
+            [x + 10.0, 20.0],
+            [x, 10.0],
+            [x + 20.0, 10.0],
+        ]
+        .map(|c| edge_at(&tile, p(c[0], c[1], 10.0)));
+        let tile = run(
+            &tile,
+            &[BlendAsk {
+                edges: rim.to_vec(),
+                size: Size::Radius(mm(5.0)),
+                section: Section::Circle,
+            }],
+        )
+        .unwrap()
+        .done
+        .body;
+        plate = Some(match plate {
+            None => tile,
+            Some(joined) => unite(&joined, &tile),
+        });
+    }
+    let far = 20.0 * tiles as f64 - 3.0;
+    let wall = extrude(
+        poly(&[(3.0, 3.0), (far, 3.0), (far, 17.0), (3.0, 17.0)]),
+        5.0,
+        15.0,
+    );
+    let uprights = [[3.0, 3.0], [far, 3.0], [far, 17.0], [3.0, 17.0]]
+        .map(|c| edge_at(&wall, p(c[0], c[1], 10.0)));
+    let wall = run(
+        &wall,
+        &[BlendAsk {
+            edges: uprights.to_vec(),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }],
+    )
+    .unwrap()
+    .done
+    .body;
+    unite(&plate.unwrap(), &wall)
+}
+
+/// The edge of `body` nearest `at`, by its points at 64 steps.
+fn nearest_edge(body: &Brep, at: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            for i in 0..=64 {
+                let t = interval.min() + interval.length() * (f64::from(i) / 64.0);
+                let d = (curve.point(t) - at).length();
+                if d < best.0 {
+                    best = (d, Some(e.id()));
+                }
+            }
+        }
+    }
+    best.1.unwrap()
+}
+
+fn rounded(body: &Brep, edges: &[EdgeId], r: f64) -> Result<Blended, InsertError> {
+    run(
+        body,
+        &[BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+    )
+}
+
+/// The fit a round passing over the face it ends on is refused with (the pin's
+/// `passes_over_its_end_face`): `limit` less the fit margin, a thousand of the zone, within
+/// the zone (the pin asks 1e-6): where the largest ball is at the end face's rim, the rim is
+/// found within the zone of its edge, a ball up to a third of the zone larger.
+fn passes_over_its_end_face(got: Result<Blended, InsertError>, limit: f64) -> f64 {
+    match got {
+        Err(InsertError::Geom {
+            cause: GeomError::PassesOverEndFace { fits, .. },
+            ..
+        }) => {
+            let margin = 1000.0 * Document::default().resolution().zone().mm();
+            assert!(
+                (fits - (limit - margin)).abs() <= margin / 1000.0,
+                "{fits} under {limit} by {margin}"
+            );
+            fits
+        }
+        other => panic!("not the passes-over refusal: {:?}", other.err()),
+    }
+}
+
+/// The pin's `a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`
+/// (#19454): the foot of the wall's front, rounded as a tangent chain (the front's line and the
+/// two corner arcs' halves it runs on into, each up to the ridge of the plate's corner), ends
+/// on the next plate round, which falls away under it. Its rail ends on that round only where
+/// a ball touching the wall's corner cylinder on their crossing also touches the front round:
+/// at most 1/2 (`(2 + rho)^2 + 24 = (5 + rho)^2`). A round of 1 fails at its rib, one of 1/2
+/// takes its whole corner arc and its ends fail: both are refused naming the radius under 1/2
+/// (asked after the chain failed, whichever step failed first), which builds a solid.
+#[test]
+fn a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits() {
+    let b = wall_on_rounded_tiles(1);
+    let before = vol(&b);
+    let foot = 5.0 + 21.0_f64.sqrt();
+    // a corner arc's half, an eighth of a turn from the front's line about the corner's axis
+    let (s, c) = (fmath::sin(PI / 8.0), fmath::cos(PI / 8.0));
+    let on_arc = 5.0 + (25.0 - (1.0 + c) * (1.0 + c)).sqrt();
+    let chain = [
+        nearest_edge(&b, p(10.0, 3.0, foot)),
+        nearest_edge(&b, p(4.0 - s, 4.0 - c, on_arc)),
+        nearest_edge(&b, p(16.0 + s, 4.0 - c, on_arc)),
+    ];
+    let mut fits = 0.0;
+    for r in [1.0, 0.5] {
+        fits = passes_over_its_end_face(rounded(&b, &chain, r), 0.5);
+    }
+    let ask = BlendAsk {
+        edges: chain.to_vec(),
+        size: Size::Radius(mm(fits)),
+        section: Section::Circle,
+    };
+    assert!(vol(&twice(&b, &[ask])) > before);
+}
+
+/// The pin's `a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing`
+/// (#19454): on two tiles the line of the wall's foot on the second tile ends on that tile's
+/// ridge at x = 23, on the valley round about x = 25, which crosses the wall's front along
+/// z = 5 + sqrt(25 - (x - 25)^2). The largest ball along that crossing touches the front at
+/// (25, 3 - rho, 10) and the front round where (2 + rho)^2 + 25 = (5 + rho)^2: rho = 2/3.
+/// Rounded alone the line is refused naming a radius under 2/3, which builds. Rounded with
+/// the corner arc at its other end, the limit is that end's 1/2 (the least over the chain's
+/// Ends), and at 1/2 the arc's round has no extent: refused the same way.
+#[test]
+fn a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing() {
+    let b = wall_on_rounded_tiles(2);
+    let before = vol(&b);
+    let foot = 5.0 + 21.0_f64.sqrt();
+    let line = nearest_edge(&b, p(29.5, 3.0, foot));
+    let fits = passes_over_its_end_face(rounded(&b, &[line], 1.0), 2.0 / 3.0);
+    let (s, c) = (fmath::sin(PI / 8.0), fmath::cos(PI / 8.0));
+    let on_arc = 5.0 + (25.0 - (1.0 + c) * (1.0 + c)).sqrt();
+    let chain = [line, nearest_edge(&b, p(36.0 + s, 4.0 - c, on_arc))];
+    passes_over_its_end_face(rounded(&b, &chain, 0.5), 0.5);
+    let ask = BlendAsk {
+        edges: vec![line],
+        size: Size::Radius(mm(fits)),
+        section: Section::Circle,
+    };
+    assert!(vol(&twice(&b, &[ask])) > before);
+}
