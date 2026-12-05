@@ -27817,3 +27817,36 @@ isolated case.
     - The two tangent-hole cases stay `match-truth`.
 
 Sampled: none. Solidcore bugs: none.
+
+## io port slice 23 as built (2026-12-05): a closed edge whose vertex is off its closed spline's closing point
+
+- **Before.** A closed edge (one vertex at both ends) on a closed B-spline with no period ran over the curve's whole domain, from its closing point.
+  - Its vertex half way round was then 5 mm off both ends.
+  - The prism over such rims was refused: the shell's volume sign was undecided.
+- **Now.** `Assembler::add_edge` restarts the curve at the vertex's foot where the vertex is farther than the allowance from the closing point. This is the pin's `open_or_closed` with `restart_curve`.
+  - **How.** `restarted` takes the curve's clamped form, splits it at the foot, and joins the piece after the foot to the piece before it. The join is at the closing point, whose ends are within the allowance; they meet at their middle, as in `NurbsCurve::joined`. The points are the curve's.
+  - **Interval.** The edge's interval is the restarted curve's whole domain, so both its ends are its vertex.
+  - **Knot snap.** A foot within 1e-9 of the domain length of a knot, where that knot's point is the vertex within the allowance, starts the curve at the knot (the pin's rule). This avoids a span a rounding long beside the knot.
+  - A vertex at the closing point keeps the curve as it is.
+- **Open edges across the closing point.** An edge whose vertices are both off the closing point and which runs across it, the curve's way, is the curve restarted at the edge's start, running on round to its end (the pin's `open_or_closed`).
+  - Before, scx turned it (`Note::TurnedEdge`) into the piece between the same vertices that does not cross the closing point. That is the other edge's piece, so the body was refused for out-of-order fins.
+  - A vertex at the closing point keeps the existing rule: the piece runs to the end or from the start.
+- **Tests (`tp_step`, added).**
+  - `a_closed_edge_whose_vertex_is_off_its_closed_splines_seam_starts_there` (pin, same name): the prism over the closed uniform cubic of slice 21, its rims closed edges whose vertex is at knot 3 (the closing point) or knot 7 (half way).
+    - Built with no findings and nothing raised.
+    - Volume within 1e-9 of 4 times the curve's area (Green, exact Gauss).
+    - Counts: [3, 3, 2] at the closing point and [3, 5, 4] half way. There the side's seam runs on its form's start line (slice 20) and cuts each rim.
+  - `an_edge_to_a_vertex_a_hair_off_a_closed_splines_seam_ends_at_the_seam` (pin, same name): each rim is two edges, between a vertex half way round and one 5 µm off the closing point, in a file of 1e-3 mm.
+    - Built with the curve's volume.
+    - This already read before this slice (the existing "piece of a closed curve through its closing point" rule); the test ports the pin's.
+  - `an_edge_across_a_closed_splines_closing_point_restarts_the_curve_at_its_start` (from pin `a_closed_spline_whose_ends_meet_within_the_tolerance_restarts_at_its_vertex`'s open edge): each rim is two edges between knots 5 and 9, the one from 9 to 5 across the closing point.
+    - Built with no findings and no turned edge.
+    - The curve's volume to 1e-9.
+    - It was refused before (radial order).
+- **Ledger.** `topology::open_or_closed` stays partial. Its note now lists what is left: collapsed spline sides within tolerance, turn-back lines, and two vertices at the seam told apart by piece lengths.
+- **Cost.** Only a closed edge on a closed spline does more:
+  - one knot scan;
+  - one clamp, split and join where its vertex is off the closing point.
+  - An edge across a closing point now costs one clamp, split and join, where it was a swap.
+- **Sampled.** None. The restart is exact; the join's middle point moves a control point by at most half the closing gap, which is within the allowance the curve was taken as closed by.
+- **Solidcore bugs.** None.
