@@ -3184,11 +3184,24 @@ fn slit_face(
     surface: &dyn Fn(&mut W) -> u64,
     same_sense: bool,
 ) -> Result<Built, BuildError> {
-    slit_face_as(c, z, x, r, ts, surface, same_sense, false)
+    slit_face_as(c, z, x, r, ts, surface, same_sense, Arc::Circle)
 }
 
-/// [`slit_face`], the arc written as a rational quadratic B-spline of one span with
-/// `spline` (an arc of less than a half turn).
+/// How [`slit_face_as`] writes its arc.
+#[derive(Clone, Copy)]
+enum Arc {
+    /// A CIRCLE.
+    Circle,
+    /// A rational quadratic B-spline of one span (an arc of less than a half turn), which
+    /// the reader takes as its circle.
+    Rational,
+    /// A plain cubic B-spline: a cubic Bezier for each of 16 equal steps of the arc, its
+    /// handles `4/3 tan(step / 4)` of the radius along the tangents, within `1e-10` of the
+    /// circle for steps under 0.1 rad. The reader keeps it a spline.
+    Cubic,
+}
+
+/// [`slit_face`], the arc written as `arc` says.
 #[allow(clippy::too_many_arguments)]
 fn slit_face_as(
     c: V,
@@ -3198,7 +3211,7 @@ fn slit_face_as(
     [t0, t1]: [f64; 2],
     surface: &dyn Fn(&mut W) -> u64,
     same_sense: bool,
-    spline: bool,
+    arc: Arc,
 ) -> Result<Built, BuildError> {
     let mut w = W::default();
     let y = [
@@ -3220,7 +3233,38 @@ fn slit_face_as(
     } else {
         w.vertex(p(t1))
     };
-    let k = if spline {
+    let k = if let Arc::Cubic = arc {
+        let n = 16;
+        let step = (t1 - t0) / f64::from(n);
+        let handle = 4.0 / 3.0 * fmath::tan(0.25 * step) * r;
+        let tangent = |t: f64| {
+            let (ct, st) = (fmath::cos(t), fmath::sin(t));
+            [
+                -st * x[0] + ct * y[0],
+                -st * x[1] + ct * y[1],
+                -st * x[2] + ct * y[2],
+            ]
+        };
+        let off = |q: V, d: V, k: f64| [q[0] + k * d[0], q[1] + k * d[1], q[2] + k * d[2]];
+        let mut pts = vec![p(t0)];
+        for i in 0..n {
+            let (a, b) = (t0 + step * f64::from(i), t0 + step * f64::from(i + 1));
+            pts.push(off(p(a), tangent(a), handle));
+            pts.push(off(p(b), tangent(b), -handle));
+            pts.push(p(b));
+        }
+        let ids: Vec<String> = pts.iter().map(|q| format!("#{}", w.pt(*q))).collect();
+        let mults: Vec<String> = (0..=n)
+            .map(|i| if i == 0 || i == n { "4" } else { "3" }.to_string())
+            .collect();
+        let knots: Vec<String> = (0..=n).map(|i| real(f64::from(i))).collect();
+        w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,({}),({}),.UNSPECIFIED.)",
+            ids.join(","),
+            mults.join(","),
+            knots.join(",")
+        ))
+    } else if let Arc::Rational = arc {
         // The arc's control points: its ends and where their tangents meet, the middle
         // weighted by the cosine of half the arc.
         let h = 0.5 * (t1 - t0);
@@ -3422,7 +3466,94 @@ fn a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface() {
     ];
     for (label, c, n, x, r, ts, surface, want) in cases {
         for same_sense in [true, false] {
-            let s = slit_face_as(c, n, x, r, ts, surface, same_sense, true)
+            let s = slit_face_as(c, n, x, r, ts, surface, same_sense, Arc::Rational)
+                .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{label} {same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - want).abs() <= 1e-9 * want,
+                "{label} {same_sense}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// The pin's `meridian_slit` and `torus_slit` read any curve kind (16 samples): a slit of
+/// [`a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface`] written as a plain cubic
+/// B-spline on its circle (no circle to the reader) is the whole surface too, each edge on
+/// the seam line by its certified distance. Before, it waited for a seam. Part of a meridian
+/// of a sphere (to its pole too), a great circle off its meridians (the sphere seated on it),
+/// an arc round a ring torus's tube and round its top.
+#[test]
+fn a_slit_written_as_a_plain_spline_on_its_seam_line_bounds_its_whole_closed_surface() {
+    let u: f64 = 0.3;
+    let radial = [fmath::cos(u), fmath::sin(u), 0.0];
+    let tangent = [-fmath::sin(u), fmath::cos(u), 0.0];
+    let on_ring = [10.0 * radial[0], 10.0 * radial[1], 0.0];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let half = 0.5f64.sqrt();
+    let torus = 2.0 * PI * PI * 10.0 * 4.0;
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    #[allow(clippy::type_complexity)]
+    let cases: [(&str, V, V, V, f64, [f64; 2], &dyn Fn(&mut W) -> u64, f64); 5] = [
+        (
+            "tube arc",
+            on_ring,
+            tangent,
+            radial,
+            2.0,
+            [0.2, 1.4],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "arc round the top",
+            [0.0, 0.0, 2.0],
+            z,
+            x,
+            10.0,
+            [0.4, 1.6],
+            &torus_10_2,
+            torus,
+        ),
+        (
+            "part of a meridian",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 1.0],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a meridian to its pole",
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            x,
+            5.0,
+            [0.3, 0.5 * PI],
+            &sphere_5,
+            ball,
+        ),
+        (
+            "a great circle off the meridians, the sphere seated",
+            [0.0; 3],
+            [0.0, -half, half],
+            x,
+            5.0,
+            [0.2, 1.1],
+            &sphere_5,
+            ball,
+        ),
+    ];
+    for (label, c, n, x, r, ts, surface, want) in cases {
+        for same_sense in [true, false] {
+            let s = slit_face_as(c, n, x, r, ts, surface, same_sense, Arc::Cubic)
                 .unwrap_or_else(|e| panic!("{label} {same_sense}: {e} ({})", e.name()));
             assert!(
                 s.findings.list.is_empty(),
