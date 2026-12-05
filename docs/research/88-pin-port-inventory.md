@@ -35644,3 +35644,25 @@ Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate
 sampled: none. solidcore bugs: none.
 
 **Corpus and cost.** case-cost a4248a0e vs 803749f6: 980 cases, total ratio 0.994, no status change (928 built both sides: booleans 343, blend_replay 270, fillets 315). Two booleans cases built on both sides rose: 012-loft-ribs-joined-to-a-rounded-pad 1.78G to 3.86G (2.17x) and 4092-loft-ribs-rounded-pad-union-panics 1.86G to 3.94G (2.12x). On the branch's test-profile build the case costs 5.16G, and 2.74G with the tie-break off (operand order, as main), so the rise is the order-independent choice: the r1.5 is now the net side in both orders, and its extent passes a knot by 0.0028, which leaves the sliver piece. The sliver's squares keep its 1200:1 shape through the quadtree, so tiling the node to node squares (diagonal within half the tolerance) takes 1024 node squares and 1971 graph squares there. Making the larger box the net side instead refuses w1 and w3. Making the sliver cheap needs anisotropic splitting in `zeros` (split only a square's long side), docs/13 "Sliver pieces traced to node squares".
+
+## surf4 port slice 4 as built (12-05): the planar Boolean carries a free-form edge
+
+**Row.** From surf4 slice 2. A planar face with a NURBS side was read (`edge_segment`), but the planar Boolean (`scx_boolean::planar`) refused a cubic: its region overlay was the exact `scx_planar::boolean`, which takes lines and arcs only, and its sheet builder rebuilt edges from lines and circles. The pin's planar Boolean takes the free-form segment ("sample, cut, restore exact").
+
+**Built** (scx-boolean `planar.rs`):
+- The planar Boolean reads faces with `Reads::WithCubics`, a new reading: lines, circles and the cubic a free-form edge reads as. The imprint keeps `LinesAndCircles`, because its meets have no cubic atoms.
+- The overlay is `boolean_chorded`: a cubic is cut as chords and put back exact. For operands of lines and arcs alone it gives the exact answer, as before.
+- A cubic result segment becomes an edge on the operand's own `Curve::Nurbs` over the stretch it covers (`cubic_edge`), not a rebuilt curve.
+  - Each operand cubic is read along its curve, Bernstein `t` at `lo + t (hi - lo)`, as `edge_segment` reads a polynomial span.
+  - The result's start, middle and end are placed on the cubic by 33 samples polished by Newton, each within the zone.
+  - The edge's interval and the use's sense follow from those placements.
+- Lineage (`along`) takes a cubic piece of a cubic, so the result edge derives from the operand edge.
+- Every edge of a face whose region came through chords is recorded `Basis::Sampled` owing `Owed::ChordArrangement` (`scx_planar::CHORDED`, already in the ledger). It is the pin's sampled arrangement too.
+
+**Tests** (scx-make `tests/planar_free_form_edges.rs`):
+- New: `a_planar_boolean_carries_the_cubic_edge`. The bulged section sheet (bulge 153/10) is taken with the square sheet over [5, 15]^2. The overlap is `25 + 153/20`, from the bulge's symmetry about x = 5.
+  - Union, intersection and difference match the closed form to 1e-9.
+  - Each has exactly one NURBS edge, recorded `CHORDED`.
+- Removed on purpose: `a_planar_boolean_still_refuses_a_cubic_edge_by_name` (slice 2). It proved the planar Boolean refused the cubic by name, and that refusal is gone; the new test's union case covers the same input.
+
+sampled: the planar Boolean with a cubic operand, `Owed::ChordArrangement` (an existing kind; pin method: the pin's chord sampling of free-form profile segments). solidcore bugs: none.
