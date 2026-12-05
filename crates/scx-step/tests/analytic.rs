@@ -2155,10 +2155,7 @@ fn a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam() {
             s.findings.list
         );
         assert!(
-            s.findings
-                .undecided
-                .iter()
-                .all(|u| matches!(u, scx_check::Undecided::RadialOrder { .. })),
+            s.findings.undecided.is_empty(),
             "line {line}: {:?}",
             s.findings.undecided
         );

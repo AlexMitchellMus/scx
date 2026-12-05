@@ -36155,3 +36155,17 @@ Second tip (the meridian taken at the first edge's middle; instructions:u, best 
 The lemon is 1.23x: the slit's certified `curve_curve_gap` against the iso line costs more than the seam pass it replaces. It is an SD row (slow-downs no longer hold a merge).
 
 retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
+## STEP assembly port slice 14 as built (12-05): revolution_of and revolved close (ledger and test only)
+
+Branch `area-step-asm4-3` (step-asm4).
+
+**What was left.** The ledger left `solidcore_step::topology::swept::revolution_of` and `revolved` partial, with one item open: the radial-order normal enclosure on a procedural revolution. surf3 slice 3 built that (`Surface::normal_over` from the revolution's definition, "surf3 port slice 3 as built"), but the rows were not moved. A probe of the rim-only revolutions (spline and skew line, with and without a seam edge) finds nothing undecided.
+
+**Change.**
+- Ledger: both rows move to ported.
+- Test: `analytic::a_revolution_bounded_by_its_rims_alone_gets_its_profile_as_seam` still excused `Undecided::RadialOrder`. It now asserts that nothing is undecided.
+- No code change, so no CI and no case-cost. `cargo clippy -p scx-step --all-targets -D warnings` and fmt pass.
+
+**Tests.** Tightened: the one above. Removed: none.
+
+retries: none. slow-downs: none. Sampled: none. Solidcore bugs: none.
