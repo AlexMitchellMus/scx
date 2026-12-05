@@ -34173,6 +34173,18 @@ Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledg
   - `seam_edge`, `band_seam` and `add_seams` notes: partial only for the Revolved kind (slice 7). `complete_slits`, `meridian_slit` and `torus_slit` notes updated for rational arcs.
 - **Tests.** New in tp_step: `a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface`. It covers an arc round a ring torus's tube, one round its top, and part of a sphere's meridian, each with both senses. Volume within 1e-9, no findings. Removed: none.
 - Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none.
+
+## blend-pf2 slice 1 as built (12-05): PF1150 filed post-parity
+
+**Case.** The pin's #17224 (sphere r25 less a cylinder r15 along y, axis 10.1 above the centre), the intersection loop rounded at r8. The truth, from the opening's Steiner volume (`knife_tip_loop::opened_volume(8.0)`), is 22902.959113978177. The pin refuses it (`JoinRailMissesSideEdge`, past 3.72). scx refuses it as well: `Plan(Trace { cause: Station { edge 9, Undecided { t 77.299, residual 17.73 } } })`. That is typed: no section at the long edge's middle (the -x knife tip).
+
+**Why the r2-r6 route cannot build r8 (closed form).** At r the ball's centres lie on the sphere of radius 25 - r and the cylinder of radius 15 + r. At r8 that is the closed loop `y^2 = -342.01 - 464.6 sin psi` on the cylinder of radius 23: `|y| <= 11.07`, `z <= -6.83`, all below the hole. The long edge ends at the cylinder's seam vertices (15, +-17.26, 10.1), where its tangent is (0, -8.777, 15). Its normal plane there, `y = 17.26 + 39.31 sin psi` on that cylinder, meets the loop's psi range only at `|y| >= 11.67`. So no ball lies in the plane where the link ends. The same holds for the short edges at those vertices. At r6 the plane `y = 17.26 + 35.89 sin psi` does meet the loop `y^2 = -182.01 - 424.2 sin psi`, which is why r2 to r6 build. Probe on main 1937a3548: the tip station fails, and `centre_spine` then fails at `ta = 0` (`centre_on` finds no centre in the start plane). Starting the first station off the tip would not help, because there are no end sections for the centre spine to run between.
+
+**Post-parity idea (not built).** A whole-chain ring route. For a closed tangent chain whose vertices are only support-seam splits, march the one closed centre loop (as `centre_spine` does for a one-edge ring), then split the blend into links where its rails cross the supports' seams, not at the edge's vertices. This is a new design beyond the pin, so it is filed post-parity (coordinator, 12-05).
+
+**Tests.** Added `knife_tip_loop::a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip`, which asserts the typed refusal and the truth figure. No tests removed. No code changed, so no cost or case-cost was run.
+
+sampled: none. solidcore bugs: none new (the pin's r8 refusal names the cylinder's seam like its r6 refusal; see `round-refused-on-a-seam`).
 ## boolean5 port slice 1 as built (12-05): PF1124, a section's open end on a near-tangent edge (WR-580)
 
 Branch `area-boolean5-1`. Ruled 12-05 (b): the pin's topology, no merging of distinct crossings into a measured vertex.

@@ -14,7 +14,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -205,4 +205,40 @@ fn a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam() {
     let body = cut();
     let (v, truth) = (rounded(&body, 6.0), opened_volume(6.0));
     assert!((v - truth).abs() < 1e-6, "{v} != {truth}");
+}
+
+/// At 8 (row `PF1150`, post-parity) the round exists, at the opening's volume 22902.959, but
+/// scx refuses it, as the pin does (`JoinRailMissesSideEdge` past 3.72). The ball's centres
+/// are the closed loop `y^2 = -342.01 - 464.6 sin psi` on the cylinder of radius 23
+/// (`|y| <= 11.07`, below the hole), and the long edge's normal plane at the cylinder's seam
+/// vertex `(15, 17.26, 10.1)` meets that circle family only at `|y| >= 11.67`: no ball lies
+/// in the plane where the link ends, so the centre spine between the link's end planes
+/// (which builds r 2 to 6) has no end sections, and the knife tip's own station is not
+/// solved. The refusal is typed: no section at the long edge's middle.
+#[test]
+fn a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip() {
+    let body = cut();
+    let asks = [BlendAsk {
+        edges: loop_edges(&body),
+        size: Size::Radius(mm(8.0)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let err = blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
+        .err()
+        .expect("refused");
+    assert!(
+        matches!(
+            err,
+            InsertError::Plan(PlanError::Trace {
+                cause: TraceError::Station { .. },
+                ..
+            })
+        ),
+        "{err:?}"
+    );
+    // the round exists: the other route's volume at 8
+    assert!((opened_volume(8.0) - 22902.959113978177).abs() < 1e-6);
 }
