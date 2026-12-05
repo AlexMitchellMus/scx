@@ -368,8 +368,23 @@ fn the_same_blend_turned_and_mirrored_is_the_same_body() {
         let mut d = body.edit();
         d.transform(&map, &doc).unwrap();
         let moved = d.finish(&doc).unwrap().0;
-        let got = vol(&built(&moved, &edges, TIGHT.ball, Section::Chord));
+        let b = built(&moved, &edges, TIGHT.ball, Section::Chord);
+        let got = vol(&b);
         assert!((got - want).abs() < 1e-6 * want, "{got} {want}");
+        // At relative accuracy 1e-12 the volume answers too (PF931: it was `StepControl`),
+        // within its stated error of the 1e-9 value's.
+        let fine = volume(
+            &b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            (fine.value - got).abs() <= fine.error + 1e-9 * got,
+            "{fine:?} {got}"
+        );
     }
 }
 
