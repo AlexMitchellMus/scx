@@ -263,7 +263,17 @@ impl March<'_, '_> {
                     }),
                     Verdict::Knot { k, axis, at } => {
                         cut = true;
-                        match self.knot_vert(&a, &b_in, k, axis, at)? {
+                        // An end on the line to within the rounding of its point is that
+                        // cut, found without the corrector, which cannot solve at a node
+                        // where the surfaces are tangent (row PF1102).
+                        let m = if self.on_line(&a, k, axis, at) {
+                            Some(a)
+                        } else if self.on_line(&b_in, k, axis, at) {
+                            Some(b_in)
+                        } else {
+                            self.knot_vert(&a, &b_in, k, axis, at)?
+                        };
+                        match m {
                             // A cut within the resolution of an end is that end (points
                             // within it are one point): the end is on the knot line to
                             // rounding (two surfaces' knot lines a rounding apart), so its
@@ -755,6 +765,20 @@ impl March<'_, '_> {
         self.solved(a, b, uv, Fix::Edge { k, axis, at })
     }
 
+    /// Whether vertex `v` moved onto surface `k`'s knot line `at` across `axis` stays
+    /// within the rounding of its point (the march's own allowance, `1024 eps` of the
+    /// point's size): the vertex is on the line, its parameter a rounding off it. Only the
+    /// one surface's parameter moves, so a wider move (up to the resolution) would leave the
+    /// vertex off the intersection and its spans unproved.
+    fn on_line(&self, v: &Vert, k: usize, axis: usize, at: f64) -> bool {
+        let mut uv = v.uv;
+        set_coord(&mut uv, k, axis, at);
+        let rounding = 64.0 * 16.0 * f64::EPSILON * v.p.max_dimension();
+        uv.get(k)
+            .and_then(|&w| self.side(k).eval(w))
+            .is_some_and(|e| (e.p - v.p).length() <= rounding)
+    }
+
     /// The vertex the corrector finds on the plane across the span's middle; `None` when
     /// it finds none between `a` and `b`.
     fn mid_vert(&mut self, a: &Vert, b: &Vert) -> Result<Option<Vert>, SsiError> {
@@ -1101,8 +1125,12 @@ fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::extent2d::Extent2d;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+    use scx_surface::Surface;
+
+    use super::super::super::traced::Branch;
 
     use super::*;
 
@@ -1187,12 +1215,10 @@ mod tests {
         NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), None).unwrap()
     }
 
-    #[test]
-    fn a_branch_across_a_crease_turns_there_at_a_triple_knot() {
+    /// A NURBS sphere of radius 1.5 about the origin and the roof, each with its extent.
+    fn ball_and_roof() -> (Surface, Extent2d, Surface, Extent2d) {
         use scx_num::frame::{Frame, Sense};
-        use scx_surface::{Sphere, Surface};
-        // A NURBS sphere of radius 1.5 about the origin through the roof: an arc of a
-        // circle on each plane, turning where it crosses the ridge at y = sqrt(1.25).
+        use scx_surface::Sphere;
         let ball = Sphere::new(
             Frame::new(
                 Point3::new(0.0, 0.0, 0.0),
@@ -1204,15 +1230,18 @@ mod tests {
             Sense::Forward,
         )
         .unwrap();
-        let se = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let a = Surface::Nurbs(Arc::new(ball.to_nurbs(&se).unwrap()));
         let r = roof();
         let re = r.domain();
-        let b = Surface::Nurbs(Arc::new(r));
-        let tol = 1e-7;
+        (a, se, Surface::Nurbs(Arc::new(r)), re)
+    }
+
+    /// Nine points of the sphere's arc on the roof over angles about z either side of the
+    /// ridge (`x = 0`); the middle one is on the ridge, its roof `u` moved by `nudge`.
+    fn ridge_points(a: &Surface, se: &Extent2d, nudge: f64) -> Vec<([Point2; 2], Point3)> {
         let mut budget = scx_num::budget::Budget::unlimited();
         let stop = scx_num::budget::Stop::new();
-        // The curve's points over angles about z either side of the ridge (`x = 0`).
         let at = |th: f64| {
             let c = scx_num::fmath::cos(th).abs();
             let q = 1.0 + 0.25 * c * c;
@@ -1225,16 +1254,24 @@ mod tests {
         };
         let mut pts = Vec::new();
         for i in 0..=8 {
-            let p = at(core::f64::consts::FRAC_PI_2 - 0.5 + 0.125 * f64::from(i));
+            let mut p = at(core::f64::consts::FRAC_PI_2 - 0.5 + 0.125 * f64::from(i));
+            let mut ub = Point2::new((p.x + 2.0) / 4.0, (p.y + 2.0) / 4.0);
+            if i == 4 {
+                ub = Point2::new(0.5 + nudge, ub.y);
+                p = Point3::new(4.0 * nudge, p.y, 1.0 - 2.0 * nudge.abs());
+            }
             let ua = a
-                .invert(p, None, Some(&se), &mut budget, &stop)
+                .invert(p, None, Some(se), &mut budget, &stop)
                 .unwrap()
                 .into_foot()
                 .at;
-            let ub = Point2::new((p.x + 2.0) / 4.0, (p.y + 2.0) / 4.0);
             pts.push(([ua, ub], p));
         }
-        let mut m = March::new([&a, &b], [&se, &re], &[], tol, 1e-9, &mut budget, &stop);
+        pts
+    }
+
+    /// The marched vertices through `pts`, in their order.
+    fn verts(m: &March<'_, '_>, pts: &[([Point2; 2], Point3)]) -> Vec<Vert> {
         let mut vs = Vec::new();
         for (k, &(uv, p)) in pts.iter().enumerate() {
             let st = m.state(uv).unwrap();
@@ -1243,20 +1280,43 @@ mod tests {
             let sign = if fr.t.dot(next) >= 0.0 { 1.0 } else { -1.0 };
             vs.push(March::vert(&st, &fr, sign));
         }
+        vs
+    }
+
+    /// The branch through `pts`, from rim to rim.
+    fn ridge_branch(m: &mut March<'_, '_>, pts: &[([Point2; 2], Point3)]) -> Branch {
         let run = super::super::Run {
-            verts: vs,
+            verts: verts(m, pts),
             start: super::super::Cut::Rim(super::super::Rim::Both),
             end: super::super::Cut::Rim(super::super::Rim::Both),
         };
-        let br = m.branch(run, 0, false).unwrap().unwrap();
+        m.branch(run, 0, false).unwrap().unwrap()
+    }
+
+    /// The roof parameters where `br` turns (its triple knots), each with its point.
+    fn turns(br: &Branch) -> Vec<[f64; 3]> {
         let kv = br.curve.knot_vector();
-        let turns: Vec<f64> = kv
-            .breakpoints()
+        kv.breakpoints()
             .filter(|&(_, mult)| mult == 3)
-            .map(|(t, _)| t)
-            .collect();
+            .map(|(t, _)| br.curve.point(t, Approach::Above).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_branch_across_a_crease_turns_there_at_a_triple_knot() {
+        // An arc of a circle on each plane, turning where it crosses the ridge at
+        // y = sqrt(1.25).
+        let (a, se, b, re) = ball_and_roof();
+        let tol = 1e-7;
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let pts = ridge_points(&a, &se, 0.0);
+        let mut m = March::new([&a, &b], [&se, &re], &[], tol, 1e-9, &mut budget, &stop);
+        let br = ridge_branch(&mut m, &pts);
+        let kv = br.curve.knot_vector();
+        let turns = turns(&br);
         assert_eq!(turns.len(), 1, "{kv:?}");
-        let q = br.curve.point(turns[0], Approach::Above).unwrap();
+        let q = turns[0];
         assert!(q[0].abs() <= 1e-9 && (q[2] - 1.0).abs() <= 1e-9, "{q:?}");
         assert!((q[1] - 1.25_f64.sqrt()).abs() <= 1e-9, "{q:?}");
         // The arcs' points on both surfaces: the certificate's bound holds.
@@ -1278,5 +1338,36 @@ mod tests {
             .iter()
             .fold((f64::MAX, 0.0_f64), |(l, h), &g| (l.min(g), h.max(g)));
         assert!(lo >= 0.25 * hi, "{kv:?}");
+    }
+
+    #[test]
+    fn an_end_a_rounding_off_a_knot_line_is_put_on_it() {
+        // The middle point sits a little off the ridge, u = 0.5 + d: its point is
+        // 2 sqrt(5) d from the ridge's. The rounding of a point of size 1.4 is 3e-13.
+        let (a, se, b, re) = ball_and_roof();
+        let (tol, res) = (1e-7, 1e-9);
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let near = ridge_points(&a, &se, 1e-14);
+        let within_res = ridge_points(&a, &se, 1e-11);
+        let far = ridge_points(&a, &se, 1e-6);
+        let mut m = March::new([&a, &b], [&se, &re], &[], tol, res, &mut budget, &stop);
+        // Within the rounding of the ridge: on it; within the resolution only, or past
+        // it: not (moving one surface's parameter that far leaves the intersection).
+        let (v_near, v_far) = (verts(&m, &near)[4], verts(&m, &far)[4]);
+        assert!(m.on_line(&v_near, 1, 0, 0.5));
+        assert!(!m.on_line(&verts(&m, &within_res)[4], 1, 0, 0.5));
+        assert!(!m.on_line(&v_far, 1, 0, 0.5));
+        assert!(
+            !m.on_line(&v_near, 1, 1, 0.5),
+            "the other axis' line is far"
+        );
+        // The branch through the near point turns once, exactly on the ridge: the end was
+        // moved onto the knot line, not given a second vertex beside it.
+        let br = ridge_branch(&mut m, &near);
+        let turns = turns(&br);
+        assert_eq!(turns.len(), 1, "{:?}", br.curve.knot_vector());
+        let q = turns[0];
+        assert!(q[0].abs() <= res && (q[2] - 1.0).abs() <= res, "{q:?}");
     }
 }

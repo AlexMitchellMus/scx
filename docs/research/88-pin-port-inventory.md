@@ -35404,3 +35404,28 @@ Every check in `loft_runs`, `loft_connectors` and `loft_capped` was run at `Scop
 The pin runs no face-crossing check, so this is beyond the pin: a cost row, not parity. The halved zigzag and the three-ring cones (pf8's Left) are not built in this slice.
 
 **Tests.** Seven checks moved from `Scope::Import` to `Scope::Full` (two capped helpers, five `loft_runs` tests). None removed. **Sampled.** None. **Solidcore bugs.** None.
+
+
+
+## offset-gaps port slice 12 as built (2026-12-05): a span end on a knot line is put on it (PF1102 part 1)
+
+- **What.** `scx-ssi` march certifier (`march/certify.rs`, the `Verdict::Knot` arm): before the corrector looks for the
+  vertex where a span crosses a knot line, an end of the span that lies on the line to within the rounding of its point
+  (`March::on_line`: the end moved onto the line stays within `1024 eps` of its size, the march's own rounding
+  allowance) is taken as that cut. The existing arm then puts the end's parameter on the line and proves its spans
+  again, as it already did when the corrector's vertex fell within the resolution of an end. The corrector is skipped
+  there; it cannot solve at a node where the two surfaces are tangent (found on #21215 edge 22, whose touch vertex sat
+  one ulp off the offset tube cylinder's quarter-arc knot line, `u = 3 pi`).
+- **Why the rounding, not the resolution.** The first cut (offset-gaps6, and this branch's first tip 6faf54461) used
+  the resolution. Only one surface's parameter moves, so an end up to a resolution off the line was moved off the
+  intersection: case-cost flagged 20531-round-cone-end-meets-start-plane-of-{10,30}-degree-ring at 2.55x (0.72 ->
+  1.83 G) and ec1 `equal_bore_crossed_by_a_cylinder_missing_by_a_hair_builds` refused. These were the failures
+  offset-gaps6 put down to the touch end; they are this snap's, and the rounding bound removes them.
+- **Pin.** No pin function: the pin's trace certifies no spans. Part of PF1102 (the touch end itself is the next slice,
+  under the 12-05 "PF1102 touch end scope" ruling); split out on the coordinator's instruction so it merges first.
+- **Tests.** `general::march::certify::tests::an_end_a_rounding_off_a_knot_line_is_put_on_it` (new): the
+  sphere-through-roof march with its ridge vertex moved 1e-14 off the ridge knot line: `on_line` holds for it, not for
+  1e-11 off (within the resolution only), 1e-6 off, nor for the other axis' line, and the branch turns once, exactly on
+  the ridge. The roof test's setup is shared (`ball_and_roof`, `ridge_points`, `verts`, `ridge_branch`, `turns`);
+  `a_branch_across_a_crease_turns_there_at_a_triple_knot` unchanged in what it asserts. None removed.
+- No ledger keys. Sampled: none. Solidcore bugs: none.
