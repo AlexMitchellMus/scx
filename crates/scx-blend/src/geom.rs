@@ -710,7 +710,8 @@ pub enum GeomError {
         /// The face across.
         face: FaceId,
     },
-    /// The tolerance is not finite and above zero.
+    /// The tolerance is not finite and above zero, or a march's gap from its surfaces is
+    /// not an accuracy (not finite and at least zero).
     Tolerance,
     /// A rolling ball of varying radius closed on itself, or not cut by end faces at each
     /// end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
@@ -4367,7 +4368,7 @@ impl Ctx<'_> {
                 let record = match on_both {
                     Some(rec) => rec,
                     None => Arc::new(Recorded {
-                        acc: Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO),
+                        acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(GeomError::Tolerance)?,
                         basis: Basis::Sampled {
                             owed: march.owed.unwrap_or(if m.tangent_end {
                                 Owed::RibTangentEnd

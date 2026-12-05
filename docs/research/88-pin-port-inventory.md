@@ -37562,6 +37562,12 @@ sampled: none. solidcore bugs: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
 
+## blend-setback8 slice 1 as built (12-05): a march gap that is not an accuracy refuses; fill_hole_with's rest not-needed
+- `Accuracy::new(Length::from_mm(gap)).unwrap_or(Accuracy::ZERO)` claimed an exact record where a march's gap is not an accuracy (NaN, infinite or negative). It now refuses: `CornerError::Shape` in `corner.rs` `side_turn` and in `turn.rs` `net_side_turn`, `marched_mitre`, `march_on` and `exact_side_turn`'s two records; `GeomError::Tolerance` (its doc widened) in `geom.rs`'s marched rib. No built input reaches the refusal: a march's gap is finite and non-negative on every case run, so results are unchanged.
+- `solidcore::blend::blend_setback::fill_hole_with` -> `scx_blend::fill::setback_fill` (whole for every pin caller). The open part, a fill of lower order at its faces than at its rounds (`FillOrders { faces < rounds }`), is not needed: every production caller passes equal orders (`fill_hole_counted` with `rounds = faces = order`, from `procedural_blend/corner.rs` and `blend_setback/scale.rs`; `fill_hole_probe` and `graph.rs` with G1). Only `fill_hole_to` in the pin's own tests (`blend_setback.rs`, `blend_setback/saddle.rs`, `tests/fork_870c970_blend_setback.rs`) asks for it. Ledger: partial -> ported, the note saying so.
+- Tests: none added. The refusal cannot be reached from a built input, and the paths it sits on are covered by `torus_corner`, `turn` and the side-turn tests already on main. None removed.
+- sampled: none new. retries: none (the diff removes a swallowed non-accuracy). slow-downs: none (one comparison per record); case-cost not run: no result changes.
+- solidcore bugs: none.
 ## boolean-finish4 port slice 2 as built (12-05): PF1187, a thin plane face far from its frame's origin
 
 **Case.** The #23690 boss over the block's outer edge by `over` = 1e-3 (pin_fix_pf44.rs) unions and shells, but `scx_mass` volume refused `Defect(StepControl)` on the shell. The face is the cavity's plane face under the overhang, 1e-3 wide and 0.123 long. Its frame origin is about 400 away, because scx-offset `terms::side_solid` makes it from a large half-space block with far corners.
