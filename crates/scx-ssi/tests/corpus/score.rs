@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::invert::Inversion;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_ssi::analytic::Intersection;
@@ -245,12 +246,80 @@ fn traced_output(t: &Traced, case: &Case) -> Output {
     o.regions = t
         .coincident
         .iter()
-        .filter_map(|r| match r {
-            SharedRegion::Polygon(p) => Some(polygon_points(&case.sides[0], &p.on_a)),
-            SharedRegion::InBothFaces(_) => None,
+        .flat_map(|r| match r {
+            SharedRegion::Polygon(p) => vec![polygon_points(&case.sides[0], &p.on_a)],
+            SharedRegion::InBothFaces(_) => in_both_faces(case),
         })
         .collect();
     o
+}
+
+/// The outline of a region that is every place inside both faces (`InBothFaces`): the runs
+/// of each side's extent boundary, 64 steps an edge with each change bisected, whose points
+/// lie on the other side inside its extent (within `1e-6`). The answer names the faces, not
+/// an outline; this is the outline it names, read for the score.
+fn in_both_faces(case: &Case) -> Vec<Vec<P3>> {
+    let mut runs = Vec::new();
+    for (k, side) in case.sides.iter().enumerate() {
+        let Some(other) = case.sides.get(1 - k) else {
+            continue;
+        };
+        let on = |uv: Point2| {
+            let q = side.surface.point(uv);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let inside = other
+                .surface
+                .invert(q, None, Some(&other.extent), &mut budget, &stop)
+                .is_ok_and(|inv| {
+                    matches!(inv, Inversion::Inside(_)) && inv.into_foot().distance <= 1e-6
+                });
+            (inside, [q.x, q.y, q.z])
+        };
+        let e = &side.extent;
+        let corners = [
+            Point2::new(e.x_min(), e.y_min()),
+            Point2::new(e.x_max(), e.y_min()),
+            Point2::new(e.x_max(), e.y_max()),
+            Point2::new(e.x_min(), e.y_max()),
+        ];
+        let lerp = |a: Point2, b: Point2, t: f64| {
+            Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+        };
+        let mut run: Vec<P3> = Vec::new();
+        let mut last: Option<(Point2, bool)> = None;
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % 4];
+            for j in 0..=64 {
+                let uv = lerp(a, b, f64::from(j) / 64.0);
+                let (inside, q) = on(uv);
+                if let Some((prev, was)) = last.filter(|&(_, was)| was != inside) {
+                    // The change between the two samples, to 2^-40 of their step.
+                    let (mut lo, mut hi) = (prev, uv);
+                    for _ in 0..40 {
+                        let mid = lerp(lo, hi, 0.5);
+                        if on(mid).0 == was {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let edge = on(if was { lo } else { hi }).1;
+                    run.push(edge);
+                    if was {
+                        runs.push(std::mem::take(&mut run));
+                    }
+                }
+                if inside {
+                    run.push(q);
+                }
+                last = Some((uv, inside));
+            }
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+    }
+    runs
 }
 
 /// A polygon of uv on `side`'s surface, each edge in 32 steps, as 3D points.
@@ -584,6 +653,7 @@ pub fn run_case(case: &Case) -> Row {
     let mut budget = Budget::new(BUDGET);
     let stop = Stop::new();
     let started = Instant::now();
+    let within = scx_num::units::coincident(res, acc[0], acc[1]);
     let answer = intersect(
         &a.surface,
         &a.extent,
@@ -591,10 +661,33 @@ pub fn run_case(case: &Case) -> Row {
         &b.extent,
         acc,
         res,
-        scx_num::units::coincident(res, acc[0], acc[1]),
+        within,
         &mut budget,
         &stop,
     );
+    // With SCX_SSI_SAMPLED, a refusal of the general method is asked again of the sampled
+    // one (`general::intersect_sampled`), as the Boolean asks it.
+    let answer = match answer {
+        Err(e)
+            if std::env::var_os("SCX_SSI_SAMPLED").is_some()
+                && !matches!(e, SsiError::Budget(_) | SsiError::Stopped) =>
+        {
+            let mut budget = Budget::new(BUDGET);
+            scx_ssi::general::intersect_sampled(
+                &a.surface,
+                &a.extent,
+                &b.surface,
+                &b.extent,
+                acc,
+                res,
+                within,
+                &mut budget,
+                &stop,
+            )
+            .map(|(t, _)| Answer::Traced(t))
+        }
+        other => other,
+    };
     let ms = started.elapsed().as_secs_f64() * 1e3;
     let mut row = match answer {
         Ok(ans) => judge(case, &output_of(&ans, case)),

@@ -39,7 +39,7 @@ use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::Basis;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -450,22 +450,17 @@ fn outside_curved_joint_is_refused() {
 fn obtuse_toe_is_built_by_the_foot() {
     // 60°, legs 8 and 3: 3 < 8 cos 60°, so the planar crown's toe on the wall is obtuse and
     // the foot blend lays the bead (the pin's `planar_and_foot`): its flat section is still
-    // the triangle of the two legs, and its edges owe the foot's proofs.
+    // the triangle of the two legs, and its edges carry the certified net's bound.
     let c = corner(FRAC_PI_3);
     let b = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap();
     assert!(b.section.is_none());
     assert_solid(&b.done.body);
     let area = 0.5 * 8.0 * 3.0 * fmath::sin(FRAC_PI_3);
     close(volume(&b.done.body), area * LENGTH, 1e-6);
-    assert!(
-        b.done
-            .body
-            .edges()
-            .any(|e| e.accuracy().is_some_and(|r| r.basis
-                == Basis::Sampled {
-                    owed: Owed::FootNet
-                }))
-    );
+    assert!(b.done.body.edges().any(|e| {
+        e.accuracy()
+            .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+    }));
 }
 
 #[test]
@@ -1197,8 +1192,9 @@ fn as_flat_nurbs(c: &Corner, off: f64, lines: bool) -> Brep {
 /// approximation tolerance off them, and with `lines` every edge a NURBS line too, get the
 /// closed-form bead of the planes (its section, the plain corner's volume, the room of the
 /// faces' NURBS trims). Bent 1.5 times that far (inside the zone, so the part stands), they
-/// are not proved flat and the bead is the toes', which do not prove it (typed unsupported),
-/// as the pin refuses it (there as a curved joint).
+/// are not proved flat and the bead is the toes': flat, its net certified through their
+/// proved paths (the pin refuses it, there as a curved joint, its toes off the rounding box
+/// of their proof); convex, the arc's clearance is not proved (typed unsupported).
 #[test]
 fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
     let c = corner(FRAC_PI_2);
@@ -1215,20 +1211,30 @@ fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
             close(volume(&b.done.body), want, 1e-9);
         }
         let body = as_flat_nurbs(&c, 1.5 * approx, false);
-        let err = run(&body, joint(&c, legs(5.0, 5.0)), crown).unwrap_err();
-        // Flat: the toes' path is not certified; convex: the arc's clearance of a support
-        // that is no plane is not proved.
-        let refused = match crown {
-            Crown::Flat => matches!(
-                err,
-                BeadError::Unsupported(BeadUnsupported::NotCertified { .. })
+        let got = run(&body, joint(&c, legs(5.0, 5.0)), crown);
+        match crown {
+            // Flat: the toes' path is proved on the bent faces and the net certified
+            // through it, a hair off the plain bead. The pin refuses: its toes miss the
+            // rounding-wide box their feet are proved in, and it takes the faces' end
+            // knots for knots the feet' series may not cross
+            Crown::Flat => {
+                let b = got.unwrap_or_else(|e| panic!("{e:?}"));
+                assert_solid(&b.done.body);
+                close(volume(&b.done.body), want, 1e-4);
+                assert!(b.done.body.edges().any(|e| {
+                    e.accuracy()
+                        .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+                }));
+            }
+            // convex: the arc's clearance of a support that is no plane is not proved
+            _ => assert!(
+                matches!(
+                    got,
+                    Err(BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. }))
+                ),
+                "{crown:?}: {got:?}"
             ),
-            _ => matches!(
-                err,
-                BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
-            ),
-        };
-        assert!(refused, "{crown:?}: {err:?}");
+        }
         // The NURBS trims' room is the lines' own, in closed form.
         let body = as_flat_nurbs(&c, 0.0, true);
         let err = run(&body, joint(&c, legs(50.0, 5.0)), crown).unwrap_err();

@@ -17,7 +17,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
 
 use super::super::tangent::tracer::{Contact, Tracer, near_poly, poly_distance, tangents};
-use super::super::tangent::{Run, split};
+use super::super::tangent::{Run, split, trace};
 use super::super::{
     Branch, CurveBound, End, Ends, NodeKind, OnSurface, Traced, intersect, intersect_sampled,
 };
@@ -68,7 +68,9 @@ fn local(f: &Frame, p: Point3) -> [f64; 3] {
     [d.dot(*f.x()), d.dot(*f.y()), d.dot(*f.z())]
 }
 
-/// One curve from rim to rim along the line the trough rests on, owing `TangentTrace`: its
+/// One curve from rim to rim along the line the trough rests on, owing `FittedForm` (the
+/// floor's form, degree 1, answers first) and the same from the tangent pass alone, owing
+/// `TangentTrace`: its
 /// samples within its bound of both surfaces (the floor's distance is `|z|`, the trough's at
 /// most `|z - y^2|`) and of their images on both pcurves, and within the square root of the
 /// tolerance of the line (a contact of order 2 fixes the curve across it only to that).
@@ -83,43 +85,58 @@ fn a_trough_on_a_floor_is_one_tangent_curve() {
                 matches!(proved, Err(SsiError::Untraced { .. })),
                 "{proved:?}"
             );
+            // The floor is flat: its fitted form answers first, and the tangent pass on its
+            // own gives the same curve to its bound.
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::TangentTrace));
-            assert!(traced.nodes.is_empty() && traced.touches.is_empty());
-            assert!(traced.coincident.is_empty());
-            let [b] = traced.branches.as_slice() else {
-                panic!("{traced:?}");
-            };
-            let Ends::Open { start, end } = b.ends else {
-                panic!("{:?}", b.ends);
-            };
-            assert!(
-                matches!((start, end), (End::Rim(_), End::Rim(_))),
-                "{:?}",
-                b.ends
-            );
-            let [p, q] = [place(&f, [-1.0, 0.0, 0.0]), place(&f, [1.0, 0.0, 0.0])];
-            let (s, e) = (at(b, 0.0), at(b, 1.0));
-            assert!(
-                near(s, p, TOL) && near(e, q, TOL) || near(s, q, TOL) && near(e, p, TOL),
-                "{s:?} {e:?}"
-            );
-            let bound = b.certificate.curve.to_surfaces().mm();
-            let (lo, hi) = b.curve.knot_vector().ends();
-            let over = Extent1d::new(lo, hi).unwrap();
-            for i in 0..=256 {
-                let s = f64::from(i) / 256.0;
-                let c = at(b, s);
-                let [_, y, z] = local(&f, c);
-                assert!(z.abs() <= bound + 1e-12, "{s} {z}");
-                assert!((z - y * y).abs() <= bound + 1e-12, "{s} {y} {z}");
-                assert!(y.abs() <= TOL.sqrt(), "{s} {y}");
-                for (side, patch) in pair.iter().enumerate() {
-                    let OnSurface::Within(reach) = b.certificate.on_surface[side] else {
-                        panic!("{b:?}");
-                    };
-                    let img = patch.0.point(b.pcurves[side].point(over.evaluate(s)));
-                    assert!((img - c).length() <= reach.mm() + 1e-12, "{k} {side} {s}");
+            assert_eq!(owed, Some(Owed::FittedForm));
+            let (pass, owed) = trace(
+                [&pair[0].0, &pair[1].0],
+                [&pair[0].1, &pair[1].1],
+                ACC,
+                res(),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(owed, Owed::TangentTrace);
+            for traced in [traced, pass] {
+                assert!(traced.nodes.is_empty() && traced.touches.is_empty());
+                assert!(traced.coincident.is_empty());
+                let [b] = traced.branches.as_slice() else {
+                    panic!("{traced:?}");
+                };
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("{:?}", b.ends);
+                };
+                assert!(
+                    matches!((start, end), (End::Rim(_), End::Rim(_))),
+                    "{:?}",
+                    b.ends
+                );
+                let [p, q] = [place(&f, [-1.0, 0.0, 0.0]), place(&f, [1.0, 0.0, 0.0])];
+                let (s, e) = (at(b, 0.0), at(b, 1.0));
+                assert!(
+                    near(s, p, TOL) && near(e, q, TOL) || near(s, q, TOL) && near(e, p, TOL),
+                    "{s:?} {e:?}"
+                );
+                let bound = b.certificate.curve.to_surfaces().mm();
+                let (lo, hi) = b.curve.knot_vector().ends();
+                let over = Extent1d::new(lo, hi).unwrap();
+                for i in 0..=256 {
+                    let s = f64::from(i) / 256.0;
+                    let c = at(b, s);
+                    let [_, y, z] = local(&f, c);
+                    assert!(z.abs() <= bound + 1e-12, "{s} {z}");
+                    assert!((z - y * y).abs() <= bound + 1e-12, "{s} {y} {z}");
+                    assert!(y.abs() <= TOL.sqrt(), "{s} {y}");
+                    for (side, patch) in pair.iter().enumerate() {
+                        let OnSurface::Within(reach) = b.certificate.on_surface[side] else {
+                            panic!("{b:?}");
+                        };
+                        let img = patch.0.point(b.pcurves[side].point(over.evaluate(s)));
+                        assert!((img - c).length() <= reach.mm() + 1e-12, "{k} {side} {s}");
+                    }
                 }
             }
         }
