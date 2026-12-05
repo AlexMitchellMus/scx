@@ -72,7 +72,8 @@
 //! whole interval) reports, so a root on a split point is not reported again by each half
 //! and each level below it.
 //!
-//! Deviations: none (new code). Degrees are bounded by [`MAX_DEGREE`]. From the pin's
+//! Deviations: none (new code). Degrees are bounded by [`MAX_WIDE_DEGREE`], products by
+//! [`MAX_DEGREE`] unless asked wide ([`Bernstein2::mul_wide`]). From the pin's
 //! `bernstein_roots`: a simple root is refined by Newton's method before it is bisected,
 //! which moves it only where it is more exact (the header above). A root on a split point is
 //! reported once, in order, where the pin repeated it once per halving level.
@@ -86,45 +87,71 @@ use std::sync::OnceLock;
 /// The operation the refusals report (solidcore's `offset::construction::bernstein`).
 pub const OP: &str = "offset::construction::bernstein";
 
-/// The largest degree in either direction a product may reach: above the certificates'
-/// degrees, the highest of which is the regularity test's tangent bound on a G2 round's
-/// rational septic net, `q1 (x2 + c^2)` of degree 100.
+/// The largest degree in either direction a product may reach ([`Bernstein2::mul`]): above
+/// the certificates' degrees, the highest of which is the regularity test's tangent bound on
+/// a G2 round's rational septic net, `q1 (x2 + c^2)` of degree 100. A guard on the work a
+/// product may take, not a limit of the representation ([`MAX_WIDE_DEGREE`]).
 pub const MAX_DEGREE: usize = 128;
+
+/// The largest degree in either direction a polynomial may have, and a product asked for by
+/// [`Bernstein2::mul_wide`] may reach: the largest `n` whose binomials `C(2 n, k)` (the
+/// products' scalings) are all finite in `f64` (`C(1024, 512)` is about `4.5e306`). Reached by
+/// the setback fill's normal-field certificate, whose discriminant on a degree `(12, 9)`
+/// rational patch beside two curved faces is of degree about `(450, 340)` (the pin's tensors
+/// have no bound).
+pub const MAX_WIDE_DEGREE: usize = 512;
 
 const fn invalid(reason: Invalid) -> NumError {
     NumError::invalid_input(OP, reason)
 }
 
+/// Pascal's triangle from row `from` up to row `to`, each row from the one before.
+fn pascal_rows(from: &[f64], count: usize) -> Vec<Vec<f64>> {
+    let mut rows: Vec<Vec<f64>> = Vec::with_capacity(count);
+    let mut row = from.to_vec();
+    for _ in 0..count {
+        let next: Vec<f64> = core::iter::once(1.0)
+            .chain(row.windows(2).map(|w| match *w {
+                [a, b] => a + b,
+                _ => 0.0,
+            }))
+            .chain(core::iter::once(1.0))
+            .collect();
+        rows.push(row);
+        row = next;
+    }
+    rows
+}
+
 /// Pascal's triangle up to row `2 * MAX_DEGREE`, built once.
 fn pascal() -> &'static [Vec<f64>] {
     static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    ROWS.get_or_init(|| pascal_rows(&[1.0], 2 * MAX_DEGREE + 1))
+}
+
+/// Its rows past `2 * MAX_DEGREE` up to `2 * MAX_WIDE_DEGREE`, built once on the first wide
+/// binomial (only the wide products read them; the common table stays as small as before).
+fn pascal_wide() -> &'static [Vec<f64>] {
+    static ROWS: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
     ROWS.get_or_init(|| {
-        let mut rows: Vec<Vec<f64>> = Vec::with_capacity(2 * MAX_DEGREE + 1);
-        let mut row = vec![1.0];
-        for _ in 0..=2 * MAX_DEGREE {
-            let next: Vec<f64> = core::iter::once(1.0)
-                .chain(row.windows(2).map(|w| match *w {
-                    [a, b] => a + b,
-                    _ => 0.0,
-                }))
-                .chain(core::iter::once(1.0))
-                .collect();
-            rows.push(row);
-            row = next;
-        }
+        let last = pascal().last().map_or(&[1.0][..], Vec::as_slice);
+        let mut rows = pascal_rows(last, 2 * (MAX_WIDE_DEGREE - MAX_DEGREE) + 1);
+        // the first is the common table's last
+        rows.remove(0);
         rows
     })
 }
 
-/// `C(n, k)` as `f64` (Pascal's sums, rounded past `2^53`), for `n <= 2 * MAX_DEGREE`; zero
-/// for `k > n` or a larger `n`.
+/// `C(n, k)` as `f64` (Pascal's sums, rounded past `2^53`), for `n <= 2 * MAX_WIDE_DEGREE`;
+/// zero for `k > n` or a larger `n`.
 #[must_use]
 pub fn binomial(n: usize, k: usize) -> f64 {
-    pascal()
-        .get(n)
-        .and_then(|r| r.get(k))
-        .copied()
-        .unwrap_or(0.0)
+    let common = pascal();
+    let row = match common.get(n) {
+        Some(row) => Some(row),
+        None => pascal_wide().get(n - common.len()),
+    };
+    row.and_then(|r| r.get(k)).copied().unwrap_or(0.0)
 }
 
 /// The operations a polynomial and a bounded polynomial share, so [`Poly3`] serves both.
@@ -183,9 +210,9 @@ impl Bernstein2 {
     /// # Errors
     ///
     /// `InvalidInput` when `c` does not hold `(du + 1) (dv + 1)` values or a degree
-    /// exceeds [`MAX_DEGREE`].
+    /// exceeds [`MAX_WIDE_DEGREE`].
     pub fn new(du: usize, dv: usize, c: Vec<f64>) -> Result<Self> {
-        if du > MAX_DEGREE || dv > MAX_DEGREE {
+        if du > MAX_WIDE_DEGREE || dv > MAX_WIDE_DEGREE {
             return Err(invalid(Invalid::Unrepresentable));
         }
         if c.len() != (du + 1) * (dv + 1) {
@@ -254,8 +281,24 @@ impl Bernstein2 {
     ///
     /// `InvalidInput` when a degree of the product exceeds [`MAX_DEGREE`].
     pub fn mul(&self, other: &Self) -> Result<Self> {
+        self.mul_within(other, MAX_DEGREE)
+    }
+
+    /// [`Self::mul`] for a product of degrees up to [`MAX_WIDE_DEGREE`]: the same arithmetic,
+    /// for the one certificate that needs it (its work grows with the square of the
+    /// coefficients' count).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a degree of the product exceeds [`MAX_WIDE_DEGREE`].
+    pub fn mul_wide(&self, other: &Self) -> Result<Self> {
+        self.mul_within(other, MAX_WIDE_DEGREE)
+    }
+
+    /// The product, refused past `bound` in either direction.
+    fn mul_within(&self, other: &Self, bound: usize) -> Result<Self> {
         let (du, dv) = (self.du + other.du, self.dv + other.dv);
-        if du > MAX_DEGREE || dv > MAX_DEGREE {
+        if du > bound || dv > bound {
             return Err(invalid(Invalid::Unrepresentable));
         }
         // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
@@ -297,7 +340,7 @@ impl Bernstein2 {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for a degree below the polynomial's own or above [`MAX_DEGREE`].
+    /// `InvalidInput` for a degree below the polynomial's own or above [`MAX_WIDE_DEGREE`].
     pub fn elevate(&self, du: usize, dv: usize) -> Result<Self> {
         if du < self.du || dv < self.dv {
             return Err(invalid(Invalid::SizeMismatch));
@@ -310,7 +353,7 @@ impl Bernstein2 {
             dv - self.dv,
             vec![1.0; (du - self.du + 1) * (dv - self.dv + 1)],
         )?;
-        self.mul(&ones)
+        self.mul_within(&ones, MAX_WIDE_DEGREE)
     }
 
     /// `self + x * other`, in the larger of the two degrees.
@@ -982,13 +1025,27 @@ impl Bounded {
     ///
     /// Those of [`Bernstein2::mul`].
     pub fn mul(&self, other: &Self) -> Result<Self> {
-        let f = self.f.mul(&other.f)?;
+        Ok(self.mul_bounded(other, self.f.mul(&other.f)?))
+    }
+
+    /// [`Self::mul`] up to [`MAX_WIDE_DEGREE`] ([`Bernstein2::mul_wide`]), its rounding
+    /// counted the same way.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bernstein2::mul_wide`].
+    pub fn mul_wide(&self, other: &Self) -> Result<Self> {
+        Ok(self.mul_bounded(other, self.f.mul_wide(&other.f)?))
+    }
+
+    /// The product `f` of `self` and `other` with its error bound.
+    fn mul_bounded(&self, other: &Self, f: Bernstein2) -> Self {
         let (ma, mb) = (self.f.max_abs_coefficient(), other.f.max_abs_coefficient());
         let (du, dv) = f.degrees();
         let carried = ma * other.err + self.err * mb + self.err * other.err;
         // `ma * mb` first: `gamma * ma` alone can underflow before the larger factor
         let err = rounded_up(carried + gamma(product_rounding(du, dv)) * (ma * mb));
-        Ok(Self { f, err })
+        Self { f, err }
     }
 
     /// `self + x * other` ([`Bernstein2::add_scaled`]): both raised to the larger degrees

@@ -30407,3 +30407,40 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+
+
+## blend-setback port slice 4c-2a as built (12-05): wide Bernstein products, line_spine
+
+The first part of slice 4c-2, the curved graph fill. Nothing outside tests calls the curved
+fill yet. The fill body, `graph_g1_curved` (pin `curved.rs` lines 1032-2176), and the switch
+of `corner_fill`'s curved path are left for 4c-2b.
+
+- **Wide products (scx-algo).** `no_more_concave` on a setback patch of degree (12, 9)
+  reaches C11 at (223, 170) and the discriminant at (448, 338), past `MAX_DEGREE` = 128.
+  - `bernstein::MAX_WIDE_DEGREE` = 512 is the largest degree whose binomials C(2n, k) stay
+    finite in f64. `Bernstein2::new` and `elevate` check it.
+  - `Bernstein2::mul_wide` and `Bounded::mul_wide` are opt-in products bounded by it. `mul`
+    keeps `MAX_DEGREE` for every other caller. Both share one body (`mul_within`).
+  - The binomial table keeps rows 0..=256. Rows 257..=1024 are built on the first wide
+    binomial only.
+  - `no_more_concave` takes its products wide.
+- **`line_spine`** (pin `curved.rs` 746-795, through `classify_blend_spine`) is ported as
+  `planar_fill::curved::rows::line_spine`. It reads only the cases the pin's classification
+  can call a line: two planes not parallel, a plane and a cylinder whose axis is parallel to
+  the plane, and two parallel cylinders that are not coaxial. Every one is decided at the
+  pin's angle tolerance, `tol / reach`. A cylinder whose offset through the ball's centre
+  collapses (the pin's `Line` quadric), a cone and a sphere are never a line, as in the pin.
+- **Rounding at degree about 450.** The certificate's decision is the pin's: plain f64 with
+  a slack of `1e-12 factor scale`. The Higham running bound
+  (`scx_algo::bernstein::Bounded`, taken from exact inputs, so a lower bound of the error)
+  over the wide stage alone is 13 to 28 times that slack on the bore and countersink
+  patches. So the decision does not enclose its own rounding. It is kept for parity, and
+  reported to the coordinator.
+- **Cost.** One `no_more_concave` at (12, 9) takes 0.9 to 1.4 s in the test build. The
+  fill calls it once for each setback patch with k < 0, at each degree tried.
+- **Tests.** In scx-algo: `wide_products_are_the_same_products_past_the_guard` and
+  `wide_binomials_continue_the_triangle`, and on wasm32-wasip1 too. In scx-blend:
+  `no_more_concave_at_a_setback_patch_degree` (Proved at k, Refuted at k / 2, with the bound
+  over slack printed) and `line_spine_of_the_quadric_pairs`. No tests removed.
+
+**Sampled.** None new. The rounding finding above is reported. **Solidcore bugs.** None.

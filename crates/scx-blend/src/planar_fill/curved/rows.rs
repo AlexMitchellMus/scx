@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! A round's end rows from its geometry, and its least normal curvature along its end row
-//! (the pin's `curved.rs` `geometric_rows` and `round_row_k`, the fork's
-//! `sm_SbGeometricRows` and `sm_SbRoundRowK`).
+//! A round's end rows from its geometry, whether its spine is a line, and its least normal
+//! curvature along its end row (the pin's `curved.rs` `geometric_rows`, `line_spine` and
+//! `round_row_k`, the fork's `sm_SbGeometricRows`, `sm_SbLineSpine` and `sm_SbRoundRowK`).
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -14,6 +14,7 @@ use super::{DEPTH, Strict, certified_sign, comps, det_with, first_form, why};
 use crate::corner::curved::certify::CurvedFillWhy;
 use crate::fill::{FillError, defect};
 use crate::planar_fill::certify::fundamentals;
+use crate::setback::spring_on::{CurvedFace, SpringFace};
 
 /// A homogeneous point's Euclidean point.
 fn pt(h: [f64; 4]) -> Point3 {
@@ -189,6 +190,70 @@ pub(crate) fn geometric_rows(
         set_component(&mut across, cc, &beta.mul(svc).map_err(algebra)?, tc);
     }
     Ok([row, across])
+}
+
+/// A face as [`line_spine`] reads it: a plane's normal, or a cylinder's axis through its
+/// origin (its offset through the ball's centre not collapsed).
+enum SpineRead {
+    Plane(Vec3),
+    Cylinder(Point3, Vec3),
+}
+
+/// Whether a constant round between `faces[0]` (its row's start `ends[0]` on it) and
+/// `faces[1]` (`ends[1]`) has a line for its spine (the pin's `line_spine`, by the one
+/// classification `classify_blend_spine`): the faces offset through the ball's centre `c`
+/// (the circumcentre of the row's ends and middle) meet in a line. That is two planes not
+/// parallel; a plane and a cylinder whose axis is parallel to it; or two cylinders with
+/// parallel axes, not coaxial; parallel within the pin's angle `tol / reach` (`reach` the
+/// ball's radius, or a cylinder's axis point's distance from `c`, at least `tol`). A cylinder
+/// whose offset collapses onto its axis (`c` within `tol` of it), a cone or a sphere gives no
+/// line; nor does a row whose three points are collinear.
+pub(crate) fn line_spine(
+    faces: [SpringFace; 2],
+    ends: [Point3; 2],
+    row: &[[f64; 4]],
+    tol: f64,
+) -> Result<bool, FillError> {
+    let mid = pt(hom_at(row, 0.5)?);
+    let Some(c) = circumcentre(ends[0], mid, ends[1]) else {
+        return Ok(false);
+    };
+    let mut reach = tol.max((ends[0] - c).length());
+    let mut reads = Vec::with_capacity(2);
+    for face in faces {
+        let read = match face {
+            SpringFace::Plane { normal, .. } => SpineRead::Plane(normal),
+            SpringFace::Curved(CurvedFace::Round {
+                origin,
+                axis,
+                slope: 0.0,
+                ..
+            }) => {
+                let u = c - origin;
+                let off_axis = (u - axis * u.dot(axis)).length();
+                if !(off_axis > tol) {
+                    return Ok(false);
+                }
+                reach = reach.max(u.length());
+                SpineRead::Cylinder(origin, axis)
+            }
+            SpringFace::Curved(_) => return Ok(false),
+        };
+        reads.push(read);
+    }
+    let ang_tol = tol / reach.max(tol);
+    Ok(match reads.as_slice() {
+        [SpineRead::Plane(a), SpineRead::Plane(b)] => a.cross(*b).length() > ang_tol,
+        [SpineRead::Plane(n), SpineRead::Cylinder(_, a)]
+        | [SpineRead::Cylinder(_, a), SpineRead::Plane(n)] => n.dot(*a).abs() <= ang_tol,
+        [SpineRead::Cylinder(pa, a), SpineRead::Cylinder(pb, b)] => {
+            // coaxial: the second's axis point within `tol` of the first's axis
+            let d = *pb - *pa;
+            let apart = (d - *a * d.dot(*a)).length() > tol;
+            a.cross(*b).length() <= ang_tol && apart
+        }
+        _ => false,
+    })
 }
 
 /// A round's least normal curvature along its end row, II with the unit normal toward `e`'s

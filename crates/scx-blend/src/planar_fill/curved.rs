@@ -25,9 +25,11 @@
 //! the net's own thin-plate energy ([`fairness_rows`]), and the certificate's slack for
 //! rounding grows with the corner's distance from the origin ([`Strict`]).
 //!
-//! The algebra is the pin's, product for product, in scx-algo's Bernstein forms. Its degrees
-//! reach past [`scx_algo::bernstein::MAX_DEGREE`] only on the normal field's certificate of a
-//! high-degree patch; there the product is refused (an algebra defect), not truncated.
+//! The algebra is the pin's, product for product, in scx-algo's Bernstein forms. The
+//! certificate's products reach past [`scx_algo::bernstein::MAX_DEGREE`] (the normal field's
+//! discriminant on a degree `(12, 9)` rational setback patch is of degree about `(450, 340)`),
+//! so they are taken wide ([`Bernstein2::mul_wide`], up to
+//! [`scx_algo::bernstein::MAX_WIDE_DEGREE`]), as the pin's unbounded tensors are.
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -249,7 +251,7 @@ pub(crate) fn normal_field(
 /// # Errors
 ///
 /// A defect where `k` is not negative (NaN included; the pin's invalid input) or the
-/// algebra's degrees overflow.
+/// algebra's degrees pass [`scx_algo::bernstein::MAX_WIDE_DEGREE`].
 pub(crate) fn no_more_concave(
     net: &HomNet,
     a: SpringFace,
@@ -269,7 +271,7 @@ pub(crate) fn no_more_concave(
     if s == 0.0 {
         return Ok(Nonneg::Undecided);
     }
-    let mul = |x: &Bernstein2, y: &Bernstein2| x.mul(y).map_err(algebra);
+    let mul = |x: &Bernstein2, y: &Bernstein2| x.mul_wide(y).map_err(algebra);
     let j = first_form(&h)?;
     let w = &h[3];
     let w2 = mul(w, w)?;
@@ -365,7 +367,7 @@ pub(crate) fn fairness_rows(net: &HomNet) -> Result<Vec<f64>, FillError> {
 mod rows;
 mod side;
 
-pub(crate) use rows::{geometric_rows, round_row_k};
+pub(crate) use rows::{geometric_rows, line_spine, round_row_k};
 pub(crate) use side::{Side, match_side};
 
 #[cfg(test)]
