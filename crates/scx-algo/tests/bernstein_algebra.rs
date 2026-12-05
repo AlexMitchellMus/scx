@@ -31,7 +31,7 @@ impl Lcg {
 
     fn poly(&mut self, p: usize, q: usize) -> Bernstein2 {
         let c = (0..(p + 1) * (q + 1)).map(|_| self.next()).collect();
-        Bernstein2::new(p, q, c).unwrap()
+        Bernstein2::new_wide(p, q, c).unwrap()
     }
 }
 
@@ -57,7 +57,7 @@ fn reference_mul(a: &Bernstein2, b: &Bernstein2) -> Bernstein2 {
             out[i * (q + 1) + j] /= binomial(p, i) * binomial(q, j);
         }
     }
-    Bernstein2::new(p, q, out).unwrap()
+    Bernstein2::new_wide(p, q, out).unwrap()
 }
 
 fn same_bits(a: &Bernstein2, b: &Bernstein2) {
@@ -85,6 +85,64 @@ fn products_are_the_per_coefficient_products_bit_for_bit() {
 }
 
 /// A 3 x 3 determinant at a point is the determinant of the values there.
+/// Wide products (the setback fill's normal-field certificate) are the same arithmetic past
+/// the common guard: refused by `mul`, the per-coefficient product by `mul_wide`, bit for bit,
+/// up to `MAX_WIDE_DEGREE` and refused past it.
+#[test]
+fn wide_products_are_the_same_products_past_the_guard() {
+    use scx_algo::bernstein::{MAX_DEGREE, MAX_WIDE_DEGREE};
+    let mut rng = Lcg(2343);
+    let (a, b) = (rng.poly(100, 7), rng.poly(99, 6));
+    assert!(a.mul(&b).is_err(), "past the common guard");
+    same_bits(&a.mul_wide(&b).unwrap(), &reference_mul(&a, &b));
+    // up to the representation's bound in u, and an elevation there
+    let (c, d) = (rng.poly(256, 1), rng.poly(256, 1));
+    let cd = c.mul_wide(&d).unwrap();
+    assert_eq!(cd.degrees(), (MAX_WIDE_DEGREE, 2));
+    same_bits(&cd, &reference_mul(&c, &d));
+    assert!(
+        cd.mul_wide(&Bernstein2::new(1, 0, vec![1.0, 1.0]).unwrap())
+            .is_err()
+    );
+    assert!(rng.poly(3, 3).elevate_wide(MAX_WIDE_DEGREE, 3).is_ok());
+    assert!(rng.poly(3, 3).elevate_wide(MAX_WIDE_DEGREE + 1, 3).is_err());
+    // the plain forms keep the pin's guard, and a sum takes its terms' degrees
+    assert!(rng.poly(3, 3).elevate(MAX_DEGREE + 1, 3).is_err());
+    assert!(Bernstein2::new(MAX_DEGREE + 1, 0, vec![0.0; MAX_DEGREE + 2]).is_err());
+    assert_eq!(
+        cd.add(&rng.poly(3, 3)).unwrap().degrees(),
+        (MAX_WIDE_DEGREE, 3)
+    );
+    // the guard still holds for the common product
+    let (e, f) = (rng.poly(MAX_DEGREE, 0), rng.poly(1, 0));
+    assert!(e.mul(&f).is_err());
+    assert!(e.mul_wide(&f).is_ok());
+}
+
+/// The binomials past the common table continue Pascal's triangle and stay finite to its
+/// last row: `C(n, k)` against the multiplicative formula, to rounding.
+#[test]
+fn wide_binomials_continue_the_triangle() {
+    use scx_algo::bernstein::{MAX_DEGREE, MAX_WIDE_DEGREE};
+    let product =
+        |n: usize, k: usize| (1..=k).fold(1.0_f64, |d, i| d * ((n + i - k) as f64 / i as f64));
+    for n in [2 * MAX_DEGREE, 2 * MAX_DEGREE + 1, 600, 2 * MAX_WIDE_DEGREE] {
+        for k in [0, 1, 7, n / 3, n / 2, n] {
+            let (b, r) = (binomial(n, k), product(n, k));
+            assert!(
+                b.is_finite() && ((b - r) / r).abs() < 1.0e-12,
+                "C({n}, {k}): {b} vs {r}"
+            );
+            if n < 2 * MAX_WIDE_DEGREE {
+                // the table's own sums, exactly
+                let next = binomial(n + 1, k + 1);
+                assert_eq!(binomial(n, k) + binomial(n, k + 1), next);
+            }
+        }
+    }
+    assert_eq!(binomial(2 * MAX_WIDE_DEGREE + 1, 3), 0.0);
+}
+
 #[test]
 fn det3_is_the_determinant_of_the_values() {
     let mut rng = Lcg(7);

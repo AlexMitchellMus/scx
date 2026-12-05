@@ -111,6 +111,7 @@ use crate::replace::{
 
 mod lens;
 mod mouths;
+mod rebuild;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1621,7 +1622,7 @@ fn close(
     };
     if cycles.iter().all(|c| whole(c)) {
         let mut patch: Option<Extent3d> = None;
-        for c in cycles {
+        for (i, c) in cycles.iter().enumerate() {
             let b = *nth(c, 0)?;
             let rec = body
                 .face(b.face)
@@ -1632,6 +1633,12 @@ fn close(
             match alone.is_bounded_region() {
                 Some(false) => {}
                 Some(true) => {
+                    // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
+                    if i == 0
+                        && let Some(cover) = rebuild::close(work, faces, cycles, plan)?
+                    {
+                        return Ok(Reach::whole(cover));
+                    }
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.to_vec(),
                         why: NoClosure::OuterBoundary,
