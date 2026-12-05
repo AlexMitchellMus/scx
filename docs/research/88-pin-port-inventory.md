@@ -34280,6 +34280,42 @@ sampled: none new (`bend_side` is certified). solidcore bugs: none.
 
 sampled: FittedForm (137), no new site. solidcore bugs: none.
 
+## boolean-finish port slice 2 as built (12-05): PT62 chains split at their vertices
+
+**What the pin does.** When the regions of proto vertices overlap, `combine_proto_vertices_with_incidence` merges them, transitively, into one proto vertex at their mean (`combine_proto_vertex`, `which_pv_to_combine`, `combine_proto_vertices_if`, `proto_vertex_not_apart_from`, `find_proto_vertex_within[_if]`). It skips the merge only where `proto_vertex_incidence_conflicts` (#20780) holds: a native vertex lies outside the opposite face's analytic surface by more than its zone. A contact then goes to the nearest compatible proto vertex (`find_proto_vertex_holding`, `closest_vertex_definition`). So a chain of contacts that joins two vertices of one operand, farther apart than coincidence, becomes one vertex.
+
+**What scx does (ruling PT62 (B), 12-05).** The ruling, also applied to PF1124: distinct crossings are never merged into one averaged vertex once they are past coincidence. `points::split_chains` splits each stage 3 component whose side holds two or more vertices farther apart than coincidence:
+- **Anchoring.** Each contact goes to the vertex its member is, or to the end of an edge it lies within coincidence of (`as_vertex`). Otherwise it goes to the nearest vertex that is compatible (`split`).
+- **Compatibility.** A vertex is compatible unless the contact's other member is on a face whose surface the vertex is proved to lie farther from than coincidence. This is the pin's incidence test, checked through `surface_foot` (`compatible`). With no compatible vertex, the contact is `BooleanRefusal::ChainContactUnplaced { operand, at }` (the face that rules every vertex out). The pin would take its nearest proto vertex there, but that vertex is the one the test ruled out, so it has no proof (coordinator 12-05). Before the refusal was made, a side-channel count showed this case 0 times across scx-boolean's tests and all 608 difftests, the corpora included.
+- **Recursion.** The parts are processed again, so a part that still holds a chain on the other side is split there too.
+- **Sliver refusal.** If two parts hold the same entity of the other operand within its coincidence, that is `BooleanRefusal::ChainCutTwice { operand, at }`, a sliver no body holds (`cut_twice`). The cases are:
+  - the same vertex, or the same edge end;
+  - the same edge or face, where the two anchoring vertices lie within the larger reach of the contacts.
+
+`ChainCutTwice` replaces `BooleanUnsupported::Chain`. The 11-27 BO1 row's "Change if" is met; see coord/notes/api-changes.md.
+
+**Departure from the pin.** The pin's default merge moves vertices of both operands to one mean point. That keeps the result within tolerance, but it collapses any edge shorter than two reaches that the chain runs along. scx keeps both vertices and cuts the other operand at each of them. No pin case shows the averaged vertex giving wrong geometry, so this is recorded as a design difference, not as a docs/12 bug.
+
+**Designed cases.** No corpus case reaches a chain today.
+- *Split* (`src/tests/chains.rs`, `a_chain_through_an_edge_splits_at_its_vertices`):
+  - Setup: `a` is a 1 x 1 x 1.5r slab; `b`'s vertical edge runs along `a`'s short vertical edge. The contacts are at both ends and at an edge-edge midpoint, all one component.
+  - Pin: merges all three into one vertex at the middle, collapsing `a`'s short edge. This is also the designed case the pin merges.
+  - scx: two points, one at each of `a`'s vertices, with `b`'s edge cut at both, 1.5r apart.
+- *Unplaced* (`src/tests/chains.rs`, `a_chain_contact_no_vertex_can_hold_is_refused`): the split case's middle contact moved to `a`'s face x = 1 and `b`'s top face z = 1, a unit from both of `a`'s vertices, gives `ChainContactUnplaced { operand 1, Face(top) }`.
+- *Sliver* (`src/tests.rs`, `a_chain_whose_split_cuts_one_vertex_twice_is_refused`, the former chain test):
+  - Setup: `b`'s corner sits halfway up `a`'s short edge, within coincidence of both ends.
+  - scx: splitting at `a`'s two vertices puts `b`'s corner in both parts, so `ChainCutTwice { operand 1, Vertex(corner) }`.
+  - Pin: merges `a`'s two vertices and `b`'s corner into one.
+
+**Cost.** A component with at most one vertex per side pays one extra pass over its members, which reads only vertex ids. The split, and the surface feet it charges, run only on chains.
+
+**Ledger.**
+- Ported: `find_proto_vertex_holding` and `closest_vertex_definition` (to `split`), `proto_vertex_incidence_conflicts` (to `compatible`).
+- Replaced (by `split_chains`): `combine_proto_vertex`, `combine_proto_vertices_with_incidence`, `combine_proto_vertices_if`, `which_pv_to_combine`, `proto_vertex_not_apart_from`, `find_proto_vertex_within`, `find_proto_vertex_within_if`.
+
+sampled: none. solidcore bugs: none (design difference, as above).
+
+**Also in this slice (ledger only).** `topology_intersector::p1::intersect_wire_lamina_edges` moves from partial to replaced. Wire edges were already cut by `contact::wire_cuts` (PT60). The pin intersects lamina edges only from merge p3's last step (`lamina = 3`). In scx those edges are free edges of sheet faces, and stage 2's edge-face tests already cover every edge of every paired face, free edges included. Evidence: `split.rs` `a_sheet_that_ends_inside_or_misses_does_not_divide` and `tp_kernel_trim.rs` `a_sheet_that_stops_short_of_another_cuts_nothing_of_it`. A free edge that lies along the other's face, rather than crossing it, was not tested here; it is listed in coord/test-gaps.md.
 
 ## io5 port slice 2 as built (12-05): OFFSET_SURFACE on a sweep basis
 
