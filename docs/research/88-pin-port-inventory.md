@@ -37172,10 +37172,10 @@ The pin has no such step: its `ext_surface_rebuild` extends the surfaces and tri
 - `across_closure` (a directed run whose end came back at the wrong domain end);
 - `run_holding` (the run between two feet that holds a middle point).
 
-They are used at the three sites. Inside collapse only the spoke mapping changed (agreed with the coordinator; ops-misc1 owns the rest and uses the same helper for its LShape `span_of` case).
+They are used at the three sites. In `Work::edge` the read covers given curves only (a spoke run on by `run_on`, which set its direction). A traced piece whose end falls on its closure keeps the old refusal, because the shell's seam step reads it: read across, scx-offset `a_half_torus_keeps_a_periodic_seam_when_its_offsets_still_meet` loses its retained seam. Inside collapse only the spoke mapping changed (agreed with the coordinator; ops-misc1 owns the rest and uses the same helper for its LShape `span_of` case).
 
 **Rows.** feature_executive `fillet_each_torii_fillet`: Defect Pcurves:Winds -> match-pin. The pin's volume is 3946.708, and scx is within the replay's control. `extended_surface_8_LShape_II`: refused NoMeet -> Unsupported Replace:Section. It still refuses (PF1200, ops-misc1) and runs further first.
 
 **Tests.** `replace::closure_tests` (4 unit tests, a closed degree-1 square): closure found or not, directed runs across the closure, the run holding a middle point. Plus the replay row above. No pin test applies: the pin has no such step.
 
-retries: none. sampled: none. solidcore bugs: none.
+retries: none. sampled: none. solidcore bugs: none. slow-downs: case-cost (fillets, booleans, blend_replay) total ratio 1.000, no case over 1.2x. Replay rows (whole case, debug difftest binary, instructions:u, best of 3, minus a no-match run): `extended_surface_8_LShape_II` still refuses, 0.571 G -> 2.205 G (3.86x main), because it now runs further before it refuses (SD row; PF1200 is ops-misc1's). `fillet_each_torii_fillet` 0.768 G (Defect) -> 2.111 G (built).
