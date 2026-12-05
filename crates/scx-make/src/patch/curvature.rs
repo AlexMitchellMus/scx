@@ -101,7 +101,9 @@ pub(super) fn outer_jump(
         ),
         Edge::Start | Edge::Top => return Err(super::defect("an outer side's edge")),
     };
-    let theirs = neighbour.cross_curvature();
+    let theirs = neighbour
+        .cross_curvature()
+        .ok_or(super::defect("a curved neighbour's cross curvature"))?;
     let cuts = cut(lo, hi, patch.knots(run.along));
     search(
         &cuts,

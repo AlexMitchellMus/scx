@@ -461,9 +461,7 @@ pub(super) fn by_distance(
         };
         Ok(match grown {
             Growth::Grown(x) => {
-                let bound = x.extension.ok_or(SurfaceError::Defect {
-                    reason: "a mirror or a ruled span carries its rounding bound",
-                })?;
+                let bound = x.extension;
                 Some((Some(*x), bound))
             }
             Growth::WeightNotPositive => None,
