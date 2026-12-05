@@ -17,6 +17,8 @@ scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 # Control splines as clamped NURBS curves (research 88 R10K3).
 scx-nurbs = { path = "../scx-nurbs" }
+# The certificates that a NURBS edge is a circular arc (on_circle, arc_sweep).
+scx-surface = { path = "../scx-surface" }
 
 # The profile fixtures the region tests adapt (layers.txt [testkit]).
 [dev-dependencies]

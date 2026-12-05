@@ -58,20 +58,24 @@
 //! **Native edges.** An scx edge carries its exact curve, so of the pin's reading of a net
 //! (`prism::read`) only what a sketch projection needs is here: a curve's exact NURBS form
 //! ([`Curve::nurbs_form`]) moved into the plane, and the certificate that a rational curve or a
-//! cylinder's boundary is a circular arc: every Bézier span within `tol` of the circle by its
-//! Bernstein coefficients, turning one way, inside a half plane about the centre, halved up to
-//! twelve times where not proved whole, within [`EDGE_WORK`] spans.
+//! cylinder's boundary is a circular arc: the curve within `tol` of the circle
+//! ([`scx_surface::certificate::on_circle`]) and its sweep proved
+//! ([`scx_surface::certificate::arc_sweep`]: turning one way, each span inside a half plane
+//! about the centre), within [`EDGE_WORK`] pieces.
 
 use core::fmt;
 
-use scx_curve::{Curve, Ellipse};
+use scx_curve::{Circle, Curve, Ellipse};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::certificate::{Proof, arc_sweep, on_circle};
 
 use crate::control_spline::{
     ControlError, check_control, fit_splines, linear_image, split_to_limit, uniform_spline,
@@ -948,16 +952,11 @@ pub fn split_spline_at(
 // ---------------------------------------------------------------- native edges
 
 /// The certificate work an edge's exact projection may take before it is not read: the
-/// pin's `EDGE_WORK` (ops `spline_projection`), one unit per Bézier span looked at.
-pub const EDGE_WORK: usize = 262_144;
+/// pin's `EDGE_WORK` (ops `spline_projection`), one unit per Bézier piece looked at.
+pub const EDGE_WORK: u64 = 262_144;
 /// How far an arc read off a curve may end from the curve's end, millimetres: the pin's
 /// `ARC_END_TOL` (`prism::read`), half the gap a profile loop may have and still close.
 const ARC_END: f64 = 5e-7;
-/// How many times a span is halved before its circle certificate is given up: the pin's
-/// depth twelve (`prism::read::circle_span`).
-const CIRCLE_DEPTH: u32 = 12;
-/// The relative rounding budget of the Bernstein certificates: the module's `64 eps`.
-const CERT_ROUNDING: f64 = f64::EPSILON * 64.0;
 
 fn local(f: &Frame, p: Point3) -> [f64; 3] {
     let d = p - f.origin();
@@ -995,182 +994,41 @@ fn local_form(curve: &Curve, extent: Extent1d, frame: &Frame) -> Option<NurbsCur
     .ok()
 }
 
-/// The Bézier spans of a clamped curve, each its homogeneous points `[x w, y w, h w, w]`.
-fn bezier_spans(c: &NurbsCurve<3>) -> Option<Vec<Vec<[f64; 4]>>> {
-    let degree = c.degree();
-    if degree == 0 || !c.knot_vector().is_clamped() {
-        return None;
-    }
-    let d = c.domain();
-    let mut cut = c.clone();
-    for (k, mult) in c.knot_vector().breakpoints() {
-        if k > d.min() && k < d.max() && mult < degree {
-            cut = cut.insert_knot(k, degree - mult).ok()?;
-        }
-    }
-    let hom: Vec<[f64; 4]> = match (cut.weighted_points(), cut.weights()) {
-        (Some(q), Some(w)) => q
-            .iter()
-            .zip(w)
-            .map(|(q, &w)| [q[0], q[1], q[2], w])
-            .collect(),
-        _ => cut
-            .points()
-            .iter()
-            .map(|q| [q[0], q[1], q[2], 1.0])
-            .collect(),
-    };
-    let mut spans = Vec::new();
-    let mut start = 0;
-    while let Some(span) = hom.get(start..=start + degree) {
-        spans.push(span.to_vec());
-        start += degree;
-    }
-    (start + 1 == hom.len()).then_some(spans)
+/// `l` with every height set to zero: its image on its frame's plane (the square projection
+/// is affine, so the image is exact).
+fn flattened(l: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+    let points = l.points().iter().map(|p| [p[0], p[1], 0.0]).collect();
+    NurbsCurve::new(
+        l.knot_vector().clone(),
+        points,
+        l.weights().map(<[f64]>::to_vec),
+    )
+    .ok()
 }
 
-fn mid(a: &[f64; 4], b: &[f64; 4]) -> [f64; 4] {
-    [
-        (a[0] + b[0]) * 0.5,
-        (a[1] + b[1]) * 0.5,
-        (a[2] + b[2]) * 0.5,
-        (a[3] + b[3]) * 0.5,
-    ]
-}
-
-/// The span's halves at its middle parameter (de Casteljau, homogeneous).
-fn halves(s: &[[f64; 4]]) -> (Vec<[f64; 4]>, Vec<[f64; 4]>) {
-    let mut row = s.to_vec();
-    let (mut left, mut right) = (Vec::with_capacity(s.len()), Vec::with_capacity(s.len()));
-    while let (Some(&first), Some(&last)) = (row.first(), row.last()) {
-        left.push(first);
-        right.push(last);
-        row = row
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some(mid(a, b)),
-                _ => None,
-            })
-            .collect();
-    }
-    right.reverse();
-    (left, right)
-}
-
-fn binomial(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
-}
-
-/// The Bernstein coefficients of the product of two polynomials given by theirs, and of the
-/// product of their magnitudes (the scale of its rounding).
-fn product(a: &[f64], b: &[f64]) -> (Vec<f64>, Vec<f64>) {
-    let (m, n) = (a.len().saturating_sub(1), b.len().saturating_sub(1));
-    let mut c = vec![0.0; m + n + 1];
-    let mut mag = vec![0.0; m + n + 1];
-    for (i, &x) in a.iter().enumerate() {
-        for (j, &y) in b.iter().enumerate() {
-            let f = binomial(m, i) * binomial(n, j) / binomial(m + n, i + j);
-            if let (Some(ci), Some(mi)) = (c.get_mut(i + j), mag.get_mut(i + j)) {
-                *ci += f * x * y;
-                *mi += f * (x * y).abs();
-            }
-        }
-    }
-    (c, mag)
-}
-
-/// The Bernstein coefficients of a polynomial's derivative, over its degree.
-fn derivative(a: &[f64]) -> Vec<f64> {
-    a.windows(2)
-        .filter_map(|w| match w {
-            [x, y] => Some(y - x),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The signed sweep about the origin of the span with homogeneous coordinates `a`, `b`
-/// (about the centre) and weights `w`, when proved whole: every Bernstein coefficient of
-/// `a^2 + b^2 - r^2 w^2` within `tol r` of those of `w^2` past its rounding (so the span is
-/// within `tol` of the circle of radius `r`), every coefficient of `a b' - b a'` of one
-/// strict sign (it turns one way), and every control in the open half plane about the
-/// bisector of its ends (it turns less than a half turn).
-fn proved_arc(a: &[f64], b: &[f64], w: &[f64], radius: f64, tol: f64) -> Option<f64> {
-    let (aa, ma) = product(a, a);
-    let (bb, mb) = product(b, b);
-    let (ww, mw) = product(w, w);
-    let r2 = radius * radius;
-    let radial = aa
-        .iter()
-        .zip(&bb)
-        .zip(&ww)
-        .zip(ma.iter().zip(&mb).zip(&mw))
-        .all(|(((x, y), z), ((mx, my), mz))| {
-            let err = CERT_ROUNDING * (mx + my + r2 * mz);
-            (x + y - r2 * z).abs() + err <= tol * radius * z
-        });
-    if !radial {
-        return None;
-    }
-    let (p, mp) = product(a, &derivative(b));
-    let (q, mq) = product(b, &derivative(a));
-    let g: Vec<(f64, f64)> = p
-        .iter()
-        .zip(&q)
-        .zip(mp.iter().zip(&mq))
-        .map(|((x, y), (mx, my))| (x - y, CERT_ROUNDING * (mx + my)))
-        .collect();
-    let turn = if g.iter().all(|&(v, e)| v > e) {
-        1.0
-    } else if g.iter().all(|&(v, e)| v < -e) {
-        -1.0
-    } else {
-        return None;
-    };
-    let s = Vec2::new(a.first()? / w.first()?, b.first()? / w.first()?);
-    let e = Vec2::new(a.last()? / w.last()?, b.last()? / w.last()?);
-    let (ls, le) = (s.length(), e.length());
-    if !(ls > 0.0 && le > 0.0 && ls.is_finite() && le.is_finite()) {
-        return None;
-    }
-    let m = s * (1.0 / ls) + e * (1.0 / le);
-    let inside = a
-        .iter()
-        .zip(b)
-        .all(|(x, y)| x * m.x + y * m.y > CERT_ROUNDING * 4.0 * (x.abs() + y.abs()));
-    if !inside {
-        return None;
-    }
-    let sweep = fmath::atan2(s.x * e.y - s.y * e.x, s.x * e.x + s.y * e.y);
-    (sweep * turn > 0.0).then_some(sweep)
-}
-
-/// The signed sweep about `centre` of the homogeneous span `s` on the circle of `radius`
-/// ([`proved_arc`]), halved up to `depth` times where it is not proved whole; `work` pays a
-/// unit per span looked at.
-fn circle_span(
-    s: &[[f64; 4]],
+/// The signed sweep about `centre` (in `l`'s frame's plane) of `l` when it is proved within
+/// `tol` of the circle of `radius` there ([`on_circle`]) and its sweep is proved
+/// ([`arc_sweep`]), within `budget`.
+fn proved_sweep(
+    l: &NurbsCurve<3>,
     centre: Point2,
     radius: f64,
     tol: f64,
-    depth: u32,
-    work: &mut usize,
+    budget: &mut Budget,
 ) -> Option<f64> {
-    *work = work.checked_sub(1)?;
-    let w: Vec<f64> = s.iter().map(|q| q[3]).collect();
-    let a: Vec<f64> = s.iter().map(|q| q[0] - centre.x * q[3]).collect();
-    let b: Vec<f64> = s.iter().map(|q| q[1] - centre.y * q[3]).collect();
-    if !(w.iter().all(|&x| x > 0.0 && x.is_finite()) && a.iter().chain(&b).all(|v| v.is_finite())) {
-        return None;
+    let frame = Frame::from_axes(
+        Point3::new(centre.x, centre.y, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .ok()?;
+    let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()?;
+    let accuracy = Accuracy::new(Length::from_mm(tol))?;
+    let stop = Stop::new();
+    match on_circle(l, &circle, accuracy, budget, &stop) {
+        Ok(Proof::Proved { .. }) => arc_sweep(l, &circle, budget, &stop).ok().flatten(),
+        _ => None,
     }
-    if let Some(sweep) = proved_arc(&a, &b, &w, radius, tol) {
-        return Some(sweep);
-    }
-    let depth = depth.checked_sub(1)?;
-    let (l, r) = halves(s);
-    let x = circle_span(&l, centre, radius, tol, depth, work)?;
-    let y = circle_span(&r, centre, radius, tol, depth, work)?;
-    (x.signum() == y.signum()).then_some(x + y)
 }
 
 /// The angle `a` in (-pi, pi]: unchanged when it is already.
@@ -1183,27 +1041,20 @@ fn principal(a: f64) -> f64 {
     if r > PI { r - TAU } else { r }
 }
 
-/// The spans (from `a` to `b`) as one arc about `centre` of `radius` when every span is
-/// proved on it ([`circle_span`]) turning one way and the arc ends within `tol` (at most
-/// [`ARC_END`]) of `b`; a whole turn (`a` and `b` within `tol`) as one arc of a full turn.
-/// The pin's `prism::read::arc` with `whole`.
+/// `l` (from `a` to `b`) as one arc about `centre` of `radius` when it is proved on that
+/// circle with its sweep ([`proved_sweep`], within [`EDGE_WORK`]) and the arc ends within
+/// `tol` (at most [`ARC_END`]) of `b`; a whole turn (`a` and `b` within `tol`) as one arc
+/// of a full turn. The pin's `prism::read::arc` with `whole`.
 fn support_arc(
-    spans: &[Vec<[f64; 4]>],
+    l: &NurbsCurve<3>,
     centre: Point2,
     radius: f64,
     (a, b): (Point2, Point2),
     tol: f64,
-    work: &mut usize,
 ) -> Option<Seg2> {
     use core::f64::consts::TAU;
-    let mut sweep: f64 = 0.0;
-    for s in spans {
-        let ds = circle_span(s, centre, radius, tol, CIRCLE_DEPTH, work)?;
-        if sweep != 0.0 && sweep.signum() != ds.signum() {
-            return None;
-        }
-        sweep += ds;
-    }
+    let mut budget = Budget::new(EDGE_WORK);
+    let sweep = proved_sweep(l, centre, radius, tol, &mut budget)?;
     let ac = a - centre;
     let start = fmath::atan2(ac.y, ac.x);
     let end = centre + Vec2::new(fmath::cos(start + sweep), fmath::sin(start + sweep)) * radius;
@@ -1250,7 +1101,7 @@ fn through(p: Point2, q: Point2, r: Point2) -> Option<(Point2, f64)> {
 
 /// A rational `curve` over `extent` (its form `l` in `target`'s coordinates) in a plane
 /// parallel to `target` that is a circular arc: the circle through its start and its points
-/// 5/16 and 11/16 along (a proposal only), every span proved on it ([`support_arc`]). The
+/// 5/16 and 11/16 along (a proposal only), its image proved on it ([`support_arc`]). The
 /// pin's `prism::read::read_pieces` with `through_three` and `arc` (`whole`).
 fn parallel_arc(
     curve: &Curve,
@@ -1266,9 +1117,7 @@ fn parallel_arc(
     let at = |f: f64| local2(target, curve.point(lo + (hi - lo) * f));
     let (a, b) = (at(0.0), at(1.0));
     let (centre, radius) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))?;
-    let spans = bezier_spans(l)?;
-    let mut work = EDGE_WORK;
-    support_arc(&spans, centre, radius, (a, b), tol, &mut work)
+    support_arc(&flattened(l)?, centre, radius, (a, b), tol)
 }
 
 /// `curve` over `extent` read in the `target` plane exactly, for a sketch to project it: a
@@ -1383,8 +1232,8 @@ pub fn project_full_ellipse(
 
 /// A circular edge projected onto `target` ([`project_arcs`]): a native circle as its arc in
 /// its own plane; another curve when it is rational and proved on the circle its samples
-/// propose ([`circle_plane`] through 17 even samples; every Bézier span of its exact form
-/// within `tol` of that circle and its plane, turning one way, within [`EDGE_WORK`]). Samples
+/// propose ([`circle_plane`] through 17 even samples; its exact form within `tol` of that
+/// circle and its sweep proved, [`support_arc`]). Samples
 /// never decide the circle's closure, radius or extent. `Ok(None)` when it is no such arc.
 /// The pin's `spline_projection::circle_projection` (ops `circle_edge`).
 ///
@@ -1421,23 +1270,15 @@ pub fn circle_edge(
     let Some(l) = local_form(curve, extent, &source) else {
         return Ok(None);
     };
-    let Some(spans) = bezier_spans(&l).filter(|_| is_rational(&l)) else {
+    if !is_rational(&l) {
         return Ok(None);
-    };
-    let level = spans
-        .iter()
-        .flatten()
-        .all(|q| q[2].abs() + CERT_ROUNDING * (q[0].abs() + q[1].abs()) <= tol * q[3]);
+    }
     let ends = (
         local2(&source, curve.point(lo)),
         local2(&source, curve.point(hi)),
     );
     let radius = Vec2::new(ends.0.x, ends.0.y).length();
-    let mut work = EDGE_WORK;
-    let arc = level
-        .then(|| support_arc(&spans, Point2::new(0.0, 0.0), radius, ends, tol, &mut work))
-        .flatten();
-    match arc {
+    match support_arc(&l, Point2::new(0.0, 0.0), radius, ends, tol) {
         Some(arc) => project_arcs(&source, target, &[arc], max_coord),
         None => Ok(None),
     }
@@ -1445,9 +1286,8 @@ pub fn circle_edge(
 
 /// A boundary of a cylinder (frame `support`, its z the axis, and `radius`) projected along
 /// its axis onto `target`: the arc of the support's own circle that `curve` over `extent`
-/// runs, when its axis is parallel to the target's normal ([`PARALLEL`]) and every Bézier
-/// span of its exact form is proved within `tol` of that circle, turning one way, within
-/// [`EDGE_WORK`]; its ends are moved onto the circle (each within `tol` of where it was). A
+/// runs, when its axis is parallel to the target's normal ([`PARALLEL`]) and the image of its
+/// exact form is proved within `tol` of that circle with its sweep ([`support_arc`]); its ends are moved onto the circle (each within `tol` of where it was). A
 /// whole turn is one arc. `None` for a line, a tilted axis, or a curve not proved on the
 /// circle. The circle comes from the support, never a fit. The pin's
 /// `spline_projection::cylinder_projection` (its `prism::read::circular_boundary`).
@@ -1469,18 +1309,16 @@ pub fn cylinder_projection(
         return None;
     }
     let centre = local2(target, support.origin());
-    let l = local_form(curve, extent, target)?;
-    let spans = bezier_spans(&l)?;
-    let on_circle = |p: Point2| {
+    let l = flattened(&local_form(curve, extent, target)?)?;
+    let onto = |p: Point2| {
         let d = p - centre;
         let length = d.length();
         let q = centre + d * (radius / length);
         (length.is_finite() && length > tol && q.distance(p) <= tol).then_some(q)
     };
-    let a = on_circle(local2(target, curve.point(extent.min())))?;
-    let b = on_circle(local2(target, curve.point(extent.max())))?;
-    let mut work = EDGE_WORK;
-    support_arc(&spans, centre, radius, (a, b), tol, &mut work).map(|arc| vec![arc])
+    let a = onto(local2(target, curve.point(extent.min())))?;
+    let b = onto(local2(target, curve.point(extent.max())))?;
+    support_arc(&l, centre, radius, (a, b), tol).map(|arc| vec![arc])
 }
 
 /// `curve` over `extent` projected onto `target` as sketch geometry: a whole ellipse as its

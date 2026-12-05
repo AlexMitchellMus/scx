@@ -9,6 +9,7 @@
 //!   candidates with it.
 //! - [`on_circle`]: a NURBS curve and a [`Circle`].
 //! - [`turn_about_axis`]: whether a NURBS curve turns one way about an axis throughout.
+//! - [`arc_sweep`]: the angle a NURBS curve that turns one way sweeps about an axis.
 //! - [`span_bound`]: the distance between a surface and a rail between two nodes, the loft's
 //!   certificate (research 75 §4.3).
 //!
@@ -32,7 +33,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
-pub use circle::{Turn, on_circle, turn_about_axis};
+pub use circle::{Turn, arc_sweep, on_circle, turn_about_axis};
 pub use kind::{Analytic, on_analytic};
 pub(crate) use kind::{Local, Placed, prove};
 pub use span::{Node, SpanBound, SpanCertificate, span_bound};
