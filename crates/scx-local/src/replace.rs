@@ -3,8 +3,8 @@
 //! [`replace_faces`] for analytic and NURBS faces among analytic and NURBS neighbours,
 //! tangent meets included (`LO3n`).
 //!
-//! The faces, edges, vertices and loops stay (but for a vertex cap, below); only geometry
-//! moves. With `G` the replaced
+//! The faces, edges, vertices and loops stay (but for a vertex split or cap, below); only
+//! geometry moves. With `G` the replaced
 //! faces and `S'(f)` each face's surface after the replacement (the new one on `G`, the old
 //! one elsewhere):
 //!
@@ -53,8 +53,17 @@
 //! **Vertex cap (row `PT16c`).** Where step 3 finds no point on every face of a vertex
 //! (a cone on a ledge beside a plane tangent to a cylinder, offset), a work that takes
 //! Sampled results caps the gap as the pin does: the vertex becomes the corners of a plane
-//! face whose sides close each face's loop between its edges' new ends ([`cap`]). It is the
-//! one change here that adds faces, edges and vertices; its sides are recorded Sampled.
+//! face whose sides close each face's loop between its edges' new ends ([`cap`]). It and the
+//! split below are the changes here that add faces, edges and vertices; its sides are
+//! recorded Sampled.
+//!
+//! **Vertex split (row `LO15`).** Before the cap: where four plane faces met at the vertex
+//! and their new planes do not, the vertex becomes two joined by a new edge on two opposite
+//! faces' planes, the one pair whose corners bound the cone the old edges spanned, as the
+//! pin's extended offset rebuilds a pyramid's apex ([`split`]). It is exact. A kept face on
+//! a net that lies on a plane, with a pole at a vertex of a replaced face, moves as that
+//! plane first ([`continued`], the pin's `continued_planes`): the net cannot be continued
+//! across its pole to a split's new vertex.
 //!
 //! Analytic extension is the identity. A bounded NURBS surface on a replaced face or around
 //! a touched edge is extended by its width on each side ([`scx_surface::extend`], the same
@@ -96,9 +105,11 @@ use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curv
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod cap;
+mod continued;
 mod flip;
 mod nodes;
 mod reach;
+mod split;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
@@ -609,6 +620,9 @@ fn replace_core(
     for c in &caps {
         capping.push(cap::build(&mut draft, c)?);
     }
+    for s in &plan.splits {
+        split::build(&mut draft, s)?;
+    }
     flip::build(&mut draft, &plan.reshape)?;
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
     // they are fitted (FT6). Every other face's are exact, as before.
@@ -1033,6 +1047,8 @@ struct Plan {
     /// The collapsed edges (poles) the new surfaces leave off the body (research 80 `OF16`):
     /// removed with their uses.
     dropped: BTreeSet<EdgeId>,
+    /// The vertices split ([`split`], row `LO15`).
+    splits: Vec<split::Split>,
     /// The edges squeezed out or flipped ([`flip`]).
     reshape: flip::Reshape,
 }
@@ -1182,6 +1198,8 @@ impl Work<'_, '_> {
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
         let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
+        // A kept net on a plane with a pole at a moved vertex moves as that plane.
+        self.continue_planes()?;
         let replaced: Vec<FaceId> = self.new.keys().copied().collect();
         for &g in &replaced {
             let face = body.face(g).ok_or_else(|| absent(g.into()))?;
@@ -1339,6 +1357,7 @@ impl Work<'_, '_> {
         }
         // The vertices.
         let mut vertices: BTreeMap<VertexId, Point3> = BTreeMap::new();
+        let mut splits: Vec<split::Split> = Vec::new();
         let mut at_apex: Vec<FaceId> = Vec::new();
         for (&v, how) in &placing {
             let p = match how {
@@ -1356,13 +1375,20 @@ impl Work<'_, '_> {
                         at_apex.extend(apex);
                         p
                     }
-                    // Faces whose new surfaces leave a gap at the vertex: capped where the
-                    // pin caps it (row `PT16c`).
+                    // Faces whose new surfaces leave a gap at the vertex: four planes split it
+                    // (row `LO15`), else it is capped where the pin caps it (row `PT16c`).
                     Err(LocalError::Refused(LocalRefusal::Replace(
                         ReplaceRefusal::GapDoesNotClose { faces },
-                    ))) => match self.cap(v, &curves)? {
-                        Some(p) => p,
-                        None => return Err(gap(faces).into()),
+                    ))) => match self.split(v)? {
+                        Some(s) => {
+                            let p = s.a;
+                            splits.push(s);
+                            p
+                        }
+                        None => match self.cap(v, &curves)? {
+                            Some(p) => p,
+                            None => return Err(gap(faces).into()),
+                        },
                     },
                     Err(e) => return Err(e),
                 },
@@ -1370,7 +1396,9 @@ impl Work<'_, '_> {
             vertices.insert(v, p);
         }
         // Edges between planes whose new ends meet or cross (the pin's #1126, [`flip`]).
-        let reshape = self.reshape(&changed, &mut vertices)?;
+        // A vertex a split places is decided there: no edge it ends is squeezed or flipped.
+        let fixed: BTreeSet<VertexId> = splits.iter().map(|s| s.v).collect();
+        let reshape = self.reshape(&changed, &mut vertices, &fixed)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // The edges.
         let mut edges: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
@@ -1386,13 +1414,21 @@ impl Work<'_, '_> {
                 .geometry()
                 .ends;
             let now = reshape.ends(e, old);
-            let new = if now == old {
+            // An edge that now ends at a split's new vertex is met there.
+            let moved_end: Vec<&split::Split> =
+                splits.iter().filter(|s| s.far.contains(&e)).collect();
+            let new = if moved_end.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
                 // An edge rewired to another vertex is met at that vertex's place.
                 let mut at = vertices.clone();
+                for s in moved_end {
+                    at.insert(s.v, s.b);
+                }
                 for (o, n) in old.iter().zip(now) {
-                    if let Some(&p) = vertices.get(&n) {
+                    if *o != n
+                        && let Some(&p) = vertices.get(&n)
+                    {
                         at.insert(*o, p);
                     }
                 }
@@ -1409,6 +1445,7 @@ impl Work<'_, '_> {
             edges,
             faces,
             dropped,
+            splits,
             reshape,
         })
     }

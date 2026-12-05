@@ -114,6 +114,7 @@ impl Work<'_, '_> {
         &self,
         changed: &BTreeSet<EdgeId>,
         vertices: &mut BTreeMap<VertexId, Point3>,
+        fixed: &BTreeSet<VertexId>,
     ) -> Result<Reshape, LocalError> {
         let body = self.body;
         let mut out = Reshape::default();
@@ -121,7 +122,8 @@ impl Work<'_, '_> {
         for &e in changed {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
-            if v0 == v1 {
+            // An end another change places (a split, `super::split`) is decided there.
+            if v0 == v1 || fixed.contains(&v0) || fixed.contains(&v1) {
                 continue;
             }
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
