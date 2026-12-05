@@ -284,6 +284,11 @@ pub enum LoftRefusal {
     /// the first and the other way over most of the loft. [`loft`](super::loft) has then been made
     /// both ways round; a loft to a point or along rails or guides is made one way only.
     InsideOut,
+    /// Sections on parallel planes whose skin at their chord lengths leaves the slab beside an
+    /// end section and comes back through that section's inside, so the wall would cross the end
+    /// face, while the skin at the planes' heights swings farther out of the slab or the
+    /// sections' box than it.
+    BackThroughEnd,
     /// A loft to a point's apex is not past the last section's plane along the loft: within
     /// the resolution of it, or behind it ([`loft_to_point`](super::loft_to_point)).
     ApexNotAhead,
@@ -524,6 +529,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::FreeForm { .. }) => "loft_hull_free_form",
             Self::Refused(LoftRefusal::InsideOut) => "loft_inside_out",
+            Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -744,6 +750,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::FreeForm { section, segment }) => write!(
                 f,
                 "segment {segment} of section {section} is an elliptical arc or a cubic, which a hull loft does not take"
+            ),
+            Self::Refused(LoftRefusal::BackThroughEnd) => write!(
+                f,
+                "the loft's wall would come back through an end section, and skinned at the planes' heights it swings past the sections"
             ),
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,

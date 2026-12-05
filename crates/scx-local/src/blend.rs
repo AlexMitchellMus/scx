@@ -92,6 +92,7 @@ use crate::motion::TANGENT_ANGLE;
 use crate::replace::absent;
 
 mod nurbs;
+pub(crate) use nurbs::one_turn;
 
 /// What [`identify`] found: a chain, or why the face is not a fillet. Never `None` (R14).
 #[derive(Debug, Clone, PartialEq)]

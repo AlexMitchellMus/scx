@@ -121,6 +121,7 @@ mod measure;
 mod mid_joint;
 mod mid_sheet;
 mod near;
+mod net_use;
 mod on;
 mod one_surface;
 mod outline_cuts;
@@ -133,6 +134,7 @@ mod reads;
 mod recognize;
 mod rise;
 mod round_face;
+mod round_joint;
 mod sheet_seam;
 mod shell_side;
 mod side;
@@ -208,6 +210,11 @@ pub use round_face::{
     BESIDE, Band, End, Extent, GrowBlock, Inward, Met, Probe, RIDGE, SAME_SIZE, SLOPE_TIE,
     SeatFrame, beside_clear, extent, extent_in, far_end, grow_block, into_seat, past_end,
     stands_over, whole_band,
+};
+pub use round_joint::{
+    Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder, along_axis_to_plane,
+    area_left, band_coverage, circle_joint_bands, circle_off_plane, circle_on_plane,
+    ellipse_in_frame, onto_cylinder, plane_meets_cylinder,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{ShellSide, shell_box, shell_side};
