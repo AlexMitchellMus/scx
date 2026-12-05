@@ -29311,6 +29311,11 @@ sweep-parallel branch with its `plane_patch`, ported as
   - Direction: along `n_s x n_p = E (G' . n)`.
   - `near` is the height plus drift plus offset.
   - Close hits and a closed generator's seam hits are kept once (the one nearer the plane).
+  - A directrix running along a side of the plane's extent is kept up to the SSI's `tol`
+    past that side (on it to rounding); the cut across a side stays exact. Without this, a
+    corner arc meeting a wall face at their shared edge gave a tangent line when the edge's
+    plane uv came out exactly on the side and `Empty` when it came out 2e-15 past it
+    (case 4305).
 - **Open (as the pin):**
   - A point whose directrix meets a range is declined, as in the pin's `[alpha, beta]` rule.
   - A flat stretch along the sweep (a piece with no area) declines in `region`. The pin

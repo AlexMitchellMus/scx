@@ -353,6 +353,38 @@ fn a_touching_generator_gives_its_tangent_line() {
     }
 }
 
+/// The touching parabola against the plane's extent ending at its tangent line, to
+/// rounding: the line is kept (a corner arc meeting a wall face at their shared edge, case
+/// 4305, where the edge's plane uv came out 2e-15 outside the face). Past the tolerance the
+/// line is outside the extent: nothing.
+#[test]
+fn a_tangent_line_on_the_planes_edge_to_rounding_is_kept() {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    // uv `(z, x)`: the line `x = 0` is the extent's `v` edge.
+    let p = plane(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z);
+    let got = intersect(&s, &se, &p, &rect(-5.0, 1e-13, 5.0, 5.0), acc(), res());
+    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(
+        (curves.len(), points.len()),
+        (1, 0),
+        "{curves:?} {points:?}"
+    );
+    assert_eq!(curves[0].contact, Contact::Tangent);
+    let got = intersect(&s, &se, &p, &rect(-5.0, 1e-6, 5.0, 5.0), acc(), res());
+    assert!(
+        matches!(got, Closed::Solved(Intersection::Empty)),
+        "{got:?}"
+    );
+}
+
 /// A directrix whose piece inside the plane's extent is no longer than the tolerance: a
 /// point.
 #[test]

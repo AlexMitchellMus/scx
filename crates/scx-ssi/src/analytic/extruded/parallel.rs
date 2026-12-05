@@ -21,7 +21,8 @@
 //! method's (a tangential or slow departure, as the pin's). Each range is the coincident
 //! pieces of the range swept over the extent and cut to the plane's (the in-plane answer's
 //! [`region`]); each point is the directrix cut to the plane's extent and the sweep's, a
-//! point where that is no longer than the tolerance.
+//! point where that is no longer than the tolerance. A directrix along a side of the plane's
+//! extent and within the tolerance of it is on that side (kept, cut exactly along it).
 //!
 //! | pin | here |
 //! |---|---|
@@ -199,7 +200,7 @@ pub(super) fn parallel(
     for t in sols {
         let jet = curve.jet::<1>(t, Approach::Above);
         let (q, d1) = (jet.point, jet.d[0]);
-        let Some([va, vb]) = clip_line(uv(q), ev, [v0, v1], pe) else {
+        let Some([va, vb]) = clip_line(uv(q), ev, [v0, v1], pe, tol) else {
             continue;
         };
         let near = height(t).abs() + w + sweep.off;
@@ -415,13 +416,21 @@ fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
 }
 
 /// The parameters `[va, vb]` within `[v0, v1]` where the plane-uv line `q + v ev` is inside
-/// `pe` (sides included), or `None` where it misses (Liang and Barsky).
-fn clip_line(q: Point2, ev: Vec2, [v0, v1]: [f64; 2], pe: &Extent2d) -> Option<[f64; 2]> {
+/// `pe` (sides included), or `None` where it misses (Liang and Barsky). A line along a
+/// side is inside up to `slack` past it (on the side to rounding); across a side the cut
+/// is exact.
+fn clip_line(
+    q: Point2,
+    ev: Vec2,
+    [v0, v1]: [f64; 2],
+    pe: &Extent2d,
+    slack: f64,
+) -> Option<[f64; 2]> {
     let (lo, hi) = (pe.min(), pe.max());
     let (mut a, mut b) = (v0, v1);
     for (x, dx, l, h) in [(q.x, ev.x, lo.x, hi.x), (q.y, ev.y, lo.y, hi.y)] {
         if dx == 0.0 {
-            if !(l <= x && x <= h) {
+            if !(l - slack <= x && x <= h + slack) {
                 return None;
             }
             continue;
