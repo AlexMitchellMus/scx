@@ -324,29 +324,23 @@ fn what_a_free_form_path_refuses_is_named() {
     let e = sweep(&circle(0.5), &flat, &cornered, Shape::PLAIN).unwrap_err();
     assert_eq!(e, PathSweepCause::Corner { join: 0 });
     assert_eq!(e.name(), "corner");
-    // A closed spline.
-    let ring = PointPath {
-        pieces: vec![PathPiece::Spline {
-            fit: vec![
-                p3(0.0, 0.0, 0.0),
-                p3(10.0, 0.0, 0.0),
-                p3(10.0, 10.0, 0.0),
-                p3(0.0, 10.0, 0.0),
-                p3(0.0, 0.0, 0.0),
-            ],
-            reversed: false,
-        }],
+    // A closed path that closes at a corner: up a line, then a span back down to its start,
+    // arriving at an angle.
+    let back = SpaceBezier::cubic([
+        p3(0.0, 0.0, 10.0),
+        p3(0.0, 0.0, 13.0),
+        p3(5.0, 0.0, -3.0),
+        p3(0.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    let looped = PointPath {
+        pieces: vec![
+            PathPiece::Polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 10.0)]),
+            PathPiece::Segs(vec![PathSeg::Bezier(back)]),
+        ],
     };
-    let first = ring.segs().unwrap()[0];
-    let (_, t0) = first.along(0.0).unwrap();
-    let e = sweep(
-        &circle(0.5),
-        &plane(Point3::ORIGIN, t0),
-        &ring,
-        Shape::PLAIN,
-    )
-    .unwrap_err();
-    assert_eq!(e, PathSweepCause::Closed);
+    let e = sweep(&circle(0.5), &flat, &looped, Shape::PLAIN).unwrap_err();
+    assert_eq!(e, PathSweepCause::Corner { join: 1 });
     // The plane not square to the start.
     let e = sweep(
         &circle(0.5),
@@ -377,4 +371,85 @@ fn what_a_free_form_path_refuses_is_named() {
     })
     .unwrap_err();
     assert_eq!(e, PathSweepCause::Rails);
+}
+
+/// A closed drawn spline (its last fit point its first) and the profile square to it there.
+fn ring(fit: Vec<Point3>) -> (PointPath, Frame) {
+    let path = PointPath {
+        pieces: vec![PathPiece::Spline {
+            fit,
+            reversed: false,
+        }],
+    };
+    let (_, t0) = path.segs().unwrap()[0].along(0.0).unwrap();
+    (path, plane(Point3::ORIGIN, t0))
+}
+
+/// The pin's `curve_swept` round a closed path (#2192's stitch): the walls close on each other
+/// and there are no caps. A planar loop carries any profile back onto itself, so a circle's and
+/// a square's tubes are their areas times the loop's length (Pappus).
+#[test]
+fn a_closed_planar_spline_closes_on_itself() {
+    let (path, start) = ring(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ]);
+    let length = polyline_length(&path);
+    let (b, basis, _) = sweep(&circle(0.5), &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    near(volume(&b), PI * 0.25 * length, 1e-3, "round tube");
+    let square = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let (b, _, _) = sweep(&square, &start, &path, Shape::PLAIN).unwrap();
+    near(volume(&b), length, 1e-3, "square tube");
+    assert_eq!(b.faces().count(), 4, "four walls, no caps");
+}
+
+/// Round a loop that does not lie in a plane, and has no mirror, the frame comes back turned
+/// about the path (here a 1 mm square 0.39 mm off itself). The pin spreads that turn evenly
+/// over the loop (#18117), so every profile closes: the tubes are still their areas times the
+/// loop's length. A twist law that leaves the profile turned is refused.
+#[test]
+fn a_closed_space_spline_spreads_its_turn() {
+    let (path, start) = ring(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 8.0),
+        p3(12.0, 10.0, 0.0),
+        p3(0.0, 12.0, 8.0),
+        p3(-4.0, 5.0, 3.0),
+        p3(0.0, 0.0, 0.0),
+    ]);
+    let length = polyline_length(&path);
+    let square = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let (b, basis, _) = sweep(&square, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    near(volume(&b), length, 1e-3, "square tube");
+    let (b, _, _) = sweep(&circle(0.5), &start, &path, Shape::PLAIN).unwrap();
+    near(volume(&b), PI * 0.25 * length, 1e-3, "round tube");
+    // A ring: the bore's tube taken from the outer one's.
+    let ring = Region::new(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 0.5, Sense::Forward)],
+        vec![vec![Segment::circle(
+            Point2::new(0.0, 0.0),
+            0.25,
+            Sense::Reversed,
+        )]],
+        doc().resolution(),
+    )
+    .unwrap();
+    let (b, _, _) = sweep(&ring, &start, &path, Shape::PLAIN).unwrap();
+    near(
+        volume(&b),
+        PI * (0.25 - 0.0625) * length,
+        1e-3,
+        "bored tube",
+    );
+    let twisted = Shape {
+        twist: 0.3,
+        ..Shape::PLAIN
+    };
+    let e = sweep(&square, &start, &path, twisted).unwrap_err();
+    assert_eq!(e.name(), "closed_turned", "{e:?}");
 }

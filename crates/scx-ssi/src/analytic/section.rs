@@ -10,13 +10,13 @@ use core::f64::consts::TAU;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
-use super::{Intersection, extruded, nodal};
+use super::{Intersection, extruded, nodal, swept};
 
 /// A conic's semi-axis longer than this many units of its last place past the tolerance is
 /// beyond the precision of the closed form: [`Closed::General`]. `2^-50`, a few units of
@@ -73,6 +73,7 @@ pub(super) fn section(
     plane: &Plane,
     pe: &Extent2d,
     tol: Length,
+    res: Resolution,
     order: Order,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
@@ -91,6 +92,11 @@ pub(super) fn section(
     }
     if let Surface::Nurbs(n) = s
         && let Some(answer) = extruded::ruled(n, se, plane, pe, tol, order)
+    {
+        return Closed::Solved(answer);
+    }
+    if let Surface::Nurbs(n) = s
+        && let Some(answer) = swept::plane(n, se, plane, pe, tol, res.zone().mm(), order)
     {
         return Closed::Solved(answer);
     }

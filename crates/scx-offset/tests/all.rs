@@ -27,6 +27,7 @@ mod offset_sheets;
 mod offset_shell;
 mod offset_smooth;
 mod offset_split_corner;
+mod offset_step_walls;
 mod offset_thicken;
 mod offset_thin;
 mod offset_topology;

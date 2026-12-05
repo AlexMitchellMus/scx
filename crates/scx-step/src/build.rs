@@ -358,6 +358,7 @@ impl Reading<'_> {
                 .record("EDGE_LOOP")
                 .ok_or_else(|| wrong(le, lid, "EDGE_LOOP"))?;
             let mut uses = Vec::new();
+            let mut keys = Vec::new();
             for oid in refs(lid, lp, 1)? {
                 let oe = get(self.ex, oid)?;
                 // A SEAM_EDGE is an oriented_edge with the pcurve it runs along (ISO 10303-42);
@@ -373,11 +374,16 @@ impl Reading<'_> {
                 // runs against the entity.
                 let (edge, way) = self.edge(ec, rec)?;
                 uses.push((edge, along(forward == (way == Sense::Forward))));
+                keys.push(ec);
             }
             if orientation == plan.reversed {
                 // `FACE_BOUND.orientation`, turned again by an `ORIENTED_FACE` that
                 // reverses the face (its bounds are `conditional_reverse`d).
                 uses = reversed(&uses);
+                keys.reverse();
+            }
+            for (&key, &(_, sense)) in keys.iter().zip(&uses) {
+                self.asm.copy_use(key, sense);
             }
             loops.push(BoundSpec { uses, outer });
         }

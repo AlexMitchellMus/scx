@@ -592,6 +592,11 @@ pub enum PatchUnsupported {
     /// tangent vanishes at a half's end: the derivative across it is built exactly tangent
     /// over one piece (the side given).
     CurvedSide(usize),
+    /// A side beside a [`Neighbour::Cone`] not shown to keep off its apex and its other
+    /// nappe: a control point of the side where the cone's radius, `radius + slope h`, is not
+    /// positive (the side given). The cone has no normal at its apex, so no patch is tangent
+    /// to it there.
+    ConeApex(usize),
     /// A curve held G3 against a face: the pin holds G1 and G2 only.
     AcrossOrder,
     /// The derivatives across a held curve do not fit within `1e-4` of their size in 512
@@ -722,6 +727,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Lead(_)) => "patch_lead",
             Self::Unsupported(PatchUnsupported::CurvedNeighbour(_)) => "patch_curved_neighbour",
             Self::Unsupported(PatchUnsupported::CurvedSide(_)) => "patch_curved_side",
+            Self::Unsupported(PatchUnsupported::ConeApex(_)) => "patch_cone_apex",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
             Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
