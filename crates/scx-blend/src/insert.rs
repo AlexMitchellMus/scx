@@ -1701,7 +1701,7 @@ fn blend_turned(
                 None => Err(
                     match bands_fit(body, asks, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx),
+                        None => faces_fit(body, asks, cx, false),
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -1710,6 +1710,20 @@ fn blend_turned(
                 ),
             }
         }
+        // a rail rolled over a smooth far edge (`crate::tangent_roll`) whose other rail is
+        // proved off its face (the pin's `refuse_rollover_past_its_fit`, #16016): refused as
+        // too large where the rolled ball's fit on the faces it rolls on names a size, else as
+        // it is
+        Err(
+            e @ InsertError::Unrolled {
+                why: RollWhy::OffFace { .. },
+                ..
+            },
+        ) => Err(match faces_fit(body, asks, cx, true) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -1772,16 +1786,22 @@ fn runs_on_across_seams(
 /// bound less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open,
 /// at it a rail ends at a point of the boundary), at the face and boundary point of that
 /// bound. `None` where no asked edge is past its bound. A law is not sized (no single size).
+/// An edge whose rail rolls over onto the face beyond ([`crate::tangent_roll::decide`]) is
+/// sized on the faces it rolls on ([`crate::fit::Rolled`]); with `rolled_only`, only such
+/// edges are sized.
 fn faces_fit(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &Cx<'_>,
+    rolled_only: bool,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
     let mut least: Option<(f64, EdgeId, FitSite)> = None;
     for ask in asks {
         for &e in &ask.edges {
-            let Some((fit, own, site)) = edge_fit(body, e, ask, &mut budget, cx.stop)? else {
+            let fit = edge_fit(body, e, ask, tolerance, rolled_only, &mut budget, cx.stop)?;
+            let Some((fit, own, site)) = fit else {
                 continue;
             };
             let Some(edge) = body.edge(e) else {
@@ -1803,20 +1823,74 @@ fn faces_fit(
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
 /// [`Size::scale`], and where the bound is; `None` for a law, an edge that does not read, or
-/// no bound.
+/// no bound, and with `rolled_only` for an edge whose rails do not roll over. `tolerance` is
+/// the trace's, which decides the roll-over and matches a rolled ball's contact.
+#[allow(clippy::too_many_arguments)] // each read
 fn edge_fit(
     body: &Brep,
     e: EdgeId,
     ask: &BlendAsk,
+    tolerance: Length,
+    rolled_only: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
     use crate::Size;
     use crate::fit::FitKind;
     let own = ask.size.scale().mm();
-    let Some((ball, m)) = edge_ball(body, e, own, budget, stop)? else {
+    let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
         return Ok(None);
     };
+    // the sides that roll over onto the face beyond, as the plan decided them: the ball
+    // rolls on that face, on the side of it the ball is on of the face rolled off, turned
+    // where the two faces' material lies on opposite sides of their surfaces
+    let decided =
+        match crate::tangent_roll::decide(body, e, &ask.size, ask.section, tolerance, budget, stop)
+        {
+            Ok(d) => d,
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+    let mut off = [None; 2];
+    for side in decided.rolled.iter().filter(|s| s.edge == e) {
+        let Some(k) = ball.faces.iter().position(|f| *f == side.off) else {
+            continue;
+        };
+        let (Some(from), Some(onto)) = (body.face(side.off), body.face(side.onto)) else {
+            continue;
+        };
+        let solid_front =
+            |x: scx_brep::Face<'_>| x.shell(scx_brep::FaceSide::Front).region().is_solid();
+        let flip = solid_front(from) != solid_front(onto);
+        if let (Some(face), Some(surface), Some(ball_side), Some(was)) = (
+            ball.faces.get_mut(k),
+            ball.surfaces.get_mut(k),
+            ball.sides.get_mut(k),
+            off.get_mut(k),
+        ) {
+            *face = side.onto;
+            *surface = onto.surface();
+            if flip {
+                *ball_side = match *ball_side {
+                    scx_surface::blend::Side::Front => scx_surface::blend::Side::Back,
+                    scx_surface::blend::Side::Back => scx_surface::blend::Side::Front,
+                };
+            }
+            *was = Some(side.off);
+        }
+    }
+    let rolled = off.iter().any(Option::is_some).then(|| crate::fit::Rolled {
+        off,
+        radius: own,
+        tolerance: tolerance.mm(),
+        accuracy: body
+            .edge(e)
+            .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
+    });
+    if rolled_only && rolled.is_none() {
+        return Ok(None);
+    }
     let (kind, size, ratio) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
@@ -1834,8 +1908,17 @@ fn edge_fit(
         }
         Size::Law(_) => return Ok(None),
     };
-    let Some((fit, site)) =
-        crate::fit::largest_size_on_its_faces(body, e, &ball, kind, size, ratio, budget, stop)?
+    let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
+        body,
+        e,
+        &ball,
+        kind,
+        size,
+        ratio,
+        rolled.as_ref(),
+        budget,
+        stop,
+    )?
     else {
         return Ok(None);
     };

@@ -1957,7 +1957,7 @@ fn run<R: Reach>(
                 joints: Vec::new(),
                 closes: [None, None],
                 past: [false; 2],
-                sampled: None,
+                sampled: m.sampled,
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
