@@ -1701,7 +1701,7 @@ fn blend_turned(
                 None => Err(
                     match bands_fit(body, asks, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx, false),
+                        None => faces_fit(body, asks, cx, FitScope::All),
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -1721,23 +1721,25 @@ fn blend_turned(
                 why: RollWhy::Corner { vertex },
                 ..
             },
-        ) if crate::plan::open_at(body, vertex) => Err(match faces_fit(body, asks, cx, false) {
-            Ok(Some(refused)) => refused,
-            Ok(None) => e,
-            Err(stopped) => stopped,
-        }),
+        ) if crate::plan::open_at(body, vertex) => {
+            Err(match faces_fit(body, asks, cx, FitScope::All) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
         Err(
             e @ InsertError::Unrolled {
                 why: RollWhy::OffFace { .. },
                 ..
             },
-        ) => Err(match faces_fit(body, asks, cx, true) {
+        ) => Err(match faces_fit(body, asks, cx, FitScope::Rolled) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
         // a rail that rolls over a smooth edge of its face partway along, onto a face the
-        // march does not roll on, or a ball too large to roll on the round beyond (the pin's
+        // march does not roll on (the pin's
         // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
         // where its fit on its own faces names a size, else as it is (row `PF1143`)
         Err(
@@ -1748,12 +1750,8 @@ fn blend_turned(
             | InsertError::Geom {
                 cause: GeomError::MidRun { .. },
                 ..
-            }
-            | InsertError::Unrolled {
-                why: RollWhy::Folds { .. },
-                ..
             }),
-        ) => Err(match faces_fit(body, asks, cx, false) {
+        ) => Err(match faces_fit(body, asks, cx, FitScope::All) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
             Err(stopped) => stopped,
@@ -1764,6 +1762,34 @@ fn blend_turned(
             cause: GeomError::Grazes { edge, fits, .. },
             ..
         }) if fits > 0.0 => Err(InsertError::too_large(edge, fits)),
+        // a ball off its face past a smooth edge onto a face beyond that does not carry it
+        // (the pin's crease trim refusing `CreaseAcrossTangentEdge`, wr696): refused as too
+        // large where the rails' fit on the face it is off names a size (the pin's
+        // `note_fit_on_face` of that face), else as it is
+        Err(InsertError::Unrolled {
+            overflow,
+            why: why @ RollWhy::Folds { .. },
+        }) => {
+            let off = match *overflow {
+                Overflow::Off { face, edge, .. } => Some((face, edge)),
+                _ => None,
+            };
+            let e = InsertError::Unrolled { overflow, why };
+            let Some((face, folds)) = off else {
+                return Err(e);
+            };
+            Err(
+                match faces_fit(body, asks, cx, FitScope::OnFace { face, folds }) {
+                    Ok(Some(refused)) => match folds_past_fit(body, asks, &refused, cx) {
+                        Ok(true) => refused,
+                        Ok(false) => e,
+                        Err(stopped) => stopped,
+                    },
+                    Ok(None) => e,
+                    Err(stopped) => stopped,
+                },
+            )
+        }
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -1827,20 +1853,20 @@ fn runs_on_across_seams(
 /// at it a rail ends at a point of the boundary), at the face and boundary point of that
 /// bound. `None` where no asked edge is past its bound. A law is not sized (no single size).
 /// An edge whose rail rolls over onto the face beyond ([`crate::tangent_roll::decide`]) is
-/// sized on the faces it rolls on ([`crate::fit::Rolled`]); with `rolled_only`, only such
-/// edges are sized.
+/// sized on the faces it rolls on ([`crate::fit::Rolled`]); `scope` says which edges and
+/// rails are sized.
 fn faces_fit(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &Cx<'_>,
-    rolled_only: bool,
+    scope: FitScope,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
     let mut least: Option<(f64, EdgeId, FitSite)> = None;
     for ask in asks {
         for &e in &ask.edges {
-            let fit = edge_fit(body, e, ask, tolerance, rolled_only, &mut budget, cx.stop)?;
+            let fit = edge_fit(body, e, ask, tolerance, scope, &mut budget, cx.stop)?;
             let Some((fit, own, site)) = fit else {
                 continue;
             };
@@ -1861,9 +1887,70 @@ fn faces_fit(
     Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
 }
 
+/// Whether `refused`'s fit on the face a round is off ([`FitScope::OnFace`]) is the largest
+/// size that builds: a round just past the bound (by the fit margin) does not roll over onto
+/// the face beyond either, as the plan reads it at that size ([`crate::plan::plan`]): its
+/// ball folds there, or its rail rolls over only partway (a trace refusal). Where the plan at
+/// that size rolls the edge over the whole length (a round smaller than the rim beyond,
+/// past a narrow strip), sizes past the bound build and the bound names no fit: the refusal
+/// stays as it is (scx's, not the pin's: the pin names the bound there too, docs/12
+/// `fit-named-below-a-rollover`). Only a round of a radius is judged so; any other ask names
+/// the bound as the pin does.
+fn folds_past_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    refused: &InsertError,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let InsertError::TooLarge { edge, fits, .. } = *refused else {
+        return Ok(true);
+    };
+    let Some(k) = asks.iter().position(|a| a.edges.contains(&edge)) else {
+        return Ok(true);
+    };
+    let (Some(crate::Size::Radius(_)), Some(record)) =
+        (asks.get(k).map(|a| &a.size), body.edge(edge))
+    else {
+        return Ok(true);
+    };
+    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, record);
+    // past the bound (`fits` plus the margin) by the margin again
+    let mut past = asks.to_vec();
+    if let Some(a) = past.get_mut(k) {
+        a.size = crate::Size::Radius(Length::from_mm(fits + 2.0 * margin));
+    }
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    match crate::plan::plan(body, &past, tolerance, &mut budget, cx.stop) {
+        Ok(p) => Ok(p.rolled_over().iter().all(|s| s.edge != edge)),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Err(_) => Ok(true),
+    }
+}
+
+/// Which edges and rails [`faces_fit`] sizes.
+#[derive(Clone, Copy, Debug)]
+enum FitScope {
+    /// Every rail of every asked edge (the pin's `note_fit_on_its_faces`).
+    All,
+    /// Only edges whose rails roll over onto the face beyond (`refuse_rollover_past_its_fit`).
+    Rolled,
+    /// Only the rails on `face` (the pin's `note_fit_on_face`, `largest_size_on_its_faces`
+    /// with `only`), after the ball of edge `folds` was refused off `face` because the face
+    /// beyond folds ([`RollWhy::Folds`]): that edge's rail on `face` did not roll over, so its
+    /// sides are not decided again.
+    OnFace {
+        /// The face.
+        face: FaceId,
+        /// The edge whose ball folds.
+        folds: EdgeId,
+    },
+}
+
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
 /// [`Size::scale`], and where the bound is; `None` for a law, an edge that does not read, or
-/// no bound, and with `rolled_only` for an edge whose rails do not roll over. `tolerance` is
+/// no bound, and with [`FitScope::Rolled`] for an edge whose rails do not roll over. `tolerance` is
 /// the trace's, which decides the roll-over and matches a rolled ball's contact.
 #[allow(clippy::too_many_arguments)] // each read
 fn edge_fit(
@@ -1871,7 +1958,7 @@ fn edge_fit(
     e: EdgeId,
     ask: &BlendAsk,
     tolerance: Length,
-    rolled_only: bool,
+    scope: FitScope,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
@@ -1884,14 +1971,24 @@ fn edge_fit(
     // the sides that roll over onto the face beyond, as the plan decided them: the ball
     // rolls on that face, on the side of it the ball is on of the face rolled off, turned
     // where the two faces' material lies on opposite sides of their surfaces
-    let decided =
-        match crate::tangent_roll::decide(body, e, &ask.size, ask.section, tolerance, budget, stop)
-        {
+    let decided = match scope {
+        // the plan found this edge's ball folding off the face, not rolling
+        FitScope::OnFace { folds, .. } if folds == e => crate::tangent_roll::Decided::default(),
+        _ => match crate::tangent_roll::decide(
+            body,
+            e,
+            &ask.size,
+            ask.section,
+            tolerance,
+            budget,
+            stop,
+        ) {
             Ok(d) => d,
             Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(PlanError::Stopped) => return Err(InsertError::Stopped),
             Err(_) => return Ok(None),
-        };
+        },
+    };
     let mut off = [None; 2];
     for side in decided.rolled.iter().filter(|s| s.edge == e) {
         let Some(k) = ball.faces.iter().position(|f| *f == side.off) else {
@@ -1928,9 +2025,13 @@ fn edge_fit(
             .edge(e)
             .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
     });
-    if rolled_only && rolled.is_none() {
+    if matches!(scope, FitScope::Rolled) && rolled.is_none() {
         return Ok(None);
     }
+    let only = match scope {
+        FitScope::OnFace { face, .. } => Some(face),
+        FitScope::All | FitScope::Rolled => None,
+    };
     let (kind, size, ratio) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
@@ -1956,6 +2057,7 @@ fn edge_fit(
         size,
         ratio,
         rolled.as_ref(),
+        only,
         budget,
         stop,
     )?

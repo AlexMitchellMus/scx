@@ -1299,7 +1299,17 @@ fn grid_face(
     }
     let from = mesh.triangles.len();
     refine(
-        mesh, face, s, grid.scale, chord, bound, grid.zone, None, budget, stop,
+        mesh,
+        face,
+        s,
+        grid.scale,
+        chord,
+        bound,
+        &|_, _, _| false,
+        grid.zone,
+        None,
+        budget,
+        stop,
     )?;
     guides.map_or(Ok(()), |g| g.collect(mesh, from, face.id(), s))
 }
@@ -1427,6 +1437,7 @@ fn shaped_plane_face(
         // A plane holds any chord; a side longer than the size field asks at its middle
         // gets a point.
         bound,
+        &|_, _, _| false,
         zone,
         None,
         budget,

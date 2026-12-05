@@ -48,6 +48,7 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -256,6 +257,14 @@ pub enum PropertyError {
     /// picture, where the search cannot tell whether the two rays part (a meeting at
     /// infinity) or not ([`PairEquations::Sighted`](crate::PairEquations::Sighted)).
     Horizon,
+    /// The curve stops (its speed is zero) at the end `at` of a piece, where the measure
+    /// has no limit the search can take: a stop that is not an ordinary cusp for the greatest
+    /// curvature, or any stop for the least (the pin's `ZeroTangent` from its radius of
+    /// curvature measures).
+    Stationary {
+        /// Where the curve stops.
+        at: f64,
+    },
     /// The search ran out of its budget.
     Exhausted(Exhausted),
     /// The caller stopped the search.
@@ -271,7 +280,8 @@ impl PropertyError {
             | Self::Tolerance { .. }
             | Self::Breaks
             | Self::Parallel
-            | Self::Horizon => ErrorKind::Refused,
+            | Self::Horizon
+            | Self::Stationary { .. } => ErrorKind::Refused,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -286,6 +296,7 @@ impl PropertyError {
             Self::Breaks => "property_breaks",
             Self::Parallel => "property_parallel",
             Self::Horizon => "property_horizon",
+            Self::Stationary { .. } => "property_stationary",
             Self::Exhausted(_) => "property_exhausted",
             Self::Stopped => "property_stopped",
         }
@@ -307,6 +318,10 @@ impl fmt::Display for PropertyError {
             Self::Horizon => write!(
                 f,
                 "a meeting seen from the eye may lie at infinity: the search cannot tell"
+            ),
+            Self::Stationary { at } => write!(
+                f,
+                "the curve stops at {at}, where the measure has no limit to search"
             ),
             Self::Exhausted(_) => write!(f, "the property search ran out of its budget"),
             Self::Stopped => write!(f, "the property search was stopped"),
@@ -1137,6 +1152,41 @@ impl Ord for Waiting {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The pin's `CurvePropertyEfo::evaluate` for its radius of curvature measures (#23671):
+/// where the curve stops (exactly zero speed) at an end of a piece, `κ = |C' × C''| / |C'|³`
+/// is `0 / 0` there and its enclosures next to it hold every value, so the search could only
+/// spend its budget. At an ordinary cusp (`C''` and `C'''` apart by more than the pin's
+/// `EFF_ZERO` of their lengths) the radius goes to zero as `2 |h| |C''|³ / |C'' × C'''|`, so
+/// the greatest curvature is infinite there (the first such cusp is the answer); any other
+/// stop, and any stop under the least curvature, is refused [`PropertyError::Stationary`].
+/// `Ok(None)` where the curve stops at no end of a piece.
+fn stops(curve: &Curve, cuts: &[f64], greatest: bool) -> Result<Option<Extreme>> {
+    let mut stop = None;
+    for w in cuts.windows(2) {
+        let [a, b] = *w else { continue };
+        for (t, side) in [(a, Approach::Above), (b, Approach::Below)] {
+            let d = curve.jet_over::<f64, 5>(t, side).d;
+            if d[0] != Vec3::ZERO {
+                continue;
+            }
+            let cross = d[1].cross(d[2]).length();
+            let scale = d[1].length() * d[2].length();
+            let cusp = cross.is_finite() && scale.is_finite() && cross > EFF_ZERO * scale;
+            if greatest && cusp {
+                return Ok(Some(Extreme {
+                    at: t,
+                    value: f64::INFINITY,
+                }));
+            }
+            stop.get_or_insert(t);
+        }
+    }
+    match stop {
+        Some(at) => Err(PropertyError::Stationary { at }),
+        None => Ok(None),
+    }
+}
+
 fn extreme(
     curve: &Curve,
     over: Extent1d,
@@ -1151,6 +1201,11 @@ fn extreme(
         return Err(PropertyError::Tolerance { tol: f64::NAN });
     }
     let cuts = pieces(curve, over)?;
+    if matches!(measure, Measure::Curvature)
+        && let Some(cusp) = stops(curve, &cuts, greatest)?
+    {
+        return Ok(cusp);
+    }
     let about = measure.about();
     // Minimise `g`, the measure or its negation.
     let point = |t: f64, a: f64, b: f64| -> f64 {

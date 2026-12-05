@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! A ring's reach in pieces ([`super::surface_pieces`], test-gaps BRM19a): the grouping past
-//! [`super::RING_PIECES`] patches and the one-box fallback.
+//! [`super::RING_PIECES`] patches and the one-box fallback. A plane face held in its own plane
+//! ([`super::flat::Flat`], PF808).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::Document;
 use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, Face, Finished};
 use scx_curve::Circle;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -15,12 +16,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface, Torus};
 
+use super::flat::Flat;
 use super::{RING_PIECES, surface_pieces};
 use crate::replace::Work;
 
@@ -145,4 +148,89 @@ fn a_piece_whose_feet_span_half_the_edge_falls_back_to_one_box() {
         Extent1d::new(-1.0, 1.0).unwrap(),
     );
     assert!(pieces(&plane, over).is_none());
+}
+
+/// A block 10 on a side from the origin, turned `angle` about the z axis through the origin.
+fn turned_block(angle: f64) -> Brep {
+    let doc = Document::default();
+    let b = scx_make::block(
+        &upright(),
+        [mm(10.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    if angle == 0.0 {
+        return b;
+    }
+    let map = Affine::rotation(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), angle).unwrap();
+    let mut d = b.into_draft();
+    d.transform(&map, &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The face of `b` whose stored box starts at height `z`.
+fn bottom_at(b: &Brep, z: f64) -> Face<'_, Finished> {
+    b.faces()
+        .find(|f| {
+            f.bounding_box()
+                .is_some_and(|x| (x.z_min() - z).abs() < 1e-6 && x.z_max() - x.z_min() < 1.0)
+        })
+        .unwrap()
+}
+
+fn cube(lo: [f64; 3], side: f64) -> Extent3d {
+    Extent3d::from_corners(
+        Point3::new(lo[0], lo[1], lo[2]),
+        Point3::new(lo[0] + side, lo[1] + side, lo[2] + side),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_axis_following_plane_face_misses_what_its_box_misses() {
+    let b = turned_block(0.0);
+    let zone = Document::default().resolution().zone().mm();
+    let top = bottom_at(&b, 10.0 - zone);
+    let held = Flat::of(top, zone).unwrap();
+    let stored = top.bounding_box().unwrap();
+    // Above the top, beside it, on it, across its corner, and just past its edge, at three
+    // touch allowances.
+    let probes = [
+        cube([2.0, 2.0, 10.5], 1.0),
+        cube([10.5, 2.0, 9.0], 1.0),
+        cube([2.0, 2.0, 9.5], 1.0),
+        cube([9.5, 9.5, 9.5], 1.0),
+        cube([10.0 + 2.0 * zone, 2.0, 9.5], 1.0),
+    ];
+    for p in &probes {
+        for by in [0.0, -4.0 * zone, 1.0] {
+            assert_eq!(
+                held.misses(p, by),
+                stored.are_disjoint(p, by),
+                "{p:?} by {by}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_turned_plane_face_misses_a_box_beside_it_its_box_meets() {
+    // An eighth of a turn about z: the top is a square standing on a corner, its box the
+    // square round it, about 14.1 a side.
+    let b = turned_block(core::f64::consts::FRAC_PI_4);
+    let zone = Document::default().resolution().zone().mm();
+    let top = bottom_at(&b, 10.0 - zone);
+    let held = Flat::of(top, zone).unwrap();
+    let stored = top.bounding_box().unwrap();
+    let (lo, hi) = (stored.min(), stored.max());
+    let mid_y = 0.5 * (lo.y + hi.y);
+    // In the box's corner beyond the square's edge: the box meets it, the face does not.
+    let corner = cube([hi.x - 1.0, hi.y - 1.0, 9.5], 1.0);
+    assert!(!stored.are_disjoint(&corner, 0.0));
+    assert!(held.misses(&corner, 0.0));
+    // A box over the square's middle, and one over its corner on the x side, meet it.
+    let middle = cube([0.5 * (lo.x + hi.x) - 0.5, mid_y - 0.5, 9.5], 1.0);
+    assert!(!held.misses(&middle, 0.0));
+    assert!(!held.misses(&cube([hi.x - 0.5, mid_y - 0.5, 9.5], 1.0), 0.0));
 }
