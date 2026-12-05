@@ -599,49 +599,41 @@ struct Ready {
 /// [`EndKind::RunsOut`] at two vertices of three edges whose end face is one plane. Each
 /// section runs past the face (the `PT10c` run-on), and the face's edge at one end is the
 /// edge the other end trims, which the insert does not build ([`InsertError::PastFace`]).
-/// Where every chain is the crease trim's (straight circular rounds and chords of line edges
-/// between planes) and every two regions are proved apart or meet back to back on that face,
-/// the body less each region, as [`crease`] ([`Met::Made`]). [`Met::Apart`], and nothing
-/// charged past the plan's corners, where no two such ends meet: the insert then answers as
-/// before. [`Met::Refused`] where they meet but the crease's checks refuse them: the insert
-/// falls back to its routed path (row `PF1219`, a retry scx added: the crease's refusal is
-/// dropped for the routed path's answer; kept, docs/research/88 blend-exec9 slice 2), and the
-/// result is to owe `Owed::ScxRetry` once the shared sink records it.
+/// Where two such ends meet ([`met_ends`]), the route is the crease trim's, decided here up
+/// front as the pin decides its `trim_at_creases` from the session's section ends before
+/// trimming: every chain is the crease trim's (straight circular rounds and chords of line
+/// edges between planes) and every two regions are proved apart or meet back to back on that
+/// face, the body less each region, as [`crease`]; its refusals are the answer (row `PF1219`:
+/// no fallback to the insert's routed path). `None` where no two such ends meet, or a chain
+/// is concave (the regions are taken away, never added, on this entry): the insert then
+/// answers as before.
 ///
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`] from the test;
-/// [`InsertError::Crease`] where a Boolean does not finish, and the refusals of the checks
-/// after the Booleans, as [`crease`].
+/// [`InsertError::Unrolled`] from the crease's checks; [`InsertError::Crease`] where a
+/// Boolean does not finish, and the refusals of the checks after the Booleans, as [`crease`].
 pub(crate) fn meet(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Met, InsertError> {
-    let Some(overflow) = met_ends(body, plan) else {
-        return Ok(Met::Apart);
-    };
-    match prepare(body, plan, asks, overflow, Entry::Meet, budget, cx) {
-        Ok(ready) => take(body, plan, ready, budget, cx).map(|made| Met::Made(Box::new(made))),
-        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
-        // retry: PF1219: any refusal of the crease's checks (`prepare`) falls back to the
-        // insert's routed path for the met ends (`Met::Refused`); the crease's own refusal is
-        // dropped (kept, docs/research/88 blend-exec9 slice 2)
-        Err(_) => Ok(Met::Refused),
+) -> Result<Option<Creased>, InsertError> {
+    // the meeting ends' regions are taken away: a plan with a concave chain is not the crease
+    // trim's here (`prepare`'s first check for this entry), decided from the plan's bends
+    if plan
+        .chains()
+        .iter()
+        .any(|planned| planned.bend() != Bend::Convex)
+    {
+        return Ok(None);
     }
-}
-
-/// What [`meet`] answers.
-pub(crate) enum Met {
-    /// The body less each met end's region.
-    Made(Box<Creased>),
-    /// No two run-out ends of different chains meet on one planar end face.
-    Apart,
-    /// They meet, but the crease's checks refuse them: the insert's routed path answers
-    /// instead (row `PF1219`).
-    Refused,
+    let Some(overflow) = met_ends(body, plan) else {
+        return Ok(None);
+    };
+    let ready = prepare(body, plan, asks, overflow, Entry::Meet, budget, cx)?;
+    take(body, plan, ready, budget, cx).map(Some)
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face

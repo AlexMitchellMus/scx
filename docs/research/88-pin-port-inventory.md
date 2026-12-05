@@ -38479,3 +38479,64 @@ Branch `area-pf17-2`. The four 18823 `-bands-overlap-refused` rows: the pin refu
 - Costs (instructions:u, whole test): #23017 refused on main 143.3 G, built on the branch 125.9 G; #21215 t 2 refused 278.8 G main, 278.9 G branch (+0.04%). case-cost 182e6df3a..cf23862fe (same code): total 4559.6 -> 4559.7 Ginstr (1.000), no case over 1.2x. The pin's op on #23017 not measured.
 - slow-downs: none over 1.2x; the ball's set-up runs once per pair, only where a piece near a shared corner is not settled.
 - sampled: none. retries: none (the ball is decided up front per pair, once, lazily; no re-trace). solidcore bugs: none.
+
+## blend-exec10 port slice 1 as built (12-05): crease::meet decided up front (PF1219); a loft wall's ruling fence and the section end at a straight run-on (PF117 #25646 build half)
+
+**crease::meet (PF1219): the fallback is gone.** The pin decides `trim_at_creases` from the session's section ends before
+trimming, and its refusal is the answer (`session/finish.rs`). `crease::meet` now does the same: where two run-out ends of
+different chains meet on one planar end face (`met_ends`), the crease trim's refusal is returned, no longer dropped for the
+insert's routed path. `Met` is gone; `meet` answers `Option<Creased>`. The one refusal that used to fall back on built cases
+was `Unrolled Concave` (the crease takes regions away on this entry, so a concave chain is refused by `prepare`'s first
+check): the fin-top rounds (`fin_top_round` x3, `turned_over_sides::every_seam_down_a_cusp_is_turned_at_once`, seven
+`tangent_rollover.rs` rows of blend_replay). That is now decided from the plan's bends before `met_ends`: a plan with a
+concave chain is not the crease's here and goes the routed path, as before. No built case changes.
+
+**PF117 build half: the leaning slot's end arc builds below its tip radius.** Two pieces, both on the pin's route:
+- `leave::fence`: a NURBS support whose net is an extrusion has one normal all along each ruling (`C'(u) x a`), so the plane
+  through the ruling holding that normal meets the support in the ruling (and in other rulings off the edge's span, which
+  step 4 passes over). `fence::ruling_normal` reads the normal at the foot of the edge's midpoint where the support's net is
+  an extrusion to the edge's accuracy and the edge is a line along the sweep; `fence()` takes it. A loft's rational net
+  carries rounding in its homogeneous points that the exact `NurbsSurface::extrusion_axis` refuses, so
+  `NurbsSurface::extrusion_within(tol)` (scx-nurbs-surface) compares the Cartesian translations within the edge's accuracy
+  (weights still equal exactly). Read only after the NURBS system is Undecided and `sides` says Smooth, as the other fences.
+- `plan::section_end`: the arc's rail then crosses the ruling exactly on the End's plane at the tangent vertex (the ruling
+  lies in y = 10). The pin cuts the round there by its section through the vertex (WR-674, `FilletCorner::drop_end_rib`
+  with `runs_on_past_fillet`): the edge run on into is straight and longer than the round is wide. scx now does the same for
+  a crossing read with the run, at an End the plan rolls to (`Rims::to_ends`), on or past the End's plane: the cap cuts it,
+  as `onto_ends` already capped a crossing read only there. A curved run-on (WR-303) still rolls on and is refused
+  `ContinuesTangentially` (`plan::a_line_asked_alone_rolls_on_across_the_smooth_seam_onto_a_hollow_nurbs_round` unchanged).
+  The straightness test is exact on the edge's own span (`Curve::restrict` then `flat::line_of`), where the pin samples
+  seven points.
+
+Mapping:
+- pin `blend::fillet_executive::p3::FilletExecutive::refuse_irregular_balls` -> scx `trace::trace` + `trace::wider_than_a_face` (whole: the build half builds)
+- pin `blend::fillet_corner::p1::FilletCorner::runs_on_past_fillet` -> scx `plan::section_end` (already `replaced`; this is its open-end use for a read crossing)
+- pin `session/finish.rs` route to `trim_at_creases` -> scx `crease::meet` (route decided up front, refusal final)
+
+Tests: `pin_move_pm1_8c::a_round_on_a_leaning_slot_s_end_arc_builds_below_the_tip_radius` un-ignored (the pin's build half
+of `a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius`, solidcore-ops tests/blend.rs: builds, sound, volume
+less); `scx-nurbs-surface sweeps_tests::a_net_swept_to_within_a_tolerance_names_its_axis` added. Removed: none.
+
+Cost: the build test, scx 4.977 Ginstr (whole test, optimized test profile) against the pin's whole test (five refusals and
+the build, the pin workspace's debug test profile) 609.2 Ginstr; on main it refused (Undecided). Refusal test 76.0 Minstr.
+
+retries: none (meet's fallback removed; the fence and the cap are routes chosen from the geometry before any build).
+slow-downs: see the slice report (case-cost). sampled: none. solidcore bugs: none.
+
+## blend-exec10 port slice 2 as built (12-05): the BL23 re-plan owes Owed::ScxRetry (PF1204, RD2)
+
+`insert.rs` `passes()` re-plans a blend whose first pass is refused at a leave past its planar end face, with that leave
+run out, and passes again (row BL23). The pin decides the end face's trim from the corner up front, so this is scx's
+retry. It now records `Owed::ScxRetry` through the shared sink (`Scratch::owe`) when it runs, settled on whichever result
+follows (the routed pass, the BL63d others-then-trimmed body, or the PF835 flattened body) by `record_owed`; the report's
+Sampled warnings are read after. The `// retry: PF1204` comment is replaced by the declared form; the `// perf:` stays.
+
+The up-front decider (`crease::beyond_runs_out`, area-blend-roll5's design: run a beyond leave out where its end cut would
+gap at an uneven turn or run on past the end face) is not built in this slice; the touching_rails Concave case is still to
+be classified. PF1204 stays open for it.
+
+Tests: `basin_walls::rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry` (the 1080 basin r0.5 four rims: the
+result and its report owe ScxRetry; one straight rim owes nothing). Removed: none.
+
+retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
+reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
