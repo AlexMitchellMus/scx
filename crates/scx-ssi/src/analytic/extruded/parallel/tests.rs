@@ -193,6 +193,32 @@ fn two_ranges_give_two_regions() {
     }
 }
 
+/// A straight quadratic span whose height falls monotonically from 5.7e-14 to 0 (the wall
+/// segment of case 4305), then a span rising out of the plane: the span lies in the plane, a
+/// strip, where it came back as one end point and an empty answer.
+#[test]
+fn a_straight_span_within_rounding_of_the_plane_is_its_strip() {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 5.7e-14],
+            [1.0, 0.0, 1.4e-14],
+            [2.0, 0.0, 0.0],
+            [2.5, 0.0, 0.5],
+            [3.0, 0.0, 1.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Y, [-5.0, 5.0]);
+    let g = ground();
+    let got = intersect(&s, &se, &g, &rect(-1.0, -5.0, 5.0, 5.0), acc(), res());
+    let Closed::Solved(Intersection::Coincident(o)) = got else {
+        panic!("{got:?}");
+    };
+    assert!((plane_area(&s, &g, &o) - 20.0).abs() <= 1e-9);
+}
+
 /// The pin's `crossing_directrix_through_the_region_declines`: in the plane over
 /// `0 <= x <= 1`, the generator leaves it and crosses back at `x = 3/4`, whose directrix runs
 /// through the region: the general method.
