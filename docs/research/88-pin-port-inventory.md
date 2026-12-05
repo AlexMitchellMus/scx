@@ -36452,4 +36452,6 @@ Every area is the result face's exact region area, to 1e-9.
 
 **Ledger.** `p2::merge_curves_on_surface` (ported, `imprint_uv`): its note now names the plane face with a cubic boundary.
 
-**Sampled.** None (the uv route's fitted pcurves are certified within the zone; a line on a plane is exact). **Retries.** None. **Solidcore bugs.** None.
+**Sampled.** None (the uv route's fitted pcurves are certified within the zone; a line on a plane is exact). **Retries.** None: the route is chosen up front from the boundary read; `clipped_lines` keeps a whole line unclipped where the face has no uv box (an Option default, not a retry after a failure). **Solidcore bugs.** None.
+
+**Cost.** `case-cost.sh e3f0e0068 878bf1780` (980 cases): no status change, no case over 1.05 (largest 1.025, small cases), total 4543.2 to 4543.1 Ginstr (1.000). The plane face of lines and arcs now reads its boundary with `WithCubics` instead of `LinesAndCircles`, the same edges, so it costs the same. The three new cubic-boundary cases were refused on main (`PlanarEdge`) and have no pin op to compare (the pin's split-face-by-curves on a cubic-bounded plane face was not measured). Slow-downs: none over 1.2x.
