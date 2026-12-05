@@ -16,10 +16,14 @@
 //! moves no plane, so a later event's height from the unmoved plane is the pin's height on
 //! the moved body plus the distance already moved.
 //!
-//! The events are read only where every asked face is a plane moved by one distance and the
-//! body is outside the winding route's domain ([`crate::planar::takes`]), which builds a
-//! body of planes whatever closes on the way; a closing at the distance itself (within the
-//! tolerances) counts, where the pin's one pass squeezes the face out of the same body.
+//! The events are read wherever every asked face is a plane moved by one distance, on a body
+//! of planes too (the pin's #24440): the winding route ([`crate::planar`]) resolves the move
+//! made in one step, where a chamfer beside a pocket's floor raised past it is extended
+//! with the floor instead of consumed, and a block's top lowered past its chamfers leaves
+//! them standing; so the closing faces are taken out first, and the winding route sees only
+//! the body the last pass moves. A closing at the distance itself (within the tolerances)
+//! counts, where the pin's one pass squeezes the face out of the same body. Every face that
+//! closes at the first height goes in one deletion, as the pin's pass squeezes them together.
 //!
 //! A move that ends with a moved plane meeting a face that stays (a floor raised to the top
 //! of its step, the wall between closing to nothing) is the pin's last pass followed by its
@@ -79,7 +83,6 @@ pub(crate) fn squeezed(
     if asks
         .iter()
         .any(|&(f, x)| x.mm() != distance || outward_plane(body, f).is_none())
-        || crate::planar::takes(body, asks)
     {
         return Ok(None);
     }
@@ -90,10 +93,11 @@ pub(crate) fn squeezed(
     for _ in 0..body.faces().len() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         let cur = done.as_ref().map_or(body, |x| &x.body);
-        let Some(c) = first_closing(cur, &moved, distance, tol) else {
+        let closing = first_closing(cur, &moved, distance, tol);
+        if closing.is_empty() {
             break;
-        };
-        let cut = deleted(cur, &[c], &moved, cx)?;
+        }
+        let cut = deleted(cur, &closing, &moved, cx)?;
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
@@ -107,6 +111,36 @@ pub(crate) fn squeezed(
         }));
     }
     Ok(done.map(Squeezed::Closed))
+}
+
+/// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
+/// the events: every asked face a plane moved by one distance, `c` not asked and closing
+/// ([`closes_at`]) beside one of them on the move's side.
+pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId) -> bool {
+    let Some(&(_, d)) = asks.first() else {
+        return false;
+    };
+    let distance = d.mm();
+    let moved: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    if moved.contains(&c) {
+        return false;
+    }
+    let tol = body.resolution().zone().mm();
+    let mut planes = Vec::with_capacity(asks.len());
+    for &(f, x) in asks {
+        match outward_plane(body, f) {
+            Some(p) if x.mm() == distance => planes.push((f, p)),
+            _ => return false,
+        }
+    }
+    let Some(face) = body.face(c) else {
+        return false;
+    };
+    planes.iter().any(|&(f, p)| {
+        face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
+            && closes_at(body, c, p, &moved, tol)
+                .is_some_and(|k| !k.meets_staying && k.height * distance > 0.0)
+    })
 }
 
 /// `faces` deleted from `body`, the neighbours extended to close the gap; a gap that does not
@@ -199,20 +233,30 @@ struct Landing {
     gone: Vec<FaceId>,
 }
 
-/// The face that the move of the planes `moved` by `distance` closes first, at or short of
-/// the distance by the tolerances ([`closes_at`]); `None` when none closes on the way, when a
-/// moved face is not a plane, or when a moved plane meets a face that stays before it, within
-/// the same tolerances: moved there, the moved face would merge with the face that stays and
-/// the pin's next pass would carry both on.
-fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<FaceId> {
+/// The faces that the move of the planes `moved` by `distance` closes first, at or short of
+/// the distance by the tolerances ([`closes_at`]): every face whose closing height is the
+/// first one, within the two faces' slacks, as the pin's pass to that height squeezes out
+/// every face that closes there (four chamfers mitred round a floor close together, and one
+/// deleted alone leaves its mitres against faces that are still there). Empty when none
+/// closes on the way, when a moved face is not a plane, or when a moved plane meets a face
+/// that stays before it, within the same tolerances: moved there, the moved face would merge
+/// with the face that stays and the pin's next pass would carry both on.
+fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<FaceId> {
     let mut planes = Vec::with_capacity(moved.len());
     for &f in moved {
-        planes.push((f, outward_plane(body, f)?));
+        let Some(p) = outward_plane(body, f) else {
+            return Vec::new();
+        };
+        planes.push((f, p));
     }
-    let mut first: Option<(f64, FaceId)> = None;
+    // Each closing face beside the moved planes: its height and slack.
+    let mut closing: Vec<(f64, f64, FaceId)> = Vec::new();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
-        for u in body.face(f)?.uses() {
+        let Some(face) = body.face(f) else {
+            return Vec::new();
+        };
+        for u in face.uses() {
             for c in u.edge().fins().map(|x| x.face) {
                 if moved.contains(&c) {
                     continue;
@@ -233,15 +277,23 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Opti
                     if stays.is_none_or(|x| near < x) {
                         stays = Some(near);
                     }
-                } else if near <= distance.abs() && first.is_none_or(|(x, _)| height.abs() < x) {
-                    first = Some((height.abs(), c));
+                } else if near <= distance.abs() && closing.iter().all(|x| x.2 != c) {
+                    closing.push((height.abs(), tolerance, c));
                 }
             }
         }
     }
-    first
-        .filter(|&(h, _)| stays.is_none_or(|s| h < s))
-        .map(|(_, c)| c)
+    let Some(&(first, slack, _)) = closing.iter().min_by(|a, b| a.0.total_cmp(&b.0)) else {
+        return Vec::new();
+    };
+    if stays.is_some_and(|s| first >= s) {
+        return Vec::new();
+    }
+    closing
+        .iter()
+        .filter(|&&(h, t, _)| h - first <= slack + t)
+        .map(|&(_, _, c)| c)
+        .collect()
 }
 
 /// Face `f`'s plane with its normal turned out of the solid, `None` for a face that is not a
