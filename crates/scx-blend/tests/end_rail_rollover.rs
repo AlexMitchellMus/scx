@@ -355,3 +355,17 @@ fn the_middle_edge_at_the_front_round_s_radius_is_refused_as_a_collapsed_offset(
         got => panic!("{got:?}"),
     }
 }
+
+/// Just short of r 42/23 the ball's foot on the R2 round at P would be 90 degrees past T
+/// (its centre on the R2 round's offset as far from the wall's axis's plane through T as
+/// it goes), past where the R2 round runs on (45 degrees): the rails traced on it end short
+/// of P. The ball rolls over T onto the top face long before P, as at r 0.25, and on it
+/// reaches P.
+#[test]
+fn the_middle_edge_just_short_of_r_42_23_rolls_over_onto_the_top_face_before_its_end() {
+    let r = 42.0 / 23.0 - 1e-3;
+    let b = front_rounded();
+    let a = middle(&b, r).unwrap();
+    sound("r 42/23", &a);
+    check_top_end(&a, r, 1e-8);
+}

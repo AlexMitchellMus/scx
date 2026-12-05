@@ -627,6 +627,7 @@ fn onto_ends(
     read: &[Leave],
     (tol, scale): (f64, f64),
     bend_of: &BTreeMap<EdgeId, Bend>,
+    rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Leave, Run)>, PlanError> {
@@ -653,7 +654,7 @@ fn onto_ends(
         if !o || bridged.get(end).copied().unwrap_or(false) {
             continue;
         }
-        let at_smooth = at_smooth_end(body, run.edge(), v, scale, bend_of, budget, stop)?;
+        let at_smooth = rims.rolls_to_end(run.edge(), v);
         let at_free = free_end_at(body, run, v, scale, bend_of, budget, stop)?;
         if let (Some(s), Some(f)) = (smooth.get_mut(end), free.get_mut(end)) {
             (*s, *f) = (at_smooth, at_free);
@@ -1362,9 +1363,27 @@ fn plan_body(
         rolled_over.extend(decided.rolled);
         folded.extend(decided.folded);
     }
+    // Row PF1002: the ends the plan settles by its roll-on to an End, an End at a smooth
+    // vertex, decided before the trace: a march that stalls toward one after a rail left
+    // its face runs out there (the pin's #2406), and the roll-on reads it ([`onto_ends`])
+    let mut to_ends = Vec::new();
+    if !neighbours {
+        for &e in &order {
+            let size = ask_of
+                .get(&e)
+                .and_then(|&i| asks.get(i))
+                .map_or(0.0, |a| a.size.scale().mm());
+            for v in ends(body, e)? {
+                if at_smooth_end(body, e, v, size, &bend_of, budget, stop)? {
+                    to_ends.push((e, v));
+                }
+            }
+        }
+    }
     let rims = crate::closed::Rims::new(body)
         .asked(&order)
-        .rolled(rolled_over.clone());
+        .rolled(rolled_over.clone())
+        .rolling_to(to_ends);
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -1535,10 +1554,20 @@ fn plan_body(
                         (None, Some(TraceError::NoCrossing { .. })) if !neighbours => {
                             let at = (tolerance.mm(), a.size.scale().mm());
                             let b = &bend_of;
-                            onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, budget, stop)?
+                            let r = &rims;
+                            onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, r, budget, stop)?
                         }
                         _ => Vec::new(),
                     };
+                    // a march that ran out stalled toward an end the plan gave its roll-on to
+                    // an End (`Rims::to_ends`) is refused where that roll-on does not build
+                    for end in 0..2 {
+                        if let Some(stalled) = run.stall(end)
+                            && !to_ends.iter().any(|(l, _)| l.end() == end)
+                        {
+                            return Err(PlanError::trace(ask, stalled));
+                        }
+                    }
                     let unsettled = if to_ends.is_empty() {
                         unsettled
                     } else {

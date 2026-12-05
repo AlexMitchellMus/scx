@@ -408,6 +408,29 @@ impl Curve {
 }
 
 impl Curve2 {
+    /// The line this curve is, by the same parameter, as [`Curve::as_line`]: a
+    /// [`Curve2::Line`] as it is, or a NURBS curve of degree 1 with two control points of one
+    /// weight (a recorded pcurve's straight piece). `None` for every other curve, and for two
+    /// control points at one place.
+    #[must_use]
+    pub fn as_line(&self) -> Option<Line2> {
+        let n = match self {
+            Self::Line(l) => return Some(*l),
+            Self::Nurbs(n) => n,
+            _ => return None,
+        };
+        let [p, q] = n.points() else { return None };
+        // two stored numbers, equal or not
+        let uneven = matches!(n.weights(), Some([a, b]) if a != b);
+        if n.degree() != 1 || uneven {
+            return None;
+        }
+        let over = n.domain();
+        let (p, q) = (point2(*p), point2(*q));
+        let velocity = (q - p) / over.length();
+        Line2::new(p - velocity * over.min(), velocity).ok()
+    }
+
     /// The parameter's domain, as [`Curve::domain`].
     #[inline]
     #[must_use]

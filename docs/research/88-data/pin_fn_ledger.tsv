@@ -27240,11 +27240,11 @@ solidcore_tess::hash::<BitsHasher as Hasher>::write	solidcore-tess	hash.rs	30	9	
 solidcore_tess::hash::<BitsHasher as Hasher>::write_u64	solidcore-tess	hash.rs	39	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::hash::<BitsHasher as Hasher>::write_u32	solidcore-tess	hash.rs	42	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
 solidcore_tess::hash::<BitsHasher as Hasher>::write_usize	solidcore-tess	hash.rs	45	3	tess	replaced		JUDGED	PI-misc	hasher, ordered parallel map, ring and weld-symbol entry: std and `scx_weld`
-solidcore_tess::iso::isoparms	solidcore-tess	iso.rs	45	85	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
-solidcore_tess::iso::copies	solidcore-tess	iso.rs	133	18	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
-solidcore_tess::iso::Crossing::nodes	solidcore-tess	iso.rs	163	6	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
-solidcore_tess::iso::Triangles::line	solidcore-tess	iso.rs	197	92	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
-solidcore_tess::iso::Triangles::to_pole	solidcore-tess	iso.rs	293	22	tess	not-ported	PT28	JUDGED	R10-T	scx-tess has no isoparm lines: Mesh carries no per-node uv and nothing clips a line by a face's triangles; port row PT28
+solidcore_tess::iso::isoparms	solidcore-tess	iso.rs	45	85	tess	ported	scx_tess::isoparms	JUDGED	R10-T	display isoparm lines on the plan mesh (12-05, area-tess-1): lines cut by each face triangle written in the plan, its corners kept with their uv by the meshing (Written); the parameter box is the extent of the face triangles uv; typed refusal Isoparms
+solidcore_tess::iso::copies	solidcore-tess	iso.rs	133	18	tess	ported	scx_tess::iso::copies	JUDGED	R10-T	as the pin, the period from the surface domain
+solidcore_tess::iso::Crossing::nodes	solidcore-tess	iso.rs	163	6	tess	ported	scx_tess::iso::Crossing::nodes	JUDGED	R10-T	
+solidcore_tess::iso::Triangles::line	solidcore-tess	iso.rs	197	92	tess	ported	scx_tess::iso::Nodes::line	JUDGED	R10-T	as the pin; nodes are the face triangles corners by uv, a seam use is two
+solidcore_tess::iso::Triangles::to_pole	solidcore-tess	iso.rs	293	22	tess	ported	scx_tess::iso::Nodes::to_pole	JUDGED	R10-T	pole flags come from the meshing (Points::pole) instead of a classifier on uv
 solidcore_tess::mesh::Mesh::triangle_count	solidcore-tess	mesh.rs	136	3	tess	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
 solidcore_tess::mesh::Mesh::shaded_edge_visible	solidcore-tess	mesh.rs	142	3	tess	ported	scx_tess::mesh::Mesh::faces_with_triangles	JUDGED	PI-misc	the indexed triangle mesh with its edge polylines
 solidcore_tess::mesh::Mesh::edge_visible	solidcore-tess	mesh.rs	148	4	tess	ported	scx_tess::mesh::Mesh::faces_with_triangles	JUDGED	PI-misc	the indexed triangle mesh with its edge polylines

@@ -131,14 +131,15 @@ fn geom(rec: &FaceRecord, at: At) -> Option<&UseGeom> {
         .map(|u| &u.geom)
 }
 
-/// A horizontal line pcurve: its line and interval.
-fn iso_line(g: &UseGeom) -> Option<(&Line2, Extent1d)> {
+/// A horizontal line pcurve: its line and interval. A degree-1 NURBS pcurve of two points
+/// (as a read file records a rim's) is read as the line it is ([`Curve2::as_line`]).
+fn iso_line(g: &UseGeom) -> Option<(Line2, Extent1d)> {
     match g {
-        UseGeom::Pcurve {
-            curve: Curve2::Line(l),
-            interval,
-        } if l.direction().y == 0.0 && l.direction().x != 0.0 => Some((l, *interval)),
-        _ => None,
+        UseGeom::Pcurve { curve, interval } => curve
+            .as_line()
+            .filter(|l| l.direction().y == 0.0 && l.direction().x != 0.0)
+            .map(|l| (l, *interval)),
+        UseGeom::Point(_) => None,
     }
 }
 

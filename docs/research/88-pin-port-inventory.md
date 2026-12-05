@@ -26316,6 +26316,60 @@ A feature given no reach now takes the pin's automatic distance (`extension_dist
 
 **Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.
 
+### blend-feet port slice 21 as built (12-05): a stalled march runs out at an End the plan rolls on to (#2406)
+
+Slice 20 builds the #2406 middle edge up to r 1.75. From about r 1.8 the march of that run
+stalls (`TraceError::Stalled` after `MAX_SPANS` spans) toward the top End. The rail on the
+R2 round has already left its face there, before the End's plane, as at the smaller sizes.
+But past the rollover the ball on the support it left turns back short of the edge's end, so
+the march toward the end never reaches it. The pin's trace goes on without the end's section,
+and its End is built from the rollover.
+
+The decision comes first, in the plan:
+
+- Before tracing, the plan lists the ends of its asked edges that it settles by the roll-on
+  to an End (row PF1002): an End at a smooth vertex, read as the corner reads it
+  (`at_smooth_end`). It gives the list to the trace with the rims (`Rims::to_ends`), as the
+  sides that roll over are given (row PF80). `onto_ends` reads the same list; it does not
+  read the corner again.
+- A march toward such an end that stalls after a rail has already left its face runs out
+  there (`Run::stall`). Every other march is refused `Stalled` as before. That covers the
+  ends not on the list, the plan's traces with neighbours (which have no roll-on to an End),
+  the public `trace`, `trace_across_seams` and `trace_past` (their rims list no ends), and
+  the sub-marches of the roll-on and past-end pieces.
+- The plan refuses the run `Stalled` where the roll-on it decided then does not build for
+  that end. The stall is never excused after the fact: it can only run out where the plan
+  said, before the march, that the end is the roll-on's.
+
+r 42/23 - 1e-3 builds to the pin's closed forms, checked by `check_top_end` at 1e-8: the
+rolled rail on the top face, the cap's edges, the end rib and the rollover seam. The wall
+rail runs out at t 3.91. The rail on the R2 round leaves at 2.938, where the roll-on piece
+starts.
+
+**Not yet: r 1.9 and r 1.99.** r 1.9 traces and plans. The insert refuses it `Unbounded`
+on the wall rail (edge 15, face 1): 3018 of the 46477 spans that the face keeps
+(t 2.53 to 2.62) stop at the bisection floor (`Undecided::Floor`), with sampled distances
+of at most 6e-14. That stretch is where the ball of r 1.9 inside the R2 round has an offset
+of 0.1, close to focal. It is a certification limit, not the stall: the kept part ends at the
+R2 rail's crossing, t 2.644, before the run-out at 3.11. The pin samples there.
+`Owed::FarNetSpan` (row MR1z) records floor spans only for a net far out. In-place floor
+spans would need their own Owed tag, which is a separate slice and needs a ruling.
+r 1.99 is refused earlier: the station at t 2.326 is `Undecided`.
+
+**Cost.** `case-cost` main 1877d527 against the branch: total 4613.8G against 4613.7G. Three
+refused-both fillet cases rose 2 to 6 percent (6 to 15 M instructions each). The plan now reads
+the corner at every End at a smooth vertex before the trace, where it used to read it only for
+a run left unsettled. No built case rose. The stall costs what the old refusal did: the
+march still takes `MAX_SPANS` spans to stall.
+
+**Tests.** `tests/end_rail_rollover.rs` adds the pin's r 42/23 - 1e-3 test. The pin's r 1.9
+test and its test of the size the refusal names are not ported (above;
+coord/test-gaps.md). No test removed.
+
+**Ledger.** No rows move (the pin's route is in blend_corner/end.rs, not this area's keys).
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
@@ -27213,6 +27267,48 @@ No test removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-corners port slice 6 as built (2026-12-05)
+
+SolidCraft #19691 (corpus case `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2`,
+rebuilt from its records: the notch `b3` cut from the extruded spline outline `b4`, its three
+top edges chamfered 0.4 along the top and 0.2 down) builds to the case's analytic volume
+(160478.0419584 against 160478.0419587, tolerance 0.002). Before: `Corner { Turn }` at the
+notch's corner. Five pieces, each needed:
+
+- **The seam off the short piece** (`scx_blend::seam_pieces::off_short_pieces`, called in
+  `blend_clean` after `off_near_ends`): the pin's `seam_pieces::pieces` for a face's own seam
+  (an asked edge ending at a vertex of three edges, the face's own seam and the next piece, the
+  two pieces between the same two faces, asked at one size and section, one proved no longer
+  than the ask's largest size). `off_split_seams` only took a seam in two or more pieces. The
+  face's seam is turned with `Region::Features`, its end sliding along the two pieces into the
+  widest gap of the face's features. Deviation: the pin moves it into the widest gap the chain
+  leaves (here the notch, the seam then ending on the notch's floor and the two pieces joined);
+  a closed B-spline's turn keeps the seam's ends on the rims they were on. The point set and the
+  blend are the same; the short piece is gone either way. Without the turn the corner at the
+  piece's far end is refused (`Mitre { Unresolved }`).
+- **Recorded rims read as lines** (`scx_curve::Curve2::as_line`, used by
+  `scx_brep::seam::spline::iso_line`): a file's rim pcurve is a degree-1 NURBS of two points,
+  not a `Line2`, and the closed B-spline turn refused it (`SeamShape` on the bottom rim).
+  `Curve2::as_line` is `Curve::as_line` in 2-D, by the same parameter.
+- **A net mitred against an analytic chamfer** (`scx_blend::turn::chord_turn`,
+  `turn::net_mitre`, `corner::mitre`): a turn of a net chamfer (the rim's, on the spline wall)
+  and an analytic one (the arc's, a cone) whose side rails leave at one point was row `BL22b`'s
+  ("no solve"). It is now `net_mitre` with the analytic face read on its own surface over its
+  face's box (the pin's `calc_nx2_vert_fillet_x_fillet` meets two fillet surfaces whatever they
+  are); its rails' pcurves on it are rebuilt after the trim, as `stepped_mitre` does. Rails
+  that leave apart still go to `stepped_mitre` (rows `PF528`, `PF962`).
+- **The shared rails' crossing nearest the corner** (`turn::crossing`): it started from the
+  rail's end nearer the side point. The rim's rail, run on past the corner across the notch,
+  crosses the notch's rail a second time past the notch's other end, and that crossing was
+  taken; the march between the side point and it was declined. It now starts from the foot of
+  the side point (or vertex, its other callers).
+- **A joint whose near span leaves a face** (`trace::Tracer::joint`): the march stepping onto
+  a knot line of a support (the moved spline's old seam) refused the trace when the span to the
+  line left an open rail's face. It now gives no joint, so the march shortens its step and meets
+  the exit short of the line (`JOINT_HALVINGS`, as for a joint not proved).
+
+Tests added: `t_fillets::notch_seam::the_notch_beside_the_seam_is_chamfered_to_its_truth`.
+Removed: none.
 ## blend-solver port slice 9 as built
 
 **Scope.** Follow-up to slice 8 (PF541): the reason for the straight-edge guard, and a corpus row that slice 8 moved without recording it.
@@ -27410,3 +27506,22 @@ Before this slice, scx refused these cases with `Consumed`. Most of scx's cost i
 **Sampled.** No new site: the Booleans and the extrusion carry their own records.
 
 **Solidcore bugs.** None. The pin's refusal of 30 and 45 degree leans is a tolerance cap, recorded above as a departure, not a bug.
+## tess port slice 1 as built (2026-12-05): display isoparm lines (PT28)
+
+**Scope.** The pin's `iso::isoparms`: lines of constant `u` and `v` inside each face's parameter box, drawn on the face's display triangles. scx had no such lines: its `Mesh` carries no per-node `uv` and nothing clipped a line by a face's triangles.
+
+**Built** (`scx_tess::isoparms`, `crates/scx-tess/src/iso.rs`).
+- The meshing keeps, when asked, each triangle it writes with its corners' places, `uv` and pole flags (`curved::Written`, written where `refine` and `plane_face` write the triangle; one `Option` test per triangle when not asked). `plan_run` returns them; `plan` and `plan_with` are as before.
+- The triangles of the finished plan mesh are found again among them by face and corner places, which no renumbering of the points changes (a face meshed again by `meet` moves the points after it). A triangle with no record is left out.
+- A line is cut by the triangles in `(u, v)` and each piece is mapped linearly onto its triangle (the pin's `Triangles::line`, the half-open rule at a node, pieces joined where they share a node or side, a line carried along a side into a pole). Nodes are the face triangles' corners by `uv`, so a seam's two uses are two nodes.
+- Periodic directions take copies of a line a period along that lie in the face's extent (`domain().period()`).
+
+**Differs from the pin.** The pin's lines span the record's parameter box `domain`; scx faces carry none, so the box is the extent of the face's triangles' `uv` (where its boundary runs). The pole of a node is the meshing's own flag, not a classifier run on `uv` again. More than `MAX_ISOPARMS` lines a direction is the typed refusal `TessRefusal::Isoparms`, not a message. The pin's size-derived `MeshTolerance` is the caller's `TessSpec` here.
+
+**Tests** (`tests/iso.rs`). Pin tests: `a_boxs_lines_are_at_their_parameters_and_end_on_its_edges`, `lines_stop_at_a_hole`, `a_cylinders_lines_sag_within_the_tolerance` and `a_whole_spheres_lines_are_one_run_each` are ported, on bodies built here (a block, a plate with a hole, a cylinder, a sphere). Not ported: `a_half_spheres_lines_stay_on_its_half` and `a_pocketed_spheres_lines_lie_on_it` (no such fixture body; the sphere test covers the pole run), `the_tolerance_is_the_plans_for_the_bodys_size` (the spec is given, not derived from the body's size). (`a_concave_necks_lines_lie_on_its_triangles` is ported on a torus, from the bodyq builder's version of PT28, which was parked and is replaced by this one). New: `too_many_lines_are_refused`. No test removed. A line exactly through a column of mesh nodes the pole fan has no node on (a sphere's meridian at half the box, c = 0.5 of a 0 to 1 chart) stopped short of its pole in one run; the other meridians reach it: in `coord/test-gaps.md`.
+
+**Cost.** The two programs that mesh the most curved faces, one core, instructions:u: `curved` 53,805,323,703 on the base, 53,695,351,902 here (-0.2%); `plan` 2,002,920,617 and 1,994,751,847 (-0.4%).
+
+**Ledger.** `iso::isoparms`, `copies`, `Crossing::nodes`, `Triangles::line`, `to_pole` ported.
+
+**Sampled.** None. **Solidcore bugs.** None.
