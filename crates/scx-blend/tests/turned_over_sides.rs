@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -165,7 +166,20 @@ fn judge_as(name: &str, body: &Brep, expected: (usize, usize, usize), v: f64) {
         assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
         scx_check::contract(body, cx, Contacts::Refused).unwrap();
     });
-    assert!(sampled_warnings(body).is_empty(), "{name}");
+    // Nothing Sampled but the boolean's splice chain, which owes ScxRetry where a merged
+    // face is written after its first walk (PF1251, RD49).
+    let owed: Vec<_> = sampled_warnings(body)
+        .into_iter()
+        .filter(|w| {
+            !matches!(
+                w.kind,
+                scx_brep::op::WarningKind::Sampled {
+                    owed: Owed::ScxRetry
+                }
+            )
+        })
+        .collect();
+    assert!(owed.is_empty(), "{name}: {owed:?}");
     let counts = (
         body.faces().count(),
         body.edges().count(),

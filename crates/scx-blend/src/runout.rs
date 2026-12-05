@@ -534,6 +534,44 @@ fn tangent_seam(
     }
 }
 
+/// Where support `s`'s rail crosses the edge `curve` on it inside `[a, b]`: the module's
+/// root of the signed side `g`, bisected to the parameter's resolution. An open end's rail
+/// ends there, on its free edge (row `BCE5-1`, the pin's fillet vertex on its side edge that
+/// `calc_fillet_end_with_lookup` starts from).
+///
+/// # Errors
+///
+/// [`Missed::NoCrossing`] where `g` is read with one sign at both ends (decided: no crossing
+/// that the bracket holds by the sign rule); [`Missed::Unread`] where `g` is not read at an
+/// end or inside (undecided); [`Missed::Exhausted`] and [`Missed::Stopped`].
+pub(crate) fn across(
+    s: &Support,
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    budget.charge(1).map_err(Missed::Exhausted)?;
+    // a side not read is undecided, never no crossing
+    let side = |t: f64, budget: &mut Budget| {
+        side(s, curve, t, budget, stop)?
+            .ok_or(Missed::Unread)
+            .map(Some)
+    };
+    let ga = side(a, budget)?.ok_or(Missed::Unread)?;
+    let gb = side(b, budget)?.ok_or(Missed::Unread)?;
+    if ga == 0.0 {
+        return Ok(a);
+    }
+    if gb == 0.0 {
+        return Ok(b);
+    }
+    if (ga > 0.0) == (gb > 0.0) {
+        return Err(Missed::NoCrossing);
+    }
+    bisect(ga > 0.0, [a, b], side, budget)
+}
+
 /// The root of `g` in `[a, b]`, where its sign at `a` is `positive` and it changes by `b`,
 /// bisected [`HALVINGS`] times.
 fn bisect(
