@@ -262,6 +262,58 @@ impl Labels<'_> {
     }
 }
 
+/// The partner of a lone piece of `b` on `a`'s face `g` ([`Labels::kept_patch`]): `g`'s
+/// cells (front, back), whether `g`'s material is behind it, and whether the selection keeps
+/// the partner, the piece of `g` across an edge the two share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Partner {
+    pub(crate) cells: [Membership; 2],
+    pub(crate) back: bool,
+    pub(crate) kept: bool,
+}
+
+impl Labels<'_> {
+    /// The cells either side of a lone piece of `b` (front, back, as its operand face
+    /// faces, its material behind it where `back`) found [`Class::On`] `a`'s face `g`
+    /// (`same` as for a coincident piece) with no copy drawn in `g`
+    /// ([`Classes::lying`](crate::classify::Classes)), beside its `partner` in `g`. `None`
+    /// for a piece that goes.
+    ///
+    /// The pin's `resolve_tangent_patch` and `kept_patch_region` (#17118, #21931). Within
+    /// coincidence the piece is a copy of that part of `g`, and `rule` keeps one copy of a
+    /// coincident pair or none (as for `a`'s piece of one, [`Self::sides`]). With one, the
+    /// copy is the partner's when the partner is kept, so the piece goes, and the piece's
+    /// when the partner goes. With none, a partner that goes takes the piece with it, while
+    /// a kept partner still covers the piece (no edge round it was drawn in `g`), so the
+    /// film between them, thinner than the coincidence, lies against a face of the result
+    /// and the piece is kept to close it. Which side of `g` the piece lies on is below the
+    /// coincidence, so it is not read: a kept piece lies in the one of `g`'s two cells
+    /// where `rule` keeps a face of `b` (the tool added on its material side), and goes
+    /// where both or neither are (no face between a solid and its outside), as before.
+    pub(crate) fn kept_patch(
+        &self,
+        rule: &Rule<'_>,
+        partner: Partner,
+        same: bool,
+        back: bool,
+    ) -> Option<[Membership; 2]> {
+        let t = self.tool;
+        let g = partner.cells;
+        let copy = pick(rule, with_tool(g, same == partner.back, t), partner.back).is_some();
+        if copy == partner.kept {
+            return None;
+        }
+        let mut kept = g
+            .into_iter()
+            .map(|m| with_tool([m, m], back, t))
+            .filter(|&c| pick(rule, c, back).is_some());
+        match (kept.next(), kept.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    }
+}
+
 /// The cells either side of a face, `t` added on the back (`back`) or the front.
 fn with_tool([front, behind]: [Membership; 2], back: bool, t: Membership) -> [Membership; 2] {
     if back {
