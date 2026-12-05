@@ -33584,6 +33584,64 @@ The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and
 
 No code changes, no tests. sampled: none. solidcore bugs: none.
 
+## blend-exec4 port slice 2 as built (12-05): PF1092, a linear law's round in the crease trim
+
+Before this slice, the crease trim (`scx_blend::crease`) refused any round with a radius law (`RollWhy::Section`). The pin traces a variable round past its faces as a B-spline skin through the balls' circles, then checks the skin against the law on its touch circles (`cliff_overflow::holds_its_law`, refusing NoRoom `CliffLawNotHeld`).
+
+What scx builds now:
+
+- **Scope.** A linear `RollingBall` radius law on a straight edge between two planes. In that case the balls' envelope is a cone with its apex on the edge where the law reaches zero. Every section square to the edge is the start section scaled about that apex line, by `1 + grow x` with `grow = (r1/r0 - 1)/len`.
+  - `crease::section` maps the law onto the spine parameter and keeps a constant law as its constant size.
+  - It builds the rails as the feet's scaled copies, each a line through the apex.
+  - It takes the cone from the blend's exact round (`crease::Taper`).
+  - Non-linear, cross-section, turned and walled laws stay refused (`RollWhy::Section`).
+- **Region (`crease::cone_region`).** In each section, the region is the triangle formed by a point just outside the corner and the two points where the chord through the feet meets the supports continued.
+  - Because every section is homothetic about the apex, each side of the triangle sweeps a plane, so the slab is a polyhedron cut by the two end planes.
+  - The cone is subtracted from the slab as a revolved frustum.
+  - The chord crosses the cone transversally at the rails. The triangle's sides stand off the supports, which the cone touches from the corner's side. So the Boolean meets no tangency.
+  - The corner offset is capped so that the corner stays on the far side of the apex along the axis.
+- **Ends.**
+  - Mitres, gaps and a run-on into the end face compare sections of one size, so they stay refused for a law.
+  - A run-out's cap on the end face's plane holds any section, so it is built (`ran_out`).
+  - A run-on square to the edge past the body is built too, sized by the law's larger end. This covers 2 -> 50, where both rails leave over cliffs.
+  - A law's round is taken alone. With another round or a fill it is refused.
+- **holds_its_law.** Not needed: the cone holds the law by construction. The ledger row is set to replaced -> `crease::Taper`.
+
+Volumes:
+
+| case | scx | pin | closed form |
+|---|---|---|---|
+| 10x20x30, 2 -> 11 | 5802.443145423 | 5802.443145193 | 5802.443145423 |
+| 11 -> 2 | 5802.443145423 | 5802.443145247 | 5802.443145423 |
+| 2 -> 20 | 5503.887121531 | 5503.887121259 | 5503.887121531 |
+| 2 -> 30 | 5184.057273581 | 5184.057273682 | 5184.057273581 |
+| 2 -> 50 | 4693.608889860 | 4693.608886972 | 4693.608889860 |
+| 30x10x3, 2 -> 4 (and 4 -> 2) | 840.1646674765 | 840.1646674765 | |
+| 3.5 -> 4 | 809.9564423465 | 809.9564423465 | |
+| 4 -> 4 | 798.2531070036 | 798.2531070036 | |
+
+- The pin's 10x20x30 figures carry its skin's distance off the cone; its own test takes that off (`skin_off_its_cone`).
+- scx matches the closed form to under 1e-9.
+
+Mapping:
+
+- `cliff_overflow::SessionObjects::holds_its_law` -> replaced by the exact cone (`scx_blend::crease::Taper`).
+- `trim_at_creases::bound_open_fillet_ends` stays mapped to `crease::crease`. That function now takes law rounds too.
+
+Cost, op only (instructions:u, one pinned core, best of 3):
+
+| case | pin | scx | ratio |
+|---|---|---|---|
+| 2 -> 11 | 703.7M | 237.8M | 0.34x |
+| 2 -> 50 | 1657.0M | 157.6M | 0.10x |
+| 30x10x3 2 -> 4 | 698.9M | 124.1M | 0.18x |
+
+Tests, all in `scx-blend/tests/law.rs`, each checked as a solid with one cone face:
+
+- `a_linear_law_past_a_cliff_is_the_balls_cone_cut_by_the_block`: wr685's five laws, against the closed form to 2e-9.
+- `a_linear_law_on_a_plates_edge_past_its_top_is_trimmed`: wr631's three laws and the mirrored 4 -> 2, against the pin to 1e-9.
+
+**Sampled:** none. **Solidcore bugs:** none.
 ## ssi2 port slice 1 as built (12-05): the 17118 wedge w1 as one certified curve (PF1093)
 
 **Geometry (exact, from the 17118 difftest model).** w1 is the r5 wedge cylinder (face 3) against the r1 groove cylinder (face 22). The axes are 12.94 degrees apart, and their common perpendicular is 4.000000000000096 long, `5 - 1`, so the groove touches the inside of the wedge's cylinder at one point. That point, the foot of the common perpendicular, is P = (9.629114587455655, 1.0925400611221887, 15.89297206540153). It lies on the wedge's u-max rim to 9e-14 in u, and on the groove's seam, `u = 0 = 2 pi`, at v 12.576561704696001. The earlier handoff said "6.4e-5 outside the extent". That was from rounded frames, and it is withdrawn.
