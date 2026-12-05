@@ -2462,8 +2462,7 @@ pub(crate) fn open_cut(
     let mut ts = [t; 2];
     for (slot, s) in ts.iter_mut().zip(run.blend().supports()) {
         let rail = |t: f64| s.surface().point(s.rail().point(t));
-        *slot = station_on(rail, (point, n), t, rate, tol)
-            .or_else(|| crossing_in_spans(rail, (point, n), t, run.spans(), tol))?;
+        *slot = station_on(rail, (point, n), t, rate, tol)?;
     }
     let hint = if n.cross(Vec3::X).length() > 0.5 {
         Vec3::X
