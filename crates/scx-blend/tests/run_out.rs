@@ -274,12 +274,14 @@ fn slant(k: f64) -> (Brep, Result<Blended, InsertError>) {
 
 /// Row `PF853`: a rail that ends on its side edge's line run on past the vertex is proved to
 /// meet it once, as far as the rail was traced (12.2 mm past the vertex at `k = 6`). A rail that
-/// would end further on is refused, and so is one the slant takes back past the trace's
-/// other end.
+/// would end further on is traced on to it within the edge's range past the vertex, where the
+/// secant through its sides owes the crossing (to `k = 9`, 18 mm on; the pin builds to `k = 7`
+/// and fails `k = 8`, "Vertex Computation Failure", where the volume is the same closed form).
+/// One the slant takes back past the trace's other end is refused (the pin builds `k = -3.1`).
 #[test]
 fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() {
     let area = 4.0 * (1.0 - FRAC_PI_4);
-    for k in [-2.0, -1.0, 0.0, 1.0, 3.5, 5.0, 6.0] {
+    for k in [-2.0, -1.0, 0.0, 1.0, 3.5, 5.0, 6.0, 7.0, 8.0, 9.0] {
         let (body, got) = slant(k);
         let out = got.unwrap().done.body;
         let owed = scx_brep::op::sampled_warnings(&out);
@@ -288,20 +290,18 @@ fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() 
         let got = vol(&out) - vol(&body);
         assert!((got - want).abs() <= 1e-9 * want, "k {k}: {got} vs {want}");
     }
-    for k in [-3.1, 7.0, 8.0] {
-        let (_, got) = slant(k);
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::Geom {
-                    cause: GeomError::RunOut { .. },
-                    ..
-                })
-            ),
-            "k {k}: {:?}",
-            got.err()
-        );
-    }
+    let (_, got) = slant(-3.1);
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Geom {
+                cause: GeomError::RunOut { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        got.err()
+    );
 }
 
 /// The slant's wall with the bar's end a convex cylinder of radius 10.5 about `(40, 0)`
