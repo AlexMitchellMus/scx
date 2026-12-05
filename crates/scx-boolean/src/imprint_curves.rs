@@ -38,7 +38,7 @@ use crate::imprint_op::finish_target;
 use crate::planar::{Reads, dist, face_region_reading, local};
 use crate::points::Point;
 
-mod uv;
+pub(crate) mod uv;
 
 /// A curve to imprint on a face, with the part of it that counts.
 #[derive(Debug, Clone, PartialEq)]

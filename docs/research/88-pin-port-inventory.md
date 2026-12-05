@@ -38330,6 +38330,27 @@ Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the 
 - Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
 - sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.
 
+## split2 port slice 1 as built (2026-12-05, area-split2-1): NURBS faces and crossings on curved faces (PF1248)
+
+**Pin route.** The pin's `split_faces` cuts each face by each tool in turn (`cut_face`): the face's surface is intersected with the tool's, and the curves are merged into the face by `merge_curves_on_surface_through_surface`, which meets every curve with the face's boundary and with the other curves in the face's uv. A crossing of two tools' cuts is found there, as the second tool's curve meets the first's edges.
+
+**scx.** `split_faces` still meets every tool with the asked faces once and imprints once. Its step 2 (where two tools' cuts cross) takes the route from the kinds: a closed form where one tool is a plane; the certified planar crossings where the face is a plane and both cuts are lines or circles; otherwise (new) the two cuts' pcurves met in the face's uv by the uv route of `imprint_curves` (`imprint_curves::uv::meets`, interval halving with a certified Jacobian test, Newton inside), which is the pin's merge in uv. Each cut's pcurve is its section's traced one, else `fit_pcurve` (exact where the surface has a closed form for the curve). A pair that stays singular (a touch or a shared stretch), a cut with no pcurve in one piece (over a seam or a pole) or a procedural face is still `SplitUnsupported::Crossing`.
+
+**Wrong result fixed.** `split_faces::param` and `on_cut` read a cut's parameter at a point by `Curve::invert`, which refuses a NURBS curve of degree 2 or more, and the refusal was taken as the span's start. A crossing on a NURBS cut (for example the plane z = 5's section of a NURBS cylinder face, crossed by x = 0) was dropped: the cut was not parted there, the regions did not close, and the call answered Ok with the face unsplit. Both now use `Curve::invert_within` (the certified search) over the cut's span, its budget and stop errors passed on.
+
+**Records.** The cuts now carry their section's traced pcurve, certificate statement, sampled record and near distance into stage 5 (before: dropped), so a traced cut's edge records its accuracy as a boolean's section edge does.
+
+**NURBS faces cut by one tool, trim and split_sheet** already built on main (probe: a NURBS half tube by a plane, by a NURBS plane sheet, trimmed and split by it); now in tests.
+
+**Mapping.** `split::cut_face`, `split::split_faces`: partial (procedural kinds with no exact image left, as before).
+
+**Tests.** New, scx-boolean `split_nurbs`: `a_nurbs_face_by_a_plane`, `a_nurbs_face_by_two_planes_crossing_on_it` (main: Ok, face unsplit), `a_nurbs_face_by_two_nurbs_sheets_crossing_on_it` (main: Crossing), `a_box_top_by_two_nurbs_sheets_crossing_on_it`, `a_nurbs_sheet_trimmed_and_split_by_a_nurbs_sheet`, `a_nurbs_face_by_a_nurbs_tube_and_a_plane_crossing_on_it` (main: Crossing). Areas against closed forms. The pin has no NURBS-face split test. None removed.
+
+**Found, not fixed.** NURBS x NURBS face pairs where both surfaces' boundaries or seams pass through one intersection point (a NURBS tube's seam meeting a half tube's boundary edge on the section) are `SsiPair Unresolved` in stage 4; scx-ssi area, not split code.
+
+**Cost** (scx-boolean `all`, instructions:u, one pinned core, best of 3): cases built on main unchanged: `a_nurbs_face_by_a_plane` 34.99M -> 34.99M, `a_box_top_by_two_nurbs_sheets_crossing_on_it` 29.93M -> 29.97M, `a_nurbs_sheet_trimmed_and_split_by_a_nurbs_sheet` 212.6M -> 211.3M. Newly built: two planes 39.6M, two NURBS sheets 193.5M, NURBS tube and plane 1,583.6M (whole test processes). The pin's op was not measured: the pin has no NURBS-face split case.
+
+Sampled: none new (sections' existing sampled records are now carried, not dropped). Retries: none (the crossing route is chosen from the face's and the cuts' kinds; `pcurve_of`'s `Err(_) => Ok(None)` ends in the typed Crossing refusal, it tries nothing else). Slow-downs: none measured on built cases; newly built cases as above. Solidcore bugs: none.
 ## retry-fix2 slice 2 as built (12-05): G8 ruled refinement, scx-check and G10 retries recorded (PF1225, PF1227)
 
 Branch `area-retry-fix2-2` (on slice 1). All sites are scx's own (no pin twin).
