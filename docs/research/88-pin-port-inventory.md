@@ -30076,6 +30076,33 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## offset-steps slice 2 as built (2026-12-05): an asked cylinder round is offset in place
+
+**Before.** The blends route carried every analytic round between two asked supports, even when the round was asked too. It was taken off with `delete_faces` and made again at `r'`. The pin's shell (`SmApiShellBrepFull`) carries no blends: the extended offset offsets every face, a cylinder round to the cylinder at `r'`. On #21215, a tube joined to a flared loft and shelled -2/-6, the delete refused `Junction` at the crease.
+
+**Built.** In `blends::found`, a cylinder round that is itself asked, at its supports' common distance, with `r' > 0` (`Route::Exact(Some)`), is not carried. It is offset in place as an ordinary face. Every other route is unchanged:
+- `Reblend` and `Moved` keep their routes.
+- `Exact(None)`, the collapsing round, stays with offset-collapse's drop route.
+- A stored blend (no offset surface of its own) is still made again.
+- An asked torus was already offset as itself.
+
+The decision is made up front from the same geometry; there is no retry.
+
+**Proof.** A local, uncommitted counter compared the old and new routes on every scx-offset and scx-plastic test and on the offset_replay corpus (109 cases).
+- Four tests change route, with nine calls between them: offset_blends `a_circular_round_with_both_supports_moved_is_its_exact_offset`, offset_shell `a_rounded_tray_shells_round_its_corners`, and shell_open_smooth `a_block_with_a_rounded_edge_open_at_its_top_ends_the_wall_flat` and `a_rounded_block_turned_in_space_ends_its_wall_flat_alike`.
+- Every call gives the same volume to 1e-9 printed digits, the same face count, Solid, and the same cylinder radii (r' 3, 1, 1 x4, 0.001, 2).
+- No offset_replay case changes route, and the count files are unchanged.
+- The first cut also skipped stored blends. Three pin_move tests then refused `Kind`, so the narrowing is cylinders only.
+
+**Cost.** Whole-test `cpu_core/instructions:u`, minimum of five runs, old to new route:
+- 62.9M -> 55.3M
+- 95.9M -> 85.8M
+- 165.1M -> 163.2M
+- 45.7M -> 47.0M
+
+**Left.** #21215 still stops further on: PF1102 (ssi `Unresolved` at the crease, t 2) and PF1103 (`Net` `Uncertified`, the flare's NURBS offset, t 6). No step-gap case reaches slices 2-3's curved bridges yet.
+
+**Tests.** No new test; the four tests above hold their truths on the new route. No tests removed. **Sampled.** None. **Solidcore bugs.** None.
 ## blend-solver port slice 15 as built (2026-12-05): bands between the same two faces (#24995)
 
 The #24995 notch through a rounded rim was refused as TooLarge 0.13 for any chamfer or
@@ -30378,3 +30405,32 @@ Sampled: none. Solidcore bugs: none.
 Every other probe body and chord is the same to the triangle and unit. All 22 of PF910's face entries now meet 0.2 (21 before). No mesh in the probe is named unshaped any more.
 
 **PF1101 (not built).** A straight port of the pin's in-place `Mesh::insert` with local flips was tried and does not settle: on the sphere the cut-round asks go 440, 51, 116 … 1511 at round 16 (main: 4, 86, 1, 0). The points cascade at pairs of inner points that already sit close together near the pole cap's ring. Ruled 12-05: keep the re-CDT per round, parity first; PF1101 stays open with the data.
+## blend-solver port slice 16 as built (2026-12-05): the #24995 chamfer along a notch through a rounded rim
+
+The pin's `a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim` is
+un-ignored (test-gaps row 122). After slice 15's band fix, the chain needed three more
+changes:
+
+1. **A torus support's circle about its axis has a fence** (`leave::fence::parallel_fence`).
+   The chamfer's rail on the rim round leaves it across the top's tangent circle onto the top
+   plane: a double root, with no sign change of the plane's form. The fence is the coaxial
+   cylinder through the circle where the torus's normal there is nearer the axis, else the
+   plane square to the axis. It is read only where seams are read, like the cylinder ruling's
+   fence. Without it, the round-over runs were `Unsettled(NoCrossing)` and the insert refused
+   `Rib` at the top vertex.
+2. **Linked asks of one chamfer on one side are one size** (`plan::one_side`). The same
+   distances (or distance and angle) count as one size when the first faces are one face, or
+   the other faces are. This is how `sides_kept_along_chains` asks a chain edge by edge.
+   Before, the different first faces broke the links: a lone round-over link stalled in the
+   trace, or the join was refused `ViaSetback(Join(Unequal))`.
+3. **The chain carries the side to each link** (`Chain::link_sizes`). Each link's first face
+   is the one on the side of the link before's: its first face where the link holds it, else
+   the link's face beside the one before's other face. The trace and `wedge::unfold` size
+   each link with its own.
+
+Tests:
+- The #24995 test checks equal chamfers of 1 and 0.5, and 1 x 0.5 facing up and down. Each
+  unequal chamfer lies strictly between the equal ones, and the two differ.
+- `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
+  1 along the chain, as one ask, build solids that check clean in full and equal the chain
+  asked edge by edge; the round takes less.

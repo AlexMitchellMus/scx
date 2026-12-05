@@ -205,9 +205,11 @@ fn chamfered(
 
 /// The pin's #24995 end to end: the chamfer by 1 and 0.5 along the chain lies strictly
 /// between the equal chamfers of 1 and of 0.5 (in each wedge the 1 x 0.5 triangle holds the
-/// 0.5 x 0.5 one and lies in the 1 x 1 one), facing up or down, and the two differ.
+/// 0.5 x 0.5 one and lies in the 1 x 1 one), facing up or down, and the two differ. Each
+/// edge's ask names its own face on the side kept, so the links' asks are one size along the
+/// chain, and the chain carries that side to each link; the round-over edges' rails leave the
+/// rim round across the top's tangent circle onto the top (its fence, the cylinder through it).
 #[test]
-#[ignore = "Open: the chain chamfer is refused Rib where the chain passes from the top onto the rim round (the round-over edge's rail leaves the torus across the top's tangent circle); the sides are proved by the tests above"]
 fn a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim() {
     let (b, chain, _) = notched_rounded_rim();
     let v = |d1: f64, d2: f64, up: f64| {
@@ -299,4 +301,48 @@ fn facing_sides_of_two_notches_are_still_checked() {
             other => panic!("{size:?}: {:?}", other.map(|g| vol(&g.done.body))),
         }
     }
+}
+
+/// The equal chamfer and the round of 1 along the whole chain, as one ask: the rails on the
+/// rim round leave it across the top's tangent circle, read across that circle's fence. Each
+/// builds a solid that checks clean in full, the round taking less than the chamfer, and the
+/// same as the chain asked edge by edge.
+#[test]
+fn the_chain_chamfers_and_rounds_through_the_rounded_rim() {
+    let (b, chain, _) = notched_rounded_rim();
+    let before = vol(&b);
+    let mut taken = Vec::new();
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(1.0))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let one = BlendAsk {
+            edges: chain.clone(),
+            size: size.clone(),
+            section,
+        };
+        let got = with_cx(|cx| blend(&b, &[one], cx))
+            .unwrap_or_else(|e| panic!("{size:?}: {e:?}"))
+            .done
+            .body;
+        let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert_eq!(full.class, Class::Solid, "{size:?}");
+        assert!(full.list.is_empty(), "{size:?}: {:?}", full.list);
+        let each: Vec<BlendAsk> = chain
+            .iter()
+            .map(|&e| BlendAsk {
+                edges: vec![e],
+                size: size.clone(),
+                section,
+            })
+            .collect();
+        let apart = with_cx(|cx| blend(&b, &each, cx))
+            .unwrap_or_else(|e| panic!("{size:?} edge by edge: {e:?}"))
+            .done
+            .body;
+        let (v, w) = (vol(&got), vol(&apart));
+        assert!((v - w).abs() <= 1e-9 * before, "{size:?}: {v} {w}");
+        taken.push(before - v);
+    }
+    assert!(0.0 < taken[1] && taken[1] < taken[0], "{taken:?}");
 }
