@@ -89,8 +89,8 @@ pub use project_trim::{
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
-    ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_given,
-    touching_loops_hold,
+    ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_crossing,
+    replace_faces_given, touching_loops_hold,
 };
 pub use subdivide::{
     KnotLines, SubdivideError, SubdivideRefusal, SubdivideUnsupported, Subdivided, subdivide_face,

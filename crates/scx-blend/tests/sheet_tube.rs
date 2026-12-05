@@ -6,9 +6,8 @@
 //! the pin's: the bevel's area `d sqrt 2 * 10`, the sheet's area less `2 d * 10` plus the
 //! bevel, a round r 5 adding a quarter cylinder, and an oversize chamfer refused.
 //!
-//! Open: scx's blend does not yet chamfer an open sheet's corner at all (the square tube
-//! alone fails as the two-shell sheet does: the overflow finds no crossing on the lamina
-//! edge's face), so the three tests wait on that, research 88 LP1-NG1b.
+//! The corner's ends are open (`EndKind::Open`, the pin's open corner): the round stops at
+//! its section through each end vertex, whose ends lie on the free edges there (row `PF542`).
 
 #![allow(
     clippy::unwrap_used,
@@ -148,7 +147,6 @@ fn assert_chamfered(b: &Brep, before: usize, given: f64, d: f64, how: &str) {
 }
 
 #[test]
-#[ignore = "Open: an open sheet's corner does not chamfer (Overflow NoCrossing), research 88 LP1-NG1b"]
 fn a_corner_of_a_two_shell_sheet_chamfers_beside_a_closed_rim() {
     let input = tube_sheet(true);
     assert_eq!(input.shells().len(), 2);
@@ -182,7 +180,6 @@ fn a_corner_of_a_two_shell_sheet_chamfers_beside_a_closed_rim() {
 }
 
 #[test]
-#[ignore = "Open: an open sheet's corner does not chamfer, so the oversize one fails before its size check (Overflow), research 88 LP1-NG1b"]
 fn an_oversize_chamfer_on_the_two_shell_sheet_refuses() {
     let input = tube_sheet(true);
     let size = Size::Chamfer(Chamfer::Equal(mm(85.0)));
@@ -195,7 +192,6 @@ fn an_oversize_chamfer_on_the_two_shell_sheet_refuses() {
 }
 
 #[test]
-#[ignore = "Open: an open sheet's corner does not chamfer (Overflow NoCrossing), research 88 LP1-NG1b"]
 fn the_square_tube_alone_still_chamfers() {
     let input = tube_sheet(false);
     let before = input.faces().len();

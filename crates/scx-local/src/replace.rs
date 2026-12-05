@@ -271,11 +271,46 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    // No loop check here: a caller such as offset meets faces through crossing loops and
-    // judges the result itself; the edit stages check ([`replace_carrying`], draft).
+    replace_judged(body, with, BTreeMap::new(), Finish::Oriented, cx)
+}
+
+/// [`replace_faces`] (with `given` edges, [`replace_faces_given`]) for an offset, whose result
+/// may be the pin's offset temporary: a plane face whose loops cross leaves the body finished
+/// without its orientation checked, and the caller resolves the crossing loops
+/// ([`resolve_crossing_loops`](crate::resolve_crossing_loops)) or refuses them by its check
+/// of the loops. Any other body is finished oriented, as by [`replace_faces`].
+///
+/// # Errors
+///
+/// As [`replace_faces`].
+pub fn replace_faces_crossing(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    replace_judged(body, with, given, Finish::Crossing, cx)
+}
+
+/// The public replacements: no loop check here, as a caller such as offset meets faces
+/// through crossing loops and judges the result itself; the edit stages check
+/// ([`replace_carrying`], draft). A lone sheet face is carried where no edge is given.
+fn replace_judged(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    given: BTreeMap<EdgeId, Curve>,
+    finish: Finish,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    let carry = if given.is_empty() {
+        lone_sheet_carry(body, with)
+    } else {
+        None
+    };
     let known = Known {
-        carry: lone_sheet_carry(body, with),
-        given: BTreeMap::new(),
+        carry,
+        given,
+        finish,
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -392,7 +427,11 @@ pub fn replace_faces_given(
     given: BTreeMap<EdgeId, Curve>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    let known = Known { carry: None, given };
+    let known = Known {
+        carry: None,
+        given,
+        finish: Finish::Oriented,
+    };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
 
@@ -402,6 +441,19 @@ pub fn replace_faces_given(
 pub(crate) struct Known {
     pub(crate) carry: Option<Carry>,
     pub(crate) given: BTreeMap<EdgeId, Curve>,
+    /// How the result is finished, as the caller decides.
+    pub(crate) finish: Finish,
+}
+
+/// How a replacement's result is finished.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Finish {
+    /// Its closed shells' orientation checked ([`replace_faces`], the edit stages, draft).
+    #[default]
+    Oriented,
+    /// The offset's ([`replace_faces_crossing`]): where a plane face's loops cross, the
+    /// body is the pin's offset temporary, finished without the orientation check.
+    Crossing,
 }
 
 /// Faces of a body that one rigid map moves together (research 78 LO3s): every edge between
@@ -427,6 +479,7 @@ pub(crate) fn replace_carrying(
     let known = Known {
         carry,
         given: BTreeMap::new(),
+        finish: Finish::Oriented,
     };
     let (done, touched) = replace_open(body, with, known, cx)?;
     loops_hold(&done.body, &touched)?;
@@ -674,7 +727,25 @@ fn replace_core(
     draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
-    let (made, changes) = draft.finish(cx.doc).map_err(|u| match u.cause {
+    // For an offset ([`replace_faces_crossing`]), a plane face whose loops cross (an inner
+    // loop's wall moved past the outer loop's) makes the body the pin's offset temporary: it
+    // passes through itself, so the side its shells enclose is not defined, and the caller
+    // resolves its crossing loops (`crate::resolve_crossing_loops`, whose edit is finished
+    // whole and oriented) or refuses them by its check of the loops. Its orientation is not
+    // checked here (solidcraft#18278: three holes' offsets round an island, covering the
+    // face's outer loop, wind the temporary's volume negative).
+    let crossing = known.finish == Finish::Crossing
+        && faces.iter().any(|&f| {
+            draft
+                .face(f)
+                .is_some_and(|face| crate::crossing::draft_loops_cross(face, res))
+        });
+    let finished = if crossing {
+        draft.finish_unoriented(cx.doc)
+    } else {
+        draft.finish(cx.doc)
+    };
+    let (made, changes) = finished.map_err(|u| match u.cause {
         // Both ends of a seam passed: the loop closes a period on, and the face wraps.
         cause @ FinishCause::Geometry(GeometryCause::FaceWraps { .. }) => {
             passed_seam(body, &plan.edges, res)

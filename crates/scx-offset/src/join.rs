@@ -406,8 +406,9 @@ fn extended(
         .filter(|f| matches!(f.surface(), Surface::Plane(_)) && f.loops().len() > 1)
         .map(Face::id)
         .collect();
+    let moved: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
     let done: Done<scx_local::Replaced> =
-        match scx_local::resolve_crossing_loops(&done.body, &planes, cx)
+        match scx_local::resolve_crossing_loops(&done.body, &planes, &moved, cx)
             .map_err(|e| replaced(body, asks, e, budget))?
         {
             Some(r) => {
@@ -474,12 +475,17 @@ fn replaced_on_nets(
     // So is one whose other face holds it moved (row `PF773`, [`crate::smooth::moved_edges`]).
     // Only a net's edges are read.
     if !nets {
-        return Ok(scx_local::replace_faces(body, &with, cx));
+        return Ok(scx_local::replace_faces_crossing(
+            body,
+            &with,
+            BTreeMap::new(),
+            cx,
+        ));
     }
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
     let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     given.extend(rails);
-    let mut made = scx_local::replace_faces_given(body, &with, given, cx);
+    let mut made = scx_local::replace_faces_crossing(body, &with, given, cx);
     if let Ok(done) = &mut made
         && !rounds.is_empty()
     {

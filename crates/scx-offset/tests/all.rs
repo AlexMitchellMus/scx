@@ -9,6 +9,7 @@ mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
+mod holed_plate;
 mod offset_apex;
 mod offset_blends;
 mod offset_chamfer_corners;
