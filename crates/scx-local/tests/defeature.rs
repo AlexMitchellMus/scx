@@ -13,7 +13,7 @@ use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
     DeleteRefusal, DeleteUnsupported, Feature, LocalCause, LocalError, LocalRefusal, NoClosure,
-    defeature,
+    Rebuild, defeature,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -222,4 +222,81 @@ fn a_planar_cap_off_the_neighbours_planes_is_not_made_yet() {
             faces: vec![chamfer],
         }))
     );
+}
+
+/// The edges of `faces` that each share with a face not among them.
+fn rim(b: &Brep, faces: &[FaceId]) -> Vec<scx_brep::EdgeId> {
+    let mut out: Vec<scx_brep::EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            fs.iter().filter(|f| faces.contains(f)).count() == 1
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn a_feature_cut_by_its_loop_edges_is_the_faces_on_the_seed_s_side() {
+    // The pocket of a 10 cube, 4 x 4 x 4 deep from the top: its floor seeds it and its rim
+    // on the top cuts it off; the feature is the floor and the four walls.
+    let p = Point2::new;
+    let pocket = vec![
+        Segment::line(p(3.0, 3.0), p(3.0, 7.0)),
+        Segment::line(p(3.0, 7.0), p(7.0, 7.0)),
+        Segment::line(p(7.0, 7.0), p(7.0, 3.0)),
+        Segment::line(p(7.0, 3.0), p(3.0, 3.0)),
+    ];
+    let block = extrude(square(10.0), vec![], 10.0).body;
+    let cut = scx_make::extrude(
+        &Region::new(pocket, vec![], doc().resolution()).unwrap(),
+        &plain(),
+        Span::new(mm(6.0), mm(11.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| scx_boolean::boolean(&block, &cut, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    close(vol(&b), 1000.0 - 64.0);
+    let inside = |f: FaceId| {
+        let bx = b.face(f).unwrap().bounding_box().unwrap();
+        bx.min().x > 2.9
+            && bx.max().x < 7.1
+            && bx.min().y > 2.9
+            && bx.max().y < 7.1
+            && bx.min().z > 5.9
+    };
+    let mut walls: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| inside(f))
+        .collect();
+    walls.sort_unstable();
+    assert_eq!(walls.len(), 5);
+    let floor = *walls
+        .iter()
+        .find(|&&f| b.face(f).unwrap().bounding_box().unwrap().max().z < 6.1)
+        .unwrap();
+    let edges = rim(&b, &walls);
+    assert_eq!(edges.len(), 4);
+    let f = Feature::bounded_by(&b, floor, &edges, Rebuild::PlanarCap).unwrap();
+    assert_eq!(f.faces, walls);
+    let done = run(&b, &[f]).unwrap();
+    close(vol(&done.body), 1000.0);
+    // Without one rim edge the loop does not cut the pocket off: the faces reached run round
+    // the gap, and the edge's two faces are both reached.
+    let open = Feature::bounded_by(&b, floor, &edges[1..], Rebuild::Extend).unwrap_err();
+    assert_eq!(
+        open,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopDoesNotSplit {
+            edge: edges[1],
+        }))
+    );
+    // A face or an edge not in the body.
+    let other = extrude(square(1.0), vec![], 1.0).body;
+    assert!(Feature::bounded_by(&other, floor, &edges, Rebuild::Extend).is_err());
 }

@@ -189,22 +189,6 @@ fn face_edges(body: &Brep, f: FaceId) -> Vec<EdgeId> {
     out
 }
 
-/// Whether surface `s` is turned about the axis `(o, a)` (a plane square to it, or a
-/// coaxial cylinder or cone): its meridian section is a line.
-fn coaxial(s: &Surface, o: Point3, a: Vec3, tol: f64) -> bool {
-    let on_axis = |fr: &Frame| {
-        let z: Vec3 = fr.z().into();
-        let d = fr.origin() - o;
-        z.cross(a).length() <= 1e-9 && (d - a * d.dot(a)).length() <= tol
-    };
-    match s {
-        Surface::Plane(p) => Vec3::from(p.frame().z()).cross(a).length() <= 1e-9,
-        Surface::Cylinder(c) => on_axis(c.frame()),
-        Surface::Cone(c) => on_axis(c.frame()),
-        _ => false,
-    }
-}
-
 /// The ball's touch: the edge, its faces, the section, the points and the radius.
 struct Touch {
     edge: EdgeId,
@@ -279,7 +263,7 @@ fn touch(
                 return None;
             }
             let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
-            if !coaxial(&s_kept, o, a, tol) {
+            if !crate::meridian::coaxial(&s_kept, o, a, tol) {
                 return None;
             }
             // the band: the edge and one coaxial circle
@@ -294,7 +278,7 @@ fn touch(
             else {
                 return None;
             };
-            if !coaxial(&Surface::Plane(Plane::new(*c2.frame())), o, a, tol) {
+            if !crate::meridian::coaxial(&Surface::Plane(Plane::new(*c2.frame())), o, a, tol) {
                 return None;
             }
             let d2 = c2.frame().origin() - o;
