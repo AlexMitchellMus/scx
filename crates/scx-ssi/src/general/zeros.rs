@@ -838,6 +838,11 @@ pub(super) struct PortKey {
     index: usize,
 }
 
+/// A port as the cells' arcs are linked through it: its point, the slack it is matched
+/// within, and the uv span of its edge segment along the segment's line (`u` for a
+/// horizontal segment, `v` for a vertical one; a node's is empty).
+pub(super) type Port = (Point2, f64, [f64; 2]);
+
 /// A crossing as an arc's end sees it: its port and its point in the cell's unit square.
 #[derive(Clone, Copy, Debug)]
 struct Crossing {
@@ -925,7 +930,7 @@ pub(super) struct CellOut {
     pub(super) touches: Vec<Near>,
     pub(super) overlaps: Vec<Overlap>,
     /// Each port's point in uv and its matching slack, for linking across cells.
-    pub(super) ports: BTreeMap<PortKey, (Point2, f64)>,
+    pub(super) ports: BTreeMap<PortKey, Port>,
     /// The rim squares' spans, in the squares' grid order ([`RimSpan`]).
     pub(super) rims: Vec<RimSpan>,
 }
@@ -1260,7 +1265,7 @@ impl<R: Rules> Cell<'_, R> {
 /// Which squares failed in an assembly pass (to split: graph squares, then node
 /// squares), else the arcs; or a node group refused where it lies (its box).
 enum Assembled {
-    Arcs(Vec<ArcOut>, BTreeMap<PortKey, (Point2, f64)>),
+    Arcs(Vec<ArcOut>, BTreeMap<PortKey, Port>),
     Failed(Vec<usize>, Vec<usize>),
     Refused(Extent3d),
 }
@@ -1357,7 +1362,7 @@ impl<R: Rules> Cell<'_, R> {
                             .zip([a.verts.first().map(|v| v.0), a.verts.last().map(|v| v.0)])
                         {
                             if let Some(uv) = uv {
-                                ports.insert(*key, (uv, self.slack(key, uv)));
+                                ports.insert(*key, (uv, self.slack(key, uv), self.span(key)));
                             }
                         }
                     }
@@ -1389,7 +1394,7 @@ impl<R: Rules> Cell<'_, R> {
         memo: &mut Memo,
         cuts: &BTreeMap<(bool, u64), Vec<u64>>,
         arcs: &mut Vec<ArcOut>,
-        ports: &mut BTreeMap<PortKey, (Point2, f64)>,
+        ports: &mut BTreeMap<PortKey, Port>,
     ) -> Result<Vec<usize>, Extent3d> {
         let mut failed = Vec::new();
         let mut crossings: Vec<Vec<Crossing>> = Vec::with_capacity(nodes.len());
@@ -1489,10 +1494,10 @@ impl<R: Rules> Cell<'_, R> {
                 .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
                 .reduce(Extent2d::union)
                 .map_or(0.0, |r| r.x_length().max(r.y_length()));
-            ports.insert(key, (at, reach));
+            ports.insert(key, (at, reach, [at.x; 2]));
             for c in outer {
                 let uv = self.uv_at(c.st);
-                ports.insert(c.key, (uv, self.slack(&c.key, uv)));
+                ports.insert(c.key, (uv, self.slack(&c.key, uv), self.span(&c.key)));
                 arcs.push(ArcOut {
                     verts: vec![(uv, err), (at, err)],
                     ports: [c.key, key],
@@ -1507,6 +1512,16 @@ impl<R: Rules> Cell<'_, R> {
 
     /// How far the same crossing seen from the next piece may lie: twice the end window,
     /// in uv, plus rounding.
+    /// The uv span of a port's edge segment along its line ([`Port`]).
+    fn span(&self, key: &PortKey) -> [f64; 2] {
+        let [a, b] = [key.a, key.b].map(|x| x as f64 / SCALE);
+        if key.horizontal {
+            [self.u_at(a), self.u_at(b)]
+        } else {
+            [self.v_at(a), self.v_at(b)]
+        }
+    }
+
     fn slack(&self, key: &PortKey, uv: Point2) -> f64 {
         let (jac, len) = if key.horizontal {
             (self.j.first().copied().unwrap_or(0.0), self.uv.x_length())
@@ -2308,13 +2323,15 @@ pub(super) const RIM_ULPS: f64 = 64.0;
 /// port, it is the match. Where it reaches several (knots closer together than the slack
 /// leave a piece's far edge within it too), the match is the one across the same edge, on
 /// the neighbour's side of it: a curve leaves a piece only through the edge it shares with
-/// the next. No port is taken for being the nearest: where none, or more than one, is across
+/// the next. At a corner of four pieces, where that still leaves two, the match is the one
+/// on a segment sharing a length of the port's own whose arc is of no length (a piece the
+/// curve only grazes at its corner). No port is taken for being the nearest: where none, or more than one, is across
 /// the edge, or the one that is has been matched already, the crossing is refused.
 /// A refusal of `link` is [`StallWhy::Unresolved`] at a port (in uv) with a size.
 pub(super) fn link(
     ne: &Extent2d,
     arcs: &[ArcOut],
-    ports: &BTreeMap<PortKey, (Point2, f64)>,
+    ports: &BTreeMap<PortKey, Port>,
 ) -> Result<Vec<Chain>, StallAt> {
     let unresolved_at = |uv: Point2, size: f64| StallAt {
         why: StallWhy::Unresolved,
@@ -2323,7 +2340,7 @@ pub(super) fn link(
         bbox: None,
     };
     // The ports in key order, read by position: the pairings below compare every pair.
-    let entries: Vec<(PortKey, (Point2, f64))> = ports.iter().map(|(k, v)| (*k, *v)).collect();
+    let entries: Vec<(PortKey, Port)> = ports.iter().map(|(k, v)| (*k, *v)).collect();
     let keys: Vec<PortKey> = entries.iter().map(|(k, _)| *k).collect();
     let index: BTreeMap<PortKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let mut degree = vec![0_usize; keys.len()];
@@ -2348,11 +2365,11 @@ pub(super) fn link(
     // One node seen from two cells (it lies on their common edge) is one node.
     let nodes: Vec<usize> = (0..keys.len()).filter(|&i| is_node(i)).collect();
     for (at_i, &i) in nodes.iter().enumerate() {
-        let Some((ki, (pi, si))) = info(i) else {
+        let Some((ki, (pi, si, _))) = info(i) else {
             continue;
         };
         for &j in nodes.iter().skip(at_i + 1) {
-            let Some((kj, (pj, sj))) = info(j) else {
+            let Some((kj, (pj, sj, _))) = info(j) else {
                 continue;
             };
             let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
@@ -2364,13 +2381,26 @@ pub(super) fn link(
             }
         }
     }
+    // The port at an arc's other end, by port.
+    let mut other: Vec<Option<usize>> = vec![None; keys.len()];
+    for a in arcs {
+        let [p, q] = a.ports.map(|k| index.get(&k).copied());
+        if let (Some(p), Some(q)) = (p, q) {
+            if let Some(o) = other.get_mut(p) {
+                *o = Some(q);
+            }
+            if let Some(o) = other.get_mut(q) {
+                *o = Some(p);
+            }
+        }
+    }
     let mut bridged = vec![false; keys.len()];
     // The ports one arc ends at on a cell's outer edge: the only ones a bridge joins.
     let ends: Vec<usize> = (0..keys.len())
         .filter(|&i| degree.get(i) == Some(&1) && info(i).is_some_and(|(k, _)| outer(&k)))
         .collect();
     for &i in &ends {
-        let Some((ki, (pi, si))) = info(i) else {
+        let Some((ki, (pi, si, span_i))) = info(i) else {
             continue;
         };
         if on_rim(pi) || bridged.get(i) == Some(&true) {
@@ -2378,7 +2408,7 @@ pub(super) fn link(
         }
         let mut found = Vec::new();
         for &j in &ends {
-            let Some((kj, (pj, sj))) = info(j) else {
+            let Some((kj, (pj, sj, _))) = info(j) else {
                 continue;
             };
             if kj.cell == ki.cell {
@@ -2391,7 +2421,7 @@ pub(super) fn link(
         }
         if found.len() > 1 {
             found.retain(|&j| {
-                info(j).is_some_and(|(kj, (pj, _))| {
+                info(j).is_some_and(|(kj, (pj, _, _))| {
                     let (x, y) = if ki.horizontal {
                         (pi.y, pj.y)
                     } else {
@@ -2402,6 +2432,35 @@ pub(super) fn link(
             });
             if found.is_empty() {
                 return Err(unresolved_at(pi, si));
+            }
+            // At a corner of four cells the port lies on two edges, and the cell across
+            // the corner has a port on the same line too. Where the curve only grazes a
+            // cell at that corner (it touches a knot line at a knot), the cell holds an arc
+            // of no length there, both its ends the one point, and the curve passes through
+            // it from the cell across the edge the two share over a length. That one is the
+            // match when it is the only one; at a node, where every arc leaves the corner,
+            // the crossing is refused as before (PF1131).
+            if found.len() > 1 {
+                let shares = |s: [f64; 2]| {
+                    let lo = span_i[0].min(span_i[1]).max(s[0].min(s[1]));
+                    let hi = span_i[0].max(span_i[1]).min(s[0].max(s[1]));
+                    lo < hi
+                };
+                let same = |p: Point2, q: Point2| {
+                    p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
+                };
+                let grazes = |j: usize, pj: Point2| {
+                    let end = other.get(j).copied().flatten().and_then(info);
+                    end.is_some_and(|(_, (q, _, _))| same(q, pj))
+                };
+                let through: Vec<usize> = found
+                    .iter()
+                    .copied()
+                    .filter(|&j| info(j).is_some_and(|(_, (pj, _, s))| shares(s) && grazes(j, pj)))
+                    .collect();
+                if through.len() == 1 {
+                    found = through;
+                }
             }
         }
         match found.as_slice() {
@@ -2434,11 +2493,11 @@ pub(super) fn link(
     }
     for (r, list) in &incident {
         if is_node(*r) && list.len() % 2 == 1 {
-            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
+            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _, _))| p);
             return Err(unresolved_at(at, 0.0));
         }
         if list.len() > 2 && !is_node(*r) {
-            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
+            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _, _))| p);
             return Err(unresolved_at(at, 0.0));
         }
     }
@@ -2464,7 +2523,7 @@ pub(super) fn link(
         }
         info(r).map_or(
             Open::Loose,
-            |(_, (p, _))| if on_rim(p) { Open::Rim } else { Open::Loose },
+            |(_, (p, _, _))| if on_rim(p) { Open::Rim } else { Open::Loose },
         )
     };
     for (r, a0, e0) in starts {
@@ -2513,7 +2572,7 @@ pub(super) fn link(
         // A chain from a node back to it within the node's reach is inside the node.
         let inside_node = r == last_root
             && is_node(r)
-            && info(r).is_some_and(|(_, (p, s))| {
+            && info(r).is_some_and(|(_, (p, s, _))| {
                 verts
                     .iter()
                     .all(|(v, _)| (v.x - p.x).abs() + (v.y - p.y).abs() <= 2.0 * s)

@@ -23,6 +23,12 @@
 //! | [`SketchImage`]           | `Projection`                            |
 //! | [`SketchPiece`]           | `PlanarPiece`                           |
 //! | [`split_spline_at`]       | `split_planar_at`; ops `split_spline_at` |
+//! | [`read_in_plane`]         | `spline_projection::project_curve` (`prism::read::planar_curves`); ops `project_curve` |
+//! | [`has_parallel_projection`] | `spline_projection::has_parallel_projection` (`prism::read::parallel_curves`) |
+//! | [`project_full_ellipse`]  | `spline_projection::full_ellipse_projection` |
+//! | [`circle_edge`]           | `spline_projection::circle_projection` |
+//! | [`cylinder_projection`]   | `spline_projection::cylinder_projection` (`prism::read::circular_boundary`) |
+//! | [`project_edge_curve`]    | ops `projected_edge` and `projected_part` over a curve |
 //!
 //! The kernel and ops layers of the pin are one function each here (research 88 R10K2).
 //! A control spline is a [`NurbsCurve`] (the pin's `PlanarSpline`), checked and bounded by
@@ -48,15 +54,28 @@
 //! ([`NurbsCurve::remove_knot`], certified against the curve before each knot), its ends
 //! kept bit for bit, as the pin's ops layer (`spline_projection::merge_planar_joints`): a
 //! fillet rail stored a Hermite piece per station is one spline again.
+//!
+//! **Native edges.** An scx edge carries its exact curve, so of the pin's reading of a net
+//! (`prism::read`) only what a sketch projection needs is here: a curve's exact NURBS form
+//! ([`Curve::nurbs_form`]) moved into the plane, and the certificate that a rational curve or a
+//! cylinder's boundary is a circular arc: the curve within `tol` of the circle
+//! ([`scx_surface::certificate::on_circle`]) and its sweep proved
+//! ([`scx_surface::certificate::arc_sweep`]: turning one way, each span inside a half plane
+//! about the centre), within [`EDGE_WORK`] pieces.
 
 use core::fmt;
 
+use scx_curve::{Circle, Curve, Ellipse};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::certificate::{Proof, arc_sweep, on_circle};
 
 use crate::control_spline::{
     ControlError, check_control, fit_splines, linear_image, split_to_limit, uniform_spline,
@@ -928,4 +947,413 @@ pub fn split_spline_at(
     }
     pieces.push(rest);
     Ok(Some(pieces))
+}
+
+// ---------------------------------------------------------------- native edges
+
+/// The certificate work an edge's exact projection may take before it is not read: the
+/// pin's `EDGE_WORK` (ops `spline_projection`), one unit per Bézier piece looked at.
+pub const EDGE_WORK: u64 = 262_144;
+/// How far an arc read off a curve may end from the curve's end, millimetres: the pin's
+/// `ARC_END_TOL` (`prism::read`), half the gap a profile loop may have and still close.
+const ARC_END: f64 = 5e-7;
+
+fn local(f: &Frame, p: Point3) -> [f64; 3] {
+    let d = p - f.origin();
+    [
+        d.dot(f.x().into()),
+        d.dot(f.y().into()),
+        d.dot(f.z().into()),
+    ]
+}
+
+fn local2(f: &Frame, p: Point3) -> Point2 {
+    let [x, y, _] = local(f, p);
+    Point2::new(x, y)
+}
+
+/// `curve` over `extent`, the way it runs, as a NURBS curve in `frame`'s coordinates (x, y
+/// and height): its exact form ([`Curve::nurbs_form`]) moved rigidly. `None` when the form
+/// is refused or a control point is not finite.
+fn local_form(curve: &Curve, extent: Extent1d, frame: &Frame) -> Option<NurbsCurve<3>> {
+    let form = curve.nurbs_form(extent).ok()?;
+    let c = &*form.curve;
+    let points: Vec<[f64; 3]> = c
+        .points()
+        .iter()
+        .map(|p| local(frame, Point3::from_array(*p)))
+        .collect();
+    if !points.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    NurbsCurve::new(
+        c.knot_vector().clone(),
+        points,
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .ok()
+}
+
+/// `l` with every height set to zero: its image on its frame's plane (the square projection
+/// is affine, so the image is exact).
+fn flattened(l: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+    let points = l.points().iter().map(|p| [p[0], p[1], 0.0]).collect();
+    NurbsCurve::new(
+        l.knot_vector().clone(),
+        points,
+        l.weights().map(<[f64]>::to_vec),
+    )
+    .ok()
+}
+
+/// The signed sweep about `centre` (in `l`'s frame's plane) of `l` when it is proved within
+/// `tol` of the circle of `radius` there ([`on_circle`]) and its sweep is proved
+/// ([`arc_sweep`]), within `budget`.
+fn proved_sweep(
+    l: &NurbsCurve<3>,
+    centre: Point2,
+    radius: f64,
+    tol: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    let frame = Frame::from_axes(
+        Point3::new(centre.x, centre.y, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .ok()?;
+    let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()?;
+    let accuracy = Accuracy::new(Length::from_mm(tol))?;
+    let stop = Stop::new();
+    match on_circle(l, &circle, accuracy, budget, &stop) {
+        Ok(Proof::Proved { .. }) => arc_sweep(l, &circle, budget, &stop).ok().flatten(),
+        _ => None,
+    }
+}
+
+/// The angle `a` in (-pi, pi]: unchanged when it is already.
+fn principal(a: f64) -> f64 {
+    use core::f64::consts::{PI, TAU};
+    if a > -PI && a <= PI {
+        return a;
+    }
+    let r = a.rem_euclid(TAU);
+    if r > PI { r - TAU } else { r }
+}
+
+/// `l` (from `a` to `b`) as one arc about `centre` of `radius` when it is proved on that
+/// circle with its sweep ([`proved_sweep`], within [`EDGE_WORK`]) and the arc ends within
+/// `tol` (at most [`ARC_END`]) of `b`; a whole turn (`a` and `b` within `tol`) as one arc
+/// of a full turn. The pin's `prism::read::arc` with `whole`.
+fn support_arc(
+    l: &NurbsCurve<3>,
+    centre: Point2,
+    radius: f64,
+    (a, b): (Point2, Point2),
+    tol: f64,
+) -> Option<Seg2> {
+    use core::f64::consts::TAU;
+    let mut budget = Budget::new(EDGE_WORK);
+    let sweep = proved_sweep(l, centre, radius, tol, &mut budget)?;
+    let ac = a - centre;
+    let start = fmath::atan2(ac.y, ac.x);
+    let end = centre + Vec2::new(fmath::cos(start + sweep), fmath::sin(start + sweep)) * radius;
+    if end.distance(b) > tol.min(ARC_END) {
+        return None;
+    }
+    let angular = tol / radius;
+    if sweep.abs() > TAU + angular || sweep.abs() < angular {
+        return None;
+    }
+    let sweep = if a.distance(b) < tol {
+        if (sweep.abs() - TAU).abs() > angular {
+            return None;
+        }
+        sweep.signum() * TAU
+    } else {
+        sweep
+    };
+    Some(Seg2::Arc {
+        centre,
+        radius,
+        start: principal(start),
+        sweep,
+    })
+}
+
+/// Whether `l` is rational: its weights not all equal. Only a rational curve can be an exact
+/// arc: a short span of a polynomial spline lies within `tol` of its osculating circle yet
+/// stays the free-form curve it is (the pin's rule in `prism::read::read_pieces`).
+fn is_rational(l: &NurbsCurve<3>) -> bool {
+    l.weights()
+        .is_some_and(|w| w.first().is_some_and(|f| w.iter().any(|x| x != f)))
+}
+
+/// The circle through three points: its centre and radius.
+fn through(p: Point2, q: Point2, r: Point2) -> Option<(Point2, f64)> {
+    let (b, c) = (q - p, r - p);
+    let d = 2.0 * (b.x * c.y - b.y * c.x);
+    let (bb, cc) = (b.length_squared(), c.length_squared());
+    let centre = p + Vec2::new((c.y * bb - b.y * cc) / d, (b.x * cc - c.x * bb) / d);
+    let radius = centre.distance(p);
+    (radius.is_finite() && radius > 0.0).then_some((centre, radius))
+}
+
+/// A rational `curve` over `extent` (its form `l` in `target`'s coordinates) in a plane
+/// parallel to `target` that is a circular arc: the circle through its start and its points
+/// 5/16 and 11/16 along (a proposal only), its image proved on it ([`support_arc`]). The
+/// pin's `prism::read::read_pieces` with `through_three` and `arc` (`whole`).
+fn parallel_arc(
+    curve: &Curve,
+    extent: Extent1d,
+    l: &NurbsCurve<3>,
+    target: &Frame,
+    tol: f64,
+) -> Option<Seg2> {
+    if !is_rational(l) || !has_parallel_projection(curve, extent, target, tol) {
+        return None;
+    }
+    let (lo, hi) = (extent.min(), extent.max());
+    let at = |f: f64| local2(target, curve.point(lo + (hi - lo) * f));
+    let (a, b) = (at(0.0), at(1.0));
+    let (centre, radius) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))?;
+    support_arc(&flattened(l)?, centre, radius, (a, b), tol)
+}
+
+/// `curve` over `extent` read in the `target` plane exactly, for a sketch to project it: a
+/// line as the line between its ends' images; a circle whose plane is parallel to the
+/// target (its radius times the sine between the normals within `tol`) as its arc, and a
+/// rational curve in a parallel plane proved on a circle as that arc (`parallel_arc`), a
+/// whole turn one arc; any other curve as its exact NURBS form with its control points moved
+/// into the plane (the square projection is affine, so the image is exact). `None` for a
+/// tolerance not finite and positive or a form not finite. The pin's
+/// `spline_projection::project_curve` over `prism::read::planar_curves`; an scx edge carries
+/// its exact curve, so of the pin's reading of a net only the rational arc is needed.
+#[must_use]
+pub fn read_in_plane(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+) -> Option<Vec<SketchPiece>> {
+    if !(tol.is_finite() && tol > 0.0) {
+        return None;
+    }
+    let (lo, hi) = (extent.min(), extent.max());
+    match curve {
+        Curve::Line(_) => {
+            let (a, b) = (
+                local2(target, curve.point(lo)),
+                local2(target, curve.point(hi)),
+            );
+            (a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite())
+                .then(|| vec![SketchPiece::Seg(Seg2::Line { a, b })])
+        }
+        Curve::Circle(c)
+            if c.radius().mm() * Vec3::from(c.frame().z()).cross(target.z().into()).length()
+                <= tol =>
+        {
+            let f = c.frame();
+            let flip = Vec3::from(f.z()).dot(target.z().into()).signum();
+            let x = Vec3::from(f.x());
+            let phase = fmath::atan2(x.dot(target.y().into()), x.dot(target.x().into()));
+            let turn = flip * c.sense().sign();
+            Some(vec![SketchPiece::Seg(Seg2::Arc {
+                centre: local2(target, f.origin()),
+                radius: c.radius().mm(),
+                start: principal(phase + turn * lo),
+                sweep: turn * (hi - lo),
+            })])
+        }
+        _ => {
+            let l = local_form(curve, extent, target)?;
+            if let Some(arc) = parallel_arc(curve, extent, &l, target, tol) {
+                return Some(vec![SketchPiece::Seg(arc)]);
+            }
+            let points = l.points().iter().map(|p| [p[0], p[1]]).collect();
+            let s = NurbsCurve::new(
+                l.knot_vector().clone(),
+                points,
+                l.weights().map(<[f64]>::to_vec),
+            )
+            .ok()?;
+            Some(vec![SketchPiece::Spline(s)])
+        }
+    }
+}
+
+/// Whether `curve` over `extent` lies in a plane parallel to `target` within `tol`: every
+/// control point of its exact form at the first's height within `tol` past its rounding (the
+/// curve lies in their hull). The pin's `spline_projection::has_parallel_projection` (its
+/// `prism::read::parallel_curves`, which reads the same net with the same height check).
+#[must_use]
+pub fn has_parallel_projection(curve: &Curve, extent: Extent1d, target: &Frame, tol: f64) -> bool {
+    if !(tol.is_finite() && tol > 0.0) {
+        return false;
+    }
+    let Some(l) = local_form(curve, extent, target) else {
+        return false;
+    };
+    let o = origin_length(target);
+    let mut heights = l.points().iter().map(|p| {
+        let error = (p[0].abs() + p[1].abs() + p[2].abs() + o) * f64::EPSILON * 256.0;
+        (p[2], error)
+    });
+    let Some((first, _)) = heights.next() else {
+        return false;
+    };
+    heights.all(|(h, error)| (h - first).abs() + error <= tol)
+}
+
+/// The image of a whole ellipse ([`project_ellipse`]) when `extent` is exactly one turn, else
+/// `Ok(None)`: a partial one keeps its exact spline form. The pin's
+/// `spline_projection::full_ellipse_projection`; its checks that a separate NURBS form is a
+/// clamped closed turn are not needed, as an scx ellipse is its own angle-parametrised curve.
+///
+/// # Errors
+///
+/// As [`project_ellipse`].
+pub fn project_full_ellipse(
+    ellipse: &Ellipse,
+    extent: Extent1d,
+    target: &Frame,
+    max_coord: f64,
+) -> Result<Option<SketchImage>, SketchProjectionError> {
+    if extent.max() - extent.min() != core::f64::consts::TAU {
+        return Ok(None);
+    }
+    project_ellipse(
+        ellipse.frame(),
+        [ellipse.semi_x().mm(), ellipse.semi_y().mm()],
+        target,
+        max_coord,
+    )
+}
+
+/// A circular edge projected onto `target` ([`project_arcs`]): a native circle as its arc in
+/// its own plane; another curve when it is rational and proved on the circle its samples
+/// propose ([`circle_plane`] through 17 even samples; its exact form within `tol` of that
+/// circle and its sweep proved, [`support_arc`]). Samples
+/// never decide the circle's closure, radius or extent. `Ok(None)` when it is no such arc.
+/// The pin's `spline_projection::circle_projection` (ops `circle_edge`).
+///
+/// # Errors
+///
+/// As [`project_arcs`].
+pub fn circle_edge(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+    max_coord: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    let (lo, hi) = (extent.min(), extent.max());
+    if let Curve::Circle(c) = curve {
+        let s = c.sense().sign();
+        let arc = Seg2::Arc {
+            centre: Point2::new(0.0, 0.0),
+            radius: c.radius().mm(),
+            start: s * lo,
+            sweep: s * (hi - lo),
+        };
+        return project_arcs(c.frame(), target, &[arc], max_coord);
+    }
+    if !(tol.is_finite() && tol > 0.0) || matches!(curve, Curve::Line(_)) {
+        return Ok(None);
+    }
+    let samples: Vec<Point3> = (0..=16)
+        .map(|i| curve.point(lo + (hi - lo) * f64::from(i) / 16.0))
+        .collect();
+    let Some(source) = circle_plane(&samples) else {
+        return Ok(None);
+    };
+    let Some(l) = local_form(curve, extent, &source) else {
+        return Ok(None);
+    };
+    if !is_rational(&l) {
+        return Ok(None);
+    }
+    let ends = (
+        local2(&source, curve.point(lo)),
+        local2(&source, curve.point(hi)),
+    );
+    let radius = Vec2::new(ends.0.x, ends.0.y).length();
+    match support_arc(&l, Point2::new(0.0, 0.0), radius, ends, tol) {
+        Some(arc) => project_arcs(&source, target, &[arc], max_coord),
+        None => Ok(None),
+    }
+}
+
+/// A boundary of a cylinder (frame `support`, its z the axis, and `radius`) projected along
+/// its axis onto `target`: the arc of the support's own circle that `curve` over `extent`
+/// runs, when its axis is parallel to the target's normal ([`PARALLEL`]) and the image of its
+/// exact form is proved within `tol` of that circle with its sweep ([`support_arc`]); its ends are moved onto the circle (each within `tol` of where it was). A
+/// whole turn is one arc. `None` for a line, a tilted axis, or a curve not proved on the
+/// circle. The circle comes from the support, never a fit. The pin's
+/// `spline_projection::cylinder_projection` (its `prism::read::circular_boundary`).
+#[must_use]
+pub fn cylinder_projection(
+    curve: &Curve,
+    extent: Extent1d,
+    (support, radius): (&Frame, f64),
+    target: &Frame,
+    tol: f64,
+) -> Option<Vec<Seg2>> {
+    if !(tol.is_finite() && tol > 0.0 && radius.is_finite() && radius > tol)
+        || matches!(curve, Curve::Line(_))
+    {
+        return None;
+    }
+    let tilt = Vec3::from(support.z()).cross(target.z().into()).length();
+    if !(tilt.is_finite() && tilt <= PARALLEL) {
+        return None;
+    }
+    let centre = local2(target, support.origin());
+    let l = flattened(&local_form(curve, extent, target)?)?;
+    let onto = |p: Point2| {
+        let d = p - centre;
+        let length = d.length();
+        let q = centre + d * (radius / length);
+        (length.is_finite() && length > tol && q.distance(p) <= tol).then_some(q)
+    };
+    let a = onto(local2(target, curve.point(extent.min())))?;
+    let b = onto(local2(target, curve.point(extent.max())))?;
+    support_arc(&l, centre, radius, (a, b), tol).map(|arc| vec![arc])
+}
+
+/// `curve` over `extent` projected onto `target` as sketch geometry: a whole ellipse as its
+/// image ([`project_full_ellipse`]); else its exact reading ([`read_in_plane`]), a free-form
+/// one first offered the circle certificate ([`circle_edge`]); else classified
+/// ([`classify_pieces`] within `limit` and `max_coord`). `Ok(None)` when it is not read. The
+/// pin's ops `spline_projection::projected_edge` and `projected_part` over a curve.
+///
+/// # Errors
+///
+/// As [`project_full_ellipse`], [`circle_edge`] and [`classify_pieces`].
+pub fn project_edge_curve(
+    curve: &Curve,
+    extent: Extent1d,
+    target: &Frame,
+    tol: f64,
+    limit: usize,
+    max_coord: f64,
+) -> Result<Option<Vec<SketchImage>>, SketchProjectionError> {
+    if let Curve::Ellipse(e) = curve
+        && let Some(image) = project_full_ellipse(e, extent, target, max_coord)?
+    {
+        return Ok(Some(vec![image]));
+    }
+    let Some(pieces) = read_in_plane(curve, extent, target, tol) else {
+        return Ok(None);
+    };
+    let free_form = pieces.iter().any(|p| {
+        matches!(
+            p,
+            SketchPiece::Spline(_) | SketchPiece::Seg(Seg2::Cubic { .. } | Seg2::Bezier(_))
+        )
+    });
+    if free_form && let Some(images) = circle_edge(curve, extent, target, tol, max_coord)? {
+        return Ok(Some(images));
+    }
+    classify_pieces(target, &pieces, limit, max_coord).map(Some)
 }

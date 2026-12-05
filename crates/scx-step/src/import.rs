@@ -344,6 +344,25 @@ pub enum Note {
         /// Whether every span came within the aim.
         proved: bool,
     },
+    /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
+    /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
+    /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed
+    /// spline so written is the whole curve.
+    EndsJoined {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Its two `VERTEX_POINT`s, as the file lists them.
+        vertices: [u64; 2],
+    },
+    /// The edge's certified length is no more than the document's zone: it is no edge at the
+    /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
+    /// no loop uses it. A document whose resolution is as fine as the file's keeps it.
+    EdgeCollapsed {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Its two `VERTEX_POINT`s, as the file lists them.
+        vertices: [u64; 2],
+    },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
     PastRatio {

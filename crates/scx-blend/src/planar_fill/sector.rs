@@ -98,13 +98,16 @@ pub(crate) struct SectorRows {
 impl SectorRows {
     /// The rows of `patches`, their curvatures `curvatures` and singular directions `kernel`
     /// (in `[0, pi)`, `None` where none is forced), over the unknowns
-    /// `y = particular + sum_f t_f directions[f]` (the pin's `sector_rows`).
+    /// `y = particular + sum_f t_f directions[f]` (the pin's `sector_rows`), each held
+    /// `factor` times `1e-12` of its patch's scale inside (the curved fill's `Strict` factor;
+    /// 1 between planes).
     pub(crate) fn new(
         patches: &[AffinePatch],
         curvatures: &[Curvatures],
         kernel: &[Option<f64>],
         particular: &[f64],
         directions: &[Vec<f64>],
+        factor: f64,
     ) -> Result<Self, FillError> {
         let free = directions.len();
         let mut rows = Self {
@@ -115,12 +118,12 @@ impl SectorRows {
         };
         for ((patch, curv), &kernel) in patches.iter().zip(curvatures).zip(kernel) {
             let pieces = pieces(patch, &curv.fundamentals, kernel, particular, directions)?;
-            rows.add(pieces, curv.side)?;
+            rows.add(pieces, curv.side, factor)?;
         }
         Ok(rows)
     }
 
-    fn add(&mut self, pieces: Pieces, side: f64) -> Result<(), FillError> {
+    fn add(&mut self, pieces: Pieces, side: f64, factor: f64) -> Result<(), FillError> {
         let Pieces {
             theta,
             scale,
@@ -154,7 +157,7 @@ impl SectorRows {
             weights,
             side,
             scale,
-            inside: INSIDE * scale,
+            inside: INSIDE * factor * scale,
             at_particular,
             per_free,
         });

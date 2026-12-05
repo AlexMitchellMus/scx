@@ -637,6 +637,24 @@ scx's shells alone: concave in 167.9G, out 181.3G; convex in 361.5G, out 336.0G.
 
 **Follow-up:** PF1116, deferred until after parity.
 
+### Sheets offset across a smooth pole (PF1107, 2026-12-05)
+
+scx `area-offset-gaps-8` against solidcore 08ddd4cd09, user-mode instructions on one pinned core: solidcore's `tight_corner_face_offsets_in_both_directions` (release), scx's test of the same name (test profile, opt 2). Main refused these offsets (`NeedsEdgeCurves`), so it has no figure for the built case; it paid the offset's net (`offset_surfaces`) before refusing.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| tight-corner patch copied at 0 and offset by -0.5 and 0.5, on both parts, checked and measured | 49.9G | 634.0G | 12.7 |
+
+scx's `offset_sheets` alone, each of the four offsets: 52.5G, of which the offset's certified net 29.4 to 30.2G (as main) and the three edge fits, the written loops and the stitch about 22.5G. The four together are 210G; the remaining 424G is the test reading the sheets back (check and area on the procedural offsets; the profile's top is the offset's series evaluation, `Ser<f64, 7>`, and memory moves, not attributed further).
+
+**Where the time goes.** Each edge fit is 16 spans and about 19.2k certified evaluations of the offset in box jets; the net is PF1116's.
+
+**Tried.** Nothing beyond the measurement (research 88, "offset-gaps port slice 8 as built").
+
+**Ideas left** (estimates). The fit's first grid from the source edge's own knots and the offset's net spans rather than halving from one span; reading the sheets back from the fitted net with its bound instead of the definition.
+
+**Follow-up:** PF1116 (the same surfaces), deferred until after parity.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -1024,6 +1042,32 @@ The scx tests also build the bead that fits; the pin's refuse it. So the hole an
 
 **Follow-up:** a post-parity speed row, to be filed by the coordinator.
 
+### A line solved again against a face it was just solved against (certified-line-memo, area-surface slice 23, 2026-12-05)
+
+The pin keeps, per thread, the enclosure middles of the last eight NURBS nets its certified line solves enclosed (`certified_line::shared_memo`, `NetMemo`, `LineNet::partials`), keyed by every word of the net. The next line an operation solves against the same face takes the middles the last solve computed. The answers are the same bit for bit; only the work differs. scx's `scx_surface::nurbs_hits::intersect` encloses each box afresh, so an operation that shoots many lines at one face (picking, point-in-body, a ray per vertex) does that enclosure work again for each line.
+
+Not measured: no corpus case has been split into line solves on one face. The memo was set by the pin's own profile, so the work saved there is likely real for many lines on one face. No scx kernel crate keeps a thread-local cache, so the likely scx form is a memo the caller holds over one face's lines; that is a design choice for the speed row.
+
+**Follow-up:** post-parity (coordinator 12-05). Ledger keys `certified_line::shared_memo`, `<NetMemo as Clone>::clone` and `LineNet::partials` stay not-ported until then.
+
+### b27 partial roll-over march certification (blend-exec4 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (blend-exec4 port slice 1, PF1087 b), **deferred, measured.** The b27 partial roll-over now builds
+at the pin's volumes for all nine radii, at 1.7x to 3.3x the pin's op cost (r 1.5: 12.7G vs 7.3G; r 1.94: 17.5G vs
+5.4G). About half of scx's cost is the march's net-series certification (system_series/feet_series); clamping the
+march to the spine's own limits already took about 35% off. These radii were refused before, so no built case got
+slower. Post-parity: PF1134.
+
+### Auto sweeps two-net joins (blend-corners5 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (blend-corners5 port slice 1), **deferred, measured.** Swept turns are now built where a net round
+meets a wall extruded along the side edge. If the default (`Auto`) also swept a join between two such walls, the window
+rim's joins (blend_replay `a_window_rim_of_two_cubics_rounds_through_its_near_tangent_joins`) would cost 7.7x
+(d 0.02 to 0.2: 4.4G to 33.9G) and 2.3x (d 0: 88.8G to 206.9G). They would still build within the case's 1e-6 volume.
+Nearly all of the extra cost is the net-series certification (`scx_surface::blend::net::ser`, `system_series`,
+`de_boor`) of the two long nets. So `Auto` still mitres a turn of two net rounds, and only an asked `Swept` sweeps
+it. Post-parity: make the two-net swept turn cheap, then let `Auto` sweep it. No row yet.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -1155,3 +1199,9 @@ the sections once and solves every control column against it. scx's `scx_nurbs_s
 calls `scx_nurbs::fit::interpolate_on` for each column, which forms and solves the same matrix again. A loft has few
 sections, so the matrix is small, and no case is known to be slow for this reason. The cheap fix is to factor once
 per skin and reuse the factor, as the pin does. Post-parity; no row yet.
+
+Found on 2026-12-05 (tess port slice 7), **deferred, not measured.** A size field's seeds are not laid at once. The
+pin's `mesh_seeds` spaces a curved face's seed rows across (v) by the field and seeds a planar face from it; scx seeds
+from the spec and lets the refinement rounds (up to 32 a face) meet a field that asks for much less. No caller of
+`scx_tess::SizeField` exists outside scx-tess's own tests, in scx or in the pin's users, so no case is slower today.
+Post-parity: PF565.

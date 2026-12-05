@@ -1957,7 +1957,7 @@ fn run<R: Reach>(
                 joints: Vec::new(),
                 closes: [None, None],
                 past: [false; 2],
-                sampled: None,
+                sampled: m.sampled,
                 lims: m.lims,
                 tol,
                 swapped: [None; 2],
@@ -2011,20 +2011,24 @@ fn run<R: Reach>(
     // and the steps shrink before a knot shows the fold. Should the second march fail, the
     // first one's error stands.
     let ring = beside.iter().all(|b| *b == Some(e));
+    let marched_from =
+        |tracer: &Tracer<'_>, from: f64, first: Station, lims: [f64; 2], budget: &mut Budget| {
+            march_run::<R>(
+                tracer,
+                &reading,
+                from,
+                first,
+                seeds,
+                [lims, [reach, 0.0]],
+                joins,
+                size,
+                section,
+                budget,
+                stop,
+            )
+        };
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
-        march_run::<R>(
-            tracer,
-            &reading,
-            tm,
-            first,
-            seeds,
-            [lims, [reach, 0.0]],
-            joins,
-            size,
-            section,
-            budget,
-            stop,
-        )
+        marched_from(tracer, tm, first, lims, budget)
     };
     let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
         first_station(
@@ -2032,37 +2036,68 @@ fn run<R: Reach>(
         )
     };
     // the run on the centre curve's spine; `None` where no such spine is built. Started on it
-    // (`over`), a foot of its centres off its face across a smooth seam is the partial
-    // roll-over, refused before the march ([`rolls_over`])
-    let on_centre =
-        |lims: [f64; 2], over: bool, budget: &mut Budget| -> Option<Result<R::Out, TraceError>> {
-            let centres = centre_spine(
-                curve,
-                [ta, tb],
-                ring,
-                tracer.blend.supports(),
-                reading.uv,
-                at.offsets,
-                e,
-                budget,
-                stop,
-            )
-            .ok()?;
-            let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
-            let on = Tracer { blend, ..tracer };
-            let first = match first_at(&on, budget) {
-                Ok(first) => first,
+    // (`lims` none, row `PF1087`), the spine is the centre curve marched on past each open end
+    // by the reach, and the run goes as far as it does
+    let past = [start_join, end_join].map(|j| if j.is_some() { 0.0 } else { reach });
+    let on_centre = |lims: Option<[f64; 2]>,
+                     from: Option<(f64, [Point2; 2])>,
+                     budget: &mut Budget|
+     -> Option<Result<R::Out, TraceError>> {
+        let centres = centre_spine(
+            curve,
+            [ta, tb],
+            ring,
+            tracer.blend.supports(),
+            reading.uv,
+            at.offsets,
+            lims.is_none().then_some(past),
+            e,
+            budget,
+            stop,
+        )
+        .ok()?;
+        let lims = lims.unwrap_or(centres.lims);
+        let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
+        let on = Tracer { blend, ..tracer };
+        // the middle station on the spine with a foot off its face: from an end's section
+        // instead, where there is one (as below)
+        let from = match from {
+            None => match first_at(&on, budget) {
+                Ok(first) => match rolls_across(&on, &reading, &first, reach, budget, stop) {
+                    Ok(false) => return Some(marched_from(&on, tm, first, lims, budget)),
+                    Ok(true) => {
+                        match end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)
+                        {
+                            Ok(Some(from)) => Some(from),
+                            Ok(None) => return Some(marched_from(&on, tm, first, lims, budget)),
+                            Err(err) => return Some(Err(err)),
+                        }
+                    }
+                    Err(err) => return Some(Err(err)),
+                },
                 Err(err) => return Some(Err(err)),
-            };
-            // the roll-over is told only on a spine whose first station is proved
-            if over {
-                match rolls_over(&tracer, reading.faces, &centres.feet, budget, stop) {
-                    Ok(None) => {}
-                    Ok(Some(refused)) | Err(refused) => return Some(Err(refused)),
+            },
+            from => from,
+        };
+        // from an end's section ([`end_on_faces`]), which is the spine's there: the spine
+        // starts at the centre in the edge's plane at that end
+        let (t, first) = match from {
+            Some((t, uv)) => {
+                if let Err(err) = budget.charge(1) {
+                    return Some(Err(err.into()));
+                }
+                match on.blend.station_from(t, uv) {
+                    Ok(first) => (t, first),
+                    Err(cause) => return Some(Err(TraceError::Station { edge: e, cause })),
                 }
             }
-            Some(marched(&on, first, lims, budget))
+            None => match first_at(&on, budget) {
+                Ok(first) => (tm, first),
+                Err(err) => return Some(Err(err)),
+            },
         };
+        Some(marched_from(&on, t, first, lims, budget))
+    };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
     // planes nearer its ends, as on fuzz body b27's edge 28 below the past-an-end cutoff),
@@ -2073,12 +2108,27 @@ fn run<R: Reach>(
     // the link's ends: past them the spine is its fit's continuation, not the centre curve,
     // and its planes may fold before a knot shows it (b27's r 1.9 crept to [`MAX_SPANS`] past
     // both ends, 37 s), where the pin runs its extension on the centre curve itself.
-    let centre_lims = [lims[0].max(ta), lims[1].min(tb)];
     let centre_start = first.is_none() && !centred && !R::SOLVED && R::first_on().is_none();
     let traced = match first_at(&tracer, budget) {
+        // the middle's foot is off its face while an end's section has both feet on
+        // theirs: the ball rolls across within the link, and the pin traces the centre
+        // curve from that end (`c3_trace_start`) and swaps the support where a rail
+        // crosses a smooth seam (the roll-on pieces); where no centre spine is built the
+        // link is off its face from the start, as before
+        Ok(at_first)
+            if centre_start
+                && rolls_across(&tracer, &reading, &at_first, reach, budget, stop)?
+                && let Some(from) =
+                    end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)? =>
+        {
+            match on_centre(None, Some(from), budget) {
+                Some(r) => r,
+                None => marched(&tracer, at_first, lims, budget),
+            }
+        }
         Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
             Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
-                match on_centre(lims, false, budget) {
+                match on_centre(Some(lims), None, budget) {
                     Some(r) => r.map_err(|_| first),
                     None => return Err(first),
                 }
@@ -2086,7 +2136,7 @@ fn run<R: Reach>(
             r => r,
         },
         Err(none @ TraceError::Station { .. }) if centre_start => {
-            on_centre(centre_lims, true, budget).unwrap_or(Err(none))
+            on_centre(None, None, budget).unwrap_or(Err(none))
         }
         Err(err) => Err(err),
     };
@@ -2170,6 +2220,109 @@ fn first_station(
     }
 }
 
+/// The first face of `reading` whose foot at `first` is off it: farther than `reach` from
+/// the edge's point, or outside the face. `None` where both feet are on their faces.
+fn feet_off(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    first: &Station,
+    reach: f64,
+) -> Result<Option<FaceId>, TraceError> {
+    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
+        if !((*foot - reading.p).length() <= reach) {
+            return Ok(Some(face));
+        }
+        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
+        if tracer.point_side(k, uv)? == UvSide::Outside {
+            return Ok(Some(face));
+        }
+    }
+    Ok(None)
+}
+
+/// Row `PF1087`: whether a foot of `first` is off its face ([`feet_off`]) across a smooth
+/// seam of that face, the face's edge nearest the foot meeting the face beyond tangentially:
+/// the ball rolls over that seam onto the face beyond part way along the link, the pin's
+/// tangent hit (`Recovery::segments`), which the roll-on pieces build where the run crosses
+/// it. A foot off across a sharp edge is the overflow's, as before.
+fn rolls_across(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    first: &Station,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(face) = feet_off(tracer, reading, first, reach)? else {
+        return Ok(false);
+    };
+    let k = usize::from(reading.faces.first() != Some(&face));
+    let (Some(&foot), Some(&other), Some(f)) = (
+        first.feet().get(k),
+        reading.faces.get(1 - k),
+        tracer.body.face(face),
+    ) else {
+        return Ok(false);
+    };
+    let mut nearest: Option<(f64, EdgeId)> = None;
+    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+        let x = u.record().edge;
+        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+            tracer.body.edge(x).map(scx_brep::Edge::shape)
+        else {
+            continue;
+        };
+        budget.charge(1)?;
+        let domain = Extent1d::new(interval.min(), interval.max());
+        let d = match curve.invert_within(foot, domain.as_ref(), budget, stop) {
+            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f.distance,
+            Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => continue,
+        };
+        if nearest.is_none_or(|(n, _)| d < n) {
+            nearest = Some((d, x));
+        }
+    }
+    let Some((_, seam)) = nearest else {
+        return Ok(false);
+    };
+    let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;
+    Ok(smooth.iter().any(|(e, _)| *e == seam))
+}
+
+/// Row `PF1087`: the first open end of `[ta, tb]` (not a join) whose section in the edge's
+/// own plane there, solved from the edge's own point there, has both feet on their faces, with those feet: where
+/// the trace starts on the centre curve, as the pin traces it from its first section
+/// (`c3_trace_start`). `None` where neither end has one.
+fn end_on_faces(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    ends: [f64; 2],
+    joins: [Option<VertexId>; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, [Point2; 2])>, TraceError> {
+    for (t, join) in ends.into_iter().zip(joins) {
+        if join.is_some() {
+            continue;
+        }
+        let here = read(tracer.body, tracer.edge, t, budget, stop)?;
+        if here.faces != reading.faces {
+            continue;
+        }
+        budget.charge(1)?;
+        let Ok(station) = tracer.blend.station_from(t, here.uv) else {
+            continue;
+        };
+        if feet_off(tracer, &here, &station, reach)?.is_none() {
+            return Ok(Some((t, station.uv())));
+        }
+    }
+    Ok(None)
+}
+
 /// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
 /// joins), its first feet within `reach` of the edge, and the run it traces from the first
 /// station `first` ([`first_station`]); `seeds` stand for a rail with no traced curve.
@@ -2226,15 +2379,8 @@ fn march_run<R: Reach>(
     if let Some(out) = R::solved(reading.faces, first) {
         return Ok(out);
     }
-    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
-        if !((*foot - reading.p).length() <= reach) {
-            return Err(TraceError::StartsOutside { edge: e, face });
-        }
-        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
-        match tracer.point_side(k, uv)? {
-            UvSide::Inside | UvSide::Near => {}
-            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
-        }
+    if let Some(face) = feet_off(tracer, reading, &first, reach)? {
+        return Err(TraceError::StartsOutside { edge: e, face });
     }
     // the first station is on both faces: a trace that asks no more ends here (row `PF987`)
     if let Some(out) = R::first_on() {
@@ -2572,14 +2718,24 @@ fn centre_spine(
     supports: &[Support; 2],
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
+    past: Option<[f64; 2]>,
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Centres, TraceError> {
     let refuse = |t: f64| TraceError::Folds { edge: e, t };
     if !ring {
-        return open_centre_spine(curve, [ta, tb], supports, uv_seed, offsets, budget, stop)
-            .ok_or_else(|| refuse(ta));
+        return open_centre_spine(
+            curve,
+            [ta, tb],
+            supports,
+            uv_seed,
+            offsets,
+            past,
+            budget,
+            stop,
+        )
+        .ok_or_else(|| refuse(ta));
     }
     let period = tb - ta;
     let mid = curve.jet::<1>(ta, Approach::Above);
@@ -2599,7 +2755,6 @@ fn centre_spine(
     }
     // one lap: (arc length, centre, unit tangent)
     let mut lap = vec![(0.0, x0, tan)];
-    let mut feet = vec![uv];
     let mut x = x0;
     let mut s = 0.0;
     let most = 4 * CENTRE_STEPS as usize;
@@ -2613,7 +2768,6 @@ fn centre_spine(
         s += (y - x).length();
         x = y;
         tan = t1;
-        feet.push(uv);
         let back = x0 - x;
         if lap.len() > 8 && back.dot(tan) > 0.0 && back.length() <= 1.5 * h {
             s += back.length();
@@ -2656,82 +2810,38 @@ fn centre_spine(
     .map_err(|_| refuse(ta))?;
     Ok(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
-        feet,
+        lims: [ta, tb],
     })
 }
 
-/// Row `PF1087` (b), decided before the march: the round on the centre curve whose ball rolls
-/// over a smooth seam of a face part way along the link. Where a foot of one of the spine's
-/// centres `feet` (in the order marched) lies outside its face, the face's smooth seam nearest
-/// that foot is the one the rail crosses, and the round past it rolls on onto the face beyond,
-/// the pin's partial roll-over (`fillet_solver` p5 `ProcessRollOver`, `Recovery::segments`:
-/// the run split at the crossing and traced on with the face beyond as its support). That
-/// split is not built: [`TraceError::RollOn`] names the edge, the seam and the face beyond.
-/// `None` where every foot is on (or near) its face, or a foot off its face has no smooth
-/// seam to cross: the march decides those as before.
-fn rolls_over(
-    tracer: &Tracer<'_>,
-    faces: [FaceId; 2],
-    feet: &[[Point2; 2]],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<TraceError>, TraceError> {
-    for uv in feet {
-        for (k, (&face, &at)) in faces.iter().zip(uv).enumerate() {
-            if tracer.point_side(k, at)? != UvSide::Outside {
-                continue;
-            }
-            let foot = tracer.face(k)?.surface().point(at);
-            let other = faces.get(1 - k).copied().unwrap_or(face);
-            let mut nearest: Option<(f64, EdgeId, FaceId)> = None;
-            for (seam, beyond) in neighbour::smooth_neighbours(tracer, face, other, budget, stop)? {
-                let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
-                    tracer.body.edge(seam).map(scx_brep::Edge::shape)
-                else {
-                    continue;
-                };
-                budget.charge(1)?;
-                let domain = Extent1d::new(interval.min(), interval.max());
-                let d = match curve.invert_within(foot, domain.as_ref(), budget, stop) {
-                    Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f.distance,
-                    Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-                    Err(CurveError::Stopped) => return Err(TraceError::Stopped),
-                    Err(_) => continue,
-                };
-                if nearest.is_none_or(|(n, _, _)| d < n) {
-                    nearest = Some((d, seam, beyond));
-                }
-            }
-            return Ok(nearest.map(|(_, boundary, face)| TraceError::RollOn {
-                edge: tracer.edge,
-                boundary,
-                face,
-            }));
-        }
-    }
-    Ok(None)
-}
-
-/// A spine through the ball's centres ([`centre_spine`]) and the feet, on the two supports,
-/// of every centre it was marched through, in its order.
+/// A spine through the ball's centres ([`centre_spine`]).
 struct Centres {
     spine: Curve,
-    feet: Vec<[Point2; 2]>,
+    /// How far, in its parameter, the spine is the centre curve: past the edge's ends where
+    /// it was marched on past them ([`open_centre_spine`]), else the edge's ends.
+    lims: [f64; 2],
 }
 
 /// [`centre_spine`] of an open link: the centres from the edge's normal plane at `ta` to
-/// the one at `tb`, by arc length over `[ta, tb]`, leaving and reaching them square to the
-/// edge's own planes there. The march stops at
-/// the step that would pass the end plane, and the end's centre is found in that plane from
-/// the last centre (or is the last centre, within a step of the plane, where the supports
-/// turn tangent at the end). `None` where a centre is not found or the march does not reach
-/// the end.
+/// the one at `tb`, by arc length over `[ta, tb]`. The march stops at the step that would
+/// pass the end plane, and the end's centre is found in that plane from the last centre (or
+/// is the last centre, within a step of the plane, where the supports turn tangent at the
+/// end). Without `past` it leaves and reaches those centres square to the edge's own planes
+/// there. With `past` (a run started on the centre curve, row `PF1087`) the centre curve is
+/// marched on past each end by up to that end's arc length, at the same rate, and the spine
+/// leaves and reaches its first and last centres along the centre curve's own tangents: the
+/// pin runs the trace's extension past an end on the centre curve itself, where the rails
+/// cross the End's plane. An extension stops at a centre not found, and short of meeting the
+/// other end's (a centre curve that closes). `None` where a centre between the ends is not
+/// found or the march does not reach the end.
+#[allow(clippy::too_many_arguments)]
 fn open_centre_spine(
     curve: &Curve,
     [ta, tb]: [f64; 2],
     supports: &[Support; 2],
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
+    past: Option<[f64; 2]>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Centres> {
@@ -2761,8 +2871,8 @@ fn open_centre_spine(
     if tan.dot(start.d[0]) < 0.0 {
         tan = -tan;
     }
+    let (uv0, tan0) = (uv, tan);
     let mut path = vec![(0.0, x0, tan)];
-    let mut feet = vec![uv];
     let (mut x, mut s) = (x0, 0.0);
     let most = 4 * CENTRE_STEPS as usize;
     loop {
@@ -2777,7 +2887,6 @@ fn open_centre_spine(
                 let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
                 s += (y - x).length();
                 path.push((s, y, t1));
-                feet.push(uv);
             } else {
                 let off = (x - end.point).dot(end.d[0]) / end.d[0].length();
                 if !(off.abs() <= h) || path.len() < 2 {
@@ -2794,7 +2903,6 @@ fn open_centre_spine(
         x = y;
         tan = t1;
         path.push((s, x, tan));
-        feet.push(uv);
         if path.len() > most {
             return None;
         }
@@ -2812,12 +2920,68 @@ fn open_centre_spine(
         return None;
     }
     let rate = s / span;
+    let unit = |d: Vec3| d * (1.0 / d.length());
+    // its end planes are the edge's own there, so the link's end sections are the ones its
+    // neighbours and caps meet; run on past the ends, its tangents are the centre curve's
+    let (mut d_lo, mut d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
+    let mut lims = [ta, tb];
+    if let Some([back, on]) = past {
+        // on past `tb` and back past `ta` a step at a time each, by turns, each to its own
+        // length, both stopping where they come within a step and a half of each other (a
+        // centre curve that closes: the gap between the ends is shared)
+        let mut fronts = [
+            (x0, -tan0, uv0, 0.0, back, true),
+            path.last().map(|&(_, x, t)| (x, t, uv, 0.0, on, true))?,
+        ];
+        let mut ahead = Vec::new();
+        let mut behind = Vec::new();
+        while fronts.iter().any(|f| f.5) {
+            for k in 0..2 {
+                let other = fronts.get(1 - k)?.0;
+                let f = fronts.get_mut(k)?;
+                let (x, tan, uv, gone, most, live) = f;
+                if !*live {
+                    continue;
+                }
+                if *gone + h > *most {
+                    *live = false;
+                    continue;
+                }
+                let pred = *x + *tan * h;
+                let Some((y, t1)) =
+                    centre_on(supports, uv, offsets, pred, pred, *tan, scale, budget, stop)
+                else {
+                    *live = false;
+                    continue;
+                };
+                let t1 = if t1.dot(*tan) < 0.0 { -t1 } else { t1 };
+                if (y - other).length() <= 1.5 * h {
+                    *live = false;
+                    if let Some(o) = fronts.get_mut(1 - k) {
+                        o.5 = false;
+                    }
+                    break;
+                }
+                *gone += (y - *x).length();
+                (*x, *tan) = (y, t1);
+                if k == 0 {
+                    behind.push((-*gone, y, -t1));
+                } else {
+                    ahead.push((s + *gone, y, t1));
+                }
+            }
+        }
+        behind.reverse();
+        behind.append(&mut path);
+        behind.append(&mut ahead);
+        path = behind;
+        let (first, last) = (path.first()?, path.last()?);
+        lims = [ta + first.0 / rate, ta + last.0 / rate];
+        d_lo = first.2 * rate;
+        d_hi = last.2 * rate;
+    }
     let ts: Vec<f64> = path.iter().map(|(si, _, _)| ta + si / rate).collect();
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
-    // its end planes are the edge's own there, so the link's end sections are the ones its
-    // neighbours and caps meet
-    let unit = |d: Vec3| d * (1.0 / d.length());
-    let (d_lo, d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
     let fit = scx_nurbs::fit::interpolate(
         &pts,
         &ts,
@@ -2834,7 +2998,7 @@ fn open_centre_spine(
     .ok()?;
     Some(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
-        feet,
+        lims,
     })
 }
 
@@ -2929,14 +3093,14 @@ fn worst(span: &RailSpan) -> f64 {
 /// Where a constant round's ball is wider than one of its faces by the face's definition,
 /// that face, the ball's radius and the face's radius, the lesser where both are (the pin's
 /// `ball_wider_than_a_face_along_the_edge`, `narrower_than_the_ball_by_definition` and
-/// `BlendQuadric::narrower_than_a_ball`): a sphere, or a torus by its tube, with the ball's
-/// centre (from the foot at `seeds`, along the normal on the support's side) past its centre
-/// or its tube's circle by more than the tolerance. Such a face curves toward the ball by one
-/// over its radius at every point, so no ball of that radius touches it without cutting into
-/// it, and one of a radius below the face's fits. `None` for any other face or size, for a
-/// ball on the outer side, and for one no wider than the face (as wide collapses its offset,
-/// judged elsewhere). The pin reads a surface of revolution that is a sphere or a torus too;
-/// here a procedural face is not judged.
+/// `BlendQuadric::narrower_than_a_ball`): a sphere, a cylinder, or a torus by its tube, or a
+/// revolution that is one by its definition ([`round_of`]), with the ball's centre (from the
+/// foot at `seeds`, along the normal on the support's side) past its centre, its axis or its
+/// tube's circle by more than the tolerance. Such a face curves toward the ball by one over
+/// its radius at every point, so no ball of that radius touches it without cutting into it,
+/// and one of a radius below the face's fits. `None` for any other face or size, for a ball
+/// on the outer side, and for one no wider than the face (as wide collapses its offset,
+/// judged elsewhere).
 fn wider_than_a_face(
     tracer: &Tracer<'_>,
     faces: [FaceId; 2],
@@ -2956,21 +3120,8 @@ fn wider_than_a_face(
         };
         let p = surface.point(uv);
         let off = n.as_vec() * (s.side().sign() * r);
-        // the face's centre (a sphere's, or the nearest point of a torus's tube circle) and
-        // its radius
-        let (centre, radius) = match surface {
-            Surface::Sphere(x) => (x.frame().origin(), x.radius().mm()),
-            Surface::Torus(x) => {
-                let f = x.frame();
-                let d = p - f.origin();
-                let flat = d - f.z().as_vec() * d.dot(f.z().as_vec());
-                let rho = flat.length();
-                if !(rho > 0.0) {
-                    continue;
-                }
-                (f.origin() + flat * (x.major().mm() / rho), x.minor().mm())
-            }
-            _ => continue,
+        let Some((centre, radius)) = round_of(surface, p, tracer.tol) else {
+            continue;
         };
         let to = centre - p;
         let gap = to.length();
@@ -2984,6 +3135,82 @@ fn wider_than_a_face(
         }
     }
     least
+}
+
+/// The centre nearest `p` and the radius of a face that curves by one over its radius across
+/// it at every point, read from its definition (the pin's `BlendQuadric` kinds `Sphere`,
+/// `Cylinder` and `Torus`, which `narrower_than_a_ball` judges): a sphere's centre, a
+/// cylinder's axis point nearest `p`, the point of a torus's tube circle nearest `p` with its
+/// tube radius. A procedural revolution is read as the one it is by its definition (the pin
+/// reads a surface of revolution through the recognisers of its net): a circle in a plane
+/// through the axis revolved is the sphere of its radius about its centre where that centre
+/// is on the axis, else the torus; a line along the axis revolved is the cylinder. Each test
+/// is to `tol`: the generator within `tol` of that circle or line over its range, so the
+/// revolution is within about `tol` of the quadric. `None` for any other surface, and for
+/// `p` on a cylinder's axis or a torus's.
+fn round_of(surface: &Surface, p: Point3, tol: f64) -> Option<(Point3, f64)> {
+    // the point of the circle about the line through `o` along the unit `z`, of radius
+    // `big`, nearest `p`
+    let on_circle = |o: Point3, z: Vec3, big: f64| {
+        let d = p - o;
+        let flat = d - z * d.dot(z);
+        let rho = flat.length();
+        (rho > 0.0).then(|| o + flat * (big / rho))
+    };
+    let on_axis = |o: Point3, z: Vec3| o + z * (p - o).dot(z);
+    match surface {
+        Surface::Sphere(x) => Some((x.frame().origin(), x.radius().mm())),
+        Surface::Cylinder(x) => {
+            let f = x.frame();
+            Some((on_axis(f.origin(), f.z().as_vec()), x.radius().mm()))
+        }
+        Surface::Torus(x) => {
+            let f = x.frame();
+            let at = on_circle(f.origin(), f.z().as_vec(), x.major().mm())?;
+            Some((at, x.minor().mm()))
+        }
+        Surface::Procedural(s) => {
+            let Definition::Revolution(rev) = s.definition() else {
+                return None;
+            };
+            let (o, z) = (rev.origin(), rev.axis().as_vec());
+            match rev.generator() {
+                scx_surface::Generator::Line { origin, direction } => {
+                    // along the axis over the range: a cylinder
+                    let across = direction.cross(z).length() * rev.range().length();
+                    let radial = origin - on_axis(o, z);
+                    let off = radial - z * radial.dot(z);
+                    let big = off.length();
+                    (across <= tol && big > tol).then(|| (on_axis(o, z), big))
+                }
+                scx_surface::Generator::Conic { origin: c, a, b } => {
+                    // a circle: square semi-diameters of one length
+                    let small = a.length();
+                    let normal = a.cross(b);
+                    let nl = normal.length();
+                    if !((a.length() - b.length()).abs() <= tol
+                        && a.dot(b).abs() <= tol * small
+                        && nl > 0.0)
+                    {
+                        return None;
+                    }
+                    // in a plane through the axis
+                    let n = normal * (1.0 / nl);
+                    if !(n.dot(z).abs() * small <= tol && (c - o).dot(n).abs() <= tol) {
+                        return None;
+                    }
+                    let centre = o + z * (c - o).dot(z);
+                    let big = (c - centre).length();
+                    if big <= tol {
+                        return Some((centre, small));
+                    }
+                    Some((on_circle(centre, z, big)?, small))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The largest principal curvature of `surface` at `uv` toward `to` (positive where the
@@ -4817,6 +5044,58 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
+    /// analytic kinds are ([`round_of`], the pin's `narrower_than_the_ball_by_definition`
+    /// over a surface of revolution); a tilted circle or a slanted line is no such face.
+    #[test]
+    fn a_revolution_is_read_as_its_sphere_torus_or_cylinder() {
+        use scx_curve::{Circle, Line};
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::{Procedural, Revolution};
+        let tol = 1e-7;
+        let rev = |g: Curve, range: Extent1d| {
+            let r = Revolution::new(&g, range, Point3::ORIGIN, Vec3::Z).unwrap();
+            Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+        };
+        let circle = |o: Point3, r: f64, normal: Vec3| {
+            let f = Frame::new(o, normal, Vec3::Z.cross(normal)).unwrap();
+            Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let half =
+            Extent1d::new(-0.5 * core::f64::consts::PI, 0.5 * core::f64::consts::PI).unwrap();
+        let p = Point3::new(1.0, 2.0, 0.5);
+        let near = |a: Point3, b: Point3| (a - b).length() <= 1e-12;
+        // a circle about a point on the axis: the sphere
+        let s = rev(circle(Point3::new(0.0, 0.0, 1.0), 2.0, -Vec3::Y), half);
+        let (c, r) = round_of(&s, p, tol).unwrap();
+        assert!(
+            near(c, Point3::new(0.0, 0.0, 1.0)) && (r - 2.0).abs() <= 1e-12,
+            "{c:?} {r}"
+        );
+        // off the axis: the torus, its tube circle's point nearest p
+        let t = rev(circle(Point3::new(5.0, 0.0, 0.0), 1.5, -Vec3::Y), half);
+        let (c, r) = round_of(&t, p, tol).unwrap();
+        let k = 5.0 / 5.0_f64.sqrt();
+        let want = Point3::new(k, 2.0 * k, 0.0);
+        assert!(near(c, want) && (r - 1.5).abs() <= 1e-12, "{c:?} {r}");
+        // a circle tilted out of the axis's plane is not a torus
+        let tilted = Vec3::new(0.1, -1.0, 0.0);
+        let u = rev(circle(Point3::new(5.0, 0.0, 0.0), 1.5, tilted), half);
+        assert!(round_of(&u, p, tol).is_none());
+        // a line along the axis: the cylinder, its axis point nearest p
+        let along = Curve::Line(Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::Z).unwrap());
+        let cy = rev(along, Extent1d::new(0.0, 4.0).unwrap());
+        let (c, r) = round_of(&cy, p, tol).unwrap();
+        assert!(
+            near(c, Point3::new(0.0, 0.0, 0.5)) && (r - 3.0).abs() <= 1e-12,
+            "{c:?} {r}"
+        );
+        // a slanted line is a cone, not judged
+        let slant =
+            Curve::Line(Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::new(0.2, 0.0, 1.0)).unwrap());
+        assert!(round_of(&rev(slant, Extent1d::new(0.0, 4.0).unwrap()), p, tol).is_none());
+    }
 
     /// The rim of a cylinder whose side is its NURBS image over one turn crosses the side's
     /// seam edge, which [`seam_of_edge`] names with the side; the rim of the analytic

@@ -538,7 +538,7 @@ fn placement(p: &Placement) -> Option<Affine> {
 /// mirrored operator stays one), each scaled: `scale` (1 when absent), `scale2` and `scale3`
 /// (`scale` when absent). `None` for a direction with no length, a scale of zero or not
 /// finite.
-fn operator(o: &Operator) -> Option<Affine> {
+pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     let z = o
         .axis3
         .map_or(Some(Vec3::Z), |a| Some(*vec(a).normalized()?))?;

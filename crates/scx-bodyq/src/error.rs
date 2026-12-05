@@ -193,6 +193,10 @@ pub enum BodyqUnsupported {
     /// A probe's answer ([`Met::Unread`](crate::Met::Unread)) could not be read by the caller
     /// that made it (BW11).
     Probe,
+    /// A probe curve whose nearest point search fails
+    /// ([`curve_contact`](crate::curve_contact)): a NURBS curve with a weight that is not
+    /// positive.
+    ProbeCurve,
     /// No side of `face` could be read where `other` meets it (BQ2): the crossing is too
     /// shallow at every sample, the surfaces agree to second order across the curve or
     /// round the touch point, or neither has a normal there. The caller falls back to
@@ -347,6 +351,7 @@ impl BodyqError {
             Self::Unsupported(BodyqUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BodyqUnsupported::NoClearSide { .. }) => "no_clear_side",
             Self::Unsupported(BodyqUnsupported::Probe) => "probe",
+            Self::Unsupported(BodyqUnsupported::ProbeCurve) => "probe_curve",
             Self::Unsupported(BodyqUnsupported::NeedsFitter { .. }) => "needs_fitter",
             Self::Unsupported(BodyqUnsupported::Fitter { .. }) => "fitter",
             Self::Defect(BodyqDefect::Moved) => "moved",
@@ -491,6 +496,9 @@ impl fmt::Display for BodyqError {
             }
             Self::Unsupported(BodyqUnsupported::Probe) => {
                 f.write_str("what a probe met of the body was not read")
+            }
+            Self::Unsupported(BodyqUnsupported::ProbeCurve) => {
+                f.write_str("the probe curve's nearest points are not searched")
             }
             Self::Defect(BodyqDefect::Moved) => {
                 f.write_str("the body could not be moved into the seat's frame")

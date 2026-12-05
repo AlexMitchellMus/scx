@@ -1983,3 +1983,55 @@ fn a_small_hole_is_traced_on_a_long_thin_ring() {
         }
     }
 }
+
+/// The plane `x = 17` through a torus at its major radius 7 (minor 3, centred at
+/// `(10, 0, 7)`, axis `z`): the spiric section meets the top circle at `(17, 0, 10)` with
+/// contact of order 4 (`z = 10 - y^4 / 1176`), and in the torus's parameters touches the
+/// knot line of the top circle at a knot, a corner of four net pieces (row `PF1131`). The
+/// surfaces cross there; across the top the section is one branch, through that point, on
+/// both surfaces within its bound, whichever way the extent lies about the corner.
+#[test]
+fn a_plane_through_a_torus_at_its_major_radius_is_traced_across_the_top() {
+    let tf = Frame::new(Point3::new(10.0, 0.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+    let t = Surface::Torus(Torus::new(tf, mm(7.0), mm(3.0), Sense::Forward).unwrap());
+    let pf = Frame::new(Point3::new(17.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let pl = Surface::Plane(Plane::new(pf));
+    let pe = Extent2d::from_bounds(-6.0, 0.0, 6.0, 15.0).unwrap();
+    let top = Point3::new(17.0, 0.0, 10.0);
+    assert!((t.point(Point2::new(0.0, 0.25)) - top).length() < 1e-12);
+    let res = Resolution::new(mm(1e-6)).unwrap();
+    for (u1, v1) in [(0.2, 0.25), (0.21, 0.25), (0.2, 0.26)] {
+        let te = Extent2d::from_bounds(-0.2, 0.0, u1, v1 + 0.25).unwrap();
+        let (mut b, stop) = (Budget::unlimited(), Stop::new());
+        let r = intersect(
+            &pl,
+            &pe,
+            &t,
+            &te,
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut b,
+            &stop,
+        );
+        let traced = r.unwrap_or_else(|e| panic!("{u1} {v1}: {e:?}"));
+        let [branch] = traced.branches.as_slice() else {
+            panic!("{u1} {v1}: {} branches", traced.branches.len());
+        };
+        let bound = branch.certificate.curve.to_surfaces().mm();
+        assert!(bound <= res.approx().mm(), "{bound}");
+        let d = branch.curve.domain();
+        let (lo, hi) = (d.min(), d.max());
+        let mut nearest = f64::INFINITY;
+        for k in 0..=400_u32 {
+            let s = lo + (hi - lo) * f64::from(k) / 400.0;
+            let p = p3(branch.curve.point(s, Approach::Above).unwrap());
+            nearest = nearest.min((p - top).length());
+            assert!((p.x - 17.0).abs() <= bound, "{p:?}");
+            let q = p - tf.origin();
+            let ring = fmath::hypot(q.x, q.y) - 7.0;
+            assert!((fmath::hypot(ring, q.z) - 3.0).abs() <= bound, "{p:?}");
+        }
+        assert!(nearest < 1e-3, "{u1} {v1}: {nearest}");
+    }
+}

@@ -67,6 +67,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         FitKind::Radius,
         3.0,
         [1.0, 1.0],
+        None,
         &mut budget,
         &stop,
     )

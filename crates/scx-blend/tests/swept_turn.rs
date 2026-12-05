@@ -26,6 +26,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -345,4 +346,128 @@ fn a_turn_beside_a_round_shorter_than_its_radius_is_mitred_by_auto() {
     let want = 59856.0 - 204.8 * r * r * A + 8.0 * r * r * r * M;
     assert!(rel(vol(&done), want) < 1e-9, "{}", vol(&done));
     assert!(rel(want, 59519.84660669563) < 1e-12);
+}
+
+/// Simpson's rule for `f` over `[a, b]` on 20000 panels: the integrands below are smooth,
+/// so its error is far under the volumes' rounding.
+fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 20_000;
+    let h = (b - a) / f64::from(n);
+    let mut sum = f(a) + f(b);
+    for i in 1..n {
+        sum += f(a + f64::from(i) * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+/// A D boss on a 40 x 40 x 10 plate, 5 high: the line `x = 25` from `y = 20 - S` to
+/// `20 + S` (`S = 6 sin 60`) closed by `far`, whose wall is an extrusion of a curve that is
+/// not a circle (a net round's wall). Its two upright edges are convex and square to the
+/// plate.
+fn far_d_boss(far: Segment) -> Brep {
+    let doc = Document::default();
+    let q = Point2::new;
+    let segs = vec![Segment::line(q(25.0, 20.0 - S), q(25.0, 20.0 + S)), far];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let d = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        scx_make::Span::new(mm(10.0), mm(15.0)),
+        &mut scx_brep::op::PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    op(&bx([0.0; 3], [40.0, 40.0, 10.0]), &d, BooleanOp::Union)
+}
+
+/// Half the boss's line: `6 sin 60`.
+const S: f64 = 5.196_152_422_706_632;
+
+/// The swept turn beside walls of other extrusions (row `PT8b`; the pin's `classify_swept`
+/// asks only for a straight side edge square to both rounded edges on a plane): the base of
+/// a D boss whose far wall is an ellipse's extrusion (semi-axes 10 along x and 6 along y
+/// about (20, 20), from 60 to 300 degrees of its parameter) or a cubic Bézier's (from (25, 20 + S) by (14, 19 + S) and (14, 21 - S)), rounded
+/// `r = 1`. The far round is a net, the line's a cylinder, and each upright edge is swept by
+/// a horn torus (`R = r`). Truth: the section `A` along its centroid's path (the edge's
+/// offset by the centroid's distance `M / A`, whose length is the edge's plus that distance
+/// times its turn) and the two tori `M` times their turns, the loop's turns summing to a
+/// whole turn: the plate and the D, then `A (2 S + L) + 2 pi M` with `L` the far edge's
+/// length. The pin builds both at 16768.415359956380 and 16333.520288381000 (13 faces).
+#[test]
+fn a_d_boss_base_beside_an_elliptic_or_spline_wall_is_swept() {
+    let q = Point2::new;
+    let ellipse = Segment::ellipse(
+        q(20.0, 20.0),
+        scx_num::vector2d::Vec2::new(10.0, 0.0),
+        0.6,
+        [q(25.0, 20.0 + S), q(25.0, 20.0 - S)],
+        scx_num::frame::Sense::Forward,
+    );
+    let (a, b) = (10.0, 6.0);
+    let speed = |p: f64| fmath::hypot(a * fmath::sin(p), b * fmath::cos(p));
+    let arc = simpson(PI / 3.0, 5.0 * PI / 3.0, speed);
+    // the sector about the centre, a b / 2 per radian, and the triangle to the line
+    let ellipse_area = 0.5 * a * b * (4.0 * PI / 3.0) + 5.0 * S;
+    let c = [
+        q(25.0, 20.0 + S),
+        q(14.0, 19.0 + S),
+        q(14.0, 21.0 - S),
+        q(25.0, 20.0 - S),
+    ];
+    let cubic = Segment::cubic(c[0], c[1], c[2], c[3]);
+    let at = |t: f64, k: usize| {
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        (0..4)
+            .map(|i| w[i] * if k == 0 { c[i].x } else { c[i].y })
+            .sum::<f64>()
+    };
+    let der = |t: f64, k: usize| {
+        let u = 1.0 - t;
+        let w = [
+            -3.0 * u * u,
+            3.0 * u * (u - 2.0 * t),
+            3.0 * t * (2.0 * u - t),
+            3.0 * t * t,
+        ];
+        (0..4)
+            .map(|i| w[i] * if k == 0 { c[i].x } else { c[i].y })
+            .sum::<f64>()
+    };
+    let cubic_length = simpson(0.0, 1.0, |t| fmath::hypot(der(t, 0), der(t, 1)));
+    // Green's area: the cubic, then the line x = 25 up
+    let cubic_area =
+        0.5 * simpson(0.0, 1.0, |t| at(t, 0) * der(t, 1) - at(t, 1) * der(t, 0)) + 25.0 * S;
+    // the swept turn asked of the ellipse's, Auto's choice of the cubic's
+    for (far, area, length, mid, turn) in [
+        (
+            ellipse,
+            ellipse_area,
+            arc,
+            [10.0, 20.0, 10.0],
+            TurnChoice::Swept,
+        ),
+        (
+            cubic,
+            cubic_area,
+            cubic_length,
+            [16.75, 20.0, 10.0],
+            TurnChoice::Auto,
+        ),
+    ] {
+        let body = far_d_boss(far);
+        let want = 16000.0 + 5.0 * area + A * (2.0 * S + length) + 2.0 * PI * M;
+        {
+            let b = run(&body, &[mid, [25.0, 20.0, 10.0]], turn)
+                .unwrap()
+                .done
+                .body;
+            sound(&b);
+            assert_eq!(b.faces().count(), 13, "{turn:?}");
+            let horns = tori(&b).iter().filter(|t| **t == (1.0, 1.0)).count();
+            assert_eq!(horns, 2, "{turn:?}: {:?}", tori(&b));
+            let v = vol(&b);
+            assert!(rel(v, want) < 1e-9, "{turn:?}: {v}, want {want}");
+        }
+    }
 }

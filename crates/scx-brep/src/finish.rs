@@ -472,8 +472,9 @@ pub enum GeometryCause {
         /// The bound: the use's reach plus the edge's and the vertex's.
         allowed: Length,
     },
-    /// A pcurve jumps across a period between two samples (the pin's Edgeuse 7): two
-    /// consecutive samples are most of a period apart in a closed direction.
+    /// A pcurve jumps across a period (the pin's Edgeuse 7): two consecutive samples are
+    /// most of a period apart in a closed direction, and halving the step does not bring its
+    /// pieces' ends closer (the curve moves that far in no parameter).
     PeriodJump {
         /// The face.
         face: FaceId,

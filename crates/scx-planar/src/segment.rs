@@ -2,8 +2,12 @@
 //! A profile's segment: a straight line, a circular or elliptical arc, or a cubic Bézier
 //! between two given points, or a whole circle, which is a loop on its own.
 
+use std::sync::Arc;
+
+use scx_curve::Curve;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_nurbs::{KnotVector, NurbsCurve};
 
 /// A segment of a profile loop, from `start` to `end`.
 ///
@@ -321,6 +325,47 @@ impl Segment {
         }
     }
 
+    /// The line or arc a general segment is within `zone`, proved; otherwise itself.
+    ///
+    /// - A cubic whose control points all lie within `zone` of its chord, their positions
+    ///   along the chord never falling back by more than `zone`, is that chord
+    ///   ([`Curve::line_within`]): the curve lies in its control points' hull. One bending
+    ///   further off its chord, or turning back, stays the cubic.
+    /// - An ellipse arc whose semi-axes differ by at most `zone` lies within `zone` of the
+    ///   circle of its major semi-axis about its centre: the arc of that circle between its
+    ///   ends, the same way round; a whole ellipse stays one (a circle has its own seam).
+    ///
+    /// A polynomial cubic is never a circular arc, so it is not tried as one; an ellipse
+    /// arc is read off its own semi-axes, no curve test needed. Ported from the pin's
+    /// profile read (`prism/read.rs` `line_span`, `circle_span`), which proves a rational
+    /// span's circle because its pieces carry no axes.
+    #[must_use]
+    pub fn exact_form(&self, zone: f64) -> Self {
+        match *self {
+            Self::Cubic { start, c1, c2, end } => {
+                cubic_line(start, [c1, c2], end, zone).map_or(*self, |()| Self::line(start, end))
+            }
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } if start != end => {
+                let semi = major.length();
+                let off = semi * (1.0 - ratio).abs();
+                let rounding = scx_num::certified::gamma(4) * semi * ratio.max(1.0);
+                if off.is_finite() && off + rounding <= zone {
+                    Self::arc(centre, start, end, sense)
+                } else {
+                    *self
+                }
+            }
+            _ => *self,
+        }
+    }
+
     /// Every coordinate it holds, a circle's radius and an ellipse's ratio among them.
     pub(crate) const fn coordinates(&self) -> [f64; 9] {
         match *self {
@@ -353,4 +398,23 @@ impl Segment {
 /// A circle's seam: the point at angle 0.
 const fn seam(centre: Point2, radius: f64) -> Point2 {
     Point2::new(centre.x + radius, centre.y)
+}
+
+/// Whether the cubic from `a` through `inner` to `b` is the line from `a` to `b` within
+/// `zone`: its chord longer than `zone`, and the curve on the line within `zone` running one
+/// way, by [`scx_curve::Curve::line_within`] (the one line test of a curve: every control
+/// point within `zone` of the chord, their positions along it never falling back by more).
+fn cubic_line(a: Point2, inner: [Point2; 2], b: Point2, zone: f64) -> Option<()> {
+    let length = a.distance(b);
+    if !(length.is_finite() && length > zone && zone > 0.0) {
+        return None;
+    }
+    let lift = |p: Point2| [p.x, p.y, 0.0];
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).ok()?;
+    let points = vec![lift(a), lift(inner[0]), lift(inner[1]), lift(b)];
+    let nurbs = NurbsCurve::new(knots, points, None).ok()?;
+    let over = nurbs.domain();
+    Curve::Nurbs(Arc::new(nurbs))
+        .line_within(over, zone)
+        .map(|_| ())
 }

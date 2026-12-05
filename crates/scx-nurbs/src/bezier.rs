@@ -9,7 +9,7 @@
 //! largest that a double holds, so elevation reaches [`MAX_DEGREE`](crate::MAX_DEGREE).
 
 use crate::point::Control;
-use crate::{MAX_DEGREE, NurbsError, Result};
+use crate::{MAX_DEGREE, NurbsCurve, NurbsError, Result};
 
 /// The binomial coefficient `C(n, k)`, exactly; `0` for `k > n`. `None` when it is above
 /// `2^53`, where not every integer is a double.
@@ -242,6 +242,43 @@ pub(crate) fn split_points<P: Control>(points: &[P], u: f64) -> Option<Halves<P>
     }
     right.reverse();
     Some((left, right))
+}
+
+/// One Bezier span's homogeneous control points: each weighted point and its weight.
+pub type HomogeneousSpan<const D: usize> = Vec<([f64; D], f64)>;
+
+/// The Bezier spans of a clamped curve, in order, each its homogeneous control points
+/// (weighted point and weight; weight `1` for a polynomial curve): every interior knot raised
+/// to the degree, a span every `degree` points. `None` for a curve of degree 0 or not
+/// clamped, or a knot insertion refused.
+#[must_use]
+pub fn bezier_spans<const D: usize>(c: &NurbsCurve<D>) -> Option<Vec<HomogeneousSpan<D>>> {
+    let degree = c.degree();
+    if degree == 0 || !c.knot_vector().is_clamped() {
+        return None;
+    }
+    let (lo, hi) = (c.domain().min(), c.domain().max());
+    let mut cut = c.clone();
+    for (k, mult) in c.knot_vector().breakpoints() {
+        if k > lo && k < hi && mult < degree {
+            cut = cut.insert_knot(k, degree - mult).ok()?;
+        }
+    }
+    let points: Vec<([f64; D], f64)> = match (cut.weighted_points(), cut.weights()) {
+        (Some(weighted), Some(weights)) => weighted
+            .iter()
+            .copied()
+            .zip(weights.iter().copied())
+            .collect(),
+        _ => cut.points().iter().map(|&p| (p, 1.0)).collect(),
+    };
+    let mut spans = Vec::new();
+    let mut start = 0;
+    while let Some(span) = points.get(start..=start + degree) {
+        spans.push(span.to_vec());
+        start += degree;
+    }
+    (start + 1 == points.len()).then_some(spans)
 }
 
 #[cfg(test)]

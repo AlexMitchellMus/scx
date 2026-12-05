@@ -46,6 +46,9 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+#[cfg(test)]
+mod tests;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
@@ -110,6 +113,13 @@ pub(crate) struct CurvedEnd {
     /// The unit tangents of the rails at the feet, away from the vertex, in the order of
     /// `set.faces`.
     pub rails: [Vec3; 2],
+    /// The edge's room (module docs): its certified length less the far end's claim and the
+    /// fit margin.
+    pub room: f64,
+    /// The edge curve's parameters at the vertex and at the setback.
+    pub run: [f64; 2],
+    /// The edge's point at the setback.
+    pub point: Point3,
 }
 
 /// A corner beside curved faces at its setbacks ([`curved_setbacks`]).
@@ -121,13 +131,23 @@ pub(crate) struct CurvedCorner {
     pub faces: Vec<(FaceId, FaceShape)>,
     /// The vertex.
     at: Point3,
-    /// `1` at a convex corner, `-1` at a concave one.
-    s: f64,
     /// Each face's surface about the vertex, its normal out of the material.
     forms: Vec<(FaceId, Quadric)>,
 }
 
 impl CurvedCorner {
+    /// The surface of `face` in world coordinates, its normal out of the material, and that
+    /// normal at the vertex; `None` where it is not one of the corner's faces.
+    pub(crate) fn world_form(&self, face: FaceId) -> Option<(Quadric, Vec3)> {
+        let q = self
+            .forms
+            .iter()
+            .find_map(|&(f, q)| (f == face).then_some(q))?;
+        let normal = q.normal(Vec3::new(0.0, 0.0, 0.0))?;
+        let at = self.at - Point3::ORIGIN;
+        Some((q.moved(at), normal))
+    }
+
     /// The shape of `face`, where it is one of the corner's.
     pub(crate) fn shape(&self, face: FaceId) -> Option<FaceShape> {
         self.faces
@@ -144,7 +164,7 @@ struct Side {
 }
 
 /// The signed distance of `x` (about the vertex) from `q` along its normal (module docs).
-fn distance(q: &Quadric, x: Vec3) -> f64 {
+pub(crate) fn distance(q: &Quadric, x: Vec3) -> f64 {
     match *q {
         Quadric::Plane { o, n } => (x - o).dot(n),
         Quadric::Round { o, z, r, k, sign } => {
@@ -157,11 +177,40 @@ fn distance(q: &Quadric, x: Vec3) -> f64 {
     }
 }
 
+/// The gradient of `q`'s distance at `x` (module docs), a unit vector: a plane's normal; on
+/// a cylinder or a cone `sign (u - k z) / sqrt(1 + k^2)`, `u` the unit radial direction; on a
+/// sphere `sign u`, `u` the unit direction from its centre. Off the surface this is not the
+/// normal of the implicit form's level there (on a cone they part: the pin's `Face::distance`
+/// normal field, which runs along the normal lines). `None` on an axis or a centre.
+pub(crate) fn gradient(q: &Quadric, x: Vec3) -> Option<Vec3> {
+    match *q {
+        Quadric::Plane { n, .. } => Some(n),
+        Quadric::Round { o, z, k, sign, .. } => {
+            let w = x - o;
+            let radial = w - z * w.dot(z);
+            let rho = radial.length();
+            if !(rho > 0.0) {
+                return None;
+            }
+            let u = radial * (1.0 / rho);
+            Some((u - z * k) * (sign / fmath::hypot(1.0, k)))
+        }
+        Quadric::Sphere { o, sign, .. } => {
+            let w = x - o;
+            let l = w.length();
+            if !(l > 0.0) {
+                return None;
+            }
+            Some(w * (sign / l))
+        }
+    }
+}
+
 /// `H v`, `H` the Hessian of `q`'s distance at `x` (module docs): zero on a plane; on a
 /// cylinder or a cone `sign cos (v - (v . z) z - (v . u) u) / rho`, `u` the unit radial
 /// direction and `cos` the cone's half angle's; on a sphere `sign (v - (v . u) u) / |x - o|`.
 /// `None` on an axis or a centre.
-fn hessian_times(q: &Quadric, x: Vec3, v: Vec3) -> Option<Vec3> {
+pub(crate) fn hessian_times(q: &Quadric, x: Vec3, v: Vec3) -> Option<Vec3> {
     match *q {
         Quadric::Plane { .. } => Some(Vec3::new(0.0, 0.0, 0.0)),
         Quadric::Round { o, z, k, sign, .. } => {
@@ -185,6 +234,38 @@ fn hessian_times(q: &Quadric, x: Vec3, v: Vec3) -> Option<Vec3> {
             Some((v - u * v.dot(u)) * (sign / l))
         }
     }
+}
+
+/// The derivative along `b` of `H a` ([`hessian_times`]) at `x`, the third derivative of
+/// `q`'s distance applied to `a` and `b`: zero on a plane; with `P` the projection off `u`
+/// (and off the axis `z` on a cylinder or a cone) and `rho` the distance from the axis or
+/// centre, `H a = c P a / rho` (`c` the sign times the cone's half angle's cosine, the sign
+/// on a sphere), `u` turns by `P b / rho` and `rho` grows by `u . b`, so its derivative is
+/// `-c ((du) (u . a) + u (du . a)) / rho - c P a (u . b) / rho^2`. `None` on an axis or a
+/// centre.
+pub(crate) fn hessian_turn(q: &Quadric, x: Vec3, a: Vec3, b: Vec3) -> Option<Vec3> {
+    let (w, axis, c) = match *q {
+        Quadric::Plane { .. } => return Some(Vec3::new(0.0, 0.0, 0.0)),
+        Quadric::Round { o, z, k, sign, .. } => (x - o, Some(z), sign / fmath::hypot(1.0, k)),
+        Quadric::Sphere { o, sign, .. } => (x - o, None, sign),
+    };
+    let off = |v: Vec3| match axis {
+        Some(z) => v - z * v.dot(z),
+        None => v,
+    };
+    let radial = off(w);
+    let rho = radial.length();
+    if !(rho > 0.0) {
+        return None;
+    }
+    let u = radial * (1.0 / rho);
+    let project = |v: Vec3| {
+        let v = off(v);
+        v - u * v.dot(u)
+    };
+    let du = project(b) * (1.0 / rho);
+    let turn = (du * u.dot(a) + u * du.dot(a)) * (-c / rho);
+    Some(turn - project(a) * (c * u.dot(b) / (rho * rho)))
 }
 
 /// The face's surface in world coordinates, the vertex at `at`.
@@ -484,12 +565,18 @@ impl Ring {
         Some(least)
     }
 
-    /// Round `k`'s end at the setback `d` (module docs): the edge's point and unit tangent
-    /// there, the ball's centre in the plane square to it, its feet and the rails' tangents.
+    /// Round `k`'s end at the setback `d` (module docs): the ball's centre in the plane square
+    /// to the edge there, the edge's unit tangent, the ball's feet and the rails' tangents,
+    /// and the edge's parameter and point there.
     /// `None` where the point, the centre or the rails are not found, or the ball's path does
     /// not run along the edge there to within `tol` over the radius.
     #[allow(clippy::type_complexity)]
-    fn end_at(&self, k: usize, d: f64, tol: f64) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2])> {
+    fn end_at(
+        &self,
+        k: usize,
+        d: f64,
+        tol: f64,
+    ) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2], (f64, Point3))> {
         let round = self.rounds.get(k)?;
         let length = if round.forward { d } else { -d };
         let t = match round
@@ -525,7 +612,7 @@ impl Ring {
                 found = true;
                 break;
             }
-            let (g0, g1) = (q0.normal(x)?, q1.normal(x)?);
+            let (g0, g1) = (gradient(q0, x)?, gradient(q1, x)?);
             let (a, b, c, e) = (g0.dot(u), g0.dot(w), g1.dot(u), g1.dot(w));
             let det = a * e - b * c;
             if !(det.abs() > EFF_ZERO) {
@@ -538,7 +625,8 @@ impl Ring {
         if !found {
             return None;
         }
-        let (g0, g1) = (q0.normal(x)?, q1.normal(x)?);
+        // the distances' gradients, the normals at the feet (not the implicit forms' there)
+        let (g0, g1) = (gradient(q0, x)?, gradient(q1, x)?);
         let path = g0.cross(g1).normalized()?.as_vec();
         let path = if path.dot(along) < 0.0 { -path } else { path };
         // the round's end is this ball's arc only where its path runs along the edge
@@ -550,7 +638,7 @@ impl Ring {
             let turn = hessian_times(q, x, path)?;
             Some((path + turn * sr).normalized()?.as_vec())
         };
-        Some((x, along, feet, [rail(q0)?, rail(q1)?]))
+        Some((x, along, feet, [rail(q0)?, rail(q1)?], (t, j.point)))
     }
 }
 
@@ -653,7 +741,7 @@ pub(crate) fn curved_setbacks(
             }
         };
         let k = ends.len();
-        let Some((centre, along, feet, rails)) = ring.end_at(k, chosen, tol) else {
+        let Some((centre, along, feet, rails, (t, point))) = ring.end_at(k, chosen, tol) else {
             return Ok(None);
         };
         let [f0, f1] = round.faces;
@@ -673,6 +761,9 @@ pub(crate) fn curved_setbacks(
             centre: ring.at + centre,
             along,
             rails,
+            room,
+            run: [round.start(), t],
+            point,
         });
     }
     let faces = ring
@@ -685,7 +776,6 @@ pub(crate) fn curved_setbacks(
         ends,
         faces,
         at: ring.at,
-        s: ring.s,
         forms,
     }))
 }

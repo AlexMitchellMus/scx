@@ -86,6 +86,8 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
+use scx_ssi::general::Implicit;
+use scx_ssi::general::axial;
 use scx_surface::{
     Closed, Cone, CurveSurfaceHit, Cylinder, Plane, Surface, SurfaceError, intersect_curve,
 };
@@ -100,6 +102,9 @@ use crate::roof::roof_draft;
 
 mod contract;
 mod wall;
+
+#[cfg(test)]
+mod tests;
 
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
@@ -678,7 +683,9 @@ enum Carrier {
 }
 
 /// A cylinder or cone, enclosed: the points `x` whose distance from the axis is
-/// `|r + t z|` at the height `z = axis . (x - origin)`.
+/// `|r + t z|` at the height `z = axis . (x - origin)`. The enclosure of an
+/// [`axial::Axial`] ([`Round::of`]), so the draft's proofs and the local reach read one form of
+/// the surface.
 #[derive(Clone, Copy)]
 struct Round {
     origin: Iv3,
@@ -695,24 +702,13 @@ fn unit_ivl(v: Iv3) -> Iv3 {
 
 impl Carrier {
     fn of(s: &Surface) -> Option<Self> {
-        let round = |f: &Frame, sense: Sense, radius: Length, t: Ivl| {
-            Self::Round(Round {
-                origin: f.origin().to_vec().map(Ivl::from),
-                axis: unit_ivl((f.z().as_vec() * sense.sign()).map(Ivl::from)),
-                r: Ivl::from(radius.mm()),
-                t,
-            })
-        };
         match s {
             Surface::Plane(p) => Some(Self::Plane {
                 point: p.frame().origin().to_vec().map(Ivl::from),
                 n: p.frame().z().as_vec().map(Ivl::from),
             }),
-            Surface::Cylinder(c) => Some(round(c.frame(), c.sense(), c.radius(), Ivl::from(0.0))),
-            Surface::Cone(c) => {
-                let t = fmath::tan(c.half_angle());
-                let t = Ivl::new(round_down(round_down(t)), round_up(round_up(t)));
-                Some(round(c.frame(), c.sense(), c.radius(), t))
+            Surface::Cylinder(_) | Surface::Cone(_) => {
+                Round::of(&Implicit::of(s)?.axial()?).map(Self::Round)
             }
             _ => None,
         }
@@ -732,6 +728,34 @@ impl Carrier {
 }
 
 impl Round {
+    /// The enclosure of the cylinder or cone `q` (the axial form the local reach reads,
+    /// [`Implicit::axial`]): its axis made unit in intervals, its slope (the half angle's
+    /// tangent, which `fmath::tan` rounds) widened by two units either way. `None` for a
+    /// sphere.
+    fn of(q: &axial::Axial) -> Option<Self> {
+        let axial::Axial::Cone {
+            origin,
+            axis,
+            radius,
+            slope,
+        } = *q
+        else {
+            return None;
+        };
+        #[allow(clippy::float_cmp)] // a cylinder's slope is exactly nought
+        let t = if slope == 0.0 {
+            Ivl::from(0.0)
+        } else {
+            Ivl::new(round_down(round_down(slope)), round_up(round_up(slope)))
+        };
+        Some(Self {
+            origin: origin.map(Ivl::from),
+            axis: unit_ivl(axis.map(Ivl::from)),
+            r: Ivl::from(radius),
+            t,
+        })
+    }
+
     /// The distance from the axis of every point at a height in `z`.
     fn rho(&self, z: Ivl) -> Ivl {
         let x = self.r + self.t * z;

@@ -375,9 +375,11 @@ pub(crate) fn fairness_rows(net: &HomNet) -> Result<Vec<f64>, FillError> {
     Ok(rows)
 }
 
+mod fill;
 mod rows;
 mod side;
 
+pub(crate) use fill::{CurvedInput, FillFace, curved_fill};
 pub(crate) use rows::{geometric_rows, line_spine, round_row_k};
 pub(crate) use side::{Side, match_side};
 

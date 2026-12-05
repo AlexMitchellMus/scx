@@ -848,11 +848,13 @@ impl Draft {
 }
 
 /// Whether the exact pcurve of `curve` over `interval` on `surface` turns further round a
-/// closed direction than a body's check follows: its samples would jump a period
-/// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump)), so no edge of a body
-/// may run along all of it. A thread's crest cut by the rod's seam once a turn is such a
-/// curve when its pieces would run on into one edge; a caller joining edges asks this of the
-/// joined curve first and keeps the pieces. `false` where `curve` has no exact pcurve there,
+/// closed direction than a join may carry into one edge: two of the check's regular samples
+/// of it stand most of a period apart (more than about seven turns). The check itself
+/// decides such a step on the curve and passes a pcurve of any number of turns
+/// ([`GeometryCause::PeriodJump`](crate::GeometryCause::PeriodJump) only for a real break);
+/// a join keeps to this rule all the same. A thread's crest cut by the rod's seam once a turn
+/// is such a curve when its pieces would run on into one edge; a caller joining edges asks
+/// this of the joined curve first and keeps the pieces. `false` where `curve` has no exact pcurve there,
 /// which the writer then refuses on its own.
 #[must_use]
 pub fn turns_past_check(

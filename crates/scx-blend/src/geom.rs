@@ -1651,7 +1651,15 @@ fn ready(
             {
                 let refused = GeomError::RunOut { edge: e, face: f };
                 return Err(
-                    match end_fit(body, run, (e, k, f, v), t_v, |_| Ok(true), budget, stop) {
+                    match end_fit(
+                        body,
+                        run,
+                        (e, k, f, v),
+                        (t_v, end),
+                        |_| Ok(true),
+                        budget,
+                        stop,
+                    ) {
                         Ok(found) => found.unwrap_or(refused),
                         Err(m) => fit_missed(m, refused),
                     },
@@ -1696,6 +1704,7 @@ fn ready(
                     body,
                     run,
                     (e, k, f, v),
+                    end,
                     [t_v, *reached, inner],
                     m,
                     budget,
@@ -1734,7 +1743,7 @@ fn ready(
                         Err(
                             // a crest's rail turned back short of its side edge: the pin's
                             // edges failing, its vertices found
-                            match end_fit(body, run, at, t_v, |_| Ok(true), budget, stop) {
+                            match end_fit(body, run, at, (t_v, end), |_| Ok(true), budget, stop) {
                                 Ok(found) => found.unwrap_or(refused),
                                 Err(m) => fit_missed(m, refused),
                             },
@@ -1762,17 +1771,49 @@ fn ready(
     // a rail that ends past its side edge's far end, where the end face stops (the pin's
     // #15767): it ends where it crosses that edge's line, on the end face's surface beyond
     // the face, and the end face cuts the round there ([`crate::turned_back`])
-    let turned = [(0, verts.0), (1, verts.1)].map(|(end, v)| {
+    // A rail rolled onto the face beyond its support whose end face's edge there turns back
+    // (the pin's `rolled_rail_turns_back`, #15767 case 1) ends where it crosses the end
+    // face's surface, inside the face it rolled onto, read first: its end face is the
+    // rolled-off face's neighbour, which [`end_face`] does not name
+    let mut turned = [None, None];
+    for (slot, (end, v)) in turned.iter_mut().zip([(0, verts.0), (1, verts.1)]) {
         if kinds.get(end).copied().flatten() != Some(CornerKind::End(EndKind::OnEndFace))
             || capped.get(end).copied().unwrap_or(true)
             || seams.get(end).is_some_and(Option::is_some)
         {
-            return None;
+            continue;
         }
-        let f = end_face(body, plan, v, run.faces())?;
-        let others = plan.corner(v)?.others();
-        crate::turned_back::turned_back(body, run, v, f, others, tol)
-    });
+        for (k, (r, face)) in runs.iter().zip(run.faces()).enumerate() {
+            let (Some(&to), Some(&from)) = (r.get(end), r.get(1 - end)) else {
+                continue;
+            };
+            let rolled = crate::turned_back::rolled_turned_back(
+                body,
+                plan.rolled_over(),
+                run,
+                k,
+                v,
+                [from, to],
+                budget,
+                stop,
+            )
+            .map_err(|m| fit_missed(m, GeomError::EndPlane { edge: e, face }))?;
+            if rolled.is_some() {
+                *slot = rolled;
+                break;
+            }
+        }
+        if slot.is_some() {
+            continue;
+        }
+        let Some(f) = end_face(body, plan, v, run.faces()) else {
+            continue;
+        };
+        let Some(c) = plan.corner(v) else {
+            continue;
+        };
+        *slot = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
+    }
     for (end, tb) in turned.iter().enumerate() {
         if let Some(tb) = tb {
             if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {
@@ -1955,7 +1996,7 @@ fn ready(
     let ahead = [0, 1].map(|end| {
         let kind = kinds.get(end).copied().flatten();
         let v = match ends.get(end) {
-            Some(EndAt::Cut(..) | EndAt::OnPlane(..)) => {
+            Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..)) => {
                 return matches!(kind, Some(CornerKind::End(_)));
             }
             Some(&EndAt::Cuts(v, _)) => v,
@@ -2055,8 +2096,17 @@ fn build_face(
     // built once, over the run as far as the pin's trace reaches
     let (mut run_ahead, mut wide) = (run.clone(), along);
     for (end, on) in ahead.into_iter().enumerate() {
-        if on && let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        if !on {
+            continue;
+        }
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
             (run_ahead, wide) = (r, over);
+        } else if matches!(ends.get(end), Some(EndAt::Square(..))) {
+            // a smooth vertex's cap whose rails cross its plane apart (row `PF973`): its cut
+            // bows past the rails' ends, and the run's spans already run on past them (a run
+            // on the centre curve, row `PF1087`): the net covers them as far as the pin's
+            // extension, half the run's span, as `run_on` would march it
+            wide = spans_on(run, wide, along, end);
         }
     }
     // a lens end (row PF997) is the run's own end at the join the trace ran on to: the face
@@ -2170,6 +2220,27 @@ fn run_on(
         };
         Some((on, over.unwrap_or(wide)))
     }))
+}
+
+/// `wide` run on at `end` over `run`'s own spans past it, by at most half of `along` (the
+/// pin's `surface_extension_factor`, as [`crate::trace::past_end`] marches it).
+fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
+    let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+        return wide;
+    };
+    let most = 0.5 * along.length();
+    let over = if end == 0 {
+        Extent1d::new(
+            first.t()[0].max(along.min() - most).min(wide.min()),
+            wide.max(),
+        )
+    } else {
+        Extent1d::new(
+            wide.min(),
+            last.t()[1].min(along.max() + most).max(wide.max()),
+        )
+    };
+    over.unwrap_or(wide)
 }
 
 struct Ctx<'a> {
@@ -3048,7 +3119,12 @@ impl Ctx<'_> {
         let p = [rail_end(r0, end), rail_end(r1, end)];
         let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
         let [a, b] = p.map(|q| ((q - o).dot(x), (q - o).dot(y)));
-        let reach = self.rib_reach();
+        // the cut between rail ends that cross the plane far apart bows out of the box the
+        // two ends span (row `PF1087`: a round on the centre curve whose rail on a convex
+        // round crosses the End's plane well back): the box reaches the chord's length past
+        // them, which holds the cut of a section no wider than its chord
+        let [p0, p1] = p;
+        let reach = self.rib_reach().max((p1 - p0).length());
         let raw = Extent2d::from_bounds(
             a.0.min(b.0) - reach,
             a.1.min(b.1) - reach,
@@ -4994,6 +5070,7 @@ fn missed_end(
     body: &Brep,
     run: &Run,
     at: (EdgeId, usize, FaceId, VertexId),
+    end: usize,
     trace: [f64; 3],
     m: crate::runout::Missed,
     budget: &mut Budget,
@@ -5019,7 +5096,7 @@ fn missed_end(
             Ok(true)
         }
     };
-    let judged = end_fit(body, run, at, t_v, meets, budget, stop);
+    let judged = end_fit(body, run, at, (t_v, end), meets, budget, stop);
     match judged {
         Ok(found) => found.unwrap_or(refused),
         Err(m) => fit_missed(m, refused),
@@ -5045,11 +5122,16 @@ fn fit_missed(m: crate::runout::Missed, refused: GeomError) -> GeomError {
 /// the largest round whose rail still ends on the face ([`GeomError::PassesOverEndFace`]); where it does
 /// (the pin's edges failing), the radius whose rail reaches the side edge's far end
 /// ([`GeomError::PastSideEdge`]), then that largest round. `None` where neither fits.
+///
+/// The side-edge radius is the least over both rails (the pin's `fit_of_end_past_side_edges`,
+/// which sizes the round before it is built): the other rail's counts where it also runs out
+/// at this end (end `end`, at spine parameter `t_v`) past its side edge's far end. A rail that
+/// runs on or rolls on past its side edge instead is not sized, as the pin skips it.
 fn end_fit(
     body: &Brep,
     run: &Run,
     (e, k, f, v): (EdgeId, usize, FaceId, VertexId),
-    t_v: f64,
+    (t_v, end): (f64, usize),
     meets: impl FnOnce(&mut Budget) -> Result<bool, crate::runout::Missed>,
     budget: &mut Budget,
     stop: &Stop,
@@ -5073,6 +5155,18 @@ fn end_fit(
     if let Some(fits) = crate::runout::past_side_fit(body, run, k, f, v, t_v, tol, budget, stop)?
         && meets(budget)?
     {
+        let other = 1 - k;
+        let runs_out = run
+            .ends()
+            .get(other)
+            .and_then(|r| r.get(end))
+            .is_some_and(|x| matches!(x, TraceEnd::RunsOut { .. }));
+        let fits = if runs_out {
+            crate::runout::past_side_fit(body, run, other, f, v, t_v, tol, budget, stop)?
+                .map_or(fits, |o| o.min(fits))
+        } else {
+            fits
+        };
         return Ok(Some(GeomError::PastSideEdge {
             edge: e,
             face: f,

@@ -28,6 +28,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
+- [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
 - [`blend-end-through-a-hollow-crosses-itself`](#blend-end-through-a-hollow-crosses-itself): a chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
 - [`blend-separate-ends-turned-fit-short`](#blend-separate-ends-turned-fit-short): two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.
@@ -55,6 +56,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-connector-no-edge-on-soft-column`](#loft-connector-no-edge-on-soft-column): a loft connector between two points of smooth sections gives no edge if the loft already pairs them.
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
+- [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
+- [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 
 **Wrong intersections, projections and sections**
 
@@ -403,6 +406,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: an empty result, reported as success.
 - scx: refuses (`ThinnerThanResolution`).
 - Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77.
+- Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Seen: earlier pin.
 
 ### `shelf-gap-merged-past-tolerance`
@@ -601,6 +605,40 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Cause: `turned_field` turns each control point's homogeneous field about the section's tangent at that point's own place. A quarter's middle point, its end and the next quarter's middle lie on one line in the circle, but their turned fields do not, so the derivative across the sections jumps at the knot.
 - scx: the same surface (volume 2.9306740147105375 against the pin's 2.9306740147105366), kept for parity; `scx_check` reports the crease (`Crease`, Sampled). PF980 mends the field.
 - Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
+- Seen: current pin.
+
+### `kept-hole-in-rim-band-loses-void`
+
+**A hole kept in a rim round's band is built with the volume of the round without the hole.**
+
+- Input: a cylinder of radius 20 and height 10 with a hole of radius 0.5 about (18.5, 0) from z = 8 up through its top, the top rim rounded 3 (the ring 17..20 of the top is the round's band, the hole's footprint 18..19 lies inside it).
+- Truth: the cylinder less its rim round (the spandrel revolved about its centroid, Pappus) less the hole's part below the round's surface z = 7 + sqrt(9 - (rho - 17)^2), integrated over the hole's disc: 12330.552071411532.
+- solidcore: builds a solid of 6 faces that its check passes, of volume 12331.793665161726, which is the rounded cylinder without the hole (12331.793665161722) to 4e-12, though the hole's wall and floor are among its faces.
+- scx: keeps the hole (`R0` ∩ `B`), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_rim_round_s_band_is_kept`).
+- Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
+- Seen: current pin.
+
+### `concave-band-boss-lost`
+
+**A boss standing in a concave round's band, taller than the round's fill, is lost.**
+
+- Input: the 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half; a boss of radius 0.5 and height 2 about (20, 12) on the top; the step's foot (y = 10, z = 20) rounded 3. The fill's surface over the boss is z = 23 - sqrt(9 - (13 - y)^2), at most 20.17, so the boss stands 1.8 through it.
+- Truth: a concave round only adds material: the step, its fill (40 x the spandrel) and the boss's part above the fill, 28078.682879143245 (closed form, the fill over the boss's disc by Simpson's rule).
+- solidcore: 28077.256661176911 with 9 faces, the step and its fill alone: the boss is gone. A hole of the same footprint under the fill is filled in, with the same volume.
+- scx: keeps the boss (`R0` ∪ (`B` ∩ `C`)), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_boss_in_a_concave_round_s_band_stands_through_it`). The hole under the fill keeps scx's refusal (`Consumed`): it has no one answer (a closed cavity, or filled).
+- Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
+- Seen: current pin.
+
+### `round-end-past-step-gains-volume`
+
+**A round whose end meets a notched step comes out bigger than the body it rounds.**
+
+- Input: a block 40 x 20 x 10 less a step from x = 20 to 41, y = -1 to `a` and z = 10 - `b` to 11, with (`a`, `b`) = (1, 2) or (2, 1). The front top edge (y = 0, z = 10, x from 0 to 20) is rounded at radius 1.5, 2.5 or 3 and ends on the step's wall x = 20.
+- Truth: a convex round only removes material, so the result is at most the block's 7960. The round's section sits inside the block over its whole 20 length, so the result is 7960 - 20 (1 - pi/4) 1.5^2 = 7950.342917 (closed form).
+- solidcore: builds 7980.685835 for (1, 2) and 7970.342917 for (2, 1), 20.7 and 10.3 above the unrounded block. At radius 2.5 and 3, where both rails run past the step's side edges, it also builds, and each is above the bound 7960 - 20 (1 - pi/4) r^2 that any round of the edge must meet, since the section lies inside the block over the whole 20: 7946.349541 and 7922.743339 for (1, 2) (13.2 and 1.4 over), 7953.174770 and 7941.371669 for (2, 1) (20.0 over at both). Its own check passes all six (PF1127).
+- Cause: not found.
+- scx: 7950.342917352886 at radius 1.5 for both, Solid. At 2.5 and 3 it refuses `PastSideEdge` with the least fit, 1, and keeps that refusal: the pin's bodies there are wrong too.
+- Evidence: `crates/scx-blend/tests/run_out.rs::both_rails_past_their_side_edges_name_the_least_fit`; research 88, "blend-corner-ends port slice 4 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections
@@ -1367,6 +1405,16 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 ### `signed-angle-candidates-only`
 
 **The least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.** `solve_min_signed_angle` (`curve/curve/p9.rs`, `global_curve_solve` with `SignedAngleMinimize`) takes the least signed angle from a direction to the line from a point of one curve to a point of the other, seen along a view, over two kinds of candidate: the projected tangencies, and at each break of either curve the least directed angle to the other. Those are the stationary pairs and the edges of the pairs, so the least is among them only where the angle is smooth over all the pairs. Where the curves cross in view the line from one to the other near the crossing takes every direction, and where it passes `±π` the angle jumps; there the least is near `−π` and the pin gives a larger stationary value. Two segments crossing in view (the x axis from 0 to 4, and a segment over x = 1 from y = −1 to 1): past the crossing the line back to the other runs just under −x, so the least is within the tolerance of −π (closed form); scx finds it (`crates/scx-curve/tests/pair_least_truth.rs`, `a_crossing_in_view_turns_the_bearing_almost_half_round`), and the pin's candidates are only the break ends and the tangencies, none near −π. No caller passes `SignedAngleMinimize`. Needed: a run of the pin on that pair. Evidence: by reading, and research 88, "curve port slice 18 as built". Current pin.
+
+### `corner-round-past-w-fails`
+
+**The #15767 corner round fails (status 1001, "Corner Geometry Computation Failure") when its rail on the side ends between 1.5e-3 and 2e-2 past W.** This is the body of `tangent_rollover.rs` `arm_boss_foot_only`: the arm and the 20-tall boss, with the boss's foot rounded 5. The arm's inner corner is then rounded `r4 = 25 - sqrt 205 + d`, with the corpus's fixes, under `Contract::Proved` as in the pin's `a_corner_round_whose_rail_meets_the_top_next_to_w_builds_where_the_rounds_meet`.
+- The pin builds at `d` = 1e-4, 3e-4 and 1e-3 (its test checks 1e-3), and again at 5e-2, 0.1 and its own 0.12.
+- It fails at 1.5e-3, 2e-3, 3e-3, 1e-2 and 2e-2.
+- The closed forms are smooth across that window (the rails on the planes, the volume the input's plus `5 r4^2 (1 - pi/4)`).
+- scx builds every `d` from 1e-4 to 1e-2 to those closed forms (`crates/scx-blend/tests/arm_foot_corner.rs`, `a_corner_round_whose_rail_ends_just_past_w_builds`).
+
+Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 5 as built". Current pin.
 
 ## Fixed in solidcore
 

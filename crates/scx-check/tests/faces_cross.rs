@@ -199,28 +199,42 @@ fn a_void_poking_through_its_wall_is_found_past_its_reach_only() {
 
     // acc: the side faces' depth sqrt 2 acc, just past the allowance. Whatever is said is
     // about the pairs.
+    // A pair the crossing finds clean is a void touching its wall (PF1120).
     let (b, wall, near) = poking(ACC);
     let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
     let f = found(&b, Scope::Full);
     for x in &f.list {
         assert!(
             matches!(x, Finding::FacesCross { a, b, depth, .. }
-                if want.contains(&(*a, *b)) && depth.lower() > ACC),
+                if want.contains(&(*a, *b)) && depth.lower() > ACC)
+                || matches!(x, Finding::ShellsTouch { a, b, .. } if want.contains(&(*a, *b))),
             "{x:?}"
         );
     }
     for x in &f.undecided {
         assert!(
-            matches!(x, Undecided::FacesCross { a, b, .. } if want.contains(&(*a, *b))),
+            matches!(x, Undecided::FacesCross { a, b, .. } | Undecided::ShellsTouch { a, b, .. }
+                if want.contains(&(*a, *b))),
             "{x:?}"
         );
     }
     assert!(!f.is_clean());
 
-    // acc / 10: depth within the allowance, clean.
-    let (b, _, _) = poking(ACC / 10.0);
+    // acc / 10: depth within the allowance, no crossing; the void meets its wall within
+    // coincidence at each near face, so its shell touches the skin there (PF1120).
+    let (b, wall, near) = poking(ACC / 10.0);
+    let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
     let f = found(&b, Scope::Full);
-    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+    let got: BTreeSet<_> = f
+        .list
+        .iter()
+        .map(|x| match x {
+            Finding::ShellsTouch { a, b, .. } => (*a, *b),
+            o => panic!("not a touch: {o:?}"),
+        })
+        .collect();
+    assert_eq!(got, want, "{:?} {:?}", f.list, f.undecided);
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
 }
 
 #[test]

@@ -7,12 +7,12 @@ scx-algo
 scx-interchange
 scx-nurbs-surface
 scx-curve
+scx-surface
 scx-planar
 scx-sketch
 scx-sheetmetal
 scx-teeth
 scx-dxf
-scx-surface
 scx-forms
 scx-ssi
 scx-brep

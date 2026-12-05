@@ -19,9 +19,13 @@
 //! line on a plane, else a cubic through toes at shares of the leg, checked against the
 //! surface). An open joint is capped by plane ends; a closed one is built in four
 //! segments, a ring. The body is laid out by [`scx_make::spline_body`] (the pin's one-face
-//! construction of a strip, PF110 #25235, is its fitted loops). The toes' curves and the
-//! rungs off a plane lie off their faces between the stations: they are recorded sampled to
-//! the fit, owed [`Owed::FootNet`]; the pin's certified nets are not ported. The toes are proved over each segment before its stations are solved
+//! construction of a strip, PF110 #25235, is its fitted loops). Where the segment
+//! has no shaped end and its feet's series are enclosed (the [`net`] module, the pin's
+//! `feet_series`), the net and the toes' curves are the pin's certified Hermite net
+//! through the stations ([`Joint::chord_net`], [`Joint::arc_net`]), recorded certified to
+//! its proved bound. Elsewhere, and for the rungs off a plane, they lie off their faces
+//! between the stations: recorded sampled to the fit, owed [`Owed::FootNet`]. The toes are
+//! proved over each segment before its stations are solved
 //! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
 //! the proved pieces ([`Joint::piece_foot`]); a shaped end's zone is proved under its leg law
 //! to a quarter of the legs (PF591), its stations nearer the tip searched.
@@ -41,7 +45,7 @@ use scx_brep::{Brep, Changes, EdgeId, Entity, EntityKind, FaceId, FaceSide, UvSi
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, SplinePcurve, spline_body};
 use scx_num::budget::{Budget, Exhausted};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -62,9 +66,11 @@ use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
 mod bound;
+mod net;
 mod proof;
 mod size;
 
+use net::Chord;
 use proof::{LegLaw, SegmentProof, Strip};
 
 /// Newton's steps per toe before it is given up (the pin's `NEWTON_STEPS`).
@@ -430,12 +436,10 @@ impl<'a> Joint<'a> {
         let mut supports: Vec<Support<'_>> = Vec::with_capacity(2);
         // whether each is a sheet's face (no material on either side)
         let mut sheet: Vec<bool> = Vec::with_capacity(2);
-        for u in edge.uses() {
+        let pair = crate::bead::pair_uses(edge, &asked)?;
+        for u in pair {
             budget.charge(1)?;
             let face = u.face();
-            if supports.len() == 2 || supports.iter().any(|s| s.face == face.id()) {
-                return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
-            }
             // a sheet's face takes its side toward the other face, below
             let (solid_front, open) = match Material::of(face) {
                 Material::Front => (true, false),
@@ -465,11 +469,48 @@ impl<'a> Joint<'a> {
             let t = 0.5 * (interval.min() + interval.max());
             sheet_sides([&mut first, &mut second], open, (curve, t), id, budget, cx)?;
         }
-        if let Some(f) = asked.along {
-            if f == second.face {
-                core::mem::swap(&mut first, &mut second);
-            } else if f != first.face {
-                return Err(refused(BeadRefusal::AlongNotOnEdge { face: f }));
+        // no other face of the edge stands in the corner, read at the middle
+        if edge.uses().len() > 2 {
+            let t = 0.5 * (interval.min() + interval.max());
+            let j = curve.jet::<1>(t, Approach::Above);
+            let [d] = j.d;
+            let station = || BeadError::Defect(BeadDefect::Station);
+            let tangent = d.normalized().ok_or_else(station)?.as_vec();
+            let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
+            for (k, u) in pair.iter().enumerate() {
+                if let Some(slot) = into.get_mut(k) {
+                    *slot = use_into(*u, j.point, tangent, budget, cx)?.ok_or_else(station)?;
+                }
+            }
+            // read after the corner is found inside, as the pin's `bead_pair` reads them: a
+            // pair round material is left to the inside-corner refusal of the toes
+            let mut inside = true;
+            for (k, s) in [&first, &second].into_iter().enumerate() {
+                let n = dropped(s.surface, j.point, None, budget, cx)?
+                    .and_then(|uv| normal_at(s.surface, uv))
+                    .ok_or_else(station)?;
+                let towards = into.get(1 - k).copied().unwrap_or(n);
+                inside &= match pair.get(k).map(|u| Material::of(u.face())) {
+                    Some(Material::Front) => -n.dot(towards) > EFF_ZERO_RAD,
+                    Some(Material::Back) => n.dot(towards) > EFF_ZERO_RAD,
+                    _ => true,
+                };
+            }
+            for u in edge.uses().filter(|_| inside) {
+                let face = u.face();
+                if face.id() == first.face
+                    || face.id() == second.face
+                    || Material::of(face) == Material::Both
+                {
+                    continue;
+                }
+                let other = use_into(u, j.point, tangent, budget, cx)?.ok_or_else(station)?;
+                if crate::bead::in_corner(into[0], into[1], other) {
+                    return Err(refused(BeadRefusal::FaceInCorner {
+                        edge: id,
+                        face: face.id(),
+                    }));
+                }
             }
         }
         let [l1, l2] = legs;
@@ -489,6 +530,25 @@ impl<'a> Joint<'a> {
             owed: Owed::FootNet,
         })
     }
+}
+
+/// The unit direction into `u`'s face from its edge at `p`, square to the edge's unit
+/// `tangent` (its curve's direction): `n × t` times the use's sense, `n` the face's natural
+/// normal at `p`'s foot on it. `None` where the foot or the normal is not found.
+pub(crate) fn use_into(
+    u: scx_brep::Use<'_>,
+    p: Point3,
+    tangent: Vec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, BeadError> {
+    let surface = u.face().surface();
+    let Some(uv) = dropped(surface, p, None, budget, cx)? else {
+        return Ok(None);
+    };
+    Ok(normal_at(surface, uv)
+        .and_then(|n| (n.cross(tangent) * u.sense().sign()).normalized())
+        .map(scx_num::vector3d::UnitVec3::as_vec))
 }
 
 /// The sides of an edge joint's sheet faces (`open`; the pin's `bead_pair`, #24127): each
@@ -958,8 +1018,11 @@ impl Joint<'_> {
                 let out = if s.solid_front { -n } else { n };
                 *f = (into, out);
             }
-            let [(_, out1), (into2, _)] = frames;
-            if out1.dot(into2) <= EFF_ZERO_RAD * into2.length() {
+            // each face rising on the other's air side, as the pin's `bead_pair` reads both
+            let [(into1, out1), (into2, out2)] = frames;
+            if out1.dot(into2) <= EFF_ZERO_RAD * into2.length()
+                || out2.dot(into1) <= EFF_ZERO_RAD * into1.length()
+            {
                 return Err(BeadError::Refused(BeadRefusal::NotInsideCorner { edge }));
             }
         }
@@ -1501,6 +1564,8 @@ impl Joint<'_> {
     /// below the least of the lower ends [`Self::bound_over`] encloses over each span, the
     /// bound at the check stations, `upper`, the one it closes on. A span where no lower end
     /// above 0 is enclosed is refused as not certified, its feet's proof's own refusal first.
+    /// The fit is the least over all the spans (the pin's `sagitta_that_fits`), named once
+    /// the feet are proved over each.
     fn sagitta_within(
         &self,
         sagitta: f64,
@@ -1527,6 +1592,12 @@ impl Joint<'_> {
             }
         }
         if sagitta.abs() > fit {
+            // the size is named only once the feet are proved over the spans, as the build
+            // proves them: a size it could not build is not a fit (the pin's
+            // `sagitta_that_fits` and `sagitta_within`, `prove_within`)
+            for &[a, b] in &plan.within {
+                self.prove_law(LegLaw::whole(legs), a, b, budget, cx)?;
+            }
             return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
                 asked: Length::from_mm(sagitta.abs()),
                 fit: Length::from_mm(fit),
@@ -1931,12 +2002,16 @@ impl Joint<'_> {
         breaks
     }
 
-    /// The crown's net over `[a, b]` and its two sides, the toes' curves: stations doubled
-    /// until the net holds to [`FIT`] at the midpoints, each solved from the segment's
-    /// proved feet `proof` (none: searched). With `ramp`, `a..b` is a shaped end's zone: the
-    /// net's parameter is [`Ramp::params`]'s, each station's legs and sagitta the whole
-    /// ones times its share there, the tip's section the root alone, and each arc read
-    /// against its station's bound ([`Self::ramp_sagitta`]).
+    /// The crown's net over `[a, b]`, its two sides (the toes' curves) and its bound where it
+    /// is certified: stations doubled until the net holds to [`FIT`], each solved from the
+    /// segment's proved feet `proof` (none: searched). Where the segment has no shaped end
+    /// and its feet's series are enclosed the net is the certified Hermite net through the
+    /// stations ([`Joint::chord_net`], [`Joint::arc_net`]), its bound proved; elsewhere it
+    /// is interpolated through the rows and checked at the midpoints (sampled). With `ramp`,
+    /// `a..b` is a shaped end's zone: the net's parameter is [`Ramp::params`]'s, each
+    /// station's legs and sagitta the whole ones times its share there, the tip's section
+    /// the root alone, and each arc read against its station's bound
+    /// ([`Self::ramp_sagitta`]).
     #[allow(clippy::too_many_arguments)]
     fn segment(
         &self,
@@ -1947,7 +2022,7 @@ impl Joint<'_> {
         ramp: Option<Ramp>,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2]), BeadError> {
+    ) -> Result<(NurbsSurface<3>, [NurbsCurve<3>; 2], Option<f64>), BeadError> {
         let breaks = self.segment_breaks(a, b);
         let spans = breaks.len().saturating_sub(1).max(1);
         let legs = self.legs();
@@ -1990,6 +2065,26 @@ impl Joint<'_> {
             if ramp.is_some() {
                 weigh_tips(&mut rows, &tips)?;
             }
+            // the net certified where the segment has no shaped end (its net parameter is
+            // the joint's, its legs and sagitta the weld's) and its feet's series are
+            // enclosed; else the net through the rows, sampled. A joint between faces owes
+            // more than the net (each toe's strip on its face, the rise's sign: the pin's
+            // `toes_on_bodies`, `prove_rise`), so its net stays the sampled one
+            let certified = match ramp {
+                _ if self.owed != Owed::FootNet => Chord::NotEnclosed,
+                Some(_) => Chord::NotEnclosed,
+                None if sagitta == 0.0 => self.chord_net(legs, &us, &solved, FIT, budget, cx)?,
+                None => self.arc_net(legs, &us, &solved, sagitta, FIT, budget, cx)?,
+            };
+            match certified {
+                Chord::Net(net, feet, bound) => return Ok((net, feet, Some(bound))),
+                Chord::Over(bound) => {
+                    worst = bound;
+                    count *= 2;
+                    continue;
+                }
+                Chord::NotEnclosed => {}
+            }
             let (net, feet) = net_through_rows(&us, &rows, sagitta)?;
             let crown = Surface::Nurbs(Arc::new(net));
             worst = 0.0;
@@ -2025,7 +2120,7 @@ impl Joint<'_> {
                     return Err(BeadError::Defect(BeadDefect::Net));
                 };
                 let net = Arc::try_unwrap(net).unwrap_or_else(|a| (*a).clone());
-                return Ok((net, feet));
+                return Ok((net, feet, None));
             }
             count *= 2;
         }
@@ -2266,7 +2361,7 @@ impl Joint<'_> {
             Vec::with_capacity(segs.len());
         for seg in &segs {
             let Piece { a, b, ramp } = seg.piece;
-            let (net, [foot1, foot2]) =
+            let (net, [foot1, foot2], bound) =
                 self.segment(a, b, sagitta, proof_of(seg), ramp, budget, cx)?;
             let root = edges.len();
             edges.push(SplineEdge {
@@ -2275,7 +2370,11 @@ impl Joint<'_> {
                 ends: [p(seg.near, 0)?, p(seg.far, 0)?],
                 accuracy: None,
             });
-            let accuracy = ramped.as_ref().filter(|_| ramp.is_some()).unwrap_or(&built);
+            let proved = bound.map(certified).transpose()?;
+            let accuracy = proved
+                .as_ref()
+                .or_else(|| ramped.as_ref().filter(|_| ramp.is_some()))
+                .unwrap_or(&built);
             let mut foot_edges = [0_usize; 2];
             let domains = [foot1.domain(), foot2.domain()];
             for (k, (foot, e)) in [foot1, foot2].into_iter().zip(&mut foot_edges).enumerate() {
@@ -2597,6 +2696,23 @@ fn built(owed: Owed) -> Result<Arc<Recorded>, BeadError> {
     Ok(Arc::new(Recorded {
         acc,
         basis: Basis::Sampled { owed },
+    }))
+}
+
+/// The accuracy recorded on a toe's curve where the crown's net is certified
+/// ([`Joint::chord_net`], [`Joint::arc_net`]): the net's side lies within `bound` of the
+/// true toe's curve, which lies on its support, and on the crown itself.
+fn certified(bound: f64) -> Result<Arc<Recorded>, BeadError> {
+    let bound = Length::from_mm(bound);
+    let acc = Accuracy::new(bound).ok_or(BeadError::Defect(BeadDefect::Net))?;
+    Ok(Arc::new(Recorded {
+        acc,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Taylor,
+            reads: Reads::NONE,
+        }),
     }))
 }
 

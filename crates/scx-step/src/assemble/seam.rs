@@ -38,7 +38,11 @@ use std::sync::Arc;
 
 use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
+use about::{
+    Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, winds,
+};
 
+mod about;
 mod slit;
 
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
@@ -324,6 +328,8 @@ impl Assembler<'_> {
                 continue;
             }
             let surface = f.surface.clone();
+            let pole_points: Vec<Point3> = poles(&surface).iter().map(|q| q.point).collect();
+            let reach = self.allowance();
             let mut work: Vec<EdgeId> = Vec::new();
             for &(e, _) in f.loops.iter().flatten() {
                 if !work.contains(&e) {
@@ -341,18 +347,34 @@ impl Assembler<'_> {
                     Err(PcurveError::CrossesPole { at }) => Some(at),
                     _ => None,
                 };
-                let Some(mut at) = crossing(edge.interval) else {
-                    continue;
+                // An edge that starts or ends on a pole (the pin's `through_at` takes no pole
+                // at an end) is refused there, at its end, or has no closed form at all (no
+                // angle at the end): the interval moved in from each end on a pole until the
+                // curve is clear of the pole by twice the allowance gives the crossing past it.
+                let near_pole = |t: f64| {
+                    let p = edge.curve.point(t);
+                    pole_points.iter().any(|q| (p - *q).length() <= 2.0 * reach)
                 };
-                if at <= lo + eps || at >= hi - eps {
-                    // An edge that starts or ends on a pole may be refused there, at its
-                    // end; the interval a hair inside its ends gives the crossing past it.
-                    let inner = Extent1d::new(lo + 1e-6 * (hi - lo), hi - 1e-6 * (hi - lo));
-                    match inner.and_then(crossing) {
-                        Some(next) if next > lo + eps && next < hi - eps => at = next,
-                        _ => continue,
+                let inward = |from: f64, dir: f64| {
+                    let mut d = 1e-6 * (hi - lo);
+                    while near_pole(from + dir * d) && d < 0.25 * (hi - lo) {
+                        d *= 2.0;
                     }
-                }
+                    from + dir * d
+                };
+                let at_end = near_pole(lo) || near_pole(hi);
+                let at = match crossing(edge.interval) {
+                    Some(at) if at > lo + eps && at < hi - eps => at,
+                    None if !at_end => continue,
+                    _ => {
+                        let a = if near_pole(lo) { inward(lo, 1.0) } else { lo };
+                        let b = if near_pole(hi) { inward(hi, -1.0) } else { hi };
+                        match Extent1d::new(a, b).and_then(crossing) {
+                            Some(next) if next > lo + eps && next < hi - eps => next,
+                            _ => continue,
+                        }
+                    }
+                };
                 if splits >= MAX_SPLITS {
                     continue;
                 }
@@ -458,6 +480,14 @@ impl Assembler<'_> {
             let (lo, hi) = (edge.interval.min(), edge.interval.max());
             let (pc, exact) = match pcurve_of(&edge.curve, surface, edge.interval, res) {
                 Ok(pc) => (pc, true),
+                // No closed form, or the curve a little off the surface where the closed form
+                // would be (a rim the file writes off its cylinder by more than the
+                // resolution): its feet, as the pin's projection of every sample takes them.
+                Err(
+                    PcurveError::NoClosedForm { .. }
+                    | PcurveError::NotOnSurface { .. }
+                    | PcurveError::Inexact { .. },
+                ) => (feet(&edge.curve, surface, (lo, hi), periods, work)?, false),
                 Err(_) if matches!(surface, Surface::Nurbs(_)) => {
                     (feet(&edge.curve, surface, (lo, hi), periods, work)?, false)
                 }
@@ -583,6 +613,334 @@ impl Assembler<'_> {
         Some((0.5 * (a + b), at))
     }
 
+    /// The frame of a cylinder's, a cone's or a sphere's axis and the arcs of angle about it a
+    /// seam between loops `ab` of a face (both the same for a cap's one loop) must keep clear
+    /// of (the pin's `blocked_angles`): every piece of every other loop, each of the face's
+    /// points off the poles, and of the seam's own loops each piece whose angle is not
+    /// certainly one way and the angles two of their pieces both reach unless they are
+    /// neighbours running one way (where a loop turns back, it passes those angles three
+    /// times). `None` on another surface: its seam is placed from the lifted loops.
+    fn hull(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        points: &[VertexId],
+        ab: [usize; 2],
+    ) -> Option<(Perpendicular, Blocked)> {
+        let frame = Perpendicular::of(surface)?;
+        let tol = self.allowance();
+        let poles = poles(surface);
+        let mut arcs = Vec::new();
+        for &v in points {
+            match self.point_of(v) {
+                // A point at a pole (a cone's tip) is every angle at once: a seam to the pole
+                // ends there and crosses nothing.
+                Some(p) if poles.iter().any(|q| (p - q.point).length() <= tol) => {}
+                Some(p) => arcs.push(frame.point_arc(p, tol)),
+                None => arcs.push([0.0, core::f64::consts::TAU]),
+            }
+        }
+        for (li, l) in loops.iter().enumerate() {
+            let pieces = self.pieces_of(&frame, l, tol);
+            if !ab.contains(&li) {
+                arcs.extend(pieces.iter().map(Piece::blocked));
+                continue;
+            }
+            let n = pieces.len();
+            arcs.extend(
+                pieces
+                    .iter()
+                    .filter(|p| p.runs.is_none())
+                    .map(Piece::blocked),
+            );
+            for (i, j) in overlapping_pairs(&pieces) {
+                let (Some(p), Some(q)) = (pieces.get(i), pieces.get(j)) else {
+                    continue;
+                };
+                let next = j == i + 1 || (i == 0 && j + 1 == n);
+                if next && p.runs.is_some() && p.runs == q.runs {
+                    continue;
+                }
+                arcs.extend(
+                    overlap(p.arc, q.arc)
+                        .into_iter()
+                        .map(|a| padded(a, p.pad.max(q.pad))),
+                );
+            }
+        }
+        Some((frame, Blocked { arcs }))
+    }
+
+    /// The pieces of loop `l` about `frame`'s axis in its order, each with the way its angle
+    /// runs along the loop.
+    fn pieces_of(&self, frame: &Perpendicular, l: &[(EdgeId, Sense)], tol: f64) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for &(e, sense) in l {
+            let form = self
+                .edge_in(e)
+                .and_then(|x| x.curve.nurbs_form(x.interval).ok());
+            let mut own = frame.pieces(form.as_ref().map(|f| &*f.curve), tol);
+            if sense == Sense::Reversed {
+                own.reverse();
+                own = own.into_iter().map(Piece::reversed).collect();
+            }
+            pieces.extend(own);
+        }
+        pieces
+    }
+
+    /// Whether band loops `ab` of a face on a cylinder or a cone wind round its axis more than a
+    /// turn (the pin's `band_seam` test of its loops' extents: a thread's crest between its two
+    /// helices, run on into the plain cylinder past the thread's end), so one of them reaches
+    /// every angle more than once and no angle is clear of it ([`winds`]).
+    fn wound(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], ab: [usize; 2]) -> bool {
+        if !matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+            return false;
+        }
+        let Some(frame) = Perpendicular::of(surface) else {
+            return false;
+        };
+        let tol = self.allowance();
+        ab.iter()
+            .filter_map(|&li| loops.get(li))
+            .any(|l| winds(&self.pieces_of(&frame, l, tol)))
+    }
+
+    /// The seam of a band `ab` on a cylinder or a cone whose loops wind round its axis more
+    /// than a turn ([`Self::wound`]; the pin's `wound_band_seam`): along the ruling from a
+    /// vertex of one loop where the loop runs its way round on both sides of it, up to the
+    /// other loop's nearest crossing, where nothing else reaches the ruling first. Every piece
+    /// of every loop is asked how it meets the ruling ([`meets`]): once at a point it decides,
+    /// or anywhere over its hull's heights. A piece of the other loop that may meet the ruling
+    /// counts unless it is the loop going on from the crossing: the next piece along it, both
+    /// running one way round, so the loop passes the ruling once there and this piece reaches
+    /// back along the seam only where it is. The other loop is split where it is crossed off its
+    /// vertices. `None`, nothing split, where no vertex's ruling is clear.
+    fn wound_band(
+        &mut self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        points: &[VertexId],
+        lifted: &[Lifted],
+        [a, b]: [usize; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Option<Seam>> {
+        struct WoundUse {
+            edge: EdgeId,
+            sense: Sense,
+            form: Option<scx_curve::nurbs_form::NurbsForm>,
+            pieces: Vec<Piece>,
+        }
+        let Some(frame) = Perpendicular::of(surface) else {
+            return Ok(None);
+        };
+        let tol = self.allowance();
+        // Which way along the axis `+v` is.
+        let rise = frame.height(surface.point(Point2 { x: 0.0, y: 1.0 }))
+            - frame.height(surface.point(Point2 { x: 0.0, y: 0.0 }));
+        let mut about: Vec<Vec<WoundUse>> = Vec::with_capacity(loops.len());
+        for l in loops {
+            let mut uses = Vec::with_capacity(l.len());
+            for &(edge, sense) in l {
+                let form = self
+                    .edge_in(edge)
+                    .and_then(|x| x.curve.nurbs_form(x.interval).ok());
+                let mut pieces = frame.pieces(form.as_ref().map(|f| &*f.curve), tol);
+                if sense == Sense::Reversed {
+                    pieces.reverse();
+                    pieces = pieces.into_iter().map(Piece::reversed).collect();
+                }
+                uses.push(WoundUse {
+                    edge,
+                    sense,
+                    form,
+                    pieces,
+                });
+            }
+            about.push(uses);
+        }
+        let others: Vec<Point3> = points.iter().filter_map(|&v| self.point_of(v)).collect();
+        // Candidate starts: a vertex of either loop with the loop's way round on both sides.
+        let mut starts = Vec::new();
+        for from in [a, b] {
+            let (Some(l), Some(uses)) = (lifted.get(from), about.get(from)) else {
+                return Ok(None);
+            };
+            let way = l.turns[0].signum() as i8;
+            let n = uses.len();
+            for k in 0..n.min(100) {
+                let before = uses.get((k + n - 1) % n).and_then(|u| u.pieces.last());
+                let after = uses.get(k).and_then(|u| u.pieces.first());
+                if before.is_some_and(|p| p.runs == Some(way))
+                    && after.is_some_and(|p| p.runs == Some(way))
+                {
+                    starts.push((from, way, k));
+                }
+            }
+        }
+        for (from, way, k) in starts {
+            let onto = if from == a { b } else { a };
+            let Some(uses) = about.get(from) else {
+                continue;
+            };
+            let n = uses.len();
+            let Some(u) = uses.get(k) else { continue };
+            let Some(v) = self.start_of((u.edge, u.sense)) else {
+                continue;
+            };
+            let Some(pv) = self.point_of(v) else { continue };
+            let theta = frame.angle(pv);
+            // Left of a loop running `+u` is `+v`: towards the other loop along the axis.
+            let up = f64::from(way) * rise.signum();
+            let base = frame.height(pv);
+            let along = |h: f64| up * (h - base);
+            let before = (k + n - 1) % n;
+            // The nearest crossing of the other loop (distance, edge, point, form parameter),
+            // and the nearest reach of anything else along the ruling from the vertex on.
+            let mut nearest: Option<(f64, usize, Point3, f64)> = None;
+            let mut other = f64::INFINITY;
+            // The other loop's pieces counted along it: the place and way of the one its
+            // nearest crossing is on, those that may meet the ruling without crossing it
+            // (place, way, reach), and how many it has.
+            let mut crossed: Option<(usize, Option<i8>)> = None;
+            let mut doubtful: Vec<(usize, Option<i8>, f64)> = Vec::new();
+            let mut count = 0usize;
+            for &p in &others {
+                let d = along(frame.height(p));
+                let arc = Blocked {
+                    arcs: vec![frame.point_arc(p, tol)],
+                };
+                if !arc.clear(theta) && d > -tol {
+                    other = other.min(d.max(0.0));
+                }
+            }
+            for (li, luses) in about.iter().enumerate() {
+                let mut place = 0usize;
+                for (ui, w) in luses.iter().enumerate() {
+                    let last = w.pieces.len().saturating_sub(1);
+                    for (pi, piece) in w.pieces.iter().enumerate() {
+                        let here = place;
+                        place += 1;
+                        // The vertex's own pieces meet the ruling there only (monotone, under
+                        // half a turn).
+                        if li == from && ((ui == k && pi == 0) || (ui == before && pi == last)) {
+                            continue;
+                        }
+                        let form = w.form.as_ref().map(|f| &*f.curve);
+                        match meets(&frame, form, piece, theta, along, tol) {
+                            Meets::Clear => {}
+                            Meets::Once { d, point, t } if li == onto => {
+                                // Behind the vertex it is no matter, unless it touches it.
+                                if d > 0.0 {
+                                    if nearest.is_none_or(|(m, ..)| d < m) {
+                                        nearest = Some((d, ui, point, t));
+                                        crossed = Some((here, piece.runs));
+                                    }
+                                } else if d > -tol {
+                                    other = 0.0;
+                                }
+                            }
+                            // Another loop's crossing, at its one point.
+                            Meets::Once { d, .. } => {
+                                if d > -tol {
+                                    other = other.min(d.max(0.0));
+                                }
+                            }
+                            // The other loop's own: judged once its nearest crossing is known.
+                            Meets::Hull(Some(reach)) if li == onto => {
+                                doubtful.push((here, piece.runs, reach));
+                            }
+                            Meets::Hull(reach) => other = other.min(reach.unwrap_or(f64::INFINITY)),
+                        }
+                    }
+                }
+                if li == onto {
+                    count = place;
+                }
+            }
+            let Some((d, ui, p, x)) = nearest else {
+                continue;
+            };
+            for (place, runs, reach) in doubtful {
+                // The piece next along the loop to the one crossed, both running one way round
+                // the axis: the loop passes the ruling once, at the crossing, and this piece is
+                // the loop going on from there, on the seam only where it reaches back along it.
+                let goes_on = crossed.is_some_and(|(at, way)| {
+                    let apart = at.abs_diff(place);
+                    way.is_some() && way == runs && (apart == 1 || apart + 1 == count)
+                });
+                if !(goes_on && reach > d - tol) {
+                    other = other.min(reach);
+                }
+            }
+            // Anything else at the crossing or before it, or a seam no longer than the tolerance.
+            if d.is_nan() || d <= tol || other <= d + tol {
+                continue;
+            }
+            let Some(w) = about.get(onto).and_then(|l| l.get(ui)) else {
+                continue;
+            };
+            let (edge, Some(form)) = (w.edge, w.form.as_ref()) else {
+                continue;
+            };
+            let Some(e) = self.edge_in(edge) else {
+                continue;
+            };
+            let end = e
+                .ends
+                .into_iter()
+                .find(|&q| self.point_of(q).is_some_and(|q| (q - p).length() <= tol));
+            let vb = match end {
+                Some(q) => Some(q),
+                None => self.vertex_at(edge, form.map.from_form(x))?,
+            };
+            let Some(vb) = vb else { continue };
+            // The ruling through the vertex's foot, to the height of the crossing's.
+            let foot = |q: Point3, work: &mut Work<'_>| {
+                surface
+                    .invert(q, None, None, work.budget, work.stop)
+                    .ok()
+                    .map(|f| f.into_foot().at)
+            };
+            let (Some(pa), Some(pb)) = (foot(pv, work), foot(p, work)) else {
+                continue;
+            };
+            let Some((curve, interval)) = seam_curve(surface, pa, with(pb, 0, pa.x)) else {
+                continue;
+            };
+            return Ok(Some(Seam {
+                a: Some(from),
+                va: v,
+                b: Some(onto),
+                vb,
+                curve,
+                interval,
+                owed: None,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Whether a seam along the iso line `k = c` from `s0`, `span` along `side`, is blocked:
+    /// by an arc of `hull` where the face has one ([`Self::hull`]), else by a loop
+    /// ([`Self::blocked`]).
+    #[allow(clippy::too_many_arguments)]
+    fn line_blocked(
+        lifted: &[Lifted],
+        hull: Option<&(Perpendicular, Blocked)>,
+        k: usize,
+        c: f64,
+        s0: f64,
+        side: f64,
+        span: f64,
+        pers: [Option<f64>; 2],
+    ) -> bool {
+        match hull {
+            Some((frame, h)) => !h.clear(frame.angle_at(c)),
+            None => Self::blocked(lifted, k, c, s0, side, span, pers),
+        }
+    }
+
     /// Whether a sample of `lifted` stands on the iso line `k = c`, between `s0` and `span`
     /// past it on the side `side`, away from its ends: a seam there would cross a loop.
     fn blocked(
@@ -650,6 +1008,17 @@ impl Assembler<'_> {
         if self.complete_slit(fi)? {
             return Ok(());
         }
+        // A band round a closed spline bounded by its own seam off the spline's start: the
+        // spline started at the seam, so the seam's two uses are the knots' two ends.
+        if let Some(surface) = self.faces.get(fi).map(|f| f.surface.clone()) {
+            let d = surface.domain();
+            if let Some(moved) =
+                self.started_at_seam(fi, &surface, [d.u.period(), d.v.period()], work)
+                && let Some(g) = self.faces.get_mut(fi)
+            {
+                g.surface = moved;
+            }
+        }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
         };
@@ -712,6 +1081,7 @@ impl Assembler<'_> {
         let winding: Vec<usize> = (0..lifted.len())
             .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
             .collect();
+        let mut wound = false;
         let seam = match *winding.as_slice() {
             [] if nat.is_empty() && points.is_empty() => {
                 return match &surface {
@@ -747,8 +1117,23 @@ impl Assembler<'_> {
                 self.whole_sphere(&surface, &mut points)?
             }
             [] => return wait(Waits::VertexLoop),
-            [a] => self.seam_to_pole(&surface, &lifted, a, pers, &mut points, work)?,
-            [a, b] => match self.band(&surface, &lifted, a, b, pers, work)? {
+            [a] => {
+                let hull = self.hull(&surface, &nat, &points, [a, a]);
+                self.seam_to_pole(&surface, &lifted, a, pers, hull.as_ref(), &mut points, work)?
+            }
+            [a, b] if self.wound(&surface, &nat, [a, b]) => {
+                wound = true;
+                self.wound_band(&surface, &nat, &points, &lifted, [a, b], work)?
+            }
+            [a, b] => match self.band(
+                &surface,
+                &lifted,
+                a,
+                b,
+                pers,
+                self.hull(&surface, &nat, &points, [a, b]).as_ref(),
+                work,
+            )? {
                 None if points.is_empty()
                     && lifted.len() > 2
                     && matches!(surface, Surface::Cylinder(_) | Surface::Cone(_)) =>
@@ -769,12 +1154,79 @@ impl Assembler<'_> {
         // pin's 16 samples): on the polyline of a NURBS face's feet, which loops wind, the
         // seam's line and the rims' crossings of it; on a closed form that is not monotone
         // between known turns, the crossings. Read between samples unproved.
-        let sampled = lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
+        // A wound band's seam is placed from its edges' forms ([`Self::wound_band`]).
+        let sampled = !wound && lifted.iter().flat_map(|l| &l.uses).any(|u| !u.closed(pers));
         let seam = Seam {
             owed: sampled.then_some(Owed::SeamWinding),
             ..seam
         };
         self.add_seam(fi, entity, seam)
+    }
+
+    /// The NURBS surface of face `fi`, closed round `u` alone, started at the face's own seam
+    /// where the face goes once round bounded by it off the surface's start (the pin's
+    /// `start_splines_clear_of_faces` second case, #18779: a band round a hole as a general
+    /// placement writes it): the seam's two uses are then the knots' two ends, a period apart,
+    /// as a pcurve across the period's end of the form cannot be. The loop holding an edge
+    /// used twice must wind round nothing and reach a period or more along `u` (a band's reach
+    /// is two turns, along each rim). Exact: [`Surface::seam_moved`], the pin's `restarted`,
+    /// at the foot of the seam's middle. `None` where nothing moves: another surface or face,
+    /// a seam on the start already, or a seam the net refuses (a crease there).
+    fn started_at_seam(
+        &self,
+        fi: usize,
+        surface: &Surface,
+        pers: [Option<f64>; 2],
+        work: &mut Work<'_>,
+    ) -> Option<Surface> {
+        let (Surface::Nurbs(n), [Some(period), None]) = (surface, pers) else {
+            return None;
+        };
+        let f = self.faces.get(fi)?;
+        let ps = poles(surface);
+        let u0 = n.knot_vector(ParamAxis::U).ends().0;
+        for l in &f.loops {
+            let Some(seam) = l
+                .iter()
+                .enumerate()
+                .find_map(|(i, &(e, _))| l.get(i + 1..)?.iter().any(|&(g, _)| g == e).then_some(e))
+            else {
+                continue;
+            };
+            let lifted = self.lift(l, surface, &ps, work)?;
+            if lifted.turns != [0, 0] {
+                return None;
+            }
+            let (lo, hi) = lifted
+                .uses
+                .iter()
+                .flat_map(|u| &u.pts)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(x, y), p| {
+                    (x.min(p.x), y.max(p.x))
+                });
+            if (hi - lo).is_nan() || hi - lo < period {
+                continue;
+            }
+            let edge = self.edge_in(seam)?;
+            let foot = surface
+                .invert(
+                    edge.curve.point(edge.interval.mid()),
+                    None,
+                    None,
+                    work.budget,
+                    work.stop,
+                )
+                .ok()?
+                .into_foot()
+                .at;
+            let at = u0 + (foot.x - u0).rem_euclid(period);
+            let clear = 1e-9 * period;
+            if at - u0 <= clear || u0 + period - at <= clear {
+                return None;
+            }
+            return surface.seam_moved(at).ok();
+        }
+        None
     }
 
     /// The sphere of face `fi` seated to make it the outside of its one loop (the pin's
@@ -897,7 +1349,7 @@ impl Assembler<'_> {
                 let lo = lo.rem_euclid(1.0);
                 spans.push((lo, lo + width));
             }
-            widest_free(&mut spans, 4.0 * tol)
+            widest_free(&spans, 4.0 * tol)
         };
         let (x, y) = (free(0, major - minor)?, free(1, minor)?);
         Some(Point2 { x, y })
@@ -1084,6 +1536,7 @@ impl Assembler<'_> {
         lifted: &[Lifted],
         a: usize,
         pers: [Option<f64>; 2],
+        hull: Option<&(Perpendicular, Blocked)>,
         points: &mut Vec<VertexId>,
         work: &mut Work<'_>,
     ) -> Result<Option<Seam>> {
@@ -1124,6 +1577,11 @@ impl Assembler<'_> {
         else {
             return Ok(None);
         };
+        if let Some((frame, blocked)) = hull {
+            return self.once_start(
+                surface, la, a, pole, side, frame, blocked, pers, points, work,
+            );
+        }
         for u in &la.uses {
             let Some(pa) = u.first() else { continue };
             let span = (pole.v - pa.y) * side;
@@ -1216,6 +1674,113 @@ impl Assembler<'_> {
         Ok(None)
     }
 
+    /// [`Self::seam_to_pole`] on a cone or a sphere (the pin's `once_start`): the seam from
+    /// loop `la` (index `a`) to `pole` starts at an angle about the axis the loop passes only
+    /// once ([`Self::hull`]: every piece's angle runs one way there and no other piece reaches
+    /// it), so the loop followed from the seam covers exactly one turn. A loop that turns back
+    /// partway round (an edge across a drill point cut by another) covers the angles it turns
+    /// back over three times; a seam among them leaves it more than a turn wide. The first
+    /// vertex off the pole at such an angle, else the loop split where it crosses the middle
+    /// of the widest range of them, found on the piece that passes it (the kernel solves where
+    /// its angle reaches the middle on the piece itself: samples miss it near a pole, where the
+    /// angle turns fast along the edge). Where the pieces leave no angle known to be passed
+    /// once (a piece whose hull reaches round the axis), the first vertex off the pole.
+    #[allow(clippy::too_many_arguments)]
+    fn once_start(
+        &mut self,
+        surface: &Surface,
+        la: &Lifted,
+        a: usize,
+        pole: Pole,
+        side: f64,
+        frame: &Perpendicular,
+        blocked: &Blocked,
+        pers: [Option<f64>; 2],
+        points: &mut Vec<VertexId>,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Seam>> {
+        let reach = self.allowance();
+        let poles = poles(surface);
+        let off_pole = |s: &Self, v: VertexId| {
+            s.point_of(v)
+                .is_some_and(|p| poles.iter().all(|q| (p - q.point).length() > reach))
+        };
+        let seam = |s: &mut Self, va: VertexId, pa: Point2, points: &mut Vec<VertexId>| {
+            if (pole.v - pa.y) * side <= 0.0 {
+                return Ok(None);
+            }
+            let Some((curve, interval)) = seam_curve(surface, pa, with(pa, 1, pole.v)) else {
+                return Ok(None);
+            };
+            let vb = s.pole_vertex(pole.point, points)?;
+            Ok(Some(Seam {
+                a: Some(a),
+                va,
+                b: None,
+                vb,
+                curve,
+                interval,
+                owed: None,
+            }))
+        };
+        let mut first = None;
+        for u in &la.uses {
+            let Some(pa) = u.first() else { continue };
+            if !off_pole(self, u.start) {
+                continue;
+            }
+            first = first.or(Some((u.start, pa)));
+            if blocked.clear(frame.angle_at(pa.x)) {
+                return seam(self, u.start, pa, points);
+            }
+        }
+        let Some((v0, p0)) = first else {
+            return Ok(None);
+        };
+        let Some(middle) = blocked.widest_clear() else {
+            return seam(self, v0, p0, points);
+        };
+        let Some(pu) = pers[0] else { return Ok(None) };
+        let c = frame.u_at(middle);
+        // No blocked arc reaches the middle, so the loop passes it on one piece, whose angle
+        // runs one way and spans under half a turn.
+        for u in &la.uses {
+            let Some(e) = self.edge_in(u.edge) else {
+                continue;
+            };
+            let (ends, Ok(form)) = (e.ends, e.curve.nurbs_form(e.interval)) else {
+                continue;
+            };
+            let found = frame
+                .pieces(Some(&form.curve), reach)
+                .into_iter()
+                .filter(|p| p.runs.is_some() && !(Blocked { arcs: vec![p.arc] }).clear(middle))
+                .find_map(|p| match frame.meet(&form.curve, p.on, middle) {
+                    Some(Meet::At { point, t }) => Some((point, form.map.from_form(t))),
+                    _ => None,
+                });
+            let Some((point, t)) = found else { continue };
+            let at = if u.exact {
+                Some((t, u.at(t)))
+            } else {
+                self.foot_crossing(surface, u, 0, c, t, pers, work)
+            };
+            let Some((t, at)) = at else { continue };
+            let pa = with(at, 0, c + ((at.x - c) / pu).round() * pu);
+            let end = ends.into_iter().find(|&v| {
+                self.point_of(v)
+                    .is_some_and(|q| (q - point).length() <= reach)
+            });
+            let va = match end {
+                Some(v) => Some(v),
+                None => self.vertex_at(u.edge, t)?,
+            };
+            let Some(va) = va else { continue };
+            return seam(self, va, pa, points);
+        }
+        Ok(None)
+    }
+
     /// Where loop `l` meets the iso line `k = c` (modulo the period `pk`): a use's vertex
     /// whose foot is within the zone of the line on the surface, or within the vertex's own
     /// distance from the surface (the pin's `seam_start` tolerance, as [`Self::band`] reads a
@@ -1281,7 +1846,11 @@ impl Assembler<'_> {
 
     /// [`Self::band`]'s seam on the iso line `k = c`: from where loop `a` meets it to where
     /// loop `b` does, along the face's `side`, each loop split there where it has no vertex;
-    /// `None`, nothing split, where a loop misses the line or another loop blocks it.
+    /// `None`, nothing split, where a loop misses the line, another loop blocks it, or the
+    /// seam would be no longer than the allowance (the pin's `long`: an edge of the face is
+    /// longer than its tolerance). `from` names, for either loop, the use whose vertex the seam
+    /// starts at (the pin's seam from a vertex), the line being through it; else where the
+    /// loop meets the line is found ([`Self::on_line`]).
     #[allow(clippy::too_many_arguments)]
     fn band_at_line(
         &mut self,
@@ -1293,6 +1862,8 @@ impl Assembler<'_> {
         side: f64,
         pers: [Option<f64>; 2],
         work: &mut Work<'_>,
+        from: [Option<usize>; 2],
+        hull: Option<&(Perpendicular, Blocked)>,
     ) -> Result<Option<Seam>> {
         let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
             return Ok(None);
@@ -1301,10 +1872,11 @@ impl Assembler<'_> {
             return Ok(None);
         };
         let ps = pers.get(1 - k).copied().flatten();
-        let (Some((ua, ta, pa)), Some((ub, tb, pb))) = (
-            self.on_line(surface, la, k, c, pk, pers, work),
-            self.on_line(surface, lb, k, c, pk, pers, work),
-        ) else {
+        let ends = [(la, from[0]), (lb, from[1])].map(|(l, at)| match at {
+            Some(j) => at_vertex(l, j),
+            None => self.on_line(surface, l, k, c, pk, pers, work),
+        });
+        let [Some((ua, ta, pa)), Some((ub, tb, pb))] = ends else {
             return Ok(None);
         };
         let mut d = (co(pb, 1 - k) - co(pa, 1 - k)) * side;
@@ -1313,11 +1885,14 @@ impl Assembler<'_> {
         }
         if d.is_nan()
             || d <= 0.0
-            || Self::blocked(lifted, k, co(pa, k), co(pa, 1 - k), side, d, pers)
+            || Self::line_blocked(lifted, hull, k, co(pa, k), co(pa, 1 - k), side, d, pers)
         {
             return Ok(None);
         }
         let end = with(pa, 1 - k, co(pa, 1 - k) + d * side);
+        if (surface.point(end) - surface.point(pa)).length() <= self.allowance() {
+            return Ok(None);
+        }
         let Some((curve, interval)) = seam_curve(surface, pa, end) else {
             return Ok(None);
         };
@@ -1354,6 +1929,7 @@ impl Assembler<'_> {
         a: usize,
         b: usize,
         pers: [Option<f64>; 2],
+        hull: Option<&(Perpendicular, Blocked)>,
         work: &mut Work<'_>,
     ) -> Result<Option<Seam>> {
         let (Some(la), Some(lb)) = (lifted.get(a), lifted.get(b)) else {
@@ -1389,9 +1965,18 @@ impl Assembler<'_> {
         if let Surface::Nurbs(n) = surface {
             let axis = if k == 0 { ParamAxis::U } else { ParamAxis::V };
             let c = n.knot_vector(axis).ends().0;
-            if let Some(seam) =
-                self.band_at_line(surface, lifted, [a, b], k, c, side, pers, work)?
-            {
+            if let Some(seam) = self.band_at_line(
+                surface,
+                lifted,
+                [a, b],
+                k,
+                c,
+                side,
+                pers,
+                work,
+                [None; 2],
+                None,
+            )? {
                 return Ok(Some(seam));
             }
         }
@@ -1419,10 +2004,14 @@ impl Assembler<'_> {
                     continue;
                 }
                 let Some(d) = span(pa, on) else { continue };
-                if Self::blocked(lifted, k, c, co(pa, 1 - k), side, d, pers) {
+                if Self::line_blocked(lifted, hull, k, c, co(pa, 1 - k), side, d, pers) {
                     continue;
                 }
+                // The pin's `long`: the seam is longer than the allowance.
                 let end = with(pa, 1 - k, co(pa, 1 - k) + d * side);
+                if (surface.point(end) - surface.point(pa)).length() <= self.allowance() {
+                    continue;
+                }
                 if let Some((curve, interval)) = seam_curve(surface, pa, end) {
                     return Ok(Some(Seam {
                         a: Some(a),
@@ -1436,58 +2025,99 @@ impl Assembler<'_> {
                 }
             }
         }
-        // Then the second loop's crossing of the iso line, split there.
-        for ua in &la.uses {
-            let Some(pa) = ua.first() else { continue };
-            let c = co(pa, k);
-            for ub in &lb.uses {
-                let Some(t) = crossing(ub, k, c, pk) else {
-                    continue;
-                };
-                let (t, at) = if ub.exact {
-                    (t, ub.at(t))
-                } else {
-                    match self.foot_crossing(surface, ub, k, c, t, pers, work) {
-                        Some(x) => x,
-                        None => continue,
-                    }
-                };
-                let on = with(at, k, c);
-                let Some(d) = span(pa, on) else { continue };
-                if Self::blocked(lifted, k, c, co(pa, 1 - k), side, d, pers) {
-                    continue;
+        // Then a vertex of either loop, the first's first, and where the iso line through it
+        // meets the other, split there (the pin's `band_seam` from a vertex).
+        for (side_of, l) in [(0, la), (1, lb)] {
+            for (j, u) in l.uses.iter().enumerate().take(MAX_RULINGS) {
+                let Some(p) = u.first() else { continue };
+                let mut from = [None; 2];
+                if let Some(f) = from.get_mut(side_of) {
+                    *f = Some(j);
                 }
-                let end = with(pa, 1 - k, co(pa, 1 - k) + d * side);
-                let Some((curve, interval)) = seam_curve(surface, pa, end) else {
-                    continue;
-                };
-                let edge = ub.edge;
-                let Some(e) = self.edge_in(edge) else {
-                    continue;
-                };
-                let (iv, [e0, e1]) = (e.interval, e.ends);
-                let eps = 1e-9 * iv.length();
-                // At an end the vertex there is the crossing; inside, the edge is split.
-                let vb = if (t - iv.min()).abs() <= eps {
-                    e0
-                } else if (t - iv.max()).abs() <= eps {
-                    e1
-                } else {
-                    let Some((v, _)) = self.split(edge, t)? else {
-                        continue;
-                    };
-                    v
-                };
-                return Ok(Some(Seam {
-                    a: Some(a),
-                    va: ua.start,
-                    b: Some(b),
-                    vb,
-                    curve,
-                    interval,
-                    owed: None,
-                }));
+                let c = co(p, k);
+                if let Some(seam) =
+                    self.band_at_line(surface, lifted, [a, b], k, c, side, pers, work, from, hull)?
+                {
+                    return Ok(Some(seam));
+                }
             }
+        }
+        // Else the middle of the widest range of the turn nothing blocks, both loops split
+        // there (the pin's `blocked_angles` and `Blocked::widest_clear`), read from the
+        // pieces' hulls where the face has them ([`Self::hull`]); none left, the band's seam
+        // runs through its other loops ([`Self::band_through`]).
+        if let Some((frame, h)) = hull {
+            let Some(middle) = h.widest_clear() else {
+                return Ok(None);
+            };
+            return self.band_at_line(
+                surface,
+                lifted,
+                [a, b],
+                k,
+                frame.u_at(middle),
+                side,
+                pers,
+                work,
+                [None; 2],
+                hull,
+            );
+        }
+        // On another surface, from the lifted loops (the pin has no seam there): every other loop's
+        // whole reach, and each use of the two whose coordinate does not run one way along
+        // it (a ruling: a seam there would run along it), read from the lifted chains. With
+        // nothing blocked, the line at 0 (the pin's frame angle 0). The seam is then checked
+        // against every loop ([`Self::blocked`]).
+        let mut spans: Vec<(f64, f64)> = Vec::new();
+        let reach = |pts: &mut dyn Iterator<Item = f64>| {
+            pts.fold((f64::INFINITY, f64::NEG_INFINITY), |(x, y), g| {
+                (x.min(g), y.max(g))
+            })
+        };
+        let span_of = |(lo, hi): (f64, f64)| {
+            let start = (lo / pk).rem_euclid(1.0);
+            (hi - lo < pk).then_some((start, start + (hi - lo) / pk))
+        };
+        for (i, l) in lifted.iter().enumerate() {
+            if i == a || i == b {
+                for u in &l.uses {
+                    let ks: Vec<f64> = u.pts.iter().map(|&p| co(p, k)).collect();
+                    let runs = ks.windows(2).all(|w| matches!(w, [x, y] if y > x))
+                        || ks.windows(2).all(|w| matches!(w, [x, y] if y < x));
+                    if !runs {
+                        let Some(sp) = span_of(reach(&mut ks.iter().copied())) else {
+                            return Ok(None);
+                        };
+                        spans.push(sp);
+                    }
+                }
+                continue;
+            }
+            let Some(sp) = span_of(reach(
+                &mut l.uses.iter().flat_map(|u| &u.pts).map(|&p| co(p, k)),
+            )) else {
+                return Ok(None);
+            };
+            spans.push(sp);
+        }
+        let middle = if spans.is_empty() {
+            Some(0.0)
+        } else {
+            widest_free(&spans, 0.0)
+        };
+        if let Some(middle) = middle {
+            return self.band_at_line(
+                surface,
+                lifted,
+                [a, b],
+                k,
+                middle * pk,
+                side,
+                pers,
+                work,
+                [None; 2],
+                None,
+            );
         }
         Ok(None)
     }
@@ -1769,19 +2399,26 @@ impl Assembler<'_> {
     }
 }
 
-/// The curve parameter in `u`'s range where its lifted coordinate `k` is `c` modulo `pk`, by
-/// bisection between the samples that bracket it.
 /// The middle of the widest stretch of one turn (`[0, 1)`, periodic) that none of `spans`
 /// covers, each span `(lo, hi)` with `lo` in `[0, 1)` and `hi - lo < 1`, when the middle is
 /// clear of them by more than `clear` (the pin's `widest_free`, read from extents, not
-/// samples); `None` otherwise.
-fn widest_free(spans: &mut [(f64, f64)], clear: f64) -> Option<f64> {
+/// samples, and its `Blocked::widest_clear`); `None` otherwise. A span past the turn's end
+/// covers the start of the next turn too, as the pin's `widest_clear` merges it.
+fn widest_free(spans: &[(f64, f64)], clear: f64) -> Option<f64> {
+    let mut spans: Vec<(f64, f64)> = spans
+        .iter()
+        .flat_map(|&(lo, hi)| {
+            let tail = (hi > 1.0).then_some((0.0, hi - 1.0));
+            [Some((lo, hi.min(1.0))), tail]
+        })
+        .flatten()
+        .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let &(first, _) = spans.first()?;
     // Sweep once round from the first start: the end reached so far, and the widest gap.
     let mut reach = f64::NEG_INFINITY;
     let mut best: Option<(f64, f64)> = None;
-    for &(lo, hi) in spans.iter() {
+    for &(lo, hi) in &spans {
         if reach > f64::NEG_INFINITY && lo > reach && best.is_none_or(|(g, _)| lo - reach > g) {
             best = Some((lo - reach, reach));
         }
@@ -1794,6 +2431,12 @@ fn widest_free(spans: &mut [(f64, f64)], clear: f64) -> Option<f64> {
     }
     let (gap, from) = best?;
     (0.5 * gap > clear).then(|| (from + 0.5 * gap).rem_euclid(1.0))
+}
+
+/// Use `j` of loop `l` at its vertex, as [`Assembler::on_line`] gives a meeting.
+fn at_vertex(l: &Lifted, j: usize) -> Option<(&Use, Option<f64>, Point2)> {
+    let u = l.uses.get(j)?;
+    Some((u, None, u.first()?))
 }
 
 fn crossing(u: &Use, k: usize, c: f64, pk: f64) -> Option<f64> {
@@ -2093,16 +2736,24 @@ mod tests {
     /// turn's end where that is widest, and none where the spans leave no stretch clear.
     #[test]
     fn the_widest_free_stretch_is_found_round_the_turn() {
-        let mid = widest_free(&mut [(0.1, 0.2), (0.25, 0.3)], 0.0);
+        let mid = widest_free(&[(0.1, 0.2), (0.25, 0.3)], 0.0);
         assert!(mid.is_some_and(|m| (m - 0.7).abs() < 1e-12), "{mid:?}");
-        let mid = widest_free(&mut [(0.6, 0.9), (0.2, 0.25), (0.25, 0.5)], 0.0);
+        let mid = widest_free(&[(0.6, 0.9), (0.2, 0.25), (0.25, 0.5)], 0.0);
         assert!(mid.is_some_and(|m| (m - 0.05).abs() < 1e-12), "{mid:?}");
-        let mid = widest_free(&mut [(0.5, 0.8), (0.1, 0.55)], 0.0);
+        let mid = widest_free(&[(0.5, 0.8), (0.1, 0.55)], 0.0);
         assert!(mid.is_some_and(|m| (m - 0.95).abs() < 1e-12), "{mid:?}");
-        assert_eq!(widest_free(&mut [(0.1, 0.8), (0.7, 1.15)], 0.0), None);
-        assert_eq!(widest_free(&mut [(0.0, 0.9)], 0.05), None);
-        assert!(widest_free(&mut [(0.0, 0.9)], 0.04).is_some());
-        assert_eq!(widest_free(&mut [], 0.0), None);
+        assert_eq!(widest_free(&[(0.1, 0.8), (0.7, 1.15)], 0.0), None);
+        assert_eq!(widest_free(&[(0.0, 0.9)], 0.05), None);
+        assert!(widest_free(&[(0.0, 0.9)], 0.04).is_some());
+        assert_eq!(widest_free(&[], 0.0), None);
+        // A span past the turn's end covers the next turn's start: its tail covers 0 to
+        // 0.25, so the free stretches are 0.25 to 0.3 and 0.5 to 0.55, never 0.2 (the middle
+        // of 0.1 to 0.3, under the tail).
+        let mid = widest_free(&[(0.05, 0.1), (0.3, 0.5), (0.55, 1.25)], 0.0);
+        assert!(
+            mid.is_some_and(|m| (m - 0.275).abs() < 1e-12 || (m - 0.525).abs() < 1e-12),
+            "{mid:?}"
+        );
     }
 
     #[test]

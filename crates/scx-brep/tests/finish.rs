@@ -664,11 +664,13 @@ fn each_broken_geometry_is_refused_with_its_cause() {
         uv_line(0.0, 0.0, 2.0, 0.0, ext(0.0, TAU));
     assert_eq!(refused(c.d), "pcurve_off_edge");
 
-    // At nine times its speed every sample lifts onto the circle, a turn and more apart.
+    // At nine times its speed every regular sample lifts onto the circle, a turn and more
+    // apart; the check halves those steps (PF1132), and the first new sample, a sixteenth of
+    // a turn round the circle, lifts half a turn from it.
     let mut c = cylinder(1.0);
     c.d.face_mut(c.side).unwrap().loops[0].uses[0].geom =
         uv_line(0.0, 0.0, 9.0, 0.0, ext(0.0, TAU));
-    assert_eq!(refused(c.d), "period_jump");
+    assert_eq!(refused(c.d), "pcurve_off_edge");
 
     // A side going twice round: closed and turning the right way, but covering the
     // cylinder twice.

@@ -70,4 +70,5 @@ owed_kinds! {
     ReachSampled = 136, "reach_sampled", "solidcore::offset::offset_executive::reach::local_extension_reach";
     RunAlongSampled = 135, "run_along_sampled", "solidcore::intersect::curve_class::p7::CurveClassification::classify_face_interval";
     FittedForm = 137, "fitted_form", "solidcore_ssi::patches::algebraic::Algebraic::of";
+    FocalSampled = 139, "focal", "solidcore::blend::fillet_exact::edge_match";
 }

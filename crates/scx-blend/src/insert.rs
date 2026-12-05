@@ -113,6 +113,9 @@ use crate::{
     TurnKind, classify,
 };
 
+/// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
+const PIECE_WORK: u64 = 100_000;
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// The blend operation has no items to skip: it finishes whole or fails.
@@ -1698,7 +1701,7 @@ fn blend_turned(
                 None => Err(
                     match bands_fit(body, asks, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx),
+                        None => faces_fit(body, asks, cx, false),
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -1707,6 +1710,20 @@ fn blend_turned(
                 ),
             }
         }
+        // a rail rolled over a smooth far edge (`crate::tangent_roll`) whose other rail is
+        // proved off its face (the pin's `refuse_rollover_past_its_fit`, #16016): refused as
+        // too large where the rolled ball's fit on the faces it rolls on names a size, else as
+        // it is
+        Err(
+            e @ InsertError::Unrolled {
+                why: RollWhy::OffFace { .. },
+                ..
+            },
+        ) => Err(match faces_fit(body, asks, cx, true) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -1769,16 +1786,22 @@ fn runs_on_across_seams(
 /// bound less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open,
 /// at it a rail ends at a point of the boundary), at the face and boundary point of that
 /// bound. `None` where no asked edge is past its bound. A law is not sized (no single size).
+/// An edge whose rail rolls over onto the face beyond ([`crate::tangent_roll::decide`]) is
+/// sized on the faces it rolls on ([`crate::fit::Rolled`]); with `rolled_only`, only such
+/// edges are sized.
 fn faces_fit(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &Cx<'_>,
+    rolled_only: bool,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
     let mut least: Option<(f64, EdgeId, FitSite)> = None;
     for ask in asks {
         for &e in &ask.edges {
-            let Some((fit, own, site)) = edge_fit(body, e, ask, &mut budget, cx.stop)? else {
+            let fit = edge_fit(body, e, ask, tolerance, rolled_only, &mut budget, cx.stop)?;
+            let Some((fit, own, site)) = fit else {
                 continue;
             };
             let Some(edge) = body.edge(e) else {
@@ -1800,20 +1823,74 @@ fn faces_fit(
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
 /// [`Size::scale`], and where the bound is; `None` for a law, an edge that does not read, or
-/// no bound.
+/// no bound, and with `rolled_only` for an edge whose rails do not roll over. `tolerance` is
+/// the trace's, which decides the roll-over and matches a rolled ball's contact.
+#[allow(clippy::too_many_arguments)] // each read
 fn edge_fit(
     body: &Brep,
     e: EdgeId,
     ask: &BlendAsk,
+    tolerance: Length,
+    rolled_only: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
     use crate::Size;
     use crate::fit::FitKind;
     let own = ask.size.scale().mm();
-    let Some((ball, m)) = edge_ball(body, e, own, budget, stop)? else {
+    let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
         return Ok(None);
     };
+    // the sides that roll over onto the face beyond, as the plan decided them: the ball
+    // rolls on that face, on the side of it the ball is on of the face rolled off, turned
+    // where the two faces' material lies on opposite sides of their surfaces
+    let decided =
+        match crate::tangent_roll::decide(body, e, &ask.size, ask.section, tolerance, budget, stop)
+        {
+            Ok(d) => d,
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+    let mut off = [None; 2];
+    for side in decided.rolled.iter().filter(|s| s.edge == e) {
+        let Some(k) = ball.faces.iter().position(|f| *f == side.off) else {
+            continue;
+        };
+        let (Some(from), Some(onto)) = (body.face(side.off), body.face(side.onto)) else {
+            continue;
+        };
+        let solid_front =
+            |x: scx_brep::Face<'_>| x.shell(scx_brep::FaceSide::Front).region().is_solid();
+        let flip = solid_front(from) != solid_front(onto);
+        if let (Some(face), Some(surface), Some(ball_side), Some(was)) = (
+            ball.faces.get_mut(k),
+            ball.surfaces.get_mut(k),
+            ball.sides.get_mut(k),
+            off.get_mut(k),
+        ) {
+            *face = side.onto;
+            *surface = onto.surface();
+            if flip {
+                *ball_side = match *ball_side {
+                    scx_surface::blend::Side::Front => scx_surface::blend::Side::Back,
+                    scx_surface::blend::Side::Back => scx_surface::blend::Side::Front,
+                };
+            }
+            *was = Some(side.off);
+        }
+    }
+    let rolled = off.iter().any(Option::is_some).then(|| crate::fit::Rolled {
+        off,
+        radius: own,
+        tolerance: tolerance.mm(),
+        accuracy: body
+            .edge(e)
+            .map_or(0.0, |edge| crate::chain::accuracy(body, edge)),
+    });
+    if rolled_only && rolled.is_none() {
+        return Ok(None);
+    }
     let (kind, size, ratio) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
@@ -1831,8 +1908,17 @@ fn edge_fit(
         }
         Size::Law(_) => return Ok(None),
     };
-    let Some((fit, site)) =
-        crate::fit::largest_size_on_its_faces(body, e, &ball, kind, size, ratio, budget, stop)?
+    let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
+        body,
+        e,
+        &ball,
+        kind,
+        size,
+        ratio,
+        rolled.as_ref(),
+        budget,
+        stop,
+    )?
     else {
         return Ok(None);
     };
@@ -3399,7 +3485,14 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
-                corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+                // plane chamfers meet in closed form; with a curved support, on their
+                // sections from each support's crossing (the pin's bevel corner)
+                if corner::plane_chamfers(&all, *v) {
+                    corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
+                } else {
+                    crate::turn::curved_apex(body, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?;
+                }
             }
             // row PF102: each bridge once, at its first vertex
             CornerRoute::Built(CornerEvent::Bridge) => {
@@ -5778,7 +5871,7 @@ impl Insert<'_> {
             return Err(face_bad(like_id));
         }
         if cf.pole {
-            self.add_pole(&mut uses, contacts, v)?;
+            self.add_pole(&mut uses, v)?;
         }
         turn_outer(&mut uses, surface, like_id)?;
         let side = InsertError::Side { edge: like.edge() };
@@ -5833,22 +5926,14 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Puts a collapsed edge into a corner face's loop `uses` (fitted in uv) where its two
-    /// ribs meet at the surface's pole (a swept turn's horn torus, row `PT8b`): between the
-    /// two uses that are not `contacts`, its pcurve the segment from the one's end to the
-    /// other's start, the pole's run in uv.
-    fn add_pole(
-        &mut self,
-        uses: &mut Vec<EdgeUse>,
-        contacts: &[(EdgeId, Curve2)],
-        v: VertexId,
-    ) -> Result<(), InsertError> {
+    /// Puts a collapsed edge into a corner face's loop `uses` (fitted in uv) where two of its
+    /// edges meet at the surface's pole (a swept turn's horn torus, row `PT8b`, between its two
+    /// ribs; a 3x2 corner's point side, between a rib and the contact): between the two
+    /// consecutive uses whose ends lie apart in uv, the one pair that does, its pcurve the
+    /// segment from the one's end to the other's start, the pole's run in uv.
+    fn add_pole(&mut self, uses: &mut Vec<EdgeUse>, v: VertexId) -> Result<(), InsertError> {
         let bad = InsertError::Rib { vertex: v };
         let n = uses.len();
-        let rib = |u: &EdgeUse| !contacts.iter().any(|(id, _)| *id == u.edge);
-        let k = (0..n)
-            .find(|&k| uses.get(k).is_some_and(rib) && uses.get((k + 1) % n).is_some_and(rib))
-            .ok_or_else(|| bad.clone())?;
         let ends = |u: &EdgeUse| match &u.geom {
             UseGeom::Pcurve { curve, interval } => {
                 let [a, b] = [curve.point(interval.min()), curve.point(interval.max())];
@@ -5858,6 +5943,21 @@ impl Insert<'_> {
                 })
             }
             UseGeom::Point(_) => None,
+        };
+        let gap = |k: usize| {
+            let (here, next) = (uses.get(k)?, uses.get((k + 1) % n)?);
+            let ([_, start], [end, _]) = (ends(here)?, ends(next)?);
+            Some((end - start).length())
+        };
+        let gaps: Vec<(usize, f64)> = (0..n).filter_map(|k| gap(k).map(|g| (k, g))).collect();
+        let widest = gaps.iter().map(|&(_, g)| g).fold(0.0, f64::max);
+        let apart: Vec<usize> = gaps
+            .iter()
+            .filter(|&&(_, g)| g > 1e-6 * widest.max(f64::MIN_POSITIVE) && g > 1e-12)
+            .map(|&(k, _)| k)
+            .collect();
+        let &[k] = apart.as_slice() else {
+            return Err(bad);
         };
         let (Some(here), Some(next)) = (uses.get(k), uses.get((k + 1) % n)) else {
             return Err(bad);
@@ -5965,16 +6065,41 @@ impl Insert<'_> {
 
     /// `cap`'s spoke `s` from its rail's end `at` to the vertex, and its interval
     /// ([`corner::spoke_curve`]).
-    /// The piece of edge `next`'s line from `from` to `to`, both on it within the
-    /// approximation tolerance, at the line's own parameter; `None` where `next` is no line,
-    /// either point is off it, or the line runs from `to` to `from`.
-    fn piece_of_line(&self, next: EdgeId, from: Point3, to: Point3) -> Option<(Curve, Extent1d)> {
-        let EdgeShape::Curve {
-            curve: Curve::Line(l),
-            ..
-        } = &self.draft.edge(next)?.geometry().shape
-        else {
+    /// The piece of edge `next` from `from` to `to`, both on it within the approximation
+    /// tolerance, and whether it is at `next`'s own parameter (so that `next`'s pcurves serve
+    /// it). On a line, `None` where the line runs from `to` to `from`; a curved edge (one in
+    /// the cap's plane, [`SpokeKind::Split`]) is reversed there. `None` where either point is
+    /// off it.
+    fn piece_of_next(
+        &self,
+        next: EdgeId,
+        from: Point3,
+        to: Point3,
+    ) -> Option<(Curve, Extent1d, bool)> {
+        let EdgeShape::Curve { curve, interval } = &self.draft.edge(next)?.geometry().shape else {
             return None;
+        };
+        let Curve::Line(l) = curve else {
+            // a curved next edge in the cap's plane (the pin's `side_edge_in_cap`): its piece,
+            // reversed where it runs from the vertex to the foot, its pcurves then not reused
+            let tol = self.res.approx().mm();
+            let (mut budget, stop) = (Budget::new(PIECE_WORK), Stop::new());
+            let mut at = [0.0; 2];
+            for (slot, p) in at.iter_mut().zip([from, to]) {
+                let i = curve
+                    .invert_within(p, Some(interval), &mut budget, &stop)
+                    .ok()?;
+                if i.foot().distance > tol {
+                    return None;
+                }
+                *slot = i.foot().at;
+            }
+            let [a, b] = at;
+            return if a < b {
+                Some((curve.clone(), Extent1d::new(a, b)?, true))
+            } else {
+                Some((curve.reversed(), Extent1d::new(-a, -b)?, false))
+            };
         };
         let d = l.direction();
         let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
@@ -5983,7 +6108,7 @@ impl Insert<'_> {
         if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
             return None;
         }
-        Some((Curve::Line(*l), Extent1d::new(a, b)?))
+        Some((Curve::Line(*l), Extent1d::new(a, b)?, true))
     }
 
     /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
@@ -6002,7 +6127,7 @@ impl Insert<'_> {
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
-            .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at))
+            .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at, self.res))
             .ok_or(InsertError::Rib { vertex: cap.vertex })
     }
 
@@ -6215,12 +6340,12 @@ impl Insert<'_> {
             // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
             // wall's ruling has a closed form only at the wall's own parameter)
             let piece = match s.kind {
-                SpokeKind::Split => self.piece_of_line(s.next, at, cap.point),
+                SpokeKind::Split => self.piece_of_next(s.next, at, cap.point),
                 _ => None,
             };
-            let of_next = piece.is_some();
+            let of_next = piece.as_ref().is_some_and(|p| p.2);
             let (line, unit) = match piece {
-                Some(piece) => piece,
+                Some((c, over, _)) => (c, over),
                 None => self.spoke(cap, s, at)?,
             };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {
@@ -7483,6 +7608,9 @@ impl Insert<'_> {
         tb: &TurnedBack,
         cut: &OnFace,
     ) -> Result<EdgeId, InsertError> {
+        if let Some(n) = tb.along {
+            return self.cap_rolled_back(v, tb, n, cut);
+        }
         let bad = InsertError::Rib { vertex: v };
         let [a, b] = self.draft.edge(cut.0).ok_or_else(|| bad.clone())?.ends();
         let point = |b: &Draft, id: VertexId| b.vertex(id).map(scx_brep::Vertex::point);
@@ -7538,6 +7666,131 @@ impl Insert<'_> {
         let [on_s, on_p]: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
         self.close_gap_with(tb.support, &[(id, on_s, unit)])?;
         self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, unit)])?;
+        Ok(id)
+    }
+
+    /// A rail rolled onto the face `X` beyond its support that ends inside it at corner `v`
+    /// (the pin's `rolled_rail_turns_back`, #15767 case 1, [`crate::turned_back::RolledBack`]):
+    /// the roll has let go of the side edge `E` and the face rolled off, and kept `W` and the
+    /// end face's edge `n` (`N`) between `X` and the end face `P`. The cap edge runs from the
+    /// rail's end `R` along `N`'s curve continued back past `W` (the pin's `turned_back_arc`:
+    /// it leaves `W` against `N`'s own tangent there, whatever angle it sweeps), and closes
+    /// `X`'s gap alone and `P`'s with the cut `cut` to `R`. A line, circle or other analytic
+    /// curve continues as itself (a closed one the way round that leaves `W` away from `N`); a
+    /// NURBS curve as its end piece ([`Self::continued`]). The cap's id.
+    fn cap_rolled_back(
+        &mut self,
+        v: VertexId,
+        tb: &TurnedBack,
+        n: EdgeId,
+        cut: &OnFace,
+    ) -> Result<EdgeId, InsertError> {
+        let bad = InsertError::Rib { vertex: v };
+        let [a, b] = self.draft.edge(cut.0).ok_or_else(|| bad.clone())?.ends();
+        let point = |d: &Draft, id: VertexId| d.vertex(id).map(scx_brep::Vertex::point);
+        let (pa, pb) = (
+            point(&*self.draft, a).ok_or_else(|| bad.clone())?,
+            point(&*self.draft, b).ok_or_else(|| bad.clone())?,
+        );
+        let (r, pr) = if (pa - tb.point).length() <= (pb - tb.point).length() {
+            (a, pa)
+        } else {
+            (b, pb)
+        };
+        if (pr - tb.point).length() > self.reach {
+            return Err(bad);
+        }
+        let geom = self
+            .draft
+            .edge(n)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Err(bad);
+        };
+        // W at N's start or end
+        let at_start = match geom.ends {
+            [s, e] if s == tb.far && e != tb.far => true,
+            [s, e] if e == tb.far && s != tb.far => false,
+            _ => return Err(bad),
+        };
+        let end = if at_start {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let surface = |d: &Draft, g: FaceId| {
+            d.face(g)
+                .map(|x| x.record().surface.clone())
+                .ok_or(InsertError::Loop { face: g })
+        };
+        let (sx, sp) = (
+            surface(&*self.draft, tb.support)?,
+            surface(&*self.draft, tb.end_face)?,
+        );
+        let mut budget = Budget::unlimited();
+        let (id, [on_x, on_p], over) = if matches!(curve, Curve::Nurbs(_)) {
+            self.continued(
+                n,
+                tb.far,
+                r,
+                curve,
+                interval,
+                end,
+                pr,
+                [&sx, &sp],
+                &mut budget,
+            )?
+            .ok_or_else(|| bad.clone())?
+        } else {
+            let foot = match curve.invert_within(pr, None, &mut budget, self.stop) {
+                Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Err(bad),
+            };
+            if !(foot.distance <= self.reach) {
+                return Err(bad);
+            }
+            // away from N: below its start, or above its end, within one turn of a closed
+            // curve
+            let mut at = foot.at;
+            if let ParamDomain::Periodic { period, .. } = curve.domain() {
+                at = if at_start {
+                    end - (end - at).rem_euclid(period)
+                } else {
+                    end + (at - end).rem_euclid(period)
+                };
+            }
+            let (over, ends) = if at_start {
+                (Extent1d::new(at, end), [r, tb.far])
+            } else {
+                (Extent1d::new(end, at), [tb.far, r])
+            };
+            let over = over
+                .filter(|o| o.length() > 0.0)
+                .ok_or_else(|| bad.clone())?;
+            let mut on = Vec::with_capacity(2);
+            for (g, s) in [(tb.support, &sx), (tb.end_face, &sp)] {
+                on.push(
+                    pcurve_of(curve, s, over, self.res)
+                        .map_err(|_| InsertError::Loop { face: g })?,
+                );
+            }
+            let on: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval: over,
+                },
+                ends,
+            ))?;
+            self.draft.derive(id, Origin::Edge(n))?;
+            (id, on, over)
+        };
+        self.close_gap_with(tb.support, &[(id, on_x, over)])?;
+        self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, over)])?;
         Ok(id)
     }
 

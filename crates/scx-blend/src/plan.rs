@@ -681,13 +681,15 @@ fn onto_ends(
     };
     let mut more = Vec::new();
     // the rails that leave their faces exactly at an End's plane (the pin's
-    // #2406 bottom End): the cap cuts them where they reach their seam, nothing rolls on
+    // #2406 bottom End): the cap cuts them where they reach their seam, nothing rolls on;
+    // and those that leave only past the End's plane (a run on the centre curve marched past
+    // the end, row `PF1087`): the cap cuts them before they leave
     let mut capped = Vec::new();
     for l in ls {
         if l.smooth()
             && smooth.get(l.end()) == Some(&true)
             && let Some(&v) = vertices.get(l.end())
-            && at_cap(body, run, v, &l)
+            && (at_cap(body, run, v, &l) || past_end_plane(body, run, v, &l))
         {
             capped.push((l.end(), l.rail()));
         }
@@ -828,6 +830,16 @@ fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     at_v(l.edge())
         && ahead_of_cap(body, run, v, l)
             .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
+}
+
+/// Whether the smooth crossing `l` of a rail of `run` over a seam at the smooth vertex `v`
+/// lies past the End's plane there, by more than the approximation tolerance: the cap cuts
+/// the rail before it leaves its face (row `PF1087`).
+fn past_end_plane(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    let at_v = |x: EdgeId| body.edge(x).is_some_and(|g| g.ends().contains(&v));
+    at_v(l.edge())
+        && ahead_of_cap(body, run, v, l)
+            .is_some_and(|ahead| ahead < -body.resolution().approx().mm())
 }
 
 /// How far the crossing `l` of a rail of `run` lies ahead of the End's plane at `v`, square
@@ -1651,6 +1663,7 @@ fn plan_body(
                                 face_holds(body, l.onto(), v)
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
                                     || past_end_faces(body, run, &ls, l, v, budget, stop)?
+                                    || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
                             }
                             None => false,
                         };
@@ -2093,14 +2106,6 @@ fn end_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerKind, PlanError> {
-    // A blend run on past this end into the part refuses before anything is built.
-    if let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)? {
-        return Err(PlanError::IntoThePart {
-            edge: e,
-            vertex,
-            fits,
-        });
-    }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is. Only an
@@ -2109,6 +2114,18 @@ fn end_at(
     // faces there as at any other vertex (row `PF982`).
     if let Some(o) = at_smooth(body, v, e, others, size, ctx.bend_of, budget, stop)? {
         return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
+    }
+    // A blend run on past this end into the part refuses before anything is built: only
+    // where it runs on past the vertex at all ([`runs_on_past`]), the cap at a smooth vertex
+    // having ended it otherwise.
+    if runs_on_past(body, v, e, others, size, ctx.bend_of, budget, stop)?
+        && let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)?
+    {
+        return Err(PlanError::IntoThePart {
+            edge: e,
+            vertex,
+            fits,
+        });
     }
     // A rail that runs out at this end of its run.
     let [s, _] = ends(body, e)?;
@@ -2335,6 +2352,33 @@ fn at_smooth(
         }
     }
     Ok(None)
+}
+
+/// Whether the blend of `e` runs on past its end `v` (the pin's `blend_runs_out_past_vertex`,
+/// asked where [`at_smooth`] found no edge): an edge of `others` continues `e` there along
+/// one of its faces ([`shares_face`], [`bend_runs_on`]), every such edge being one the blend
+/// run on runs out of the part past ([`run_on_leaves`]). Where none continues it, or one keeps
+/// the part ([`at_smooth`]'s cap), nothing runs on into the part ([`into_the_part`]).
+#[allow(clippy::too_many_arguments)]
+fn runs_on_past(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    size: f64,
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let Some(&mine) = bend_of.get(&e) else {
+        return Ok(false);
+    };
+    for &o in others {
+        if shares_face(body, e, o) && bend_runs_on(body, v, e, o, mine, size, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a face lies on both `e` and `o`.
@@ -2760,6 +2804,42 @@ fn past_end_faces(
         }
         Err(TraceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The pin's #15767 case 1 (`rolled_rail_turns_back`): whether leave `l` of `run`, at its
+/// edge's end vertex `v`, is of a rail rolled onto the face beyond its support where the end
+/// face's edge on that face turns back at the rolled-over edge's vertex
+/// ([`crate::turned_back::rolled_turns_back`]), and the rail crosses the end face's surface
+/// before it leaves: the end face cuts it there, inside the face rolled onto, and the part
+/// past the cut, with its leave, is never built.
+fn rolled_back(
+    body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let k = l.rail();
+    let Some(onto) = run.faces().get(k).copied() else {
+        return Ok(false);
+    };
+    let Some(rb) = crate::turned_back::rolled_turns_back(body, rolled, run.edge(), onto, v) else {
+        return Ok(false);
+    };
+    let Some(&[lo, hi]) = run.rails().get(k) else {
+        return Ok(false);
+    };
+    // from the rail's other end to the leave's bracket end nearer the edge
+    let [a, b] = l.t();
+    let span = if l.end() == 0 { [hi, b] } else { [lo, a] };
+    match crate::runout::end_surface_crossing(run, k, body, rb.end_face, span, budget, stop) {
+        Ok(found) => Ok(found.is_some()),
+        Err(crate::runout::Missed::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(crate::runout::Missed::Stopped) => Err(PlanError::Stopped),
         Err(_) => Ok(false),
     }
 }

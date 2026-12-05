@@ -27,9 +27,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_taper::{
-    Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, TaperUnsupported, extrude,
-};
+use scx_taper::{Corner, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -337,16 +335,14 @@ fn stadium(top: [[Point2; 4]; 2]) -> (Vec<Segment>, f64, f64) {
 }
 
 /// Pin #23378 and #23598 (`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners`):
-/// a stadium whose top is two cubics within `1e-7` of the line `y = 108.6` (from an imported
+/// a stadium whose top is two cubics within `3e-7` of the line `y = 108.6` (from an imported
 /// spline), the half circles of radius 24.3 at its ends and a line along the bottom, drafted
-/// 10° outward over 80. The pin recognised the near-straight cubics' walls as planes and lost
-/// the corners between them; here a cubic's wall is a drafted surface of its own and no form
-/// is recognised. The pin's cubics leave the arcs at kinks of `4e-8` and `4e-7` radians, past
-/// the `1e-9` of a smooth joint, and a kink between a cubic and an arc is refused `Seam` (sub-row
-/// PF19-a2). With the cubics' end tangents along the line (their inner control points at either
-/// end moved onto it, by at most `3e-7`) it is a closed solid of the offset volume
-/// `A h - L t h² / 2 + π t² h³ / 3`, `A` and `L` summed from the pieces (the cubics' by
-/// Gauss-Legendre).
+/// 10° outward over 80. Within the resolution of their chords the cubics are those lines, as
+/// the pin's profile read takes them (row PF1126, `Region::new`): their walls are drafted
+/// planes, meeting the arcs' cones on their corners, and the solid is closed at the offset
+/// volume `A h - L t h² / 2 + π t² h³ / 3` of the line stadium. So it is with the cubics' end
+/// tangents along the line too (their inner control points at either end moved onto it, by
+/// at most `3e-7`), `A` and `L` summed from the pieces (the cubics' by Gauss-Legendre).
 #[test]
 fn a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners() {
     let y = 108.60000000000001;
@@ -366,12 +362,18 @@ fn a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners() {
     ];
     let t = -fmath::tan(10.0_f64.to_radians());
     let h = 80.0;
-    let (outer, _, _) = stadium(top);
-    let e = taper(&region(outer, vec![]), &plain(), [0.0, h], t).unwrap_err();
+    let (outer, area, len) = stadium(top);
+    let r = region(outer, vec![]);
     assert!(
-        matches!(e, TaperError::Unsupported(TaperUnsupported::Seam { .. })),
-        "{e:?}"
+        r.outer().segments()[..2]
+            .iter()
+            .all(|s| matches!(s, Segment::Line { .. })),
+        "{:?}",
+        r.outer().segments()
     );
+    let (body, _) = built(&r, &plain(), [0.0, h], t);
+    let want = offset_volume(area, len, PI, t, h);
+    close(volume(&body, Point3::ORIGIN), want, REL);
     top[0][1].y = y;
     top[1][2].y = y;
     let (outer, area, len) = stadium(top);

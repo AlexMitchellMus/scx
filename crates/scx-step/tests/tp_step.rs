@@ -374,6 +374,18 @@ fn try_built(ex: &Exchange) -> Result<Built, BuildError> {
     build(ex, &r.bodies[0], &mut cx)
 }
 
+/// [`try_built`] in a document of resolution `res` mm.
+fn try_built_at(ex: &Exchange, res: f64) -> Result<Built, BuildError> {
+    use scx_num::units::{Length, Resolution};
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
 /// The file's one body, built, with no findings and nothing raised.
 #[track_caller]
 fn built(ex: &Exchange) -> Built {
@@ -660,6 +672,12 @@ fn capped_rod(r: f64, h: f64, cap_axis: V, cap_ref: V) -> Exchange {
 /// [`capped_rod`], the cap also bounded by a `VERTEX_LOOP` at its sphere's pole on the dome's
 /// side (`pole_loop`; the sphere's axis then runs along the rod).
 fn capped_rod_with(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> Exchange {
+    let (w, solid) = capped_rod_written(r, h, cap_axis, cap_ref, pole_loop);
+    w.file(&[solid])
+}
+
+/// [`capped_rod_with`] as written so far, and its solid's entity.
+fn capped_rod_written(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> (W, u64) {
     let x = [1.0, 0.0, 0.0];
     let mut w = W::default();
     let (vb, vt) = (w.vertex([0.0, 0.0, r]), w.vertex([h, 0.0, r]));
@@ -697,7 +715,7 @@ fn capped_rod_with(r: f64, h: f64, cap_axis: V, cap_ref: V, pole_loop: bool) -> 
     };
     let shell = closed_shell(&mut w, &[wall, base, cap]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
-    w.file(&[solid])
+    (w, solid)
 }
 
 fn check_cap(axis: V, reference: V) -> Result<(), String> {
@@ -763,6 +781,65 @@ fn a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles() {
     let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
     for (axis, reference) in [(z, x), (y, x), (z, y), ([0.0, -0.6, 0.8], x)] {
         check_cap(axis, reference).unwrap();
+    }
+}
+
+/// The pin's `through_at` (#16808 `split_at_poles`): the rim through both poles written as a
+/// spline, four rational quadratic quarters of the circle from its vertex at (25, 0, 1). The
+/// pin finds where any edge passes a pole by golden-section search on its distance; scx
+/// splits where the certified chart walk of the edge's pcurve proves it crosses the axis
+/// ([`scx_surface::PcurveError::CrossesPole`]), whatever the curve's kind. The solid is the
+/// rod plus half a ball, as with the circle rim.
+#[test]
+fn a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball() {
+    let (r, h) = (1.0, 25.0);
+    for (axis, reference) in [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+    ] {
+        let (mut w, solid) = capped_rod_written(r, h, axis, reference, false);
+        let top =
+            w.s.lines()
+                .filter(|l| l.contains("=CIRCLE("))
+                .nth(1)
+                .unwrap()
+                .to_string();
+        let id = top.split_once('=').unwrap().0.to_string();
+        // In the circle's plane x = 25, from +z (its vertex) through -y, -z and +y.
+        let corners = [
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (0.0, -1.0),
+            (-1.0, -1.0),
+            (-1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 0.0),
+        ];
+        let pts: Vec<String> = corners
+            .iter()
+            .map(|&(z, y)| format!("#{}", w.pt([h, r * y, r * z])))
+            .collect();
+        let ws: Vec<String> = (0..9)
+            .map(|i| {
+                real(if i % 2 == 0 {
+                    1.0
+                } else {
+                    std::f64::consts::FRAC_1_SQRT_2
+                })
+            })
+            .collect();
+        let spline = format!(
+            "{id}=(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+             REPRESENTATION_ITEM(''));",
+            pts.join(","),
+            ws.join(",")
+        );
+        w.s = w.s.replace(top.as_str(), &spline);
+        check_rod(&w.file(&[solid]), axis, reference).unwrap();
     }
 }
 
@@ -1133,28 +1210,38 @@ fn a_cone_whose_apex_vertex_is_a_little_off_its_apex_is_its_cone() {
     }
 }
 
-/// A circle written between two vertices at one point is not closed on one vertex: the
-/// build does not join them (74 §29.3), so the loops through it do not close and the body is
-/// refused with a typed cause, never built open.
-#[test]
-fn a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined() {
-    let mut w = W::default();
-    let (r, h) = (5.0, 10.0);
+/// [`cylinder`] with each rim circle from its vertex to a second `VERTEX_POINT` at the same
+/// point, as OpenCascade's booleans can write a hole's rim (solidcraft#18784). With `seam_first`
+/// the seam runs from the bottom rim's second vertex, so the build meets it in the side face
+/// before the rim circle that makes the two one.
+fn cylinder_with_twin_rim_ends(w: &mut W, r: f64, h: f64, seam_first: bool) -> Cyl {
     let p = |z: f64| [r, 0.0, z];
     let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(h)));
-    let twin = w.vertex(p(0.0));
-    let circle = |w: &mut W, a: u64, b_: u64, z: f64| {
+    let (t0, t1) = (w.vertex(p(0.0)), w.vertex(p(h)));
+    let circle = |w: &mut W, a: u64, z_: u64, z: f64| {
         let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
-        w.add(format!("EDGE_CURVE('',#{a},#{b_},#{k},.T.)"))
+        w.add(format!("EDGE_CURVE('',#{a},#{z_},#{k},.T.)"))
     };
-    let circles = [circle(&mut w, v0, twin, 0.0), circle(&mut w, v1, v1, h)];
-    let seam = w.line_edge((v0, p(0.0)), (v1, p(h)), true);
+    let circles = [circle(w, v0, t0, 0.0), circle(w, v1, t1, h)];
+    let foot = if seam_first { t0 } else { v0 };
+    let seam = w.line_edge((foot, p(0.0)), (v1, p(h)), true);
     let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
-    let c = Cyl {
+    Cyl {
         circles,
         seam,
         surface,
+    }
+}
+
+/// The closed cylinder of radius 5 and height 10 about the z axis, on [`cylinder_with_twin_rim_ends`]
+/// with `twins`, else on [`cylinder`]. With `side_first` the side face is the shell's first.
+fn closed_cylinder(twins: Option<bool>, side_first: bool) -> Exchange {
+    let mut w = W::default();
+    let (r, h) = (5.0, 10.0);
+    let c = match twins {
+        Some(seam_first) => cylinder_with_twin_rim_ends(&mut w, r, h, seam_first),
+        None => cylinder(&mut w, [0.0, 0.0], r, [0.0, h]),
     };
     let wall = side(&mut w, &c, true);
     let ob = w.oe(c.circles[0], false);
@@ -1165,18 +1252,139 @@ fn a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined() {
     let tb = w.bound(&[ot], true, true);
     let tp = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let top = w.face(&[tb], tp, true);
-    let shell = closed_shell(&mut w, &[bottom, wall, top]);
+    let faces = if side_first {
+        [wall, bottom, top]
+    } else {
+        [bottom, wall, top]
+    };
+    let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
+    w.file(&[solid])
+}
+
+/// The pin's `a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop`
+/// (solidcraft#18784, PF1122): a cylinder whose rims are full circles each from one
+/// `VERTEX_POINT` to a second one at the same point reads as the cylinder whose rims have one
+/// vertex each: each rim is a full turn on one vertex, the loops close, the volume is the
+/// closed form's, and each join is noted. Also the pin's
+/// `the_two_ends_at_one_point_of_an_edge_read_later_meet`: the same when the seam uses the
+/// second vertex before the rim that makes it one is read.
+#[test]
+fn a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop() {
+    let one = built(&closed_cylinder(None, false));
+    for (seam_first, side_first) in [(false, false), (true, false), (true, true)] {
+        let case = format!("seam first {seam_first}, side first {side_first}");
+        let two = built(&closed_cylinder(Some(seam_first), side_first));
+        assert_eq!(two.kind, SolidOrSheet::Solid, "{case}");
+        assert_eq!(counts(&two), [2, 2, 3, 3, 2], "{case}");
+        assert_eq!(counts(&one), counts(&two), "{case}");
+        near(vol(&two), PI * 25.0 * 10.0);
+        let joined = two
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::EndsJoined { .. }))
+            .count();
+        assert_eq!(joined, 2, "{case}: {:?}", two.notes);
+        let circles = two.body.edges().filter(|e| e.ends()[0] == e.ends()[1]);
+        assert_eq!(circles.count(), 2, "{case}: both rims closed on one vertex");
+    }
+}
+
+/// A unit square sheet bounded by one closed edge on a closed polygon spline round it (its seam
+/// at (1, 0.5)), from the vertex there to itself, or with `twin_ends` to a second `VERTEX_POINT`
+/// at the same point.
+fn spline_outline(twin_ends: bool) -> Exchange {
+    let mut w = W::default();
+    let start = [1.0, 0.5, 0.0];
+    let v = w.vertex(start);
+    let end = if twin_ends { w.vertex(start) } else { v };
+    let pts: Vec<u64> = [
+        start,
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        start,
+    ]
+    .iter()
+    .map(|p| w.pt(*p))
+    .collect();
+    let c = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,1,2),\
+         (0.,1.,2.,3.,4.,5.),.UNSPECIFIED.)",
+        list(&pts)
+    ));
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{end},#{c},.T.)"));
+    let oe = w.oe(e, true);
+    let bound = w.bound(&[oe], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    w.file(&[model])
+}
+
+/// The pin's `a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge`
+/// (PF1122): a closed spline edge written with two vertices at one point reads as the same
+/// edge written with one: the whole spline, not an empty piece of it between one point and
+/// itself.
+#[test]
+fn a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge() {
+    use scx_brep::EdgeShape;
+    let (one, two) = (built(&spline_outline(false)), built(&spline_outline(true)));
+    assert_eq!(counts(&two), [1, 1, 1, 1, 1]);
+    assert_eq!(counts(&one), counts(&two));
+    near(sheet_area(&two), 1.0);
+    let edge = |b: &Built| match b.body.edges().next().unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => (curve.clone(), *interval),
+        s => panic!("{s:?}"),
+    };
+    let ((ca, ia), (cb, ib)) = (edge(&one), edge(&two));
+    assert_eq!(format!("{ca:?}"), format!("{cb:?}"));
+    assert_eq!(ia, ib);
+    let e = two.body.edges().next().unwrap();
+    assert_eq!(e.ends()[0], e.ends()[1]);
     assert!(
-        matches!(
-            e,
-            BuildError::Unfinished(_)
-                | BuildError::Degenerate { .. }
-                | BuildError::Malformed { .. }
-        ),
-        "{e:?}"
+        two.notes
+            .iter()
+            .any(|n| matches!(n, Note::EndsJoined { .. }))
     );
+}
+
+/// The pin's `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`
+/// (PF1122): a LINE edge between two vertices at one point is the closed LINE edge on one
+/// vertex, refused as that is: joining its ends never makes an edge of no length.
+#[test]
+fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
+    for twin_ends in [false, true] {
+        let mut w = W::default();
+        let q = |x: f64, y: f64| [x, y, 0.0];
+        let c = [q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0)];
+        let vs: Vec<u64> = c.iter().map(|p| w.vertex(*p)).collect();
+        let mut oes = Vec::new();
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            let e = w.line_edge((vs[k], c[k]), (vs[n], c[n]), true);
+            oes.push(w.oe(e, true));
+        }
+        // At the first corner, a LINE from that vertex to itself or to a twin at its point.
+        let end = if twin_ends { w.vertex(c[0]) } else { vs[0] };
+        let (o, d) = (w.pt(c[0]), w.dir([1.0, 0.0, 0.0]));
+        let vec = w.add(format!("VECTOR('',#{d},1.)"));
+        let line = w.add(format!("LINE('',#{o},#{vec})"));
+        let closed = w.add(format!("EDGE_CURVE('',#{},#{end},#{line},.T.)", vs[0]));
+        oes.insert(0, w.oe(closed, true));
+        let bound = w.bound(&oes, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let face = w.face(&[bound], plane, true);
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let e = try_built(&w.file(&[model])).unwrap_err();
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if edge == closed),
+            "twin ends {twin_ends}: {e:?}"
+        );
+    }
 }
 
 /// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
@@ -3668,7 +3876,6 @@ fn a_spline_side_whose_ends_meet_within_the_accuracy_is_closed() {
 /// first from `a` to `b` and the second from `b` back to `a`, both the curve's way, in a file
 /// of 1e-3: the sheet built.
 fn square_on_a_closed_spline(a: V, b: V) -> Built {
-    let mut w = W::default();
     let corners = [
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
@@ -3676,9 +3883,16 @@ fn square_on_a_closed_spline(a: V, b: V) -> Built {
         [0.0, 10.0, 0.0],
         [0.0, 0.0, 0.0],
     ];
+    square_on_a_closed_polygon(&corners, "(2,1,1,1,2),(0.,1.,2.,3.,4.)", a, b)
+}
+
+/// [`square_on_a_closed_spline`] with the square's closed degree-1 spline through `corners` on
+/// the multiplicities and knots `knots` (as written in the file).
+fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
+    let mut w = W::default();
     let pts: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
     let curve = w.add(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.)",
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,{knots},.UNSPECIFIED.)",
         list(&pts)
     ));
     let (va, vb) = (w.vertex(a), w.vertex(b));
@@ -3724,6 +3938,39 @@ fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths
         "{}",
         sheet_area(&across)
     );
+}
+
+/// The pin's `a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced`: the square's
+/// last 1 µm (down x = 0 to the closing point) is the knot span from 4 to 100, 96 % of the
+/// parameter range. The edge from 0.75 µm before the closing point to 0.5 µm after it is still
+/// those 1.25 µm across the seam, not the rest of the square, and the sheet is the square. And
+/// the pin's `a_point_a_hair_before_a_closed_curves_seam_projects_before_the_seam`, on the even
+/// square: edges from 0.5 mm up the last side round to 0.5 mm along the first, and from 0.2 µm
+/// up to 0.2 µm along, each read across the seam, the sheet the square either way.
+#[test]
+fn a_short_edge_across_a_seam_is_short_however_its_knots_are_spaced() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 1e-3, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let uneven = square_on_a_closed_polygon(
+        &corners,
+        "(2,1,1,1,1,2),(0.,1.,2.,3.,4.,100.)",
+        [0.0, 7.5e-4, 0.0],
+        [5e-4, 0.0, 0.0],
+    );
+    assert_eq!(uneven.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&uneven)[2..], [1, 2, 2]);
+    near(sheet_area(&uneven), 100.0);
+    for y in [0.5, 2e-4] {
+        let b = square_on_a_closed_spline([0.0, y, 0.0], [y, 0.0, 0.0]);
+        assert_eq!(counts(&b)[2..], [1, 2, 2], "{y}");
+        near(sheet_area(&b), 100.0);
+    }
 }
 
 /// The pin's `a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a_turn_back`
@@ -4061,17 +4308,37 @@ fn bezier_block(span: f64, split: f64) -> Exchange {
 /// With the 1.26e-3 mm micro edge the block is the closed 6000 mm^3 block with no findings on
 /// either span, each edge on the file's knots over a non-empty interval.
 ///
-/// Departure: the 1.283e-6 mm micro edge is shorter than the default document's resolution
-/// zone (1e-5 mm, which the allowance never goes below, above the file's 1e-6), so on either
-/// span the body check refuses it as an edge no longer than its accuracy (`edge_too_short`),
-/// where the pin reads the block. The knot span plays no part in it.
+/// The 1.283e-6 mm micro edge is shorter than the default document's resolution zone (1e-5
+/// mm, which the allowance never goes below, above the file's 1e-6): it is no edge there, so
+/// it is collapsed on import (PF1121, 12-05 ruling) and the block reads with 12 edges and 8
+/// vertices, the split vertex made one with the corner 1.283e-6 mm from it, noted. In a
+/// document as fine as the file (resolution 1e-6 mm) it is kept, as the pin keeps it: 13
+/// edges and 9 vertices. The knot span plays no part in it.
 #[test]
 fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
     use scx_brep::EdgeShape;
     use scx_curve::Curve;
     for span in [20.0, 1.020781457822e-7] {
-        let e = try_built(&bezier_block(span, 1.283e-6)).unwrap_err();
-        assert_eq!(e.name(), "edge_too_short", "knots (0, {span}): {e}");
+        let case = format!("knots (0, {span}), micro edge 1.283e-6 mm");
+        let b = built(&bezier_block(span, 1.283e-6));
+        assert_eq!(counts(&b), [2, 2, 6, 12, 8], "{case}");
+        // The block within the micro edge's length: the corner moved by at most 1.283e-6 mm.
+        let v = vol(&b);
+        assert!(
+            (v - 6000.0).abs() <= 1.3e-6 * 30.0 * 10.0,
+            "{case}: volume {v}"
+        );
+        let collapsed = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::EdgeCollapsed { .. }))
+            .count();
+        assert_eq!(collapsed, 1, "{case}: {:?}", b.notes);
+        let fine = try_built_at(&bezier_block(span, 1.283e-6), 1e-6)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(counts(&fine), [2, 2, 6, 13, 9], "{case}, resolution 1e-6");
+        assert!(fine.findings.list.is_empty(), "{:?}", fine.findings.list);
+        assert!((vol(&fine) - 6000.0).abs() <= 1e-9 * 6000.0, "{case}");
         for split in [1.26e-3] {
             let case = format!("knots (0, {span}), micro edge {split} mm");
             let b = built(&bezier_block(span, split));
@@ -4096,6 +4363,32 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
             }
         }
     }
+}
+
+/// A face whose loop is nothing but edges no longer than the zone (a triangle of sides 3 um
+/// under the default 10 um zone) bounds no face at the document's resolution: the edges are
+/// collapsed (PF1121) and the face refused with the edge named, never built empty.
+#[test]
+fn a_loop_of_edges_no_longer_than_the_zone_is_refused() {
+    let mut w = W::default();
+    let c = [[0.0, 0.0, 0.0], [3e-6, 0.0, 0.0], [0.0, 3e-6, 0.0]];
+    let vs: Vec<u64> = c.iter().map(|p| w.vertex(*p)).collect();
+    let mut edges = Vec::new();
+    for k in 0..3 {
+        let n = (k + 1) % 3;
+        edges.push(w.line_edge((vs[k], c[k]), (vs[n], c[n]), true));
+    }
+    let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let e = try_built(&w.file(&[model])).unwrap_err();
+    assert!(
+        matches!(e, BuildError::Degenerate { edge } if edges.contains(&edge)),
+        "{e:?}"
+    );
 }
 
 /// The pin's `an_inside_out_outer_shell_is_read_facing_out` (#21738): a closed shell written
@@ -4304,4 +4597,710 @@ fn a_hole_that_touches_its_faces_outer_edge_at_one_vertex_is_in_the_outer_loop()
     let want = 625.0 - 20.0 * PI;
     let v = vol(&s);
     assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}
+
+/// The pin's `a_strip_whose_end_is_one_vertex_within_its_tolerance_reads`. A bilinear strip
+/// 10 x 0.03 has its far end closed by one vertex halfway across, with no edge there, as an
+/// exporter wrote face #563729 of the Pro Shop file. Its two long sides' lines end 0.015 mm
+/// from that vertex, outside the file's 0.01 mm uncertainty. The run across the strip's end
+/// lies within the vertex's reach, so the face reads as one sheet with three edges. With its
+/// far end bowed 5 mm up between its sides, it is refused.
+#[test]
+fn a_strip_whose_end_is_one_vertex_within_its_tolerance_reads() {
+    for (bow, reads) in [(0.0, true), (5.0, false)] {
+        let mut w = W::default();
+        let (a0, b0, end) = ([0.0, 0.0, 0.0], [0.0, 0.03, 0.0], [10.0, 0.015, 0.0]);
+        let (va, vb, vend) = (w.vertex(a0), w.vertex(b0), w.vertex(end));
+        let side = |w: &mut W, (v, p): (u64, V)| {
+            let (o, d) = (w.pt(p), w.dir([1.0, 0.0, 0.0]));
+            let vector = w.add(format!("VECTOR('',#{d},1.)"));
+            let line = w.add(format!("LINE('',#{o},#{vector})"));
+            w.add(format!("EDGE_CURVE('',#{v},#{vend},#{line},.T.)"))
+        };
+        let (sa, sb) = (side(&mut w, (va, a0)), side(&mut w, (vb, b0)));
+        let across = w.line_edge((va, a0), (vb, b0), true);
+        let net: Vec<String> = [0.0, 10.0]
+            .iter()
+            .map(|&x| {
+                let mid = if x > 0.0 { bow } else { 0.0 };
+                let row: Vec<String> = [[0.0, 0.0], [0.015, mid], [0.03, 0.0]]
+                    .iter()
+                    .map(|&[y, z]| format!("#{}", w.pt([x, y, z])))
+                    .collect();
+                format!("({})", row.join(","))
+            })
+            .collect();
+        let surface = w.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,2,({}),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(3,3),\
+             (0.,1.),(0.,1.),.UNSPECIFIED.)",
+            net.join(",")
+        ));
+        let uses = [w.oe(sb, true), w.oe(sa, false), w.oe(across, true)];
+        let bound = w.bound(&uses, true, true);
+        let face = w.face(&[bound], surface, false);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('strip',(#{open}))"));
+        let got = try_built(&w.file_in(&[model], 0.01, false));
+        match got {
+            Ok(s) if reads => assert_eq!(counts(&s), [1, 1, 1, 3, 3], "{:?}", s.notes),
+            Err(_) if !reads => {}
+            other => panic!("bow {bow}: {:?}", other.map(|s| counts(&s))),
+        }
+    }
+}
+
+/// The end points of each edge of `s`'s body with a curve, in its interval's order.
+fn edge_ends(s: &Built) -> Vec<[scx_num::vector3d::Point3; 2]> {
+    s.body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                Some([curve.point(interval.min()), curve.point(interval.max())])
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An edge from vertex `va` counter-clockwise about +z to vertex `vb` on the circle of
+/// radius `r` round the z axis at height `z`.
+fn arc_about_z(w: &mut W, (va, vb): (u64, u64), r: f64, z: f64) -> u64 {
+    let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"))
+}
+
+/// Pin `a_band_narrower_than_its_tolerance_at_a_vertex_gets_its_seam_where_it_is_wider`
+/// (`band_seam`'s `long` rule): a countersink's 45 degree cone between a full circle at its
+/// rim (z = 1) and a loop that comes up to z = 0.95 below the rim's only vertex (from -60 to
+/// 60 degrees) and drops to z = 0.5 elsewhere, in a file of 0.1 mm uncertainty. A seam from
+/// the rim's vertex straight down would be 0.07 mm long, under the allowance; scx's seam goes
+/// through a vertex of the low loop at -60 or 60 degrees only where the band is wide, so the
+/// seam stands where the band is 0.45 mm high. Truth: the cone's area over each stretch,
+/// `sqrt 2 * angle * integral of (1 + z) dz` from the loop's height to the rim.
+#[test]
+fn a_band_narrower_than_its_tolerance_at_a_vertex_gets_its_seam_where_it_is_wider() {
+    for same_sense in [false, true] {
+        let mut w = W::default();
+        let r = |z: f64| 1.0 + z;
+        let at = |z: f64, angle: f64| [r(z) * fmath::cos(angle), r(z) * fmath::sin(angle), z];
+        let (lo, hi, rim) = (0.5, 0.95, 1.0);
+        let t = PI / 3.0;
+        let v_rim = w.vertex(at(rim, 0.0));
+        let rim_edge = arc_about_z(&mut w, (v_rim, v_rim), r(rim), rim);
+        let (p_hi0, p_hi1, p_lo1, p_lo0) = (at(hi, -t), at(hi, t), at(lo, t), at(lo, -t));
+        let (h0, h1, l1, l0) = (
+            w.vertex(p_hi0),
+            w.vertex(p_hi1),
+            w.vertex(p_lo1),
+            w.vertex(p_lo0),
+        );
+        let high = arc_about_z(&mut w, (h0, h1), r(hi), hi);
+        let down = w.line_edge((h1, p_hi1), (l1, p_lo1), true);
+        let low = arc_about_z(&mut w, (l1, l0), r(lo), lo);
+        let up = w.line_edge((l0, p_lo0), (h0, p_hi0), true);
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cone = w.add(format!("CONICAL_SURFACE('',#{a},1.,{})", real(PI / 4.0)));
+        let below: Vec<u64> = [high, down, low, up]
+            .iter()
+            .map(|&e| w.oe(e, same_sense))
+            .collect();
+        let below: Vec<u64> = if same_sense {
+            below
+        } else {
+            below.into_iter().rev().collect()
+        };
+        let ob = w.bound(&below, true, true);
+        let o = w.oe(rim_edge, !same_sense);
+        let rb = w.bound(&[o], false, true);
+        let face = w.face(&[ob, rb], cone, same_sense);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!(
+            "SHELL_BASED_SURFACE_MODEL('countersink',(#{open}))"
+        ));
+        let s = built(&w.file_in(&[model], 0.1, false));
+        assert_eq!(s.kind, SolidOrSheet::Sheet);
+        let rise = |z: f64| 1.5 - (z + 0.5 * z * z);
+        let want = 2.0_f64.sqrt() * (2.0 * t * rise(hi) + (TAU - 2.0 * t) * rise(lo));
+        near(sheet_area(&s), want);
+        // The seam: the edge from the low loop's height to the rim's, clear of the high
+        // stretch's angles.
+        let seams: Vec<_> = edge_ends(&s)
+            .into_iter()
+            .filter(|[a, b]| (a.z - b.z).abs() > 0.475)
+            .collect();
+        let [[a, b]] = seams[..] else {
+            panic!("same_sense {same_sense}: {seams:?}")
+        };
+        for p in [a, b] {
+            assert!(
+                fmath::atan2(p.y, p.x).abs() >= t - 1e-9,
+                "same_sense {same_sense}: seam at {a:?} {b:?}"
+            );
+        }
+    }
+}
+
+/// Pin `a_seam_to_a_rim_a_little_off_its_cylinder_is_no_farther_off_than_the_rim`
+/// (`seam_edge`'s check, as far off as its ends): a cylinder band of radius 10 between a rim
+/// on it and one the file has 0.2 um outside it, in a file of 0.01 um uncertainty, their
+/// vertices half a turn apart. The seam from the lower vertex up its ruling ends on the upper
+/// rim, 0.2 um off the cylinder; it is built, its gap covered. Truth: `2 pi r h`.
+#[test]
+fn a_seam_to_a_rim_a_little_off_its_cylinder_is_no_farther_off_than_the_rim() {
+    let mut w = W::default();
+    let (r, off) = (10.0, 2e-4);
+    let v_low = w.vertex([r, 0.0, 0.0]);
+    let low = arc_about_z(&mut w, (v_low, v_low), r, 0.0);
+    let v_high = w.vertex([-(r + off), 0.0, 5.0]);
+    let k = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], r + off);
+    let high = w.add(format!("EDGE_CURVE('',#{v_high},#{v_high},#{k},.T.)"));
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let (x, y) = (w.oe(low, true), w.oe(high, false));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let face = w.face(&[bx, by], cylinder, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('band',(#{open}))"));
+    let s = try_built(&w.file_in(&[model], 1e-5, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let seams: Vec<_> = edge_ends(&s)
+        .into_iter()
+        .filter(|[a, b]| (a.z - b.z).abs() > 4.0)
+        .collect();
+    assert_eq!(seams.len(), 1, "{seams:?}");
+    let want = TAU * r * 5.0;
+    let got = sheet_area(&s);
+    assert!((got - want).abs() < 1e-5 * want, "{got} against {want}");
+}
+
+/// Pin `a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it`: a spherical
+/// band (radius 5) between a circle at its foot (z = 0) and one round its top (z = 4), both
+/// with their vertex at angle 0, and a window straddling that angle between them (from 10
+/// degrees west to 10 east, latitudes 20 to 40, two parallels and two meridians). The meridian
+/// through both vertices crosses the window; the seam goes where no other loop reaches, both
+/// rims split there. Truth: the zone's `2 pi R h` less the window's `R^2 dlon (sin n - sin s)`.
+#[test]
+fn a_band_whose_vertices_line_up_across_a_hole_gets_its_seam_clear_of_it() {
+    let radius: f64 = 5.0;
+    let ring = |w: &mut W, z: f64| {
+        let r = (radius * radius - z * z).sqrt();
+        let v = w.vertex([r, 0.0, z]);
+        let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let mut w = W::default();
+    let (foot, top) = (ring(&mut w, 0.0), ring(&mut w, 4.0));
+    let (west, east, south, north) = (-PI / 18.0, PI / 18.0, PI / 9.0, 2.0 * PI / 9.0);
+    let on = |lat: f64, lon: f64| {
+        [
+            radius * fmath::cos(lat) * fmath::cos(lon),
+            radius * fmath::cos(lat) * fmath::sin(lon),
+            radius * fmath::sin(lat),
+        ]
+    };
+    let (sw, se, ne, nw) = (
+        w.vertex(on(south, west)),
+        w.vertex(on(south, east)),
+        w.vertex(on(north, east)),
+        w.vertex(on(north, west)),
+    );
+    let s_edge = arc_about_z(
+        &mut w,
+        (sw, se),
+        radius * fmath::cos(south),
+        radius * fmath::sin(south),
+    );
+    let n_edge = arc_about_z(
+        &mut w,
+        (nw, ne),
+        radius * fmath::cos(north),
+        radius * fmath::sin(north),
+    );
+    let meridian = |w: &mut W, lon: f64, (a, b): (u64, u64)| {
+        let k = w.circle(
+            [0.0; 3],
+            [fmath::sin(lon), -fmath::cos(lon), 0.0],
+            [fmath::cos(lon), fmath::sin(lon), 0.0],
+            radius,
+        );
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"))
+    };
+    let (w_edge, e_edge) = (
+        meridian(&mut w, west, (sw, nw)),
+        meridian(&mut w, east, (se, ne)),
+    );
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},{})", real(radius)));
+    let (f, t) = (w.oe(foot, true), w.oe(top, false));
+    let hole = [
+        (w_edge, true),
+        (n_edge, true),
+        (e_edge, false),
+        (s_edge, false),
+    ]
+    .map(|(e, o)| w.oe(e, o));
+    let bounds = [
+        w.bound(&[f], true, true),
+        w.bound(&[t], false, true),
+        w.bound(&hole, false, true),
+    ];
+    let face = w.face(&bounds, sphere, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('dome',(#{open}))"));
+    let s = built(&w.file(&[model]));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    let want = TAU * radius * 4.0
+        - radius * radius * (east - west) * (fmath::sin(north) - fmath::sin(south));
+    near(sheet_area(&s), want);
+    let seams: Vec<_> = edge_ends(&s)
+        .into_iter()
+        .filter(|[a, b]| {
+            (a.z.abs() < 1e-9 && (b.z - 4.0).abs() < 1e-9)
+                || (b.z.abs() < 1e-9 && (a.z - 4.0).abs() < 1e-9)
+        })
+        .collect();
+    let [[a, b]] = seams[..] else {
+        panic!("{seams:?}")
+    };
+    let foot_end = if a.z.abs() < 1e-9 { a } else { b };
+    let angle = fmath::atan2(foot_end.y, foot_end.x);
+    assert!(
+        angle.abs() > east,
+        "the seam at {angle} rad crosses the hole"
+    );
+}
+
+/// Pin `a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once`
+/// (`once_start`): a drill point's cone to its tip whose edge turns back partway round (a
+/// second drill point and a flat cutting it). The loop goes once round, but over 350 to 360
+/// degrees it runs forward along the rim, back a ring nearer the tip and forward again a ring
+/// nearer still, joined by rulings. A seam at a vertex among those angles leaves the loop more
+/// than a turn wide; the seam to the tip starts where the loop passes only once, the rim split
+/// there.
+#[test]
+fn a_cone_to_its_tip_whose_edge_turns_back_gets_its_seam_where_the_edge_passes_once() {
+    let (deg, apex) = (PI / 180.0, -2.5);
+    // The cone r = 2.5 + z about +z, its tip at z = -2.5.
+    let at = |z: f64, a: f64| [(2.5 + z) * fmath::cos(a), (2.5 + z) * fmath::sin(a), z];
+    let mut w = W::default();
+    let corners = [
+        (0.0, 20.0),
+        (0.0, 0.0),
+        (-0.5, 0.0),
+        (-0.5, -10.0),
+        (-1.0, -10.0),
+        (-1.0, 20.0),
+    ]
+    .map(|(z, a)| (z, a * deg));
+    let [a, b, c, d, e, f] = corners.map(|(z, t)| (w.vertex(at(z, t)), at(z, t)));
+    // The arcs, each running +u: the rim from 20 degrees round to 360, the rings from -10.
+    let rim = arc_about_z(&mut w, (a.0, b.0), 2.5, 0.0);
+    let near_ring = arc_about_z(&mut w, (d.0, c.0), 2.0, -0.5);
+    let nearer = arc_about_z(&mut w, (e.0, f.0), 1.5, -1.0);
+    let (af, ed, cb) = (
+        w.line_edge(a, f, true),
+        w.line_edge(e, d, true),
+        w.line_edge(c, b, true),
+    );
+    // The face lies between the loop and the tip: the loop runs -u overall, written from a
+    // vertex where it turns back (-10 degrees on the near ring).
+    let uses = [
+        (near_ring, true),
+        (cb, true),
+        (rim, false),
+        (af, true),
+        (nearer, false),
+        (ed, true),
+    ]
+    .map(|(x, o)| w.oe(x, o));
+    let outer = w.bound(&uses, true, true);
+    let tip = w.vertex([0.0, 0.0, apex]);
+    let tip_loop = w.add(format!("VERTEX_LOOP('',#{tip})"));
+    let tip_bound = w.add(format!("FACE_BOUND('',#{tip_loop},.T.)"));
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cone = w.add(format!(
+        "CONICAL_SURFACE('',#{axis},2.5,{})",
+        real(PI / 4.0)
+    ));
+    let face = w.face(&[outer, tip_bound], cone, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('drill point',(#{open}))"
+    ));
+    let s = built(&w.file(&[model]));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    // The seam: the edge to the tip, from the rim where only it passes (20 to 350 degrees).
+    let seam = edge_ends(&s).into_iter().find(|[p, q]| {
+        let tip_at =
+            |x: &scx_num::vector3d::Point3| fmath::hypot(x.x, x.y).max((x.z - apex).abs()) < 1e-9;
+        (tip_at(p) && q.z.abs() < 1e-9) || (tip_at(q) && p.z.abs() < 1e-9)
+    });
+    let [p, q] = seam.unwrap_or_else(|| panic!("no seam from the rim to the tip"));
+    let foot = if p.z.abs() < 1e-9 { p } else { q };
+    let angle = fmath::atan2(foot.y, foot.x).rem_euclid(TAU);
+    assert!(
+        angle > 20.0 * deg && angle < 350.0 * deg,
+        "the seam at {angle} rad starts where the edge turns back"
+    );
+}
+
+/// Pin `rising_quarters`: a rational quadratic spline on the cylinder of radius `r` about the
+/// z axis, from angle `from` at height `z` counterclockwise, a quarter turn and `rise` up for
+/// each of its `pieces`: seen along the axis each piece is an exact quarter circle (weights 1,
+/// cos 45 degrees, 1), its control points' heights evenly spaced, so the area under it is that
+/// under a straight helix. The curve and its two ends.
+fn rising_quarters(
+    w: &mut W,
+    r: f64,
+    from: f64,
+    z: f64,
+    rise: f64,
+    pieces: usize,
+) -> (u64, [V; 2]) {
+    use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, SQRT_2};
+    let at = |i: usize| {
+        let (angle, radius) = (
+            from + i as f64 * FRAC_PI_4,
+            if i.is_multiple_of(2) { r } else { r * SQRT_2 },
+        );
+        [
+            radius * fmath::cos(angle),
+            radius * fmath::sin(angle),
+            z + 0.5 * rise * i as f64,
+        ]
+    };
+    let points: Vec<u64> = (0..=2 * pieces).map(|i| w.pt(at(i))).collect();
+    let weights: Vec<String> = (0..points.len())
+        .map(|i| {
+            real(if i.is_multiple_of(2) {
+                1.0
+            } else {
+                FRAC_1_SQRT_2
+            })
+        })
+        .collect();
+    let mults: Vec<&str> = (0..=pieces)
+        .map(|i| if i == 0 || i == pieces { "3" } else { "2" })
+        .collect();
+    let knots: Vec<String> = (0..=pieces).map(|i| real(i as f64)).collect();
+    let curve = w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(({}),({}),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))REPRESENTATION_ITEM(''))",
+        list(&points),
+        mults.join(","),
+        knots.join(","),
+        weights.join(",")
+    ));
+    (curve, [at(0), at(2 * pieces)])
+}
+
+/// Pin `a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece`
+/// (`wound_band_seam`): a thread's crest in a bore, one cylinder face (radius 5) from a circle
+/// at z = 0 up to a rim at z = 8, less the thread's groove, 1 high, which starts at a wall from
+/// z = 2 to 3 and winds a turn and a half up (4 a turn) to run out through the rim. The seam
+/// can start from the circle's vertex alone, at 0 degrees, and meets the lower helix half a
+/// turn up it, near z = 4, where two of its pieces join. With that joint 0.001 rad either side
+/// of 0 degrees, the piece across the joint comes within the tolerance of the ruling without
+/// crossing it: it is the helix going on from the seam's end, not a second meeting. Truth: the
+/// face's area, 5 (2 pi 8 - 5 pi / 2 - pi / 4) = 66.25 pi.
+#[test]
+fn a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_next_piece() {
+    let (r, top) = (5.0, 8.0);
+    for off in [-1e-3, 1e-3] {
+        let mut w = W::default();
+        let start = [r, 0.0, 0.0];
+        let v = w.vertex(start);
+        let circle = arc_about_z(&mut w, (v, v), r, 0.0);
+        let (low_curve, [low_foot, low_top]) = rising_quarters(&mut w, r, PI + off, 2.0, 1.0, 6);
+        let (high_curve, [high_foot, high_top]) = rising_quarters(&mut w, r, PI + off, 3.0, 1.0, 5);
+        let (lf, hf, lt, ht) = (
+            w.vertex(low_foot),
+            w.vertex(high_foot),
+            w.vertex(low_top),
+            w.vertex(high_top),
+        );
+        let low = w.add(format!("EDGE_CURVE('',#{lf},#{lt},#{low_curve},.T.)"));
+        let high = w.add(format!("EDGE_CURVE('',#{hf},#{ht},#{high_curve},.T.)"));
+        let wall = w.line_edge((lf, low_foot), (hf, high_foot), true);
+        let rim = arc_about_z(&mut w, (lt, ht), r, top);
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+        let below = w.oe(circle, true);
+        let above =
+            [(rim, false), (low, false), (wall, true), (high, true)].map(|(e, o)| w.oe(e, o));
+        let bounds = [w.bound(&[below], true, true), w.bound(&above, false, true)];
+        let face = w.face(&bounds, cylinder, true);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('crest',(#{open}))"));
+        let s = built(&w.file_in(&[model], 0.01, false));
+        assert_eq!(s.kind, SolidOrSheet::Sheet, "off {off}");
+        assert_eq!(s.body.faces().len(), 1, "off {off}");
+        // The seam: up the ruling from the circle's vertex to the lower helix, at 4 - off / 2.
+        let seam = edge_ends(&s).into_iter().find_map(|[p, q]| {
+            let at_start =
+                |x: &scx_num::vector3d::Point3| fmath::hypot(x.x - r, x.y).max(x.z.abs()) < 1e-9;
+            if at_start(&p) && q.z > 1.0 {
+                Some(q)
+            } else if at_start(&q) && p.z > 1.0 {
+                Some(p)
+            } else {
+                None
+            }
+        });
+        let end = seam.unwrap_or_else(|| panic!("off {off}: no seam from the circle's vertex"));
+        let want = 4.0 - 0.5 * off;
+        assert!(
+            fmath::hypot(end.x - r, end.y).max((end.z - want).abs()) < 1e-5,
+            "off {off}: the seam ends at {end:?}"
+        );
+        let area = 66.25 * PI;
+        let got = sheet_area(&s);
+        assert!(
+            (got - area).abs() < 1e-3 * area,
+            "off {off}: area {got} for {area}"
+        );
+    }
+}
+
+/// Pin `seat_torus_seams`: a whole torus (radii 10 and 2) as one face bounded by its two
+/// seams, written away from where the torus starts: the circle round the axis at tube angle
+/// 0.7 rad and the circle round the tube at longitude 1 rad, from their shared vertex. The
+/// face is the whole torus, as with seams at its start. Truth: the volume, 2 pi^2 R r^2.
+#[test]
+fn a_torus_bounded_by_seams_off_its_start_is_the_whole_torus() {
+    let (big, small, u0, w0) = (10.0, 2.0, 1.0, 0.7);
+    let mut w = W::default();
+    let radial = [fmath::cos(u0), fmath::sin(u0), 0.0];
+    let along = [-fmath::sin(u0), fmath::cos(u0), 0.0];
+    let scale = |a: V, k: f64| [a[0] * k, a[1] * k, a[2] * k];
+    let add = |a: V, b: V| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let (cw, sw) = (fmath::cos(w0), fmath::sin(w0));
+    let p = add(scale(radial, big + small * cw), [0.0, 0.0, small * sw]);
+    let v = w.vertex(p);
+    let ring = w.circle(
+        [0.0, 0.0, small * sw],
+        [0.0, 0.0, 1.0],
+        radial,
+        big + small * cw,
+    );
+    let tube = w.circle(
+        scale(radial, big),
+        neg(along),
+        add(scale(radial, cw), [0.0, 0.0, sw]),
+        small,
+    );
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{ring},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{tube},.T.)"));
+    let uses = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!(
+        "TOROIDAL_SURFACE('',#{a},{},{})",
+        real(big),
+        real(small)
+    ));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * big * small * small);
+}
+
+/// A strip of the cylinder of radius `radius` between two helices of `pieces` quarter turns,
+/// `gap` apart in height, starting at angle `from`, closed by two line edges: an open shell of
+/// one face, in a file of uncertainty `uncertainty` mm.
+fn wound_strip(
+    radius: f64,
+    from: f64,
+    gap: f64,
+    rise: f64,
+    pieces: usize,
+    uncertainty: f64,
+) -> Exchange {
+    let mut w = W::default();
+    let (low_curve, [low_start, low_end]) =
+        rising_quarters(&mut w, radius, from, 0.0, rise, pieces);
+    let (high_curve, [high_start, high_end]) =
+        rising_quarters(&mut w, radius, from, gap, rise, pieces);
+    let (ls, le, hs, he) = (
+        w.vertex(low_start),
+        w.vertex(low_end),
+        w.vertex(high_start),
+        w.vertex(high_end),
+    );
+    let low = w.add(format!("EDGE_CURVE('',#{ls},#{le},#{low_curve},.T.)"));
+    let high = w.add(format!("EDGE_CURVE('',#{hs},#{he},#{high_curve},.T.)"));
+    let start = w.line_edge((ls, low_start), (hs, high_start), true);
+    let end = w.line_edge((le, low_end), (he, high_end), true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(radius)));
+    let uses = [(low, true), (end, true), (high, false), (start, false)].map(|(e, f)| w.oe(e, f));
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], cylinder, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('wound strip',(#{shell}))"
+    ));
+    w.file_in(&[model], uncertainty, false)
+}
+
+/// The pin's `a_cylinder_face_that_winds_150_turns_is_read`: a strip between two helices of
+/// 150 turns (600 rational quarters), 1 mm apart, under a 1e-5 mm uncertainty. The pin refused
+/// it at 64 turns, past the turns its form took, and then for its pieces; scx builds the face
+/// on the cylinder itself, and the body check follows each helix's pcurve however many turns
+/// it makes (PF1132), so it is one face of the strip's area: the gap times the helix unrolled.
+#[test]
+fn a_cylinder_face_that_winds_150_turns_is_read() {
+    let s = built(&wound_strip(8.0, 0.0, 1.0, 5.0 / 4.0, 600, 1e-5));
+    assert_eq!(s.findings.class, scx_check::Class::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 4, 4]);
+    near(sheet_area(&s), 600.0 * PI / 2.0 * 8.0);
+}
+
+/// The pin's `a_cylinder_face_that_winds_is_written_as_its_cylinder` (its read half): a strip
+/// ten quarters long, started at each quarter line, is one face on its cylinder of the file's
+/// radius, not on a spline (the pin keeps the face on a winding form and writes it back as the
+/// cylinder; scx holds the cylinder throughout, so the write is the cylinder's own).
+#[test]
+fn a_cylinder_face_that_winds_is_its_cylinder() {
+    for from in [0.0, PI / 2.0, PI, 1.5 * PI] {
+        let s = built(&wound_strip(3.0, from, 0.5, 0.25, 10, 1e-7));
+        let faces: Vec<_> = s.body.faces().collect();
+        let [face] = faces.as_slice() else {
+            panic!("from {from}: {} faces", faces.len())
+        };
+        match face.surface() {
+            scx_surface::Surface::Cylinder(c) => {
+                assert!(
+                    (c.radius().mm() - 3.0).abs() <= 16.0 * f64::EPSILON * 3.0,
+                    "from {from}"
+                )
+            }
+            other => panic!("from {from}: {other:?}"),
+        }
+        near(sheet_area(&s), 0.5 * 10.0 * PI / 2.0 * 3.0);
+    }
+}
+
+/// The pin's `cancelling_step_import_interrupts_the_shell_volume_check`: a build whose stop
+/// is set is cancelled (the shell volume sign, the last step, polls it too), not finished on
+/// a guess, and the same file builds whole once the stop is clear.
+#[test]
+fn cancelling_step_import_interrupts_the_shell_volume_check() {
+    use scx_num::error::ErrorKind;
+    let ex = cube(BoxStyle::default());
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let e = build(&ex, &r.bodies[0], &mut cx)
+        .map(|b| counts(&b))
+        .expect_err("a set stop cancels the build");
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e} ({})", e.name());
+    assert_eq!(counts(&built(&ex)), [2, 2, 6, 12, 8]);
+}
+
+/// The pin's `a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder`: a disc of
+/// radius 30 from z = -5 to 20 with a flat at y = 19.719, its wall the part of the cylinder
+/// from the flat round through -y. Its tight box reaches y = 19.719 at the flat, not the
+/// cylinder's 30. The pin holds it to the file's 1e-7 mm; scx's box is grown by the
+/// document's resolution (1e-5 mm), so it is held to that plus the file's uncertainty.
+#[test]
+fn a_disc_with_a_flat_has_the_tight_box_of_the_disc_not_its_cylinder() {
+    let (r, c, z) = (30.0_f64, 19.719, [-5.0, 20.0]);
+    let x = (r * r - c * c).sqrt();
+    let mut w = W::default();
+    // a: the flat's corner at +x, b: at -x; 0 bottom, 1 top.
+    let (a0, b0, a1, b1) = ([x, c, z[0]], [-x, c, z[0]], [x, c, z[1]], [-x, c, z[1]]);
+    let (va0, vb0, va1, vb1) = (w.vertex(a0), w.vertex(b0), w.vertex(a1), w.vertex(b1));
+    // The arcs run counterclockwise about +z from b to a, through -y.
+    let arc = |w: &mut W, (vb, va): (u64, u64), h: f64| {
+        let k = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{vb},#{va},#{k},.T.)"))
+    };
+    let arc0 = arc(&mut w, (vb0, va0), z[0]);
+    let arc1 = arc(&mut w, (vb1, va1), z[1]);
+    let flat0 = w.line_edge((va0, a0), (vb0, b0), true);
+    let flat1 = w.line_edge((va1, a1), (vb1, b1), true);
+    let up_a = w.line_edge((va0, a0), (va1, a1), true);
+    let up_b = w.line_edge((vb0, b0), (vb1, b1), true);
+    // Each loop runs counterclockwise about its face's outward normal.
+    let uses = [w.oe(flat0, false), w.oe(arc0, false)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[0]], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bound], plane, true);
+    let uses = [w.oe(arc1, true), w.oe(flat1, true)];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, 0.0, z[1]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(flat0, true),
+        w.oe(up_b, true),
+        w.oe(flat1, false),
+        w.oe(up_a, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, c, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = w.face(&[bound], plane, true);
+    let uses = [
+        w.oe(arc0, true),
+        w.oe(up_a, true),
+        w.oe(arc1, false),
+        w.oe(up_b, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(r)));
+    let wall = w.face(&[bound], cyl, true);
+    let shell = closed_shell(&mut w, &[bottom, top, flat, wall]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('disc',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bx = scx_bodyq::tight_body_box(&b.body, &mut cx).unwrap();
+    let (lo, hi) = (bx.min(), bx.max());
+    let got = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z];
+    let want = [-r, -r, z[0], r, c, z[1]];
+    assert!(
+        got.iter()
+            .zip(want)
+            .all(|(g, w)| (g - w).abs() <= 1e-5 + 1e-7),
+        "{got:?} against {want:?}"
+    );
+}
+
+/// The pin's `a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance`:
+/// a 10 x 20 x 30 cube whose file states an uncertainty of 1, 5, 5.1, 7 and 20 mm. The pin reads
+/// it at a quarter of its shortest edge once the stated tolerance's balls would overlap (#3212);
+/// scx builds at the document's resolution whatever the file states, so the cube is whole, with
+/// its volume, at every one of them.
+#[test]
+fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_tolerance() {
+    for uncertainty in [1.0, 5.0, 5.0 * (1.0 + 1e-12), 5.1, 7.0, 20.0] {
+        let mut w = W::default();
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+        let ex = w.file_in(&[solid], uncertainty, false);
+        let s = try_built(&ex).unwrap_or_else(|e| panic!("{uncertainty}: {e} ({})", e.name()));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{uncertainty}");
+        near(vol(&s), 6000.0);
+    }
 }

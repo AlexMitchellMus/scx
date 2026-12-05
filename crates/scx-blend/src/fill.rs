@@ -57,9 +57,10 @@
 //! decided from the asks and the faces before any work.
 
 use scx_brep::op::PlainCx;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::{
     Neighbour, OuterJoin, PatchError, PatchSide, TangentFaces, n_sided_curvature, n_sided_tangent,
@@ -78,15 +79,20 @@ use scx_surface::blend::{
 };
 use scx_surface::certificate::SpanBound;
 
-use crate::corner::curved::certify::{CurvedFillWhy, certify};
-use crate::corner::curved::curved_setbacks;
+use crate::corner::curved::certify::CurvedFillWhy;
+use crate::corner::curved::{
+    CurvedCorner, CurvedEnd, curved_setbacks, distance, gradient, hessian_times, hessian_turn,
+};
+use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
+use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::graph_fill;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, HomNet, PlanarFillRefusal, Work, certify, clear_of_faces,
     planar_fill, sheet,
 };
 use crate::runout::outward;
+use crate::setback::piece::{Chart, CornerPiece, Holds, OtherEdge, section_trace};
 use crate::setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleFound, ScaleGrid, ScaleSearch, SectionForm,
     SetbackHole, Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
@@ -211,6 +217,30 @@ pub enum FillError {
     Planar(PlanarFillRefusal),
     /// The fill beside a curved face is not certified (#2343).
     Curved(CurvedFillWhy),
+    /// The setbacks asked at the corner are too short for its fill to certify; grown, it
+    /// certifies from `builds` times them (the pin's `SetbackTooShort`, `ConvexFill` or
+    /// `ConcaveFill`).
+    SetbackTooShort {
+        /// The least scale of the asked setbacks on the thousandths grid up to 2 at which the
+        /// fill certifies, its neighbour below failing; `None` where the setbacks there do
+        /// not fit on their edges.
+        builds: Option<f64>,
+        /// Which certificate refused them.
+        why: TooShortWhy,
+    },
+}
+
+/// Which fill certificate refused asked setbacks as too short
+/// ([`FillError::SetbackTooShort`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TooShortWhy {
+    /// Between planes, the graph fill is not certified to bend one way (the pin's
+    /// `ConvexFill`).
+    ConvexFill,
+    /// Beside a curved face, the fill is not certified no more concave than its faces (the
+    /// pin's `ConcaveFill`).
+    ConcaveFill,
 }
 
 impl FillError {
@@ -222,7 +252,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::Planar(_) | Self::Curved(_) => ErrorKind::Refused,
+            Self::Planar(_) | Self::Curved(_) | Self::SetbackTooShort { .. } => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
@@ -239,6 +269,7 @@ impl FillError {
             Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::Planar(why) => why.name(),
             Self::Curved(why) => why.name(),
+            Self::SetbackTooShort { .. } => "setback_fill_setback_too_short",
         }
     }
 }
@@ -262,6 +293,24 @@ impl core::fmt::Display for FillError {
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
             Self::Curved(why) => write!(f, "setback fill beside a curved face: {why}"),
+            Self::SetbackTooShort { builds, why } => {
+                let stay = match why {
+                    TooShortWhy::ConvexFill => "bend one way",
+                    TooShortWhy::ConcaveFill => "stay no more concave than its faces",
+                };
+                match builds {
+                    Some(k) => write!(
+                        f,
+                        "setback fill: the asked setbacks are too short for the fill to {stay}: \
+                         {k} times them builds it"
+                    ),
+                    None => write!(
+                        f,
+                        "setback fill: the asked setbacks are too short for the fill to {stay}, \
+                         and those that would be do not fit on their edges"
+                    ),
+                }
+            }
         }
     }
 }
@@ -320,6 +369,11 @@ pub fn setback_fill(
             }),
         });
     }
+    if let Some(curved) =
+        curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
+    {
+        return curved_graph(body, hole, &curved, false, &mut Work { budget, stop });
+    }
     let n = hole.sections.len();
     let mut sides = Vec::with_capacity(2 * n);
     let mut neighbours = Vec::with_capacity(2 * n);
@@ -369,6 +423,160 @@ fn graph_sides(body: &Brep, hole: &SetbackHole) -> Option<Vec<FillSide>> {
             })
         })
         .collect()
+}
+
+/// The curved graph fill of `hole` at `curved` (`planar_fill/curved/fill.rs`, the pin's
+/// `graph_g1_curved`), its certificate held by more than its rounding where `margin`.
+fn curved_graph(
+    body: &Brep,
+    hole: SetbackHole,
+    curved: &CurvedCorner,
+    margin: bool,
+    work: &mut Work<'_>,
+) -> Result<SetbackFill, FillError> {
+    let tol = body.resolution().approx().mm();
+    let mut faces = Vec::with_capacity(hole.sections.len());
+    let mut jets = Vec::with_capacity(hole.sections.len());
+    for (round, section) in hole.sections.iter().enumerate() {
+        let form = |face: FaceId| {
+            curved
+                .world_form(face)
+                .ok_or(defect("a curved corner's face"))
+        };
+        let (prev, normal) = form(section.faces[0])?;
+        let (next, _) = form(section.faces[1])?;
+        faces.push(FillFace { form: prev, normal });
+        jets.push(round_jets(section, round, [prev, next])?);
+    }
+    let fill = curved_fill(
+        &CurvedInput {
+            faces: &faces,
+            jets: &jets,
+            tol,
+            margin,
+        },
+        work,
+    )?;
+    let doc = Document::with_resolution(body.resolution());
+    let FillSheet {
+        body: sheet_body,
+        faces,
+        rims,
+    } = sheet(&fill.surfaces, doc, None)?;
+    Ok(SetbackFill {
+        hole,
+        sheet: sheet_body,
+        made: FillMade::Graph(GraphMade {
+            faces,
+            rims,
+            degree: fill.degree,
+        }),
+    })
+}
+
+/// The least sine of the angle between a round's faces' normals at its ball's centre that
+/// gives the ball a path.
+const PARALLEL: f64 = 1.0e-12;
+
+/// A round's jets at its end section in closed form, to order 2, in the hole's orientation
+/// (from the face before to the face after), derivatives along its rails' mean arc length
+/// toward the corner (the pin's `round_jets`, which takes them from the round's NURBS): the
+/// round is its ball's sweep, the section its ball's arc ([`ball_jets`]).
+fn round_jets(
+    section: &HoleSection,
+    round: usize,
+    forms: [Quadric; 2],
+) -> Result<[Vec<[f64; 4]>; 3], FillError> {
+    let SectionForm::Arc { centre, .. } = section.form else {
+        return Err(FillError::Curved(CurvedFillWhy::NoBallPath { round }));
+    };
+    let j0 = arc_bezier(centre, section.ends)
+        .ok_or(FillError::Curved(CurvedFillWhy::SectionTooWide { round }))?;
+    let [j1, j2] = ball_jets(forms, centre, -section.along)
+        .ok_or(FillError::Curved(CurvedFillWhy::NoBallPath { round }))?;
+    Ok([j0, j1, j2])
+}
+
+/// The first and second derivatives of the arc of the ball of centre `centre` between the
+/// faces `forms` ([`arc_bezier`]'s homogeneous points), along the ball's path toward
+/// `toward`, by its rails' mean arc length. Each face's distance `D_k` is constant along the
+/// path, its foot `F_k = c - D_k g_k = c + r e_k` (`g_k` the distance's gradient, `e_k` the
+/// unit direction to the foot), and the centre runs along `c' = sigma g_0 x g_1` (`sigma` the sign toward `toward`): so
+/// `c'' = sigma (H_0 c' x g_1 + g_0 x H_1 c')`, `g_k' = H_k c'`, `g_k'' = T_k(c', c') + H_k c''`
+/// ([`hessian_times`], [`hessian_turn`]). The arc's middle point is
+/// `M = c + r (e_0 + e_1) / (1 + m)` of weight `w = sqrt((1 + m) / 2)`, `m = e_0 . e_1`, each differentiated through the product and quotient rules; then by the
+/// rails' mean speed `V = (|F_0'| + |F_1'|) / 2`, `X_s = X' / V` and
+/// `X_ss = (X'' V - X' V') / V^3`. `None` where the faces' normals are parallel at the
+/// centre, it lies on an axis or a centre, or a rail stands still.
+fn ball_jets([q0, q1]: [Quadric; 2], centre: Point3, toward: Vec3) -> Option<[Vec<[f64; 4]>; 2]> {
+    let c = centre - Point3::ORIGIN;
+    let (g0, g1) = (gradient(&q0, c)?, gradient(&q1, c)?);
+    let path = g0.cross(g1);
+    let speed = path.length();
+    if speed.is_nan() || speed <= PARALLEL {
+        return None;
+    }
+    // `c' = sigma g_0 x g_1`, toward `toward`
+    let sigma = if path.dot(toward) < 0.0 { -1.0 } else { 1.0 };
+    let c1 = path * sigma;
+    let (h0a, h1a) = (hessian_times(&q0, c, c1)?, hessian_times(&q1, c, c1)?);
+    let c2 = (h0a.cross(g1) + g0.cross(h1a)) * sigma;
+    let h0b = hessian_turn(&q0, c, c1, c1)? + hessian_times(&q0, c, c2)?;
+    let h1b = hessian_turn(&q1, c, c1, c1)? + hessian_times(&q1, c, c2)?;
+    // each foot is `c - D_k g_k`, `D_k` constant along the path: `F_k = c + r e_k`, `e_k`
+    // the unit direction to it (the gradient, or against it where the ball lies on the
+    // face's other side)
+    let (d0, d1) = (distance(&q0, c), distance(&q1, c));
+    let r = 0.5 * (d0.abs() + d1.abs());
+    let (s0, s1) = (-d0.signum(), -d1.signum());
+    let (e0, e0a, e0b) = (g0 * s0, h0a * s0, h0b * s0);
+    let (e1, e1a, e1b) = (g1 * s1, h1a * s1, h1b * s1);
+    let (f0a, f1a) = (c1 + e0a * r, c1 + e1a * r);
+    let (f0b, f1b) = (c2 + e0b * r, c2 + e1b * r);
+    // the middle point and its weight
+    let m = e0.dot(e1);
+    let m1 = e0a.dot(e1) + e0.dot(e1a);
+    let m2 = e0b.dot(e1) + 2.0 * e0a.dot(e1a) + e0.dot(e1b);
+    if m.is_nan() || 1.0 + m <= 0.0 {
+        return None;
+    }
+    let q = 1.0 / (1.0 + m);
+    let q1 = -m1 * q * q;
+    let q2 = 2.0 * m1 * m1 * q * q * q - m2 * q * q;
+    let (sum, sum1, sum2) = (e0 + e1, e0a + e1a, e0b + e1b);
+    let mid = c + sum * (r * q);
+    let mid1 = c1 + (sum1 * q + sum * q1) * r;
+    let mid2 = c2 + (sum2 * q + sum1 * (2.0 * q1) + sum * q2) * r;
+    let w = scx_num::vector3d::sqrt(0.5 * (1.0 + m));
+    let w1 = m1 / (4.0 * w);
+    let w2 = m2 / (4.0 * w) - m1 * m1 / (16.0 * w * w * w);
+    let hom = |v: Vec3, w: f64| [v.x, v.y, v.z, w];
+    let d1 = [hom(f0a, 0.0), hom(mid * w1 + mid1 * w, w1), hom(f1a, 0.0)];
+    let d2 = [
+        hom(f0b, 0.0),
+        hom(mid * w2 + mid1 * (2.0 * w1) + mid2 * w, w2),
+        hom(f1b, 0.0),
+    ];
+    // by the rails' mean arc length
+    let (v0, v1) = (f0a.length(), f1a.length());
+    if !(v0 > 0.0 && v1 > 0.0) {
+        return None;
+    }
+    let speed = 0.5 * (v0 + v1);
+    let speed1 = 0.5 * (f0a.dot(f0b) / v0 + f1a.dot(f1b) / v1);
+    let j1 = d1.iter().map(|h| h.map(|x| x / speed)).collect();
+    let j2 = d1
+        .iter()
+        .zip(&d2)
+        .map(|(a, b)| {
+            let mut r = [0.0; 4];
+            for (r, (&a, &b)) in r.iter_mut().zip(a.iter().zip(b)) {
+                *r = (b * speed - a * speed1) / (speed * speed * speed);
+            }
+            r
+        })
+        .collect();
+    Some([j1, j2])
 }
 
 /// The shorter arc about `centre` from `ends[0]` to `ends[1]`, a rational quadratic Bezier's
@@ -451,14 +659,19 @@ pub(crate) fn corner_fill(
     let smooth = corner.blended().iter().any(|&e| {
         ask_of(plan, asks, e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
     });
-    // beside a curved face (#2343) the G1 fill is built only where it is certified, as the
-    // pin's is ([`certify`])
+    // beside a curved face (#2343) the curved graph fill, certified as it is built
+    // ([`curved_graph`])
     if !smooth
         && let Some(curved) =
             curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
-        let fill = setback_fill(body, plan, asks, corner, opts, budget, stop)?;
-        certify(&curved, &fill.sheet, fill.faces()).map_err(FillError::Curved)?;
+        let hole = setback_hole(body, plan, asks, corner, opts)?;
+        if let Some(refusal) =
+            springs_refusal(body, plan, asks, corner, opts, &hole, &curved, stop)?
+        {
+            return Err(refusal);
+        }
+        let fill = grown_fill(body, plan, asks, corner, opts, Some(&curved), budget, stop)?;
         return Ok(fill.into());
     }
     let fill = if smooth {
@@ -466,7 +679,7 @@ pub(crate) fn corner_fill(
         gn_refusal(body, plan, asks, corner)?;
         setback_fill_g2(body, plan, asks, corner, opts, budget, stop)?
     } else {
-        grown_fill(body, plan, asks, corner, opts, budget, stop)?
+        grown_fill(body, plan, asks, corner, opts, None, budget, stop)?
     };
     Ok(fill.into())
 }
@@ -476,39 +689,69 @@ pub(crate) fn corner_fill(
 /// to the least scale on the grid of thousandths up to 2 whose fill builds, its neighbour
 /// below failing ([`search_scale`], not proved least), each setback held at its most, the
 /// edge's room less a quarter of its radius, or its own where that is longer. Setbacks asked
-/// at the corner are not grown: their fill is refused. The fills the search builds are kept,
-/// so the one taken is not built again.
+/// at the corner grow unheld and the corner is refused, naming the scale of them that builds
+/// where those fit on their edges ([`FillError::SetbackTooShort`]). The fills the search builds are kept,
+/// so the one taken is not built again. Beside curved faces (`curved`, the pin's
+/// `grow_curved` with `Growth::trial`) the fill is the curved graph fill, each trial's
+/// certified by more than its rounding (#2243), so that the fill the growth takes is
+/// certified as a corner asked those setbacks would build it (its nets are the same; only
+/// its certificate is stricter).
 ///
 /// # Errors
 ///
 /// As [`setback_fill`]; [`PlanarFillRefusal::NotCertified`] where no scale up to 2 builds.
+#[allow(clippy::too_many_arguments)] // setback_fill's, and the curved corner
 fn grown_fill(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
+    curved: Option<&CurvedCorner>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
+    let fill_at = |opts: &BlendOptions, margin: bool, budget: &mut Budget| match curved {
+        Some(c) => {
+            let hole = setback_hole(body, plan, asks, corner, opts)?;
+            curved_graph(body, hole, c, margin, &mut Work { budget, stop })
+        }
+        None => setback_fill(body, plan, asks, corner, opts, budget, stop),
+    };
     let not_certified = FillError::Planar(PlanarFillRefusal::NotCertified);
-    match setback_fill(body, plan, asks, corner, opts, budget, stop) {
+    match fill_at(opts, false, budget) {
         Err(e) if e == not_certified => {}
         made => return made,
     }
     let v = corner.vertex();
-    if corner.blended().iter().any(|&e| opts.asked(e, v).is_some()) {
-        return Err(not_certified);
-    }
+    // asked setbacks grow, not held at their rooms, so that the refusal names the setbacks
+    // that build (the pin's `CertifiedScale` and `grow_curved` with a setback asked)
+    let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
+    let too_short_why = if curved.is_some() {
+        TooShortWhy::ConcaveFill
+    } else {
+        TooShortWhy::ConvexFill
+    };
     // each round's most: its room less a quarter of its radius, or its own setback
     let hole = setback_hole(body, plan, asks, corner, opts)?;
     let mut most = Vec::with_capacity(hole.sections.len());
+    let mut rooms = Vec::with_capacity(hole.sections.len());
     for (section, set) in hole.sections.iter().zip(&hole.setbacks) {
         let SectionForm::Arc { radius, .. } = section.form else {
             return Err(not_certified);
         };
-        let room = room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?;
-        most.push((set.edge, set.chosen.mm().max(room - 0.25 * radius.mm())));
+        // beside curved faces the room along the edge's own length (an arc's, not its chord)
+        let room = match curved.and_then(|c| c.ends.iter().find(|e| e.set.edge == set.edge)) {
+            Some(end) => end.room,
+            None => room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?,
+        };
+        rooms.push((set.chosen.mm(), room));
+        let held = if asked {
+            f64::INFINITY
+        } else {
+            set.chosen.mm().max(room - 0.25 * radius.mm())
+        };
+        most.push((set.edge, held));
     }
     let at = |k: f64| -> Result<BlendOptions, FillError> {
         let mut at = scaled_options(body, plan, asks, corner, opts, k)?;
@@ -519,29 +762,361 @@ fn grown_fill(
         }
         Ok(at)
     };
+    // asked setbacks are searched only up to the scale at which each still fits on its edge
+    // (strictly inside its room): past that the hole is not placed, so no fill is tried there
+    let grid = if asked {
+        let mut hi = 2000.0f64;
+        for &(chosen, room) in &rooms {
+            if chosen > 0.0 {
+                hi = hi.min((room / chosen * 1000.0).ceil() - 1.0);
+            }
+        }
+        // thousandths in (1000, 2000]: exact in f64, so the cast is exact
+        let top = ScaleGrid::new(1000, hi.max(1000.0) as u32, 1000);
+        let Some(top) = top else {
+            return Err(FillError::SetbackTooShort {
+                builds: None,
+                why: too_short_why,
+            });
+        };
+        top
+    } else {
+        ScaleGrid::THOUSANDTHS
+    };
     let mut built = Vec::new();
-    let search = search_scale(ScaleGrid::THOUSANDTHS, Monotone::unproven(), |k| {
+    let search = search_scale(grid, Monotone::unproven(), |k| {
         // the corner's own setbacks have just failed
         if k == 1.0 {
             return Ok(false);
         }
-        match setback_fill(body, plan, asks, corner, &at(k)?, budget, stop) {
+        let opts = at(k)?;
+        match fill_at(&opts, true, budget) {
             Ok(fill) => {
-                built.push((k, fill));
+                built.push((k, opts, fill));
                 Ok(true)
             }
-            Err(FillError::Planar(_) | FillError::Hole(HoleError::Pinched { .. })) => Ok(false),
+            Err(
+                FillError::Planar(_)
+                | FillError::Curved(_)
+                | FillError::Hole(HoleError::Pinched { .. }),
+            ) => Ok(false),
+            // asked setbacks grown past where they are placed
+            Err(FillError::Hole(_)) if asked => Ok(false),
             Err(e) => Err(e),
         }
     })?;
     match search.found {
-        ScaleFound::At { scale, .. } => built
-            .into_iter()
-            .find(|(k, _)| *k == scale)
-            .map(|(_, fill)| fill)
-            .ok_or(defect("the grown fill")),
+        ScaleFound::At { scale, .. } => {
+            let (grown, fill) = built
+                .into_iter()
+                .find(|(k, ..)| *k == scale)
+                .map(|(_, opts, fill)| (opts, fill))
+                .ok_or(defect("the grown fill"))?;
+            // the grown setbacks keep every spring curve on its face and take no piece of a
+            // face that holds another edge of it, or none is taken (the pin's `grow_curved`,
+            // #2343 (d)): a spring off its face at these is taken to stay off at every larger
+            // one, as the pin takes it
+            if curved.is_some() {
+                let off = match curved_setbacks(body, plan, asks, corner, &grown) {
+                    Ok(Some(at)) => springs_off(body, &fill.hole, &at, stop)?,
+                    _ => Some(Off::Holds(curved_face_of(&fill.hole)?)),
+                };
+                match off {
+                    Some(Off::Leaves(face)) => {
+                        return Err(FillError::Curved(CurvedFillWhy::GrownSpringLeaves {
+                            face,
+                            grown: scale,
+                        }));
+                    }
+                    Some(Off::Holds(face)) => {
+                        return Err(FillError::Curved(CurvedFillWhy::GrownPieceHolds {
+                            face,
+                            grown: scale,
+                        }));
+                    }
+                    None => {}
+                }
+            }
+            // setbacks asked: refused, naming the scale of them that builds where those fit
+            // on their edges (the pin's `SetbackTooShort`)
+            if asked {
+                let fits = rooms.iter().all(|&(chosen, room)| scale * chosen < room);
+                return Err(FillError::SetbackTooShort {
+                    builds: fits.then_some(scale),
+                    why: too_short_why,
+                });
+            }
+            Ok(fill)
+        }
+        // asked, with no fitting scale certified: none named (the pin's either names none or
+        // finds none up to twice them; scx does not build past the rooms to tell which)
+        ScaleFound::Nowhere { .. } if asked && grid != ScaleGrid::THOUSANDTHS => {
+            Err(FillError::SetbackTooShort {
+                builds: None,
+                why: too_short_why,
+            })
+        }
         ScaleFound::Nowhere { .. } => Err(not_certified),
     }
+}
+
+/// The first face, in the hole's order, on which a spring curve of `hole` is not proved clear
+/// of every edge of the face but those at the corner's vertex (the pin's `springs_on_faces`,
+/// #2343 (d), the owner's ruling B there, condition 1): by more than the corner's tolerance
+/// and the edge's accuracy ([`Curve::proved_apart`], on boxes of the curves as defined). Each
+/// spring starts inside its face, so it stays inside where it keeps clear of those edges; the
+/// edges at the vertex are left out whole, the spring lying past their rounds' rails there.
+fn spring_off_face(
+    body: &Brep,
+    hole: &SetbackHole,
+    stop: &Stop,
+) -> Result<Option<FaceId>, FillError> {
+    let tol = body.resolution().approx().mm();
+    let v = hole.vertex;
+    for spring in &hole.springs {
+        let mut faces = spring.faces.to_vec();
+        faces.dedup();
+        for f in faces {
+            let face = body.face(f).ok_or(defect("a spring's face"))?;
+            let mut seen = BTreeSet::new();
+            for edge in face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(scx_brep::Use::edge)
+            {
+                if !seen.insert(edge.id()) || edge.ends().contains(&v) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    return Ok(Some(f));
+                };
+                let gap = Length::from_mm(tol + crate::chain::accuracy(body, edge));
+                let apart = spring
+                    .curve
+                    .proved_apart(spring.over, curve, *interval, gap, stop)
+                    .map_err(|_| FillError::Patch(PatchError::Stopped))?;
+                if !apart {
+                    return Ok(Some(f));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How many times [`largest_clear_scale`] halves the last cell of its grid at most (the
+/// pin's `REFINE`: a thousandth of a setback of a metre is halved below 1e-9 in 30).
+const REFINE: usize = 30;
+
+/// What keeps a setback corner's springs from their faces ([`springs_off`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// A spring curve on the face may leave it ([`spring_off_face`], condition 1).
+    Leaves(FaceId),
+    /// The corner's piece of the face may hold another edge of it ([`pieces_hold`],
+    /// condition 2).
+    Holds(FaceId),
+}
+
+/// Whether the springs of `hole`, with the corner's setbacks at `curved`, keep on their faces
+/// and take no piece of a face that holds another edge of it (the pin's `springs_on_faces`,
+/// #2343 (d), both conditions): `None` where both hold.
+fn springs_off(
+    body: &Brep,
+    hole: &SetbackHole,
+    curved: &CurvedCorner,
+    stop: &Stop,
+) -> Result<Option<Off>, FillError> {
+    if let Some(face) = spring_off_face(body, hole, stop)? {
+        return Ok(Some(Off::Leaves(face)));
+    }
+    Ok(pieces_hold(body, hole, curved, stop)?.map(Off::Holds))
+}
+
+/// The face of the hole's first spring: the face named where the setbacks are not placed.
+fn curved_face_of(hole: &SetbackHole) -> Result<FaceId, FillError> {
+    hole.springs
+        .first()
+        .map(|s| s.faces[0])
+        .ok_or(defect("a hole's spring"))
+}
+
+/// The first face, in the hole's order, whose piece the corner takes out ([`CornerPiece`]) holds
+/// another edge or loop of it, or is not shown not to (the pin's `pieces_hold`, #2343 (d)
+/// condition 2). On the face of the spring from round `a` to round `b` the piece runs from
+/// the vertex along `b`'s edge to its setback point, along `b`'s end section's trace on the
+/// face to its rail end ([`section_trace`]), back along the spring to `a`'s rail end, along
+/// `a`'s end section's trace to its setback point and back along `a`'s edge to the vertex;
+/// each other edge of the face (not at the vertex, each once) is decided against it
+/// ([`CornerPiece::decide`]) with the gap the springs keep ([`spring_off_face`]). A face
+/// whose piece is not made (a spring split across two faces, a side the face's plane does
+/// not map, a trace not found) is named as undecided.
+fn pieces_hold(
+    body: &Brep,
+    hole: &SetbackHole,
+    curved: &CurvedCorner,
+    stop: &Stop,
+) -> Result<Option<FaceId>, FillError> {
+    let tol = body.resolution().approx().mm();
+    let v = hole.vertex;
+    for spring in &hole.springs {
+        let [f, g] = spring.faces;
+        let Some(piece) = corner_piece(body, spring, curved, tol).filter(|_| f == g) else {
+            return Ok(Some(f));
+        };
+        let face = body.face(f).ok_or(defect("a spring's face"))?;
+        let mut others = Vec::new();
+        let mut seen = BTreeSet::new();
+        for edge in face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
+        {
+            if !seen.insert(edge.id()) || edge.ends().contains(&v) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Ok(Some(f));
+            };
+            let points = [interval.min(), interval.mid(), interval.max()]
+                .map(|t| curve.point(t))
+                .to_vec();
+            others.push(OtherEdge {
+                curve: curve.clone(),
+                over: *interval,
+                gap: tol + crate::chain::accuracy(body, edge),
+                points,
+            });
+        }
+        let holds = piece
+            .decide(&others, stop)
+            .map_err(|_| FillError::Patch(PatchError::Stopped))?;
+        if holds != Holds::Clear {
+            return Ok(Some(f));
+        }
+    }
+    Ok(None)
+}
+
+/// The piece the corner takes out of the face of `spring` ([`pieces_hold`]), in the face's
+/// parameter plane from the spring's ends; `None` where a side is not made.
+fn corner_piece(
+    body: &Brep,
+    spring: &Spring,
+    curved: &CurvedCorner,
+    tol: f64,
+) -> Option<CornerPiece> {
+    let end = |e: EdgeId| curved.ends.iter().find(|c| c.set.edge == e);
+    let (from, to) = (end(spring.from)?, end(spring.to)?);
+    let (form, _) = curved.world_form(spring.faces[0])?;
+    let [m, s] = spring.ends;
+    let mut piece = CornerPiece::new(Chart::new(&form, s, m)?);
+    // a round's edge from the vertex to its setback, run outward or back
+    let edge = |end: &CurvedEnd| -> Option<(Curve, Extent1d, bool)> {
+        let EdgeShape::Curve { curve, .. } = body.edge(end.set.edge)?.shape() else {
+            return None;
+        };
+        let [at_vertex, at_set] = end.run;
+        let over = Extent1d::new(at_vertex.min(at_set), at_vertex.max(at_set))?;
+        Some((curve.clone(), over, at_vertex > at_set))
+    };
+    let (curve, over, inward) = edge(to)?;
+    let made = piece.push_curve(&curve, over, inward, 0.0, false);
+    let (net, off) = section_trace(&form, to.along, to.point, s, tol)?;
+    let made = made && piece.push_net(net, off);
+    let made = made && piece.push_curve(&spring.curve, spring.over, true, 0.0, true);
+    let (mut net, off) = section_trace(&form, from.along, from.point, m, tol)?;
+    net.reverse();
+    let made = made && piece.push_net(net, off);
+    let (curve, over, inward) = edge(from)?;
+    let made = made && piece.push_curve(&curve, over, !inward, 0.0, false);
+    made.then_some(piece)
+}
+
+/// Where a spring curve may leave its face at the corner's setbacks ([`spring_off_face`]),
+/// or the corner's piece of a face may hold another edge of it ([`pieces_hold`]), the refusal
+/// naming the largest common scale of them, at or above their least, at which neither does
+/// (the pin's `springs_refusal`, with `largest_clear_scale`): the first thousandth at or
+/// above the least, then bisection of the thousandths below 1 (every scale is tried with its
+/// setbacks placed afresh; a hole or setbacks not made count as off), then the last cell
+/// halved to the corner's tolerance along the longest setback. `None` where every spring is
+/// clear and no piece holds an edge.
+#[allow(clippy::too_many_arguments)] // the corner's and its setbacks
+fn springs_refusal(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    hole: &SetbackHole,
+    curved: &CurvedCorner,
+    stop: &Stop,
+) -> Result<Option<FillError>, FillError> {
+    let Some(at_base) = springs_off(body, hole, curved, stop)? else {
+        return Ok(None);
+    };
+    let (mut least, mut longest) = (0.0_f64, 0.0_f64);
+    for s in &hole.setbacks {
+        least = least.max(s.least.mm() / s.chosen.mm());
+        longest = longest.max(s.chosen.mm());
+    }
+    let off = |k: f64| -> Result<bool, FillError> {
+        let Ok(at) = scaled_options(body, plan, asks, corner, opts, k) else {
+            return Ok(true);
+        };
+        let (Ok(h), Ok(Some(c))) = (
+            setback_hole(body, plan, asks, corner, &at),
+            curved_setbacks(body, plan, asks, corner, &at),
+        ) else {
+            return Ok(true);
+        };
+        Ok(springs_off(body, &h, &c, stop)?.is_some())
+    };
+    let tol = body.resolution().approx().mm();
+    let clear = largest_clear_scale(least, longest, tol, off)?;
+    Ok(Some(FillError::Curved(match at_base {
+        Off::Leaves(face) => CurvedFillWhy::SpringLeaves { face, clear },
+        Off::Holds(face) => CurvedFillWhy::PieceHolds { face, clear },
+    })))
+}
+
+/// The largest scale at or above `least` at which `off` is false, `off(1)` known true
+/// ([`springs_refusal`]); `None` where it is true at the first thousandth at or above `least`.
+fn largest_clear_scale(
+    least: f64,
+    longest: f64,
+    tol: f64,
+    mut off: impl FnMut(f64) -> Result<bool, FillError>,
+) -> Result<Option<f64>, FillError> {
+    let at = |i: u32| f64::from(i) / 1000.0;
+    let Some(lo) = (1..1000).find(|&i| at(i) >= least) else {
+        return Ok(None);
+    };
+    if off(at(lo))? {
+        return Ok(None);
+    }
+    let (mut clear, mut out) = (lo, 1000);
+    while out - clear > 1 {
+        let mid = u32::midpoint(clear, out);
+        if off(at(mid))? {
+            out = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    let (mut clear, mut out) = (at(clear), at(out));
+    for _ in 0..REFINE {
+        if (out - clear) * longest <= tol {
+            break;
+        }
+        let mid = 0.5 * (clear + out);
+        if off(mid)? {
+            out = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    Ok(Some(clear))
 }
 
 /// The corners of Gⁿ rounds the pin builds no Setback at (`classify_setback`; PF1005), from

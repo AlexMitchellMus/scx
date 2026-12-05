@@ -146,31 +146,6 @@ pub(super) fn affine(
     from_homogeneous(c.degree(), knots, &points)
 }
 
-/// The Bezier spans of a clamped curve, as each span's homogeneous points: every interior
-/// knot raised to the degree, the spans every `degree` points. `None` if the curve is not
-/// clamped or its knot insertion is refused.
-pub(super) fn bezier_spans(c: &NurbsCurve<3>) -> Option<Vec<Vec<Hom>>> {
-    let degree = c.degree();
-    if degree == 0 || !c.knot_vector().is_clamped() {
-        return None;
-    }
-    let (lo, hi) = (c.domain().min(), c.domain().max());
-    let mut cut = c.clone();
-    for (k, mult) in c.knot_vector().breakpoints() {
-        if k > lo && k < hi && mult < degree {
-            cut = cut.insert_knot(k, degree - mult).ok()?;
-        }
-    }
-    let points = homogeneous(&cut);
-    let mut spans = Vec::new();
-    let mut start = 0;
-    while let Some(span) = points.get(start..=start + degree) {
-        spans.push(span.to_vec());
-        start += degree;
-    }
-    Some(spans)
-}
-
 /// The unit tangent of `c` at its start (`end` false) or end, `None` where it vanishes.
 pub(super) fn end_tangent(c: &NurbsCurve<3>, end: bool) -> Option<[f64; 3]> {
     let (u, side) = if end {

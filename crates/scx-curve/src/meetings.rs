@@ -40,6 +40,11 @@ const SAMPLES: u32 = 9;
 /// The points of a place from which its nearest approach is looked for.
 const STARTS: u32 = 8;
 
+/// A second look between two pairs ([`Search::one_contact`]), beside the half way one: a curve
+/// that goes round twice between them is back at its start half way, and that pass is not the
+/// same meeting (#24794). The pin's fraction (`goes_away_between`).
+const AWAY: f64 = 0.456_789;
+
 /// The most steps to a nearest approach. One at a touch is reached by a third of what is left
 /// at each step.
 const STEPS: usize = 100;
@@ -314,11 +319,11 @@ impl Search<'_, '_> {
     }
 
     /// Whether two pairs are one point of each curve, the stretch between them within the
-    /// reach.
+    /// reach: looked at half way, at [`AWAY`] of the way and at the end.
     fn one_contact(&self, x: Pair, y: Pair) -> bool {
         self.c.iter().zip(x.t).zip(y.t).all(|((c, t), s)| {
             let p = c.curve.point(t);
-            [0.5, 1.0]
+            [0.5, AWAY, 1.0]
                 .into_iter()
                 .all(|f| c.curve.point(t + (s - t) * f).distance(p) <= self.reach)
         })

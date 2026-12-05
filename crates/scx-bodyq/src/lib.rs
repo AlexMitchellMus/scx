@@ -82,8 +82,10 @@
 //!
 //! **Contact** (research 74 §2.3, as built in §48). [`contact`] brackets the gap between
 //! two bodies' boundaries with a witness, and says whether their interiors overlap;
-//! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
-//! face tree nodes, uv cells and edge pieces, under a budget.
+//! [`faces_contact`] brackets it over chosen faces, and [`curve_contact`] the gap from a
+//! curve to chosen faces and edges (the pin's curve probe of `closest_to_members`). One
+//! best-first search over pairs of face tree nodes, uv cells and edge or curve pieces,
+//! under a budget.
 //!
 //! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
 //! body's faces, sharing no edge or vertex, that come closer than a length, each with
@@ -110,8 +112,10 @@ mod cylinder_wall;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
+mod edge_projection;
 mod error;
 mod face_chain;
+mod face_chart;
 mod face_pair;
 mod face_surface;
 mod flush;
@@ -154,7 +158,8 @@ pub use cap::{
 pub use classify::{PointClass, classify_point};
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
 pub use contact::{
-    BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
+    BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, Reached, Witness,
+    contact, curve_contact, faces_contact,
 };
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use convex_along::{ConvexAlong, convex_along};
@@ -169,8 +174,13 @@ pub use edge_contacts::{
     open_stretches, side_edges,
 };
 pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
+pub use edge_projection::{
+    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection, project_edges,
+    projected_edge,
+};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
+pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{
     Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
     OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,

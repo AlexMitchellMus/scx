@@ -39,7 +39,7 @@ use scx_curve::Curve;
 use scx_make::{Span, extrude};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::Basis;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -153,6 +153,7 @@ fn joint(c: &Corner, legs: Legs) -> Joint {
         edge: c.edge,
         legs,
         along: Some(c.floor),
+        across: None,
     }
 }
 
@@ -304,6 +305,7 @@ fn unequal_legs_run_along_the_picked_face() {
     let c = corner(FRAC_PI_2);
     let j = Joint {
         along: Some(c.wall),
+        across: None,
         ..joint(&c, legs(8.0, 3.0))
     };
     let b = run(&c.body, j, Crown::Flat).unwrap();
@@ -387,6 +389,7 @@ fn outside_and_tangent_edges_are_refused() {
         edge: c.outside,
         legs: legs(5.0, 5.0),
         along: None,
+        across: None,
     };
     assert!(matches!(
         run(&c.body, j, Crown::Flat),
@@ -439,6 +442,7 @@ fn outside_curved_joint_is_refused() {
         edge: rim,
         legs: legs(1.0, 1.0),
         along: None,
+        across: None,
     };
     assert!(matches!(
         run(&made.body, j, Crown::Flat),
@@ -450,22 +454,17 @@ fn outside_curved_joint_is_refused() {
 fn obtuse_toe_is_built_by_the_foot() {
     // 60°, legs 8 and 3: 3 < 8 cos 60°, so the planar crown's toe on the wall is obtuse and
     // the foot blend lays the bead (the pin's `planar_and_foot`): its flat section is still
-    // the triangle of the two legs, and its edges owe the foot's proofs.
+    // the triangle of the two legs, and its edges carry the certified net's bound.
     let c = corner(FRAC_PI_3);
     let b = run(&c.body, joint(&c, legs(8.0, 3.0)), Crown::Flat).unwrap();
     assert!(b.section.is_none());
     assert_solid(&b.done.body);
     let area = 0.5 * 8.0 * 3.0 * fmath::sin(FRAC_PI_3);
     close(volume(&b.done.body), area * LENGTH, 1e-6);
-    assert!(
-        b.done
-            .body
-            .edges()
-            .any(|e| e.accuracy().is_some_and(|r| r.basis
-                == Basis::Sampled {
-                    owed: Owed::FootNet
-                }))
-    );
+    assert!(b.done.body.edges().any(|e| {
+        e.accuracy()
+            .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+    }));
 }
 
 #[test]
@@ -506,6 +505,7 @@ fn along_off_the_edge_is_refused() {
     let c = corner(FRAC_PI_2);
     let j = Joint {
         along: Some(c.other),
+        across: None,
         ..joint(&c, legs(5.0, 5.0))
     };
     assert!(matches!(
@@ -560,6 +560,13 @@ fn ball_on_plate() -> (Brep, EdgeId, FaceId) {
 /// `body` joined to a 60 square plate whose top is z = 0, the joint between them the
 /// circle of radius [`ROD`] about the z axis at z = 0, and the plate's top.
 fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
+    let body = plate_with(body);
+    let (joint, plate_top) = joint_at(&body, ROD);
+    (body, joint, plate_top)
+}
+
+/// `body` joined to a 60 square plate 10 thick whose top is z = 0.
+fn plate_with(body: &Brep) -> Brep {
     let doc = Document::default();
     let plate = {
         let r = [
@@ -583,16 +590,14 @@ fn on_plate(body: &Brep) -> (Brep, EdgeId, FaceId) {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
+    scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
         .unwrap()
-        .body;
-    let (joint, plate_top) = foot_circle(&body);
-    (body, joint, plate_top)
+        .body
 }
 
-/// The circle of radius [`ROD`] about the z axis at z = 0 on `body`, and the plate's top
+/// The circle of radius `radius` about the z axis at z = 0 on `body`, and the plate's top
 /// along it.
-fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
+fn joint_at(body: &Brep, radius: f64) -> (EdgeId, FaceId) {
     let joint = body
         .edges()
         .find(|e| {
@@ -604,9 +609,9 @@ fn foot_circle(body: &Brep) -> (EdgeId, FaceId) {
                 }
             ) && [e.start().point(), e.end().point()]
                 .iter()
-                .all(|q| q.z.abs() < 1e-9 && (fmath::hypot(q.x, q.y) - ROD).abs() < 1e-9)
+                .all(|q| q.z.abs() < 1e-9 && (fmath::hypot(q.x, q.y) - radius).abs() < 1e-6)
         })
-        .unwrap();
+        .unwrap_or_else(|| panic!("no joint of radius {radius}"));
     let plate_top = joint
         .uses()
         .map(scx_brep::Use::face)
@@ -656,7 +661,7 @@ fn a_convex_bead_under_a_face_beyond_its_toe_is_refused() {
             .unwrap()
             .body;
     }
-    let (edge, plate) = foot_circle(&part);
+    let (edge, plate) = joint_at(&part, ROD);
     let joint = rod_joint(edge, plate, legs(4.0, 4.0));
     let err = run(&part, joint, Crown::Convex(mm(1.0))).unwrap_err();
     let BeadError::Unsupported(BeadUnsupported::FaceBeyondToe { face, .. }) = err else {
@@ -678,6 +683,7 @@ fn rod_joint(edge: EdgeId, plate: FaceId, legs: Legs) -> Joint {
         edge,
         legs,
         along: Some(plate),
+        across: None,
     }
 }
 
@@ -1137,6 +1143,7 @@ fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
         edge: edge_at(&body, 0.0, 0.0),
         legs: legs(10.0, 10.0),
         along: None,
+        across: None,
     };
     let err = run(&body, j, Crown::Flat).unwrap_err();
     let BeadError::Refused(BeadRefusal::LegPastFace { room, .. }) = err else {
@@ -1197,8 +1204,9 @@ fn as_flat_nurbs(c: &Corner, off: f64, lines: bool) -> Brep {
 /// approximation tolerance off them, and with `lines` every edge a NURBS line too, get the
 /// closed-form bead of the planes (its section, the plain corner's volume, the room of the
 /// faces' NURBS trims). Bent 1.5 times that far (inside the zone, so the part stands), they
-/// are not proved flat and the bead is the toes', which do not prove it (typed unsupported),
-/// as the pin refuses it (there as a curved joint).
+/// are not proved flat and the bead is the toes': flat, its net certified through their
+/// proved paths (the pin refuses it, there as a curved joint, its toes off the rounding box
+/// of their proof); convex, the arc's clearance is not proved (typed unsupported).
 #[test]
 fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
     let c = corner(FRAC_PI_2);
@@ -1215,20 +1223,30 @@ fn flat_faces_written_as_nurbs_get_the_bead_of_their_plane() {
             close(volume(&b.done.body), want, 1e-9);
         }
         let body = as_flat_nurbs(&c, 1.5 * approx, false);
-        let err = run(&body, joint(&c, legs(5.0, 5.0)), crown).unwrap_err();
-        // Flat: the toes' path is not certified; convex: the arc's clearance of a support
-        // that is no plane is not proved.
-        let refused = match crown {
-            Crown::Flat => matches!(
-                err,
-                BeadError::Unsupported(BeadUnsupported::NotCertified { .. })
+        let got = run(&body, joint(&c, legs(5.0, 5.0)), crown);
+        match crown {
+            // Flat: the toes' path is proved on the bent faces and the net certified
+            // through it, a hair off the plain bead. The pin refuses: its toes miss the
+            // rounding-wide box their feet are proved in, and it takes the faces' end
+            // knots for knots the feet' series may not cross
+            Crown::Flat => {
+                let b = got.unwrap_or_else(|e| panic!("{e:?}"));
+                assert_solid(&b.done.body);
+                close(volume(&b.done.body), want, 1e-4);
+                assert!(b.done.body.edges().any(|e| {
+                    e.accuracy()
+                        .is_some_and(|r| matches!(r.basis, Basis::Certified(_)))
+                }));
+            }
+            // convex: the arc's clearance of a support that is no plane is not proved
+            _ => assert!(
+                matches!(
+                    got,
+                    Err(BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. }))
+                ),
+                "{crown:?}: {got:?}"
             ),
-            _ => matches!(
-                err,
-                BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. })
-            ),
-        };
-        assert!(refused, "{crown:?}: {err:?}");
+        }
         // The NURBS trims' room is the lines' own, in closed form.
         let body = as_flat_nurbs(&c, 0.0, true);
         let err = run(&body, joint(&c, legs(50.0, 5.0)), crown).unwrap_err();
@@ -1286,6 +1304,7 @@ fn sheet_beads(body: &Brep, edge: EdgeId, faces: [FaceId; 2], side: impl Fn(Poin
                     edge,
                     legs: legs(5.0, 5.0),
                     along,
+                    across: None,
                 };
                 let b = run_along(body, j, crown, &run).unwrap_or_else(|e| panic!("{what}: {e}"));
                 assert_solid(&b.done.body);
@@ -1341,9 +1360,407 @@ fn a_flat_sheet_joint_is_refused() {
         edge: c.edge,
         legs: legs(5.0, 5.0),
         along: None,
+        across: None,
     };
     assert!(matches!(
         run(&body, j, Crown::Flat),
         Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
     ));
+}
+
+// ---- beads on a ball, a cone and a torus (pin parity) ----------------------------------
+
+/// The legs of the beads on a ball, a cone and a torus.
+const LEG: f64 = 2.0;
+
+/// The frame at `(0, 0, z)` with the world's axes.
+fn up_at(z: f64) -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A cone standing in the plate: radius 12 at z = -5 to 4 at z = 15, so the joint is the
+/// circle of radius 10 at z = 0, and the cone's line from the joint runs up at
+/// `(-8, 20)` in the (r, z) half plane.
+fn cone_on_plate() -> (Brep, EdgeId, FaceId) {
+    let doc = Document::default();
+    let cone = scx_make::cone(
+        &up_at(-5.0),
+        [mm(12.0), mm(4.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let body = plate_with(&cone);
+    let (joint, top) = joint_at(&body, ROD);
+    (body, joint, top)
+}
+
+/// The bead of legs [`LEG`] on the joint of radius [`ROD`], its section in the (r, z) half
+/// plane turned about the axis (Pappus, `2π r̄ A`): the triangle on the joint `(R, 0)`, the
+/// plate's toe `(R + L, 0)` and the support's toe `toe`, less the support's own bulge into
+/// it (`bulge`: its area and the r of its centroid), with the crown's circular segment over
+/// the chord added (convex, `sagitta > 0`) or taken away.
+fn bead_turned(toe: (f64, f64), bulge: (f64, f64), sagitta: f64) -> f64 {
+    let (o, q) = ((ROD, 0.0), (ROD + LEG, 0.0));
+    let triangle = 0.5 * ((q.0 - o.0) * (toe.1 - o.1) - (toe.0 - o.0) * (q.1 - o.1)).abs();
+    let mut moment = triangle * (o.0 + q.0 + toe.0) / 3.0 - bulge.0 * bulge.1;
+    if sagitta != 0.0 {
+        let h = sagitta.abs();
+        let (dr, dz) = (toe.0 - q.0, toe.1 - q.1);
+        let chord = fmath::hypot(dr, dz);
+        let (r, turn) = arc(chord, h);
+        let segment = 0.5 * r * r * (turn - fmath::sin(turn));
+        let d =
+            4.0 * r * fmath::powi(fmath::sin(0.5 * turn), 3) / (3.0 * (turn - fmath::sin(turn)));
+        // the chord's normal away from the joint, and the segment's centroid along it
+        let (nr, nz) = (dz / chord, -dr / chord);
+        let mid = (0.5 * (q.0 + toe.0), 0.5 * (q.1 + toe.1));
+        let away = if nr * (mid.0 - o.0) + nz * (mid.1 - o.1) < 0.0 {
+            -nr
+        } else {
+            nr
+        };
+        let sign = sagitta.signum();
+        moment += sign * segment * (mid.0 + sign * (d - (r - h)) * away);
+    }
+    2.0 * PI * moment
+}
+
+/// Pin parity on a ball and a cone (#15129's beads on the outside of a sphere and a cone,
+/// probed on the pin with the same bodies): a ball of radius 10 half sunk in the plate and
+/// the cone of [`cone_on_plate`], legs 2. Each bead is the section turned about the axis,
+/// against Pappus to 5e-4 (the net holds to 0.01 mm), and against the pin's volume to 1e-4.
+/// The concave bead on the ball is past its bound: both refuse it, naming a fit at or below
+/// the bound in closed form, `(c/2) tan(β/2)` at the ball's toe (0.4875388).
+#[test]
+fn beads_on_a_ball_and_a_cone_are_their_sections_turned() {
+    // the ball's toe at chord LEG up its meridian, and the ball's segment under that chord
+    let t = 2.0 * fmath::asin(0.5 * LEG / ROD);
+    let ball_toe = (ROD * fmath::cos(t), ROD * fmath::sin(t));
+    let d = 4.0 * ROD * fmath::powi(fmath::sin(0.5 * t), 3) / (3.0 * (t - fmath::sin(t)));
+    let ball_bulge = (
+        0.5 * ROD * ROD * (t - fmath::sin(t)),
+        d * fmath::cos(0.5 * t),
+    );
+    // the cone's toe LEG up its line, which has no bulge
+    let run_len = fmath::hypot(8.0, 20.0);
+    let cone_toe = (ROD - LEG * 8.0 / run_len, LEG * 20.0 / run_len);
+    let ball = ball_on_plate();
+    let cases = [
+        (
+            "ball",
+            &ball,
+            ball_toe,
+            ball_bulge,
+            0.0,
+            Some(128.366436459127016),
+        ),
+        (
+            "ball",
+            &ball,
+            ball_toe,
+            ball_bulge,
+            0.5,
+            Some(198.464583481425478),
+        ),
+        ("ball", &ball, ball_toe, ball_bulge, -0.5, None),
+    ];
+    let cone = cone_on_plate();
+    let cone_cases = [
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            0.0,
+            Some(121.565383652893999),
+        ),
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            0.5,
+            Some(197.423100244723884),
+        ),
+        (
+            "cone",
+            &cone,
+            cone_toe,
+            (0.0, 0.0),
+            -0.5,
+            Some(47.303262323473106),
+        ),
+    ];
+    for (what, (body, edge, top), toe, bulge, h, pin) in cases.into_iter().chain(cone_cases) {
+        let crown = match h {
+            0.0 => Crown::Flat,
+            h if h > 0.0 => Crown::Convex(mm(h)),
+            h => Crown::Concave(mm(-h)),
+        };
+        let got = run(body, rod_joint(*edge, *top, legs(LEG, LEG)), crown);
+        let Some(pin) = pin else {
+            let Err(BeadError::Refused(BeadRefusal::BeadCutsFace { fit, .. })) = &got else {
+                panic!("{what} {h}: {got:?}");
+            };
+            assert!(
+                fit.mm() > 0.4874 && fit.mm() <= 0.487_538_83,
+                "{what} {h}: {fit:?}"
+            );
+            continue;
+        };
+        let b = got.unwrap_or_else(|e| panic!("{what} {h}: {e:?}"));
+        assert_solid(&b.done.body);
+        let v = volume(&b.done.body);
+        close(v, bead_turned(toe, bulge, h), 5e-4);
+        close(v, pin, 1e-4);
+    }
+}
+
+/// On a torus lying in the plate (major radius 15, minor 4, its centre 2 above the top, so
+/// the outer joint is the circle of radius `15 + sqrt 12`) the pin refuses each bead of
+/// legs 2: the flat one is not certified (4 halvings, 8 stations), and an arc is not proved
+/// off the torus, whose sections are not convex. scx refuses each the same way.
+#[test]
+fn beads_on_a_torus_are_refused_as_the_pin_refuses() {
+    let doc = Document::default();
+    let torus = scx_make::torus(&up_at(2.0), mm(15.0), mm(4.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let body = plate_with(&torus);
+    let (edge, top) = joint_at(&body, 15.0 + 12.0_f64.sqrt());
+    let j = || rod_joint(edge, top, legs(LEG, LEG));
+    let flat = run(&body, j(), Crown::Flat);
+    assert!(
+        matches!(
+            flat,
+            Err(BeadError::Unsupported(BeadUnsupported::NotCertified {
+                halvings: 4,
+                stations: 8
+            }))
+        ),
+        "{flat:?}"
+    );
+    for crown in [Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+        let got = run(&body, j(), crown);
+        assert!(
+            matches!(
+                got,
+                Err(BeadError::Unsupported(BeadUnsupported::ArcOnSupport { .. }))
+            ),
+            "{crown:?}: {got:?}"
+        );
+    }
+}
+
+/// Naming the second face instead of the first picks the same corner the other way round;
+/// a face named twice, or a second face off the edge, is refused like a first one off it.
+#[test]
+fn the_second_face_may_be_named_instead_of_the_first() {
+    let c = corner(FRAC_PI_2);
+    let by_along = run(&c.body, joint(&c, legs(3.0, 5.0)), Crown::Flat).unwrap();
+    let by_across = Joint {
+        along: None,
+        across: Some(c.wall),
+        ..joint(&c, legs(3.0, 5.0))
+    };
+    let b = run(&c.body, by_across, Crown::Flat).unwrap();
+    assert_solid(&b.done.body);
+    close(volume(&b.done.body), volume(&by_along.done.body), 1e-12);
+    assert_eq!(b.section, by_along.section);
+    for (along, across) in [
+        (Some(c.floor), Some(c.floor)),
+        (None, Some(c.other)),
+        (Some(c.floor), Some(c.other)),
+    ] {
+        let j = Joint {
+            along,
+            across,
+            ..joint(&c, legs(5.0, 5.0))
+        };
+        assert!(
+            matches!(
+                run(&c.body, j, Crown::Flat),
+                Err(BeadError::Refused(BeadRefusal::AlongNotOnEdge { .. }))
+            ),
+            "{along:?} {across:?}"
+        );
+    }
+}
+
+/// A block in the third quadrant joined to blocks turned about the z axis by `turns`
+/// degrees (each a square with its corner at the origin, from `turn` to `turn + 90`),
+/// touching only along the z axis: the edge there carries two faces per block.
+fn blocks_on_a_line(turns: &[f64]) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let prism = |corners: [Point2; 4]| {
+        let outer = (0..4)
+            .map(|i| line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::ZERO, mm(LENGTH)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut body = prism([p(0.0, 0.0), p(0.0, -10.0), p(-10.0, -10.0), p(-10.0, 0.0)]);
+    for &turn in turns {
+        let (ax, ay) = ray(turn, 10.0);
+        let (bx, by) = ray(turn + 90.0, 10.0);
+        let block = prism([p(0.0, 0.0), p(ax, ay), p(ax + bx, ay + by), p(bx, by)]);
+        body = scx_boolean::boolean(&body, &block, scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+    }
+    let edge = edge_at(&body, 0.0, 0.0);
+    let fins = body.edge(edge).unwrap().uses().len();
+    assert_eq!(fins, 2 + 2 * turns.len());
+    (body, edge)
+}
+
+/// The point `l` from the origin at `deg` degrees in the xy plane.
+fn ray(deg: f64, l: f64) -> (f64, f64) {
+    let a = deg.to_radians();
+    (l * fmath::cos(a), l * fmath::sin(a))
+}
+
+/// The face of `edge` going into which from the edge is `deg` degrees.
+fn face_at(body: &Brep, edge: EdgeId, deg: f64) -> FaceId {
+    let (c, s) = ray(deg, 1.0);
+    let probe = Point3::new(c, s, LENGTH / 2.0);
+    body.edge(edge)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| {
+            let Surface::Plane(pl) = f.surface() else {
+                return false;
+            };
+            (probe - pl.frame().origin())
+                .dot(pl.frame().z().as_vec())
+                .abs()
+                < 1e-9
+        })
+        .unwrap_or_else(|| panic!("no face at {deg} degrees"))
+        .id()
+}
+
+fn pair_joint(edge: EdgeId, pair: Option<[FaceId; 2]>, l: [f64; 2]) -> Joint {
+    Joint {
+        edge,
+        legs: legs(l[0], l[1]),
+        along: pair.map(|p| p[0]),
+        across: pair.map(|p| p[1]),
+    }
+}
+
+/// Beads on an edge of four faces (the pin's `bead_pair`), a square block and one turned 30
+/// degrees, its faces going in at 30, 120, 180 and 270 degrees: the faces must be named, as
+/// a pair; the two air corners (270 to 30, 120 to 180) build either way round, a flat bead
+/// of legs 2 being the triangle of area `2 sin(angle)` swept along the edge, the pin's
+/// volume; a pair round material, a block's own or across the other's, is not an inside
+/// corner, as the pin answers; a face of the edge named with no other is not a pair.
+/// Unequal legs (the obtuse toe, built by toes) build too.
+#[test]
+fn beads_on_an_edge_of_four_faces_take_a_named_pair() {
+    let (body, edge) = blocks_on_a_line(&[30.0]);
+    let [d30, d120, d180, d270] = [30.0, 120.0, 180.0, 270.0].map(|d| face_at(&body, edge, d));
+    let j = |pair, l| pair_joint(edge, pair, l);
+    for (pair, angle) in [
+        ([d270, d30], 2.0 * FRAC_PI_3),
+        ([d30, d270], 2.0 * FRAC_PI_3),
+        ([d120, d180], FRAC_PI_3),
+        ([d180, d120], FRAC_PI_3),
+    ] {
+        let b = run(&body, j(Some(pair), [2.0, 2.0]), Crown::Flat)
+            .unwrap_or_else(|e| panic!("{pair:?}: {e}"));
+        assert_solid(&b.done.body);
+        close(volume(&b.done.body), 2.0 * fmath::sin(angle) * LENGTH, 1e-9);
+        // the pin's volume
+        close(volume(&b.done.body), 51.961524227066, 1e-11);
+    }
+    let b = run(&body, j(Some([d270, d30]), [0.5, 4.0]), Crown::Flat).unwrap();
+    assert_solid(&b.done.body);
+    close(
+        volume(&b.done.body),
+        fmath::sin(2.0 * FRAC_PI_3) * LENGTH,
+        1e-6,
+    );
+    for pair in [
+        [d270, d120],
+        [d180, d30],
+        [d30, d180],
+        [d270, d180],
+        [d30, d120],
+    ] {
+        let got = run(&body, j(Some(pair), [2.0, 2.0]), Crown::Flat);
+        assert!(
+            matches!(
+                got,
+                Err(BeadError::Refused(BeadRefusal::NotInsideCorner { .. }))
+            ),
+            "{pair:?}: {got:?}"
+        );
+    }
+    for joint in [
+        j(None, [2.0, 2.0]),
+        Joint {
+            across: None,
+            ..j(Some([d270, d30]), [2.0, 2.0])
+        },
+    ] {
+        assert!(
+            matches!(
+                run(&body, joint, Crown::Flat),
+                Err(BeadError::Refused(BeadRefusal::NotTwoFaces { .. }))
+            ),
+            "{joint:?}"
+        );
+    }
+}
+
+/// A third block in the air corner of the four-face edge, turned 285 degrees (its faces at
+/// 285 and 15): the corner from 270 to 30 is an inside corner by its faces, but holds that
+/// block, and is refused naming one of its faces, as the pin refuses it (`another face of
+/// the edge stands in the corner`); the 15 degree corner from 270 to 285 builds, the
+/// triangle `2 sin(15°)` swept along the edge.
+#[test]
+fn a_bead_whose_corner_holds_another_face_is_refused() {
+    let (body, edge) = blocks_on_a_line(&[30.0, 285.0]);
+    let [d15, d30, d270, d285] = [15.0, 30.0, 270.0, 285.0].map(|d| face_at(&body, edge, d));
+    for pair in [[d270, d30], [d30, d270]] {
+        match run(&body, pair_joint(edge, Some(pair), [2.0, 2.0]), Crown::Flat) {
+            Err(BeadError::Refused(BeadRefusal::FaceInCorner { edge: e, face })) => {
+                assert_eq!(e, edge);
+                assert!(face == d15 || face == d285, "{pair:?}: {face:?}");
+            }
+            other => panic!("{pair:?}: {other:?}"),
+        }
+    }
+    let b = run(
+        &body,
+        pair_joint(edge, Some([d270, d285]), [2.0, 2.0]),
+        Crown::Flat,
+    )
+    .unwrap();
+    assert_solid(&b.done.body);
+    close(
+        volume(&b.done.body),
+        2.0 * fmath::sin(15f64.to_radians()) * LENGTH,
+        1e-9,
+    );
 }
