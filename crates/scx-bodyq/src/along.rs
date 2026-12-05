@@ -214,6 +214,13 @@ impl Field {
         })
     }
 
+    /// `surface`'s field oriented as its natural normal; `None` where [`Field::of`] is.
+    pub(crate) fn natural(surface: &Surface) -> Option<Self> {
+        let (mut f, sense) = Self::of(surface)?;
+        f.sign = sense;
+        Some(f)
+    }
+
     /// `n0` and `delta0` at `p` (a point's coordinates); `None` where the field has no
     /// direction (the axis of a cylinder or cone, a sphere's centre, a torus's tube circle)
     /// or the range is too wide to tell.
@@ -973,6 +980,18 @@ impl Field {
 }
 
 impl Side<'_> {
+    /// The side's oriented normal over `[lo, hi]`, as a box: its model's ranges (the curve's
+    /// point and derivative models `pd` there).
+    pub(crate) fn normal_over(
+        &self,
+        pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
+        lo: f64,
+        hi: f64,
+    ) -> Option<Vec3<Ivl>> {
+        let n = self.read_over(pd, lo, hi, false)?.n;
+        Some(Vec3::new(n.x.range(), n.y.range(), n.z.range()))
+    }
+
     /// What the side reads at `t`, the curve's point `p` and derivative `dp` there.
     fn read_at(&self, p: Vec3<Ivl>, dp: Vec3<Ivl>, t: f64, bend: bool) -> Option<Read<Ivl>> {
         match self {
