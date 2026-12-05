@@ -1344,20 +1344,20 @@ fn least_radius(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f6
 /// be told from rounding, and taken for none, is inside the bound as any other error is. So is
 /// a joint within rounding of an end of `over`: a face's box is an enclosure, which passes the
 /// joint the face ends at by a few units, and no span fits between the two.
+///
+/// On another copy of a closed base, the copy's inner knots are its joints, each read on the
+/// net's own knot (PF826). The place one copy meets the next is read there as the domain's
+/// end, where no step is read (as on the net's own copy); the fit's cells are cut there
+/// ([`breaks`]), so the bound holds across it.
 fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let Surface::Nurbs(n) = base else {
         return Vec::new();
     };
     let k = n.knot_vector(axis);
     let near = EPS_REL * (1.0 + over.min().abs().max(over.max().abs()));
-    k.breakpoints()
-        .filter(|&(t, times)| {
-            over.min() + near < t
-                && t < over.max() - near
-                && k.degree() < times + 3
-                && n.steps::<3>(axis, t).unwrap_or(true)
-        })
-        .map(|(t, _)| t)
+    n.knot_lines(axis, over.min() + near, over.max() - near)
+        .filter(|l| k.degree() < l.times + 3 && n.steps::<3>(axis, l.own).unwrap_or(true))
+        .map(|l| l.at)
         .collect()
 }
 

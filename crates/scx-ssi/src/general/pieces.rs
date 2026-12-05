@@ -714,7 +714,13 @@ impl Candidates<'_> {
     /// enclosed.
     fn cells(&self, side: usize, extent: &Extent2d) -> Option<Vec<Piece>> {
         let s = *self.surfaces.get(side)?;
-        let (us, vs) = match s.to_nurbs(extent) {
+        let image = match s {
+            // A NURBS surface is its own form, on any copy of a closed net (PF826): its knot
+            // lines are read there, where its image over a box past its knots is refused.
+            Surface::Nurbs(n) => Ok(std::borrow::Cow::Borrowed(&**n)),
+            _ => s.to_nurbs(extent).map(std::borrow::Cow::Owned),
+        };
+        let (us, vs) = match image {
             Ok(n) => (
                 breaks(
                     &n,
@@ -854,8 +860,9 @@ fn parts(
     Some([(e0, s.box_over(e0)?), (e1, s.box_over(e1)?)])
 }
 
-/// The distinct knots of a direction within `[lo, hi]`, with `lo` and `hi` themselves as the
-/// ends (the form is over the extent, so its domain is that).
+/// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed
+/// net the range lies ([`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines)),
+/// with `lo` and `hi` themselves as the ends.
 pub(super) fn breaks(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     axis: ParamAxis,
@@ -863,11 +870,7 @@ pub(super) fn breaks(
     hi: f64,
 ) -> Vec<f64> {
     let mut out = vec![lo];
-    for (k, _) in n.knot_vector(axis).breakpoints() {
-        if k > lo && k < hi && out.last().is_some_and(|&l| k > l) {
-            out.push(k);
-        }
-    }
+    out.extend(n.knot_lines(axis, lo, hi).map(|k| k.at));
     out.push(hi);
     out
 }
