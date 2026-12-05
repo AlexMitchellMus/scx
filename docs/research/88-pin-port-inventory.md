@@ -23029,6 +23029,30 @@ Cost: new operations only; the match arms of the existing sets are unchanged, so
 Tests (`pair_zeros_truth.rs`, against closed forms): `common_tangents_of_two_circles_seen_along_their_axes` (two unit circles 4 apart at different heights: the two outer and two crossing tangents), `segments_crossing_in_view_are_tangent_where_they_cross`, `turning_a_line_about_a_pivot_until_it_touches_a_circle` (the line `x = 1` turned about the z axis touches a circle of radius 1/2 about (0, 3) in four places, each from the normal `m` with `3 m_y − 1 = ±1/2`), `mirrored_tangents_are_not_turned_onto_each_other` (the bug's case), and two more refusals in `bad_equations_are_refused`. The pin has no unit tests of these sets. None removed.
 
 sampled: none. solidcore bugs: `signed-pivot-mirror-pairs` (new, suspected).
+
+## curve port slice 17 as built
+
+A stretch of answers of `Curve::pair_zeros` is now bounded to second order along its curve, so its pieces are about `∛tol` long where slice 15's were about `√tol`. Where slice 15's bound (the other equation at the middle plus its slope over the box times the run) is too wide, the other equation `k` along the held curve `h = 0` is bounded by `k(u_m, v(u_m)) + k′(u_m)(u − u_m) + ½ k″ (u − u_m)²`: the slope at the middle's enclosed `v`, and the second derivative along the curve over the box, `k_uu + 2k_uv v′ + k_vv v′² + k_v v″` with `v′ = −h_u / h_v` and `v″ = −(h_uu + 2h_uv v′ + h_vv v′²) / h_v`. The two bounds are met. On a stretch `k′` and `k″` are nought, so the second closes as the cube of the box.
+
+The equations are written once (`pair/diff.rs`) over a value with enclosed derivatives in `s` and `t`: to first order for the Krawczyk test's Jacobian, as before, and to second order (from third-order jets of the curves) for the stretch bound only. The second order is computed only where the first-order bound fails, so answers that are not on a stretch do no added work.
+
+Cost, halvings (local measurement, the same cases before and after):
+
+| case | before | after |
+|---|---|---|
+| concentric circles r 1 and 3, tol 1e-3 | 13,206 | 4,188 |
+| the same, tol 1e-6 | 668,310 | 69,751 |
+| the same, tol 1e-9 | not run (about 2e7 by the square law) | 781,471 |
+| parallel segments (one stretch) | 189 | 189 |
+| a circle and a line beside it | 514 | 514 |
+| common tangents of two circles | 510 | 510 |
+| turning a line about a pivot onto a circle | 80 | 80 |
+
+At 1e-6 the 4,113 pieces are 2⁻⁸ long in the parameter, which matches the cube law; going from 1e-6 to 1e-9 costs 11 times as much, against 31.6 for the square law. A third-order bound would need fourth-order jets and is not built.
+
+Tests: `pair_zeros_truth.rs` adds `concentric_circles_are_stretches_at_a_fine_tolerance` (tol 1e-6 within 100,000 halvings, which the first-order bound ran far past). None removed. No ledger rows change: the stretch belongs to `global_curve_solve`'s `RangeOfValues`, already mapped.
+
+sampled: none. solidcore bugs: none.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
