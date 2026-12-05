@@ -28575,3 +28575,16 @@ away from the touch and at it, volume `pi r^2 R pi / 2` to 1e-9 and a clean soli
 by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_touches`;
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
+
+## make-primitives port slice 1 as built (12-05)
+
+Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/planar_path.rs, p3/construct.rs, prism/sheet.rs and nurbs/certificate.rs. Callers were checked in the app at its current main and among the pins non-test kernel callers.
+- `p1::primitives::PrimitiveCreation::boolean_2d`, `boolean_2d_keyed` -> replaced by `scx_boolean::planar::planar` (the api_brep `boolean_2d` row's target). The pin's coincident-planes check (both plane distances under twice the tolerance, normals parallel) is `face_region_edges`: every loop vertex and circle frame within the zone of the reference plane, and a plane surface only. Growing each plane's uv domain to cover the others is residue of SMLib's bounded planes; scx planes are unbounded. The app's one caller (feature-mesh-fit `intersection_area`) passes planar faces made from curves.
+- `prism::sheet::canonical_with_data`, `start_at_smallest_with_data` -> replaced by `scx_boolean::planar::face_region_reading` (#23414). The per-segment data is the arrangement's piece provenance (`Kept`, `Profile::outer_pieces`, record-small slice 15), carried with each piece instead of in a parallel vector the sort must keep aligned. scx's region order follows the boundaries' order, so it is deterministic, and no canonical order has to be restored.
+- `p2::planar_path`, all 10 open rows (`PathCurve` kind and natural_interval, `evaluate_into`, `extend_into`, `broken_link`, `profile_closes`, `sweep_profiles_along_path`, `trim_both`, `path_plane_normal`, `create_sweep_along_planar_path_owned`) -> not needed. They are reached only through `create_sweep_along_planar_path`, already ruled dead: its callers are tests, goldens and panic_fuzz only (checked again 12-05).
+- `p3::construct::swung_curve_scale`, `swung_nurb`, `swung_surface` -> not needed. Their only caller is `create_swung_primitive`, already ruled dead.
+- `p3::construct::target`, `section_surface`, `side_surface` -> not needed: accessor residue. scx reads bodies through typed ids, and an scx face always has a surface.
+- `p3::construct::create_blend_primitive` -> replaced by `scx_make::blend::section_blend`. Its only non-test caller is `p2::blend::create_blend_primitive_between_faces`, ported there; `api_primitives::create_blend_primitive` has test callers only.
+- `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
+
+Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
