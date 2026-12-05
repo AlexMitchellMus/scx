@@ -35303,3 +35303,39 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+## blend-exec6 port slice 1 as built (12-05): net law corners (a dip on nets)
+
+**What the pin does.** A rolling-ball law with a corner is skinned piece by piece, and `build_law_corners` (session `law_corners.rs`) rebuilds the round at each dip or peak as the union of its balls. At a dip each piece ends on its end section (its touch circle at the corner) and `sphere_zone` fills the zone between the two circles on the corner ball's sphere. At a peak each piece runs on past the corner and both end on their crossing (`global_surface_intersect` of the two skins, then `curve_between`). The pin does this for any piece, cone or skin.
+
+**What scx did before.** Only cone pieces (a linear law between planes) reached `law_corner::solve`. A law corner on a net (a curved law, PF1092) was refused as `GeomError::RollingBallLaw` in `geom`.
+
+**What scx does now.**
+- `law_corner::touch`: a net piece's touch circle at the corner is its run's section at the vertex: the station there, `Blend::section_circle`, the plane through both feet, the arc's middle facing the edge, the station's ball as the corner ball.
+- `law_corner::net_kind`: the pin's `classify` on the two runs' circles, read in `geom` before any net is made.
+  - A dip, or circles within the tolerance (Matching), ends each net at the corner (`EndAt::Corner`).
+  - A peak stays refused (`GeomError::RollingBallLaw`), at main's cost.
+- `law_corner::solve` takes the plan. A net piece's side is its `touch` circle. The ribs on a net get their pcurve fitted and certified (`turn::rib_on_net`, the helper the turn mitre uses); the zone's ribs keep the sphere's closed form. The zone is the corner ball's sphere, as for cones.
+
+**Left (not built).** A peak on nets. Each net must be traced on past the vertex until it reaches the other piece. Today the trace stops at a join vertex. Then the crossing of the two nets is found by the general intersector, as the pin finds it. The pin builds both test laws: 1, 1.5, 2.2, 1.5, 1 removes 5.415362854 (independent quadrature 5.4153628539); 1, 1, 2, 1.6, 1.6 removes 5.185586396 (quadrature 5.18555, still converging).
+
+**Tests** (`scx-blend` `law`):
+- `a_curved_rolling_ball_law_that_dips_is_its_nets_and_the_corner_balls_zone`: quadratic laws with a corner at x = 5 on the 10 cube's top edge, from either end. Each body is a solid of 9 faces (one sphere), as in the pin.
+  - 2, 1.4, 1, 1.4, 2 removes 4.728142591 (pin 4.728142745).
+  - 2.5, 1.6, 1.2, 2, 3 removes 8.080223132 (pin probe the same).
+  - ARGUED independently by a ball-union quadrature: half the squared distance to the nearest ball along each ray, Gauss 8x16 / 16x32 / 24x48 panels: 4.72807594, 4.72814238, 4.72814222; and 8.07992235, 8.08021559, 8.08022299.
+- `a_curved_rolling_ball_law_that_peaks_is_refused_by_name`: both peaks above are refused `RollingBallLaw`.
+- Pin tests: `wr685_law_corners` `a_quadratic_law_that_dips_is_its_balls_union` is already covered: its law 4, 3, 2, 3, 4 is linear in each piece, so it reads as two cones (`a_rolling_ball_law_with_a_corner_is_its_two_cones...`). The pin has no test of a curved-piece corner; the two above are new.
+- None removed.
+
+**Cost** (`instructions:u`, best of 3, one pinned core; the op alone, the block's own cost taken off; the pin is a release probe without its volume, scx the dev-profile test binary):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| dip 2, 1.4, 1, 1.4, 2 | refused, 135.7M | builds, 695.8M | 30.7G (scx 0.023x) |
+| peak 1, 1.5, 2.2, 1.5, 1 (refused on both) | 148.19M | 149.78M (+1.07%) | builds |
+
+The refused peak costs 1.07% more than on main: the classification solves the station at the vertex and its centres' rate, once for each run. It cannot be skipped, because the refusal depends on it. A slope-only test would be cheaper but is not exact (circles within the tolerance build as Matching).
+
+**Ledger.** `FilletSession::build_law_corners` moves replaced -> partial (net peak left). Notes are appended on `sphere_zone` and `curve_between`.
+
+sampled: none (the net rib's pcurve is certified by `fit_pcurve`). solidcore bugs: none.

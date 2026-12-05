@@ -48,8 +48,8 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2};
 
 use scx_blend::{
-    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, SetbackWhy, Size, SizeError, TraceError,
-    blend,
+    BlendAsk, Blended, EdgeLaw, GeomError, InsertError, PlanError, SetbackWhy, Size, SizeError,
+    TraceError, blend,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -1929,6 +1929,82 @@ fn folding_balls_are_refused_naming_the_radius() {
         assert!(
             (got - radius).abs() < 1e-6 * radius,
             "{law:?}: {got} vs the pin's {radius}"
+        );
+    }
+}
+
+/// The 10 cube's top front edge after the quadratic rolling-ball law `r` (knots `0, 0, 0,
+/// 1/2, 1/2, 1, 1, 1`, a corner at `x = 5`) from its end at `x = 0`, or at `x = 10` where
+/// `reverse`: the body.
+fn quadratic_corner(r: [f64; 5], reverse: bool) -> Result<Brep, InsertError> {
+    let body = block();
+    let (e, v0) = top_front(&body);
+    let from = if reverse {
+        body.edge(e)
+            .unwrap()
+            .ends()
+            .into_iter()
+            .find(|v| *v != v0)
+            .unwrap()
+    } else {
+        v0
+    };
+    let v: Vec<Length> = r.iter().map(|&x| mm(x)).collect();
+    let knots = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    let law =
+        EdgeLaw::bspline(Measure::Radius, LawRound::RollingBall, 2, &knots, &v, from).unwrap();
+    Ok(run(&body, &[edge_ask(e, Size::law(law))])?.done.body)
+}
+
+#[test]
+fn a_curved_rolling_ball_law_that_dips_is_its_nets_and_the_corner_balls_zone() {
+    // a law corner on nets (row `PF1092`, the pin's `build_law_corners` on its skins): each
+    // quadratic piece is the net of its touch circles and ends on its circle at the corner,
+    // and where the law dips the corner ball's sphere fills the zone between them (the
+    // block's six faces, two nets and the zone: the pin's nine). The pin probe removes
+    // 4.728142745 and 8.080223132 (either way along the edge). ARGUED independently: the
+    // union of the balls, each section's corner integrated as half the squared distance to
+    // the nearest ball along each ray (Gauss 8x16, 16x32, 24x48 panels): 4.72807594,
+    // 4.72814238, 4.72814222; and 8.07992235, 8.08021559, 8.08022299.
+    for (r, removed) in [
+        ([2.0, 1.4, 1.0, 1.4, 2.0], 4.728_142_7),
+        ([2.5, 1.6, 1.2, 2.0, 3.0], 8.080_223_1),
+    ] {
+        for reverse in [false, true] {
+            let out = quadratic_corner(r, reverse).unwrap_or_else(|e| panic!("{r:?}: {e}"));
+            let out = solid(out);
+            assert_eq!(out.faces().count(), 9, "{r:?}");
+            let spheres = out
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                .count();
+            assert_eq!(spheres, 1, "{r:?}");
+            let (v, err) = body_volume(&out);
+            let got = 1000.0 - v;
+            assert!(
+                (got - removed).abs() <= 1e-6 + err,
+                "{r:?} reverse {reverse}: removed {got}, want {removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_curved_rolling_ball_law_that_peaks_is_refused_by_name() {
+    // where a curved law peaks the nets would run on past the corner to their crossing (the
+    // pin's general intersection of its two skins; it removes 5.415362854 and 5.185586396):
+    // not built yet, refused before any net is made
+    for r in [[1.0, 1.5, 2.2, 1.5, 1.0], [1.0, 1.0, 2.0, 1.6, 1.6]] {
+        let err = quadratic_corner(r, false).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                InsertError::Geom {
+                    cause: GeomError::RollingBallLaw { .. },
+                    ..
+                }
+            ),
+            "{r:?}: {err:?}"
         );
     }
 }

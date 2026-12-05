@@ -3778,7 +3778,9 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)) => {
                 if let Some(ends) = crate::law_corner::ends(&all, *v) {
                     budget.charge(1)?;
-                    let made = crate::law_corner::solve(body, &mut all, *v, ends, reach, res);
+                    let made = crate::law_corner::solve(
+                        body, plan, &mut all, *v, ends, reach, res, budget, cx.stop,
+                    );
                     extra.extend(made.map_err(solve)?);
                 }
             }
