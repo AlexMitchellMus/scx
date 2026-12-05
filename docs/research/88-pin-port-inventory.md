@@ -24623,6 +24623,106 @@ the first knot is not ported).
 - The band's vertex check ran 11 times. On a NURBS face that adds one vertex read and one
   distance; none of the 11 was widened.
 - No seam split happened on an off-surface edge.
+
+## io port slice 16 as built (PF11, part 2: the pin's fit rule)
+
+Coordinator ruling (12-05): port the pin's rule for an edge off its face. Keep neither scx's
+refusal nor a blanket lift.
+
+The pin fits an edge's pcurve off the face and covers the gap with the edge's tolerance. It
+refuses only past its largest tolerance. scx refused every edge off its face past the zone
+before fitting (74 §67.2 #2). Now:
+
+1. **The fit runs.** `Assembler::givens` no longer refuses an edge whose gap is recorded.
+   The fitter fits it, and its certified bound is the use's bound (raised as `PcurveToEdge`).
+2. **The pin's bound: a departure (revised ruling 12-05).** The pin refuses where its margin
+   times the gap passes both the allowance and its `MAX_TOLERANCE` (1 mm): `cover_edge`
+   (margin 3 on a plane, cylinder, cone, sphere or torus, 1.5 on a spline), `raise_edges`
+   (1.5 on a fitted pcurve) and `raise_vertex` (1.5 on a vertex, against 1 mm alone). scx
+   does not refuse there. It builds the body and records the certified gap as the edge's or
+   vertex's accuracy (a `Raise`, and `Note::PastRatio` past the ratio), as it did before
+   this slice. Reason: more correct. The 1 mm cap is an SMLib tolerance limit, not a truth
+   limit; a body whose accuracy encloses its gap is true to its record. Where the body cannot
+   carry the gap, the cause is named, not the size: the build refuses an edge its vertices
+   collapse (`Degenerate`) or a gap it cannot decide (`Undecided`), and the import check
+   names an entity its accuracy swallows (`DegenerateEdge`, `VerticesWithinCoincidence`, a
+   tube reaching an entity it does not bound) or a gap past the accuracy
+   (`EdgeOffFace`, `PcurveOffEdge`, `VertexOffEdge`). No new refusal was added.
+   A first build of this slice ported the pin's refusal as `BuildError::PastTolerance`; it
+   is gone.
+
+   A refusal is still held, not returned at once (`Assembler::held`), for `PastPatch` below.
+   The pin reads a loop's topology before it measures any gap, so a loop that is not
+   connected is its refusal (the pin's `a_loop_whose_ends_are_apart_is_still_refused`, a
+   step-replay `match-pin` case). scx's records finish last, so the held refusal is returned
+   only once they finish. A refusal on the way (`Unfinished`, a fit that fails) comes first.
+3. **An edge past the patch's end.** The pin continues a spline patch to its pcurves by up
+   to 5 % of the end span (`extend::extended`). Past that, its record refuses the pcurve
+   outside the knot range. scx's fitter instead fits such an edge onto the patch's boundary,
+   0.5 mm off. `continued_patch` now finds that case: an edge that the whole 5 % continuation
+   brings nearer without putting it on. It counts as nearer when its gap falls by more than
+   the zone, which is past both gaps' brackets. Such an edge is refused with
+   `BuildError::PastPatch { face, edge }` (`step_edge_past_patch`), held until the records
+   finish. An edge off its face
+   sideways keeps its gap under the continuation and is fitted, as the coil's ring is.
+4. **A failed fit waits.** `PcurveWriteError::Fit` maps to `Pending { PcurveFit }` for every
+   cause except `Stopped`, which stays the caller's.
+5. **What starts `close()`.** `build_closing_gaps` no longer starts `close()` on
+   `Pending { PcurveFit }`. The pin joins two vertices it reads at one point. scx's
+   counterpart (R3) is the stitch, started where the build's loops do not close or its edges
+   do not pair (`Unfinished`, `NotOrientable`). Those triggers stay. A fit that fails fails
+   the same way face by face, so `close()` cannot help there.
+
+Tests changed (pin against scx):
+- `tp_step` `a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire`:
+  un-ignored. All five cases build and match their volume. The pin builds them.
+- `tp_step` `a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit` is renamed
+  `..._is_fitted`. It now builds, with the skew line fitted within the 0.02 mm uncertainty
+  (bound 0.008). Before, it waited. The pin fits it.
+- `analytic` `a_spline_patch_short_of_its_edges_is_continued_to_them`: the case 0.1 rad past
+  the patch is refused `PastPatch`. Before, it waited on `PcurveFit`. The pin refuses it (the
+  extension is past 5 %, so the pcurve lies outside the knot range).
+- `analytic` `a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder`:
+  unchanged in outcome: it still waits on `PcurveFit`. The circles are now fitted; the fit
+  fails (`Jumps`) and maps to `Pending`. Only the doc comment changed. The circles lie up to
+  9.99 mm off the one-radian net (certified) and run past it; `PastPatch` is held behind
+  the fit. The pin refuses the body too.
+- `analytic` `two_vertices_at_one_point_are_not_joined`: with the twin 1 mm off it is now
+  `Unfinished` (loop not connected), as it is at one point. Before, it waited on `PcurveFit`.
+  The pin refuses both with "is not connected" (its
+  `a_loop_whose_ends_are_apart_is_still_refused`).
+- `analytic` `a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance`: the
+  0 and 5e-6 cases still close through `close()`, the stitch. The 1 mm case is still refused.
+  The first build is `Unfinished`, as the pin's, so `close()` runs. The twin, past the
+  allowance, is not joined, and its face's loop does not close in uv (`Pcurve LoopOpen`).
+  Before, it was any of `Stitch`, `Pending` or `Unfinished`.
+- `tp_step` `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused`: unchanged in
+  outcome (the 5 mm vertex is raised and noted). The pin refuses it (`raise_vertex`); scx's
+  departure, more correct (item 2). Only its doc comment gained the pin's behaviour.
+
+Removed: none. The rename is on purpose: the old name stated the old behaviour.
+
+Mapping: pin `solidcore_step::assembly::Assembly::{cover_edge, raise_vertex}` ->
+`scx_step::assemble::Assembler::gaps` (ported: the cover is the recorded accuracy; the
+refusal past 1 mm is a recorded departure, item 2). `raise_edges` ->
+`scx_step::assemble::Assembler::write_faces` (ported, same departure). `measure_edges` ->
+`scx_step::assemble::Assembler::gaps` (partial: the off-form allowance is owed).
+`extend::extended`'s refusal past `MAX_EXTENSION` -> `continued_patch` (`PastPatch`).
+
+**Departures from the pin** (revised ruling 12-05: parity, but the most correct answer):
+- A gap past the pin's margin times 1 mm (edge to face, pcurve to edge, vertex to edge) is
+  built and recorded, not refused. More correct: the body carries the gap as its accuracy.
+  Cases: `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` (5 mm vertex).
+
+**Sampled.** None: every gap compared is certified. **Solidcore bugs.** None.
+
+**Cost.** Counted over the 825 tests of `scx-step`, `scx-difftest`, `scx-iges` and `scx-cadir`.
+Before, no edge off its face past the zone was fitted: each was refused before the fitter ran.
+- The fitter ran on 43 uses whose edge is off the face past the zone. Each was refused
+  before, or was the coil or the hair-skew line. The other 33 fits were fits before too.
+- `PastPatch` ran 12 extra gap searches, one per off edge on a face whose 5 % continuation
+  did not put its edges on. Before, that case did no work and was refused by the givens.
+- The pin's bound checks (159 in the first build) are gone with the departure: no work.
 ## nurbs port slice 16 as built
 
 Parity fix for slice 14's averaging finding (coordinator 12-05: a different knot vector is a

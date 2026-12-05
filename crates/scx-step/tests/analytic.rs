@@ -19,7 +19,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Document, EdgeShape, UseGeom};
+use scx_brep::{Document, EdgeShape, PcurveWriteError, UseGeom};
 use scx_check::Class;
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
@@ -575,20 +575,10 @@ fn two_vertices_at_one_point_are_not_joined() {
             ..Default::default()
         }))
         .unwrap_err();
-        // At one point the loops do not join and the records do not finish; a vertex 1 mm
-        // off its line leaves the line edge off the face's loop, a pcurve the closed forms
-        // do not give.
-        let refused = match off {
-            0.0 => matches!(e, BuildError::Unfinished(_)),
-            _ => matches!(
-                e,
-                BuildError::Pending {
-                    waits: Waits::PcurveFit,
-                    ..
-                }
-            ),
-        };
-        assert!(refused, "{off}: {e:?}");
+        // The loops do not join and the records do not finish, as the pin refuses a loop
+        // that is not connected. A vertex 1 mm off also leaves its line 1 mm off a face,
+        // past the largest tolerance a record takes, but the pin reads the loop first.
+        assert!(matches!(e, BuildError::Unfinished(_)), "{off}: {e:?}");
     }
 }
 
@@ -1312,8 +1302,10 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
 
 /// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
 /// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
-/// the cylinder's circles, then lie off it past the zone: no fit of an off-surface edge is
-/// certified yet, so the build waits for the fitter by name (74 §67) rather than run it.
+/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
+/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
+/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
+/// past the patch would refuse the body, as they refuse it in the pin.
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
@@ -1918,7 +1910,8 @@ fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
 
 /// The cube whose first edge starts at a twin of its first corner: as written the loops
 /// through it do not close. Within the allowance the option joins the twin to its corner;
-/// 1 mm off it does not.
+/// 1 mm off it does not, and that face's loop does not close in uv (the pin refuses the body
+/// too: its loop is not connected).
 #[test]
 fn a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance() {
     let close = ReadOptions::default().closing_gaps();
@@ -1944,7 +1937,10 @@ fn a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance() {
     assert!(
         matches!(
             on.unbuilt[0].why,
-            BuildError::Stitch(_) | BuildError::Pending { .. } | BuildError::Unfinished(_)
+            BuildError::Pcurve {
+                cause: PcurveWriteError::LoopOpen { .. },
+                ..
+            }
         ),
         "{:?}",
         on.unbuilt
@@ -2108,8 +2104,8 @@ fn a_patch_across_a_closed_splines_seam_is_built_as_one_away_from_it() {
 /// its spline patch's knot range (the open half tube, the face from just before its start, or
 /// to just past its end) is built on the patch continued by its end pieces, with a note,
 /// and has the area of the same patch on the closed tube, which reaches it. Past five percent
-/// of the end span (a quarter turn) the patch is not continued and the face waits, as the
-/// pin refuses it.
+/// of the end span (a quarter turn) the patch is not continued and the face is refused, as
+/// the pin's record refuses a pcurve past the knot range.
 #[test]
 fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
     for (t0, t1) in [(-0.001, 0.4), (-0.05, 0.4), (PI - 0.4, PI + 0.01)] {
@@ -2135,14 +2131,5 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
             .any(|n| matches!(n, Note::PatchContinued { .. }))
     );
     let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
-    assert!(
-        matches!(
-            past,
-            BuildError::Pending {
-                waits: Waits::PcurveFit,
-                ..
-            }
-        ),
-        "{past:?}"
-    );
+    assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
