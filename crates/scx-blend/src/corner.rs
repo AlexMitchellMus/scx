@@ -2716,14 +2716,25 @@ pub(crate) fn spoke_curve(
     support: &Surface,
     at: Point3,
     res: Resolution,
-) -> Option<(Curve, Extent1d)> {
+) -> Option<SpokePiece> {
+    // a round's face is read on its exact net, whose points are its own at the same `uv`
+    // (row `PF1250`), so a spoke traced on the net has its pcurve on the round
+    let net = crate::geom::exact_net(support).map(|(n, _)| n);
+    let support = net.as_ref().unwrap_or(support);
+    let closed = |(curve, over): (Curve, Extent1d)| SpokePiece {
+        curve,
+        over,
+        traced: None,
+    };
     if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
         let axis = Vec3::from(c.frame().z());
         let n = Vec3::from(p.frame().z());
         let o = c.frame().origin();
         if axis.cross(n).length() <= FLUSH {
             let centre = o + axis * (point - o).dot(axis);
-            return arc(centre, axis, c.radius().mm(), at, point).ok();
+            return arc(centre, axis, c.radius().mm(), at, point)
+                .ok()
+                .map(closed);
         }
         // a plane across the axis at a slant cuts the cylinder in an ellipse (row PF973),
         // centred where the plane meets the axis
@@ -2737,7 +2748,7 @@ pub(crate) fn spoke_curve(
                 let over = cut.arc(at, point).ok()?;
                 let start = cut.curve.point(over.min());
                 if start.distance(at) < start.distance(point) {
-                    return Some((cut.curve, over));
+                    return Some(closed((cut.curve, over)));
                 }
             }
             return None;
@@ -2752,7 +2763,7 @@ pub(crate) fn spoke_curve(
         let d = (point - o).dot(n);
         let r = s.radius().mm();
         let rho = (r * r - d * d).max(0.0).sqrt();
-        return arc(o + n * d, n, rho, at, point).ok();
+        return arc(o + n * d, n, rho, at, point).ok().map(closed);
     }
     // another curved support (a cone, a torus): the plane's section of it
     if let (SpokeKind::Lean, Surface::Plane(p)) = (kind, plane)
@@ -2765,7 +2776,39 @@ pub(crate) fn spoke_curve(
         return Some(found);
     }
     let line = Line::through(at, point).ok()?;
-    Some((Curve::Line(line), Extent1d::new(0.0, 1.0)?))
+    Some(closed((Curve::Line(line), Extent1d::new(0.0, 1.0)?)))
+}
+
+/// A cap's spoke ([`spoke_curve`]): its curve over `over`, run from the rail's end to the
+/// vertex, and, where it is the general intersector's branch ([`section_spoke`]), that
+/// branch's pcurve on the support over the same parameter, certified with it to the
+/// approximation tolerance on both surfaces (as the rib's cut keeps its own, `geom`'s
+/// `cut_pieces`). `traced` is `None` for a closed form, whose pcurves are [`pcurve_of`]'s;
+/// the pcurve on the cap's plane is always the plane's closed form.
+#[derive(Debug, Clone)]
+pub(crate) struct SpokePiece {
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    /// The traced pcurve on the support (its exact net for a round, the same `uv`).
+    pub(crate) traced: Option<Curve2>,
+}
+
+/// `e` met with `domain`'s bounded directions (a periodic or open one is left as it is);
+/// `None` where nothing is left.
+fn within_domain(
+    e: scx_num::extent2d::Extent2d,
+    domain: &scx_num::domain::UvDomain,
+) -> Option<scx_num::extent2d::Extent2d> {
+    let meet = |lo: f64, hi: f64, d: &scx_num::domain::ParamDomain| match d {
+        scx_num::domain::ParamDomain::Bounded(b) => (lo.max(b.min()), hi.min(b.max())),
+        _ => (lo, hi),
+    };
+    let (u0, u1) = meet(e.x_min(), e.x_max(), &domain.u);
+    let (v0, v1) = meet(e.y_min(), e.y_max(), &domain.v);
+    if !(u0 < u1 && v0 < v1) {
+        return None;
+    }
+    scx_num::extent2d::Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1))
 }
 
 /// The most work the general intersector may take for one spoke ([`section_spoke`]).
@@ -2789,7 +2832,7 @@ fn section_spoke(
     support: &Surface,
     at: Point3,
     res: Resolution,
-) -> Option<(Curve, Extent1d)> {
+) -> Option<SpokePiece> {
     let (mut budget, stop) = (Budget::new(SECTION_WORK), Stop::new());
     let near = res.approx().mm();
     let mut foot = |p: Point3| -> Option<(Point2, Point2)> {
@@ -2831,17 +2874,21 @@ fn section_spoke(
         let pad = scx_num::vector2d::Vec2::new(wide, wide);
         scx_num::extent2d::Extent2d::from_corners(lo - pad, hi + pad)
     };
-    let se = boxed(uv_s, 0.25)?;
+    // within the support's own bounded parameters (row `PF1250`): the spoke lies on the face,
+    // inside them, and a box past a NURBS net's rim has cells the intersector cannot
+    // enclose, so it refused the whole pair (the plane square to a round's end at its rim
+    // corner, where the section leaves along the rim)
+    let se = within_domain(boxed(uv_s, 0.25)?, &domain)?;
     let pe = boxed(uv_p, 1.0)?;
     let fine = Resolution::new(res.approx()).unwrap_or(res);
-    let curves: Vec<Curve> =
+    let curves: Vec<(Curve, Option<Curve2>)> =
         match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
             scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces {
                 curves, ..
             }) => curves
                 .into_iter()
                 .filter(|c| c.near == Length::ZERO)
-                .map(|c| c.curve)
+                .map(|c| (c.curve, None))
                 .collect(),
             scx_surface::Closed::Solved(_) => return None,
             _ => {
@@ -2868,11 +2915,14 @@ fn section_spoke(
                             !matches!(o, scx_ssi::general::OnSurface::Within(w) if !(*w <= within))
                         })
                     })
-                    .map(|b| Curve::Nurbs(b.curve))
+                    .map(|b| {
+                        let [on_support, _] = b.pcurves;
+                        (Curve::Nurbs(b.curve), Some(on_support))
+                    })
                     .collect()
             }
         };
-    for curve in curves {
+    for (curve, traced) in curves {
         if matches!(curve, Curve::Line(_)) {
             return None;
         }
@@ -2893,13 +2943,18 @@ fn section_spoke(
             let tau = core::f64::consts::TAU;
             tp += tau * ((ta - tp) / tau).round();
         }
-        let (curve, over) = if tp >= ta {
-            (curve, Extent1d::new(ta, tp))
+        let (curve, over, traced) = if tp >= ta {
+            (curve, Extent1d::new(ta, tp), traced)
         } else {
-            (curve.reversed(), Extent1d::new(-ta, -tp))
+            let back = traced.map(|pc| pc.reversed());
+            (curve.reversed(), Extent1d::new(-ta, -tp), back)
         };
         if let Some(over) = over.filter(|o| o.length() > 0.0) {
-            return Some((curve, over));
+            return Some(SpokePiece {
+                curve,
+                over,
+                traced,
+            });
         }
     }
     None
@@ -2927,7 +2982,8 @@ fn spokes_hold(body: &Brep, cap: &Cap) -> bool {
 /// form ([`pcurve_of`]) that lifts onto it within the same. A line on a plane, a ruling, or
 /// the arc or ellipse where the plane cuts a cylinder (row `PF973`); a line's miss from its
 /// plane's or ruling's pcurve is affine along it, so the lifting check's samples at its ends
-/// bound it.
+/// bound it. A spoke traced by the general intersector ([`SpokePiece::traced`]) is held by its
+/// branch's certificate and pcurves, as the rib's cut is, not checked again (row `PF1250`).
 fn spoke_holds(
     plane: &Surface,
     point: Point3,
@@ -2937,20 +2993,29 @@ fn spoke_holds(
     res: Resolution,
 ) -> bool {
     let near = res.approx().mm();
-    spoke_curve(plane, point, kind, support, foot, res).is_some_and(|(curve, over)| {
-        curve.point(over.min()).distance(foot) <= near
-            && curve.point(over.max()).distance(point) <= near
-            && curve_surface_gap(
-                &curve,
-                &over,
-                support,
-                Aim::Against(near),
-                &mut Budget::new(SPOKE_WORK),
-                &Stop::new(),
-            )
-            .is_ok_and(|g| g.upper() <= near)
-            && pcurve_of(&curve, support, over, res).is_ok()
-    })
+    let Some(SpokePiece {
+        curve,
+        over,
+        traced,
+    }) = spoke_curve(plane, point, kind, support, foot, res)
+    else {
+        return false;
+    };
+    let ends = curve.point(over.min()).distance(foot) <= near
+        && curve.point(over.max()).distance(point) <= near;
+    // a traced branch is held by its own certificate, to the same tolerance on both surfaces,
+    // with its pcurves (row `PF1250`); a closed form is checked here
+    ends && (traced.is_some()
+        || curve_surface_gap(
+            &curve,
+            &over,
+            support,
+            Aim::Against(near),
+            &mut Budget::new(SPOKE_WORK),
+            &Stop::new(),
+        )
+        .is_ok_and(|g| g.upper() <= near)
+            && pcurve_of(&curve, support, over, res).is_ok())
 }
 
 /// Whether each rail of `e`'s run that leaves its face at the end away from `v`, where the
@@ -5875,7 +5940,7 @@ mod spokes {
     /// ends where they belong and every point of it on the plane.
     fn spoke_on(plane: &Surface, support: &Surface, point: Point3, foot: Point3) -> Curve {
         assert!(holds(plane, support, point, foot));
-        let (curve, over) =
+        let SpokePiece { curve, over, .. } =
             spoke_curve(plane, point, SpokeKind::Lean, support, foot, res()).unwrap();
         let near = res().approx().mm();
         assert!(curve.point(over.min()).distance(foot) <= near);

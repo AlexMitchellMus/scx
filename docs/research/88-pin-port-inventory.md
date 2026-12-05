@@ -38564,3 +38564,20 @@ result and its report owe ScxRetry; one straight rim owes nothing). Removed: non
 
 retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
 reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
+
+
+## blend-trace3 port slice 1 as built (12-05): PF1250, a cap's spoke on a round traced on its net
+
+**Cause.** The round r 1 / 0.5 on the front edge of the cubic-wall block's round (run_out `cubic_wall_block`) planned (blend-trace2 slice 1) but refused at the End at `(17, 0, 10)`, AtSmooth: `spokes_hold` failed on the Lean spoke on the round, the plane `x = 17`'s section of the round's net. Three parts: (1) `section_spoke`'s padded uv box ran past the net's `v = 1` rim, where the intersector cannot enclose a cell, so the pair was Unresolved; (2) `spoke_holds` re-checked the traced NURBS section with `curve_surface_gap`, which exhausts its 4096 work on a NURBS curve against a NURBS net; (3) `pcurve_of` has no closed form for a NURBS curve on a NURBS surface.
+
+**Fix.** `section_spoke`'s support box is met with the support's bounded domain (`within_domain`). `spoke_curve` reads a procedural round on its exact net (the same points at the same uv, `geom::exact_net`), for every caller. A traced spoke now comes back as `SpokePiece` with its branch's pcurve on the support, certified to the approximation tolerance on both surfaces by the branch's own certificate (the filter `section_spoke` already applied); `spoke_holds` takes that certificate as the rib's cut does (`geom` `cut_pieces`) instead of checking again, and `insert::add_cap` writes that pcurve on the round face (the cap plane's pcurve stays the plane's closed form). Closed-form spokes are unchanged. Also: `geom::exact_net`'s doc comment, which had been spliced into `March`'s, is put back.
+
+**Mapping.** pin `solidcore::blend::blend_corner::end::calc_end_cap_edges` (srf_srf_intersection of a side face with the cap plane) -> `scx_blend::corner::spoke_curve` + `section_spoke` + `SpokePiece`, `insert::add_cap` (partial: a round side face now builds; a plain NURBS side face takes the same route but has no test).
+
+**Rows.** PF1250: the cubic-wall front edge rounded 1 and 0.5 builds, Solid, counts `[11, 24, 15]` as the pin's. Volumes scx 1756.2638533 / 1757.0515031 against the pin's 1756.2638675 / 1757.0514835 (differences 1.4e-5 and 2.0e-5 mm^3, 8e-9 and 1.1e-8 relative). A spoke traced 100 times finer moves scx's r 1 volume by 1.5e-7, so the difference is not the spoke: it is the rounds' fits, each within the approximation tolerance of the rolling ball's surface. No independent truth separates them; the test holds the two within twice that tolerance over the round's area.
+
+**Tests.** run_out `the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net` renamed `..._rounds_as_the_pin`; it now asserts the build, check, counts and volume where it asserted the AtSmooth refusal. The corner.rs torus spoke tests read the new `SpokePiece`. No test removed. No pin PR test (the row came from blend-trace2's probe).
+
+**Cost.** case-cost (fillets, booleans, blend_replay; 503e671c vs 5f9b01b8): total 4559.2 -> 4559.3 Ginstr, ratio 1.000, no case over threshold. Newly built cases, op alone (instructions:u, best of 3, one pinned core; scx probe minus its run without the op, the pin's the same way): r 1 scx 263.07 G against the pin's 1.97 G (133x); r 0.5 scx 83.41 G against 1.47 G (57x). A dwarf profile puts the cost in `geom` `closing_net` (the new round's own net, `scx_surface::blend::net` series arithmetic, 46% of samples), `geom::build` and the trace; the spoke does not show. The same series cost as SD4 (PF1193); deferred post-parity.
+
+sampled: none. retries: none (checked the diff for the retry shapes; `traced.is_some() || ...` picks the proof by the spoke's kind up front). slow-downs: the two newly built cases above, 133x and 57x the pin's op (refused on main), cause the round net's series arithmetic, not this slice's code; case-cost ratio 1.000. solidcore bugs: none.
