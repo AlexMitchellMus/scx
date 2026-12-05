@@ -2048,15 +2048,20 @@ fn run<R: Reach>(
                 stop,
             )
             .ok()?;
+            let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
+            let on = Tracer { blend, ..tracer };
+            let first = match first_at(&on, budget) {
+                Ok(first) => first,
+                Err(err) => return Some(Err(err)),
+            };
+            // the roll-over is told only on a spine whose first station is proved
             if over {
                 match rolls_over(&tracer, reading.faces, &centres.feet, budget, stop) {
                     Ok(None) => {}
                     Ok(Some(refused)) | Err(refused) => return Some(Err(refused)),
                 }
             }
-            let blend = Blend::new([s0.clone(), s1.clone()], centres.spine, size, section).ok()?;
-            let on = Tracer { blend, ..tracer };
-            Some(first_at(&on, budget).and_then(|first| marched(&on, first, lims, budget)))
+            Some(marched(&on, first, lims, budget))
         };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
