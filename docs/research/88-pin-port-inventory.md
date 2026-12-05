@@ -26976,6 +26976,107 @@ No test removed.
 
 **Solidcore bugs.** None.
 
+## ssi port slice 6 as built (2026-12-05): a curve that grazes a corner, and the trace's ledger rows
+
+The pin's `do_boundary_plane_test` answers two B-spline faces that lie on opposite sides of a
+plane holding a side of each: apart when the planes are, else the two sides intersected, each
+point a touching curve and each overlap a trimmed copy of the first side. Probed against scx
+with two quadratic patches, `(u, v, v^2)` on `y >= 0` against four on `y <= 0` (tolerance
+`5e-6`):
+
+| Case | Pin | scx before | scx now |
+|---|---|---|---|
+| sides crossing at one point | a touching curve at `(1/2, 0, 0)` | certified **empty** (both paths) | one touch at `(1/2, 0, 0)` (both paths) |
+| sides overlapping, faces crossing | the overlap, Crossing, unowed | certified refuses `Unresolved`; sampled answers it, `Owed::BoundaryCurve` | the same |
+| sides overlapping, faces tangent | the overlap, labelled Coincident | certified refuses `DegenerateForm`; sampled answers it as Tangent, `Owed::BoundaryCurve` | the same |
+| planes `0.1` apart | nothing | nothing (the survey proves the pieces apart) | the same |
+
+The empty answer was false: `Traced` documents an empty answer as a proof that the surfaces do
+not meet. The survey found the seed at the corner, and the march's `inward` saw a curve
+entering one extent and leaving the other within the coincidence (a grazed corner) and
+dropped it. Now such a seed is a touch of the answer (`Marched::grazed`, merged into the
+touches by `settled` unless a touch within the coincidence is already there). This is row
+PF1073. Two other cases still drop a rim seed as before: no edge the seed is on decides a
+way, or both ways run on past the coincidence.
+
+Ledger: `collapse_end_runs` and `run_span_keeps_accuracy` (#24082) are replaced by the march's
+approach to a node: it leaves a crossing node along the relative form's null directions, and
+reaches one with a step halfway and then one span, so no run of points within the tolerance
+of a singular end is made. `trace_step` and `trace_curve_with` are replaced by the march's
+walk, piece by piece in the ledger notes. `find_interior_curves_from_node_pairs` is ported
+(PF1053 step 2's `interior`). `do_boundary_plane_test` stays partial: a proved graze, with the
+sides' overlap as the whole intersection, is open.
+
+Tests: `march.rs` `a_curve_that_only_grazes_a_corner_is_a_touch` (walls across a floor's
+corner by 0, 4e-6 and 9e-6 at coincidence 1e-5, and the two quadratic patches whose sides
+cross; both orders, one touch, on both surfaces). None removed.
+
+Cost: none on a pair without a grazed corner; one touch, and a test against the touches
+found, per grazed corner.
+
+Sampled. None new. Solidcore bugs. None.
+
+## local-make port slice 21 as built (2026-12-05): turned edges in the in-place sweep
+
+Slice 20 left a turned edge `SweepSolidUnsupported::TurnedEdge`. The pin's `non_manifold_rotational_sweep` turns a selected edge into a face (`RotationalSweepGeometry::edge_sweep_higher`), on the analytic surface for a line or a circular arc (its analytic revolutions, WR-448) and on a B-spline surface of revolution for any other curve.
+
+**Built.** `sweep_selected` turns a line or a circular arc that lies in a plane through the axis:
+- **The surface** (`turned_surface`), in that half-plane's radius and height: a line at one radius makes a cylinder, at one height a plane, otherwise a cone from its wider end; an arc whose centre is on the axis makes a sphere, one at its own radius from the axis a horn torus, one farther a ring torus.
+- **The face** is bounded by the edge, its end's arc, the edge turned back, and its start's arc. Its loop runs counter-clockwise about `t x w`: `t` is the edge's direction and `w` the motion's velocity at the edge's middle, checked against the surface's own normal there. Slid edges now take the same rule (it replaces the per-kind orientation of slice 20). A whole turn's moved copy is the edge itself, the face's seam, with each arc a whole circle. An end on the axis has no arc: a cone's or a sphere's pole is a collapsed edge, and a plane passes through it.
+- **Each vertex sweeps once** (the pin's topology sweep collects vertices uniquely). Two selected edges meeting at a vertex share its path, and their fins on it are ordered by angle. A selected vertex of a selected edge adds no wire. A selected face's own edges and vertices sweep with the face, in its solid, and are not swept again.
+- **Refused:** `SweepSolidRefusal::MeetsAxis`, an edge the axis meets past its ends, or one along the axis (the pin's `check_curve_sweep`, `RotOnCurve`). For a line this is an end on the far side of the axis. For an arc it is the circle's nearest point to the axis lying inside the arc within the resolution.
+- **Not built** (`TurnedEdge`): any other curve, a line or arc off every plane through the axis, and an arc that would sweep a spindle torus.
+
+**Mapping.** `rotational_sweep_geometry::RotationalSweepGeometry::vertex_sweep_higher -> scx_make::sweep_selected::arc` (whole). `RotationalSweepGeometry::edge_sweep_higher -> sweep_selected::turned_surface` with `attach_edge` (partial: the B-spline revolution). `create_rot_srf` (partial: analytic only, in place). `topology_sweep::engine::TopologySweep::sweep_selected -> scx_make::sweep_selected::sweep_selected` (partial: the pin's tagging and same-dimension sweeps). `api_brep::non_manifold_rotational_sweep` and `non_manifold_sweep_with` stay partial, with notes updated.
+
+**Tests.** `scx-make/tests/sweep_selected.rs` gains 9 tests (22 in all). Each checks the face, edge and vertex counts, the surface kind and the closed-form face area:
+- a box edge turned a quarter about a parallel axis 5 away: a cylinder strip of `25 pi`;
+- turned whole about one `5 sqrt 2` away: a tube `2 pi 5 sqrt 2 10`, seamed on the edge, no new vertex;
+- square to the axis from a point on it: a quarter disc `25 pi`, and turned whole, a slit disc `100 pi`;
+- at 45 degrees from a point on the axis: a cone sector `pi 5 sqrt 2 10 / 4`;
+- a cylinder's rim turned a quarter about a line in its plane 6 from its centre: a ring torus patch `12 pi^2` (Pappus);
+- two top edges slid together: 3 paths rather than 4, a selected corner adds no wire, and the area is `600 + 50 + 50`;
+- a face with one of its own edges: the face's 11 faces and 20 edges;
+- refusals: an edge along the axis, and one the axis crosses.
+
+`what_is_not_swept_yet_is_named` now turns an edge skew to the axis. Removed: none.
+
+**Cost.** Each selected vertex is looked up once in a list of the vertices already swept, so the cost is quadratic in the selection's vertex count, which is small. `order_fins` runs on the swept edge and on each path edge. Nothing else changes for earlier callers.
+
+**Sampled.** None. **Solidcore bugs.** None.
+## nurbs port slice 24 as built (2026-12-05): Natural's bound, the seam dispatcher, knots by join, the natural loop
+
+**Scope.** The other four rows the surface builder left that target the nurbs crates: `extend::Local::natural`, `spline_seam::spline_seam_at`, `Surface::find_knots_by_max_continuity` and `Surface::create_natural_uv_trim_curves`.
+
+**Local::natural.** In the pin, the Natural extension carries a certified rounding bound: a de Casteljau continuation in each row's local frame. scx has one continuation, `NurbsCurve`/`CompatibleCurves::extended` (a blossom by de Boor's recurrence). It now carries a running bound, `CompatibleCurves::extended_bounded(to, err)`:
+- each level multiplies the input error by `A = |alpha| + |1 - alpha|`;
+- each level adds `gamma_12 (A + 1)` of its largest input coordinate;
+- the bound itself is rounded up by `gamma_4` a level.
+
+`NurbsSurface::extended_bounded` chains the two directions, and `extended` now calls it, so there is one implementation. `SideRows::grown(Natural)` makes that bound 3D (`homogeneous_bound`, as `Local::bound` does). `SideExtension::extension` is now `f64`, because every construction bounds itself; `mirror.rs`'s Defect for a missing bound is gone.
+
+Departure, for review: the bound is in the part's frame, not each row's local frame, so far from the origin it is looser than the pin's. It is still certified. Nothing reads Natural's bound yet: the distance solve for Natural is `extend_by_distance`'s own.
+
+**spline_seam_at.** `scx_surface::Surface::seam_moved(u)` is the pin's dispatcher over the two ported arms (`NurbsSurface::seam_moved`, `Extrusion::seam_moved`). Where the pin returns `None`, scx returns a typed refusal: `SurfaceError::SeamNotMovable { kind }` (Unsupported, `seam_move_unbuilt`) for other kinds, and the net's own error otherwise. scx-brep's seam turn still reads NURBS faces only. Turning an extrusion face's seam there is the brep area's.
+
+**find_knots_by_max_continuity.** `KnotJoins::knots_up_to(max, exactly)` uses the pin's ladder, now `Join::rank` (parametric order, then geometric). `exactly` is the pin's `at_continuity`. scx-local's subdivide had this filter inline; it now calls `knots_up_to`.
+
+**create_natural_uv_trim_curves.** Replaced by the face builder's box loop (`scx_make::face_nurbs::nurbs_face`, `box_loops`): exact iso edges, uv-line pcurves. A degenerate side is a collapsed edge there, where the pin drops it.
+
+**Tests** (all new, none removed):
+- scx-nurbs `extend::tests::the_bound_holds_the_closed_form_blossom`: the parabola continued both ways, its new points the closed-form blossom within the bound;
+- scx-nurbs-surface `closure::knots_up_to_a_join_follow_the_pin_s_ladder`;
+- scx-surface `seam_moved_extrusion.rs`:
+  - `a_closed_spline_surface_s_seam_moves_and_its_points_stay` and `a_seam_that_is_a_crease_or_open_is_not_moved` (the pin's two tests, through the kind);
+  - `the_kinds_dispatch`.
+
+`extend_exact::natural_is_the_surface_continued` now asserts a small positive bound in place of `None`.
+
+**Cost.** Each blossom level computes one size max and one gain per point it combines, about doubling the continuation's flops. The continuation is not a hot path. Nothing else is added.
+
+**Sampled.** None new. `knots_up_to` reads `knot_joins`, which is already Sampled (`Owed::SurfaceClosure`).
+
+**Solidcore bugs.** None.
 ## blend-setback port slice 1 as built (12-05): the n-sided tangent patch beside cones and spheres
 
 **Scope.** The coordinator's ruling on #2343 (curved setbacks): keep one G1 fill, `n_sided_tangent`, and teach it the curved faces. This slice is that patch step; the springs, the corner's curved least setbacks and the wiring follow.
@@ -27049,3 +27150,15 @@ The mouths and the cap rim still refuse a given reach (`DeleteUnsupported::Reach
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## brep port slice 26 as built (2026-12-05): a split region's shells, mapped (`p3::regroup_split_region`)
+
+The pin regroups the parts of a bounded region's split shell into regions by nesting (`regroup_split_region`). It does so only in `split_disconnected_shells`, after `RemoveSlitLoopsWhereSolidsTouch` removes the slit loops that a Boolean leaves where solids touch along a curve. In scx, the Boolean's build nests the shells itself (`pinch::nest`, PF940), so lumps touching along a curve come out as regions of their own. The row is **replaced**, with target `scx_boolean::boolean`. No code changes in this slice.
+
+**Why `remove_faces` needs no regroup.** The pin's `DeleteFace` keeps a split shell's new part in its region, and so does scx's `remove_faces`. That is correct there, because a removal cannot split a lump:
+- `remove_faces` only merges the regions on the two sides of each removed face, and two solid cells merged this way join through that face's area. The merged region is one connected volume.
+- A face with the same solid region on both sides (a web) has solid all round it. Removing it can split the shell's graph of faces, but not the volume. The one split it can make is an outer wall from a cavity's wall, and an outer shell with its cavity in one solid region is that region's correct form.
+- Pieces touching only at an edge or a vertex stay one shell, by the edge and vertex keys of `reshell`.
+
+So `Brep::lumps` stays true after a removal, and the pin's one-region form is not observable as a bug here. The coordinator ruled this ledger and docs only.
+
+**Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
