@@ -1877,15 +1877,7 @@ fn a_spindle_torus_spike_is_its_apple_up_to_the_apex() {
     let pin = [[0.0; 3], [137.3, 23.7, 17.9], [0.0, 0.0, 1e4]];
     for (major, minor) in [(1.3, 1.3 + 1e-9), (1.3, 2.0), (0.5, 2.0)] {
         let want = spike_volume(major, minor);
-        // Owed: well past a horn at 1e4 from the origin, the sampled surface health check
-        // reads a crease at the form's quarter knot from the apex's rounding (a finding, not
-        // a refusal), so those run at the pin's first two centres.
-        let centres = if minor - major < 1e-6 {
-            &pin[..]
-        } else {
-            &pin[..2]
-        };
-        for &c in centres {
+        for &c in &pin {
             for outer in [None, Some(true)] {
                 let s = torus_spike(c, major, minor, outer);
                 assert_eq!(s.kind, SolidOrSheet::Solid, "{c:?} {outer:?}");
