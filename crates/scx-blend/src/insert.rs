@@ -243,6 +243,19 @@ impl MadeFace {
     }
 }
 
+/// Where a fit's bound is ([`InsertError::TooLarge`]): the face it is on and, where named,
+/// the point of it the blend reaches at the size that fits (the pin's `FaceFit` and
+/// `BandFit`, #24997): on the edge's middle alone, a closed edge's limit can be on the far
+/// side of the part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FitSite {
+    /// The face: the one whose boundary a rail reaches, or the one two bands meet on.
+    pub face: FaceId,
+    /// The point: of that face's boundary the rail reaches, or where the bands touch; `None`
+    /// where the fit is a search of radii that names no point (bands rolled by a ball).
+    pub at: Option<Point3>,
+}
+
 /// Why [`blend`] gives no body.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -546,12 +559,15 @@ pub enum InsertError {
     /// `BL42`). `fits` is the largest size of `edge`'s ask ([`Size::scale`]) that builds, the
     /// asks held in their ratios. Where rounds' bands meet or a rail leaves its faces it is
     /// the pin's fit of that cause, read at stations ([`FIT_BASIS`](crate::FIT_BASIS));
-    /// otherwise the blend was built at it to find it.
+    /// otherwise the blend was built at it to find it. Made by [`InsertError::too_large`].
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
         /// The largest size that builds, in mm.
         fits: f64,
+        /// Where the bound is, where the fit names it: the face a rail runs off or the
+        /// bands meet on (the pin's `FaceFit` and `BandFit`, #24997).
+        site: Option<FitSite>,
     },
     /// A size too small to change the part (within its tolerance, row `BL42`). `fits` is
     /// the least size of `edge`'s ask that builds, the asks held in their ratios.
@@ -564,6 +580,22 @@ pub enum InsertError {
 }
 
 impl InsertError {
+    /// [`InsertError::TooLarge`] on `edge`, fitting `fits` mm, at no named site.
+    #[must_use]
+    pub const fn too_large(edge: EdgeId, fits: f64) -> Self {
+        Self::TooLarge {
+            edge,
+            fits,
+            site: None,
+        }
+    }
+
+    /// [`InsertError::TooLarge`] on `edge`, fitting `fits` mm, its bound at `site`.
+    #[must_use]
+    pub const fn too_large_at(edge: EdgeId, fits: f64, site: Option<FitSite>) -> Self {
+        Self::TooLarge { edge, fits, site }
+    }
+
     /// What kind of failure.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -1752,18 +1784,18 @@ fn runs_on_across_seams(
 /// ([`crate::fit::largest_size_on_its_faces`]); where an ask lies past that bound by more
 /// than its edge's accuracy, the refusal [`InsertError::TooLarge`] naming the least such
 /// bound less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open,
-/// at it a rail ends at a point of the boundary). `None` where no asked edge is past its
-/// bound. A law is not sized (no single size).
+/// at it a rail ends at a point of the boundary), at the face and boundary point of that
+/// bound. `None` where no asked edge is past its bound. A law is not sized (no single size).
 fn faces_fit(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
-    let mut least: Option<(f64, EdgeId)> = None;
+    let mut least: Option<(f64, EdgeId, FitSite)> = None;
     for ask in asks {
         for &e in &ask.edges {
-            let Some((fit, own)) = edge_fit(body, e, ask, &mut budget, cx.stop)? else {
+            let Some((fit, own, site)) = edge_fit(body, e, ask, &mut budget, cx.stop)? else {
                 continue;
             };
             let Some(edge) = body.edge(e) else {
@@ -1775,23 +1807,24 @@ fn faces_fit(
                 continue;
             }
             let named = (fit - crate::plan::FIT_MARGIN * accuracy).max(0.0);
-            if least.is_none_or(|(l, _)| named < l) {
-                least = Some((named, e));
+            if least.is_none_or(|(l, ..)| named < l) {
+                least = Some((named, e, site));
             }
         }
     }
-    Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
+    Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
 }
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
-/// [`Size::scale`]; `None` for a law, an edge that does not read, or no bound.
+/// [`Size::scale`], and where the bound is; `None` for a law, an edge that does not read, or
+/// no bound.
 fn edge_fit(
     body: &Brep,
     e: EdgeId,
     ask: &BlendAsk,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, f64)>, InsertError> {
+) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
     use crate::Size;
     use crate::fit::FitKind;
     let own = ask.size.scale().mm();
@@ -1815,15 +1848,15 @@ fn edge_fit(
         }
         Size::Law(_) => return Ok(None),
     };
-    let Some(fit) =
+    let Some((fit, site)) =
         crate::fit::largest_size_on_its_faces(body, e, &ball, kind, size, ratio, budget, stop)?
     else {
         return Ok(None);
     };
     // a factor of the offsets is the same factor of the ask's scale
     Ok(Some(match kind {
-        FitKind::Scale => (fit * own, own),
-        FitKind::Radius | FitKind::Chord => (fit, own),
+        FitKind::Scale => (fit * own, own, site),
+        FitKind::Radius | FitKind::Chord => (fit, own, site),
     }))
 }
 
@@ -1887,8 +1920,9 @@ pub(crate) fn edge_ball<'b>(
 /// (`creation_bands_meet`, `refuse_overlapping_bands`): for each pair of asked edges that
 /// share a face and no vertex, both rounds of one radius, the radius below which their bands
 /// clear ([`crate::fit::bands_meet_at`], each edge of the pair in turn), and where any is
-/// named, the refusal [`InsertError::TooLarge`] naming the least on its edge (the pin names
-/// it as it is, with no margin: the radius is a closed bound, where the bands just touch).
+/// named, the refusal [`InsertError::TooLarge`] naming the least on its edge and the face the
+/// bands meet on (the pin names it as it is, with no margin: the radius is a closed bound,
+/// where the bands just touch; the search names no point).
 /// A chamfer whose offsets are one rolls the ball of that offset here too, its fit named in
 /// its own size by their ratio (the pin's `bands_meet_at` on a chamfer solver), except a pair
 /// of chamfer bands on a plane they share: those are fitted in closed form
@@ -1948,7 +1982,7 @@ fn bands_fit(
             ));
         }
     }
-    let mut least: Option<(f64, EdgeId)> = None;
+    let mut least: Option<(f64, EdgeId, FitSite)> = None;
     let chamfer_of = |e: EdgeId| chamfers.iter().find(|(c, _)| c.edge == e).map(|(c, _)| c);
     for (ea, ends_a, own, this, factor) in &rolls {
         for (eb, ends_b, other_own, other, _) in &rolls {
@@ -1983,20 +2017,26 @@ fn bands_fit(
                         continue;
                     };
                     let size = size * factor;
-                    if least.is_none_or(|(l, _)| size < l) {
-                        least = Some((size, *ea));
+                    if least.is_none_or(|(l, ..)| size < l) {
+                        least = Some((
+                            size,
+                            *ea,
+                            FitSite {
+                                face: *fa,
+                                at: None,
+                            },
+                        ));
                     }
                 }
             }
         }
     }
-    if let Some((fits, edge)) =
-        chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?
-        && least.is_none_or(|(l, _)| fits < l)
+    if let Some(found) = chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?
+        && least.is_none_or(|(l, ..)| found.0 < l)
     {
-        least = Some((fits, edge));
+        least = Some(found);
     }
-    Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
+    Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
 }
 
 /// The pin's band check before the build (`refuse_overlapping_bands`, its planar
@@ -2098,7 +2138,8 @@ fn chamfered_edges<'b>(
 /// share no vertex, on each face each rests on, where their bands are two planar bands on one
 /// face ([`crate::planar_bands::supports`]) that overlap at the asked size, the scale at which
 /// they touch ([`crate::planar_bands::contact`]), named in the size of the first edge's ask.
-/// The least over the pairs, with its edge; `None` where no pair names one. Every other asked
+/// The least over the pairs, with its edge, its face and the point where the bands touch;
+/// `None` where no pair names one. Every other asked
 /// edge is a neighbour whose strip a witness keeps clear of. A call of chamfers alone whose
 /// offsets are not all one names its scales with the pin's margin.
 fn chamfer_bands_fit(
@@ -2108,7 +2149,7 @@ fn chamfer_bands_fit(
     every: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, EdgeId)>, InsertError> {
+) -> Result<Option<(f64, EdgeId, FitSite)>, InsertError> {
     use crate::planar_bands::{contact, corner_band, overlap_candidate, straight, supports};
     use scx_num::math::EFF_ZERO;
     if chamfers.len() < 2 {
@@ -2134,7 +2175,7 @@ fn chamfer_bands_fit(
             straight(body, c, 1, &blended, budget, stop)?,
         ]);
     }
-    let mut least: Option<(f64, EdgeId)> = None;
+    let mut least: Option<(f64, EdgeId, FitSite)> = None;
     for ((a, own), sa) in chamfers.iter().zip(&straights) {
         for ((b, _), sb) in chamfers.iter().zip(&straights) {
             let (Some(ends_a), Some(ends_b)) = (ends_of(a.edge), ends_of(b.edge)) else {
@@ -2182,8 +2223,12 @@ fn chamfer_bands_fit(
                         continue;
                     }
                     let fits = found.scale * own;
-                    if fits.is_finite() && fits > 0.0 && least.is_none_or(|(l, _)| fits < l) {
-                        least = Some((fits, a.edge));
+                    if fits.is_finite() && fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) {
+                        let site = FitSite {
+                            face: shared,
+                            at: Some(found.at),
+                        };
+                        least = Some((fits, a.edge, site));
                     }
                 }
             }
@@ -3579,7 +3624,7 @@ fn refuse_corners(
         if apart_fit(body, plan, asks, c, *vertex, route).is_some()
             && let Some((edge, fits)) = apart_fits().min_by(|a, b| a.1.total_cmp(&b.1))
         {
-            return Err(InsertError::TooLarge { edge, fits });
+            return Err(InsertError::too_large(edge, fits));
         }
         match route {
             // a 3x2 mixed corner (row PT11e) and the concave N x N corner (rows PT67g'b1, PT67g'b2) are built
@@ -3626,10 +3671,7 @@ fn refuse_corners(
                 if matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                     && let Some((edge, fits)) = corner::too_large(body, plan, asks, c, opts)
                 {
-                    return Err(InsertError::TooLarge {
-                        edge,
-                        fits: fits.mm(),
-                    });
+                    return Err(InsertError::too_large(edge, fits.mm()));
                 }
                 return Err(InsertError::Corner {
                     vertex: *vertex,

@@ -379,7 +379,7 @@ fn a_concave_and_two_convex_chamfers_mitre_at_the_point_their_planes_meet() {
         assert_eq!(vol(&again).to_bits(), got.to_bits(), "{sizes:?}");
     }
     match chamfered([0.5, 1.0, 2.0], &mitre) {
-        Err(InsertError::TooLarge { edge, fits }) => {
+        Err(InsertError::TooLarge { edge, fits, .. }) => {
             assert_eq!(edge, ey);
             assert!(fits < 1.5 && fits > 1.5 - 1e-4, "{fits}");
         }

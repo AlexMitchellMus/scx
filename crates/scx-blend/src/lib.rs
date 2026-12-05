@@ -146,7 +146,7 @@ pub use error::{PlanError, TraceError};
 pub use fill::{FillError, FillMade, GraphMade, SetbackFill, g1_scale, setback_fill};
 pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
-pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
+pub use insert::{Blended, FitSite, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
 pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};
 pub use mixed::{
