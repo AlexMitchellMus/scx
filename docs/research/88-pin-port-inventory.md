@@ -25937,3 +25937,66 @@ The certified branches are deleted from the body before the offset (`scx_local::
 **Tests.** `region_boolean::a_strip_of_any_width_reads_back` (replaces `a_strip_reads_back_whole_or_is_refused_by_name_where_it_is_no_wider_than_the_resolution`, slice 14's test of the refusal: removed on purpose, the ruling changes what it proved), `short_segments_go_whole_and_others_stay`.
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
+
+
+## io port slice 18 as built (a face bounded by a slit alone)
+
+The pin completes a face whose one loop is a slit alone (out along a chain of edges and
+straight back) into the whole of its closed surface (`complete_slits`, #21218). scx had no
+counterpart. A sphere face bounded by part of a meridian, out and back, built with a volume
+of 0: a wrong body. A ring torus face bounded by a slit was refused as `sign_undecided`. Only
+a slit along a whole meridian, pole to pole, built right, because it is already the sphere's
+own seam.
+
+New module `scx_step::assemble::seam::slit`, called first in `seam_face`:
+
+1. `slit_path` (ported as is). It finds a turn (a use followed by its edge the other way), then
+   checks that the loop runs out and straight back.
+2. **Sphere** (`meridian_slit`, `seated`). Each slit edge must be a circle about the centre,
+   of the sphere's radius, in a plane through the axis, with no pole inside its arc. That is
+   read in closed form (`Ring::holds`: centre offset plus radius times the normals' cross
+   product, within the allowance). The pin reads 16 samples of any curve. The slit is
+   oriented up the axis and runs on to each pole by a meridian arc (a new vertex at the pole),
+   then back. A slit on a great circle off every meridian seats the sphere as the pin does:
+   the north pole at the slit's start, the x axis through its middle edge's middle.
+3. **Ring torus** (`torus_slit`). The slit lies on the tube circle or the ring circle
+   through its start, checked in closed form. That circle is closed from the slit's end
+   round to its start, the way the slit arrives (a `STEPS` step back on its last edge, the
+   pin's `SAMPLES`). The other circle through the start is the second seam. The loop is round,
+   second, round back, second back. The pin builds it one way; scx keeps it or turns it by
+   the certified sign of its exact loop (`FaceRecord::is_bounded_region`), and an undecided
+   sign waits.
+4. A slit-only face on a sphere or a ring torus that is off the seam lines waits
+   (`Waits::Seamless`), as the pin refuses it ("a face bounded by a slit off its surface's
+   seam lines"). Other kinds keep the face as read, as before.
+
+Owed (partial rows):
+- An edge of another curve kind (the pin samples any curve) waits `Seamless`.
+- Revolutions and NURBS closed at both poles (the pin's other `closed_at_poles` kinds) keep
+  the face as read.
+- A horn torus slit (the ignored full-horn tests) still waits on the pole split.
+
+Tests added:
+- `tp_step` `a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface`: seven cases, each
+  with both face senses and no findings, the volume against closed form to 1e-9.
+  - Ring torus (R 10, r 2), truth `2 pi^2 R r^2`: a tube arc; a whole tube circle on one
+    vertex; an arc round the top; an arc round the outer equator.
+  - Sphere (r 5), truth `4/3 pi r^3`: part of a meridian; a meridian to its pole; a great
+    circle arc off every meridian.
+  - Before: sphere volume 0; torus `sign_undecided`.
+- `tp_step` `a_slit_off_its_surfaces_seam_lines_waits_for_a_seam`: a small-circle arc on a
+  sphere waits `Seamless`. The pin refuses it.
+
+Removed: none. Changed: none (`analytic` `a_ball_bounded_by_its_seam_alone` passes
+unchanged through the new path).
+
+Mapping: pin `seams::{slit_path, Assembly::seated, Assembly::at}` -> `seam::slit` (ported).
+Pin `seams::Assembly::{complete_slits, meridian_slit, torus_slit, on_meridian}` ->
+`seam::slit` (partial, owed as above).
+
+**Sampled.** None: every test is closed form; the arriving direction is a construction
+choice, not a proof. **Solidcore bugs.** None.
+
+**Cost.** One `slit_path` scan (linear in the loop) per face with exactly one loop and no
+points, at the start of `seam_face`. Most loops fail at the first even/turn test. Only slit
+faces go on to the closed-form circle checks (a few products per edge) and the new edges.
