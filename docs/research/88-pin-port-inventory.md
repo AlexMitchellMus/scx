@@ -36981,12 +36981,6 @@ scx (`corner::open_cut`, `geom::EndAt::OpenCut`): when the section at the vertex
 - Test: `sheet_tube.rs` `an_open_corner_whose_free_edge_leaves_its_section_ends_on_their_plane` replaces `an_open_corner_whose_free_edge_leaves_its_section_is_refused` on purpose. The refusal it held is now a build. It covers the round and the chamfer at the truths, plus a clean `scx_check` (Sheet).
 - Sampled: none. Retries: none.
 
-## bc-ends3 slice 2 as built (12-05): the least pass-over fit over every chain (BCE3-2)
-
-- `session::end_passing_over_end_face` -> `geom::passes_over` + `least_over_end` (whole). The pin judges the failed End first. If it is no such End, the failure stands. Otherwise the pin names the least fit over every End of the session, each End judged on its own topology. scx does the same: the failed chain's own fit comes first, either its End's own `PassesOverEndFace` from `end_fit` (which `passes_over` returned unchanged before) or the least over its Ends. Then it takes the least over the Ends of every other chain of the plan, each judged on its own trace (no second build). Case: two bars under one wall, with fits 0.49 and 0.29, asked in both orders. Before this slice, the order with the 0.49 chain first named 0.49. Now both orders name 0.29 at the second bar's edge (`run_out.rs` `passing_over_end_faces_names_the_least_fit_over_every_chain`).
-- `largest_ball_ending_on_end_face` (`runout::over_end_fit`): unchanged. The rim is still classified within the zone as the pin does, so a fit at the rim can be up to the zone's share high (4.8e-6 on the short bars of `bend_ends.rs`). An exact crossing tried here fell back to the zone point when its secant failed, which is a home-grown retry, so it was backed out. It is PF1210 (post-parity): it needs a route decided up front.
-- Sampled: none. Retries: none (the backed-out rim refinement was a fallback; nothing of it remains). Slow-downs: see the slice report (case-cost).
-
 ## bc-ends3 slice 3 as built (12-05): the End rollover rows decided (ledger only)
 
 The pin's End-at-a-smooth-vertex rollover helpers in `blend_corner/end.rs` (#2406) are decisions over its pipeline. scx makes the same decisions in the plan, before the trace (row PF1002):
@@ -37024,3 +37018,7 @@ The retry audit (PF1219) found home-grown swallows in `runout`. Each now propaga
 `geom::least_over_end`'s skip of an End whose fit is not read is the pin's own (`end_passing_over_end_face`, `Err(_) => None`). It is declared at the site; the RD row comes from the coordinator.
 
 Tests: all 1129 scx-blend tests pass unchanged. Retries: one declared (above). Slow-downs: see the slice report (case-cost).
+
+## bc-ends3 slice 2 (12-05): superseded by BE9-2; only its test kept
+
+blend-exec9's BE9-2 ported `session::end_passing_over_end_face` (geom::passes_over and least_over_end), so bc-ends3's own version was dropped at the rebase. Its test stays as a second case: `run_out.rs` `passing_over_end_faces_names_the_least_fit_over_every_chain` asks two bars under one wall (fits 0.49 and 0.29) in every edge order, and each order names 0.29 at the second bar's edge. That includes the order where the failed End's own `PassesOverEndFace` comes first.

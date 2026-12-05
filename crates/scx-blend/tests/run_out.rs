@@ -1340,3 +1340,59 @@ fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
     let got = vol(&out);
     assert!((got - pin).abs() <= 1e-9 * pin, "{got} vs {pin}");
 }
+
+/// Two such bars under the one wall, asked together: the bar of
+/// [`a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it`] (fit 0.49)
+/// and a mirrored one whose end cylinder is radius 10.3 about `(-75, 0)` (fit 0.29). Whichever
+/// chain fails first, the refusal names the least fit over every End of the blend (the pin's
+/// `end_passing_over_end_face`, its least over every End of the session): a size under one
+/// End's limit and over another's builds neither.
+#[test]
+fn passing_over_end_faces_names_the_least_fit_over_every_chain() {
+    let wall = [(-100.0, 0.0), (100.0, 0.0), (100.0, 20.0), (-100.0, 20.0)];
+    let wall = extrude(poly(&wall), 8.0, 16.0);
+    let (c1, r1) = (q(40.0, 0.0), 10.5);
+    let top1 = q(40.0 + (r1 * r1 - 100.0_f64).sqrt(), 10.0);
+    let one = extrude(
+        vec![
+            Segment::line(q(-60.0, 0.0), q(40.0 + r1, 0.0)),
+            Segment::arc(c1, q(40.0 + r1, 0.0), top1, Sense::Forward),
+            Segment::line(top1, q(-60.0, 10.0)),
+            Segment::line(q(-60.0, 10.0), q(-60.0, 0.0)),
+        ],
+        0.0,
+        8.0,
+    );
+    let (c2, r2) = (q(-75.0, 0.0), 10.3);
+    let top2 = q(-75.0 - (r2 * r2 - 100.0_f64).sqrt(), 10.0);
+    let two = extrude(
+        vec![
+            Segment::line(q(-62.0, 0.0), q(-62.0, 10.0)),
+            Segment::line(q(-62.0, 10.0), top2),
+            Segment::arc(c2, top2, q(-75.0 - r2, 0.0), Sense::Forward),
+            Segment::line(q(-75.0 - r2, 0.0), q(-62.0, 0.0)),
+        ],
+        0.0,
+        8.0,
+    );
+    let body = unite(&unite(&wall, &one), &two);
+    let e1 = edge_at(&body, p(0.5 * (top1.x - 60.0), 10.0, 8.0));
+    let e2 = edge_at(&body, p(0.5 * (top2.x - 62.0), 10.0, 8.0));
+    for edges in [vec![e2], vec![e1, e2], vec![e2, e1]] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let got = run(&body, &[ask]);
+        let Err(InsertError::Geom {
+            cause: GeomError::PassesOverEndFace { fits, edge, .. },
+            ..
+        }) = got
+        else {
+            panic!("{edges:?}: {:?}", got.err());
+        };
+        assert!((fits - 0.29).abs() <= 1e-6, "{edges:?}: fits {fits}");
+        assert_eq!(edge, e2, "{edges:?}");
+    }
+}
