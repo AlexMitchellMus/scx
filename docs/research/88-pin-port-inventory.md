@@ -38403,3 +38403,16 @@ PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge 
 - Costs (instructions:u, whole test): #23017 refused on main 143.3 G, built on the branch 125.9 G; #21215 t 2 refused 278.8 G main, 278.9 G branch (+0.04%). case-cost 182e6df3a..cf23862fe (same code): total 4559.6 -> 4559.7 Ginstr (1.000), no case over 1.2x. The pin's op on #23017 not measured.
 - slow-downs: none over 1.2x; the ball's set-up runs once per pair, only where a piece near a shared corner is not settled.
 - sampled: none. retries: none (the ball is decided up front per pair, once, lazily; no re-trace). solidcore bugs: none.
+## boolean9 port slice 1 as built (12-05): the splice chain tagged (PF1251, RD49)
+
+`build::splice` writes a merged face by trying four steps in turn: the seams dropped, the seams kept, the run-on (`complete_merged_face_seam`, B8-1), then slits. Each step runs only after the one before it was refused `Winds`. The pin completes the seam up front.
+
+Deciding scx's route up front would mean running `run_on::plan` before the first walk, and that changes cases that build today. So the chain stays, now declared: a merged face written by any step after the first is recorded owing `Owed::ScxRetry`, on one of its edges. The edges go to `Imprint::spliced_late` through `build::late`, and `record_sampled` records them as it records a sampled pair. Nothing is retried that was not retried before.
+
+**Cases that now carry the tag** (built -> built sampled; each still meets its truth):
+- booleans count: 114-extrude-join-on-curved-body-coincident-wall#6, 17167-cylinder-touching-a-torus-seam-r10#8, 1865-tube-and-sector-meeting-along-cylinder-walls#6, 4286-split-body-and-join-pieces-back#6. No other count line moved.
+- scx-blend tests that build through a slit and asserted nothing Sampled: `turned_over_sides` (the five seam/chamfer cases) and `bend_ends` (four rim run-out cases). Their helpers now allow exactly `ScxRetry` and nothing else Sampled. The peg cases of `nx1_side_edges` (the run-on) carry it too; they assert nothing about Sampled.
+
+sampled: no new pin-sampled site; one ScxRetry site (build.rs `splice`, via `late`). retries: RD49 (PF1251), the existing chain, tagged and not added. slow-downs: none expected (a vector of edge ids per tagged face); see case-cost in the report. solidcore bugs: none.
+
+PF801 Option B is not in this slice: see the boolean9 handoff (branch area-boolean9-pf801-wip).
