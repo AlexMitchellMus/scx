@@ -852,16 +852,12 @@ fn edge_reading<'b>(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let mut uses: Vec<(FaceId, bool)> = edge
-        .uses()
+    let pair = crate::bead::pair_uses(edge, joint).ok()?;
+    let mut uses: Vec<(FaceId, bool)> = pair
+        .iter()
         .map(|u| (u.face().id(), u.sense().sign() > 0.0))
         .collect();
-    let [a, b] = <[(FaceId, bool); 2]>::try_from(uses.as_slice()).ok()?;
-    let order = match joint.along {
-        Some(f) if f == b.0 => [b.0, a.0],
-        Some(f) if f != a.0 => return None,
-        _ => [a.0, b.0],
-    };
+    let order = pair.map(|u| u.face().id());
     uses.sort_unstable();
     Some((edge, curve, *interval, uses, order))
 }
