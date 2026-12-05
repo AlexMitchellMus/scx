@@ -185,6 +185,13 @@ pub enum DeleteRefusal {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
     },
+    /// A feature's loop edge does not part the faces reached from its seed from the rest
+    /// ([`crate::Feature::bounded_by`], the pin's `LoopDoesNotSplitBody`): it has other than
+    /// two fins, or both lie on one side.
+    LoopDoesNotSplit {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// What a deletion does not heal yet.

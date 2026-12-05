@@ -24607,6 +24607,23 @@ Area port (blend-removal), PT1700 under ruling (a): the pin's `FeatureExecutive:
 - Removed: none.
 
 **Sampled.** None new. **Solidcore bugs.** None.
+
+## blend-removal port slice 6 as built (2026-12-05): a feature cut by its loop edges (PT1700)
+
+The pin names a feature by a seed face and the loop edges round it (`add_feature_with_edges`, `collect_faces`). `Feature::bounded_by(body, seed, loop_edges, rebuild)` is that feature:
+- its faces are those reached from the seed across edges not in the loops;
+- each loop edge must have two fins, one on a face reached and one on a face not. Otherwise the call refuses with the new `DeleteRefusal::LoopDoesNotSplit { edge }`, the pin's `LoopDoesNotSplitBody`, where its `add_feature` makes no feature.
+
+The pin sorts the edges into chains (`fix_edge_chain_list`) for its per-loop patches. scx's deletion finds the gap's cycles itself, so the edge set is enough.
+
+**Mapping.**
+- `collect_faces` and `add_feature_internal`: ported.
+- `add_feature_with_edges` and `add_feature_with_loops`: partial. Rebuild types per loop are not ported.
+- `fix_edge_chain_list`: replaced.
+
+**Tests.** `scx-local` `defeature`: a pocket cut by its rim from its floor is its floor and four walls and comes off capped. Without one rim edge it refuses `LoopDoesNotSplit`. Ids not in the body are refused. Removed: none.
+
+**Sampled.** None. **Solidcore bugs.** None.
 ## nurbs port slice 17 as built
 
 The pin's curve extensions by a distance and to a parameter (`crv_adv::p1::Curve::extend_by_dist_at_depth`,
