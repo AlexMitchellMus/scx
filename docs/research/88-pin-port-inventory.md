@@ -30407,3 +30407,58 @@ Second slice of the reach plan (coord notes area-offset-loops-handoff), after th
 **Cost.** `coord/case-cost.sh` main f8d3c9a76 against the branch (same code as the tip): 980 cases, net 4652.6 to 4652.5 Ginstr (1.000), none over the thresholds. In the fillets corpus the certified shift is asked 10 times, each a slanted degree-1 edge on a new plane, decided in one piece; the offset replay asks it nowhere.
 
 **Sampled.** No new site; `ReachSampled` narrows as above. **Solidcore bugs.** None.
+## tess port slice 5 as built (2026-12-05): a crease side halved in the face (PF1096)
+
+**Scope.** `1207-fillet-bar-top-edge-after-boss-arc-round#3` face f9 stayed under the asked angle 0.2 (0.1601 at chord 0.005, 0.0981 at 0.02) where the pin meets it. Traced: f9 is a sided face whose grid lays a crease slit straight between boundary points on two different edges. When a shaping point would cut that slit, `cuttable` saw two mesh ids and asked the edges to cut it; no wire has such a segment, so `face::halves` dropped the ask, and the face asked again every cut round up to `CUT_ROUNDS` and was left sharp. The pin has no such constraint in its shaping path.
+
+**Built.**
+- `curved::Points::creases`: the crease sides the grid lays (`grid`), renumbered by `drop` and carried to the halves by `split`.
+- `shape::points`: a crease side a point would cut goes to `halve` and is halved in the face at its `uv` middle, which is on the crease, by the same `SHORTEST` rule as an edge's segment (`long_enough`, now shared with `cuttable`). It is never asked of the edges.
+- Test: `a_crease_side_a_point_would_cut_is_halved_in_the_face` (a crease side goes to `halve`; the same side as an edge's segment is asked of the edges).
+
+**Result.** PF910's probe, main (9ed0b8b7) against this branch, at angle 0.2 on 3e7 units:
+
+| Body | Chord | Unshaped, main / now | Cut rounds, main / now | Units, main / now |
+|---|---|---|---|---|
+| `1207-fillet-bar-top-edge-after-boss-arc-round#3` | 0.005 | f9 0.1601 / none | 17 (to the cap) / 7 | 105,129 / 40,736 |
+| same | 0.02 | f9 0.0981 / none (sharpest 0.2035) | 17 / 6 | 66,857 / 20,590 |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` | 0.005 | f4 0.1850, f5 0.1282 / none | 17 / 10 | 494,220 / 347,806 |
+| same | 0.02 | f4 0.1560 / none | 17 / 10 | 206,094 / 141,044 |
+| `report-peg-front-and-concave-rounds-together-r5#5` | 0.005 | f9 0.0449 / none | | 61,438 / 77,267 |
+| same | 0.02 | f9 0.0516 / none | | 29,647 / 33,994 |
+| `cov-junction-tee-equal-round#3` | 0.005 | f5 0.1573 / none | 7 / 7 | 104,955 / 110,096 |
+| `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12` | 0.005 | f5 0.1888, f7 0.1088 / none | 5 / 5 | 163,267 / 177,841 |
+| same | 0.02 | none / none | 6 / 6 | 69,297 / 70,910 |
+
+Every other probe body and chord is the same to the triangle and unit. All 22 of PF910's face entries now meet 0.2 (21 before). No mesh in the probe is named unshaped any more.
+
+**PF1101 (not built).** A straight port of the pin's in-place `Mesh::insert` with local flips was tried and does not settle: on the sphere the cut-round asks go 440, 51, 116 … 1511 at round 16 (main: 4, 86, 1, 0). The points cascade at pairs of inner points that already sit close together near the pole cap's ring. Ruled 12-05: keep the re-CDT per round, parity first; PF1101 stays open with the data.
+## blend-solver port slice 16 as built (2026-12-05): the #24995 chamfer along a notch through a rounded rim
+
+The pin's `a_chamfer_by_sides_keeps_its_sides_along_a_notch_through_a_rounded_rim` is
+un-ignored (test-gaps row 122). After slice 15's band fix, the chain needed three more
+changes:
+
+1. **A torus support's circle about its axis has a fence** (`leave::fence::parallel_fence`).
+   The chamfer's rail on the rim round leaves it across the top's tangent circle onto the top
+   plane: a double root, with no sign change of the plane's form. The fence is the coaxial
+   cylinder through the circle where the torus's normal there is nearer the axis, else the
+   plane square to the axis. It is read only where seams are read, like the cylinder ruling's
+   fence. Without it, the round-over runs were `Unsettled(NoCrossing)` and the insert refused
+   `Rib` at the top vertex.
+2. **Linked asks of one chamfer on one side are one size** (`plan::one_side`). The same
+   distances (or distance and angle) count as one size when the first faces are one face, or
+   the other faces are. This is how `sides_kept_along_chains` asks a chain edge by edge.
+   Before, the different first faces broke the links: a lone round-over link stalled in the
+   trace, or the join was refused `ViaSetback(Join(Unequal))`.
+3. **The chain carries the side to each link** (`Chain::link_sizes`). Each link's first face
+   is the one on the side of the link before's: its first face where the link holds it, else
+   the link's face beside the one before's other face. The trace and `wedge::unfold` size
+   each link with its own.
+
+Tests:
+- The #24995 test checks equal chamfers of 1 and 0.5, and 1 x 0.5 facing up and down. Each
+  unequal chamfer lies strictly between the equal ones, and the two differ.
+- `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
+  1 along the chain, as one ask, build solids that check clean in full and equal the chain
+  asked edge by edge; the round takes less.

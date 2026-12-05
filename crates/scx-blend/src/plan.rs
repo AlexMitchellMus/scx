@@ -1303,7 +1303,10 @@ fn plan_body(
             return false;
         };
         match (asks.get(i), asks.get(j)) {
-            (Some(x), Some(y)) => x.size == y.size && x.section == y.section,
+            (Some(x), Some(y)) => {
+                x.section == y.section
+                    && (x.size == y.size || one_side(body, [a, b], [&x.size, &y.size]))
+            }
             _ => false,
         }
     };
@@ -2908,5 +2911,59 @@ impl From<Exhausted> for PlanError {
 impl From<Stopped> for PlanError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
+    }
+}
+
+/// Whether the chamfers `sizes` of the edges `edges`, linked at a vertex, are one size there
+/// though their first faces differ (#24995, the pin's `sides_kept_along_chains`): the same
+/// distances (or distance and angle), the first along the same side of the link, where the
+/// two edges' first faces are one face or their other faces are. A chamfer asked edge by edge
+/// along a tangent chain names each edge's own face on the side it keeps.
+fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
+    use crate::Chamfer;
+    let [Size::Chamfer(x), Size::Chamfer(y)] = sizes else {
+        return false;
+    };
+    let (along, other_along) = match (x, y) {
+        (
+            Chamfer::Distances {
+                first,
+                second,
+                along,
+            },
+            Chamfer::Distances {
+                first: f,
+                second: s,
+                along: a,
+            },
+        ) if first == f && second == s => (*along, *a),
+        (
+            Chamfer::DistanceAngle {
+                distance,
+                angle,
+                along,
+            },
+            Chamfer::DistanceAngle {
+                distance: d,
+                angle: g,
+                along: a,
+            },
+        ) if distance == d && angle == g => (*along, *a),
+        _ => return false,
+    };
+    // the edge's face that is not `along`, where `along` is one of its two
+    let other = |e: EdgeId, along: FaceId| -> Option<FaceId> {
+        let edge = body.edge(e)?;
+        let mut faces = edge.fins().map(|f| f.face);
+        match [faces.next()?, faces.next()?] {
+            [f, g] if f == along && g != along => Some(g),
+            [f, g] if g == along && f != along => Some(f),
+            _ => None,
+        }
+    };
+    let [a, b] = edges;
+    match (other(a, along), other(b, other_along)) {
+        (Some(p), Some(q)) => along == other_along || p == q,
+        _ => false,
     }
 }

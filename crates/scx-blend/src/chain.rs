@@ -154,6 +154,78 @@ impl Chain {
         &self.links
     }
 
+    /// `size` as each link asks it: a chamfer whose first face is one link's carries that side
+    /// on along the chain (#24995, the pin's `sides_kept_along_chains`), each link's first face
+    /// the one on the same side as the link before's: its first face where the link holds it,
+    /// else the link's face beside the one before's other face. Any other size, or a chamfer
+    /// whose first face no link holds, is each link's as asked.
+    pub(crate) fn link_sizes(&self, body: &Brep, size: &crate::Size) -> Vec<crate::Size> {
+        let n = self.links.len();
+        let asked = vec![size.clone(); n];
+        let crate::Size::Chamfer(chamfer) = size else {
+            return asked;
+        };
+        let along = match *chamfer {
+            crate::Chamfer::Distances { along, .. }
+            | crate::Chamfer::DistanceAngle { along, .. } => along,
+            crate::Chamfer::Equal(_) => return asked,
+        };
+        let faces: Vec<Option<[FaceId; 2]>> = self
+            .links
+            .iter()
+            .map(|l| {
+                let edge = body.edge(l.edge)?;
+                let mut f = edge.fins().map(|f| f.face);
+                Some([f.next()?, f.next()?])
+            })
+            .collect();
+        let holds = |k: usize, f: FaceId| {
+            faces
+                .get(k)
+                .copied()
+                .flatten()
+                .is_some_and(|p| p.contains(&f))
+        };
+        let Some(k0) = (0..n).find(|&k| holds(k, along)) else {
+            return asked;
+        };
+        let mut alongs: Vec<FaceId> = vec![along; n];
+        // the link's first face on the side of `prev`'s first face `a`
+        let next = |k: usize, prev: usize, a: FaceId| -> FaceId {
+            let (Some([p0, p1]), Some([f0, f1])) = (
+                faces.get(prev).copied().flatten(),
+                faces.get(k).copied().flatten(),
+            ) else {
+                return a;
+            };
+            if f0 == a || f1 == a {
+                return a;
+            }
+            let other = if p0 == a { p1 } else { p0 };
+            match (f0 == other, f1 == other) {
+                (true, false) => f1,
+                (false, true) => f0,
+                _ => a,
+            }
+        };
+        for k in k0 + 1..n {
+            let a = alongs.get(k - 1).copied().unwrap_or(along);
+            if let Some(slot) = alongs.get_mut(k) {
+                *slot = next(k, k - 1, a);
+            }
+        }
+        for k in (0..k0).rev() {
+            let a = alongs.get(k + 1).copied().unwrap_or(along);
+            if let Some(slot) = alongs.get_mut(k) {
+                *slot = next(k, k + 1, a);
+            }
+        }
+        alongs
+            .into_iter()
+            .map(|a| crate::Size::Chamfer(chamfer.with_along(|_| a)))
+            .collect()
+    }
+
     /// Whether the last edge ends where the first starts.
     #[must_use]
     pub const fn is_closed(&self) -> bool {
