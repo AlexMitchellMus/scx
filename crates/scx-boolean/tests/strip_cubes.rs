@@ -198,3 +198,215 @@ fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The wider A less a pocket [2, 3] x [19, 21] x `cut` beside the crossing, and B cut to z in
+/// [`z0`, `z0` + `h`]: what failed of `ops` among the union (one solid of
+/// `|A| + 16 h - overlap`), the intersection (empty) and A less B (one solid of
+/// `|A| - overlap`), each volume to 1e-6.
+fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -> Vec<String> {
+    let mut failed = Vec::new();
+    let at = format!("pocket z {cut:?}, d {d}");
+    let pocket = Frame::new(
+        Point3::new(2.0, 19.0, cut.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let a = run(
+        &a_box(12.0),
+        &blk(&pocket, [1.0, 2.0, cut.1 - cut.0]),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    let va = 12.0 * SIDE * SIDE - (cut.1 - cut.0).min(SIDE - cut.0);
+    let turn = fmath::atan(SLOPE);
+    let half = d / SLOPE;
+    let f = Frame::new(
+        Point3::new(2.0 - 2.0 * half, 20.0 - d, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+    )
+    .unwrap();
+    let b = blk(&f, [SIDE, SIDE, h]);
+    let overlap = overlap(d) / SIDE * h;
+    for (op, want) in [
+        (BooleanOp::Union, Some(va + SIDE * SIDE * h - overlap)),
+        (BooleanOp::Intersect, None),
+        (BooleanOp::Subtract, Some(va - overlap)),
+    ] {
+        if !ops.contains(&op) {
+            continue;
+        }
+        match (run(&a, &b, op), want) {
+            (Err(e), _) => failed.push(format!("{at}: {e}")),
+            (Ok(r), None) if r.faces().len() != 0 => {
+                failed.push(format!("{at}: intersection {:?}", counts(&r)));
+            }
+            (Ok(r), Some(want)) => {
+                let v = volume(&r);
+                if solids(&r) != 1 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "{at}: {op:?} {:?}, {} solids, volume {v} (want {want})",
+                        counts(&r),
+                        solids(&r)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    failed
+}
+
+/// A real exit beside an edge that looks like a bound: a hole in A's face y = 20 (an inner
+/// loop) and a reentrant notch (its outer loop) each put a straight edge within the reach of
+/// B's face's plane, spanning B's height and facing the crossing, while A's face goes on
+/// past it: the crossing stays (the pin's
+/// `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, at 5e-6 where the pin's is
+/// at its 1e-5, scx's reach itself). The intersection is empty and A less B is one solid
+/// (PF1074: the edge's end beside the crossing on the line where the planes cross is that
+/// crossing, `faceface::on_edge_of`); all three were `Defect(Trace)`.
+#[test]
+fn a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing() {
+    let ops = [BooleanOp::Intersect, BooleanOp::Subtract];
+    let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
+        .into_iter()
+        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &ops))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The union of the same: one solid (PF1074 part 2). B's bottom (or top) edge crosses A's
+/// face y = 20 at 0.1 rad, within reach of it on both sides of the crossing: from B's corner
+/// to the crossing (the wedge side, where a dropped section gives the stretch) and from the
+/// crossing to the hole's edge 5e-5 on (the gap side, `faceface::crossing_runs`). Without
+/// the gap side's lying piece A's gap strip never formed (`Defect(Build)`).
+#[test]
+fn a_wider_box_with_a_hole_or_notch_unions_to_one_solid() {
+    let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
+        .into_iter()
+        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &[BooleanOp::Union]))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The block with every edge at the accuracy `edge` and every vertex at `vertex` recorded.
+fn imported(body: &Brep, edge: f64, vertex: f64) -> Brep {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    use std::sync::Arc;
+    let rec = |mm: f64| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    };
+    let mut d = body.edit();
+    let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    for e in edges {
+        d.edge_mut(e).unwrap().accuracy = Some(rec(edge));
+    }
+    let vertices: Vec<_> = body.vertices().map(scx_brep::Vertex::id).collect();
+    for v in vertices {
+        d.vertex_mut(v).unwrap().accuracy = Some(rec(vertex));
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The pin's `wr_614_imported_tolerances_union_and_intersection_at_5e6` (#1794's imported
+/// tolerances): every edge of both cubes at the accuracy 1e-5 and every vertex at 1.5e-5.
+#[test]
+fn imported_accuracies_union_to_one_solid_and_intersect_empty() {
+    let mut failed = Vec::new();
+    for d in [4.95e-6, 5e-6, 1e-5] {
+        let (a, b) = (
+            imported(&a_box(SIDE), 1e-5, 1.5e-5),
+            imported(&b_box(d), 1e-5, 1.5e-5),
+        );
+        match run(&a, &b, BooleanOp::Union) {
+            Err(e) => failed.push(format!("d {d}: {e}")),
+            Ok(u) => {
+                let want = 2.0 * SIDE * SIDE * SIDE - overlap(d);
+                let v = volume(&u);
+                if solids(&u) != 1 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "d {d}: union {:?} {} solids, volume {v}",
+                        counts(&u),
+                        solids(&u)
+                    ));
+                }
+            }
+        }
+        match run(&a, &b, BooleanOp::Intersect) {
+            Err(e) => failed.push(format!("d {d}: {e}")),
+            Ok(i) if i.faces().len() != 0 => {
+                failed.push(format!("d {d}: intersection {:?}", counts(&i)));
+            }
+            Ok(_) => {}
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The body with every straight edge written as the degree-1 NURBS curve over the same
+/// interval, as recorded bodies may carry them.
+fn nurbs_lines(body: &Brep) -> Brep {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
+    let mut d = body.edit();
+    let edges: Vec<_> = body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Line(_),
+                interval,
+            } => Some((e.id(), curve.clone(), *interval)),
+            _ => None,
+        })
+        .collect();
+    for (e, line, ivl) in edges {
+        let (a, b) = (ivl.min(), ivl.max());
+        let (p, q) = (line.point(a), line.point(b));
+        let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let n = NurbsCurve::new(knots, vec![[p.x, p.y, p.z], [q.x, q.y, q.z]], None).unwrap();
+        if let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(e).unwrap().shape {
+            *curve = Curve::Nurbs(Arc::new(n));
+        }
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// The narrow strip cubes with every edge of both a degree-1 NURBS curve: the strip test
+/// bounds the faces by the curves' hulls (the pin's `boundary_hulls`), so the crossing is
+/// inside the coincident pair as with lines.
+#[test]
+fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid() {
+    let mut failed = Vec::new();
+    for d in [9e-6, 5e-6, 2e-6] {
+        let (a, b) = (nurbs_lines(&a_box(SIDE)), nurbs_lines(&b_box(d)));
+        match run(&a, &b, BooleanOp::Union) {
+            Err(e) => failed.push(format!("d {d}: {e}")),
+            Ok(u) => {
+                let want = 2.0 * SIDE * SIDE * SIDE - overlap(d);
+                let v = volume(&u);
+                if solids(&u) != 1 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "d {d}: union {:?} {} solids, volume {v}",
+                        counts(&u),
+                        solids(&u)
+                    ));
+                }
+            }
+        }
+        match run(&a, &b, BooleanOp::Intersect) {
+            Err(e) => failed.push(format!("d {d}: {e}")),
+            Ok(i) if i.faces().len() != 0 => {
+                failed.push(format!("d {d}: intersection {:?}", counts(&i)));
+            }
+            Ok(_) => {}
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

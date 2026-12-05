@@ -83,11 +83,12 @@ fn take_f64s<R: Source>(r: &mut R) -> Result<Vec<f64>, ReadError> {
 
 /// Which reversals of a sweep its record states, in the order a writer tries them: none, `u`,
 /// `v`, both.
-const FLIPS: [[bool; 2]; 4] = [[false, false], [true, false], [false, true], [true, true]];
+pub(crate) const FLIPS: [[bool; 2]; 4] =
+    [[false, false], [true, false], [false, true], [true, true]];
 
 /// `p` reversed by `flips` (`u` first): an exact involution, its own inverse in the other
 /// order.
-fn flipped(p: &Procedural, [fu, fv]: [bool; 2], undo: bool) -> Procedural {
+pub(crate) fn flipped(p: &Procedural, [fu, fv]: [bool; 2], undo: bool) -> Procedural {
     let mut q = p.clone();
     let order = if undo {
         [(fv, ParamAxis::V), (fu, ParamAxis::U)]
@@ -103,7 +104,7 @@ fn flipped(p: &Procedural, [fu, fv]: [bool; 2], undo: bool) -> Procedural {
 }
 
 /// Whether `q` is the surface its definition builds, to the bit.
-fn built(q: &Procedural) -> bool {
+pub(crate) fn built(q: &Procedural) -> bool {
     Procedural::new(q.definition().clone()).is_ok_and(|b| b == *q)
 }
 

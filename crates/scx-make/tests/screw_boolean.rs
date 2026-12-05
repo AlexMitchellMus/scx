@@ -21,7 +21,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
 use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
-use scx_mass::{MassUnsupported, RelAccuracy};
+use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -415,11 +415,11 @@ fn coil_and_rod() -> (Brep, Brep) {
     (coil, rod)
 }
 
-/// The coil unites with the rod into a valid body that keeps its screw walls. The common part
-/// is not built yet: its trimming curves now take pcurves (a curve on both end rows of a
-/// screw wall's net is the seam row, its period read from the procedural domain), and the shell placement
-/// then needs the volume sign of a shell with a screw wall, refused by scx-mass as
-/// `ProceduralGap` by name. The volumes are checked by the ignored test below (their integrals are slow).
+/// The coil unites with the rod into a valid body that keeps its screw walls, and so does
+/// their common part: its shell placement reads the volume sign of a shell with a screw wall
+/// through the wall's certified net, the enclosure padded by the net's bound (io4 slice 3).
+/// The common part lies inside the tube, so its volume is above 0 and at most the tube's
+/// `7 pi^2`. The union's volume is checked by the ignored test below (its integrals are slow).
 #[test]
 fn the_coil_unites_with_a_leaning_rod() {
     let (coil, rod) = coil_and_rod();
@@ -438,15 +438,25 @@ fn the_coil_unites_with_a_leaning_rod() {
     let stop = Stop::new();
     let settings = Settings::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let common = boolean(&coil, &rod, BooleanOp::Intersect, &mut cx);
+    let common = boolean(&coil, &rod, BooleanOp::Intersect, &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let bad = violations(
+        &common.edit(),
+        Tolerance {
+            space: 1e-5,
+            uv: 1e-9,
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(procedural(&common) > 0, "no procedural wall kept");
+    let enc = scx_mass::enclose_volume(&common, 1e-2, &mut Budget::unlimited(), &stop)
+        .unwrap_or_else(|e| panic!("{e}"));
     assert!(
-        matches!(
-            common,
-            Err(BooleanError::Unsupported(BooleanUnsupported::Mass(
-                MassUnsupported::ProceduralGap { .. }
-            )))
-        ),
-        "{common:?}"
+        enc.lo > 0.0 && enc.hi <= 7.0 * PI * PI + 1e-2,
+        "common part [{}, {}]",
+        enc.lo,
+        enc.hi
     );
 }
 

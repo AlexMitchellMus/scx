@@ -47,12 +47,12 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::ring::Ring;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
+use scx_nurbs_surface::{About, ParamAxis};
+use scx_surface::{NetProof, Surface};
 
 use crate::breaks::{Dir, Extent, base_v, crossings, curve_joins, surface_breaks};
 use crate::closed;
@@ -191,8 +191,10 @@ impl SignedVolume {
 /// Whether the enclosure reads a procedural face as its net.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Nets {
-    /// Refuse it ([`MassUnsupported::ProceduralGap`]): the net's slope is not certified
-    /// against the definition's, so no enclosure of the definition's volume is proved.
+    /// Read the net of a procedural face whose net is certified over its whole domain
+    /// ([`NetProof::Certified`]) and widen the enclosure by [`net_pad`]: the definition's
+    /// volume is then enclosed. Refuse any other procedural face
+    /// ([`MassUnsupported::ProceduralGap`]).
     Refused,
     /// Read the net as the face.
     Read,
@@ -1076,12 +1078,25 @@ fn norm(x: [Ivl; 3]) -> Ivl {
 
 /// A bound on the length of the image of the uv segment from `e` by `d`.
 fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
+    image_length(face.surface(), e, d).map_err(|e| match e {
+        PatchFail::Kind => MassError::Unsupported(MassUnsupported::NoSeries { face: face.id() }),
+        PatchFail::Table => MassError::Defect(MassDefect::IntegrandNotFinite {
+            at: Entity::from(face.id()),
+        }),
+    })
+}
+
+/// A bound on the length of the image by `s` of the uv segment from `e` by `d`: the
+/// surface's speeds along `u` and `v` hulled over each patch the segment's box meets, read
+/// on that patch's part of the box alone, so a long span beside a short one never enters
+/// the short one's bound (the pin's #23718, `side_speed_bound` on the active spans).
+fn image_length(s: &Surface, e: Point2, d: Vec2) -> Result<Ivl, PatchFail> {
     if d.x == 0.0 && d.y == 0.0 {
         return Ok(Ivl::from(0.0));
     }
     let u = Ivl::from(e.x).hull(Ivl::from(e.x) + Ivl::from(d.x));
     let v = Ivl::from(e.y).hull(Ivl::from(e.y) + Ivl::from(d.y));
-    let Some(near) = patches(face.surface(), u, v) else {
+    let Some(near) = patches(s, u, v) else {
         return Ok(Ivl::whole());
     };
     let (mut su, mut sv) = (Ivl::from(0.0), Ivl::from(0.0));
@@ -1090,7 +1105,7 @@ fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
         let Some((us, vs)) = n.clip(&us, &vs) else {
             continue;
         };
-        let p = eval(face, &us, &vs, n.near())?;
+        let p = patch::eval(s, &us, &vs, n.near())?;
         su = su.hull(norm(p.map(|c| c.at(1, 0))));
         sv = sv.hull(norm(p.map(|c| c.at(0, 1))));
     }
@@ -1987,18 +2002,78 @@ fn intersect(a: Ivl, b: Ivl) -> Ivl {
 }
 
 /// Sets up the enclosure of the weighted faces.
-/// Refuses a procedural face under [`Nets::Refused`].
+/// Refuses a procedural face [`net_pad`] refuses, under [`Nets::Refused`].
 fn refuse_procedural(faces: &[(Face<'_>, f64)], nets: Nets) -> Result<(), MassError> {
-    if nets == Nets::Refused
-        && let Some(&(f, _)) = faces
-            .iter()
-            .find(|(f, _)| matches!(f.surface(), Surface::Procedural(_)))
-    {
-        return Err(MassError::Unsupported(MassUnsupported::ProceduralGap {
-            face: f.id(),
-        }));
+    if nets == Nets::Refused {
+        net_pad(faces)?;
     }
     Ok(())
+}
+
+/// How far the volume of the weighted faces read with their procedural faces' nets may be
+/// from the volume with the definitions (io4, ruled 12-05): for each procedural face that
+/// is not exactly its net, its weight times a bound on its net's area times
+/// [`Procedural::bound`](scx_surface::Procedural::bound). Every point of such a net is within
+/// the bound of the definition over the whole domain, so the region between the two holds
+/// at most that volume. The area bound is the domain's area times the largest `|S_u|` and
+/// `|S_v|` over it, enclosed piece by piece. Zero for a set with no procedural face.
+///
+/// # Errors
+///
+/// [`MassUnsupported::ProceduralGap`] for a procedural face whose net's bound is not
+/// certified ([`NetProof::Unproven`](scx_surface::NetProof::Unproven)) or not finite, or
+/// whose partials cannot be enclosed.
+fn net_pad(faces: &[(Face<'_>, f64)]) -> Result<f64, MassError> {
+    let mut pad = 0.0_f64;
+    for &(f, w) in faces {
+        let Surface::Procedural(p) = f.surface() else {
+            continue;
+        };
+        if p.exact_net().is_some() {
+            continue;
+        }
+        let refused = || MassError::Unsupported(MassUnsupported::ProceduralGap { face: f.id() });
+        let NetProof::Certified { bound } = p.proof() else {
+            return Err(refused());
+        };
+        let net = p.net();
+        let d = net.domain();
+        let box_ = [
+            Ivl::new(d.x_min(), d.x_max()),
+            Ivl::new(d.y_min(), d.y_max()),
+        ];
+        let jet = net
+            .partials_over::<1>(box_, 0, About::Middle)
+            .map_err(|_| refused())?;
+        let size = |v: Option<[Ivl; 3]>| -> Option<f64> {
+            let v = v?;
+            let m = v.iter().fold(0.0, |acc, c| {
+                let a = c.lo.abs().max(c.hi.abs());
+                round_up(acc + round_up(a * a))
+            });
+            Some(round_up(m.sqrt()))
+        };
+        let (su, sv) = (size(jet.get(1, 0)), size(jet.get(0, 1)));
+        let (Some(su), Some(sv)) = (su, sv) else {
+            return Err(refused());
+        };
+        let span = round_up(round_up(d.x_max() - d.x_min()) * round_up(d.y_max() - d.y_min()));
+        let area = round_up(round_up(span * su) * sv);
+        pad = round_up(pad + round_up(round_up(w.abs() * area) * bound));
+        if !pad.is_finite() {
+            return Err(refused());
+        }
+    }
+    Ok(pad)
+}
+
+/// `v` widened by `pad` both ways.
+fn padded(v: Ivl, pad: f64) -> Ivl {
+    if pad == 0.0 {
+        v
+    } else {
+        Ivl::new(round_down(v.lo - pad), round_up(v.hi + pad))
+    }
 }
 
 /// The `z0` of a set whose edges' box is `b`.
@@ -2092,6 +2167,24 @@ fn engine<'a, 'm>(
 /// than it), the cells alone run too and the two enclosures, both true, are intersected:
 /// the result is never less certain than the cells' alone.
 fn settle(
+    faces: &[(Face<'_>, f64)],
+    budget: &mut Budget,
+    stop: &Stop,
+    nets: Nets,
+    done: impl Fn(Ivl) -> bool,
+) -> Result<(Ivl, Settle, usize), MassError> {
+    let pad = if nets == Nets::Refused {
+        net_pad(faces)?
+    } else {
+        0.0
+    };
+    let done = |x: Ivl| done(padded(x, pad));
+    let (v, settle, cells) = settle_nets(faces, budget, stop, nets, done)?;
+    Ok((padded(v, pad), settle, cells))
+}
+
+/// [`settle`] before the nets' pad.
+fn settle_nets(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
@@ -2738,6 +2831,22 @@ pub fn volume_sign(
     kept_sign(body, shell, scratch, budget, stop, Nets::Refused).map(|s| s.sign)
 }
 
+/// As [`volume_sign`], with the enclosure that decided it (a procedural face's net pad
+/// included: [`Nets::Refused`]).
+///
+/// # Errors
+///
+/// As [`volume_sign`].
+pub fn volume_signed(
+    body: &Brep,
+    shell: ShellId,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SignedVolume, MassError> {
+    kept_sign(body, shell, scratch, budget, stop, Nets::Refused)
+}
+
 /// As [`volume_sign`] for the body whose procedural faces are their nets (see
 /// [`enclose_net_volume`]). Kept in `scratch` apart from [`volume_sign`]'s signs (the reading
 /// of nets is part of the memo's input).
@@ -2956,6 +3065,27 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
     use super::*;
+
+    /// A net sign closer to zero than its procedural faces' pad is not decided: the padded
+    /// enclosure holds zero, so the sign is refused (`SignUndecided`), never taken from
+    /// the net alone. Farther than the pad, it is decided as before.
+    #[test]
+    fn a_net_sign_within_the_pad_is_undecided() {
+        let near = Ivl::new(1e-12, 2e-12);
+        assert!(SignedVolume::of(near.lo, near.hi).is_some());
+        let p = padded(near, 5e-12);
+        assert!(p.lo < 0.0 && p.hi > 0.0);
+        assert!(SignedVolume::of(p.lo, p.hi).is_none());
+        let far = padded(Ivl::new(1.0, 2.0), 5e-12);
+        assert!(far.lo > 0.0 && far.lo <= 1.0 - 5e-12 && far.hi >= 2.0 + 5e-12);
+        assert_eq!(padded(near, 0.0), near);
+    }
+
+    /// No procedural face: no pad.
+    #[test]
+    fn no_procedural_face_has_no_pad() {
+        assert_eq!(net_pad(&[]).unwrap(), 0.0);
+    }
 
     /// The pin's `bounds_round_up`: an upper bound is never below the value it bounds.
     #[test]
@@ -3438,5 +3568,50 @@ mod tests {
         // a cell whose `u` misses a part reads none of it
         let right = Ser::<SMALL>::var_t(Ivl::new(0.25, 0.5), 1);
         assert!(sliver_part.clip(&right, &vs).is_none());
+    }
+
+    /// The pin's `short_side_length_uses_only_active_control_points` (#23718): a span
+    /// 1e-6 long beside one reaching 400 away, polynomial and with uneven weights. A join
+    /// along the short span's side is bounded near its own length, never by the far control
+    /// point; one that crosses into the long span still holds its true length.
+    #[test]
+    fn a_short_sides_length_reads_only_its_own_span() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        for (w1, w2) in [(1.0, 1.0), (2.0, 0.001)] {
+            let ku = KnotVector::new(1, vec![0.0, 0.0, 1e-6, 1.0, 1.0]).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let xs = [0.0, 1e-6, 400.0];
+            let ws = [1.0, w1, w2];
+            let pts: Vec<[f64; 3]> = xs
+                .iter()
+                .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+                .collect();
+            let wts: Vec<f64> = ws.iter().flat_map(|&w| [w, w]).collect();
+            let s = Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(
+                    ku,
+                    kv,
+                    Net::new(3, 2, pts).unwrap(),
+                    Some(Net::new(3, 2, wts).unwrap()),
+                )
+                .unwrap(),
+            ));
+            let position = |t: f64| 1e-6 * t * w1 / (1.0 - t + t * w1);
+            let exact = position(0.75) - position(0.25);
+            for side in [0.0, 1.0] {
+                let e = Point2::new(0.25e-6, side);
+                let bound = image_length(&s, e, Vec2::new(0.5e-6, 0.0)).unwrap();
+                assert!(
+                    bound.hi >= exact && bound.hi <= 3e-6,
+                    "{w1} {w2} side {side}: {bound:?}, exact {exact}"
+                );
+            }
+            let crossed =
+                image_length(&s, Point2::new(0.5e-6, 0.0), Vec2::new(0.5 - 0.5e-6, 0.0)).unwrap();
+            let t = (0.5 - 1e-6) / (1.0 - 1e-6);
+            let x = (1e-6 * w1 * (1.0 - t) + 400.0 * w2 * t) / (w1 * (1.0 - t) + w2 * t);
+            assert!(crossed.hi >= x - position(0.5), "{w1} {w2}: {crossed:?}");
+        }
     }
 }
