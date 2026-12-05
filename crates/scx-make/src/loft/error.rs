@@ -420,6 +420,17 @@ pub enum LoftRefusal {
     },
     /// A centerline that does not meet the sections' planes in their order, one way along it.
     CenterlineOrder,
+    /// A capped loft's section is not closed, or its last section is its first: there is no
+    /// end to cap ([`loft_capped`](super::loft_capped)).
+    CapOpen,
+    /// A capped loft's end section does not lie in a plane, so no plane caps it.
+    CapOffPlane {
+        /// Which end.
+        end: End,
+    },
+    /// A capped loft's sections all lie in one plane: the loft has no depth to cap (the pin's
+    /// "cannot cap a planar loft").
+    CapFlat,
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -557,6 +568,9 @@ impl LoftError {
             }
             Self::Refused(LoftRefusal::CenterlineTie { .. }) => "loft_centerline_tie",
             Self::Refused(LoftRefusal::CenterlineOrder) => "loft_centerline_order",
+            Self::Refused(LoftRefusal::CapOpen) => "loft_cap_open",
+            Self::Refused(LoftRefusal::CapOffPlane { .. }) => "loft_cap_off_plane",
+            Self::Refused(LoftRefusal::CapFlat) => "loft_cap_flat",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Exhausted(_) => "exhausted",
@@ -857,6 +871,17 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::CenterlineOrder) => f.write_str(
                 "the centerline does not run on from one section to the next: it has to meet the sections' planes in their order"
+            ),
+            Self::Refused(LoftRefusal::CapOpen) => f.write_str(
+                "a capped loft needs closed sections, and a last section that is not the first"
+            ),
+            Self::Refused(LoftRefusal::CapOffPlane { end }) => write!(
+                f,
+                "the {} section of a capped loft must lie in a plane to be capped",
+                end.name()
+            ),
+            Self::Refused(LoftRefusal::CapFlat) => f.write_str(
+                "the sections all lie in one plane: a capped loft needs depth"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
