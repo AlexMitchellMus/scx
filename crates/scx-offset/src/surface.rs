@@ -8,7 +8,7 @@
 //! | cone | the closed form, the face's radii checked against the new apex; re-placed at the face's wide end where the kind cannot hold `v = 0` | [`Route::Closed`] |
 //! | a circular round of constant size, or a chord across a wedge, on analytic supports, rigidly placed | the round of the offset supports, its net built again (80 `OF1`) | [`Route::Identity`] |
 //! | NURBS, every other procedural surface and every other blend; a torus whose offset is a spindle | [`Definition::Offset`](scx_surface::Definition::Offset) over the face's box (77 `PK2`) | [`Route::Defined`] |
-//! | a procedural revolution (by kind, [`Surface::offset`]'s own route); a NURBS net read as a revolution where the definition finds no normal at a pole | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
+//! | a procedural revolution (by kind, [`Surface::offset`]'s own route); a NURBS net read as a revolution over a box reaching its pole, decided before any fit | the revolution of the offset meridian, fitted within the aim (74 `CO22`) | [`Route::Revolved`] |
 //!
 //! The extension flags of the pin's offset surface (`offset_extension_as_itself`,
 //! `offset_extension_from_base`) have one fixed path each, and here they hold by construction:
@@ -444,19 +444,20 @@ fn defined(
     let over = over
         .and_then(|b| clamped(b, &surface.domain()))
         .ok_or(OffsetSurfaceError::NoBox)?;
-    // At a pole the surface has no normal of its own, and where rounding leaves it one it is
-    // noise: a net over its pole is asked as a revolution before any fit.
-    let pole = reaches_a_pole(surface, over);
-    if pole && let Some(made) = revolved(surface, d, aim, budget, stop)? {
+    // The route is decided before any fit, never retried. At a pole the surface has no normal
+    // of its own, and where rounding leaves it one it is noise: a net over its pole that is
+    // read as a revolution takes the revolution of its offset meridian. Every other net takes
+    // the definition, and where that finds no normal (a pole of a net that is no revolution)
+    // it is refused by name.
+    if reaches_a_pole(surface, over)
+        && let Some(made) = revolved(surface, d, aim, budget, stop)?
+    {
         return Ok(made);
     }
-    match surface.offset(d, over, aim, budget, stop) {
-        Ok((made, map)) => Ok(SurfaceOffset::new(made, map, Route::Defined)),
-        Err(e @ OffsetError::Definition(ProceduralError::NoNormal { .. })) if !pole => {
-            revolved(surface, d, aim, budget, stop)?.ok_or_else(|| from_surface(e, d.mm()))
-        }
-        Err(e) => Err(from_surface(e, d.mm())),
-    }
+    let (made, map) = surface
+        .offset(d, over, aim, budget, stop)
+        .map_err(|e| from_surface(e, d.mm()))?;
+    Ok(SurfaceOffset::new(made, map, Route::Defined))
 }
 
 /// Whether `over` reaches a side of a net that is one point.

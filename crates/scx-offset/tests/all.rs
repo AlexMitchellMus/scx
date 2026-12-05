@@ -10,6 +10,7 @@ mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
 mod holed_plate;
+mod nurbs_revolution_route;
 mod offset_apex;
 mod offset_blends;
 mod offset_chamfer_corners;

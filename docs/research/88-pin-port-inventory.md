@@ -35252,3 +35252,15 @@ The last arm of the pin's `fillet_cliff_overflow::continued_surface` continues a
 - Ledger: `continued_surface` stays partial; its note names the cone arm's recognition, the fold refusal and the region left.
 
 sampled: none. solidcore bugs: none.
+
+## offset-finish2 port slice 3 as built (12-05): a NURBS net's offset route decided before any fit
+
+**Was.** `surface::defined` asked the definition (`Surface::offset`) of every NURBS net clear of its poles, and where that refused `NoNormal` it tried the net again as a revolution (`offset_revolved`): a catch-and-retry on a refusal.
+
+**Built.** The route is decided before any fit. Over a box reaching a collapsed side (a pole), a net read as a revolution (`offset_revolved`: rows circular arcs about one axis, columns scaled copies of one row, within `RECOGNISED`) takes the revolution of its offset meridian (`Route::Revolved`). Every other net takes the definition (`Route::Defined`), and a missing normal is refused by name, with no retry. A procedural revolution keeps its route by kind (`Surface::offsets_as_revolution`, io5 slice 2).
+
+**Cases that change.** Only a recognised revolution net clear of its poles whose definition finds no normal there: before, the revolved retry; now, `OffsetSurfaceError::Surface(Definition(NoNormal))`. The scx-offset suite (472) has no such case and passes unchanged. Taking the revolution route for every recognised net, at a pole or not, was tried and left: it changes six tests' routes and results (sheet edges of a revolved net are not read, `thicken_spline`'s tube, the stand-in net bound and three `Route::Defined` expectations), which needs the sheets and thicken readers to take revolved nets first.
+
+**Tests** (`tests/nurbs_revolution_route.rs`): a NURBS ball band clear of its poles takes the definition, onto the ball of `r + d`; the ball over a pole takes the revolution route, onto the ball of `r + d`; a net that is no revolution (one control point moved off its circle) is refused at its pole. None removed.
+
+sampled: none. solidcore bugs: none.
