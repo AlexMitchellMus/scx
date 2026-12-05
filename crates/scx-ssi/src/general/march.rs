@@ -822,8 +822,6 @@ fn through_in(
     let b = match m.branch(run, 0, false) {
         Ok(Some(b)) => b,
         Err(e @ (SsiError::Stopped | SsiError::Budget(_))) => return Err(e),
-        // retry: PF1216. A refusal of the proof is swallowed here, and the field path falls
-        // back to its dense cubic (`field::proved`); the pin has no such fallback.
         Ok(None) | Err(_) => return Ok(None),
     };
     // The march orients a branch as the points are oriented; where it turned an open one
@@ -1203,9 +1201,13 @@ impl March<'_, '_> {
                 x0,
                 n: Vec3::from(d),
             };
-            // Solved to the share of the coincidence it is measured against, so the
-            // corrector's own stop does not read as the arc's error.
-            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol) else {
+            // Placed on its plane to the share of the coincidence it is measured against, so
+            // the corrector's own stop does not read as the arc's error, and onto both
+            // surfaces to rounding, as the traced points the march keeps are: a vertex cut in
+            // here is the curve's own point, and a curve on a plane stays on it to rounding
+            // (one solved only to the share stood off it by up to 4e-11, past the exact pcurve
+            // test, and its edge's gap search then ran out of work, pf87 edge 12).
+            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, 0.0) else {
                 return Ok(Some(Vec::new()));
             };
             off = off.max((st.p - x0).length());
@@ -1363,11 +1365,13 @@ impl March<'_, '_> {
 
     /// Newton from `uv` on the system with `fix` (module docs).
     fn correct(&self, uv: [Point2; 2], fix: Fix) -> Corr {
-        self.correct_to(uv, fix, self.tol)
+        self.correct_to(uv, fix, self.tol, self.tol)
     }
 
-    /// [`Self::correct`] to the coincidence `tol` in place of the march's.
-    fn correct_to(&self, mut uv: [Point2; 2], fix: Fix, tol: f64) -> Corr {
+    /// [`Self::correct`] with the fix met to the coincidence `fix_tol` and the surfaces'
+    /// gap closed to `gap_tol` (never below the rounding of the points' size) in place of the
+    /// march's.
+    fn correct_to(&self, mut uv: [Point2; 2], fix: Fix, fix_tol: f64, gap_tol: f64) -> Corr {
         if let Fix::Edge { k, axis, at } = fix {
             set_coord(&mut uv, k, axis, at);
         }
@@ -1386,7 +1390,7 @@ impl March<'_, '_> {
                 (Some(a), Some(b)) => a.cross(b).length(),
                 _ => return Corr::Failed,
             };
-            let gtol = (0.25 * tol * sin).max(floor);
+            let gtol = (0.25 * gap_tol * sin).max(floor);
             let (res4, row4) = match fix {
                 Fix::Plane { x0, n } => (
                     (st.p - x0).dot(n),
@@ -1406,7 +1410,7 @@ impl March<'_, '_> {
                 }
             };
             let fix_ok = match fix {
-                Fix::Plane { .. } => res4.abs() <= 0.25 * tol,
+                Fix::Plane { .. } => res4.abs() <= 0.25 * fix_tol,
                 Fix::Edge { .. } => true,
             };
             if st.gap <= gtol && fix_ok {
