@@ -52,6 +52,7 @@
 
 mod along;
 mod bridges;
+mod ends;
 pub(crate) mod rail;
 mod walls;
 
@@ -843,7 +844,7 @@ pub fn sweep(
         None => frame,
     };
     if *frame == PathFrame::Shaped(Shape::PLAIN) {
-        return walls::build(profile, plane, path, *doc);
+        return ends::plain(profile, plane, path, cx);
     }
     if profile.resolution() != doc.resolution() {
         return Err(MakeError::Refused(Refusal::Resolution {

@@ -1,0 +1,213 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's ring removal beside a seam a file wrote as a spline (`SeamIso`, `missing_arc`
+//! and `extend_line_seam` in `blend/fillet_removal/ring.rs`): the post of radius 4 to `z = 6`
+//! under the cap of the ball of radius 5 about `(0, 0, 3)`, the rim between them rounded 1,
+//! with the cap's seam meridian (from the round's rail up to the pole) given as a NURBS curve.
+//! The round deleted runs that seam on down to the sharp rim as the sphere's meridian and
+//! gives the post and cap back, `96 pi + 52 pi / 3`.
+//!
+//! - **Exact spline**: the seam's own rational NURBS form.
+//! - **Fitted spline**: a cubic through points of the meridian, as an exporter writes it;
+//!   its end piece run on leaves the sphere, so only the meridian reaches the rim.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_local::delete_faces;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, hypot, sin};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn solid(b: &Brep) {
+    let class = with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}
+
+/// The post and cap, the cap's frame turned `turn` about the axis, the rim rounded 1.
+fn domed_post(turn: f64) -> Brep {
+    let doc = Document::default();
+    let at = Frame::new(
+        Point3::new(0.0, 0.0, 3.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(cos(turn), sin(turn), 0.0),
+    )
+    .unwrap();
+    let ball = made::sphere(&at, mm(5.0), &doc).unwrap().body;
+    let clip = made::block(
+        &Frame::new(
+            Point3::new(-6.0, -6.0, 6.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [mm(12.0), mm(12.0), mm(3.0)],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let cap = with_cx(|cx| boolean(&ball, &clip, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    let post = made::cylinder(&Frame::WORLD, mm(4.0), mm(6.0), &doc)
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&cap, &post, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let rims: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let q = curve.point(interval.mid());
+            (q.z - 6.0).abs() < 1e-9 && (hypot(q.x, q.y) - 4.0).abs() < 1e-9
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges: rims,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body
+}
+
+/// The sphere's seam: the edge whose two fins are both on the sphere's face.
+fn seam(b: &Brep) -> (EdgeId, FaceId) {
+    let dome = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let e = b
+        .edges()
+        .find(|e| {
+            matches!(e.shape(), EdgeShape::Curve { .. })
+                && e.fins().len() == 2
+                && e.fins().all(|f| f.face == dome)
+        })
+        .unwrap()
+        .id();
+    (e, dome)
+}
+
+/// `b` with edge `e` on `curve` over `interval`, its faces' pcurves written anew.
+fn respelled(b: &Brep, e: EdgeId, curve: Curve, interval: scx_num::extent1d::Extent1d) -> Brep {
+    let mut draft = b.edit();
+    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve { curve, interval };
+    // The seam's spline has no exact pcurve on the sphere: its faces' pcurves are fitted,
+    // as a file's spline seam is read.
+    let doc = Document::default();
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        if draft.write_pcurves(f, &doc).is_ok() {
+            continue;
+        }
+        let face = draft.face(f).unwrap();
+        let surface = face.surface().clone();
+        let loops: Vec<Vec<_>> = face
+            .record()
+            .loops
+            .iter()
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let (written, _) = draft
+            .fitted_loops(
+                &surface,
+                &loops,
+                &[],
+                &doc,
+                &mut Budget::new(1 << 24),
+                &Stop::new(),
+            )
+            .unwrap();
+        draft
+            .edit_face(f, |rec| {
+                for (l, w) in rec.loops.iter_mut().zip(written) {
+                    for (u, w) in l.uses.iter_mut().zip(w.uses) {
+                        u.geom = w.geom;
+                        u.bound = w.bound;
+                    }
+                }
+            })
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+fn exact_spline(b: &Brep) -> Brep {
+    let (e, _) = seam(b);
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!()
+    };
+    let form = curve.nurbs_form(*interval).unwrap();
+    let ivl = form.curve.domain();
+    respelled(b, e, Curve::Nurbs(form.curve), ivl)
+}
+
+fn tori(b: &Brep) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+const DOMED_POST: f64 = PI * 16.0 * 6.0 + PI * 4.0 * (15.0 - 2.0) / 3.0;
+
+#[test]
+fn a_ring_round_beside_an_exact_spline_seam_comes_off() {
+    for turn in [0.0, 1.5] {
+        let b = exact_spline(&domed_post(turn));
+        let (e, _) = seam(&b);
+        assert!(matches!(
+            b.edge(e).unwrap().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(_),
+                ..
+            }
+        ));
+        let done = with_cx(|cx| delete_faces(&b, &tori(&b), cx))
+            .unwrap_or_else(|err| panic!("turn {turn}: {err:?}"));
+        solid(&done.body);
+        let v = vol(&done.body);
+        assert!(
+            (v - DOMED_POST).abs() <= 1e-9 * DOMED_POST,
+            "turn {turn}: {v}"
+        );
+    }
+}
