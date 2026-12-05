@@ -29850,13 +29850,56 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - At r 2.5 and 3, with `(a, b)` of `(1, 2)` and `(2, 1)`, the refusal is `PastSideEdge` with fit `min(a, b)` = 1. Before this slice the `(2, 1)` order named 2.
 - At r 1.5 the round builds Solid, and its volume is the straight round's closed form, `20 (1 - pi/4) r^2` removed.
 
-**The pin on the same bodies.** It builds all six (no refusal), and at r 1.5 its volumes exceed the unrounded block (7960): 7980.685835 for `(1, 2)` and 7970.342917 for `(2, 1)`. A convex round only removes material, so those builds are wrong (`bug:round-end-past-step-gains-volume`). At r 2.5 and 3 it builds 7946.35 / 7922.74 and 7953.17 / 7941.37, which were not checked for validity. scx refuses there (the rails run past the step's edges onto the faces beyond). This is a result gap where the pin is not a usable truth, so the test asserts scx's closed form and refusal.
+**The pin on the same bodies.** It builds all six (no refusal), and at r 1.5 its volumes exceed the unrounded block (7960): 7980.685835 for `(1, 2)` and 7970.342917 for `(2, 1)`. A convex round only removes material, so those builds are wrong (`bug:round-end-past-step-gains-volume`). At r 2.5 and 3 it builds 7946.35 / 7922.74 and 7953.17 / 7941.37; each is above the bound `7960 - 20 (1 - pi/4) r^2` any round of the edge meets (PF1127: 13.2 and 1.4 over for `(1, 2)`, 20.0 over for `(2, 1)`), though the pin's check passes them, so the refusal stays. scx refuses there (the rails run past the step's edges onto the faces beyond). This is a result gap where the pin is not a usable truth, so the test asserts scx's closed form and refusal.
 
 **Cost.** None on the corpus: `end_fit` runs only on the refusal path, and one more `past_side_fit` (one foot and one section) runs only when both rails run out.
 
 **Mapping.**
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
+
+## blend-corner-ends port slice 5 as built (2026-12-05): cap spokes on cone and torus side faces
+
+**Before.** A smooth End's cap spoke had closed forms on a plane, a cylinder (row `PF973`) and a sphere (row `PF974`). On any other curved side face it was the chord from the rail's end to the vertex, which `spokes_hold` refuses because the chord is off the face, so the End was `Unsupported` (row `BL10`).
+
+**The pin.** `calc_end_cap_edges` cuts every side face by the cap's plane (`srf_srf_intersection` between the rail's end and the vertex). `cap_edge_heading` picks the piece that leaves the vertex into the face, the face's normal across the plane's.
+
+**Built.** `corner::section_spoke`, the fallback of `spoke_curve` for a support that is not a plane, cylinder or sphere:
+- It takes the plane's section of the support over a box about both ends: `scx_ssi::analytic::section_by_plane` where it has a closed form (a cone's conic, a torus's meridian or parallel circles).
+- Otherwise it takes the general intersector's branch, kept only when certified to the approximation tolerance on both surfaces, as `geom`'s rib cut keeps its traced pieces.
+- The piece must run through both ends. On a closed curve it takes the short arc, the one that leaves the vertex into the face. The span runs from the rail's end to the vertex, reversed where needed.
+- A piece that is a line is left to the chord, so the existing cylinder and cone rulings are unchanged.
+- The spoke's pcurve on the cone or torus is `pcurve_of`'s chart form.
+
+`spoke_curve` now takes the resolution.
+
+**What is still refused.**
+- A next edge that lies along the cap's plane at the vertex: `cap_by`'s `lean` is zero there, and it refuses.
+  - That is the case wherever the support's edge at the vertex is a round's smooth edge across the End, such as a torus round's edge on its wall or on the top.
+  - The pin builds it. The spoke then leaves the vertex tangent to that edge, so the face has a zero-angle corner there.
+  - On the arc-walled block below, the pin builds both ends at `c = 0`: rounding the front arc at r 1 gives 1756.046429831 and r 0.5 gives 1756.835573258, both valid, from 1757.092545997.
+- A round whose own surface has no extent, such as a round of the front plane's spiric edge on the torus at `c > 0`: its End now routes to the cap, but the rib's square cut refuses `RibNeedsGeneral`.
+- A NURBS side face: the traced spoke has no closed-form pcurve there.
+
+**Tests.**
+- `corner.rs` `spokes`:
+  - `a_plane_through_a_torus_s_axis_gives_the_tube_s_arc`: a Circle, held, where the chord is not.
+  - `a_plane_off_a_torus_s_axis_gives_the_traced_spiric_piece`: the plane `x = 8` gives a certified NURBS branch.
+  - `a_slanted_plane_gives_the_cone_s_ellipse_arc`.
+  - Each checks the ends, the hold on the support, and 17 points on the plane.
+- `run_out.rs` `a_smooth_end_beside_a_torus_routes_to_its_cap`: a block with an arc wall of radius 10 about `(10, -c)`, its top edge rounded 3, then the round's front edge rounded 1.
+  - At `c = 1` and `3` the top End routes `Built(AtSmooth)`; it was `BL10` before.
+  - The wall End (lean zero) stays `BL10`, and at `c = 0` both ends do.
+
+**Cost.** None on the corpus (case-cost below): the section runs only on a side face of another kind, which no corpus case has.
+
+**PF1127.** On the slice 4 notched blocks at r 2.5 and 3, the pin builds where scx refuses `PastSideEdge`. Every round of that edge removes at least `20 (1 - pi/4) r^2` from the block's 7960, since its section lies inside the block over the whole 20.
+- The pin's bodies are all above that bound, by 13.2 and 1.4 for `(1, 2)` and by 20.0 at both radii for `(2, 1)`. Its own check passes them.
+- So they are wrong, like those at r 1.5. They are added to `bug:round-end-past-step-gains-volume`, and the refusal stays.
+
+**Mapping.**
+- `solidcore::blend::blend_corner::end::calc_end_cap_edges -> scx_blend::corner::cap_by + spoke_curve + section_spoke; insert::add_cap (partial: NURBS side face, lean zero)`
+- `solidcore::blend::blend_corner::end::cap_edge_heading -> scx_blend::corner::spoke_curve + section_spoke (ported)`
 
 ## blend-corner-ends port slice 2 as built (2026-12-05): a rail stopped on a real edge past its side edge (PF1095)
 

@@ -6016,7 +6016,7 @@ impl Insert<'_> {
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<(Curve, Extent1d), InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
-            .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at))
+            .and_then(|f| corner::spoke_curve(&cap.plane, cap.point, s.kind, f, at, self.res))
             .ok_or(InsertError::Rib { vertex: cap.vertex })
     }
 
