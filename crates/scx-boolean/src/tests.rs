@@ -22,9 +22,10 @@ use scx_testkit::bodies::made::block;
 use crate::boolean::{Interference, interfere};
 use crate::contact::On;
 use crate::geom::{Operands, Side};
-use crate::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
+use crate::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 
 mod apart;
+mod chains;
 mod cleanup;
 mod contacts;
 mod face_face;
@@ -320,27 +321,22 @@ fn an_operand_of_another_document_is_refused() {
 }
 
 #[test]
-fn two_vertices_joined_only_through_a_chain_are_unsupported() {
+fn a_chain_whose_split_cuts_one_vertex_twice_is_refused() {
     // a's vertical edge at x = y = 1 is 1.5 resolutions long; b's corner sits halfway up,
     // within coincidence of both ends, which are not within coincidence of each other.
+    // Split at a's two vertices (PT62), both points would hold b's corner: a sliver.
     let doc = Document::default();
     let r = doc.resolution().zone().mm();
     let a = cuboid([0.0; 3], [1.0, 1.0, 1.5 * r], doc);
     let b = cuboid([1.0, 1.0, 0.75 * r], [2.0, 2.0, 1.0], doc);
     let e = run(&a, &b).unwrap_err();
-    let BooleanError::Unsupported(BooleanUnsupported::Chain {
+    let BooleanError::Refused(BooleanRefusal::ChainCutTwice {
         operand,
-        vertices: [v, w],
+        at: scx_brep::Entity::Vertex(v),
     }) = e
     else {
         panic!("{e:?}");
     };
-    assert_eq!(operand, Operand::from_raw(0));
-    assert!(v < w);
-    let d = a
-        .vertex(v)
-        .unwrap()
-        .point()
-        .distance(a.vertex(w).unwrap().point());
-    assert!(d > r && d < 2.0 * r);
+    assert_eq!(operand, Operand::from_raw(1));
+    assert_eq!(b.vertex(v).unwrap().point(), pt([1.0, 1.0, 0.75 * r]));
 }

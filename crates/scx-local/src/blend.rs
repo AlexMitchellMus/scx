@@ -536,7 +536,9 @@ impl Reader<'_, '_, '_> {
                 continue;
             };
             let across = self.body.face(g).ok_or_else(|| absent(g.into()))?.surface();
-            if !is_rail(&surface, curve, self.zone) || same_surface(&surface, across, self.zone) {
+            if !is_rail(&surface, curve, self.zone)
+                || self.one_surface([(&surface, f), (across, g)])
+            {
                 transverse.push((e, g));
                 continue;
             }
@@ -599,7 +601,7 @@ impl Reader<'_, '_, '_> {
                 .map(|r| (r.0, r.1))
                 .collect()
         };
-        let definition = self.certify(&surface, [&side(true), &side(false)]);
+        let definition = self.certify(f, &surface, [&side(true), &side(false)]);
         let how = if definition.is_some() {
             Identified::Certified
         } else {
@@ -623,7 +625,12 @@ impl Reader<'_, '_, '_> {
     /// certificate when [`Blend::exact`] decides it is exactly this face's surface; else
     /// none (a support `BL4` has no class for, a split support), and the round stays
     /// [`Identified::ByPredicate`].
-    fn certify(&self, surface: &Surface, sides: [&[(EdgeId, FaceId)]; 2]) -> Option<Blend> {
+    fn certify(
+        &self,
+        f: FaceId,
+        surface: &Surface,
+        sides: [&[(EdgeId, FaceId)]; 2],
+    ) -> Option<Blend> {
         let (spine, radius) = match surface {
             Surface::Cylinder(c) => (
                 Curve::Line(Line::new(c.frame().origin(), c.frame().z().as_vec()).ok()?),
@@ -688,7 +695,33 @@ impl Reader<'_, '_, '_> {
         let [s0, s1]: [Support; 2] = supports.try_into().ok()?;
         let blend = Blend::new([s0, s1], spine, Size::Constant(radius), Section::Circle).ok()?;
         let exact = blend.exact()?;
-        same_surface(&exact.surface(), surface, self.zone).then_some(blend)
+        self.one_surface([(&exact.surface(), f), (surface, f)])
+            .then_some(blend)
+    }
+
+    /// Whether the two surfaces, each read over its face, are one cylinder, torus or sphere
+    /// (a surface split into faces, as a round hole's wall is): [`scx_surface::same_surface`]
+    /// over the faces' boxes at the body's resolution. Cones are never taken as one here.
+    /// Without a box only the same record is the same surface.
+    fn one_surface(&self, [(a, f), (b, g)]: [(&Surface, FaceId); 2]) -> bool {
+        if !matches!(
+            (a, b),
+            (Surface::Cylinder(_), Surface::Cylinder(_))
+                | (Surface::Torus(_), Surface::Torus(_))
+                | (Surface::Sphere(_), Surface::Sphere(_))
+        ) {
+            return false;
+        }
+        let bbox = |h: FaceId| self.body.face(h).and_then(scx_brep::Face::bounding_box);
+        let over = if f == g {
+            bbox(f)
+        } else {
+            bbox(f).zip(bbox(g)).map(|(x, y)| x.union(y))
+        };
+        over.map_or_else(
+            || a == b,
+            |o| scx_surface::same_surface(a, b, &o, self.body.resolution()),
+        )
     }
 
     /// The face read by its stored blend `b` ([`stored`]).
@@ -897,36 +930,6 @@ pub(crate) fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>
     match stored(body, f, b) {
         Local::Round(r) => Some(r.supports),
         _ => None,
-    }
-}
-
-/// Whether `a` and `b` are one cylinder, torus or sphere to within `zone` (a surface split
-/// into faces, as a round hole's wall is). Cones are never taken as one here.
-fn same_surface(a: &Surface, b: &Surface, zone: f64) -> bool {
-    let coaxial = |fa: &Frame, fb: &Frame, reach: f64| {
-        let z = fa.z().as_vec();
-        let off = fb.origin() - fa.origin();
-        fa.z().as_vec().cross(fb.z().as_vec()).length() * reach.max(1.0) <= zone
-            && (off - z * off.dot(z)).length() <= zone
-    };
-    let near = |x: f64, y: f64| (x - y).abs() <= zone;
-    match (a, b) {
-        (Surface::Cylinder(x), Surface::Cylinder(y)) => {
-            let r = x.radius().mm();
-            near(r, y.radius().mm()) && coaxial(x.frame(), y.frame(), r)
-        }
-        (Surface::Torus(x), Surface::Torus(y)) => {
-            let r = x.major().mm() + x.minor().mm();
-            near(x.major().mm(), y.major().mm())
-                && near(x.minor().mm(), y.minor().mm())
-                && coaxial(x.frame(), y.frame(), r)
-                && (y.frame().origin() - x.frame().origin()).length() <= zone
-        }
-        (Surface::Sphere(x), Surface::Sphere(y)) => {
-            near(x.radius().mm(), y.radius().mm())
-                && (y.frame().origin() - x.frame().origin()).length() <= zone
-        }
-        _ => false,
     }
 }
 

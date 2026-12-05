@@ -887,7 +887,10 @@ fn a_section_across_the_axis_is_refused() {
     ];
     for (section, pitch, turns) in cases {
         for walls in [Walls::Pieces, Walls::Joined] {
-            let got = refusal(std::slice::from_ref(&section), &motion(pitch, turns, &[], walls));
+            let got = refusal(
+                std::slice::from_ref(&section),
+                &motion(pitch, turns, &[], walls),
+            );
             assert!(
                 matches!(got, ScrewFault::Axis { .. }),
                 "pitch {pitch}, {turns} turns, {walls:?}: {got:?}"

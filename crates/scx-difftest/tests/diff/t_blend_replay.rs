@@ -3311,6 +3311,41 @@ fn lobed_discs(cs: &mut Vec<Case>) {
     case(cs, format!("{f}#bulge48.13"), || round_lobe(48.13, None));
 }
 
+/// The pin's other asserts on the lobed disc (#23675): the round adds one face where its rail
+/// crosses the dipping spline's edge (bulge 47), three where it is capped past each vertex
+/// (49) or at the smooth vertex (50); in the band where the cap would have no thickness
+/// (48.13) it is refused as too large, naming a radius just below the round's.
+#[test]
+fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
+    let r = 0.5;
+    let theta_mid = 15.0_f64.to_radians();
+    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+    for (bulge, crosses, added) in [(47.0, true, 1), (49.0, false, 3), (50.0, false, 3)] {
+        let b = lobed_disc(10.0, bulge).ok().unwrap();
+        let e = edge_at(&b, at).ok().unwrap();
+        if bulge < 50.0 {
+            assert_eq!(run_on_past_vertex(bulge, r).1, crosses, "bulge {bulge}");
+        }
+        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+            .ok()
+            .unwrap();
+        assert_eq!(
+            got.faces().len(),
+            b.faces().len() + added,
+            "bulge {bulge}: the round and its caps"
+        );
+    }
+    let b = lobed_disc(10.0, 48.13).ok().unwrap();
+    let e = edge_at(&b, at).ok().unwrap();
+    match blend_body(&b, &[round(&[e], r)], &BlendOptions::default()) {
+        Err(Ok(InsertError::TooLarge { fits, .. })) => {
+            assert!(fits < r && fits > r - 0.01, "fit {fits}");
+        }
+        Err(Ok(e)) => panic!("{e:?}"),
+        _ => panic!("bulge 48.13 built"),
+    }
+}
+
 /// The pin's `window_plate`: a 240 x 10 x 160 plate with a window through it, its outline two
 /// clamped uniform cubic B-splines in (x, z) whose joins at `x = 0` turn by `atan(d / 25)`
 /// (tangent at `d = 0`). The window's spans as cubic Beziers. With `one`, each half is one

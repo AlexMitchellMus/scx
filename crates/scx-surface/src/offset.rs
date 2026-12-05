@@ -42,7 +42,13 @@
 //!   torus ([`Torus::horn`]); more is a spindle torus, which is no kind here
 //!   ([`OffsetError::Spindle`], Unsupported, as [`SurfaceError::SelfIntersecting`] is).
 //!
-//! **Every other kind** (NURBS, procedural) has no closed form: [`Surface::offset`] makes its
+//! **A procedural revolution** offsets to the revolution of its offset meridian
+//! ([`offset_revolved`], research 74 §104 `CO22`): the normal of a revolution lies in its
+//! meridian plane, so the offset of `rot(u) g(v)` is exactly `rot(u) h(v)` with `h` the
+//! meridian `g` moved `d` along its own normal in that plane. One curve is fitted, not a net;
+//! the result is again a procedural revolution, on the same uv, whole whatever `over` is.
+//!
+//! **Every other kind** (NURBS, other procedural) has no closed form: [`Surface::offset`] makes its
 //! offset the procedural [`Definition::Offset`] (research 77 `PK2`, 80 `OF2`) in the same uv,
 //! its net fitted within an aim over a box the caller names, after the fold check over that
 //! box. An offset of such an offset folds into one offset of the base by the sum where the
@@ -64,7 +70,10 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 
 use crate::UvMap;
-use crate::procedural::{Definition, Fold, Offset, OffsetProof, Procedural, ProceduralError};
+use crate::procedural::{
+    Definition, Fold, Offset, OffsetProof, Procedural, ProceduralError, Revolution, RevolvedError,
+    revolution_offset,
+};
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 /// What collapsed.
@@ -122,6 +131,10 @@ pub enum OffsetError {
     /// ([`Offset::new`]): a fold over the box, the fit's refusals, the budget or the stop. A
     /// context frame: the cause through [`std::error::Error::source`].
     Definition(ProceduralError),
+    /// A procedural revolution's offset meridian could not be made ([`offset_revolved`]): a
+    /// fold, a parallel through the axis, a generator it does not read, the fit, the budget
+    /// or the stop. A context frame: the cause through [`std::error::Error::source`].
+    Revolved(RevolvedError),
 }
 
 impl OffsetError {
@@ -134,6 +147,7 @@ impl OffsetError {
             Self::NotFinite { .. } | Self::Collapses { .. } | Self::Overflow => ErrorKind::Refused,
             Self::Spindle { .. } => ErrorKind::Unsupported,
             Self::Definition(e) => e.kind(),
+            Self::Revolved(e) => e.kind(),
         }
     }
 
@@ -146,6 +160,7 @@ impl OffsetError {
             Self::Spindle { .. } => "offset_spindle_torus",
             Self::Overflow => "offset_overflow",
             Self::Definition(_) => "offset_definition",
+            Self::Revolved(_) => "offset_revolved",
         }
     }
 }
@@ -165,6 +180,7 @@ impl fmt::Display for OffsetError {
             ),
             Self::Overflow => f.write_str("an offset size overflowed"),
             Self::Definition(_) => f.write_str("the offset's definition could not be made"),
+            Self::Revolved(_) => f.write_str("the revolution's offset meridian could not be made"),
         }
     }
 }
@@ -173,6 +189,7 @@ impl std::error::Error for OffsetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Definition(e) => Some(e),
+            Self::Revolved(e) => Some(e),
             _ => None,
         }
     }
@@ -329,7 +346,9 @@ impl Surface {
     /// [`UvMap`] from the source's parameters to its own (module docs).
     ///
     /// A plane, cylinder, cone, sphere or torus offsets in closed form: O(1), no allocation,
-    /// and `over`, `aim`, the budget and the stop are not read. A NURBS or procedural
+    /// and `over`, `aim`, the budget and the stop are not read. A procedural revolution
+    /// offsets to the revolution of its offset meridian fitted within `aim`, over its whole
+    /// domain ([`offset_revolved`]; `over` is not read). Any other NURBS or procedural
     /// surface offsets to [`Definition::Offset`] (research 77 `PK2`) in the same uv, so the map
     /// is the identity: its net fitted within `aim` over `over`, a box of the source's uv,
     /// after the fold check over the same box. A distance of zero is the surface itself. An
@@ -343,7 +362,8 @@ impl Surface {
     /// [`Cylinder::offset`], [`Cone::offset`], [`Sphere::offset`], [`Torus::offset`]);
     /// [`OffsetError::Overflow`] where the summed distance does; and
     /// [`OffsetError::Definition`] with [`Offset::new`]'s refusal (a fold over the box, the
-    /// fit's refusals, a chain past its nesting limit, the budget and the stop).
+    /// fit's refusals, a chain past its nesting limit, the budget and the stop);
+    /// [`OffsetError::Revolved`] with a procedural revolution's refusal.
     pub fn offset(
         &self,
         d: Length,
@@ -358,9 +378,40 @@ impl Surface {
             Self::Cone(s) => s.offset(d).map(|(k, m)| (Self::Cone(k), m)),
             Self::Sphere(s) => s.offset(d).map(|(k, m)| (Self::Sphere(k), m)),
             Self::Torus(s) => s.offset(d).map(|(k, m)| (Self::Torus(k), m)),
-            Self::Nurbs(_) | Self::Procedural(_) => defined(self, d, over, aim, budget, stop),
+            Self::Procedural(p) => match p.definition() {
+                Definition::Revolution(r) => revolved(self, r, d, aim, budget, stop),
+                _ => defined(self, d, over, aim, budget, stop),
+            },
+            Self::Nurbs(_) => defined(self, d, over, aim, budget, stop),
         }
     }
+
+    /// Whether [`Surface::offset`] offsets this surface as a revolution: the revolution of its
+    /// offset meridian, not a fitted net. Decided by kind (a procedural revolution), so a
+    /// caller can name the route before asking.
+    #[must_use]
+    pub fn offsets_as_revolution(&self) -> bool {
+        matches!(self, Self::Procedural(p) if matches!(p.definition(), Definition::Revolution(_)))
+    }
+}
+
+/// [`Surface::offset`] of a procedural revolution: the revolution of its offset meridian
+/// ([`offset_revolved`]). Out of line for the same reason as [`defined`].
+#[inline(never)]
+fn revolved(
+    s: &Surface,
+    r: &Revolution,
+    d: Length,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Surface, UvMap), OffsetError> {
+    let dd = finite(d)?;
+    if dd == 0.0 {
+        return Ok((s.clone(), UvMap::IDENTITY));
+    }
+    let made = revolution_offset(r, dd, aim, budget, stop).map_err(OffsetError::Revolved)?;
+    Ok((made.surface, UvMap::IDENTITY))
 }
 
 /// [`Surface::offset`] of a NURBS or procedural surface: [`Definition::Offset`], folded. Kept
