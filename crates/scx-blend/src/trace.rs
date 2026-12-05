@@ -34,6 +34,7 @@ use crate::TraceError;
 use crate::angle;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
+use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
@@ -400,9 +401,19 @@ pub struct Trace {
     restarted: Vec<(EdgeId, f64)>,
     /// Whether the runs are traced on their centre conics ([`centre`]).
     centred: bool,
+    /// The proof owed where a read on the way took a refusal as the pin takes it
+    /// ([`crate::retried`]): a link of a closed chamfer chain kept its middle's wedge where its
+    /// narrowest station's search refused (`crate::wedge`, RD16).
+    retried: Option<Owed>,
 }
 
 impl Trace {
+    /// The proof owed for a refusal the trace's reads took as the pin takes it (the field's
+    /// docs); `None` where none was.
+    pub(crate) const fn retried(&self) -> Option<Owed> {
+        self.retried
+    }
+
     /// Row `PF22-e`: whether this trace, traced without neighbours, is what a trace across
     /// seams ([`trace_across_seams`]) traces: a neighbour is tried only where a link's
     /// station does not trace, and every link of this one traced at its middle. A plan
@@ -793,7 +804,8 @@ fn trace_links(
     let mut asked = Vec::with_capacity(n);
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-    let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+    let (measured, retried) = (unfolded.value, unfolded.retried);
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
     let size_of = |e: EdgeId| {
@@ -1001,6 +1013,7 @@ fn trace_links(
         runs,
         restarted,
         centred,
+        retried,
     })
 }
 
@@ -1240,7 +1253,7 @@ pub(crate) fn first_link_off(
     rims: &closed::Rims<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(EdgeId, FaceId)>, TraceError> {
+) -> Result<Retried<Option<(EdgeId, FaceId)>>, TraceError> {
     let first = FirstAsk {
         body,
         chain,
@@ -1251,16 +1264,24 @@ pub(crate) fn first_link_off(
         rims,
         stop,
     };
-    let Some(ask) = first.ask(budget)? else {
-        return Ok(None);
+    let Some(Retried {
+        value: ask,
+        retried,
+    }) = first.ask(budget)?
+    else {
+        return Ok(Retried::clean(None));
     };
     let (_, tv) = curve_of(body, ask.e)?;
     let none = |_: Option<f64>| -> Option<&Run> { None };
-    match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
-        Err(TraceError::StartsOutside { edge, face }) => Ok(Some((edge, face))),
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
-        Ok(_) | Err(_) => Ok(None),
-    }
+    let off = match started::<FirstStation, _>(&ask, chain.links().len(), tv, none, budget) {
+        Err(TraceError::StartsOutside { edge, face }) => Some((edge, face)),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Ok(_) | Err(_) => None,
+    };
+    Ok(Retried {
+        value: off,
+        retried,
+    })
 }
 
 /// The first link of a chain, asked as [`trace`] asks it from its first station.
@@ -1277,7 +1298,8 @@ struct FirstAsk<'a, 'b> {
 
 impl<'a, 'b> FirstAsk<'a, 'b> {
     /// The link's ask, measured as its chain is; `None` for a chain of no link.
-    fn ask(&self, budget: &mut Budget) -> Result<Option<LinkAsk<'a, 'b>>, TraceError> {
+    /// The link's ask, owing what its chain's wedge owes (`crate::wedge`, RD16).
+    fn ask(&self, budget: &mut Budget) -> Result<Option<Retried<LinkAsk<'a, 'b>>>, TraceError> {
         let Self {
             body,
             chain,
@@ -1290,8 +1312,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             return Ok(None);
         };
         let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
-        let measured = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
-        let Some(m) = measured.first().copied() else {
+        let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
+        let Some(m) = unfolded.value.first().copied() else {
             return Ok(None);
         };
         let (joins, beside) = link_context(body, chain, 0, *link)?;
@@ -1300,21 +1322,24 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
             .into_iter()
             .next()
             .unwrap_or_else(|| size.clone());
-        Ok(Some(LinkAsk {
-            body,
-            rims: self.rims,
-            e: link.edge(),
-            m,
-            joins,
-            beside,
-            size,
-            section,
-            tol: self.tolerance.mm(),
-            past: &[],
-            neighbours: self.neighbours,
-            centred: false,
-            to: [None; 2],
-            stop,
+        Ok(Some(Retried {
+            value: LinkAsk {
+                body,
+                rims: self.rims,
+                e: link.edge(),
+                m,
+                joins,
+                beside,
+                size,
+                section,
+                tol: self.tolerance.mm(),
+                past: &[],
+                neighbours: self.neighbours,
+                centred: false,
+                to: [None; 2],
+                stop,
+            },
+            retried: unfolded.retried,
         }))
     }
 }
@@ -1337,9 +1362,9 @@ pub(crate) fn contact(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Contact>, TraceError> {
+) -> Result<Retried<Option<Contact>>, TraceError> {
     let mut out = None;
-    contacts_at(
+    let retried = contacts_at(
         body,
         e,
         size,
@@ -1353,12 +1378,21 @@ pub(crate) fn contact(
             false
         },
     )?;
-    Ok(out)
+    Ok(Retried {
+        value: out,
+        retried,
+    })
 }
 
 /// [`contact`] at each station of `at` in turn (the edge's middle where `None`, else the
 /// edge parameter given), each handed to `each` until it answers `false`. The pin solves its
 /// ball's section along the edge the same way before its trace (`sides_wholly_off`).
+///
+/// A station whose ask or run is refused other than by the budget or the stop is handed on
+/// as none, as the pin's `ball_section_at` finding none returns `None` (RD11): the pin's own
+/// swallow, so the answer is [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) for the
+/// caller to note, as it is where the chain's wedge owes it (RD16); `None` where neither.
+/// A foot outside its face ([`TraceError::StartsOutside`]) is a decided none, owing nothing.
 ///
 /// # Errors
 ///
@@ -1374,14 +1408,14 @@ pub(crate) fn contacts_at(
     budget: &mut Budget,
     stop: &Stop,
     mut each: impl FnMut(Option<Contact>) -> bool,
-) -> Result<(), TraceError> {
+) -> Result<Option<Owed>, TraceError> {
     let Ok(chain) = Chain::new(body, &[e]) else {
         for _ in at {
             if !each(None) {
                 break;
             }
         }
-        return Ok(());
+        return Ok(None);
     };
     let rims = closed::Rims::new(body);
     let first = FirstAsk {
@@ -1394,10 +1428,14 @@ pub(crate) fn contacts_at(
         rims: &rims,
         stop,
     };
-    let ask = match first.ask(budget) {
-        Ok(ask) => ask,
+    // the pin's own swallow of a station it cannot solve (RD11)
+    let swallowed = Some(Owed::PinRetry);
+    let (ask, mut retried) = match first.ask(budget) {
+        Ok(Some(ask)) => (Some(ask.value), ask.retried),
+        // a foot outside its face is decided (no station there), not refused
+        Ok(None) | Err(TraceError::StartsOutside { .. }) => (None, None),
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-        Err(_) => None,
+        Err(_) => (None, swallowed),
     };
     for &t in at {
         let read = ask
@@ -1406,13 +1444,17 @@ pub(crate) fn contacts_at(
         let c = match read {
             Ok(c) => c,
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-            Err(_) => None,
+            Err(TraceError::StartsOutside { .. }) => None,
+            Err(_) => {
+                retried = swallowed;
+                None
+            }
         };
         if !each(c) {
             break;
         }
     }
-    Ok(())
+    Ok(retried)
 }
 
 /// The ball's first station on the surfaces of an edge's two faces ([`contact`]).
@@ -1907,11 +1949,9 @@ fn run<R: Reach>(
         let mut own = true;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
-        if rolled.get(k).copied().unwrap_or(false)
-            && let Some((net, _)) = crate::geom::exact_net(s)
-        {
+        if let Some((net, _)) = crate::geom::exact_net(s) {
             surface = net;
-            on_round = true;
+            on_round |= rolled.get(k).copied().unwrap_or(false);
             own = false;
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:

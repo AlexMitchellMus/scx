@@ -257,6 +257,21 @@ fn the_analytic_kinds_hold_their_closed_forms() {
     holds(at(&cyl, strip, -x), [PI - turn, PI], 0.03);
 }
 
+/// A cone's normal keeps its direction along `v` (its length grows with the radius): the
+/// interval over a whole wall is its one angle, within the fine angle, where the box over a
+/// tall piece once widened it by half a radian at every split.
+#[test]
+fn a_cone_wall_s_interval_is_its_one_angle() {
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let of = crate::Cone::new(Frame::WORLD, Length::from_mm(10.0), 0.4, sense).unwrap();
+        let cone = Surface::Cone(of);
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let n = of.normal(Point2::new(0.3, 5.0)).unwrap().as_vec();
+        let exact = fmath::acos(n.dot(z));
+        holds(at(&cone, uv(0.0, 0.0, 1.0, 10.0), z), [exact, exact], 0.05);
+    }
+}
+
 /// No interval for a direction of no length or not finite, or a box not finite; a budget
 /// that runs out is an error.
 #[test]

@@ -1275,15 +1275,9 @@ fn a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain() {
     passes_over_its_end_face(rounded(&b, &[line, back], 1.0), 0.5);
 }
 
-/// A smooth End beside a NURBS wall (the pin's `calc_end_cap_edges` on a NURBS side face):
-/// the block's right wall is the cubic from `(20, 0)` to `(10, 10)` that leaves square to the
-/// front and runs into the back line tangentially, extruded 10 high. Its top edge rounded 3
-/// ends on the front face at `(20, 0, 10)` and at the smooth vertex `(10, 10, 10)`, where it
-/// runs on into the back top line. There the cap's plane `x = 10` holds the wall's own
-/// upright edge, so the spoke on the NURBS wall is that edge's piece (the pin's
-/// `side_edge_in_cap`). The pin builds the same body (1757.308209476742, from 1785.618083164127).
-#[test]
-fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
+/// The block of [`a_smooth_end_beside_a_cubic_wall_matches_the_pin`]: the cubic wall from
+/// `(20, 0)` to `(10, 10)` extruded 10 high, and the ask rounding its top edge 3.
+fn cubic_wall_block() -> (Brep, [BlendAsk; 1]) {
     let k = 0.552_284_749_830_793_6 * 10.0;
     let segs = vec![
         Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
@@ -1313,6 +1307,20 @@ fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
         size: Size::Radius(mm(3.0)),
         section: Section::Circle,
     }];
+    (body, asks)
+}
+
+/// A smooth End beside a NURBS wall (the pin's `calc_end_cap_edges` on a NURBS side face):
+/// the block's right wall is the cubic from `(20, 0)` to `(10, 10)` that leaves square to the
+/// front and runs into the back line tangentially, extruded 10 high. Its top edge rounded 3
+/// ends on the front face at `(20, 0, 10)` and at the smooth vertex `(10, 10, 10)`, where it
+/// runs on into the back top line. There the cap's plane `x = 10` holds the wall's own
+/// upright edge, so the spoke on the NURBS wall is that edge's piece (the pin's
+/// `side_edge_in_cap`). The pin builds the same body (1757.308209476742, from 1785.618083164127).
+#[test]
+fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
+    let (body, asks) = cubic_wall_block();
+    let doc = Document::default();
     let pl = plan(
         &body,
         &asks,
@@ -1340,6 +1348,60 @@ fn a_smooth_end_beside_a_cubic_wall_matches_the_pin() {
     let pin = 1757.308209476742;
     let got = vol(&out);
     assert!((got - pin).abs() <= 1e-9 * pin, "{got} vs {pin}");
+}
+
+/// The front edge of [`a_smooth_end_beside_a_cubic_wall_matches_the_pin`]'s round, the arc
+/// where the round meets the front face (its middle at `(17 + 3 / sqrt 2, 0, 7 + 3 / sqrt 2)`),
+/// rounded 1 and 1/2 (row `PF1230`): the pin builds 1756.263867473248 and 1757.051483515603.
+/// The round's face is a procedural blend whose points are its net's, so its stations and
+/// leaves are read on the net, and its rail's crossing of the round's G1 seam onto the cubic
+/// wall (the round's rail edge, an iso line of the net) is read as that iso line where the
+/// seams are read. The plan settles; the End at `(17, 0, 10)`, where the arc runs on into the
+/// top front line, is still refused: its cap's spoke on the round is the plane `x = 17`'s
+/// section of the net, which the general intersector leaves unresolved (row `PF1230`, left).
+#[test]
+fn the_front_edge_of_a_round_beside_a_cubic_wall_plans_on_the_net() {
+    let (body, asks) = cubic_wall_block();
+    let once = run(&body, &asks).unwrap().done.body;
+    let h = 3.0 / 2.0_f64.sqrt();
+    let front = nearest_edge(&once, p(17.0 + h, 0.0, 7.0 + h));
+    let doc = Document::default();
+    for r in [1.0, 0.5] {
+        let ask = [BlendAsk {
+            edges: vec![front],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let (tol, stop) = (doc.resolution().approx(), Stop::new());
+        plan(&once, &ask, tol, &mut Budget::unlimited(), &stop)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        // across the seams the crossing is certified on the net's iso line: the ball would
+        // roll on along the wall's upright edge, which no ask names
+        let across =
+            scx_blend::plan_across_seams(&once, &ask, tol, &mut Budget::unlimited(), &stop);
+        assert!(
+            matches!(
+                across,
+                Err(scx_blend::PlanError::Trace {
+                    cause: scx_blend::TraceError::ContinuesTangentially { .. },
+                    ..
+                })
+            ),
+            "{r}: {across:?}"
+        );
+        let got = rounded(&once, &[front], r);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Corner {
+                    kind: CornerKind::End(EndKind::AtSmooth { .. }),
+                    ..
+                })
+            ),
+            "{r}: {:?}",
+            got.map(|b| vol(&b.done.body))
+        );
+    }
 }
 
 /// Two such bars under the one wall, asked together: the bar of

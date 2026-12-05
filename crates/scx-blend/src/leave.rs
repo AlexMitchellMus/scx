@@ -68,6 +68,7 @@ use crate::chain::{accuracy, curve_of};
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
+mod iso;
 mod patch;
 
 /// The most times the window is widened back towards the face.
@@ -306,6 +307,22 @@ pub(crate) struct Candidate<'a> {
     pub(crate) ends: [(VertexId, Point3); 2],
 }
 
+/// What a crossing's sign is read from along the rail: `g` at the rail's foot.
+#[derive(Clone, Copy)]
+enum Gauge<'f> {
+    /// An analytic face's implicit form, or a fence's ([`fence`]).
+    Form(&'f Implicit),
+    /// The support's own parameter `axis` (`0` for `u`, `1` for `v`) less `at`: the foot
+    /// crossing an iso line of a NURBS support that is the boundary edge's pcurve
+    /// ([`iso::iso`], row `PF1230`).
+    Iso {
+        /// The parameter, `0` or `1`.
+        axis: usize,
+        /// Its value along the line.
+        at: f64,
+    },
+}
+
 /// One candidate's certified crossing: its window, and the rail's point there with a bound
 /// on its distance to the exact foot at every `t` of the window ([`Leaver::reach`]).
 struct Root {
@@ -486,7 +503,7 @@ fn leave_fenced(
             owned.push((k, form));
         }
     }
-    let forms: Vec<(usize, &Implicit)> = owned.iter().map(|(k, f)| (*k, f)).collect();
+    let forms: Vec<(usize, Gauge<'_>)> = owned.iter().map(|(k, f)| (*k, Gauge::Form(f))).collect();
     if !forms.is_empty() {
         lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
     }
@@ -501,11 +518,17 @@ fn leave_fenced(
                 }
                 Ok(None) => {}
                 // a crossing the square system cannot prove (a smooth seam's double root):
-                // read across the edge's fence instead, where it has one ([`fence`])
+                // read across the edge's fence instead, where it has one ([`fence`]), or as
+                // the support's own iso line where the edge's pcurve is one ([`iso`])
                 Err(undecided @ TraceError::Undecided { .. }) => {
-                    let Some(form) = fence::fence(support.surface(), c, seams) else {
-                        return Err(undecided);
+                    let form = fence::fence(support.surface(), c, seams);
+                    let iso = match form {
+                        Some(_) => None,
+                        None => iso::iso(body, face_id, support.surface(), c),
                     };
+                    if form.is_none() && iso.is_none() {
+                        return Err(undecided);
+                    }
                     // only across a smooth seam, the double root the system cannot prove
                     let scale = lv.station(bracket[0], budget)?.offsets();
                     let scale = scale[0].abs().max(scale[1].abs());
@@ -514,10 +537,19 @@ fn leave_fenced(
                         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
                         _ => return Err(undecided),
                     }
+                    let gauge = match (&form, iso) {
+                        (Some(form), _) => Gauge::Form(form),
+                        (None, Some((axis, at))) if seams => Gauge::Iso { axis, at },
+                        // a curved support's smooth seam is read only where `seams` reads
+                        // them, as a cylinder's ruling and a torus's parallel are: this pass
+                        // finds no crossing there, as with an analytic face's double root
+                        (None, Some(_)) => continue,
+                        (None, None) => return Err(undecided),
+                    };
                     fenced.push(k);
                     match lv.by_forms(
                         &candidates,
-                        &[(k, &form)],
+                        &[(k, gauge)],
                         bracket,
                         end,
                         &mut best,
@@ -563,7 +595,7 @@ fn leave_fenced(
             fenced.push(k);
             match lv.by_forms(
                 &candidates,
-                &[(k, &form)],
+                &[(k, Gauge::Form(&form))],
                 bracket,
                 end,
                 &mut best,
@@ -760,7 +792,7 @@ impl Leaver<'_> {
     fn by_forms(
         &self,
         candidates: &[Candidate<'_>],
-        forms: &[(usize, &Implicit)],
+        forms: &[(usize, Gauge<'_>)],
         bracket: [f64; 2],
         end: usize,
         best: &mut Option<Best>,
@@ -828,15 +860,16 @@ impl Leaver<'_> {
     fn shallow(
         &self,
         candidates: &[Candidate<'_>],
-        forms: &[(usize, &Implicit)],
+        forms: &[(usize, Gauge<'_>)],
         s_in: &Station,
         s_out: &Station,
     ) -> f64 {
         let dt = (s_out.t() - s_in.t()).abs();
         let mut reach: f64 = 0.0;
-        for &(k, form) in forms {
+        for &(k, gauge) in forms {
+            let Gauge::Form(form) = gauge else { continue };
             let Some(c) = candidates.get(k) else { continue };
-            let (Some(g_in), Some(g_out)) = (self.value(form, s_in), self.value(form, s_out))
+            let (Some(g_in), Some(g_out)) = (self.value(gauge, s_in), self.value(gauge, s_out))
             else {
                 continue;
             };
@@ -986,8 +1019,16 @@ impl Leaver<'_> {
     /// `g = f_N` at the station's exact foot, enclosed and widened by `|grad f_N|` times the
     /// form's shift over the foot's box: the exact surface's side is decided where this
     /// interval's sign is.
-    fn value(&self, form: &Implicit, s: &Station) -> Option<Ivl> {
+    fn value(&self, gauge: Gauge<'_>, s: &Station) -> Option<Ivl> {
         let (u, v) = self.proved(s)?;
+        let form = match gauge {
+            Gauge::Form(form) => form,
+            // the proved box holds the exact foot's parameters
+            Gauge::Iso { axis, at } => {
+                let w = if axis == 0 { u } else { v } - Ivl::from(at);
+                return w.is_finite().then_some(w);
+            }
+        };
         let x = self.foot_over(u, v)?;
         let g = form.value(x);
         let b = Extent3d::from_corners(
@@ -999,7 +1040,7 @@ impl Leaver<'_> {
         w.is_finite().then_some(w)
     }
 
-    fn sign(&self, form: &Implicit, s: &Station) -> Option<bool> {
+    fn sign(&self, form: Gauge<'_>, s: &Station) -> Option<bool> {
         match self.value(form, s) {
             Some(g) if g.lo > 0.0 => Some(true),
             Some(g) if g.hi < 0.0 => Some(false),
@@ -1009,15 +1050,15 @@ impl Leaver<'_> {
 
     /// The proved sign of each analytic candidate's `g` at the station; `None` where
     /// undecided.
-    fn signs(&self, forms: &[(usize, &Implicit)], s: &Station) -> Vec<Option<bool>> {
-        forms.iter().map(|(_, f)| self.sign(f, s)).collect()
+    fn signs(&self, forms: &[(usize, Gauge<'_>)], s: &Station) -> Vec<Option<bool>> {
+        forms.iter().map(|(_, f)| self.sign(*f, s)).collect()
     }
 
     /// `g'` over `sub` (inside the knots' span), enclosed, with the rail's sweep there;
     /// `None` where the sweep is not proved.
     fn slope(
         &self,
-        form: &Implicit,
+        form: Gauge<'_>,
         ka: &RailKnot,
         kb: &RailKnot,
         sub: [f64; 2],
@@ -1032,6 +1073,14 @@ impl Leaver<'_> {
             return Ok(None);
         };
         let ([u, v], [du, dv]) = (r.uv(), r.slope());
+        let form = match form {
+            Gauge::Form(form) => form,
+            // the foot's own parameter's rate along the rail, enclosed by the sweep
+            Gauge::Iso { axis, .. } => {
+                let d = if axis == 0 { du } else { dv };
+                return Ok(d.is_finite().then_some((d, r)));
+            }
+        };
         let Some(jet) =
             Patch::at(self.surface, Point2::new(u.mid(), v.mid())).and_then(|p| p.jet1(u, v))
         else {
@@ -1073,7 +1122,7 @@ impl Leaver<'_> {
     fn root(
         &self,
         c: &Candidate<'_>,
-        form: &Implicit,
+        form: Gauge<'_>,
         a: Station,
         b: Station,
         budget: &mut Budget,
@@ -1122,7 +1171,7 @@ impl Leaver<'_> {
     /// ([`Leaver::slope`]), from the knots at its ends.
     fn window_slope(
         &self,
-        form: &Implicit,
+        form: Gauge<'_>,
         lo: &Station,
         hi: &Station,
         budget: &mut Budget,
@@ -1146,7 +1195,7 @@ impl Leaver<'_> {
     /// caller halves on.
     fn across_line(
         &self,
-        form: &Implicit,
+        form: Gauge<'_>,
         lo: &Station,
         hi: &Station,
         lo_sign: bool,
@@ -1208,7 +1257,7 @@ impl Leaver<'_> {
     /// over it as `slope` (it holds on every part of it).
     fn newton(
         &self,
-        form: &Implicit,
+        form: Gauge<'_>,
         t: Ivl,
         slope: Ivl,
         budget: &mut Budget,

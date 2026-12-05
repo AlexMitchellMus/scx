@@ -23,6 +23,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
+- [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
@@ -269,6 +270,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the same as solidcore, 6.483777411795 (parity, row PF1094 for the ball).
 - Evidence: `crates/scx-blend/tests/notch_equal_rounds.rs`; research 88, "blend-feet port slice 26 as built".
 - Seen: current pin.
+
+### `constant-law-corner-coons-patch`
+
+**Three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.**
+
+- Input: the 10 mm block's three edges at one vertex, each rounded by a linear rolling-ball radius law from 1 to 1 (`FilletSession::prepare_variable_radius_edges`, `FilletLaw::linear`).
+- Truth: a law that does not vary is one radius, so the three rounds are cylinders of radius 1 and the corner is the ball of radius 1 that rolls into the vertex. Taken off: `27 (1 - pi/4) + 1 - pi/6` = 6.270650813 (each round's section `1 - pi/4` along the 9 mm past the corner's unit cube, and that cube less the ball's eighth), a closed form. The same three edges asked by radius 1 give it in the pin too.
+- solidcore: 6.291339894 taken, 10 faces. Its variable-radius solver does not make the analytic corner (`MakeAnalyticCornerSurface` returns false for it) and fills the corner with a Coons patch, 0.33% more taken than the ball.
+- scx: the closed form, the radius corner (a constant radius law is read as its radius, `Size::law`, row PF1244).
+- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_constant_laws_at_a_corner_are_the_radius_corner`; research 88, "PF fixes 17 slice 1 as built".
+- Seen: current pin (pf15's probe, 12-05).
 
 ### `thin-step-shell-cavity-too-big`
 

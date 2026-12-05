@@ -47,6 +47,7 @@ use crate::corner::BlendOptions;
 use crate::flat::line_of;
 use crate::insert::{blend_placed, reported};
 use crate::plan::BlendAsk;
+use crate::retried::Retried;
 use crate::{Blended, InsertError, Size, TraceError};
 
 /// An edge that splits one surface into two faces, and the faces merged across it.
@@ -65,7 +66,9 @@ struct Strip {
 
 /// [`Merged`] for `asks` on `body` where an asked edge's contact lies past a split of its
 /// support (module docs), decided before any blend; `None` where none does, where an edge to
-/// merge or join is asked for, or where the merge would take another edge with it.
+/// merge or join is asked for, or where the merge would take another edge with it. Owes
+/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where a contact read took a refusal as
+/// none ([`crate::trace::contact`], RD11), whatever the answer.
 ///
 /// # Errors
 ///
@@ -76,7 +79,8 @@ pub(crate) fn ahead(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<Merged>, InsertError> {
+) -> Result<Retried<Option<Merged>>, InsertError> {
+    let mut retried = None;
     let asked = |e: EdgeId| {
         asks.iter().any(|a| a.edges.contains(&e)) || opts.setbacks.iter().any(|s| s.edge == e)
     };
@@ -93,16 +97,27 @@ pub(crate) fn ahead(
                 let Some((split, strip)) = beside(body, edge, face) else {
                     continue;
                 };
-                if asked(split.id()) || !past(body, edge, face, &split, ask, budget, cx)? {
+                if asked(split.id()) {
+                    continue;
+                }
+                let read = past(body, edge, face, &split, ask, budget, cx)?;
+                retried = retried.or(read.retried);
+                if !read.value {
                     continue;
                 }
                 if let Some(on) = merged(body, asks, split.id(), &strip, asked, cx) {
-                    return Ok(Some(on));
+                    return Ok(Retried {
+                        value: Some(on),
+                        retried,
+                    });
                 }
             }
         }
     }
-    Ok(None)
+    Ok(Retried {
+        value: None,
+        retried,
+    })
 }
 
 /// The two faces of straight edge `edge` where each is a plane or a cylinder, the pin's
@@ -141,7 +156,7 @@ fn past(
     ask: &BlendAsk,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Retried<bool>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let read = crate::trace::contact(
         body,
@@ -152,27 +167,39 @@ fn past(
         budget,
         cx.stop,
     );
-    let contact = match read {
-        Ok(Some(c)) => c,
-        Ok(None) => return Ok(false),
+    let (contact, retried) = match read {
+        Ok(Retried {
+            value: Some(c),
+            retried,
+        }) => (c, retried),
+        Ok(Retried { retried, .. }) => {
+            return Ok(Retried {
+                value: false,
+                retried,
+            });
+        }
         Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(_) => return Err(InsertError::Stopped),
     };
+    let no = Retried {
+        value: false,
+        retried,
+    };
     let station = contact.station;
     let Some(k) = contact.faces.iter().position(|f| *f == face) else {
-        return Ok(false);
+        return Ok(no);
     };
     let (Some(&uv), Some(&foot)) = (station.uv().get(k), station.feet().get(k)) else {
-        return Ok(false);
+        return Ok(no);
     };
     let Some(beyond) = split.fins().map(|f| f.face).find(|f| *f != face) else {
-        return Ok(false);
+        return Ok(no);
     };
     let Some(beyond) = body.face(beyond) else {
-        return Ok(false);
+        return Ok(no);
     };
     if crate::trace::side_on(beyond, uv, None).ok() != Some(UvSide::Inside) {
-        return Ok(false);
+        return Ok(no);
     }
     let fine = fine(body);
     let along = |e: &Edge<'_>| match e.shape() {
@@ -183,7 +210,7 @@ fn past(
     let (Some(((_, d), _, _)), Some((_, a, b))) =
         (body.edge(edge).and_then(|e| along(&e)), along(split))
     else {
-        return Ok(false);
+        return Ok(no);
     };
     let off = |p: Point3| {
         let w = p - foot;
@@ -199,7 +226,10 @@ fn past(
         0.0
     };
     let zone = body.resolution().zone().mm();
-    Ok((a + span * t).length() > zone + station.bound() + 2.0 * fine)
+    Ok(Retried {
+        value: (a + span * t).length() > zone + station.bound() + 2.0 * fine,
+        retried,
+    })
 }
 
 /// The copy of `body` with the faces across `split` merged and `strip`'s end edges joined to
