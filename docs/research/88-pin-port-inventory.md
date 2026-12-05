@@ -28831,10 +28831,13 @@ Branch `area-ssi-10`. Rows PF686 and the pin's `patches::coincide` (`boundary`, 
 
 **Departure from the pin.** The pin's outline is sampled by chord and sag (`sample_points`) and joined into loops. scx gives no outline, so a gap between the outline and the faces' edges cannot arise. A region narrower than a thirty-second of every side may be missed by the samples, and the pair is then refused, not answered empty.
 
+**Departure in the Boolean** (`scx-boolean` `tests/nurbs.rs`, `blocks_flush_with_a_flat_nurbs_top_are_built`). A block standing on a NURBS top whose middle control point is raised 0.7 of the zone, past where the top is read as its plane: the pin refuses the union as a thin wall, under the block's foot. scx now proves the bulge lies on the foot's plane within the coincidence and shares the region, so the union is built and checked, with the volume within the bulge's (72.00001 for 72), as below that raise. The test asks that of the union in both orders; cut gives 64.00003 and 8, and common is still refused as thinner than the resolution. The flush block keeps its refusal (`ssi_pair`). More answers, each checked against its closed-form volume, so truth over the pin's refusal; not a solidcore bug (a refusal, not a wrong answer).
+
 **Tests** (`scx-ssi` `general/tests/field.rs`, both operand orders, same bits):
 - `a_curved_patch_that_overlaps_shares_the_region_in_both_faces`: the bulged patch over the plane's `[-1, 1]^2`. Its points lie on both surfaces within the accuracy, on a side of either extent, and include the bulged side and the extent's side `y = 1`.
 - `a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused`: the same patch 0.3 clear of the extent its control hull reaches into.
 - `the_slack_tells_a_touch_from_a_gap_and_an_overlap`: the patch reaching 1.1 times the slack into the extent is now that region (it was refused).
+- `blocks_flush_with_a_flat_nurbs_top_are_built` (`scx-boolean`): the block on the top raised past the zone now unites in both orders, checked, with its volume (it was refused as a thin wall).
 
 **Removed on purpose.** `a_curved_patch_that_overlaps_is_refused`. It proved the refusal PF686 replaces, and is replaced by the first test above.
 
