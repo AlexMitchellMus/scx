@@ -67,13 +67,16 @@ pub(crate) struct Cap {
 /// meshed as before (the pin refuses the one and meshes the other by its boundary points).
 pub(crate) fn caps_of(s: &Points) -> Vec<Cap> {
     let mut caps = Vec::new();
-    for &(from, to) in s.rings() {
-        let n = to - from;
-        let pole = |k: usize| s.pole.get(from + k % n).copied().unwrap_or(false);
-        if n == 0 || (0..n).all(pole) {
+    for ring in s.loops() {
+        let n = ring.len();
+        if n == 0 {
             continue;
         }
-        let at = |k: usize| u32::try_from(from + k % n).unwrap_or(u32::MAX);
+        let at = |k: usize| ring.get(k % n).copied().unwrap_or(u32::MAX);
+        let pole = |k: usize| s.pole.get(at(k) as usize).copied().unwrap_or(false);
+        if (0..n).all(pole) {
+            continue;
+        }
         for k in 0..n {
             // A run starts at a pole point whose predecessor is not one.
             if !pole(k) || pole(k + n - 1) {
@@ -223,8 +226,8 @@ fn ring_off_boundary(s: &Points, cap: &Cap) -> bool {
         k == cap.before as usize || k == cap.after as usize || cap.copies.contains(&(k as u32))
     };
     let inside = |t: f64| t > 0.0 && t < span;
-    let rings = s.rings();
-    let near = rings.iter().flat_map(|&(f, t)| f..t).any(|k| {
+    let near = s.loops().flatten().any(|&k| {
+        let k = k as usize;
         !ours(k) && uv(k).is_some_and(|q| inside(along(q)) && across(q) * pole_side >= 0.0)
     });
     if near {
@@ -232,10 +235,13 @@ fn ring_off_boundary(s: &Points, cap: &Cap) -> bool {
     }
     // A side of a loop that crosses the ring inside its span though both its ends lie past
     // the ring's ends or across it. Sides with an end on the cap are its own.
-    rings.iter().any(|&(f, t)| {
-        let n = t - f;
+    s.loops().any(|ring| {
+        let n = ring.len();
         (0..n).any(|k| {
-            let (i, j) = (f + k, f + (k + 1) % n);
+            let (Some(&i), Some(&j)) = (ring.get(k), ring.get((k + 1) % n)) else {
+                return false;
+            };
+            let (i, j) = (i as usize, j as usize);
             let (Some(p), Some(q)) = (uv(i), uv(j)) else {
                 return false;
             };

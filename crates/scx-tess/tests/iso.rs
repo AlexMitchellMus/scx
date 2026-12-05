@@ -228,12 +228,18 @@ fn a_meridian_through_a_node_column_reaches_both_poles() {
             let mut z: Vec<f64> = ends
                 .iter()
                 .map(|p| {
-                    assert!(p.x.abs() + p.y.abs() < 1e-9, "{u} at {chord}: end {p:?} off the axis");
+                    assert!(
+                        p.x.abs() + p.y.abs() < 1e-9,
+                        "{u} at {chord}: end {p:?} off the axis"
+                    );
                     p.z
                 })
                 .collect();
             z.sort_by(f64::total_cmp);
-            assert!((z[0] + 10.0).abs() < 1e-9 && (z[1] - 10.0).abs() < 1e-9, "{u} at {chord}: {z:?}");
+            assert!(
+                (z[0] + 10.0).abs() < 1e-9 && (z[1] - 10.0).abs() < 1e-9,
+                "{u} at {chord}: {z:?}"
+            );
         }
     }
 }
