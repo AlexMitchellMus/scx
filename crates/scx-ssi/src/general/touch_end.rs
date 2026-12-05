@@ -180,18 +180,14 @@ fn contact([a, b]: [&Surface; 2], uv: [Point2; 2], reach: f64) -> Contact {
     }
 }
 
-/// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`,
-/// in that plane's coordinates, enclosed over a uv box about `uv` that holds every point of
-/// the surface within `reach` of `s(uv)`; `None` where the box or its partials cannot be
-/// had, or the plane's coordinates are not proved a chart of the surface over it.
-///
-/// With `x_k = S . e_k` and `h = S . n` over `(u, v)`, `A = [dx_k/du_i]`: the gradient
-/// `y = A^-1 (S_i . n)` and the Hessian `A^-1 (S_ij . n - y_k S_ij . e_k) A^-T`.
-fn height_hessian(s: &Surface, uv: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -> Option<[Ivl; 3]> {
+/// A uv box about `uv` on `s` that holds every point of the surface within `reach` of
+/// `s(uv)`, from the least stretch of the parameters there (a uv step of `reach / least`
+/// moves the point by at least `reach` to first order; twice that for the second order over
+/// the box); `None` where `s` has no normal at `uv`.
+#[must_use]
+pub fn ball_box(s: &Surface, uv: Point2, reach: f64) -> Option<Extent2d> {
     let t = turn(s, uv)?;
     let (g11, g12, g22) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
-    // The least stretch of the parameters: a uv step of `reach / least` moves the point by
-    // at least `reach` to first order; twice that for the second order over the box.
     let d = g11 - g22;
     let least = (0.5 * (g11 + g22) - (0.25 * d * d + g12 * g12).sqrt())
         .max(0.0)
@@ -201,7 +197,25 @@ fn height_hessian(s: &Surface, uv: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -
         return None;
     }
     let w = 2.0 * reach / least;
-    let bx = Extent2d::from_bounds(uv.x - w, uv.y - w, uv.x + w, uv.y + w)?;
+    Extent2d::from_bounds(uv.x - w, uv.y - w, uv.x + w, uv.y + w)
+}
+
+/// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`,
+/// in that plane's coordinates, enclosed over a uv box about `uv` that holds every point of
+/// the surface within `reach` of `s(uv)` ([`ball_box`]); `None` where the box or its
+/// partials cannot be had, or the plane's coordinates are not proved a chart of the surface
+/// over it.
+///
+/// With `x_k = S . e_k` and `h = S . n` over `(u, v)`, `A = [dx_k/du_i]`: the gradient
+/// `y = A^-1 (S_i . n)` and the Hessian `A^-1 (S_ij . n - y_k S_ij . e_k) A^-T`.
+#[must_use]
+pub fn height_hessian(
+    s: &Surface,
+    uv: Point2,
+    reach: f64,
+    [e1, e2, n]: [Vec3; 3],
+) -> Option<[Ivl; 3]> {
+    let bx = ball_box(s, uv, reach)?;
     let j = s.jet_over(bx)?;
     let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
     let (e1, e2, n) = (iv(e1), iv(e2), iv(n));
@@ -235,7 +249,8 @@ fn height_hessian(s: &Surface, uv: Point2, reach: f64, [e1, e2, n]: [Vec3; 3]) -
 
 /// The feet of the common tangency nearest `uv` by Newton (module docs), or `None` where a
 /// surface has no normal.
-fn tangency([a, b]: [&Surface; 2], mut uv: [Point2; 2]) -> Option<(Point2, Point2)> {
+#[must_use]
+pub fn tangency([a, b]: [&Surface; 2], mut uv: [Point2; 2]) -> Option<(Point2, Point2)> {
     let mut frame: Option<(Vec3, Vec3, f64)> = None;
     let mut last = f64::INFINITY;
     for _ in 0..STEPS {
