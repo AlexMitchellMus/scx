@@ -225,3 +225,29 @@ fn a_net_swept_by_one_translation_names_its_axis() {
         .collect();
     assert_eq!(net(3, bent, None).extrusion_axis(), None);
 }
+
+/// A ruled net's rulings pair its two rows (or, failing that, its two columns) point by
+/// point; a three by three net has none.
+#[test]
+fn a_ruled_net_pairs_its_rows_or_columns() {
+    let base = [[0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [2.0, 0.0, 0.0]];
+    let up = |p: [f64; 3]| [p[0], p[1], p[2] + 3.0];
+    let rows: Vec<[f64; 3]> = base
+        .iter()
+        .copied()
+        .chain(base.iter().map(|&p| up(p)))
+        .collect();
+    assert_eq!(
+        net(2, rows, None).ruling_pairs(),
+        Some(vec![[(0, 0), (1, 0)], [(0, 1), (1, 1)], [(0, 2), (1, 2)]])
+    );
+    let cols: Vec<[f64; 3]> = base.iter().flat_map(|&p| [p, up(p)]).collect();
+    assert_eq!(
+        net(3, cols, None).ruling_pairs(),
+        Some(vec![[(0, 0), (0, 1)], [(1, 0), (1, 1)], [(2, 0), (2, 1)]])
+    );
+    let bent: Vec<[f64; 3]> = (0_u8..9)
+        .map(|i| [f64::from(i % 3), f64::from(i / 3), f64::from(i % 2)])
+        .collect();
+    assert_eq!(net(3, bent, None).ruling_pairs(), None);
+}

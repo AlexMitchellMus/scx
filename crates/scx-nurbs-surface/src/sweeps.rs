@@ -244,6 +244,25 @@ impl<const D: usize> NurbsSurface<D> {
     }
 }
 
+impl<const D: usize> NurbsSurface<D> {
+    /// The net indices `(row, column)` of each ruling's two control points, first row's (or
+    /// column's) first, where the net is degree 1 with two rows (or, failing that, two
+    /// columns): every point of the surface lies on the segment of a ruling's points moved
+    /// along it. `None` for any other net. The one reading of a ruled net's shape, for
+    /// [`NurbsSurface::extrusion_axis`] and readers that judge the rulings themselves.
+    #[must_use]
+    pub fn ruling_pairs(&self) -> Option<Vec<[(usize, usize); 2]>> {
+        let points = self.points();
+        if self.degree(ParamAxis::U) == 1 && points.nrows() == 2 {
+            Some((0..points.ncols()).map(|k| [(0, k), (1, k)]).collect())
+        } else if self.degree(ParamAxis::V) == 1 && points.ncols() == 2 {
+            Some((0..points.nrows()).map(|k| [(k, 0), (k, 1)]).collect())
+        } else {
+            None
+        }
+    }
+}
+
 impl NurbsSurface<3> {
     /// The sweep direction of a surface whose net is a constant extrusion (the pin's
     /// `net_extrusion_axis`): degree 1 with two rows (or, failing that, two columns), each
@@ -254,24 +273,13 @@ impl NurbsSurface<3> {
     pub fn extrusion_axis(&self) -> Option<Vec3> {
         let points = self.weighted_points().unwrap_or_else(|| self.points());
         let weights = self.weights();
-        let sweep_u = self.degree(ParamAxis::U) == 1 && points.nrows() == 2;
-        let sweep_v = self.degree(ParamAxis::V) == 1 && points.ncols() == 2;
-        let count = match (sweep_u, sweep_v) {
-            (true, _) => points.ncols(),
-            (false, true) => points.nrows(),
-            (false, false) => return None,
-        };
-        let at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
+        let at = |(i, j): (usize, usize)| -> Option<([f64; 3], f64)> {
             let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
             Some((*points.get(i, j)?, w))
         };
         let mut reference: Option<([X; 3], f64)> = None;
-        for k in 0..count {
-            let ((a, wa), (b, wb)) = if sweep_u {
-                (at(0, k)?, at(1, k)?)
-            } else {
-                (at(k, 0)?, at(k, 1)?)
-            };
+        for [p, q] in self.ruling_pairs()? {
+            let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
             if wa != wb || !wa.is_finite() || wa <= 0.0 {
                 return None;
             }
