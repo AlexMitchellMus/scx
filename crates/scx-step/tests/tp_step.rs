@@ -3598,6 +3598,89 @@ fn a_slit_off_its_surfaces_seam_lines_waits_for_a_seam() {
     );
 }
 
+/// PF1185: a slit along a sphere's meridian across its pole. The edge is split at the pole,
+/// and each half lies on its own half meridian; the halves are two longitudes a half turn
+/// apart, so the slit is on no one meridian (the pin's `on_meridian`) and the sphere is seated
+/// on it, its pole at the slit's start. Before, each half passed the meridian test alone, the
+/// slit was run on to the poles round both halves, and the loop was open in uv (0.5 apart).
+/// Truth: `4/3 pi r^3`, both face senses, the arc as a circle, a rational arc and a cubic.
+#[test]
+fn a_slit_along_a_meridian_across_the_pole_seats_the_sphere() {
+    let ball = 4.0 / 3.0 * PI * 125.0;
+    for arc in [Arc::Circle, Arc::Rational, Arc::Cubic] {
+        for same_sense in [true, false] {
+            let s = slit_face_as(
+                [0.0; 3],
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                5.0,
+                [1.2, 1.9],
+                &sphere_5,
+                same_sense,
+                arc,
+            )
+            .unwrap_or_else(|e| panic!("{same_sense}: {e} ({})", e.name()));
+            assert!(
+                s.findings.list.is_empty(),
+                "{same_sense}: {:?}",
+                s.findings.list
+            );
+            assert!(
+                (vol(&s) - ball).abs() <= 1e-9 * ball,
+                "{same_sense}: {} vs {ball}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// A slit of two meridian arcs meeting at the pole on longitudes 0 and 210 degrees: no one
+/// meridian holds it (each arc alone would) and no great circle does, so it waits for a seam
+/// (`step_waits_seamless`) as the pin refuses it, never a loop run round both halves.
+#[test]
+fn a_slit_bent_at_the_pole_onto_another_meridian_waits_for_a_seam() {
+    let mut w = W::default();
+    let p = |x: V, t: f64| {
+        let (ct, st) = (fmath::cos(t), fmath::sin(t));
+        [5.0 * ct * x[0], 5.0 * ct * x[1], 5.0 * st]
+    };
+    let x1 = [1.0, 0.0, 0.0];
+    let (c30, s30) = (fmath::cos(PI / 6.0), fmath::sin(PI / 6.0));
+    let x2 = [c30, s30, 0.0];
+    let (va, vn, vb) = (
+        w.vertex(p(x1, 1.2)),
+        w.vertex([0.0, 0.0, 5.0]),
+        w.vertex(p(x2, 1.9)),
+    );
+    // Each circle runs from its x axis up through the pole: normal x cross z, negated.
+    let k1 = w.circle([0.0; 3], [0.0, -1.0, 0.0], x1, 5.0);
+    let k2 = w.circle([0.0; 3], [s30, -c30, 0.0], x2, 5.0);
+    let e1 = w.add(format!("EDGE_CURVE('',#{va},#{vn},#{k1},.T.)"));
+    let e2 = w.add(format!("EDGE_CURVE('',#{vn},#{vb},#{k2},.T.)"));
+    let uses = [
+        w.oe(e1, true),
+        w.oe(e2, true),
+        w.oe(e2, false),
+        w.oe(e1, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let s = sphere_5(&mut w);
+    let face = w.face(&[bound], s, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('slit',#{shell})"));
+    let e = try_built(&w.file(&[solid])).map(|_| ()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Seamless,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
 /// The control points of the octagon of radius 5 at height `z`, its first three repeated at
 /// the end, as exporters write a closed uniform cubic.
 fn wrapped_octagon(z: f64) -> Vec<V> {

@@ -35995,6 +35995,85 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 ## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
 
 The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
+## blend-session5 port slice 2 as built (2026-12-05): the knife chamfer past its faces, and its keeps-nothing limit (PF1078)
+
+**What.** The pin's 851 knife part (`chamfer_knife_edge_equal_distances.rs`, #2793, #15250): a plate whose wall, an arc of R 21, runs out tangent into the back face at a knife edge, chamfered at equal distances `d`. scx built d 2 and 5 by the trace's cusp seed and refused every size whose contacts leave their faces (`Unrolled { Off, Section }`, d 30 to 200). The pin builds them up to `TIP²/R` and names that limit less the margin past it.
+
+**Built.**
+- `crease::section`: a knife edge on a wall (no wedge, so `size.at_wedge` fails) takes the cusp ball of the asked size (`trace::in_cusp`, the trace's own seed): an equal chamfer's offsets are its distance. `walled` places it at the cusp off the plane on the wall's axis side, outside its circle (`R + q`); the wall's tangent there gives no side. The rest is the crease trim on a wall as it was: `B \ W`, `W` the section (plane side, chord, short arc of the wall) along the edge.
+- `keeps_nothing` (new): the pin's `knife_chamfer_keeps_nothing` and its helpers. The limit is read off the geometry, and an equal chamfer at or past it, less the edge's accuracy, is refused before the blend as `TooLarge`, naming the limit less the fit margin. The pin names it after its build keeps nothing (`OverflowKeepsNothing`); the bound is the same.
+- `RollWhy::KeepsNothing` (new): a crease Boolean that leaves no solid is refused at once, ahead of the other post-Boolean checks. `blend_turned` then names the faces' fit (`faces_fit`, the pin's fallback `largest_size_on_its_faces`). `edge_fit` sizes an equal chamfer in a cusp as the ball of its distance (FitKind::Radius), as the pin does.
+
+**Results, scx = pin = closed form** (pin probe with every fix on; volumes to 1e-9 relative, the sliver to 1e-6 of itself):
+- d 2: 9432.157648674 (7 faces); d 5: 9027.684392452.
+- d 30: 5148.562749253 (6 faces); d 40: 3925.432649901. This is the trapezoid beyond the chord, `R (2 TIP - 3s) H / 2`.
+- d 100: 611.831894475 (5 faces); d 184.02: 8.23e-6. This is the far-corner triangle.
+- d 184.04 and 200: refused `TooLarge` fits 184.023068783 (pin `TooLarge { size 184.02306878306874, why OverflowKeepsNothing }`).
+- Wall split along its length: the same limit.
+- Spherical dimple in the bottom (limit not read): refused naming R - margin = 20.99, as the pin.
+
+**Mapping.**
+- `fit_size::knife_chamfer_keeps_nothing` -> `scx_blend::keeps_nothing::limit` (whole; the refusal is `keeps_nothing::keeps_nothing`, before the blend)
+- `fit_size::knife_chamfer_distance_through` -> `keeps_nothing::distance_through` (whole)
+- `fit_size::knife_frame`, `KnifeFrame::{profile, parallel, square}`, `arc_candidates` -> `keeps_nothing` (whole)
+- `fit_size::support_of` -> `keeps_nothing::support_of` (planes and cylinders). The pin's cone-that-is-a-cylinder and extruded circle are kinds scx does not make: it makes them as exact cylinders.
+- `fit_size::circle_of` -> replaced by `keeps_nothing::support_of` (no ellipse-circle or extrusion surface kind to read)
+
+**Differs from the pin.** None in results. The keeps-nothing refusal is decided up front, not after a failed build.
+
+**Tests.** 9 new, none removed.
+- `scx-blend/src/keeps_nothing.rs`, 2 unit tests: the pin's `the_chord_pivots_about_the_point_opposite_the_tip` and `the_issue_parts_corners_are_reached_in_closed_form`.
+- `scx-blend/tests/knife_chamfer.rs`, 7 tests.
+  - Ported from the pin: `equal_distances_are_the_chord_between_the_balls_contacts`, `the_distance_named_builds_the_sliver_the_chord_keeps`, `a_chamfer_wider_than_the_part_names_where_it_keeps_nothing` (with `a_chamfer_just_past_the_distance_named_is_refused`), `the_limit_holds_with_the_wall_split_along_its_length`, `a_knife_edge_the_limit_is_not_read_off_names_its_faces_bound`, `other_sizes_stay_refused`.
+  - New: `a_chamfer_past_the_wall_s_foot_is_trimmed_on_the_bottom` (d 30, 40).
+- `the_limit_is_read_off_the_geometry` is covered by the refusal tests. Its plane-edge `None` case has no public entry point.
+- `a_distance_below_resolution_is_refused_on_a_knife_edge` is not portable yet. scx has no chamfer-size-below-resolution check (#21004) for any edge, and the knife chamfer at the zone fails in its corner (`Rib`). Listed in test-gaps.
+
+**Sampled:** none. **Solidcore bugs:** none.
+
+## PF1182 as built (2026-12-05): a NURBS end face proved a plane is continued as its plane
+
+**Cause.** Since blend-corner-ends slice 20, `runout::continued` reads an end face past its edge on its `scx_surface::extend` continuation. A NURBS end face is then read through the certified branch-and-bound foot search on the extended net at every rail point of a scan (`side_of_surface`, by `past_vertex` and `beyond`). On the 1080 sloped basin, whose walls are written as nets by a loft, each read refined many patch pieces (about 3M instructions; profile: `nurbs_invert::Piece::new`, `Bernstein2::mul_within` under `runout::crossing` -> `beyond`), so the chamfer case cost 2.27x and the fillet case 1.34x.
+
+**Change.** `runout::continued` proves the continuation a plane over the whole grown box it reads (`scx_surface::recognize`'s certificate, within the approximation tolerance, as `flat::proved_plane` proves a wall over its face) and then reads that plane. Every foot and normal past the face is then a closed form. A net that is flat on its face but bends past it within the grown box stays the continued net: only the whole continuation proved a plane is read as one. A budget or stop in the proof is passed on as `Missed::Exhausted`/`Stopped`; `end_surface_crossing` passes these on too, where before a failed continuation was taken as no crossing. Analytic, procedural and refused continuations are unchanged.
+
+**Where results could move.** A rail end found on the plane is within the approximation tolerance of one on the net's continuation. Both cases still build to the truth (`built truth`).
+
+| case (op-only, instructions:u, one core) | main 59f94d190 | branch | before slice 20 |
+|---|---|---|---|
+| 1080-chamfer-sloped-basin-1-mm-rim-half-its-width | 0.405 G | 0.165 G | 0.176 G |
+| 1080-fillet-sloped-basin-1-mm-rim-r0-5 | 0.872 G | 0.636 G | 0.650 G |
+
+**Tests** (`runout::tests`, new): `a_planar_net_end_face_is_continued_as_its_plane` (a block whose front is a flat degree-2 x 1 net reads as the plane y = 0); `a_net_flat_on_its_face_but_bent_past_it_is_continued_as_the_net` (a bulge of 1.2x the tolerance: `flat::proved_plane` proves the face a plane, but the continuation, 4x the bulge off at the grown box's ends, stays the net). Removed: none.
+
+sampled: none. solidcore bugs: none.
+## surf5 port slice 1 as built (12-05): PF1180, a conic on the revolution of its own form; the turned spindle arc
+
+**What the pin does.** `edge_sweep_higher` turns any arc that misses the axis. An arc whose circle crosses the axis outside the arc (a spindle torus's outer arc) becomes a torus patch over the tube angles of the arc (`analytic_revolution`, a `Torus` whose minor radius passes its major), with pcurves affine in radians.
+
+**scx before.** `sweep_selected::turned_surface` named the spindle arc `TurnedEdge`. brepmake5 (slice 1) tried the Revolution of the arc's NURBS form (`nurbs_over`), but `Draft::exact_loops` found no pcurve for the body's own `Circle` edge on it (`NeedsFit`): the generator's `v` is the rational parameter, not the angle.
+
+**Built.**
+- `scx_surface::pcurve::meridians` gets a `(Circle | Ellipse, Generator::Nurbs)` arm. On the revolution of the curve's own `Curve::nurbs_form` (the quarter arcs of a 2 pi turn, `FormMap::Arcs`), `v` is the form's arc parameter of the curve's own angle. That is an `AngleLine2` along `v` on the form's `Arcs`, with no offset, taking the turn whose `v` at the interval's middle is nearest the generator's range. Its `u` is the azimuth that turns the generator's point onto the curve's. It is the conic analogue of the hyperbola's `BoostLine2` arm. As with every other rule, the lifting check decides. A form at another parameter (`nurbs_over` rescales the knots onto the edge interval, so `v` is affine in the arc parameter with an offset `AngleLine2` cannot carry), or a curve in another frame, fails the check and is fitted as before.
+- `sweep_selected::turned_surface`: a spindle arc whose two ends lie farther than the zone from the axis turns to the Revolution of `curve.nurbs_form(interval)` at the form's own parameter (not `nurbs_over`), so its edge and its turned copy get that angle line. The rims at its ends are the existing degree-2 `span_heights` roots. An arc that the axis crosses inside it is still `MeetsAxis`. An end on the axis (a pole on a NURBS generator) is still `TurnedEdge`.
+- Why not a conic generator (as `SpindlePart` uses): `Profile::new` needs whole quarter turns, so the surface would run past the arc's ends, through the axis, and the far rim would sit inside the range, where `rim_params` has no conic root. The form's own parameter keeps the surface to the arc and reuses the existing rim and meridian code. `Revolution::spindle` already reads such a NURBS generator as the spindle (row PF1080a), so the STEP writer writes it as `DEGENERATE_TOROIDAL_SURFACE`.
+
+**Mapping.** `rotational_sweep_geometry::edge_sweep_higher` (the spindle arc part) -> `scx_make::sweep_selected::turned_surface` + `scx_surface::pcurve::meridians`. The ledger key stays partial and belongs to brepmake (still left: a curve whose meridian image is singular or crosses itself, and an in-plane free-form curve with an end on the axis). Not edited here.
+
+**Tests.**
+- scx-surface `pcurve::tests::a_circle_on_the_revolution_of_its_own_form_is_an_angle_line_along_v`. The radius 2 circle about (0.5, 0, 0) in the xz plane, over [-1.2, 1.9] (past a half turn), revolved as its own form about z. Covered: the generator and a part of it at `u = 0`; the copy turned a third of a turn, and a part of it, at the turn's arc parameter of 2 pi / 3; all lift to the tolerance. The `nurbs_over` form of the same arc has no closed form.
+- scx-make `sweep_selected::an_arc_whose_circle_crosses_the_axis_outside_it_turns_to_a_spindle_face`. The upper half of the radius 2 circle about (0, 0, 4), turned a quarter about the line y = -0.5. The face area matches Pappus, (pi/2)(8 + pi), to 1e-8, and the volume is unchanged.
+- Replaced on purpose: brepmake5's `an_arc_whose_circle_crosses_the_axis_outside_it_is_named`, which proved this input was refused `TurnedEdge`; it now builds, and the test above takes its input and helpers (`disc_cap_prism`, `top_circle`). `an_arc_the_axis_crosses_inside_is_refused` (MeetsAxis, the pin's RotOnCurve) is unchanged.
+- No pin test covers a turned spindle arc (the goldens' rotational sweep units do not).
+
+Removed: one test replaced, named above. Sampled: none (closed form, lifting-checked as every pcurve rule is). Solidcore bugs: none.
+
+## surf5 port slice 2 as built (12-05): two surface rows decided (ledger only)
+
+- `surf_of_extrusion::p2::is_nurb_surface_surf_of_extrusion` -> replaced by `scx_ssi::analytic::swept::Swept::along` (any degree; rows translates along one line, weights in one ratio per row, proved within the resolution) and `scx_ssi::analytic::extruded::ruled` (the pin's own degree-1 two-row net, for the plane cut). The pin's test is the degree-1, two-row case of `Swept::along`'s. scx does not build a SurfOfExtrusion from a net (one representation). It reads the NURBS as an extrusion where a closed form needs it. The two recognitions overlap, so `ruled` could call `Swept::along`. That is left to the scx-ssi owner.
+- `surface::p8::whole_surface_coincidence` -> not needed. Only `base_coincidence_check(.., whole_surface = true)` reaches it, and only the pin's unit tests pass true. The face and boolean coincidence callers pass false. The cover test the kernel does use is `scx_surface::cover::Surface::covers` (PT64b).
+
+No code changes; no tests added or removed. Sampled: none. Solidcore bugs: none.
 ## area-blend-roll3 slice 1 as built (12-05): the lone-straight closed form is a proof (prismatic_off)
 
 - Pin: a lone round along a straight edge between planes or cylinders parallel to it is decided from one section in closed form (`fillet_tangent_rollover::tangent_rollover_supports`, `RolloverProof::ClosedForm`); a round of several takes the same closed form when no other round meets it (`FilletSession::round_apart`, #18411, #18830, #19242), else the 17 sections (`sides_wholly_off`).
@@ -36079,3 +36158,30 @@ sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or flo
 **Found, not fixed.** A curved tool sheet that ends inside the body (part of a NURBS cylinder about a line inside the box) gives `BooleanDefect::Build` from `by_sheet` instead of `SplitRefusal::DoesNotDivide` (a flat one is refused right); reported for a PF row.
 
 **Sampled.** None (`spline_roots`' halving finds a root whose count is proved; it is not a sampled decision). **Solidcore bugs.** None.
+## STEP assembly port slice 12 as built (12-05): a meridian slit across a pole is seated (PF1185)
+
+Branch `area-step-asm4-1` (step-asm4).
+
+**Cause.** A slit along a sphere's meridian across its pole is split at the pole first (`split_at_poles`), so its path is two edges, one each side of the pole, on half meridians a half turn apart. `meridian_slit` checked each circle edge alone (in a plane through the axis, no pole inside its arc), so both halves passed. The slit was then run on from its lower end to the south pole and from its upper end to the north round the other half, and the loop came out open in uv (`loop_open_in_uv`, 0.5 apart). The pin's `on_meridian` asks for every sample on one longitude, so it rejects this slit and seats the sphere on it (`seated`).
+
+**Fix (`scx_step::assemble::seam::slit::meridian_slit`).** One half meridian holds the whole slit: the one through the edge middle farthest from the axis (the pin reads its longitude at the sample farthest from the axis). A circle edge must lie on that half meridian's circle (`Ring::holds`) with its middle on that half, and no pole inside its arc. Any other curve lies on that half meridian, pole to pole, by the certified distance, as before. A slit through a pole is no meridian's. If it is a great circle, the sphere is seated on it with its pole at the slit's start, and it builds. Otherwise it waits `Seamless`, as the pin refuses it.
+
+**Mapping.** `seams::Assembly::on_meridian` (sphere arm) -> `slit::Assembler::meridian_slit` (one longitude for the whole path, now as the pin). `meridian_slit` and `seated` are unchanged otherwise. Ledger notes: `meridian_slit`, `on_meridian`, `seated`.
+
+**Tests (`tp_step`).**
+- New: `a_slit_along_a_meridian_across_the_pole_seats_the_sphere`. This is the PF1185 repro: arcs 1.2 to 1.9 rad through the north pole, written as a circle, a rational arc and a cubic, both face senses. Each builds to `4/3 pi r^3` within 1e-9 with no findings. On main all six were `loop_open_in_uv`.
+- New: `a_slit_bent_at_the_pole_onto_another_meridian_waits_for_a_seam`. Two meridian arcs meet at the pole on longitudes 0 and 210 degrees. It waits `Seamless`; main ran it round both halves.
+- Removed: none.
+
+**Cost** (tp_step test binary, instructions:u, one pinned core, best of 3, same host; main = this branch's tests with main's `slit.rs`):
+
+| test | main | branch |
+|---|---|---|
+| a_face_bounded_by_a_slit_alone_is_its_whole_closed_surface (14 builds) | 959.23M | 959.24M |
+| a_slit_written_as_a_plain_spline_on_its_seam_line_bounds_its_whole_closed_surface | 10495.48M | 10495.48M |
+| across the pole (6 builds) | refused at the first, 3.8M | 3467.5M, all built |
+| bent at the pole | 12.7M, not Seamless | 1.4M, Seamless |
+
+None of the case-cost corpora (fillets, blend_replay, booleans) reach the STEP slit code. The pin's op was not measured: there is no pin STEP-import cost harness, so a pin figure would need a new crate built against the pin.
+
+Sampled: none. Solidcore bugs: none.

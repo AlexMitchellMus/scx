@@ -1664,6 +1664,40 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
                     .map(Curve2::BoostLine);
             }
         }
+        // A circle or an ellipse on the revolution of its own NURBS form (row PF1180:
+        // `Curve::nurbs_form`, the quarter arcs of a turn at the form's arc parameter, as
+        // `scx_make`'s turned spindle arc is built): `v` the form's parameter of the
+        // curve's own angle (an [`AngleLine2`] along `v` on the form's arcs, the turn whose
+        // `v` at the interval's middle is nearest the range), at the `u` that turns the
+        // generator's point onto the curve's. A form at another parameter (rescaled, or of
+        // a curve with another frame) fails the caller's lifting check.
+        (Curve::Circle(_) | Curve::Ellipse(_), Generator::Nurbs(n)) => {
+            if n.degree() != 2 || n.weights().is_none() {
+                return out;
+            }
+            let Ok(form) = curve.nurbs_form(over) else {
+                return out;
+            };
+            let scx_curve::nurbs_form::FormMap::Arcs(arcs) = form.map else {
+                return out;
+            };
+            let tm = 0.5 * (t0 + t1);
+            let mid = 0.5 * (range.min() + range.max());
+            let start = -TAU * ((arcs.parameter(tm) - mid) / arcs.length()).round();
+            let v = |t: f64| arcs.parameter(start + t);
+            if !(inside(v(t0)) && inside(v(t1))) {
+                return out;
+            }
+            let g = radial(s.point(Point2::new(0.0, v(tm))) - o);
+            let p = radial(curve.point(tm) - o);
+            if g.normalized().is_none() || p.normalized().is_none() {
+                return out;
+            }
+            let u = in_window(TURN.parameter(azimuth(g, p)), window.u);
+            out[0] = AngleLine2::new(arcs, AngleAxis::V, start, Sense::Forward, u, 0.0)
+                .ok()
+                .map(Curve2::AngleLine);
+        }
         (Curve::Circle(_) | Curve::Ellipse(_), Generator::Conic { origin, a, b }) => {
             let (oe, ae, be) = match curve {
                 Curve::Circle(c) => {
@@ -3423,5 +3457,55 @@ mod tests {
         let pc = exact(&q, &s, span(0.2, 1.0), 5.0);
         assert!((u_of(&pc) - 0.25).abs() < 1e-12, "{pc:?}");
         assert!(pcurve_of(&q, &s, span(FRAC_PI_2 + 0.2, 3.0), res(1e-9)).is_err());
+    }
+
+    /// Row PF1180: a circle on the revolution of its own NURBS form (`Curve::nurbs_form`,
+    /// the form's arc parameter, not the angle) is the exact angle line along `v` at the
+    /// form's parameter, for the generator itself, a copy turned a third of the way round
+    /// (its `u` the turn's arc parameter of that angle) and a part of either, with the arc
+    /// reaching past a half turn; the same form moved onto the circle's interval
+    /// (`nurbs_over`, a rescaled parameter) has no closed form.
+    #[test]
+    fn a_circle_on_the_revolution_of_its_own_form_is_an_angle_line_along_v() {
+        // In the xz plane about z: the circle of radius 2 about (0.5, 0, 0), a spindle's
+        // outer arc from below the x axis round past the top.
+        let f = Frame::new(Point3::new(0.5, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let c = Curve::Circle(Circle::new(f, mm(2.0), Sense::Forward).unwrap());
+        let over = span(-1.2, 1.9);
+        let form = c.nurbs_form(over).unwrap().curve;
+        let domain = form.domain();
+        let r = Revolution::new(&Curve::Nurbs(form), domain, Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        let u_of = |pc: &Curve2| match pc {
+            Curve2::AngleLine(l) => l.point(0.3).x,
+            _ => panic!("{pc:?}"),
+        };
+        for part in [over, span(-0.5, 1.0)] {
+            let pc = exact(&c, &s, part, 5.0);
+            assert!(u_of(&pc).abs() < 1e-12, "{pc:?}");
+        }
+        let third = TAU / 3.0;
+        let (sn, cs) = fmath::sin_cos(third);
+        let turned = Frame::new(
+            Point3::new(0.5 * cs, 0.5 * sn, 0.0),
+            Vec3::new(sn, -cs, 0.0),
+            Vec3::new(cs, sn, 0.0),
+        )
+        .unwrap();
+        let q = Curve::Circle(Circle::new(turned, mm(2.0), Sense::Forward).unwrap());
+        for part in [over, span(0.0, 1.5)] {
+            let pc = exact(&q, &s, part, 5.0);
+            assert!((u_of(&pc) - TURN.parameter(third)).abs() < 1e-12, "{pc:?}");
+        }
+        let moved = c.nurbs_over(over).unwrap();
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(moved)),
+            over,
+            Point3::ORIGIN,
+            Vec3::Z,
+        )
+        .unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        assert!(pcurve_of(&c, &s, span(-0.5, 1.0), res(1e-9)).is_err());
     }
 }
