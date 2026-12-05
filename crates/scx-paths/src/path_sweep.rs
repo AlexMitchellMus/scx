@@ -22,10 +22,10 @@
 //!   section; the holes of the region are lofted the same way and subtracted in one Boolean
 //!   each.
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
-//!   `sweep_ends_coincide`) must close smoothly, or its closing join is a
-//!   [`PathSweepCause::Corner`]. Its last section must come back onto its first: the frame
-//!   carried round a path that does not lie in a plane comes back turned about the tangent,
-//!   and that turn is spread evenly over the path before the laws place the profile
+//!   `sweep_ends_coincide`) closes smoothly or on a corner (below). Its last section must
+//!   come back onto its first: the frame carried round a path that does not lie in a plane
+//!   comes back turned about the tangent, and that turn is spread evenly over the path
+//!   before the laws place the profile
 //!   (`scx_surface::frames::spread_closing`, the pin's `create_b_vectors_closing`, #18117).
 //!   A twist or end scale law that leaves the profile off itself by more than the zone is
 //!   `Refusal::ClosedTurned` (the pin has no such law here; its stitch would leave those ends
@@ -47,8 +47,11 @@
 //!   sections, so their sheets' edges are one, and every loop's sheets, with the open path's
 //!   two end caps (`scx_make::sheet`), are stitched into one solid (`scx_stitch::stitch`, the
 //!   pin's `stitch_faces`). The pin does not mitre here: its curve sweep skins the one
-//!   B-spline through the corner, rounding it (a departure, 04 12-05). A closed path's
-//!   closing join that is a corner stays [`PathSweepCause::Corner`].
+//!   B-spline through the corner, rounding it (a departure, 04 12-05). A closed path that
+//!   closes on a corner has its frame turned at the end onto the start's tangent and that
+//!   closed as a smooth one's is; its first run starts on the closing mitre, its last ends
+//!   there, and the profile placed by the laws must come back onto itself across it
+//!   (`Refusal::ClosedTurned`).
 //!
 //! The answer is [`Basis::Sampled`] with [`Owed::PathSkin`]: nothing bounds the integrated
 //! frame's drift or the skin between stations (the pin's sweep returns no bound either).
@@ -59,7 +62,7 @@
 //! | `build::sweep_with` -> `smlib_sweep` -> `smlib_sweeps::sweep` along lines and arcs | `scx_make::sweep` (exact) |
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
-//! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure); a closed path's closing corner [`PathSweepCause::Corner`] (Open) |
+//! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure), a closed path's closing corner too |
 //! | guide rails on a free-form path (`smlib_sweeps::sweep_controlled`) | [`PathSweepCause::Rails`] (Open) |
 
 use core::f64::consts::TAU;
@@ -116,12 +119,6 @@ pub enum PathSweepCause {
     Path(PathCause),
     /// The path has this many segments: none, or more than [`MAX_PATH_SEGMENTS`].
     Segments(usize),
-    /// A closed free-form path turns by a corner where it closes (the last segment, `join`,
-    /// to the first): mitred runs that start and end on a mitre are not built.
-    Corner {
-        /// The join.
-        join: usize,
-    },
     /// Guide rails along a free-form path.
     Rails,
     /// A profile segment other than a line, arc or circle with an end scale.
@@ -144,7 +141,7 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.kind(),
             Self::Segments(_) => ErrorKind::Refused,
-            Self::Corner { .. } | Self::Rails | Self::Segment => ErrorKind::Unsupported,
+            Self::Rails | Self::Segment => ErrorKind::Unsupported,
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -157,7 +154,6 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.name(),
             Self::Segments(_) => "segments",
-            Self::Corner { .. } => "corner",
             Self::Rails => "rails",
             Self::Segment => "segment",
             Self::Station => "station",
@@ -200,10 +196,10 @@ pub struct PathSwept {
 /// [`PathSweepCause::Path`] for a path that does not convert, [`PathSweepCause::Segments`]
 /// for none or more than [`MAX_PATH_SEGMENTS`]; along lines and arcs, `scx_make::sweep`'s
 /// refusals as [`PathSweepCause::Make`]; along a free-form path, [`PathSweepCause::Rails`],
-/// [`PathSweepCause::Corner`], `Refusal::Placement` and the laws' refusals
+/// `Refusal::MitresMeet`, `Refusal::Placement` and the laws' refusals
 /// (`scx_make::placement_at`), [`PathSweepCause::Segment`], the loft's refusals, and
-/// [`PathSweepCause::Boolean`] for a hole; along a closed one, `Refusal::ClosedTurned` and
-/// [`PathSweepCause::Stitch`] too.
+/// [`PathSweepCause::Boolean`] for a hole; along a closed or cornered one,
+/// `Refusal::ClosedTurned`, [`PathSweepCause::Stitch`] and [`PathSweepCause::Cap`] too.
 pub fn sweep_point_path(
     region: &Region,
     plane: &Frame,
@@ -236,11 +232,11 @@ pub fn sweep_point_path(
     let zone = res.zone().mm();
     let reach = profile_reach(region);
     let walk = Walk::new(&segs, res, reach * shape.end_scale.max(1.0))?;
-    let mut runs = walk.stations(plane, shape, zone, reach)?;
     let loops: Vec<&[Segment]> = core::iter::once(region.outer().segments())
         .chain(region.holes().iter().map(scx_planar::Loop::segments))
         .collect();
-    if walk.closed {
+    let mut runs = walk.stations(plane, shape, zone, reach, &loops)?;
+    if walk.closed && !walk.closes_on_corner() {
         close(&mut runs, &loops, zone)?;
     }
     let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
@@ -396,7 +392,8 @@ struct Walk<'a> {
     segs: &'a [PathSeg],
     lengths: Vec<f64>,
     total: f64,
-    /// The joins (segment `j` to `j + 1`) that are corners, in order.
+    /// The joins (segment `j` to `j + 1`) that are corners, in order; a closed path's
+    /// closing join (the last segment to the first) last, as `segs.len() - 1`.
     corners: Vec<usize>,
     closed: bool,
 }
@@ -434,9 +431,7 @@ impl<'a> Walk<'a> {
                 return Err(PathCause::Interval.into());
             };
             if !is_smooth_joint(unit(t1)?, unit(t0)?, reach, res) {
-                return Err(PathSweepCause::Corner {
-                    join: segs.len() - 1,
-                });
+                corners.push(segs.len() - 1);
             }
         }
         Ok(Self {
@@ -446,6 +441,11 @@ impl<'a> Walk<'a> {
             corners,
             closed,
         })
+    }
+
+    /// Whether a closed path closes on a corner.
+    fn closes_on_corner(&self) -> bool {
+        self.closed && self.corners.last() == Some(&(self.segs.len() - 1))
     }
 
     /// The point and unit tangent a fraction `f` of the way along by arc length.
@@ -506,6 +506,7 @@ impl<'a> Walk<'a> {
         shape: &Shape,
         zone: f64,
         reach: f64,
+        loops: &[&[Segment]],
     ) -> Result<Vec<Vec<Placed>>, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
@@ -587,6 +588,27 @@ impl<'a> Walk<'a> {
                 });
             }
         }
+        if self.closes_on_corner() {
+            // the closing corner: the start's tangent leaves the end, and the frame turned
+            // onto it closes (spread like a smooth closed path's)
+            let last = chain.last().ok_or(PathSweepCause::Station)?;
+            let leaving = self
+                .segs
+                .first()
+                .and_then(PathSeg::tangents)
+                .ok_or(PathCause::Interval)?
+                .0;
+            let (corner, whole, half) =
+                corner_turn(last.tangent, unit(leaving)?, last.at, 0).map_err(MakeError::from)?;
+            let station = CurveStation {
+                param: last.param,
+                at: last.at,
+                tangent: unit(leaving)?,
+                normal: unit(whole.apply(last.normal.as_vec()))?,
+            };
+            mitres.push((chain.len() - 1, corner, half));
+            chain.push(station);
+        }
         if self.closed {
             spread_closing(&mut chain);
         }
@@ -632,6 +654,27 @@ impl<'a> Walk<'a> {
             }
             runs.push(vec![mitre]);
             slides.push([Some(left), None]);
+        }
+        if self.closes_on_corner() {
+            // the run the closing mitre started is the first one's start: the profile placed
+            // by the laws at the start must come back onto itself at the end
+            let wrap = runs.pop();
+            let (Some(&[mitre]), Some([left, _]), Some(start), Some(end)) =
+                (wrap.as_deref(), slides.pop(), chain.first(), chain.last())
+            else {
+                return Err(PathSweepCause::Station);
+            };
+            let off = gap(&square(start)?, &square(end)?, loops)?;
+            if off > zone {
+                return Err(MakeError::Refused(Refusal::ClosedTurned { off }).into());
+            }
+            if let (Some(first), Some(ends)) = (
+                runs.first_mut().and_then(|r| r.first_mut()),
+                slides.first_mut(),
+            ) {
+                *first = Placed { u: 0.0, ..mitre };
+                ends[0] = left;
+            }
         }
         for (run, ends) in runs.iter_mut().zip(slides) {
             self.ramp(run, ends)?;

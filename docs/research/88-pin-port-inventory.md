@@ -28732,6 +28732,21 @@ by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_to
   - `what_a_free_form_path_refuses_is_named`: the span-then-line corner refusal is gone, replaced by a hairpin whose middle run is shorter than its mitres (`mitres_meet`).
 
 **Sampled.** Unchanged: `Owed::PathSkin`. The slide of the ramped stations on a curved run is part of the skin between stations. **Solidcore bugs.** None new.
+
+## local-make port slice 25 as built (2026-12-05): a closed free-form path closing on a corner (PF921)
+
+`scx_paths::sweep_point_path` sweeps a closed free-form path whose closing join is a corner, where it refused `PathSweepCause::Corner`. That variant is gone: nothing gives it now.
+
+- **The closing corner.** The frame chain ends with the arriving station and a leaving one, its frame turned by the corner's whole rotation onto the start's tangent. The closing turn is then spread over the path as a smooth closed path's is (`spread_closing`). The closing mitre (`placement_at_corner` at the end) ends the last run and starts the first, in place of the square start section. The first run's ramp slides towards it as any mitre's.
+- **The check.** The profile placed by the laws at the start and at the end (the leaving station) must agree within the zone, or it is `Refusal::ClosedTurned`, as for a smooth closed path.
+- **Mapping.** `construct::curve_sweep`: ported. Rails stay with `create_curve_sweep` (partial).
+- **Tests** (`crates/scx-paths/tests/path_sweep.rs`): `a_closed_path_closing_on_a_corner_mitres_there`.
+  - Up a line, then a span over and back, arriving square to it: circle and square to 1e-6, each a valid Solid. A twist law of 0.3 rad is `closed_turned`.
+  - A 10 by 10 square loop started at a corner: square to 1e-6.
+  - `what_a_free_form_path_refuses_is_named` loses its closing-corner refusal.
+- **Found, not fixed.** A free-form span that bends tighter than the profile's reach folds its walls. A tighter version of the test's loop does this with a 0.5 profile; the check reports `Folds` and the mass integration fails. Neither the free-form route nor the pin refuses a fold from curvature; left for a follow-up row.
+
+**Sampled.** Unchanged: `Owed::PathSkin`. **Solidcore bugs.** None new.
 ## bodyq port slice 15 as built (2026-12-05): the washer's exact truth and the sampled seam reading
 
 **Washer truth (#13685).** BR27 ported the pin's tube certificate (`tangent_edge::{tube_regularity, tube_run, tube_bounds}` as `scx_bodyq::tube::tube_regularity`) and added the washer outset to scx-offset `tests/offset_round.rs`, with volumes recorded from scx. This slice replaces those constants with the exact volume (`washer_outset`). Within `d` of a solid of revolution is, in each half-plane through the axis, within `d` of the section or its mirror. The section is convex, so its dilation is the section, a rectangle per edge and a sector per vertex. Below `sqrt(2)` only the ridge's sector crosses the axis, and the mirror of the crossing part lies inside it, so Pappus over the dilation less the crossing segment is exact. scx is within 2.1e-15 (relative) of it at 0.75, 1.1, 1.25 and 1.3.
