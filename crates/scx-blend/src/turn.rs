@@ -891,7 +891,7 @@ pub(crate) fn net_side_turn(
         .clone();
     let m = crate::corner::side_march(&large_surface, &side, [x, low], reach, res, budget, stop)?
         .ok_or(apart)?;
-    let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+    let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
     let [cut_blend, cut_face] = m.on;
     let cut = Rib {
         grown: None,
@@ -1201,7 +1201,7 @@ fn marched_mitre(
     let (tb, _) = rail_foot(b0, c, budget, stop)?;
     let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
     let (sb, _) = rail_foot(b1, n.x, budget, stop)?;
-    let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+    let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
     Ok(Some(Mitre {
         curve: m.curve,
         over: m.over,
@@ -2386,7 +2386,7 @@ fn march_on(
             return Err(CornerError::Trace(SsiError::Untraced { at: ends[0] }));
         }
     };
-    let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+    let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
     let owed = if m.tangent_end {
         Owed::RibTangentEnd
     } else {
@@ -2912,15 +2912,17 @@ fn exact_side_turn(
                 over,
                 // it starts where the shallower round's rail meets the cylinder, which may be
                 // read at samples only (row PF853)
-                sampled: (!once).then(|| {
-                    Arc::new(Recorded {
+                sampled: if once {
+                    None
+                } else {
+                    Some(Arc::new(Recorded {
                         acc: Accuracy::new(Length::from_mm(d_fv.max(f64::EPSILON)))
-                            .unwrap_or(Accuracy::ZERO),
+                            .ok_or(CornerError::Shape)?,
                         basis: Basis::Sampled {
                             owed: Owed::RailEnd,
                         },
-                    })
-                }),
+                    }))
+                },
             }
         }
         Cut::Marched => {
@@ -2935,7 +2937,7 @@ fn exact_side_turn(
                 on_blend,
                 on_face: Some(on_face),
                 sampled: Some(Arc::new(Recorded {
-                    acc: Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO),
+                    acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
                     basis: Basis::Sampled {
                         owed: Owed::SideFaceTurn,
                     },

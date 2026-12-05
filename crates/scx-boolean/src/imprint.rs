@@ -43,6 +43,7 @@ use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_brep::op::owing;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -197,20 +198,6 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
     if let Some(e) = draft.edge_mut(id) {
         e.accuracy = Some(owing(Basis::Sampled { owed }, e.accuracy.as_deref()));
     }
-}
-
-/// The record `r` with `sampled` joined to its basis and its accuracy kept (none is zero).
-pub(crate) fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
-    Arc::new(match r {
-        Some(r) => Recorded {
-            acc: r.acc,
-            basis: sampled.join(r.basis),
-        },
-        None => Recorded {
-            acc: Accuracy::ZERO,
-            basis: sampled,
-        },
-    })
 }
 
 /// `b`'s pieces that run along `a`'s, by `b`'s edge and piece index: `a`'s draft edge,

@@ -27,6 +27,18 @@ const STATIONS: [f64; 5] = [0.34, 0.78, 0.55, 0.12, 0.93];
 /// The narrowest chord a round builds, in zones: the pin's `SUPPORTED_TOLERANCES`.
 const SUPPORTED_ZONES: f64 = 8.0;
 
+/// The first of `setbacks` below the smallest size a round builds on a body of resolution
+/// `zone` (mm): [`SUPPORTED_ZONES`] zones, lowered by [`EFF_ZERO_SQRT`] of it; NaN is below
+/// too (the pin's `setback_below_resolution` over `is_radius_supported`, #21004). A setback is
+/// how far a rail lies back from the edge along its face, given as a distance or computed
+/// from an angle or a chord; one that small puts the rail on the edge within the zone, a
+/// sliver.
+#[must_use]
+pub(crate) fn setback_below_resolution(setbacks: [f64; 2], zone: f64) -> Option<f64> {
+    let least = SUPPORTED_ZONES * zone * (1.0 - EFF_ZERO_SQRT);
+    setbacks.into_iter().find(|&s| s.is_nan() || s < least)
+}
+
 /// Faces that turn by no more than this (radians) are tangent: the pin's
 /// `90 - CREASE_ANGLE` degrees, its blend's tangency angle.
 const TANGENT: f64 = (90.0 - 89.5) * core::f64::consts::PI / 180.0;

@@ -26,7 +26,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::{Cx, Outcome};
+use scx_brep::op::{Cx, Outcome, Scratch, record_owed};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, TransformError,
     VertexId,
@@ -40,7 +40,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, Segment, edge_segment};
+use scx_planar::{Region, RegionBooleanError, Segment, edge_segments};
 use scx_stitch::{StitchError, join_lines};
 use scx_surface::{Plane, Surface};
 
@@ -360,8 +360,11 @@ pub enum SweepSolidUnsupported {
     /// [`sweep_selected`](crate::sweep_selected) under a screw or a composed motion: only a
     /// slide and a turn sweep a selection.
     SelectionMotion,
-    /// Under a turn, a selected planar face whose plane does not hold the axis: it sweeps
-    /// no revolve of its region, and no other route is built.
+    /// Under a turn, a selected planar face whose plane does not hold the axis, turned a
+    /// whole turn or with some point of its box carried across its plane the other way or no
+    /// faster than the resolution per radian: no route is built (where every point crosses
+    /// one way, short of a whole turn, the face sweeps the solid between it and its turned
+    /// copy).
     OffMeridian {
         /// The face.
         face: FaceId,
@@ -702,7 +705,8 @@ pub fn sweep_solid(
     motion: &Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, SweepSolidError> {
-    match *motion {
+    let mark = cx.scratch.owed_mark();
+    let mut swept = match *motion {
         Motion::Translate(v) => translate(body, v, cx),
         Motion::Turn {
             origin,
@@ -716,7 +720,11 @@ pub fn sweep_solid(
             pitch,
         } => sweep_screw(body, origin, axis, angle, pitch, cx),
         Motion::Composed { first, then } => sweep_composed(body, first, then, cx),
-    }
+    }?;
+    // a retry taken on the way (an edge read span by span, RD3) is recorded on the result;
+    // `Swept` has no report, so the records alone carry it
+    let _ = record_owed(&mut swept.body, cx.scratch, mark);
+    Ok(swept)
 }
 
 /// [`sweep_solid`] for [`Motion::Translate`].
@@ -916,7 +924,7 @@ pub(crate) fn prism(
     let frame = Frame::new(f.origin(), z, f.x().as_vec()).ok_or(SweepSolidError::Defect {
         why: "a face's frame has parallel axes",
     })?;
-    let region = face_region(face, &frame, doc.resolution())?;
+    let region = face_region(face, &frame, doc.resolution(), cx.scratch)?;
     let made = extrude(
         &region,
         &frame,
@@ -941,12 +949,15 @@ pub(crate) fn prism(
 
 /// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines and
 /// arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
-/// as the line, arc or single cubic it is proved to be (`scx_planar::edge_segment`, the
-/// pin's `prism::read::read_pieces`); any other is refused by name.
+/// as the line, arc or single cubic it is proved to be, or a polynomial one span by span
+/// (`scx_planar::edge_segments`, the pin's `prism::read::read_pieces` with `each_span`); any
+/// other is refused by name. An edge read span by span is the pin's retry
+/// ([`scx_planar::EdgeRead::retried`]), noted in `scratch` for the operation's result.
 pub(crate) fn face_region(
     face: Face<'_>,
     frame: &Frame,
     res: Resolution,
+    scratch: &mut Scratch,
 ) -> Result<Region, SweepSolidError> {
     let id = face.id();
     let local = |p: Point3| {
@@ -992,9 +1003,17 @@ pub(crate) fn face_region(
                     // read in the curve's own direction, then turned the way the use runs
                     let reversed = u.sense() == Sense::Reversed;
                     let ends = if reversed { [e, s] } else { [s, e] };
-                    let seg = edge_segment(curve, *interval, frame, ends, res.zone().mm())
+                    let read = edge_segments(curve, *interval, frame, ends, res.zone().mm())
                         .ok_or(unsupported)?;
-                    segs.push(if reversed { seg.reversed() } else { seg });
+                    if let Some(owed) = read.retried {
+                        scratch.owe(owed, None);
+                    }
+                    let read = read.segments;
+                    if reversed {
+                        segs.extend(read.iter().rev().map(Segment::reversed));
+                    } else {
+                        segs.extend(read);
+                    }
                 }
                 _ => return Err(unsupported),
             }

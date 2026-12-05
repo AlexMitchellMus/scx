@@ -296,3 +296,38 @@ fn a_turned_notch_round_is_cut_square_on_both_sides() {
         assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} != {want}");
     }
 }
+
+/// Unequal chamfers at a tangent cliff join (row `FC12-2`, the pin's `join::unequal_blends` at
+/// a `cliff_join`, its test `cliff_join_requires_equal_chord_lengths`): the shoulder's foot
+/// split by its two walls, the half `x < 0` chamfered `d0` and the other `d1`. Each chamfer is
+/// on its own distance, so no section ends both at the join: the larger is too large and the
+/// smaller is the size that builds, as the pin answers (`TooLarge`, size 0.5, kind `Distance`,
+/// on the same body; 12-05 probe). Before, the join was refused as a setback join of unequal
+/// sizes with no fit. Away from a cliff, unequal chamfers keep that refusal
+/// (`cut_bar_chamfer::a_cut_bar_chamfer_with_mismatched_setbacks_is_refused_at_the_join`), as
+/// the pin's comparison leaves them alone there.
+#[test]
+fn unequal_chamfers_at_a_tangent_cliff_join_name_the_smaller_as_the_fit() {
+    let body = shoulder();
+    let on_foot = |p: Point3| (fmath::hypot(p.x, p.y) - R).abs() < 1e-9 && p.z.abs() < 1e-9;
+    let left = edges(&body, |p| on_foot(p) && p.x < 0.0);
+    let right = edges(&body, |p| on_foot(p) && p.x > 0.0);
+    for (d0, d1) in [(0.5, 1.0), (1.0, 0.5)] {
+        let asks = [chamfer(left.clone(), d0), chamfer(right.clone(), d1)].concat();
+        let larger = if d0 > d1 { &left } else { &right };
+        match run(&body, &asks) {
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                assert!(larger.contains(&edge), "{d0} {d1}: {edge:?}");
+                assert!((fits - d0.min(d1)).abs() <= 1e-12, "{d0} {d1}: {fits}");
+            }
+            other => panic!(
+                "{d0} {d1}: {:?}",
+                other.map(|b| b.done.body.faces().count())
+            ),
+        }
+    }
+    // the fit builds: both halves at the smaller distance are the equal shoulder chamfer
+    let asks = [chamfer(left, 0.5), chamfer(right, 0.5)].concat();
+    let out = run(&body, &asks).unwrap();
+    sound(&out.done.body);
+}

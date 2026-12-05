@@ -4495,7 +4495,7 @@ fn side_turn(
         Surface::Cylinder(_) => {
             let m = side_march(&surface, &side, [adjust, low], reach, res, budget, stop)?
                 .ok_or(apart)?;
-            let acc = Accuracy::new(Length::from_mm(m.gap)).unwrap_or(Accuracy::ZERO);
+            let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
             let [on_blend, on_face] = m.on;
             let rec = Recorded {
                 acc,

@@ -497,7 +497,7 @@ fn sheet(
                 if let Some(basis) = b.basis
                     && let Some(g) = draft.edge_mut(e)
                 {
-                    g.accuracy = Some(crate::imprint::owing(basis, g.accuracy.as_deref()));
+                    g.accuracy = Some(scx_brep::op::owing(basis, g.accuracy.as_deref()));
                 }
                 for from in sources(s, sides, zone) {
                     draft.derive(e, from).map_err(|_| defect())?;

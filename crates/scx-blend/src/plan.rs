@@ -786,6 +786,62 @@ fn onto_ends(
     Ok(out)
 }
 
+/// Row `PF1157`: the smooth crossings the march read itself on run `k` of `t` part way along
+/// its link, at an end of the run no other link meets (the chain ends there), each with its
+/// piece rolled on over the seam to the run's end ([`Toward::End`]): the same roll-on as
+/// [`onto_ends`]' for a rail whose crossing the march left unread (the pin's recovery after
+/// the trace, `Recovery::segments`, does not ask which). The pieces the march does not build
+/// whole are left to [`roll_on`] as before.
+#[allow(clippy::too_many_arguments)]
+fn read_onto_ends(
+    body: &Brep,
+    ask: usize,
+    t: &Trace,
+    k: usize,
+    ls: &[Leave],
+    (tol, scale): (f64, f64),
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Leave, Run)>, PlanError> {
+    let Some(run) = t.runs().get(k) else {
+        return Ok(Vec::new());
+    };
+    let vertices = ends(body, run.edge())?;
+    let mut out = Vec::new();
+    for l in ls.iter().filter(|l| l.smooth()) {
+        let Some(&vertex) = vertices.get(l.end()) else {
+            continue;
+        };
+        let mut met = false;
+        for (j, other) in t.runs().iter().enumerate() {
+            met |= j != k && ends(body, other.edge())?.contains(&vertex);
+        }
+        if met
+            || !mid_link(body, run, vertex, l)
+            || !holds_ball(body, l, scale, bend_of.get(&run.edge()), budget, stop)
+        {
+            continue;
+        }
+        let [a, b] = l.t();
+        let at = Crossing {
+            t: 0.5 * (a + b),
+            end: l.end(),
+            vertex,
+            onto: l.onto(),
+            rail: l.rail(),
+            to: Toward::End,
+        };
+        if let Some(piece) =
+            crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
+                .map_err(|cause| PlanError::trace(ask, cause))?
+        {
+            out.push((*l, piece));
+        }
+    }
+    Ok(out)
+}
+
 /// Row `PF953`: whether the chain of the round of `run` ends at `v` as a free end the pin
 /// merges: no other asked edge there, an edge at `v` splits one of the round's supports (its
 /// two faces on one surface), and the pin's corner reading gives the global merge
@@ -1784,6 +1840,10 @@ fn plan_body(
                             let r = &rims;
                             onto_ends(body, ask, &t, k, bridged, open, &ls, at, b, r, budget, stop)?
                         }
+                        (None, None) if !neighbours => {
+                            let at = (tolerance.mm(), a.size.scale().mm());
+                            read_onto_ends(body, ask, &t, k, &ls, at, &bend_of, budget, stop)?
+                        }
                         _ => Vec::new(),
                     };
                     // a march that ran out stalled toward an end the plan gave its roll-on to
@@ -1798,7 +1858,11 @@ fn plan_body(
                     let unsettled = if to_ends.is_empty() {
                         unsettled
                     } else {
-                        ls.extend(to_ends.iter().map(|(l, _)| *l));
+                        for (l, _) in &to_ends {
+                            if !ls.contains(l) {
+                                ls.push(*l);
+                            }
+                        }
                         ends_to.extend(to_ends.into_iter().map(|(l, p)| (k, l, p)));
                         None
                     };

@@ -50,13 +50,14 @@
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide};
 use scx_curve::CurveError;
+use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
@@ -107,7 +108,8 @@ pub(crate) struct Decided {
     pub(crate) rolled: Vec<RolledOver>,
     pub(crate) folded: Vec<RolledOver>,
     /// The sides of `rolled` decided from the pin's sections ([`ROLL_BASIS`], sampled); the
-    /// rest were proved off their face all along in closed form ([`prismatic_off`]).
+    /// rest were proved off their face all along in closed form ([`prismatic_off`],
+    /// [`revolved_off`]).
     pub(crate) sampled: Vec<RolledOver>,
 }
 
@@ -261,15 +263,19 @@ pub(crate) fn decide(
         // beyond that cannot carry the ball is folded either way (row `PF1143`: the round is
         // refused past its fit).
         // a prismatic pair proves it in closed form (the pin's lone-straight closed form,
-        // `tangent_rollover_supports`); elsewhere the pin's sections decide it, sampled
-        let (off, sampled) =
-            match prismatic_off(body, e, &contact, k, face, tolerance, budget, stop)? {
-                Some(off) => (off, false),
-                None => (
-                    off_all_along(body, e, size, section, tolerance, *f, budget, stop)?,
-                    true,
-                ),
-            };
+        // `tangent_rollover_supports`), and a revolved pair the same way about its axis (the
+        // pin samples it); elsewhere the pin's sections decide it, sampled
+        let proved = match prismatic_off(body, e, &contact, k, face, tolerance, budget, stop)? {
+            Some(off) => Some(off),
+            None => revolved_off(body, e, &contact, k, face, tolerance, budget, stop)?,
+        };
+        let (off, sampled) = match proved {
+            Some(off) => (off, false),
+            None => (
+                off_all_along(body, e, size, section, tolerance, *f, budget, stop)?,
+                true,
+            ),
+        };
         if off {
             out.rolled.push(side);
             if sampled {
@@ -410,21 +416,57 @@ fn prismatic_off(
         return Ok(None);
     }
     let grow = contact.station.bound() + res;
-    let mut pieces = vec![(lo, hi)];
+    off_over(
+        face,
+        vec![(lo, hi)],
+        shortest,
+        |s, t, cells| {
+            let (p, q) = (uv + w * s, uv + w * t);
+            Extent2d::from_bounds(
+                p.x.min(q.x) - grow,
+                p.y.min(q.y) - grow,
+                p.x.max(q.x) + grow,
+                p.y.max(q.y) + grow,
+            )
+            .map(|cell| cells.push(cell))
+        },
+        budget,
+        stop,
+    )
+}
+
+/// Whether a contact's foot is off `face` all along a run of the asked edge, proved on boxes
+/// ([`prismatic_off`], [`revolved_off`]): `cover(s, t, cells)` pushes boxes of the face's uv
+/// that together hold the foot's run from place `s` to place `t` of the edge (`s <= t`;
+/// `None` where it cannot). The run starts as `pieces`. Each piece is proved against the
+/// face's region ([`cells_on`]): `Some(true)` where every piece is outside, `Some(false)`
+/// where one is inside (the ball touches the face there). A piece near the boundary is
+/// halved, down to `shortest` (the spacing of the pin's [`SAMPLES`] sections); there the box
+/// about the piece's middle point decides `Some(false)` where it is inside (one contact on
+/// the face is enough), else the piece stays undecided. An undecided piece and no inside
+/// one, or a run `cover` cannot hold, give `None`: the sections decide ([`off_all_along`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn off_over(
+    face: scx_brep::Face<'_>,
+    mut pieces: Vec<(f64, f64)>,
+    shortest: f64,
+    mut cover: impl FnMut(f64, f64, &mut Vec<Extent2d>) -> Option<()>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, PlanError> {
+    let mut cells = Vec::new();
     let mut undecided = false;
     while let Some((s, t)) = pieces.pop() {
         budget.charge(1)?;
         stop.check()?;
-        let (p, q) = (uv + w * s, uv + w * t);
-        let Some(cell) = Extent2d::from_bounds(
-            p.x.min(q.x) - grow,
-            p.y.min(q.y) - grow,
-            p.x.max(q.x) + grow,
-            p.y.max(q.y) + grow,
-        ) else {
+        cells.clear();
+        if cover(s, t, &mut cells).is_none() {
             return Ok(None);
-        };
-        match crate::trace::cell_on(face, cell) {
+        }
+        match cells_on(face, &cells) {
             UvSide::Outside => {}
             UvSide::Inside => return Ok(Some(false)),
             UvSide::Near => {
@@ -432,13 +474,12 @@ fn prismatic_off(
                     // one contact proved on the face is enough for "not off all along": a
                     // piece beside the face's boundary (its side edges at the edge's ends,
                     // or a partial roll's crossing) still decides by its middle's box
-                    let m = uv + w * (0.5 * (s + t));
-                    let Some(point) =
-                        Extent2d::from_bounds(m.x - grow, m.y - grow, m.x + grow, m.y + grow)
-                    else {
+                    let m = 0.5 * (s + t);
+                    cells.clear();
+                    if cover(m, m, &mut cells).is_none() {
                         return Ok(None);
-                    };
-                    if crate::trace::cell_on(face, point) == UvSide::Inside {
+                    }
+                    if cells_on(face, &cells) == UvSide::Inside {
                         return Ok(Some(false));
                     }
                     undecided = true;
@@ -451,6 +492,180 @@ fn prismatic_off(
         }
     }
     Ok((!undecided).then_some(true))
+}
+
+/// Where boxes `cells` of `face`'s uv lie together against its region
+/// ([`crate::trace::cell_on`]): outside where all are, inside where all are (they hold one
+/// run, so one of them holds a point of it), else near.
+fn cells_on(face: scx_brep::Face<'_>, cells: &[Extent2d]) -> UvSide {
+    let mut sides = cells.iter().map(|&c| crate::trace::cell_on(face, c));
+    let Some(first) = sides.next() else {
+        return UvSide::Near;
+    };
+    if sides.all(|x| x == first) {
+        first
+    } else {
+        UvSide::Near
+    }
+}
+
+/// [`prismatic_off`] for a revolved pair: a plane square to a cylinder's axis, whose edge is
+/// an arc of the circle where the plane cuts the cylinder, the side rolling off the cylinder
+/// (a band of it left by a round beyond, rows `PF80`, `PF1157`). Both surfaces turn into
+/// themselves about the axis, so the section at each point of the edge is the middle's
+/// turned about the axis to that point, and the contact's foot on the cylinder keeps its `v`
+/// while its angle runs from the section through one end of the edge to the section through
+/// the other. The pin has no closed form here (its lone-straight one,
+/// `tangent_rollover_supports`, is for straight edges only) and reads its sections
+/// (`sides_wholly_off`); scx proves it as [`prismatic_off`] does, on boxes of the foot's run
+/// ([`off_over`]): the cylinder's `u` is its parameter of the angle ([`Arcs::parameter`],
+/// increasing with the angle), so a piece of the turn between angles `s` and `t` is the box
+/// from `u(s)` to `u(t)`, the angles widened by the station's certified bound and the
+/// resolution over the radius and `v` grown by them, cut where a whole period from the
+/// face's uv box falls inside it, so each part is read in one copy of the period.
+///
+/// `None` for another pair, a side rolling off the plane (whose foot runs a circle, which
+/// boxes square to the plane's uv cover only coarsely: the sections decide it as before), or
+/// an edge or a contact off the circle.
+///
+/// # Errors
+///
+/// The budget's and the stop's, and those of the edge's curve.
+#[allow(clippy::too_many_arguments)] // `decide`'s reads, the contact and the face
+fn revolved_off(
+    body: &Brep,
+    e: EdgeId,
+    contact: &crate::trace::Contact,
+    k: usize,
+    face: scx_brep::Face<'_>,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, PlanError> {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    let [a, b] = contact
+        .faces
+        .map(|f| body.face(f).map(scx_brep::Face::surface));
+    let Some(cylinder) = a.zip(b).and_then(|(a, b)| revolved_axis(a, b)) else {
+        return Ok(None);
+    };
+    // the side rolls off the cylinder
+    let (Surface::Cylinder(own), Some(edge), Some(&uv)) =
+        (face.surface(), body.edge(e), contact.station.uv().get(k))
+    else {
+        return Ok(None);
+    };
+    if own != cylinder {
+        return Ok(None);
+    }
+    let res = tolerance.mm();
+    let frame = cylinder.frame();
+    let (o, x, y) = (frame.origin(), *frame.x(), *frame.y());
+    let radius = cylinder.radius().mm();
+    // a point's distance from the axis and its angle about it, from the frame's `x`
+    let local = |p: Point3| {
+        let d = p - o;
+        let (px, py) = (d.dot(x), d.dot(y));
+        (scx_num::fmath::hypot(px, py), scx_num::fmath::atan2(py, px))
+    };
+    let period = TAU * radius;
+    let arcs = Arcs::turn(period);
+    // the foot's angle, the section's: its `u` read back
+    let am = arcs.angle(uv.x);
+    let (curve, [ca, cz]) = curve_of(body, e).map_err(|cause| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read { edge: e, cause },
+    })?;
+    let ends = [edge.start().point(), edge.end().point()];
+    let middle = curve.point(0.5 * (ca + cz));
+    // the edge lies on the circle of the cylinder's radius
+    if [ends[0], ends[1], middle]
+        .iter()
+        .any(|&p| (local(p).0 - radius).abs() > res)
+    {
+        return Ok(None);
+    }
+    // the edge's turn about the axis, as angles from the contact's: the way round from its
+    // start to its end that holds its middle (a closed edge, the whole turn)
+    let wrap = |t: f64| t.rem_euclid(TAU);
+    let [a0, a1, a_mid] = [ends[0], ends[1], middle].map(|p| local(p).1);
+    let (lo, hi) = if edge.start().id() == edge.end().id() {
+        let d = wrap(am - a0);
+        (-d, TAU - d)
+    } else {
+        let span = wrap(a1 - a0);
+        let (from, span) = if wrap(a_mid - a0) <= span {
+            (a0, span)
+        } else {
+            (a1, TAU - span)
+        };
+        let d = wrap(am - from);
+        (-d, span - d)
+    };
+    let shortest = (hi - lo) / f64::from(SAMPLES);
+    if shortest.is_nan() || shortest <= 0.0 || lo > 0.0 || hi < 0.0 {
+        return Ok(None);
+    }
+    // pieces of at most a quarter turn, as the pin's sections are spaced along the edge
+    let n = ((hi - lo) / FRAC_PI_2).ceil().max(1.0);
+    let step = (hi - lo) / n;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // at most 4
+    let pieces: Vec<(f64, f64)> = (0..n as u32)
+        .map(|i| {
+            let i = f64::from(i);
+            (
+                lo + step * i,
+                if i + 1.0 >= n {
+                    hi
+                } else {
+                    lo + step * (i + 1.0)
+                },
+            )
+        })
+        .collect();
+    let grow = contact.station.bound() + res;
+    let v = uv.y;
+    let widen = grow / radius;
+    let window = face.uv_box().map(|w| w.x_min());
+    off_over(
+        face,
+        pieces,
+        shortest,
+        |s, t, cells| {
+            let u0 = arcs.parameter(am + s - widen);
+            let u1 = arcs.parameter(am + t + widen);
+            let (v0, v1) = (v - grow, v + grow);
+            // cut where a whole period from the face's uv box falls inside
+            let mut from = u0;
+            if let Some(w) = window {
+                let mut j = ((u0 - w) / period).floor() + 1.0;
+                let mut cut = w + j * period;
+                while cut < u1 {
+                    cells.push(Extent2d::from_bounds(from, v0, cut, v1)?);
+                    from = cut;
+                    j += 1.0;
+                    cut = w + j * period;
+                }
+            }
+            cells.push(Extent2d::from_bounds(from, v0, u1, v1)?);
+            Some(())
+        },
+        budget,
+        stop,
+    )
+}
+
+/// The cylinder of a revolved pair ([`revolved_off`]): a plane and a cylinder whose axis is
+/// along the plane's normal, within rounding ([`ROUNDING`]: the sine of the angle between
+/// them). `None` for any other pair.
+fn revolved_axis<'s>(a: &'s Surface, b: &'s Surface) -> Option<&'s scx_surface::Cylinder> {
+    match (a, b) {
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            (p.frame().z().cross(*c.frame().z()).length() <= ROUNDING).then_some(c)
+        }
+        _ => None,
+    }
 }
 
 /// The direction surfaces `a` and `b` are both prismatic along, unit: the planes' meeting
@@ -911,5 +1126,69 @@ mod tests {
             assert!(decide(-10.0, uv), "{uv:?} in 10");
             assert!(!decide(-26.0, uv), "{uv:?} in 26");
         }
+    }
+
+    /// The edge of `body` passing nearest `p` (its curve read at 64 points).
+    fn edge_through(body: &Brep, p: Point3) -> EdgeId {
+        body.edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let d = (0..=64)
+                        .map(|i| {
+                            let t = interval.min() + interval.length() * f64::from(i) / 64.0;
+                            (curve.point(t) - p).length()
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    Some((d, e.id()))
+                }
+                EdgeShape::Collapsed => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    }
+
+    /// The extrusion of `outer` and `holes` from `z = 0` to `L`.
+    fn extruded(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Brep {
+        let doc = Document::default();
+        let region = Region::new(outer, holes, doc.resolution()).unwrap();
+        made::extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(L)),
+            &doc,
+        )
+        .unwrap()
+        .body
+    }
+
+    /// [`revolved_off`] with the face rolled off a cylinder: a quarter disc of radius 12, its
+    /// arc's foot rounded 8.5 (a band of the cylinder 1.5 high left at the top, tangent to
+    /// the torus), then its arc's top rounded `r`. The plane and the cylinder turn into
+    /// themselves about the axis, so the contact at every point of the arc is the middle's
+    /// turned, and the side off the band (r 2 and 3: the contact 2 and 3 down) rolls onto the
+    /// torus from the boxes of one turned run, not the pin's sections (no sampled side).
+    #[test]
+    fn a_roll_off_a_cylinder_band_round_an_arc_is_proved_without_the_sections() {
+        let p = Point2::new;
+        let body = extruded(
+            vec![
+                Segment::line(p(0.0, 0.0), p(12.0, 0.0)),
+                Segment::arc(p(0.0, 0.0), p(12.0, 0.0), p(0.0, 12.0), Sense::Forward),
+                Segment::line(p(0.0, 12.0), p(0.0, 0.0)),
+            ],
+            vec![],
+        );
+        let mid = 12.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let rim = round(&body, edge_through(&body, Point3::new(mid, mid, 0.0)), 8.5);
+        let top = edge_through(&rim, Point3::new(mid, mid, L));
+        for r in [2.0, 3.0] {
+            let d = decided(&rim, top, r);
+            assert_eq!(d.rolled.len(), 1, "r {r}: {d:?}");
+            assert!(d.sampled.is_empty(), "r {r}: {d:?}");
+        }
+        // the contact 1 down is on the band: nothing rolls
+        let d = decided(&rim, top, 1.0);
+        assert!(d.rolled.is_empty() && d.sampled.is_empty(), "{d:?}");
     }
 }
