@@ -329,6 +329,16 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// A closed concave round at a tangent cliff `cliff` (row `FC12-1`,
+    /// [`crate::crease::tangent_ring`]) one of whose rails lies within rounding of the
+    /// tolerance from the cliff's plane: neither proved clear of it (the round's region cut
+    /// by the plane) nor proved to reach it (the cut route), so no route is taken.
+    CliffTouch {
+        /// The vertex.
+        vertex: VertexId,
+        /// The cliff.
+        cliff: FaceId,
+    },
     /// Two blends of opposite convexity leave `vertex` along one tangent, their common face
     /// closing to a cusp, so their rails cross before the corner
     /// ([`CornerRoute::RailsCross`], research 80 "`BL35j` as built"): no corner is built there.
@@ -616,6 +626,7 @@ impl InsertError {
             | Self::Unrolled { .. }
             | Self::LoopSense { .. }
             | Self::Corner { .. }
+            | Self::CliffTouch { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
             | Self::Crowded { .. }
@@ -663,6 +674,7 @@ impl InsertError {
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
+            Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::BandsCross { .. } => "blend_bands_cross",
@@ -773,6 +785,11 @@ impl fmt::Display for InsertError {
             Self::SplitApex { .. } => write!(
                 f,
                 "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
+            ),
+            Self::CliffTouch { .. } => write!(
+                f,
+                "a rail of the closed round at the tangent cliff lies within rounding of the \
+                 tolerance from the cliff's plane, so neither its cut nor its region is taken"
             ),
             Self::FaceClosesToPoint { .. } => write!(
                 f,
@@ -3452,6 +3469,20 @@ fn once(
         return Ok(made);
     }
     refuse_corners(body, plan, asks, opts, routes)?;
+    // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
+    // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
+    // pin's crease trim builds it; decided from the geometry before anything is built (a rail
+    // that reaches the cliff keeps the cut route)
+    if let [c] = plan.corners()
+        && c.kind() == CornerKind::Join(JoinKind::Cliff)
+        && let [(_, CornerRoute::Built(_))] = routes
+        && let Some(cliff) = crate::cliff::tangent_cliff(body, plan, c)
+        && let Some(made) =
+            crate::crease::tangent_ring(body, plan, asks, c.vertex(), cliff, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+        return Ok(made);
+    }
     let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
         let end = CornerEvent::End(EndKind::OnEndFace);
         (*r == CornerRoute::Built(end) && c.others().len() == 3).then_some(*v)
