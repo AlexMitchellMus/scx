@@ -226,9 +226,9 @@ fn a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip() {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let err = blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
-        .err()
-        .expect("refused");
+    let Err(err) = blend_with(&body, &asks, &BlendOptions::default(), &mut cx) else {
+        panic!("refused");
+    };
     assert!(
         matches!(
             err,
