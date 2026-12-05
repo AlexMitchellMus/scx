@@ -830,19 +830,20 @@ const SLACK: f64 = 0.1;
 /// owed the crossing further on, where the line through the two sides puts it (`t*`). Where
 /// that is no further past where the rail stopped than the rail ran past the vertex, the trace
 /// runs on twice its step to `t*`, and at least as far again as it ran past the vertex (a side
-/// that levels off is doubled out over the rounds); where it is further, the edge does not run
-/// on from the traced one and the side fell by a third or more, but the crossing is owed
-/// within [`REACH`] of the edge's range past the vertex, twice its step, to that reach (a short
-/// first run toward an edge that turns back short of the rail, row NG4's crest). Where the line
-/// puts it further (a rail
+/// that levels off is doubled out over the rounds); where it is further but within [`REACH`]
+/// of the edge's range past the vertex (the round the pin extends to find where a rail ends),
+/// at an edge that neither runs on from the traced one nor continues it within the pin's
+/// tangency (the smooth vertex's End), and the side falls all the way over the run, twice its
+/// step, to that reach (a short first run toward an edge that turns back short of the rail,
+/// row NG4's crest). Where the edge runs on (a rail
 /// that leaves the vertex along its edge, the tangent continuation of the run's, and bends to
 /// it like a parabola: row `PF936`),
 /// [`bends_to`] says how far, at most [`REACH`] of the edge's range past the vertex, and a
 /// trace already run on that far (`on`, the rounds before) is not run on again. How far is an
 /// estimate only: the crossing is found on the traced rail. Only at a vertex whose two other edges
 /// each run between a support and one end face ([`end_face`]'s corner). `None` at an end
-/// that needs none (a joined end, rails that crossed or left, a side that does not fall or
-/// barely falls, as at a near-straight turn).
+/// that needs none (a joined end, rails that crossed or left, a side that does not fall, or
+/// an edge continuing the run's, as at a near-straight turn).
 pub(crate) fn run_on(
     body: &Brep,
     run: &Run,
@@ -911,18 +912,23 @@ pub(crate) fn run_on(
                 // twice the secant's step, and at least as far again as the run already went
                 reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
             } else if !matches!(crate::chain::runs_on(body, run.edge(), next, v), Ok(true)) {
-                // past where the secant is owed: a side that barely falls (a near-straight
-                // turn, less than a third over the run) is no run-out short of its edge; one
-                // that falls by more is owed it within the reach the pin extends the round
-                // over (a short first run toward an edge that turns back short of the rail:
-                // row NG4's crest, #23675): twice the secant's step, to the reach. Not past an
-                // edge that continues the run's within the pin's tangency, which ends at the
-                // smooth vertex (the pin's cap of a missed rail is not taken there either)
-                if 3.0 * gr.abs() > 2.0 * gv.abs()
-                    || (at - t_v).abs() > reach
-                    || crate::plan::continues_at(body, run.edge(), next, v)
+                // past where the secant is owed: one whose secant crossing lies within the
+                // reach the pin extends the round over to find where a rail ends (a short first
+                // run toward an edge that turns back short of the rail: row NG4's crest,
+                // #23675), falling all the way over the run (its middle between its ends), is
+                // traced on twice the secant's step, to the reach; `crossing` proves the end.
+                // Not past an edge that continues the run's within the pin's tangency: that is
+                // the smooth vertex's End (the pin's cap of a missed rail is not taken there)
+                if (at - t_v).abs() > reach || crate::plan::continues_at(body, run.edge(), next, v)
                 {
                     continue;
+                }
+                match side(s, curve, t_v + 0.5 * out, budget, stop)? {
+                    Some(gm)
+                        if (gm > 0.0) == (gv > 0.0)
+                            && gr.abs() < gm.abs()
+                            && gm.abs() < gv.abs() => {}
+                    _ => continue,
                 }
                 let far = reached + out.signum() * 2.0 * (at - reached).abs();
                 if (far - limit) * out > 0.0 {
