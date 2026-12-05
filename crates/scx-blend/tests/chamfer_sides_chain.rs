@@ -292,7 +292,7 @@ fn facing_sides_of_two_notches_are_still_checked() {
             section,
         };
         match with_cx(|cx| blend(&b, &[ask], cx)) {
-            Err(InsertError::TooLarge { edge, fits }) => {
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
                 assert!(pair.contains(&edge), "{size:?}: {edge:?}");
                 assert!(fits > 0.0 && fits < 1.0, "{size:?}: {fits}");
             }
