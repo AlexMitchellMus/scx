@@ -2891,8 +2891,8 @@ pub(super) fn traced(
     let loops = seam_loops(&chains, ne, seams, |uv| {
         ports
             .values()
-            .filter(|(p, _)| p.x.to_bits() == uv.x.to_bits() && p.y.to_bits() == uv.y.to_bits())
-            .map(|(_, s)| *s)
+            .filter(|(p, _, _)| p.x.to_bits() == uv.x.to_bits() && p.y.to_bits() == uv.y.to_bits())
+            .map(|(_, s, _)| *s)
             .reduce(f64::max)
     });
     let lenses = if chains.iter().any(|c| c.ends.is_none()) || !loops.is_empty() {
