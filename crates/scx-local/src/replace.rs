@@ -587,6 +587,7 @@ fn replace_core(
         feet: Feet::default(),
         sampled: Some(Sampled::default()),
         noded: Vec::new(),
+        held: crate::delete::Held::WORLD,
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -1082,6 +1083,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
+    /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
+    pub(crate) held: crate::delete::Held,
 }
 
 /// The traced branches a replacement took by the pin's sampled span test

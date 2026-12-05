@@ -18,6 +18,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use super::Held;
+
 /// A face's box in its plane's frame: the centre, the frame's three axes and the half sizes
 /// along them.
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +47,15 @@ impl Flat {
             axes: [*f.x(), *f.y(), *f.z()],
             half,
         })
+    }
+
+    /// The flat box held in the reach's frame ([`Held`]): its centre and axes turned.
+    pub(super) fn held(self, held: Held) -> Self {
+        Self {
+            centre: held.point(self.centre),
+            axes: self.axes.map(|a| held.vec(a)),
+            half: self.half,
+        }
     }
 
     /// Whether the flat box and `b` are apart by more than `by` (a negative `by` takes an

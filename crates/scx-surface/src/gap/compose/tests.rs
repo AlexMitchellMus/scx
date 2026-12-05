@@ -399,6 +399,54 @@ fn a_pcurve_is_read_by_whole_periods_and_across_the_seam() {
     }
 }
 
+/// A line pcurve constant along a periodic direction at a value in the domain (a seam's
+/// pcurve on the cut, an iso line) keeps to the domain there, as a NURBS pcurve whose poles do:
+/// its interval values are that value widened by rounding, and are not taken round to the
+/// other side of the cut (PF1166). A line that moves along the direction, or sits past the end
+/// by more than the rounding, is not kept.
+#[test]
+fn a_line_pcurve_on_the_cut_keeps_to_its_side() {
+    use scx_curve::Line2;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::vector2d::{Point2, Vec2};
+    let frame = Frame::new(
+        Point3::new(1.0, 2.0, -3.0),
+        Vec3::new(0.3, -0.2, 0.9),
+        Vec3::new(1.0, 0.1, 0.0),
+    )
+    .unwrap();
+    let cylinder = crate::Cylinder::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let period = cylinder.arcs().length();
+    let box_ = Extent2d::from_bounds(0.0, -1.0, period, 2.0).unwrap();
+    let n = crate::Surface::Cylinder(cylinder)
+        .to_nurbs(&box_)
+        .unwrap()
+        .with_periods();
+    assert_eq!(n.period(ParamAxis::U), Some(period));
+    let line = |u: f64, du: f64| {
+        Curve2::Line(Line2::new(Point2::new(u, -0.5), Vec2::new(du, 2.0)).unwrap())
+    };
+    let home = Some(Ivl::new(0.0, period));
+    for u in [0.0, -1e-16, 0.4, period, period + 1e-15] {
+        assert_eq!(kept_in(&n, &line(u, 0.0), false), [home, None], "{u}");
+    }
+    for (u, du) in [
+        (period, 1e-9),
+        (0.4, 0.1),
+        (period + 1e-6, 0.0),
+        (-1e-6, 0.0),
+    ] {
+        assert_eq!(kept_in(&n, &line(u, du), false), [None, None], "{u} {du}");
+    }
+    // The gap of the seam's edge, read on its side of the cut, at both ends of the domain.
+    for end in [0.0, period] {
+        let ends = [-0.5, 1.5].map(|v| on(&n, [0.0, v]));
+        checked(&n, &line(end, 0.0), &chord(ends[0], ends[1]), |[_, v]| {
+            [end, v]
+        });
+    }
+}
+
 /// An edge of a few wide spans that bends at its knots, C2, C1 and C0 there: a part smaller
 /// than the spans is far from any one polynomial across a knot, and is cut at it.
 #[test]

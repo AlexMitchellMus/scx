@@ -396,7 +396,9 @@ impl Curve2 {
     ///
     /// [`Unsupported::NurbsInversion`] for a NURBS curve,
     /// [`Unsupported::AngleLineInversion`] for an angle line,
-    /// [`Unsupported::AngleWaveInversion`] for an angle wave;
+    /// [`Unsupported::AngleWaveInversion`] for an angle wave,
+    /// [`Unsupported::BoostLineInversion`] for a boost line with a rate or a `p` past its
+    /// reach (one of no rate is a closed form);
     /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] for a curve on a chart.
     #[inline]
     pub fn closest(
@@ -414,6 +416,7 @@ impl Curve2 {
             Self::Nurbs(_) => Err(CurveError::Unsupported(Unsupported::NurbsInversion)),
             Self::AngleLine(_) => Err(CurveError::Unsupported(Unsupported::AngleLineInversion)),
             Self::AngleWave(_) => Err(CurveError::Unsupported(Unsupported::AngleWaveInversion)),
+            Self::BoostLine(c) => c.closest(p),
             Self::OnChart(c) => Ok(Closest::One(c.closest(p, budget, stop)?)),
         }
     }
@@ -441,6 +444,10 @@ impl Curve2 {
             Self::Nurbs(_) => Err(CurveError::Unsupported(Unsupported::NurbsInversion)),
             Self::AngleLine(_) => Err(CurveError::Unsupported(Unsupported::AngleLineInversion)),
             Self::AngleWave(_) => Err(CurveError::Unsupported(Unsupported::AngleWaveInversion)),
+            Self::BoostLine(c) => match c.closest(p)? {
+                Closest::One(f) => Ok(place(f, domain)),
+                _ => Err(CurveError::Unsupported(Unsupported::BoostLineInversion)),
+            },
             Self::OnChart(c) => c.invert(p, domain, budget, stop),
         }
     }

@@ -45,7 +45,7 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve};
 
 use super::{
-    Bound, Carry, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_curves, bound_use,
+    Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_curves, bound_use,
     box_corners, closed_near, cut_at, enclose, extend, grown_reach, growth, nth, open_arc,
     out_reversed, own_seam, placed, rail_of, rail_sense, runs_of, shared_ok, span_of, spoke_growth,
     within,
@@ -81,10 +81,10 @@ impl Core {
         }))
     }
 
-    /// Whether the box `b` lies in the core by more than `tol` (the core is convex, so its
-    /// corners say it).
-    pub(super) fn holds(&self, b: &Extent3d, tol: f64) -> bool {
-        box_corners(b).iter().all(|p| {
+    /// Whether the box whose world corners are `corners` lies in the core by more than `tol`
+    /// (the core is convex, so its corners say it).
+    pub(super) fn holds(&self, corners: &[Point3], tol: f64) -> bool {
+        corners.iter().all(|p| {
             let d = *p - self.origin;
             (d - self.axis * d.dot(self.axis)).length() < self.radius - tol
         })
@@ -986,9 +986,10 @@ fn heal(
     }
 
     // Into the plan.
-    let mut patch = enclose(&ring.curve, whole.min(), whole.max())?;
+    let held = work.held;
+    let mut patch = held.curve(&ring.curve, whole.min(), whole.max())?;
     for (e, (c, i)) in extended {
-        if let Some(grown) = spoke_growth(body, e, &c, i)? {
+        if let Some(grown) = spoke_growth(body, held, e, &c, i)? {
             patch = patch.union(grown);
         }
         plan.spokes.insert(e, (c, i));
@@ -996,6 +997,7 @@ fn heal(
     let mut write = Writer {
         plan,
         patch,
+        held,
         holder: rail.from,
         fresh: places.fresh.iter().map(|p| (*p, Vec::new())).collect(),
     };
@@ -1268,7 +1270,7 @@ impl<'a> TopBite<'a> {
                 w.plan.spokes.insert(into, (self.curve.clone(), on));
             }
         }
-        w.patch = w.patch.union(self.new.write(&self.runs, w.plan)?);
+        w.patch = w.patch.union(self.new.write(w.held, &self.runs, w.plan)?);
         Ok(())
     }
 }
@@ -1995,8 +1997,9 @@ impl Made {
 /// Puts the closure into the plan.
 struct Writer<'p> {
     plan: &'p mut Plan,
-    /// The box of what is added.
+    /// The box of what is added, held in `held`.
     patch: Extent3d,
+    held: Held,
     /// A vertex that stands for the new ones until they are made.
     holder: VertexId,
     /// The new vertices, and the edge ends at them.
@@ -2017,7 +2020,7 @@ impl Writer<'_> {
             }
         }
         let ivl = Extent1d::new(t[0], t[1]).ok_or(LocalDefect::Boundary)?;
-        self.patch = self.patch.union(enclose(c, t[0], t[1])?);
+        self.patch = self.patch.union(self.held.curve(c, t[0], t[1])?);
         self.plan.edges.push((c.clone(), ivl, at));
         Ok(idx)
     }

@@ -146,18 +146,22 @@ fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
     failed
 }
 
-/// The narrow A ([-2, 2]) at the pin's offsets from 9e-6 down to 1.2e-6: one solid, empty
+/// The narrow A ([-2, 2]) at the pin's offsets from 1e-5 down to 1.2e-6: one solid, empty
 /// intersection, A less B box A (the pin's
 /// `wr_614_strip_union_is_one_solid_and_intersection_empty_across_offsets`, which takes in
 /// its `wr_614_all_booleans_at_1e5_and_5e6`). The crossing is inside the coincident pair, so
-/// no section. Not yet here: the pin's offset 1e-5 (the reach itself, where the corners'
-/// distances are not proved within it), refused with a defect.
+/// no section. At 9.99e-6 and 1e-5 (the reach itself) the line where B's side face crosses
+/// A's face y = 20 stands 1.004 d from B's corner edge, which lies on A's face, so a sample
+/// reads it past the reach of that edge; its two ends are that edge's vertices, so it is that
+/// edge (`faceface::line_on_line`, PF1159; was `Defect(Trace)` on A's face y = 20).
 #[test]
 fn a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets() {
-    let failed: Vec<String> = [9e-6, 7.4e-6, 5e-6, 3e-6, 2e-6, 1.5e-6, 1.2e-6]
-        .into_iter()
-        .flat_map(|d| strip_cases(SIDE, d, 1))
-        .collect();
+    let failed: Vec<String> = [
+        1e-5, 9.99e-6, 9e-6, 7.4e-6, 5e-6, 3e-6, 2e-6, 1.5e-6, 1.2e-6,
+    ]
+    .into_iter()
+    .flat_map(|d| strip_cases(SIDE, d, 1))
+    .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -182,12 +186,14 @@ fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
 /// plane. So the union is one valid solid of 11 faces, 27 edges and 18 vertices, the
 /// intersection is empty and A less B is box A, at the pin's offsets from 9e-6 down to 2.5e-6
 /// and at 1.5e-6 (the pin's `wr_614_wider_protruding_box_keeps_exit_crossing` and
-/// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`). Not yet
-/// here: the offset 1e-5, refused.
+/// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`), and at
+/// 9.99e-6 and the reach 1e-5 (PF1159, as the narrow A).
 #[test]
 fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
     let mut failed = Vec::new();
-    for d in [9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6] {
+    for d in [
+        1e-5, 9.99e-6, 9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6,
+    ] {
         failed.extend(strip_cases(12.0, d, 1));
         match run(&a_box(12.0), &b_box(d), BooleanOp::Union) {
             Ok(u) if counts(&u) != [11, 27, 18] => {
@@ -262,8 +268,8 @@ fn pocketed_cases(d: f64, cut: (f64, f64), z0: f64, h: f64, ops: &[BooleanOp]) -
 /// loop) and a reentrant notch (its outer loop) each put a straight edge within the reach of
 /// B's face's plane, spanning B's height and facing the crossing, while A's face goes on
 /// past it: the crossing stays (the pin's
-/// `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, at 5e-6 where the pin's is
-/// at its 1e-5, scx's reach itself). The intersection is empty and A less B is one solid
+/// `wr_614_wider_box_with_a_hole_or_notch_keeps_exit_crossing`, at 5e-6 and at the pin's
+/// 1e-5, scx's reach itself, PF1159). The intersection is empty and A less B is one solid
 /// (PF1074: the edge's end beside the crossing on the line where the planes cross is that
 /// crossing, `faceface::on_edge_of`); all three were `Defect(Trace)`.
 #[test]
@@ -271,7 +277,8 @@ fn a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing() {
     let ops = [BooleanOp::Intersect, BooleanOp::Subtract];
     let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
         .into_iter()
-        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &ops))
+        .flat_map(|(cut, z0, h)| [5e-6, 1e-5].map(|d| pocketed_cases(d, cut, z0, h, &ops)))
+        .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -285,7 +292,10 @@ fn a_wider_box_with_a_hole_or_notch_keeps_the_exit_crossing() {
 fn a_wider_box_with_a_hole_or_notch_unions_to_one_solid() {
     let failed: Vec<String> = [((0.5, 3.5), 1.0, 2.0), ((2.0, 5.0), 2.5, 1.0)]
         .into_iter()
-        .flat_map(|(cut, z0, h)| pocketed_cases(5e-6, cut, z0, h, &[BooleanOp::Union]))
+        .flat_map(|(cut, z0, h)| {
+            [5e-6, 1e-5].map(|d| pocketed_cases(d, cut, z0, h, &[BooleanOp::Union]))
+        })
+        .flatten()
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -380,11 +390,15 @@ fn nurbs_lines(body: &Brep) -> Brep {
 
 /// The narrow strip cubes with every edge of both a degree-1 NURBS curve: the strip test
 /// bounds the faces by the curves' hulls (the pin's `boundary_hulls`), so the crossing is
-/// inside the coincident pair as with lines.
+/// inside the coincident pair as with lines; at 9.99e-6 B's side face's crossing with A's
+/// face is B's corner edge, a straight NURBS curve too (PF1159). Not at 1e-5: B's corner
+/// stands at the reach itself, and a NURBS curve's hull points carry their enclosure's
+/// rounding, so the strip test cannot prove the corner within the reach (the pin's strict
+/// bound alike); the line's ends are exact and it passes.
 #[test]
 fn strip_cubes_with_nurbs_straight_edges_union_to_one_solid() {
     let mut failed = Vec::new();
-    for d in [9e-6, 5e-6, 2e-6] {
+    for d in [9.99e-6, 9e-6, 5e-6, 2e-6] {
         let (a, b) = (nurbs_lines(&a_box(SIDE)), nurbs_lines(&b_box(d)));
         match run(&a, &b, BooleanOp::Union) {
             Err(e) => failed.push(format!("d {d}: {e}")),
