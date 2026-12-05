@@ -233,7 +233,6 @@ fn march_piece(
         unrolled: [None, None],
         swapped: [None, None],
         sampled: run.sampled(),
-        // a roll-on piece marches from its seam knot, never choosing ([`super::Kept`])
         entry: None,
         past: [false, false],
     };
