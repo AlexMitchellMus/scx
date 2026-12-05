@@ -304,6 +304,14 @@ pub enum InsertError {
         /// The vertex.
         vertex: VertexId,
     },
+    /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
+    /// the edge and another edge of that face leave it along one tangent, the other not
+    /// blended and of the other convexity, or blended and of the same, so no blend of any size
+    /// fits there (row `NG8`, the pin's `FaceClosesToPoint`, [`crate::narrowing`]).
+    FaceClosesToPoint {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// Two blends of opposite convexity leave `vertex` along one tangent, their common face
     /// closing to a cusp, so their rails cross before the corner
     /// ([`CornerRoute::RailsCross`], research 80 "`BL35j` as built"): no corner is built there.
@@ -562,6 +570,7 @@ impl InsertError {
             Self::OtherDocument
             | Self::BreaksThrough(_)
             | Self::BandsCross { .. }
+            | Self::FaceClosesToPoint { .. }
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. } => ErrorKind::Refused,
@@ -618,6 +627,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Corner { .. } => "blend_corner",
             Self::RailsCross { .. } => "blend_rails_cross",
+            Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::BandsCross { .. } => "blend_bands_cross",
             Self::MixedRounds { .. } => "blend_mixed_rounds",
             Self::TurnRefused { .. } => "blend_turn_refused",
@@ -726,6 +736,11 @@ impl fmt::Display for InsertError {
             Self::SplitApex { .. } => write!(
                 f,
                 "four or more equal rounds meet at the vertex, where no one ball touches every face: the corner splits (row BL29c)"
+            ),
+            Self::FaceClosesToPoint { .. } => write!(
+                f,
+                "a face beside the blend's edge narrows to a point at the vertex, where the edge \
+                 touches another edge of that face tangentially, so no blend of any size fits there"
             ),
             Self::RailsCross { rolled, .. } => {
                 write!(
@@ -942,6 +957,27 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    match blend_asked(body, asks, opts, cx) {
+        // a corner refused at a vertex where a face beside an asked edge closes to a point:
+        // that face is why (row `NG8`, the pin's `narrowed`)
+        Err(refused @ InsertError::Corner { .. }) => Err(crate::narrowing::named(
+            body,
+            asks,
+            refused,
+            &mut cx.budget(),
+            cx.stop,
+        )?),
+        done => done,
+    }
+}
+
+/// [`blend_with`], its corner refusals as the blend gives them.
+fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
