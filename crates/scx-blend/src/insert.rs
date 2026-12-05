@@ -1758,6 +1758,12 @@ fn blend_turned(
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
+        // a crest's cap with no thickness (row NG4, #23675): the pin refuses it as too large,
+        // naming the radius whose rail the side edge reaches (`describe_end_edge_grazing_rail`)
+        Err(InsertError::Geom {
+            cause: GeomError::Grazes { edge, fits, .. },
+            ..
+        }) if fits > 0.0 => Err(InsertError::too_large(edge, fits)),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {

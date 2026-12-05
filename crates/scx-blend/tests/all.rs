@@ -78,6 +78,7 @@ mod neighbour;
 mod notch_ball_zone;
 mod notch_equal_rounds;
 mod nurbs_support;
+mod nx1_overhang;
 mod open_base;
 mod open_corners;
 mod open_round_seam;
