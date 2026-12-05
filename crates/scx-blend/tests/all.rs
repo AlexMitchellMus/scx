@@ -64,6 +64,7 @@ mod moved;
 mod near_straight;
 mod neighbour;
 mod notch_ball_zone;
+mod notch_equal_rounds;
 mod nurbs_support;
 mod open_corners;
 mod open_round_seam;
