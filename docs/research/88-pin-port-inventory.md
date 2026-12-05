@@ -35362,3 +35362,20 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+
+## PF fixes 9 slice 2 as built (12-05): the lofts held to the structure check, rechecked at `Scope::Full` after PF945's bands
+
+Every check in `loft_runs`, `loft_connectors` and `loft_capped` was run at `Scope::Full` on main with PF945's bands (each test alone, two minutes each).
+
+**Moved to `Scope::Full`.** Each answers clean within 4 s:
+- `loft_capped`: every capped loft (`built`, `built_loops`), including the square rings that narrow both walls together and the rings that keep their passage (under 2 s).
+- `loft_runs`: `rails_meet_sections_on_their_runs`, `open_sections_are_matched_by_their_runs`, `a_spline_circle_to_a_spline_ellipse_is_one_smooth_wall_from_any_start`, `a_spline_an_ellipse_and_a_spline_are_one_smooth_wall` (4 s) and `a_sheet_through_one_spline_a_section_is_one_smooth_face`.
+
+**Kept at `Scope::Import`.** Two kinds, neither the crease PF945's bands take:
+- Pairs left undecided as `SsiRefused Unresolved` at a box of about 1e-5 on a section's plane, where walls of a cornered loft meet at the section: `smooth_sections_are_cut_at_the_corners_of_the_others` (four pairs, 2 s), and in `loft_connectors` the open sections paired strip by strip (1e-5 boxes at the section's end points), the circles a connector turns, the open sections' connectors and the drawn section's points (31 s). These are the walls' corners at a section, not a whole side shared along a crease.
+- Not finished in two minutes: `the_walls_of_rounded_rectangles_meet_tangentially`, `a_rectangle_and_a_spline_are_matched_at_the_rectangles_corners`, `smooth_sections_beside_a_cornered_one_are_matched_at_its_corners`, `a_smooth_section_against_a_square_has_edges_at_its_corners_only`, `a_loft_through_joined_spans_is_the_body_its_spans_alone_give`, and eight of `loft_connectors` (the rail across a circle's breaks, the connectors from a side's middle, through three sections, on a smooth run's vertex, the circle at a right angle, two connectors drawn the other way, one connector, no connectors). `runs_of_other_weights_are_the_same_wherever_they_stand` is clean but takes 99 s.
+`loft_connectors` reads one scope for all its tests (`clean`), so it stays at `Scope::Import` throughout.
+
+The pin runs no face-crossing check, so this is beyond the pin: a cost row, not parity. The halved zigzag and the three-ring cones (pf8's Left) are not built in this slice.
+
+**Tests.** Seven checks moved from `Scope::Import` to `Scope::Full` (two capped helpers, five `loft_runs` tests). None removed. **Sampled.** None. **Solidcore bugs.** None.
