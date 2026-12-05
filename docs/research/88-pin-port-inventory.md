@@ -32067,6 +32067,11 @@ ported; `planar_tensor` is partial.
 
 **Also (ledger only).** The ops carried-face forwarders (`CarriedFace::past_edge`, `carried_faces_ordered`, `carried_faces_impl`, `carried_face_indices`) are replaced by `scx_blend::carried_faces` and `CarriedFace::past_edge`, now that the kernel `carried_face` has landed (PT204).
 
+## ops port slice 16 as built (2026-12-05)
+
+Ledger only. The ops heal bad-gap wrappers (`repair_bad_gaps`, `gap_refusal_text`, `summarise_bad_gaps`) are replaced by `scx_repair::hold_gaps` and `HoldCause`'s Display, now that the kernel `heal::bad_gaps` has landed (PF76).
+
+Also: ops `measure::Body::edge_face_largest_gap` (the largest of 20 samples) is replaced by the certified bracket `scx_surface::curve_surface_gap`. `closest_to_curve` and `closest_to_segment` stay partial: the app measures edge-to-face distances with them, and the curve probe of the kernel `closest_to_members` (`TopologySolver::shape_curve_solve`) is not in scx. That is bodyq-area kernel work, although its row reads ported.
 ## blend-removal port slice 17 as built (12-05): reach tests on every measured closure, and the wr605 fixtures converted
 
 **Reach tests** (the test-gaps row "a cap rim given a reach ...", now covered). New scx-blend `tests/removal_reach.rs`. In each test a face is given a reach that is too short, and the refusal must name that face alone. The sufficient reach it reports must be within 1e-4 above a closed form. The retry with that reach builds the closed-form body, and so does the call with no reach.
