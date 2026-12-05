@@ -83,6 +83,29 @@ pub enum Segment {
         /// Second end.
         end: Point2,
     },
+    /// The arc of a hyperbola's branch: the rational quadratic Bézier from `start` to `end`
+    /// with control point `apex` and middle weight `weight` above 1 (end weights 1), `s`
+    /// from 0 to 1, `(B0 start + w B1 apex + B2 end) / (B0 + w B1 + B2)`. Its tangent turns
+    /// less than a half turn (the arc lies in the triangle `start, apex, end`). The pin's
+    /// `Seg2::Conic` of weight past 1; an ellipse arc (weight below 1) is
+    /// [`Segment::Ellipse`] and a parabola (weight 1) a [`Segment::Cubic`]
+    /// ([`Segment::hyperbola`] refuses either).
+    Hyperbola {
+        /// First end.
+        start: Point2,
+        /// The control point, where the end tangents meet.
+        apex: Point2,
+        /// Second end.
+        end: Point2,
+        /// The middle weight, above 1.
+        weight: f64,
+    },
+    /// The polynomial Bézier of degree 4 to [`crate::MAX_BEZIER_DEGREE`] of `controls`, `s`
+    /// from 0 to 1: the pin's `Seg2::Bezier`. A lower degree is a [`Segment::Cubic`] (raised
+    /// exactly); [`Segment::bezier`] refuses it, so each curve has one form.
+    // perf: held inline (`Segment` is `Copy`), its ten control points make this the largest
+    // variant, so every `Segment` grows from 80 to about 192 bytes; measured by case-cost
+    Bezier(crate::profile::Bezier),
 }
 
 impl Segment {
@@ -142,11 +165,43 @@ impl Segment {
         Self::Cubic { start, c1, c2, end }
     }
 
-    /// Whether it is an ellipse arc or a cubic: a segment the offset, the Boolean and the
-    /// join do not take (they refuse it by name), and a taper builds as a drafted wall.
+    /// The hyperbola arc from `start` through the control point `apex` to `end` of middle
+    /// weight `weight` ([`Segment::Hyperbola`]); `None` unless the weight is finite and
+    /// above 1 (below 1 it is an ellipse arc, at 1 a parabola, which a cubic holds exactly)
+    /// and every point finite.
+    #[must_use]
+    pub fn hyperbola(start: Point2, apex: Point2, end: Point2, weight: f64) -> Option<Self> {
+        let finite = [start, apex, end]
+            .iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite());
+        (finite && weight.is_finite() && weight > 1.0).then_some(Self::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        })
+    }
+
+    /// The polynomial Bézier of `controls` ([`Segment::Bezier`]); `None` unless its degree
+    /// (one less than the count) is 4 to [`crate::MAX_BEZIER_DEGREE`]: a lower degree is a
+    /// [`Segment::Cubic`] or a line, one form per curve.
+    #[must_use]
+    pub fn bezier(controls: &[Point2]) -> Option<Self> {
+        (controls.len() >= 5)
+            .then(|| crate::profile::Bezier::new(controls).ok())
+            .flatten()
+            .map(Self::Bezier)
+    }
+
+    /// Whether it is an ellipse arc, a cubic, a hyperbola arc or a Bézier: a segment the
+    /// offset, the Boolean and the join do not take (they refuse it by name), and a taper
+    /// builds as a drafted wall.
     #[must_use]
     pub const fn is_general(&self) -> bool {
-        matches!(self, Self::Ellipse { .. } | Self::Cubic { .. })
+        matches!(
+            self,
+            Self::Ellipse { .. } | Self::Cubic { .. } | Self::Hyperbola { .. } | Self::Bezier(_)
+        )
     }
 
     /// The point at `s` in `[0, 1]` along it, the one parameter every kind shares: a line's
@@ -196,7 +251,9 @@ impl Segment {
             Self::Line { start, .. }
             | Self::Arc { start, .. }
             | Self::Ellipse { start, .. }
-            | Self::Cubic { start, .. } => start,
+            | Self::Cubic { start, .. }
+            | Self::Hyperbola { start, .. } => start,
+            Self::Bezier(b) => b.start(),
             Self::Circle { centre, radius, .. } => seam(centre, radius),
         }
     }
@@ -208,7 +265,9 @@ impl Segment {
             Self::Line { end, .. }
             | Self::Arc { end, .. }
             | Self::Ellipse { end, .. }
-            | Self::Cubic { end, .. } => end,
+            | Self::Cubic { end, .. }
+            | Self::Hyperbola { end, .. } => end,
+            Self::Bezier(b) => b.end(),
             Self::Circle { centre, radius, .. } => seam(centre, radius),
         }
     }
@@ -241,6 +300,18 @@ impl Segment {
             Self::Cubic { start, c1, c2, end } => {
                 Self::cubic(start + by, c1 + by, c2 + by, end + by)
             }
+            Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => Self::Hyperbola {
+                start: start + by,
+                apex: apex + by,
+                end: end + by,
+                weight,
+            },
+            Self::Bezier(b) => Self::Bezier(b.translated(by)),
         }
     }
 
@@ -271,6 +342,19 @@ impl Segment {
             Self::Cubic { start, c1, c2, end } => {
                 start.distance(c1) + c1.distance(c2) + c2.distance(end)
             }
+            // the curve lies in the triangle `start, apex, end`, convex, so is no longer than
+            // the two legs about it
+            Self::Hyperbola {
+                start, apex, end, ..
+            } => start.distance(apex) + apex.distance(end),
+            Self::Bezier(b) => b
+                .controls()
+                .windows(2)
+                .map(|w| match w {
+                    [p, q] => p.distance(*q),
+                    _ => 0.0,
+                })
+                .sum(),
         }
     }
 
@@ -299,11 +383,23 @@ impl Segment {
                 sense,
             } => Self::ellipse(centre, major, ratio, [end, start], sense.reversed()),
             Self::Cubic { start, c1, c2, end } => Self::cubic(end, c2, c1, start),
+            Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => Self::Hyperbola {
+                start: end,
+                apex,
+                end: start,
+                weight,
+            },
+            Self::Bezier(b) => Self::Bezier(b.reversed()),
         }
     }
 
     /// The same segment ending at `end` instead: a circle has no end to move.
-    pub(crate) const fn with_end(self, end: Point2) -> Self {
+    pub(crate) fn with_end(self, end: Point2) -> Self {
         match self {
             Self::Line { start, .. } => Self::line(start, end),
             Self::Arc {
@@ -321,6 +417,18 @@ impl Segment {
                 ..
             } => Self::ellipse(centre, major, ratio, [start, end], sense),
             Self::Cubic { start, c1, c2, .. } => Self::cubic(start, c1, c2, end),
+            Self::Hyperbola {
+                start,
+                apex,
+                weight,
+                ..
+            } => Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            },
+            Self::Bezier(b) => Self::Bezier(b.with_end(end)),
             Self::Circle { .. } => self,
         }
     }
@@ -366,18 +474,27 @@ impl Segment {
         }
     }
 
-    /// Every coordinate it holds, a circle's radius and an ellipse's ratio among them.
-    pub(crate) const fn coordinates(&self) -> [f64; 9] {
+    /// Every coordinate it holds, a circle's radius, an ellipse's ratio and a hyperbola's
+    /// weight among them (zeros after).
+    pub(crate) fn coordinates(&self) -> [f64; COORDINATES] {
+        let mut out = [0.0; COORDINATES];
+        let mut put = |i: usize, x: f64| {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = x;
+            }
+        };
+        let mut points = |first: usize, pts: &[Point2]| {
+            for (k, p) in pts.iter().enumerate() {
+                put(first + 2 * k, p.x);
+                put(first + 2 * k + 1, p.y);
+            }
+        };
         match *self {
-            Self::Line { start, end } => [start.x, start.y, end.x, end.y, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::Line { start, end } => points(0, &[start, end]),
             Self::Arc {
                 centre, start, end, ..
-            } => [
-                start.x, start.y, end.x, end.y, centre.x, centre.y, 0.0, 0.0, 0.0,
-            ],
-            Self::Circle { centre, radius, .. } => {
-                [centre.x, centre.y, radius, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            }
+            } => points(0, &[start, end, centre]),
+            Self::Circle { centre, radius, .. } => points(0, &[centre, Point2::new(radius, 0.0)]),
             Self::Ellipse {
                 centre,
                 major,
@@ -385,15 +502,31 @@ impl Segment {
                 start,
                 end,
                 ..
-            } => [
-                start.x, start.y, end.x, end.y, centre.x, centre.y, major.x, major.y, ratio,
-            ],
-            Self::Cubic { start, c1, c2, end } => {
-                [start.x, start.y, c1.x, c1.y, c2.x, c2.y, end.x, end.y, 0.0]
-            }
+            } => points(
+                0,
+                &[
+                    start,
+                    end,
+                    centre,
+                    Point2::new(major.x, major.y),
+                    Point2::new(ratio, 0.0),
+                ],
+            ),
+            Self::Cubic { start, c1, c2, end } => points(0, &[start, c1, c2, end]),
+            Self::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => points(0, &[start, apex, end, Point2::new(weight, 0.0)]),
+            Self::Bezier(b) => points(0, b.controls()),
         }
+        out
     }
 }
+
+/// The most coordinates a segment holds: a Bézier's control points.
+const COORDINATES: usize = 2 * crate::profile::MAX_BEZIER_CTRL;
 
 /// A circle's seam: the point at angle 0.
 const fn seam(centre: Point2, radius: f64) -> Point2 {

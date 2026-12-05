@@ -293,10 +293,16 @@ impl Piece<'_> {
     /// A box round the piece on the wall: its middle point padded by the most the segment's
     /// parameter can carry a point in half the piece (a bound on its speed: the length for a
     /// line, an arc, a circle or an ellipse arc, three times the control polygon's for a
-    /// cubic), through the laying's map.
+    /// cubic and `n` times for a Bezier of degree `n`, `2 (w + 1/4)` times for a hyperbola arc
+    /// of weight `w`), through the laying's map.
     fn bounds(&self, laid: &Laid) -> (Vec2, Vec2) {
         let speed = match self.seg {
             Segment::Cubic { .. } => 3.0 * self.seg.length_bound(),
+            // the hodograph's control points are `n` times the legs
+            Segment::Bezier(b) => b.degree() as f64 * self.seg.length_bound(),
+            // `C' = 2 (w (1-t)^2 a + w t^2 b + t (1-t) (a + b)) / D^2` for legs `a`, `b` and
+            // `D = 1 + 2 (w - 1) t (1 - t) >= 1`: at most `2 (w + 1/4)` times the legs' sum
+            Segment::Hyperbola { weight, .. } => 2.0 * (weight + 0.25) * self.seg.length_bound(),
             _ => self.seg.length_bound(),
         };
         let half = 0.5 * speed * (self.s1 - self.s0);

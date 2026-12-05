@@ -309,4 +309,42 @@ impl NurbsSurface<3> {
         let len = v.length();
         (len.is_finite() && len > 0.0).then(|| v * (1.0 / len))
     }
+
+    /// The sweep direction of a net that is an extrusion to within `tol` (a length): the net
+    /// [`Self::extrusion_axis`] reads ([`Self::ruling_pairs`]), each pair across of one weight exactly, but the pairs'
+    /// Cartesian translations each within `tol` of the first's rather than equal on the
+    /// homogeneous points (a loft or a Boolean writes rational nets whose `w P` carry
+    /// rounding). Every point of the surface then lies within `tol` of the first row's curve
+    /// swept by the first translation, `C(u) + v a`, whose normal is one all along each
+    /// ruling. The unit direction of the first translation; `None` where the net is not one.
+    #[must_use]
+    pub fn extrusion_within(&self, tol: f64) -> Option<Vec3> {
+        let points = self.points();
+        let weights = self.weights();
+        let at = |(i, j): (usize, usize)| -> Option<(Vec3, f64)> {
+            let w = weights.map_or(Some(1.0), |w| w.get(i, j).copied())?;
+            let [x, y, z] = *points.get(i, j)?;
+            Some((Vec3::new(x, y, z), w))
+        };
+        let mut first: Option<Vec3> = None;
+        for [p, q] in self.ruling_pairs()? {
+            let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
+            if wa != wb || !wa.is_finite() || wa <= 0.0 {
+                return None;
+            }
+            let d = b - a;
+            match first {
+                Some(f) => {
+                    let off = (d - f).length();
+                    if off.is_nan() || off > tol {
+                        return None;
+                    }
+                }
+                None => first = Some(d),
+            }
+        }
+        let v = first?;
+        let len = v.length();
+        (len.is_finite() && len > tol).then(|| v * (1.0 / len))
+    }
 }

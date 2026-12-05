@@ -190,6 +190,7 @@ pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, Boo
     match *tool {
         Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
         Tool::Surface(by) if quadric::takes(by) => by_quadric(body, by, cx),
+        Tool::Surface(by @ Surface::Torus(t)) if t.pole().is_some() => by_horn(body, by, cx),
         Tool::Surface(by) if iso_tool::takes(by) => by_surface_sheet(body, by, cx),
         Tool::Surface(other) => Err(BooleanError::Unsupported(BooleanUnsupported::Split(
             SplitUnsupported::Surface(SurfaceKind::of(other)),
@@ -261,6 +262,22 @@ fn by_quadric(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, Boole
     let outward = quadric::outward(by).ok_or_else(defect)?;
     let block = quadric::solid(body, by, *cx.doc)?.ok_or_else(defect)?;
     by_block(body, &block, outward, cx)
+}
+
+/// The split by a horn torus: the solid it bounds ([`quadric::horn_solid`]), the cells in it
+/// behind where its normal points out of it, as a ring torus's. Its pole is a vertex of the
+/// solid, so a body face through the pole and the equator divides it (PF1249).
+fn by_horn(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+    let Surface::Torus(t) = by else {
+        return Err(defect());
+    };
+    let block = quadric::horn_solid(by, *cx.doc)?.ok_or_else(defect)?;
+    by_block(
+        body,
+        &block,
+        t.sense() == scx_num::frame::Sense::Forward,
+        cx,
+    )
 }
 
 /// The split by a NURBS or procedural surface: the sheet of its whole domain

@@ -672,7 +672,7 @@ fn merge_joints(curve: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
 ///
 /// # Errors
 ///
-/// [`ControlError::Degree`] for a spline of degree above [`MAX_BEZIER_DEGREE`]; those of
+/// [`ControlError::Degree`] for a spline of degree above [`crate::MAX_BEZIER_DEGREE`]; those of
 /// the split and of [`classify_control`].
 pub fn classify_pieces(
     target: &Frame,
@@ -1201,11 +1201,12 @@ pub fn read_in_plane(
 /// - else, for one rational quadratic span, the arc of the ellipse it is ([`conic_segment`],
 ///   the pin's `free_form` reading it as its `Seg2::Conic`);
 /// - else one polynomial span of degree at most 3 is the cubic it is (a lower degree raised
-///   exactly), its end points `ends`.
+///   exactly), and one of degree 4 to [`crate::MAX_BEZIER_DEGREE`] the [`Segment::Bezier`] it
+///   is (the pin's `Seg2::Bezier`), its end points `ends`.
 ///
-/// `None` for anything else: several free-form spans, a degree past 3, a rational curve that
-/// is no circle and no one-span ellipse arc (scx's [`Segment`] carries no parabola or
-/// hyperbola conic, nor a rational spline), a `zone` not finite and
+/// `None` for anything else: several free-form spans, a degree past
+/// [`crate::MAX_BEZIER_DEGREE`], a rational curve that is no circle and no one-span conic arc
+/// ([`conic_segment`]; scx's [`Segment`] carries no rational spline), a `zone` not finite and
 /// positive, or a form not finite. The pin's reading tolerance scales with the body; here it
 /// is the caller's `zone`, which also bounds the bend (the pin's `bend_tol`), so a rational
 /// span within `zone` of its chord is that line, as the pin's `arc_before_line` reads it.
@@ -1261,12 +1262,29 @@ pub fn edge_segment(
         return conic_segment(span, s, e);
     }
     let one_span = flat.knot_vector().breakpoints().count() == 2;
-    if !one_span || flat.degree() > 3 {
+    if !one_span || flat.degree() > MAX_BEZIER_DEGREE {
         return None;
+    }
+    if flat.degree() > 3 {
+        // the pin's `free_form` `Seg2::Bezier`: the span as the Bézier it is
+        return bezier_segment(&flat, s, e);
     }
     let cubic = flat.elevate(3 - flat.degree()).ok()?;
     let p = |i: usize| cubic.points().get(i).map(|q| Point2::new(q[0], q[1]));
     Some(Segment::cubic(s, p(1)?, p(2)?, e))
+}
+
+/// One polynomial Bézier span `span` (degree 4 or more) as its [`Segment::Bezier`] from
+/// `start` to `end` (within the reading zone of its own end points, which they replace).
+fn bezier_segment(span: &NurbsCurve<3>, start: Point2, end: Point2) -> Option<Segment> {
+    let mut pts: Vec<Point2> = span
+        .points()
+        .iter()
+        .map(|q| Point2::new(q[0], q[1]))
+        .collect();
+    *pts.first_mut()? = start;
+    *pts.last_mut()? = end;
+    Segment::bezier(&pts)
 }
 
 /// One rational quadratic Bezier span (homogeneous control points `(w P, w)`) as the arc of
@@ -1276,9 +1294,13 @@ pub fn edge_segment(
 /// is [`crate::conic_ellipse`]'s exact construction from the span's control points, which
 /// certifies its own rounding.
 ///
-/// `None` for any other span, and for a conic that is no ellipse (a middle weight at or past
-/// 1 within [`crate::conic_ellipse`]'s margin: a parabola or a hyperbola, which scx's
-/// [`Segment`] does not carry; the pin reads it as its `Seg2::Conic`).
+/// A middle weight past 1 is a hyperbola's arc ([`Segment::Hyperbola`], its rational form as
+/// it is), and a weight of exactly 1 a parabola, the polynomial quadratic of the same control
+/// points raised exactly to its [`Segment::Cubic`].
+///
+/// `None` for any other span, and for a weight within [`crate::conic_ellipse`]'s margin below
+/// 1 (an ellipse too near a parabola for its axes to be certified; the pin reads it as its
+/// `Seg2::Conic`).
 fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option<Segment> {
     let [(h0, w0), (h1, w1), (h2, w2)] = *span else {
         return None;
@@ -1288,7 +1310,23 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
     }
     let at = |h: [f64; 3], w: f64| Point2::new(h[0] / w, h[1] / w);
     let w = w1 / (w0 * w2).sqrt();
-    let arc = crate::conic_ellipse(at(h0, w0), at(h1, w1), at(h2, w2), w)?;
+    let apex = at(h1, w1);
+    if w > 1.0 {
+        // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
+        return Segment::hyperbola(start, apex, end, w);
+    }
+    if w == 1.0 {
+        // at 1 a parabola: the polynomial quadratic of the same control points (the weights
+        // only reparametrise it), raised exactly to the cubic
+        let third = |p: Point2, q: Point2| p + (q - p) * (2.0 / 3.0);
+        return Some(Segment::cubic(
+            start,
+            third(start, apex),
+            third(end, apex),
+            end,
+        ));
+    }
+    let arc = crate::conic_ellipse(at(h0, w0), apex, at(h2, w2), w)?;
     let sense = if arc.end > arc.start {
         Sense::Forward
     } else {
@@ -1305,18 +1343,19 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
 
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from
 /// `ends[0]` to `ends[1]`: the one [`edge_segment`] reads, or else, for a polynomial curve of
-/// several spans and degree at most 3, or a rational quadratic one, one segment per Bezier
-/// span (the pin's `prism::read::read_pieces` with `each_span`, its `span_by_span`). A
-/// rational span is the ellipse arc it is ([`conic_segment`]); a polynomial span is the line
-/// along its chord where its control points are within `zone` of it and run along it one
-/// way ([`Curve::line_within`]), else the cubic it is (a lower degree raised exactly); each
+/// several spans and degree at most [`crate::MAX_BEZIER_DEGREE`], or a rational quadratic
+/// one, one segment per Bezier span (the pin's `prism::read::read_pieces` with `each_span`,
+/// its `span_by_span`). A rational span is the conic arc it is ([`conic_segment`]); a
+/// polynomial span is the line along its chord where its control points are within `zone` of
+/// it and run along it one way ([`Curve::line_within`]), else the cubic it is (a lower degree
+/// raised exactly) or, past degree 3, its [`Segment::Bezier`]; each
 /// segment starts where the one before ended, an inner span's end its last control point.
 /// A span lying within `zone` of its start (every control point) is left out, as the pin
 /// leaves out a span whose ends meet; one whose ends meet but whose hull reaches farther (a
 /// loop) is not read (the pin drops it on its ends alone).
 ///
 /// `None` where [`edge_segment`] reads nothing and the curve is rational of a degree other
-/// than 2 or has a span that is no ellipse arc, is of degree past 3,
+/// than 2 or has a span that is no conic arc, is of degree past [`crate::MAX_BEZIER_DEGREE`],
 /// not in a plane parallel to `frame` within `zone`, or its ends past `zone` from `ends`.
 ///
 /// A read span by span is the pin's retry after the whole read refused, so it comes back with
@@ -1375,7 +1414,7 @@ fn span_by_span(
     }
     let l = local_form(curve, extent, frame)?;
     let rational = is_rational(&l);
-    if l.degree() > 3 || (rational && l.degree() != 2) {
+    if l.degree() > MAX_BEZIER_DEGREE || (rational && l.degree() != 2) {
         return None;
     }
     let degree = l.degree();
@@ -1419,6 +1458,8 @@ fn span_by_span(
         let image = Curve::Nurbs(std::sync::Arc::new(span.clone()));
         out.push(if image.line_within(span.domain(), zone).is_some() {
             Segment::line(start, end)
+        } else if degree > 3 {
+            bezier_segment(&span, start, end)?
         } else {
             let cubic = span.elevate(3 - degree).ok()?;
             let p = |i: usize| cubic.points().get(i).map(|q| Point2::new(q[0], q[1]));
