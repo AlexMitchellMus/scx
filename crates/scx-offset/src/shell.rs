@@ -80,6 +80,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_surface::{Definition, Surface};
 
+use crate::consumed::shell_without_consumed;
 use crate::error::{
     OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
@@ -385,7 +386,12 @@ pub(crate) fn hollow(
                 // (research 80 `OF15`, `terms`).
                 None => match shell_without_pins(body, &opened, thickness, cx)? {
                     Some(done) => Ok(done),
-                    None => by_terms(body, &opened, t, cx)?.ok_or_else(|| wall(e, thickness)),
+                    // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
+                    // regularized inner source).
+                    None => match shell_without_consumed(body, &opened, thickness, cx)? {
+                        Some(done) => Ok(done),
+                        None => by_terms(body, &opened, t, cx)?.ok_or_else(|| wall(e, thickness)),
+                    },
                 },
             };
         }
@@ -407,7 +413,10 @@ pub(crate) fn hollow(
             )?;
             let done = match regions {
                 Some(done) => Some(done),
-                None => shell_without_pins(body, &opened, thickness, cx)?,
+                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                    Some(done) => Some(done),
+                    None => shell_without_consumed(body, &opened, thickness, cx)?,
+                },
             };
             return done.ok_or_else(|| wall(e, thickness));
         }

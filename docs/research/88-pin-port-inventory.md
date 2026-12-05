@@ -23150,6 +23150,50 @@ The certificates' pin caller, `contacts_seen_through_tolerance`, stays not porte
 Tests (`one_run_truth.rs`, new, closed forms): `a_circle_bends_away_from_its_tangent_line`, `a_line_crossing_a_circle_moves_through_its_quadratic_once`, `two_lines_prove_nothing`, `a_line_touching_a_circle_is_proved_one_meeting` (both ways round, `proved` and one point at the top), `bad_ranges_prove_nothing`. The pin has no unit tests of these certificates. None removed.
 
 sampled: none. solidcore bugs: none.
+
+## curve port slice 20 as built
+
+The rest of the pin's `global_curve_solve`: its projected intersects, which the pin runs through `CciGlobalSolver` on `ProjectedCurve`s of the two curves (`curve/curve/p7.rs`, the parallel, rotation and perspective projections). Here they are three more `PairEquations` for `Curve::pair_zeros`, written on the curves themselves, so there are no projected copies of the curves and no projected boxes. `pair_zeros` answers points and stretches (a line of answers, where the curves overlap in view) as for the other equations.
+
+- **Crossing** `{ view }` (`ProjectedIntersect`, parallel): `W·U = W·V = 0` for `W = B − A` and `U`, `V` square to the view and to each other.
+- **Sighted** `{ eye, normal }` (`PerspectiveIntersect`): the two points are on one line through the eye, `((A − E) × (B − E))·U = ·V = 0` with `U`, `V` square to the plane's normal. The plane's point does not move where two points meet in it, so it is not asked for.
+- **Turned** `{ point, axis }` (`RotatedProjectedIntersect`): equal height along the axis and equal distance from it, `W·N = 0` and `|N × (A − P)|² = |N × (B − P)|²`. The pin's x axis only places the projected plane and is not asked for.
+
+The stretch test scales each equation by its size along the curves (`|U|`, `|V|`; the eye's distances; `|N|` and `|N|²` times the radii), as for the other equations. An unusable view, eye, normal, point or axis is refused (`Parallel`), as before.
+
+Cost: new equations only; no caller's work changes. The new tests take 1.8 s with the rest of `pair_zeros_truth.rs`.
+
+Mapping:
+
+- `solidcore::curve::curve::p9::Curve::global_curve_solve` -> `scx_curve::pair::Curve::pair_extreme` and friends (now ported: slices 11-20)
+- `solidcore::curve::curve::p7::CciGlobalSolver::local_solve_branch` -> `scx_curve::pair::Curve::pair_zeros` (ported: projected pairs; plain pairs are `Curve::meetings`)
+- `CciGlobalSolver::new`, `with_curves`, `new_solution` -> replaced (the `pair_zeros` call and its `Zero` answers)
+
+Tests (`pair_zeros_truth.rs`, closed forms): `skew_segments_cross_once_in_view`, `a_circle_crosses_a_line_twice_in_view`, `segments_overlapping_in_view_are_a_stretch`, `segments_seen_from_an_eye_meet_on_one_ray`, `segments_turned_together_about_an_axis`, and bad views, eyes, normals and axes in `bad_equations_are_refused`. The pin has no unit tests of the projected intersects. None removed.
+
+sampled: none. solidcore bugs: none.
+
+## curve port slice 21 as built
+
+A ledger slice: the pin's curve/curve intersector (`GlobalCurveIntersect`, `curve/curve/p8.rs`, and its helpers in p1 to p6) was ledgered `PT410` with the note that scx had no general curve/curve intersector. It now has one, `Curve::meetings`, and the pin's steps map onto its own:
+
+| pin | `Curve::meetings` |
+|---|---|
+| the coincidence check (`GlobalCoincidenceChecker`, `SimpleCoincidenceChecker`, the split of a closed curve in three and `merge_split_solutions`) | overlaps: every end and break of either curve dropped on the other, the stretch between two drops within the reach checked along this curve; a closed curve's seam is named both ways instead of split |
+| the span-pair solve, `filter_solution`, `local_curve_intersect`, `find_additional_cc_tangent_guess`, `refine_cc_solutions` | places found by halving the two curves' pieces against each other, joined, and one nearest approach per place by damped Newton from 9 starts |
+| `decide_combine`, `identical_solutions`, `cull_ranges_near_points`, `cull_spurious_points` | by construction: overlaps whose ends are one contact are joined, a place holding an overlap end is that end, and a point within the reach of a kept one along both curves is the same meeting |
+| `classify_ranges`, `classify_intersecting_range_solution`, `drop_ranges_of_tangencies` | overlaps start and stop only at the curves' ends and breaks, and one no longer than a place is a point, so a tangency's flank is never a range |
+| `move_contacts_to_curve_ends` (WR-455), `crosses_a_range` | a point near an end moves to it where the end is within the reach (`Search::snapped`); a contact that runs on further is an overlap to the end |
+| `contacts_seen_through_tolerance` (WR-647) | a touch is one place and one point; it is proved alone by `Curve::one_run` (slice 19) |
+| `local_curve_solve` (both), `CcIntersectEnfo` | `pair_extreme`, `pair_zeros`, `pair_least` over the whole ranges |
+| `CpGlobalSolver::may_contain_answers` | `point_solve`'s certified zeros of `Property::Foot` |
+| `plane_global_curve_intersect` | the certified zeros of `Property::Plane` |
+
+`curve_solve_newton` is now ported: its last operation, `SurfaceProjectedIntersect`, has one caller, `surface_drop_curve`'s boundary breaks, which is replaced by `scx_surface` `fit_pcurve` and `drop_curve`.
+
+Left (the `global_curve_intersect` rows and `analytic_curve_intersect` stay `partial`): coplanar circles, or a circle and a line in its plane, that overlap past touching by less than the contact tolerance are one point at the touch in the pin (#15049, WR-787). `meetings` gives one point there too when the overlap is within the reach, but at a crossing, not at the touch.
+
+No code changes, so no tests and no cost. sampled: none. solidcore bugs: none.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
@@ -26011,6 +26055,41 @@ The pin's `planar_cap_rebuild` makes a plane face on each gap cycle (`CreatePlan
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+### blend-feet port slice 19 as built (12-05): a leave root on a knot line (PF1065)
+
+`roll_over_narrow::a_lone_curved_round_rolls_over_a_narrow_face_onto_the_smooth_face_beyond`
+went red when record-small slice 12 moved the blend certificate onto scx-algo's scaled
+contraction and radii, and its revert brought it back. The first round is a NURBS whose net
+starts at the narrow face's end, with a triple interior knot there, extended back past it.
+The new arithmetic ends that round's backward march at -6e-16, so the knot sits on the end
+edge; the old arithmetic ended it at -2.4e-7. The second round's feet search
+(`leave::by_forms`) then halves toward a root exactly on the knot line, and the window's
+Krawczyk box, from a station 3.4e-11 above the line, crossed it: `Miss::KnotLine`, refused
+as Rail KnotLine. One ulp of the march decided whether the round was built.
+
+- The root search in `scx_blend::leave` reads a window that crosses a support's knot line
+  as two windows, one on each side. It takes the rail joint at the crossed line
+  (`Blend::crossed_line`, `Blend::rail_joint`) and builds a leaver on each piece blend
+  (`Leaver::on_piece`). The side whose sign differs from the window's start carries the
+  root, and the root is read on that piece by the same Newton step. When the joint itself
+  is the root (its sign undecided), both pieces are read and the root is their hull, its
+  bound covering both points. A KnotLine miss from the window's slope no longer ends the
+  search; it falls to the joint read, and a window with no line in it halves as before.
+- The Newton step and the window slope are now their own functions (`newton`,
+  `window_slope`), shared by the plain search and the joint read; `reach` takes the root's
+  parameter and station rather than a root, and `Root` carries its point and bound.
+- Record-small slice 12's net.rs and station.rs (the certificate calls
+  `scaled_contraction` and `radii_in` from scx-algo) are re-landed in the same branch.
+  `roll_over_narrow` passes with either arithmetic.
+- The fallen-back `cylinder_rollover_supports` row is replaced: the face beyond on another
+  surface rolls on by `tangent_roll` (blend-solver slice 7).
+
+Costs (instructions:u, before / fix / fix with slice 12): the lone curved round
+62.906G / 62.906G / 62.980G (+0.1%, slice 12's arithmetic), still_ball 8.910G / 8.910G /
+8.907G, hole_rim, pole_rim and the other roll_over_narrow test within 0.1%.
+
+**Sampled.** None new. **Solidcore bugs.** None.
+
 ### The separated feature body (same slice)
 
 The pin's executive parts each feature from the base into a B-rep of its own (`partition_feature`), and gives those to its caller (`into_feature_breps`) (coordinator ruling 12-05: port it). `separate(body, feature, cx)` takes one feature off, as `defeature` does, and returns `Separated`:
@@ -26124,6 +26203,48 @@ The certified branches are deleted from the body before the offset (`scx_local::
 
 **Cost.** Nothing for a loop of no short segment (one scan). **Sampled.** None. **Solidcore bugs:** none found.
 
+## brep port slice 23 as built (2026-12-05): an emboss wraps onto a wall that a slanted flat, a slot or a notch bounds (PF114, #24713)
+
+The pin's #24713 lets a badge wrap onto a cylindrical wall that a cut bounds. A slanted flat leaves two ellipse arcs on the wall; a slot or notch across the end leaves lines along the axis and arcs round it. Before this slice, scx took only a complete wall or a rectangle in angle and height. Any other partial wall was refused as `WallShape`.
+
+**Kernel helpers** (`scx_bodyq::cylinder_wall`, ports of the pin's `surface::cylinder_wall`):
+- `height_along` and `angle_about`.
+- `line_along_axis`: the far end is within coincidence of the axis line through the near end.
+- `circle_round_axis`: radius and centre within coincidence, and the plane's tilt within coincidence over the radius.
+- `ellipse_on_wall`: a plane's cut is turned into the cosine it unrolls to, a `Wave`. The cut is held on the wall when both singular values of its projection along the axis are within coincidence of the radius.
+- `Wave::bounds`: the exact box over a span, taking every extreme in it.
+
+The pin's relative constants (1e-7, 1e-9, 1e-6 r²) are replaced by the coincidence, held over the wall's size as `Near` does. Its eight-extreme cap in `wave_bounds` is replaced by both extremes for a whole turn or more.
+
+**Emboss** (`scx_plastic::emboss::wrap`, a new private `outline` module):
+- How a partial wall that is not a rectangle is read:
+  - Its boundary is read exactly in wall coordinates: lines, circles, and cosines.
+  - The angle is followed continuously round each loop.
+  - The outline is placed on the turn of the wall that the first profile's points lie on.
+- Each profile segment must stay clear of every edge, to the coincidence. This is tested by halving the segment's and the edge's boxes, as the pin does, with the pin's 256 halvings; out of budget counts as meeting. A segment's sub-box is its middle point padded by a speed bound times half the piece.
+- Each profile must be on the face. Clear of every edge, it is on the face or off it as a whole.
+- The line of contact need not cross such a wall: the outline decides, as in the pin.
+- What is unchanged:
+  - The wrap is still the bend of each profile's prism and one Boolean.
+  - The partial wall's `meets` check (material into the body, or sunk material breaking out) still runs.
+- scx adds one check the pin does not make: a profile off such a wall is `NotFitting` with its number.
+
+**Tests**
+- scx-plastic `emboss_wrap`, ports of the pin's four engine tests, against closed forms:
+  - `a_badge_wraps_onto_a_wall_a_slanted_flat_bounds`: the plane x = 1 + 0.4 z cuts the rod. A 4 × 5 badge raised and sunk by 1 changes the volume by 20 (11² − 10²)/20 and 20 (10² − 9²)/20.
+  - `a_badge_across_a_slanted_flats_edge_is_refused`: the flat's edge at 60° and z = 10 runs through a badge centred at 66°, giving `CrossesEdge`. A second badge wholly on the flat's side is `NotFitting [2]`.
+  - `a_deboss_that_would_break_through_a_thin_wall_is_refused`: a sleeve of radii 10 and 9.5 with a slot. A deboss of 1 is `Meets`. A deboss of 0.25 removes 20 (10² − 9.75²)/20.
+  - `a_badge_wraps_onto_a_tube_with_a_slot_across_its_end`: the notched outer wall takes the badge to the closed form.
+- scx-bodyq `wall`:
+  - `the_angle_about_an_axis_runs_from_radial_towards_tangent`
+  - `lines_along_and_circles_round_an_axis_are_told_within_coincidence`, which includes the coincidence edge cases.
+  - `a_slanted_cut_of_a_wall_unrolls_to_a_cosine`: the cut z = x + 1 gives 1 + 2 cos φ, with its crest, trough and whole-turn boxes. It also covers an ellipse the wall does not hold, one off the axis, and hostile radii.
+
+**Ledger.**
+- `surface::cylinder_wall::{height_along, angle_about, line_along_axis, circle_round_axis, ellipse_on_wall, wave_bounds}` are ported.
+- `sub` and `length` are not needed (vector arithmetic).
+- `solidcore_ops::cylinder_wall::{ellipse_on_wall, wave_bounds}` are replaced (forwarders).
+- PF114's #25252 (sheet metal flat pattern) stays queued.
 ## nurbs port slice 22 as built (12-05): a surface's size constants for a mesher
 
 **Built.** `scx_nurbs_surface::constants` (`constants.rs`):
@@ -26298,5 +26419,35 @@ No test removed.
   - the test 32/33/38 tests in `assert_tests.rs`, already covered by `scx_check`'s clearance and loops tests.
 
 **Cost.** None added: the only code change is one test.
+## offset port slice 12 as built (2026-12-05): protrusions an inward wall consumes
+
+**Scope.** This ports the pin's `offset_executive/consumed.rs` (`regularize`) and `clip.rs`. An inward shell's source loses each protrusion that is thinner than twice the wall and stands beyond a planar shoulder. The shell is then the body less the offset of that source. Before this slice, scx built the planar cases by winding number. It refused the cases where a protrusion face collapses in the wall's offset, such as a flange whose end is a half-round of radius 1 at a wall of 1.5 (`WallTooThin`).
+
+**Built.** The new module `scx_offset::consumed` has three parts.
+- **`protrusion` (the pin's `candidates`, `in_slab`, `beyond_shoulder`).** It takes a seed plane and a persistent plane with opposite outward normals, at most twice the wall apart. The group is the set of faces reached from the seed that lie in the slab between those planes. The shoulder is a plane beside the seed, not parallel to it, with the whole group on its outer side. The persistent wall must be touched and have one loop, every face bordering the group must be a plane and not open, and no pillar is taken.
+- **`clear_beyond` (the pin's `clip` certificate, with `normal_seam`).** Every face outside the group is a plane, either square to the shoulder or wholly inside it. Every edge outside the group is either inside the shoulder or a seam along its normal that ends on the group.
+- **`shell_without_consumed` (the pin's `regularize`).** It deletes the group with `scx_local::delete_faces`, which replaces the pin's Boolean with a box: the shoulder runs on to the persistent wall. It repeats this up to the body's face count of passes, offsets the source, and builds the shell as the body less that offset (`shell::by_boolean`).
+
+**Extents.** The faces are read by their extent along a direction, with no homogeneous control points.
+- Planes, cylinders and cones are read by their edges (lines by their ends, circles and ellipses by the whole curve). A ruled face's extent is its boundary's.
+- A sphere is read by its ball.
+- A NURBS face with positive weights is read by its net over its uv box, through `thin::net_hull`.
+
+**Where it runs.** `shell::hollow` tries this route only where the whole body's offset collapses or changes topology and the thin-feature route (`thin`) has declined. In the change-of-topology case, the terms route follows it. Shells that build today keep their route.
+
+**Not needed** (ledger):
+- `same_plane`, `match_plane`: the local delete keeps the ids of the faces it does not remove, so no face has to be found again by its plane.
+- `boundary_stays_on`, `freed_vertices`: there is no Boolean cut whose new boundary or vertices need checking.
+- `clip::point`: there are no homogeneous control points.
+
+**Not built, as in the pin.** Protrusions that border a curved or open face are not built. Neither is a shoulder with other geometry beyond it. Both keep the caller's refusal.
+
+**Tests**, new in `offset_consumed.rs`. Each is checked against its closed-form volume and is Solid. The flange is 20 x 30 x 2, has a half-round end, and stands on the foot of a block 40 x 30 x 10 that is open at the top.
+- `a_flange_with_a_rounded_end_the_wall_consumes_is_left_solid` (wall 1.5) and `a_flange_just_thinner_than_twice_the_wall_is_left_solid` (wall 1.2). Both were refused `WallTooThin` before. The cavity is the block's alone, `(40 - 2t)(30 - 2t)(10 - t)`.
+- `a_flange_thicker_than_twice_the_wall_is_hollowed` (wall 0.8) guards the route it took before. Its cavity runs through the flange to `1 - t` of the round.
+
+No test removed.
+
+**Cost.** Nothing is added to a shell that builds. A shell that was refused now reads the plane pairs once per pass, deletes the faces and makes one offset.
 
 **Sampled.** None. **Solidcore bugs.** None.

@@ -203,9 +203,10 @@ jobs:
       # The SSI corpus score is not run here: the corpus is not in the pin's public mirror (it sits
       # outside solidcore/), and a full score takes about 10 minutes. It runs locally (04, 11-27).
 
-  # On main only: it keeps the bench crate from rotting, which no branch has to wait for.
+  # On main and the gate branches: it keeps the bench crate from rotting, and a gate catches a
+  # break before main does. It runs beside the tests (about 2.5 minutes), so a gate waits no longer.
   bench-compile:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/gate-')
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }} # both kernels optimised: 19 minutes on 4 vCPU
     env:
       # the bench crate, the recorder and xtask build into the one target/ on the disk below
