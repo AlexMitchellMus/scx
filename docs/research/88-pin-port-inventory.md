@@ -34399,6 +34399,20 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 **Cost.** Tests only; no op or case cost.
 
 Sampled: none. Solidcore bugs: none.
+## boolean5 port slice 4 as built (12-05): edge_end points independent of the pairs' order
+
+- The points `faceface::edge_end` makes at sections' open ends (PF1124) were numbered and
+  indexed as `pairs` went, so a pair read before the point was made could not see it. Now
+  `faceface::stage` loops: a pass returns the `EdgeEnd`s it made, and when there are any, a
+  second pass seeds them (merged points and lying spans) before any pair is read. A seeded pass
+  that makes another point refuses `LooseSection` (no order explains it). Only cases that reach
+  `edge_end` pay the second pass.
+- Pin: no counterpart (the pin's stage 4 builds its points in one sweep over its own list);
+  scx design.
+- Test: `tests::face_face::points_made_at_open_ends_do_not_hang_on_the_pairs_order`, WR-580
+  under every rotation of the pairs, forwards and reversed: same sections, lying pieces and two
+  added points. It passes on the one-pass code too (no WR-580 pair before needs the point);
+  it guards the property.
 
 ### io topology port slice 1 as built (12-05): parabola and hyperbola profiles swept
 
@@ -34627,6 +34641,35 @@ Closing the rest needs the section fits tighter (scx-ssi) or an exact spiral cur
 
 Sampled: none. Solidcore bugs: none.
 
+
+
+## surf2 port slice 1 as built (12-05): PF1080(a), the spindle torus view and its STEP write
+
+**Ruling.** PF1080(a) option C (12-05): no new Surface kind and no pole changes; a proved closed-form view of a `Revolution` that is a spindle torus's apple or lemon serves the closed-form consumers. This slice adds the view and its first consumer, the STEP writer.
+
+**View.** `scx_surface::Revolution::spindle() -> Option<SpindleView>` (spindle.rs). Proved from the definition, each test within the definition's flat tolerance (`procedural::FLAT`):
+- the generator is a circle arc: a conic whose semi-diameters are square and of one length, or a rational quadratic NURBS curve (interior knots doubled) each of whose Bezier pieces is an exact arc of one circle: its ends on the circle, its middle point where the end tangents meet, all in the circle's plane, and its normalised middle weight `w1 / sqrt(w0 w2)` the cosine of half the piece's angle (`r / |P1 - C|`). The NURBS form is what `scx_make::revolve` writes for a spindle's arc, so revolve's spindle faces read as spindles;
+- the circle's plane holds the axis, and its centre is off the axis by less than its radius (`0 < R < r`).
+The view gives the frame (origin on the axis level with the centre, `x` towards it, `z` the axis), `R`, `r`, `meridian(u)`, `part(t)` (a conic arc's part by angle), `generator_part()` (the part the whole generator lies on: a conic's range by angle, a NURBS generator's by its control-point hull; `None` for an arc reaching across the axis) and `formula_normal(part, p)` (the direction of the torus formula's `S_u x S_v` at a point of the part, the normal a reader gives `SpindlePart`).
+
+**STEP write.** `scx_step::write::topology::spindle`, before the procedural net fallback: a face on a revolution with a spindle view and a decided generator part is written as `DEGENERATE_TOROIDAL_SURFACE` (the view's frame and radii, `select_outer` true for the apple). `same_sense` compares the revolution's natural normal with `formula_normal` at the face box's middle. Any other procedural face keeps the net route unchanged.
+
+**Departure from the pin.** The pin keeps a horn or spindle torus on its NURBS form when writing (`solidcore_step::write::topology::singular_torus` / `as_form`), so its file reads back as a B-spline face. scx writes the surface it is, exactly; the reader (io slice 19, PF1067) makes the same part back. Ledger: `singular_torus` note updated.
+
+| pin | scx |
+|---|---|
+| `surface::torus::Torus` with `minor > major` (the spindle closed form) | `scx_surface::Revolution::spindle` -> `SpindleView` (view, partial: PF1080(b) ExactRound and invert/ssi consumers not built) |
+| `solidcore_step::write::topology::singular_torus` | `scx_step::write::topology::spindle` (departure above) |
+
+**Tests.**
+- `scx_surface` `spindle::tests`: `a_spindle_part_reads_back_its_torus`, `other_revolutions_have_no_spindle_view` (from slice 2 WIP), `the_formula_normal_is_the_parts_normal` (both parts, both signs of `R`; `None` at an apex), `a_nurbs_arc_revolution_reads_as_its_spindle_torus` (revolve's NURBS arc: apple, apple band, lemon, an arc across the axis with no part; a middle weight off by 1e-6 and a plane off the axis give no view).
+- `scx_step` `write::a_spindle_torus_part_is_written_as_its_degenerate_torus`: revolve's apple of a disc over the axis (whole turn), an apple band (partial turn) and half a lemon closed by a disc are written with the degenerate torus and no B-spline surface, and read back built, nothing turned (only proved `Fitted` pcurves), no findings, volume and area within 1e-7, first moments within 1e-6.
+- Gap: a whole lemon (one face between two poles) reads back unbuilt (`SignUndecided` on the reader's NURBS form); appended to test-gaps.md.
+- No pin test covers the write (the pin writes the NURBS form). No test removed.
+
+**Cost.** The write op alone (revolve's apple of a disc over the axis, whole turn, written 20 times; instructions:u on one pinned core, best of 3, minus the run that skips the writes): main 95.25 M, branch 71.19 M (0.75x): the degenerate torus is written in a few entities in place of the net's control grid. No corpus case writes STEP (case-cost not run for this slice).
+
+sampled: none. solidcore bugs: none (the write route is a choice, not a pin error).
 ### small leftovers port slice 2 as built (12-05): spec::mesh ruled, snap_touches narrowed
 
 **Scope.** Ledger only; no code changed.
@@ -34672,3 +34715,42 @@ Sampled: none. Solidcore bugs: none.
   - one round alone at 0.1: Unrolled Leaves at its far end.
 - Tests: tests/torus_corner.rs `the_rounds_below_the_bound_build` is now live (pair at 0.0858/0.09/0.095, single rounds to 0.0959, both corners). The refusal test is unchanged. Removed: none.
 - sampled: none new (the centre spine's stations are certified as the edge's are). solidcore bugs: none.
+### io topology port slice 3 as built (12-05): Builder::meet decided; the hyperbola seam left
+
+Ledger only; no code.
+
+- `solidcore_step::topology::Builder::meet` -> replaced by `scx_step::build::Joins::join` (closed-edge ends, sub-zone edges, PF1122) and the closing_gaps stitch. Ruled 12-05 (coordinator), option (b).
+  - The pin joins two VERTEX_POINTs that meet within their own tolerances while it reads, and grows the kept tolerance to cover both.
+  - scx keeps R3 (74 §29.3): the stitch joins such corners with a certified gap, and no tolerance grows at read time.
+  - A case where the stitch fails and the pin's join builds is to be filed with the coordinator for a PF number.
+- The hyperbola seam on its revolved spline (slice 1, left) has no closed form within scx's present kinds. The spline's parameter is the boosted `m + 2 atanh(tanh(h/2)(2u - 1))` of `t` on each piece (`scx_curve::FormMap::Boost`), so `v(t)` is piecewise tanh, which no `Curve2` holds. Two exact routes exist, both outside this area's files:
+  - a `Curve2` kind for `v` a boost of `t` at fixed `u`;
+  - a hyperbolic `scx_surface::Generator` (`origin + a cosh t + b sinh t`), on which the seam is `v = t` and rims have closed roots.
+  The third route is a fit on a procedural face, not built (`PcurveFitError::ProceduralFace`).
+
+**Tests.** None. **Corpus.** No change. **Sampled.** None. **Solidcore bugs.** None.
+
+## brepmake4 port slice 3 as built (12-05): a turn too short for a vertex of the selection is refused (the pin's VertexSweepSame)
+
+The pin's `RotationalSweepGeometry::vertex_sweep_same` refuses `SweepTooShort` where a vertex's turned copy lies within its tolerance of the vertex. The pin calls it for every vertex its rotational sweep turns. scx's `sweep_selected` had no such check, and probing it showed two faults:
+- a turn of 1e-9 or 1e-7 rad about a cube's edge line failed late, at the finish (`Finish(Geometry(EdgeTooShort))`), after the pieces were built;
+- a turn of `TAU - 1e-9` built a body (6 or 7 faces) with each turned vertex 1.4e-8 from its copy: wrong.
+
+Now `sweep_selected` refuses `SweepSolidRefusal::TurnTooShort { vertex, moved }` up front. The check covers every vertex off the axis that the selection turns: a selected face's corners, a selected edge's ends, and the selected vertices. A vertex is refused where the chord `2 r |sin(angle / 2)|` it moves is within the resolution. The chord is no longer than the swept arc, so every arc the finish would refuse as too short is caught first. A whole turn (`|angle| >= TAU`) leaves vertices in place and is not checked. Vertices on the axis (poles) are not checked.
+
+Ledger:
+- `vertex_sweep_same`: ported (the copy is the step's `Affine`, the refusal `TurnTooShort`).
+- `edge_sweep_same`: replaced by the `Affine` copy in `sweep_selected` (`Curve::transformed`).
+- `face_sweep_same`: replaced by `revolve`'s end face.
+
+Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+## io6 port slice 2 as built (12-05): PF58 triage, the far-from-origin cavity (#23916)
+
+PF58's five pin PRs on current main:
+- #24235 (a face winding past 64 turns): covered, `a_cylinder_face_that_winds_150_turns_is_read` (tp_step).
+- #24219 (STEP part, an inside-out outer shell read facing out): covered, `an_inside_out_outer_shell_is_read_facing_out` (tp_step). Its stitch part (sheets sewn across a wide gap pass the check on their edge tolerances, `solidcore-ops` stitch.rs) and its eval part (`collapse`, `pole_if_certified`) are not io files: left in PF58 for the stitch/surface owners.
+- #24191 (a smooth trim on a cylinder or cone keeps its joints smooth on the form's height): not needed; it is `joint_groups`/`onto_form`, which move a form pcurve's control points, and scx has no form pcurves (ledger `joint_groups` not-needed).
+- #23916 (BREP_WITH_VOIDS void orientation far from the origin, #23913): ported as a test. scx decides a shell's side by `scx_mass::volume_sign` (certified, not a world-origin quadrature), so the case needs no code: `write.rs a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation` writes the pin's cylinder (r 2.25, h 5, at (500, 400, 300)) less its cavity (r 1.2, h 3, aligned or leaning 7:24), flips the void's `ORIENTED_CLOSED_SHELL` flag or not, reads it back and asserts one solid of volume `pi (2.25^2 5 - 1.2^2 3)` within the pin's 1e-4.
+- #24097 (a Boundary Surface side from a collapsed corner gets its real gap, `curve_surface_gap`): kernel gap code (scx-surface `gap.rs`), not io: left in PF58.
+
+Test-only, plus the ledger move of `swept::map_surface_in` to ported (PF121 closed); no corpus code changed. Sampled: none. Solidcore bugs: none.

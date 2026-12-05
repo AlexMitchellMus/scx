@@ -1043,3 +1043,190 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
     assert_eq!(built.edges().count(), body.edges().count());
     close(measure(&built).0, 6000.0 - PI * 25.0 * 8.0, 1e-7);
 }
+
+/// One segment of a revolved region: `(centre, start, end)`, `None` centre a line.
+type Seg = (Option<[f64; 2]>, [f64; 2], [f64; 2]);
+
+/// A planar region of lines and arcs (`(centre, start, end)`, counter-clockwise; `None` centre a
+/// line), in the frame's `x` (radius) and `y` (along the axis), revolved about the frame's `z`.
+fn revolved(segs: &[Seg], turn: scx_make::Turn) -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let outer = segs
+        .iter()
+        .map(|&(c, a, b)| match c {
+            None => Segment::line(Point2::from(a), Point2::from(b)),
+            Some(c) => Segment::arc(
+                Point2::from(c),
+                Point2::from(a),
+                Point2::from(b),
+                Sense::Forward,
+            ),
+        })
+        .collect();
+    let region = Region::new(outer, Vec::new(), doc().resolution()).unwrap();
+    scx_make::revolve(
+        &region,
+        &frame([3.0, -2.0, 1.5], [1.0, 2.0, 3.0], [-3.0, 0.5, 1.0]),
+        turn,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// Row `PF1080a`: revolve's spindle torus parts (its procedural revolution of the arc, proved
+/// a spindle torus by `Revolution::spindle`) are written as `DEGENERATE_TOROIDAL_SURFACE`
+/// with `select_outer` true for the apple and false for the lemon, never as a B-spline net,
+/// and read back as the same solid (volume, area and first moments; a face whose `same_sense`
+/// were wrong would fail the import check or turn the volume): the apple of a disc over the
+/// axis (whole turn), a band of an apple between two half planes (part of a turn, the arc short
+/// of the axis) and half a lemon closed by the disc in its widest circle (whole turn). (A whole lemon, one face between two poles, reads back
+/// unbuilt today: its shell's volume sign is undecided on the reader's NURBS form, test gap.)
+#[test]
+fn a_spindle_torus_part_is_written_as_its_degenerate_torus() {
+    use scx_make::Turn;
+    let s3 = 3.0_f64.sqrt();
+    let cases = [
+        (
+            "apple",
+            revolved(
+                &[
+                    (Some([4.0, 0.0]), [0.0, -3.0], [0.0, 3.0]),
+                    (None, [0.0, 3.0], [0.0, -3.0]),
+                ],
+                Turn::Full,
+            ),
+            ".T.",
+        ),
+        (
+            "apple band",
+            revolved(
+                &[
+                    (Some([1.0, 0.0]), [1.0, -2.0], [1.0, 2.0]),
+                    (None, [1.0, 2.0], [1.0, -2.0]),
+                ],
+                Turn::Partial { from: 0.0, to: 2.0 },
+            ),
+            ".T.",
+        ),
+        (
+            "half lemon",
+            revolved(
+                &[
+                    (Some([-1.0, 0.0]), [0.0, -s3], [1.0, 0.0]),
+                    (None, [1.0, 0.0], [0.0, 0.0]),
+                    (None, [0.0, 0.0], [0.0, -s3]),
+                ],
+                Turn::Full,
+            ),
+            ".F.",
+        ),
+    ];
+    for (name, body, flag) in cases {
+        let w = written(&body, name);
+        assert!(
+            w.text
+                .lines()
+                .any(|l| l.contains("DEGENERATE_TOROIDAL_SURFACE") && l.contains(flag)),
+            "{name}: no DEGENERATE_TOROIDAL_SURFACE with select_outer {flag}"
+        );
+        assert!(
+            !w.text.contains("B_SPLINE_SURFACE"),
+            "{name}: a net written"
+        );
+        // The reader makes the part as its exact NURBS form and fits the pcurves of edges that
+        // are no iso line of it (proved, noted `Fitted`); nothing is turned or recognised.
+        let (ex, imp) = read_back(&w.text);
+        assert_eq!(ex, w.exchange, "{name}: parse(write(x)) == x");
+        assert!(imp.unbuilt.is_empty(), "{name}: {:?}", imp.unbuilt);
+        assert_eq!(imp.built.len(), 1, "{name}");
+        let built = &imp.built[0];
+        assert!(
+            built.notes.iter().all(|n| matches!(
+                n,
+                Note::PastRatio { .. } | Note::Fitted { proved: true, .. }
+            )),
+            "{name}: {:?}",
+            built.notes
+        );
+        assert!(
+            built.findings.list.is_empty(),
+            "{name}: {:?}",
+            built.findings
+        );
+        let (v0, a0, f0) = measure(&body);
+        let (v1, a1, f1) = measure(&built.body);
+        close(v1, v0, 1e-7);
+        close(a1, a0, 1e-7);
+        for i in 0..3 {
+            close(f1[i], f0[i], 1e-6);
+        }
+    }
+}
+
+/// The pin's `a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation` (#23916,
+/// #23913, PF58): a cylinder (radius 2.25, height 5) at (500, 400, 300) less a cylindrical
+/// cavity (radius 1.2, height 3) centred in it, its axis along the outer one's or leaning
+/// 7:24, written and read back with the void's `ORIENTED_CLOSED_SHELL` flag as written or
+/// flipped: one solid whose volume is the closed form `pi (2.25^2 5 - 1.2^2 3)`, never the
+/// outer volume plus the void's.
+#[test]
+fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
+    let o = [500.0, 400.0, 300.0];
+    let expected = PI * (2.25 * 2.25 * 5.0 - 1.2 * 1.2 * 3.0);
+    let outer = scx_make::cylinder(&at(o), mm(2.25), mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    for tilted in [false, true] {
+        // The cavity's centre stays at the outer cylinder's (500, 400, 302.5), its base half
+        // its height behind along its axis.
+        let place = if tilted {
+            frame(
+                [499.58, 400.0, 301.06],
+                [0.28, 0.0, 0.96],
+                [0.96, 0.0, -0.28],
+            )
+        } else {
+            frame([500.0, 400.0, 301.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+        };
+        let cavity = scx_make::cylinder(&place, mm(1.2), mm(3.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        let body = run(|cx| boolean(&outer, &cavity, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let w = written(&body, "far_cavity");
+        assert!(w.text.contains("ORIENTED_CLOSED_SHELL"), "tilted={tilted}");
+        for flip in [false, true] {
+            let text = if flip {
+                w.text
+                    .lines()
+                    .map(|l| {
+                        if !l.contains("ORIENTED_CLOSED_SHELL") {
+                            return l.to_owned();
+                        }
+                        if l.contains(".T.)") {
+                            l.replace(".T.)", ".F.)")
+                        } else {
+                            l.replace(".F.)", ".T.)")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                w.text.clone()
+            };
+            let (_, imp) = read_back(&text);
+            let case = format!("tilted={tilted} flip={flip}");
+            assert!(imp.unbuilt.is_empty(), "{case}: {:?}", imp.unbuilt);
+            assert_eq!(imp.built.len(), 1, "{case}");
+            let v = measure(&imp.built[0].body).0;
+            assert!(
+                (v - expected).abs() <= 1e-4,
+                "{case}: volume {v} != {expected}"
+            );
+        }
+    }
+}
