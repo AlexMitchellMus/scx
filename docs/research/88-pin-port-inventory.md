@@ -32763,6 +32763,20 @@ The area: pin `blend/blend_corner/mixed.rs`, `on_face.rs` and `piece.rs`. This s
   - ported: blocked_angles -> `Assembler::hull`; once_start -> `Assembler::once_start`; Perpendicular::{about, angle, pieces, span, point_arc}, padded, angular_sign, overlapping_pairs, overlap, Blocked::{clear, widest_clear} -> `seam::about`;
   - duplicate: nurbs_form -> `scx_curve::Curve::nurbs_form`;
   - partial: pole_seam (revolution and spline starts are S4).
+- Sampled: none added. The existing `SeamWinding` read is no longer reached on cylinders, cones and spheres. Solidcore bugs: none.
+
+### blend-cliff port slice 2 as built (12-05): a section end inside a crease-trimmed overflow
+
+**What the pin does.** In a cliff overflow, a round whose edge runs on tangentially into an edge not asked is cut by the plane square to the edge at the vertex (`fillet_cliff_overflow::section_end`). It is closed by the flat face from that section to the vertex (`section_end_face`, WR-674, WR-706). Nothing is rolled over the face past the vertex (#2406).
+
+**What scx does now.**
+- `crease::end_cut` gains the `EndKind::AtSmooth` arm: `section_cut` is the plane through the vertex, square to the edge, keeping the round's side. The region's own face on that plane is the flat end face the Boolean leaves.
+- `smooth_edge` skips the face's edges at an AtSmooth end of the rounded edge, so the face past the section is not taken as one the round runs on into.
+- The route to it comes from bc-ends' BCE9 (main b6cbe488): an AtSmooth end of a convex ball round whose chain overflows into the crease trim now routes Built rather than refusing at `refuse_corners`.
+
+**Tests** (`scx-blend` `tests/cliff_section_end.rs`). A plate 1 thick has its top edge at y = 0 rounded r1.5. The wall is 1 high, so the round overflows Off. The edge runs on tangentially into an R5 arc bulging out of the part (centre (20, -5)). The truth is 20 x the closed-form section area. On main before BCE9 this refused with `InsertError::Corner { kind: End(AtSmooth) }`.
+
+**Ledger.** `section_end` and `section_end_face` are now ported. The `on_section_plane` and `section_edge` notes drop their "Left" item.
 - Sampled: none added. The existing `SeamWinding` tag still marks a seam wherever a loop's use has no closed-form pcurve, also where the hull placed it (corrected in slice 3). Solidcore bugs: none.
 
 ## STEP assembly port slice 3 as built (12-05): the wound band's seam
