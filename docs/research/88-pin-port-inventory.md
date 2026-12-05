@@ -31323,3 +31323,24 @@ sampled: none.
 - No tests removed. The fillets and blend_replay corpora move no rows.
 
 Sampled: none. Solidcore bugs: none.
+## fillet-corner port slice 5 as built (12-05): a contact at a turned-back end's W is the end's own (PF1117)
+
+**Scope.** PF1117. The #15767 corner round whose rail on the side ends just past W (`r4` 1e-4 to 1e-2 past `25 - sqrt 205`) is built by the pin with its turned-back end, where scx refused it as an end overflow onto the foot round (`Unrolled` `End {met: edge 22}`, `Concave`).
+
+**Cause.** The end-section check (`end_fits`, PF819) takes any contact of an end face's edge with the rib, clear of the rib's own ends, as the face trimmed on an edge it does not share. Near W the rib on the top passes within 5e-8 of W, where the foot round's edge on the top ends, so the certified crossing reports a contact at W. The rib's end R is the rail's end, 1e-3 and more past W, so the contact was not excluded. But a turned-back end keeps W as a vertex of the end on its cap edge from R to W: the trimmed face does share that vertex.
+
+**Built.** `end_fits::At` excludes contacts within the reach of a turned-back end's W (`BlendFace::turned`) as it excludes those at the rib's ends. Only ends with a turned-back rail are affected.
+
+**Mapping.** No pin function. The pin's `end_sections_fit_their_faces` judges only crossed edges that need a cut, so it never counts this contact. This row brings scx to the pin's answer.
+
+**Tests.**
+- `arm_foot_corner::a_corner_round_whose_rail_ends_just_past_w_builds` is un-ignored and now runs 1e-4, 3e-4, 1e-3, 3e-3 and 1e-2 past W. Each case is checked against the closed-form volume and rails.
+- No tests removed.
+
+**The pin, run on that body** (with the corpus's fixes, under `Contract::Proved` as its test runs it):
+- it builds 1e-4, 3e-4 and 1e-3 past W;
+- it fails with status 1001 from 1.5e-3 to 2e-2 past W, and builds again from 5e-2.
+
+scx builds the whole range to the closed forms. Op cost (instructions:u, best of 3, one core) at 1e-3 past W: scx 83.3M (default contract), pin 2299M (Proved, as its test). At 1e-4 past W: scx 83.4M, pin 2300M.
+
+Sampled: none. Solidcore bugs: `corner-round-past-w-fails` (new).
