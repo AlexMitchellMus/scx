@@ -26572,6 +26572,22 @@ Tests: `notch_equal_rounds::bottom_notch_edges_round_at_the_outline_rounds_radiu
 
 **Sampled.** None. **Solidcore bugs.** `equal-radius-round-end-groin` (new): the groin where the corner ball is true, matched for parity.
 
+### blend-feet port slice 27 as built (12-05): the foot blend's face definitions are not kept (FB-e)
+
+The pin keeps each foot blend face's procedural definition on its net (`FootBlendDefinition`: supports, legs, sagitta, spans, ends, ramp and bound) so that it can rebuild the net from it, recertify a net read from a record against the rebuild, and transform the definition with the body. Ruled 12-05, after a caller check. SolidCraft has no weld bead command, so no app path builds a footed body. The pin's own non-test callers are its record read (`procedural_blend::convert`, recertify) and its body transform (`ProceduralBlend::transform`). scx keeps no per-face procedural definitions: a record holds the face's exact surface, and a move carries the surface with the body.
+
+Ledger (19 foot_blend keys):
+- replaced: `rebuild`, `recertify` and `transform`, by `scx_record::encode`/`decode` and `scx_brep::Draft::transform`;
+- not needed: `define_faces`, `from_parts`, `parts`, the accessors (`support`, `legs`, `sagitta`, `spans`, `ends`, `interval`, `ramp`, `bound`, `blend`), and the recertify and transform helpers (`allowance`, `lies_in_plane`, `follows`, `net_in_plane`).
+
+The record-conversion rows (`solidcore_convert::blend::*`) are not this area's and are left as they are.
+
+Tests: `bead::a_rod_bead_moved_or_read_back_keeps_its_faces` added. It covers a rod bead (flat, convex, concave crowns). Moved by a turn and a shift, it stays a solid with the same kinds of face and its volume to 1e-9. Written and read back, it keeps its faces and volume, and writes the same bytes again. None removed.
+
+**Corpus.** No change (test and ledger only; no case-cost run).
+
+**Sampled.** None. **Solidcore bugs.** None.
+
 ## blend-corners port slice 5 as built (2026-12-05)
 
 Area builder blend-corners, branch `area-blend-corners-5`. The pin's refusal of a concave round's End of mixed convexity whose rail passes over its side edge (`end::refuse_end_overflowing_side_edge`, the fork's 54a4ee7 and 63c7962; tangency-labs/solidcore#2358).
