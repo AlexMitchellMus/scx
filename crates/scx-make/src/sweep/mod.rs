@@ -433,6 +433,42 @@ pub fn placement_at(
     law(station, None, normal, shape, start, (Stop::At(u), u))
 }
 
+/// The placement of a profile whose plane's normal is `normal` at the mitre of `corner`, a
+/// fraction `u` of the path's arc length from its start `start` (its point and unit tangent),
+/// by `shape`: [`placement_at`] for the corner's station (its tangent the bisector, its
+/// turn the arriving frame's turned half the corner, as [`frames`] gives at a
+/// [`Stop::Corner`]), the section stretched onto the mitre plane by [`Corner::stretch`] as the
+/// exact sweep's is (for a parallel profile, which does not turn, the section placed there).
+///
+/// # Errors
+///
+/// As [`placement_at`].
+pub fn placement_at_corner(
+    station: &Station,
+    corner: &Corner,
+    normal: UnitVec3,
+    shape: &Shape,
+    start: (Point3, UnitVec3),
+    u: f64,
+) -> Result<Placement, MakeError> {
+    check(&PathFrame::Shaped(*shape), 0.0)?;
+    law(
+        station,
+        Some(*corner),
+        normal,
+        shape,
+        start,
+        (Stop::At(u), u),
+    )
+}
+
+/// The farthest a point of `profile`'s outer loop is from its plane's origin: the reach a
+/// sweep's joints are read smooth for ([`is_smooth_joint`](crate::is_smooth_joint)).
+#[must_use]
+pub fn profile_reach(profile: &Region) -> f64 {
+    walls::farthest(profile.outer().segments())
+}
+
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.
 fn law(
     st: &Station,

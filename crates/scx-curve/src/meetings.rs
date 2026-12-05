@@ -15,8 +15,8 @@
 //!    are, under the caller's budget. Each place left is one meeting at the curves' nearest
 //!    approach there.
 //!
-//! An overlap found is then tried with [`Curve::proved_together`]; one it does not prove is
-//! sampled ([`Meetings::owed`]).
+//! An overlap found is then tried with [`Curve::proved_along`] between its paired ends; one it
+//! does not prove is sampled ([`Meetings::owed`]).
 //!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
 //! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
@@ -89,8 +89,9 @@ pub struct Meetings {
     /// run ([`Curve::one_run`]): they were then searched for.
     pub proved: bool,
     /// What an overlap owes, `None` when every overlap is proved to keep both curves within
-    /// the reach of each other ([`Curve::proved_together`]). An overlap is found from samples
-    /// (module docs); one the certified tubes do not prove is sampled and owes
+    /// the reach of each other along a path pairing their points ([`Curve::proved_along`]).
+    /// An overlap is found from samples (module docs); one the path does not prove is sampled
+    /// and owes
     /// [`Owed::MeetingOverlapSampled`].
     pub owed: Option<Owed>,
 }
@@ -535,7 +536,7 @@ impl Curve {
             let (low, high) = (x.t[1].min(y.t[1]), x.t[1].max(y.t[1]));
             if let (Some(a), Some(b)) = (Extent1d::new(x.t[0], y.t[0]), Extent1d::new(low, high)) {
                 if owed.is_none()
-                    && !self.proved_together(&a, other, &b, reach, &[], search.budget, stop)?
+                    && !self.proved_along(other, x.t, y.t, reach, search.budget, stop)?
                 {
                     owed = Some(Owed::MeetingOverlapSampled);
                 }

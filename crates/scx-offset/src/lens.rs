@@ -6,8 +6,9 @@
 //! **The lens.** A plane face `P` of one loop of two runs of edges, each run between `P` and
 //! a neighbour (`N1`, `N2`, two faces), every edge convex along its whole length, whose two
 //! corners are where only `P`, `N1` and `N2` meet and any vertex inside a run where only `P`
-//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"): the cut a plane takes off the rim between two faces (a flat across
-//! a cylinder's top edge). The planar winding route drops a lens of planes.
+//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"):
+//! the cut a plane takes off the rim between two faces (a flat across a cylinder's top
+//! edge). The planar winding route drops a lens of planes.
 //!
 //! **The strip** (research 88 "offset port slice 15 as built"). A plane face `P` of one loop
 //! of four edges to four distinct faces, every edge convex: a chamfer across an edge between
@@ -29,11 +30,15 @@
 //!   height along `P`'s outward normal `n` `n·c + r' |n - (n·m)m|` ([`meet_top`]); for a
 //!   cylinder of radius 10 and height 20 cut by `z - x = 29`, all moved in by `d`, empty where
 //!   `d >= 1/(2 - √2)`;
+//! - a lens on a cylinder and a plane at a slant to its axis (a mitre, research 88 "offset
+//!   port slice 19 as built"): `C'` is an ellipse about the axis, its greatest height
+//!   `n·c + r' |n - m (n·z)/(m·z)|` for the axis `z`;
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
 //! Convexity is read last, on a face that passes. Other faces take the face-by-face offset,
-//! as before.
+//! as before. Several empty faces go one at a time: the rest, offset, is read again (research
+//! 88 "offset port slice 18 as built": two lenses on one rim).
 //!
 //! **What is built.** An empty face is deleted ([`scx_local::delete_faces`]: a lens's `N1`
 //! and `N2` meet along their own rim, a chamfer's close to the sharp edge) and what is left is
@@ -51,8 +56,7 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens or strip on a curved face, a concave one (a notch's
-//! ceiling), other neighbour pairs, more than one at once,
-//! and a collapsed face of other shapes.
+//! ceiling), other neighbour pairs, and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
@@ -146,7 +150,9 @@ fn out_sign(face: Face<'_>) -> f64 {
 /// its axis or centre or misses the moved plane. `C'` is a circle in the moved plane (normal
 /// `m`, the circle's axis), about centre `c` of radius `r'`, and its greatest height is
 /// `n·c + r' |n - (n·m)m|`:
-/// - a cylinder and a plane across its axis: `c` on the axis, `r'` the moved radius;
+/// - a cylinder and any plane not along its axis: `c` on the axis, `r'` the moved radius;
+///   the meet is an ellipse, its height `n·c + r' |n - m (n·z)/(m·z)|` for the axis `z`
+///   (research 88 "offset port slice 19 as built"), the circle's across the axis;
 /// - a cone and a plane across its axis: `c` on the axis, `r'` the cone's radius at that
 ///   height plus its move over `cos α` (`√(1 + k²)` for the slope `k`), the radii read at two
 ///   of its points;
@@ -175,12 +181,24 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
         let t = (level - m.dot(o.to_vec())) / m.dot(z);
         Some((o + z * t, r(t)))
     };
-    let (centre, r) = match round.surface() {
+    // The circle's height direction: `n` less its part along `m`.
+    let across = n - m * n.dot(m);
+    let (centre, r, w) = match round.surface() {
         Surface::Cylinder(c) => {
             // The way out: the natural normal (away from the axis when forward) turned out
             // of the material.
             let r = c.radius().mm() + sign(c.sense()) * out_sign(round) * moved;
-            on_axis(c.frame().origin(), c.frame().z().as_vec(), &|_| r)?
+            let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+            // Any plane not along the axis: an ellipse about the axis's point on it, its
+            // points `c + r u - z r (m·u)/(m·z)` for `u` square to `z`, their greatest
+            // height `n·c + r |n - m (n·z)/(m·z)|` (that vector square to `z`); across the
+            // axis it is the circle's.
+            if m.is_perpendicular_to(z, EFF_ZERO_RAD) {
+                return None;
+            }
+            let mz = m.dot(z);
+            let t = (level - m.dot(o.to_vec())) / mz;
+            (o + z * t, r, n - m * (n.dot(z) / mz))
         }
         Surface::Cone(c) => {
             let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
@@ -198,7 +216,8 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
             let natural = c.normal(Point2::new(0.0, v))?.as_vec();
             let away = natural.dot(radial).signum() * out_sign(round);
             let grow = away * moved * (1.0 + k * k).sqrt();
-            on_axis(o, z, &|t| rho0 + k * (t - w0) + grow)?
+            let (c, r) = on_axis(o, z, &|t| rho0 + k * (t - w0) + grow)?;
+            (c, r, across)
         }
         Surface::Sphere(sp) => {
             let o = sp.frame().origin();
@@ -208,15 +227,14 @@ fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) 
             if big <= tol || r2 <= 0.0 {
                 return None;
             }
-            (o + m * e, r2.sqrt())
+            (o + m * e, r2.sqrt(), across)
         }
         _ => return None,
     };
     if r <= tol {
         return None;
     }
-    let across = n - m * n.dot(m);
-    Some(n.dot(centre.to_vec()) + r * across.length())
+    Some(n.dot(centre.to_vec()) + r * w.length())
 }
 
 /// `face`'s two pairs of opposite neighbours where it is a strip (module docs; its convexity

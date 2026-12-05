@@ -273,7 +273,6 @@ fn a_cylinder_with_a_boss_near_its_rim_drafts_under_the_boss() {
 /// x = -480; drafting the side 3 degrees opens them through it. The volume: the frustum less
 /// each hole's disc where it lies inside the side's circle.
 #[test]
-#[ignore = "Open: each hole wall's meet with the drafted side runs on through the hole's floor, a cut through two faces not built (the pin's cut_passing_walls); the draft then refuses NoClosedForm"]
 fn a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls() {
     let mut b = cylinder([0.0; 3], 600.0, 2400.0);
     for y in [-180.0, 0.0, 180.0] {
@@ -532,4 +531,91 @@ fn a_rib_thinner_than_two_walls_stays_solid() {
         assert_eq!(class(&s.body), Class::Solid, "wall {t}");
         near(&format!("wall {t}"), vol(&s.body), want, 1e-9).unwrap();
     }
+}
+
+/// A block 40 x 30 x 10 less a stadium pocket 5 deep from its top: its flat sides at
+/// `x = 36 - wall` and `x = 40 - wall`, its round ends of radius 2 about `(38 - wall, 12)` and
+/// `(38 - wall, 18)`. Returns the body and its top.
+fn stadium_pocketed(wall: f64) -> (Brep, FaceId) {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment, Sense};
+    let c = 38.0 - wall;
+    let p = Point2::new;
+    let segs = vec![
+        Segment::line(p(c + 2.0, 12.0), p(c + 2.0, 18.0)),
+        Segment::arc(
+            p(c, 18.0),
+            p(c + 2.0, 18.0),
+            p(c - 2.0, 18.0),
+            Sense::Forward,
+        ),
+        Segment::line(p(c - 2.0, 18.0), p(c - 2.0, 12.0)),
+        Segment::arc(
+            p(c, 12.0),
+            p(c - 2.0, 12.0),
+            p(c + 2.0, 12.0),
+            Sense::Forward,
+        ),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let tool = scx_make::extrude(
+        &region,
+        &up([0.0, 0.0, 5.0]),
+        scx_make::Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = op(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &tool,
+        BooleanOp::Subtract,
+    );
+    let top = flat_at(&b, 10.0, 1e-9);
+    (b, top)
+}
+
+/// The stadium-pocketed block's faces but its top moved in by 1.5, as an offset ask.
+fn stadium_asks(b: &Brep, top: FaceId) -> Vec<(FaceId, Length)> {
+    b.faces()
+        .map(scx_brep::Face::id)
+        .filter(|&f| f != top)
+        .map(|f| (f, mm(-1.5)))
+        .collect()
+}
+
+/// The stadium pocket moved in 1.5 as the pin moves it. With a wall of 4 the grown pocket
+/// (r 3.5, flat sides 6 long) stays inside the side moved to 38.5: the moved block less the
+/// grown stadium over the depth 6.5, the pin's 7968.350684957913. With a wall of 3 the grown
+/// flat side lies on the moved side: the walls touch, as the pin refuses (`WallsTouch`).
+#[test]
+fn a_stadium_pocket_grown_short_of_or_onto_the_moved_side() {
+    let (b, top) = stadium_pocketed(4.0);
+    let done = with_cx(|cx| offset_faces(&b, &stadium_asks(&b, top), Join::Extend, cx)).unwrap();
+    let want = 37.0 * 27.0 * 8.5 - (2.0 * 3.5 * 6.0 + PI * 3.5 * 3.5) * 6.5;
+    assert_eq!(class(&done.body), Class::Solid);
+    near("stadium wall 4", vol(&done.body), want, 1e-9).unwrap();
+    let (b, top) = stadium_pocketed(3.0);
+    let e = with_cx(|cx| offset_faces(&b, &stadium_asks(&b, top), Join::Extend, cx)).unwrap_err();
+    assert!(matches!(e, OffsetError::WallsTouch { .. }), "{e:?}");
+}
+
+/// PF1083 (beyond the pin, post-parity): with a wall of 2 the grown pocket (its flat side at
+/// 39.5, its ends of radius 3.5) passes the side moved to 38.5 and opens through it: the side
+/// gets a notch between the ends' meets with it, the floor is cut along the side, and the
+/// pocket's flat side goes. The pin refuses it (`LoopsCross { Unmerged }`: its cut takes one
+/// wall a run, and here the meet runs through the floor). The volume is the moved block's less
+/// the grown stadium clipped at 38.5, over the depth 6.5.
+#[test]
+#[ignore = "PF1083: beyond the pin (the pin refuses LoopsCross Unmerged); a lens run over three walls, its meet through the floor"]
+fn a_stadium_pocket_grown_past_the_moved_side_opens_through_it() {
+    let (b, top) = stadium_pocketed(2.0);
+    let (r, len, d): (f64, f64, f64) = (3.5, 6.0, 2.5);
+    let segment = r * r * acos(d / r) - d * (r * r - d * d).sqrt();
+    let clipped = 2.0 * r * len + PI * r * r - ((r - d) * len + segment);
+    let want = 37.0 * 27.0 * 8.5 - clipped * 6.5;
+    let done = with_cx(|cx| offset_faces(&b, &stadium_asks(&b, top), Join::Extend, cx)).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    near("stadium wall 2", vol(&done.body), want, 1e-9).unwrap();
 }
