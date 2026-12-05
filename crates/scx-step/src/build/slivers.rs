@@ -1,0 +1,421 @@
+// Written for solidcorex. Apache-2.0.
+//! Faces narrower than the document's zone (slivers) left out, their sides made one (the pin's
+//! `assembly::slivers`). Some writers leave a face a fraction of a µm wide where two faces meet:
+//! a strip bounded by two long edges that lie within the zone of each other and short edges no
+//! longer than it (which [`Reading::joins`] already makes no edges), or a face of short edges
+//! alone (a dot), or a face of several such pairs (an L out and back). At the document's
+//! resolution such a face is no face: it is the lines its pairs are. The face is left out, the
+//! short edges' vertices made one, and each pair made one edge, so the faces either side of it
+//! meet along it.
+//!
+//! The pin reads the body with its slivers first and leaves out only the ones the read refuses
+//! (its pcurves, fitted at the file's tolerance, meet), then reads it again. Here the face is
+//! decided from its geometry before any edge is made, at the zone: every proof is certified
+//! (the short edges' lengths by
+//! [`Assembler::length_at_most`](crate::assemble::Assembler::length_at_most), the pairs by the two one-sided
+//! Hausdorff distances, [`curve_curve_gap`]), and nothing is read twice. A face wider than the
+//! zone is a face scx holds, and is built as the file has it, however far under the file's
+//! uncertainty (the pin's rule for the faces its read keeps).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::vector3d::Point3;
+use scx_surface::{Aim, curve_curve_gap};
+
+use super::Reading;
+use crate::ImportedBody;
+use crate::import::Note;
+
+/// One use of an `EDGE_CURVE` in a face's `EDGE_LOOP`: the edge and its `ORIENTED_EDGE`
+/// orientation.
+type Use = (u64, bool);
+
+/// A face of the body as the file lists it: the face and its `EDGE_LOOP`s (a `VERTEX_LOOP`
+/// bound is not one, and a face with one is never a sliver).
+struct FileFace {
+    entity: u64,
+    loops: Vec<Vec<Use>>,
+    points: bool,
+}
+
+/// Two long edges of a sliver made one: the one kept, the one made it, and whether that one
+/// runs against it.
+struct Pair {
+    kept: u64,
+    gone: u64,
+    against: bool,
+}
+
+/// What leaving out one sliver does.
+struct Collapse {
+    face: u64,
+    /// The short edges, left out of every loop.
+    short: Vec<u64>,
+    /// Each vertex made one with another (the pair to join).
+    joined: Vec<[u64; 2]>,
+    pairs: Vec<Pair>,
+}
+
+/// The faces of `body`, each with its edge loops, in the file's order. A reference the walk
+/// cannot follow leaves the face out (the build reads it and refuses it).
+fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
+    let list = |p: &[scx_p21::Param], i: usize| {
+        p.get(i)
+            .and_then(scx_p21::Param::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(scx_p21::Param::as_ref_id)
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    'faces: for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        let Some(fp) = ex.get(plan.entity).and_then(|f| {
+            f.record("ADVANCED_FACE")
+                .or_else(|| f.record("FACE_SURFACE"))
+        }) else {
+            continue;
+        };
+        let mut face = FileFace {
+            entity: plan.entity,
+            loops: Vec::new(),
+            points: false,
+        };
+        for bid in list(fp, 1) {
+            let Some(lid) = ex.get(bid).and_then(|be| {
+                be.record("FACE_OUTER_BOUND")
+                    .or_else(|| be.record("FACE_BOUND"))?
+                    .get(1)?
+                    .as_ref_id()
+            }) else {
+                continue 'faces;
+            };
+            let Some(le) = ex.get(lid) else {
+                continue 'faces;
+            };
+            if le.record("VERTEX_LOOP").is_some() {
+                face.points = true;
+                continue;
+            }
+            let Some(lp) = le.record("EDGE_LOOP") else {
+                continue 'faces;
+            };
+            let mut uses = Vec::new();
+            for oid in list(lp, 1) {
+                let Some(u) = ex.get(oid).and_then(|oe| {
+                    let op = oe
+                        .record("ORIENTED_EDGE")
+                        .or_else(|| oe.record("SEAM_EDGE"))?;
+                    Some((op.get(3)?.as_ref_id()?, op.get(4)?.as_bool()?))
+                }) else {
+                    continue 'faces;
+                };
+                uses.push(u);
+            }
+            face.loops.push(uses);
+        }
+        out.push(face);
+    }
+    out
+}
+
+/// Union-find root of `v` in `parent` (a vertex not in it is its own).
+fn root(parent: &BTreeMap<u64, u64>, mut v: u64) -> u64 {
+    while let Some(&p) = parent.get(&v) {
+        if p == v {
+            break;
+        }
+        v = p;
+    }
+    v
+}
+
+impl Reading<'_> {
+    /// Leaves out each sliver of `body` ([`Self::sliver`]), decided over the whole body before
+    /// any edge is made, after the joins of edges no longer than the zone: its short edges
+    /// collapsed, its vertices joined, its face dropped and each of its pairs made one edge
+    /// ([`Joins::merged`](super::Joins)), each noted ([`Note::SliverDropped`]).
+    pub(super) fn slivers(
+        &mut self,
+        body: &ImportedBody,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) {
+        let faces = file_faces(self.ex, body);
+        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
+        for u in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            *uses.entry(u.0).or_default() += 1;
+        }
+        for k in 0..faces.len() {
+            let Some(c) = self.sliver(&faces, k, &uses, zone, budget, stop) else {
+                continue;
+            };
+            for &e in &c.short {
+                self.joins.collapsed.insert(e);
+                // A zero-length edge between two vertices at one point was read as closed on
+                // its one vertex; in a sliver it is no edge.
+                self.joins
+                    .notes
+                    .retain(|n| !matches!(n, Note::EndsJoined { edge, .. } if *edge == e));
+            }
+            for [a, z] in &c.joined {
+                self.joins.join(*a, *z);
+            }
+            for p in &c.pairs {
+                self.joins.merged.insert(p.gone, (p.kept, p.against));
+            }
+            self.joins.dropped.insert(c.face);
+            self.joins.notes.push(Note::SliverDropped {
+                face: c.face,
+                pairs: c.pairs.len(),
+            });
+            // The next face's tests see this one's joins (two slivers may share a vertex).
+        }
+    }
+
+    /// The `EDGE_CURVE`'s two `VERTEX_POINT`s as the file writes them.
+    fn file_ends(&self, edge: u64) -> Option<[u64; 2]> {
+        let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
+        Some([p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?])
+    }
+
+    /// The `EDGE_CURVE`'s two `VERTEX_POINT`s, each as the joins have it.
+    fn ends_of(&self, edge: u64) -> Option<[u64; 2]> {
+        self.file_ends(edge).map(|v| v.map(|x| self.joins.find(x)))
+    }
+
+    /// The `EDGE_CURVE`'s curve and the interval it runs over between its vertices' feet
+    /// (forward round a period from the start's foot, the way `same_sense` says); `None` where
+    /// the curve or a foot cannot be read here, or the interval is a single parameter.
+    fn edge_span(
+        &mut self,
+        edge: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<(Curve, Extent1d)> {
+        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        Some((curve, Extent1d::new(s.min(t), s.max(t))?))
+    }
+
+    /// [`Self::edge_span`]'s curve and the feet of its first and last point.
+    fn edge_feet(
+        &mut self,
+        edge: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<(Curve, [f64; 2])> {
+        let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
+        let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
+        let same = p.get(4)?.as_bool()?;
+        let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
+        let curve = crate::geom::curve(&read).ok()?;
+        let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
+        let (from, to) = if same { (pa, pz) } else { (pz, pa) };
+        let foot = |q: Point3, budget: &mut Budget| {
+            curve
+                .invert_within(q, None, budget, stop)
+                .ok()
+                .map(|i| i.foot().at)
+        };
+        let s = foot(from, budget)?;
+        let mut t = foot(to, budget)?;
+        if let Some(period) = curve.domain().period() {
+            t = s + (t - s).rem_euclid(period);
+        }
+        Some((curve, [s, t]))
+    }
+
+    /// Whether `edge`, whose two `VERTEX_POINT`s are written at one point, is a line from that
+    /// point to itself: both feet at one parameter of a line, so exactly no length. A curve of
+    /// another kind may leave the point and come back between its feet (the pin's
+    /// excursion between samples), so its feet prove nothing.
+    fn zero_length(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> bool {
+        self.edge_feet(edge, budget, stop)
+            .is_some_and(|(c, [s, t])| matches!(c, Curve::Line(_)) && s == t)
+    }
+
+    /// How face `k` collapses, where it is a sliver: one loop of edges, the long ones in pairs,
+    /// each edge used by one other face (not the same one for the two of a pair), the two of
+    /// a pair certified within the zone of each other both ways, and the rest short (no edge
+    /// at the zone: collapsed by the joins, or a zero-length line between two vertices at one
+    /// point), their vertices made one leaving each pair between the same two vertices; or a
+    /// loop of short edges alone (a dot), its vertices within the zone of each other; and
+    /// where that leaves every other loop with an edge and no other edge running from a
+    /// vertex to itself. The pin's `Assembly::sliver`, at the zone.
+    fn sliver(
+        &mut self,
+        faces: &[FileFace],
+        k: usize,
+        uses: &BTreeMap<u64, usize>,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Collapse> {
+        let face = faces.get(k)?;
+        let [es] = face.loops.as_slice() else {
+            return None;
+        };
+        if face.points || es.len() < 2 {
+            return None;
+        }
+        let mut short = Vec::new();
+        let mut long = Vec::new();
+        for &(e, forward) in es {
+            let [a, z] = self.ends_of(e)?;
+            let is_short =
+                self.joins.collapsed.contains(&e) || (a == z && self.zero_length(e, budget, stop));
+            if is_short {
+                short.push(e);
+            } else {
+                long.push((e, forward));
+            }
+        }
+        // The short edges' vertices, one class each.
+        let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut joined = Vec::new();
+        for &e in &short {
+            let [p, q] = self.ends_of(e)?;
+            let (rp, rq) = (root(&parent, p), root(&parent, q));
+            if rp != rq {
+                let (lo, hi) = (rp.min(rq), rp.max(rq));
+                parent.insert(hi, lo);
+                parent.entry(lo).or_insert(lo);
+                joined.push([lo, hi]);
+            }
+        }
+        let class = |v: u64| root(&parent, v);
+        // The long edges run in pairs between the same two vertices, once those are made one,
+        // and not round to where they start: two edges to each pair of vertices, no more.
+        let mut ends: Vec<([u64; 2], u64)> = Vec::new();
+        for &(e, _) in &long {
+            let [a, z] = self.ends_of(e)?;
+            let (p, q) = (class(a), class(z));
+            if p == q {
+                return None;
+            }
+            ends.push(([p.min(q), p.max(q)], e));
+        }
+        ends.sort_unstable();
+        let from = |e: u64| {
+            let (_, forward) = long.iter().find(|(x, _)| *x == e)?;
+            let [a, z] = self.ends_of(e)?;
+            Some(class(if *forward { a } else { z }))
+        };
+        let mut matched: Vec<(u64, u64)> = Vec::new();
+        let mut at = 0;
+        while at < ends.len() {
+            match (ends.get(at), ends.get(at + 1), ends.get(at + 2)) {
+                (Some((ka, a)), Some((kb, b)), after)
+                    if ka == kb && a != b && after.is_none_or(|(kc, _)| kc != ka) =>
+                {
+                    // The two of a pair run opposite ways round the loop: from different
+                    // vertices.
+                    match (from(*a), from(*b)) {
+                        (Some(x), Some(y)) if x != y => {}
+                        _ => return None,
+                    }
+                    // The one the loop meets first is the one kept.
+                    let first = |e: u64| long.iter().position(|(x, _)| *x == e);
+                    matched.push(if first(*a) <= first(*b) {
+                        (*a, *b)
+                    } else {
+                        (*b, *a)
+                    });
+                    at += 2;
+                }
+                _ => return None,
+            }
+        }
+        // A face of short edges alone is a dot: its vertices lie within the zone of the one
+        // each is made one with, and some are.
+        if matched.is_empty() {
+            // The file's vertices, each against the one its class is made (the joins may have
+            // made them one already).
+            let vs: BTreeSet<u64> = short
+                .iter()
+                .filter_map(|&e| self.file_ends(e))
+                .flatten()
+                .collect();
+            for &v in &vs {
+                let at = class(self.joins.find(v));
+                let (x, y) = (self.vertex_at(v)?, self.vertex_at(at)?);
+                if (x - y).length() > zone {
+                    return None;
+                }
+            }
+        }
+        // Each long edge bounds one other face, and not the same one for the two of a pair,
+        // which would then run along one edge twice.
+        let bounding = |e: u64| {
+            faces
+                .iter()
+                .enumerate()
+                .position(|(gi, g)| gi != k && g.loops.iter().flatten().any(|u| u.0 == e))
+        };
+        for &(a, b) in &matched {
+            if uses.get(&a) != Some(&2) || uses.get(&b) != Some(&2) || bounding(a) == bounding(b) {
+                return None;
+            }
+        }
+        // A dot's edges each join it to one other face, none more: the shell is manifold
+        // there.
+        if matched.is_empty() && short.iter().any(|e| uses.get(e) != Some(&2)) {
+            return None;
+        }
+        // No other edge is made to run from a vertex to itself, and no other loop is left
+        // without an edge.
+        let short_set: BTreeSet<u64> = short.iter().copied().collect();
+        for &e in uses.keys() {
+            if short_set.contains(&e) || self.joins.collapsed.contains(&e) {
+                continue;
+            }
+            let [a, z] = self.ends_of(e)?;
+            if a != z && class(a) == class(z) {
+                return None;
+            }
+        }
+        for (gi, g) in faces.iter().enumerate() {
+            if gi == k {
+                continue;
+            }
+            if g.loops.iter().any(|l| {
+                l.iter()
+                    .all(|(e, _)| short_set.contains(e) || self.joins.collapsed.contains(e))
+            }) {
+                return None;
+            }
+        }
+        // The two long edges of a pair lie within the zone of each other, both ways: certified
+        // over their whole spans. Where that is not proved, the face is kept.
+        let mut pairs = Vec::new();
+        for &(a, b) in &matched {
+            let (ca, ia) = self.edge_span(a, budget, stop)?;
+            let (cb, ib) = self.edge_span(b, budget, stop)?;
+            let within =
+                |x: &Curve, xi: &Extent1d, y: &Curve, yi: &Extent1d, budget: &mut Budget| {
+                    curve_curve_gap(x, xi, y, yi, Aim::Against(zone), budget, stop)
+                        .ok()
+                        .and_then(|g| g.exceeds(zone))
+                        == Some(false)
+                };
+            if !(within(&ca, &ia, &cb, &ib, budget) && within(&cb, &ib, &ca, &ia, budget)) {
+                return None;
+            }
+            let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
+            pairs.push(Pair {
+                kept: a,
+                gone: b,
+                against: class(ka) != class(kb),
+            });
+        }
+        Some(Collapse {
+            face: face.entity,
+            short,
+            joined,
+            pairs,
+        })
+    }
+}

@@ -5304,3 +5304,352 @@ fn a_solid_is_read_finer_while_its_shortest_edge_is_under_twice_the_stated_toler
         near(vol(&s), 6000.0);
     }
 }
+/// The corners of the box from the origin to (10, 20, 30): bit 0 x, bit 1 y, bit 2 z.
+fn box_corner(c: usize) -> V {
+    [
+        if c & 1 == 0 { 0.0 } else { 10.0 },
+        if c & 2 == 0 { 0.0 } else { 20.0 },
+        if c & 4 == 0 { 0.0 } else { 30.0 },
+    ]
+}
+
+/// A solid of plane faces, each its corners (indices into `points`) counter-clockwise about
+/// its outward normal, with its plane's x and y axes; line edges between consecutive
+/// corners, one `EDGE_CURVE` to each pair. Uncertainty `uncertainty` mm.
+fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) -> Exchange {
+    let mut w = W::default();
+    let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
+    let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
+    let mut fs = Vec::new();
+    for (corners, x, y) in faces {
+        let mut oes = Vec::new();
+        for k in 0..corners.len() {
+            let (a, z) = (corners[k], corners[(k + 1) % corners.len()]);
+            let key = (a.min(z), a.max(z));
+            let e = match edges.get(&key) {
+                Some(e) => *e,
+                None => {
+                    let e = if points[key.0] == points[key.1] {
+                        // A line from a point to itself: written along z, as a writer gives
+                        // any line a direction.
+                        let (o, d) = (w.pt(points[key.0]), w.dir([0.0, 0.0, 1.0]));
+                        let v = w.add(format!("VECTOR('',#{d},1.)"));
+                        let l = w.add(format!("LINE('',#{o},#{v})"));
+                        w.add(format!(
+                            "EDGE_CURVE('',#{},#{},#{l},.T.)",
+                            vs[key.0].0, vs[key.1].0
+                        ))
+                    } else {
+                        w.line_edge(vs[key.0], vs[key.1], true)
+                    };
+                    edges.insert(key, e);
+                    e
+                }
+            };
+            oes.push(w.oe(e, a < z));
+        }
+        let bound = w.bound(&oes, true, true);
+        let plane = w.plane(points[corners[0]], cross3(*x, *y), *x);
+        fs.push(w.face(&[bound], plane, true));
+    }
+    let shell = closed_shell(&mut w, &fs);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+    w.file_in(&[solid], uncertainty, false)
+}
+
+/// The pin's `box_with_slivers`: the box with the bottom face and the y = 0 face meeting
+/// across a sliver of `width` (a face of the y = 0 plane between the bottom's edge from
+/// corner 0 to 1 and the side's from those corners raised by `width`), and where `top` is
+/// given a second at the opposite edge. Uncertainty 1e-6 mm.
+fn box_with_slivers(width: f64, top: Option<f64>) -> Exchange {
+    box_with_slivers_in(width, top, 1e-6)
+}
+
+fn box_with_slivers_in(width: f64, top: Option<f64>, unc: f64) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    for c in [0, 1] {
+        let mut p = box_corner(c);
+        p[2] += width;
+        points.push(p);
+    }
+    if let Some(t) = top {
+        for c in [6, 7] {
+            let mut p = box_corner(c);
+            p[2] -= t;
+            points.push(p);
+        }
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![0, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![8, 9, 5, 4], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![8, 4, 6, 2, 0], z, y),
+        (vec![1, 3, 7, 5, 9], y, z),
+        (vec![0, 1, 9, 8], x, z),
+    ];
+    if top.is_some() {
+        faces[3].0 = vec![2, 10, 11, 3];
+        faces[4].0 = vec![8, 4, 6, 10, 2, 0];
+        faces[5].0 = vec![1, 3, 11, 7, 5, 9];
+        faces.push((vec![11, 10, 6, 7], z, x));
+    }
+    planar_solid(&points, &faces, unc)
+}
+
+/// The pin's `box_with_a_dot`.
+fn box_with_a_dot() -> Exchange {
+    box_with_a_dot_at(1e-7, 1e-6)
+}
+
+fn box_with_a_dot_at(d: f64, unc: f64) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.push([d, 0.0, 0.0]);
+    points.push([2.0 * d, 0.0, 0.0]);
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![0, 2, 3, 1, 9], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![0, 8, 9, 1, 5, 4], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![0, 4, 6, 2], z, y),
+        (vec![1, 3, 7, 5], y, z),
+        (vec![0, 9, 8], y, x),
+    ];
+    planar_solid(&points, &faces, unc)
+}
+
+/// The pin's `box_with_an_l_sliver`.
+fn box_with_an_l_sliver() -> Exchange {
+    box_with_an_l_sliver_at(1e-7, 1e-6)
+}
+
+fn box_with_an_l_sliver_at(d: f64, unc: f64) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.push([d, 0.0, 0.0]);
+    points.push([10.0, 20.0 - d, 0.0]);
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![0, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![0, 8, 1, 5, 4], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![0, 4, 6, 2], z, y),
+        (vec![1, 9, 3, 7, 5], y, z),
+        (vec![0, 1, 3, 9, 1, 8], y, x),
+    ];
+    planar_solid(&points, &faces, unc)
+}
+
+fn slivers_dropped(b: &Built) -> Vec<usize> {
+    b.notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::SliverDropped { pairs, .. } => Some(*pairs),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A face narrower than the zone between the box's bottom and its y = 0 face is left out, its
+/// two long sides made one edge, so the box is the box (6000 mm³). The pin leaves out only the
+/// width it cannot read (0) and keeps one of 1e-7 mm; here the zone (1e-5 mm) decides, and
+/// 1e-7 mm is under it: at the document's resolution that is no face either. A face 1e-4 mm
+/// wide is past the zone and kept. Two slivers in one body are both left out.
+#[test]
+fn a_face_narrower_than_the_tolerance_that_cannot_be_read_is_left_out_its_sides_made_one() {
+    for width in [0.0, 1e-7] {
+        let s = built(&box_with_slivers(width, None));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{width}: {:?}", s.notes);
+        assert_eq!(s.kind, SolidOrSheet::Solid);
+        assert_eq!(slivers_dropped(&s), [1], "{width}: {:?}", s.notes);
+        near(vol(&s), 6000.0);
+    }
+    let kept = built(&box_with_slivers(1e-4, None));
+    assert_eq!(counts(&kept), [2, 2, 7, 15, 10]);
+    assert!(slivers_dropped(&kept).is_empty(), "{:?}", kept.notes);
+
+    let both = built(&box_with_slivers(0.0, Some(1e-7)));
+    assert_eq!(counts(&both), [2, 2, 6, 12, 8], "{:?}", both.notes);
+    assert_eq!(slivers_dropped(&both), [1, 1], "{:?}", both.notes);
+    near(vol(&both), 6000.0);
+}
+
+/// The pin's `box_with_a_corner_cut`: the box's corner 0 cut off by a triangle of side `size`
+/// between the ends of its three edges there (vertices 8 on x, 9 on y, 10 on z).
+fn box_with_a_corner_cut(size: f64) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend([[size, 0.0, 0.0], [0.0, size, 0.0], [0.0, 0.0, size]]);
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![10, 4, 6, 2, 9], z, y),
+        (vec![1, 3, 7, 5], y, z),
+        (vec![9, 8, 10], u, v),
+    ];
+    planar_solid(&points, &faces, 1e-6)
+}
+
+/// A face of no size (three edges of 0.1 and 0.2 nm along the box's edge) is left out and its
+/// vertices made one: the box is the box. A corner cut 1 µm wide is a face, and stays. A corner
+/// cut of no size (three lines from a point to itself) is left out too: the pin refuses it (the
+/// faces beside it refuse those lines first), here the triangle is no face at the zone and the
+/// box is the box, the truth.
+#[test]
+fn a_face_of_no_size_that_cannot_be_read_is_left_out_and_named() {
+    let s = built(&box_with_a_dot());
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{:?}", s.notes);
+    assert_eq!(slivers_dropped(&s), [0], "{:?}", s.notes);
+    near(vol(&s), 6000.0);
+
+    let kept = built(&box_with_a_corner_cut(1e-3));
+    assert_eq!(counts(&kept), [2, 2, 7, 15, 10]);
+    assert!(slivers_dropped(&kept).is_empty(), "{:?}", kept.notes);
+
+    let point = built(&box_with_a_corner_cut(0.0));
+    assert_eq!(counts(&point), [2, 2, 6, 12, 8], "{:?}", point.notes);
+    assert_eq!(slivers_dropped(&point), [0], "{:?}", point.notes);
+    near(vol(&point), 6000.0);
+}
+
+/// A face of two pairs of coincident long edges and no width (an L out and back) is left out,
+/// each pair made one edge: the box is the box.
+#[test]
+fn a_face_of_two_pairs_of_coincident_edges_that_cannot_be_read_is_left_out_and_named() {
+    let s = built(&box_with_an_l_sliver());
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{:?}", s.notes);
+    assert_eq!(slivers_dropped(&s), [2], "{:?}", s.notes);
+    near(vol(&s), 6000.0);
+}
+
+/// A face that runs twice the same way round one triangle on twin edges is not a sliver,
+/// though its long edges pair up, are each used by one other face and coincide: the two of a
+/// pair run the same way round its loop, so it is no line out and back. Each twin's triangle
+/// is a face the other way round.
+#[test]
+fn a_face_that_runs_twice_the_same_way_round_a_triangle_is_not_a_sliver() {
+    let pts: [V; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let mut w = W::default();
+    let vs: Vec<(u64, V)> = pts.iter().map(|&p| (w.vertex(p), p)).collect();
+    let sides: Vec<[u64; 3]> = (0..2)
+        .map(|_| [0, 1, 2].map(|k| w.line_edge(vs[k], vs[(k + 1) % 3], true)))
+        .collect();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let twice: Vec<u64> = sides.iter().flatten().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&twice, true, true);
+    let up = w.plane(pts[0], z, x);
+    let mut faces = vec![w.face(&[bound], up, true)];
+    for row in &sides {
+        let back: Vec<u64> = row.iter().rev().map(|&e| w.oe(e, false)).collect();
+        let bound = w.bound(&back, true, true);
+        let down = w.plane(pts[0], [0.0, 0.0, -1.0], y);
+        faces.push(w.face(&[bound], down, true));
+    }
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('twice',(#{shell}))"));
+    if let Ok(s) = try_built(&w.file_in(&[model], 1e-6, false)) {
+        assert!(slivers_dropped(&s).is_empty(), "{:?}", s.notes);
+    }
+}
+
+/// A degree-1 spline between two vertices at one point whose control polygon runs out 1 mm and
+/// back within the first 1/64 of its span and then stays at its start: its feet on the curve
+/// prove nothing (every sample is at the start), and its certified length is 2 mm, so it is
+/// not a short edge, and the face it bounds with a line along it is no sliver.
+#[test]
+fn a_splines_excursion_between_samples_is_not_a_short_edge() {
+    let mut w = W::default();
+    let (p, q) = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+    let (a, z) = (w.vertex(p), w.vertex(q));
+    let poles = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ]
+    .map(|c| w.pt(c));
+    let curve = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.UNSPECIFIED.,.F.,.F.,(2,1,1,2),(0.,0.0078125,0.015625,1.),.UNSPECIFIED.)",
+        list(&poles)
+    ));
+    let spline = w.add(format!("EDGE_CURVE('',#{a},#{z},#{curve},.T.)"));
+    let far = w.vertex([0.0, 5.0, 0.0]);
+    let there = w.line_edge((z, q), (far, [0.0, 5.0, 0.0]), true);
+    let back = w.line_edge((far, [0.0, 5.0, 0.0]), (a, p), true);
+    let uses = [(spline, true), (there, true), (back, true)].map(|(e, o)| w.oe(e, o));
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('excursion',(#{shell}))"));
+    if let Ok(s) = try_built(&w.file_in(&[model], 1e-6, false)) {
+        assert!(slivers_dropped(&s).is_empty(), "{:?}", s.notes);
+        assert_eq!(counts(&s)[2], 1, "{:?}", s.notes);
+    }
+}
+
+/// A 3-turn wound strip of radius 3 with a hole between angles `a0` and `a1` and heights `z0`
+/// and `z1`: the file, and the strip's area less the hole's.
+fn wound_strip_with_hole(a0: f64, a1: f64, z0: f64, z1: f64) -> (Exchange, f64) {
+    let (r, rise, gap, pieces) = (3.0, 0.25, 0.5, 12);
+    let mut w = W::default();
+    let (low_curve, [low_start, low_end]) = rising_quarters(&mut w, r, 0.0, 0.0, rise, pieces);
+    let (high_curve, [high_start, high_end]) = rising_quarters(&mut w, r, 0.0, gap, rise, pieces);
+    let (ls, le, hs, he) = (
+        w.vertex(low_start),
+        w.vertex(low_end),
+        w.vertex(high_start),
+        w.vertex(high_end),
+    );
+    let low = w.add(format!("EDGE_CURVE('',#{ls},#{le},#{low_curve},.T.)"));
+    let high = w.add(format!("EDGE_CURVE('',#{hs},#{he},#{high_curve},.T.)"));
+    let start = w.line_edge((ls, low_start), (hs, high_start), true);
+    let end = w.line_edge((le, low_end), (he, high_end), true);
+    let at = |a: f64, z: f64| [r * fmath::cos(a), r * fmath::sin(a), z];
+    let (pa, pb, pc, pd) = (at(a0, z0), at(a1, z0), at(a1, z1), at(a0, z1));
+    let (va, vb, vc, vd) = (w.vertex(pa), w.vertex(pb), w.vertex(pc), w.vertex(pd));
+    let bottom = arc_about_z(&mut w, (va, vb), r, z0);
+    let top = arc_about_z(&mut w, (vd, vc), r, z1);
+    let left = w.line_edge((va, pa), (vd, pd), true);
+    let right = w.line_edge((vb, pb), (vc, pc), true);
+    let axis = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(r)));
+    let uses = [(low, true), (end, true), (high, false), (start, false)].map(|(e, o)| w.oe(e, o));
+    let hole =
+        [(left, true), (top, true), (right, false), (bottom, false)].map(|(e, o)| w.oe(e, o));
+    let bounds = [w.bound(&uses, true, true), w.bound(&hole, false, true)];
+    let face = w.face(&bounds, cylinder, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!(
+        "SHELL_BASED_SURFACE_MODEL('wound strip',(#{shell}))"
+    ));
+    let want = gap * r * pieces as f64 * PI / 2.0 - r * (a1 - a0) * (z1 - z0);
+    (w.file_in(&[model], 1e-7, false), want)
+}
+
+/// A hole in a strip that winds three times goes on the turn of the strip it is inside: here
+/// the lift follows the outer loop round its turns and the hole's pcurves are its edges' exact
+/// charts at the hole's height, so the face's area is the strip's less the hole's (the pin's
+/// `unwind`, `inside` and `shift_u`, which move the hole's Hermite pcurves onto its turn).
+#[test]
+fn a_hole_goes_on_the_turn_of_the_strip_it_is_inside() {
+    let (ex, want) = wound_strip_with_hole(0.2, 0.6, 1.15, 1.45);
+    let s = built(&ex);
+    assert_eq!(counts(&s)[2], 1);
+    near(sheet_area(&s), want);
+}
+
+/// A hole low in the strip, inside its first turn, stays on that turn.
+#[test]
+fn a_hole_low_in_the_strip_stays_on_the_first_turn() {
+    let (ex, want) = wound_strip_with_hole(0.2, 0.6, 0.1, 0.3);
+    let s = built(&ex);
+    assert_eq!(counts(&s)[2], 1);
+    near(sheet_area(&s), want);
+}
