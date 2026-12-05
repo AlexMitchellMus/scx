@@ -42,11 +42,12 @@
 //! which refuses a footprint in the band as [`InsertError::Consumed`].
 //!
 //! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
-//! stands through the round, `R ∪ (B ∩ C)` as above, where the boss's top is clear of the fill
-//! over all its footprint (above the chord between the round's contacts at the footprint's
-//! nearest point to the edge, on a straight round). A boss the fill covers in part, and a cut
-//! under the fill, have no one answer (the ball rolled over the boss, a closed cavity, or
-//! filled as the pin fills a cut) and keep the refusal.
+//! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
+//! fill covers it in part (ruled 12-05: one re-apply rule for every kept boss; where the fill
+//! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
+//! over the boss). A cut under the fill is refused as [`KeepError::SealedCut`], naming the cut
+//! and the asked edge: the fill would seal its mouth, and neither a closed cavity nor the
+//! cut filled (as the pin fills it) is the kept feature, a hole open to the outside.
 //!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests); a cone narrowing away from the face is inside
@@ -96,6 +97,15 @@ pub enum KeepError {
         /// That round's face, in the blend of the body without the features.
         face: FaceId,
     },
+    /// A cut lies whole in the band of a concave asked edge (ruled 12-05): the round's fill
+    /// would seal its mouth, leaving a closed cavity, and the cut kept open to the outside is
+    /// not a set the round and the cut make.
+    SealedCut {
+        /// The concave asked edge whose fill covers the cut.
+        edge: scx_brep::EdgeId,
+        /// The cut's faces (walls and floor).
+        cut: Vec<FaceId>,
+    },
 }
 
 impl KeepError {
@@ -107,6 +117,7 @@ impl KeepError {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::OtherRound { .. } => ErrorKind::Unsupported,
+            Self::SealedCut { .. } => ErrorKind::Refused,
         }
     }
 }
@@ -120,6 +131,11 @@ impl core::fmt::Display for KeepError {
             Self::OtherRound { .. } => write!(
                 f,
                 "a boss's column reaches a round that does not roll on the boss's face"
+            ),
+            Self::SealedCut { cut, .. } => write!(
+                f,
+                "a cut of {} faces lies under the fill of a concave round, which would seal it",
+                cut.len()
             ),
         }
     }
@@ -194,38 +210,40 @@ pub(crate) fn ahead(
             }
             let size = ask.size.scale().mm();
             // a concave round only adds material: a boss in its band stands through it, and a
-            // cut under it has no one answer (module docs), so only bosses are kept there
+            // cut under it is refused as sealed (module docs)
             let Character::Sharp(bend) =
                 crate::plan::character(body, edge, size, &mut budget, cx.stop)
                     .map_err(InsertError::Plan)?
             else {
                 continue;
             };
-            // so a concave edge reads its contact only with a loop whose first rim edge is
-            // concave (a boss's) on a face of the edge: a cut keeps main's cost to its refusal
+            // a concave edge reads its contact only with a loop on a face of the edge whose
+            // first rim edge is sharp (a boss's or a cut's)
             if bend == Bend::Concave {
-                let mut boss_loop = false;
+                let mut sharp_loop = false;
                 for f in [fa.face, fb.face] {
                     let Some(face) = body.face(f) else { continue };
                     for l in face.loops() {
-                        if boss_loop || l.uses().any(|u| asked.contains(&u.edge().id())) {
+                        if sharp_loop || l.uses().any(|u| asked.contains(&u.edge().id())) {
                             continue;
                         }
                         let Some(first) = l.uses().next() else {
                             continue;
                         };
-                        boss_loop = crate::plan::character(
-                            body,
-                            first.edge().id(),
-                            size,
-                            &mut budget,
-                            cx.stop,
-                        )
-                        .map_err(InsertError::Plan)?
-                            == Character::Sharp(Bend::Concave);
+                        sharp_loop = matches!(
+                            crate::plan::character(
+                                body,
+                                first.edge().id(),
+                                size,
+                                &mut budget,
+                                cx.stop,
+                            )
+                            .map_err(InsertError::Plan)?,
+                            Character::Sharp(_)
+                        );
                     }
                 }
-                if !boss_loop {
+                if !sharp_loop {
                     continue;
                 }
             }
@@ -282,10 +300,14 @@ pub(crate) fn ahead(
                     else {
                         continue;
                     };
-                    if bend == Bend::Concave
-                        && !clears_fill(body, &feature, &band, &contact, k, rim.as_slice())
-                    {
-                        continue;
+                    if bend == Bend::Concave && feature.column.is_none() {
+                        return Err(InsertError::Kept {
+                            face: support,
+                            cause: KeepError::SealedCut {
+                                edge,
+                                cut: feature.faces,
+                            },
+                        });
                     }
                     if feature.faces.iter().any(|f| taken.contains(f)) {
                         continue;
@@ -297,63 +319,6 @@ pub(crate) fn ahead(
         }
     }
     Ok((!features.is_empty()).then_some(Kept { features }))
-}
-
-/// Whether boss `feature` in the band of a concave straight round stands clear of the round's
-/// fill over all its footprint (module docs): its top, at its lowest, above the chord from the
-/// contact `k` on its support to the other contact, at the footprint's nearest point to the
-/// edge. The fill lies under that chord (the round's arc bulges towards the corner, a chamfer's
-/// is the chord), so the boss's top is out of the fill; `false` for a cut, a ring, or a boss
-/// whose top is not found.
-fn clears_fill(
-    body: &Brep,
-    feature: &Feature,
-    band: &Band,
-    contact: &crate::trace::Contact,
-    k: usize,
-    rim: &[scx_brep::EdgeId],
-) -> bool {
-    let Some((frame, _, footbox)) = &feature.column else {
-        return false;
-    };
-    let Band::Strip {
-        at, into, width, ..
-    } = *band
-    else {
-        return false;
-    };
-    if k > 1 || width <= 0.0 {
-        return false;
-    }
-    let feet = contact.station.feet();
-    let (Some(&foot), Some(&other)) = (feet.get(k), feet.get(1 - k)) else {
-        return false;
-    };
-    let up: Vec3 = frame.z().into();
-    let o = frame.origin();
-    let rise = (other - foot).dot(up).abs();
-    let near = corners(*footbox)
-        .into_iter()
-        .map(|c| (c - at).dot(into))
-        .fold(f64::INFINITY, f64::min)
-        .max(0.0);
-    let chord = rise * (1.0 - near / width).max(0.0);
-    // the boss's top: its faces off the rim, each no lower than its box's lowest corner
-    let rims: BTreeSet<_> = rim.iter().copied().collect();
-    let top = feature
-        .faces
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .filter(|f| f.uses().all(|u| !rims.contains(&u.edge().id())))
-        .filter_map(scx_brep::Face::bounding_box)
-        .map(|b| {
-            corners(b)
-                .into_iter()
-                .map(|c| (c - o).dot(up))
-                .fold(f64::INFINITY, f64::min)
-        })
-        .fold(f64::INFINITY, f64::min);
-    top.is_finite() && top > chord + body.resolution().zone().mm()
 }
 
 /// How an asked edge runs, where this module reads its band ([`ahead`]).

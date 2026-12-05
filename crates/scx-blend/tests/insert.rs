@@ -17,9 +17,7 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
-use scx_blend::{
-    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, Size, blend,
-};
+use scx_blend::{BlendAsk, Blended, GeomError, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -291,25 +289,21 @@ fn a_tangent_line_and_arc_round_as_one_chain_of_two_faces() {
 }
 
 #[test]
-fn unequal_sizes_at_a_join_go_to_the_vertex_blend() {
+fn unequal_sizes_at_a_join_name_the_smaller() {
+    // the line round between planes and the arc round beside a cylinder: no setback fill
+    // takes the join, so the larger is too large and the smaller builds (row PF1137, the pin's
+    // `join::unequal_blends`)
     let body = line_and_arc(4.0);
     let line = edge_at(&body, p(5.0, 0.0, 4.0));
     let c = 5.0 * core::f64::consts::FRAC_1_SQRT_2;
     let arc = edge_at(&body, p(10.0 + c, 5.0 - c, 4.0));
     let err = run(&body, &[ask(vec![line], 1.0), ask(vec![arc], 0.5)]).unwrap_err();
     assert!(
-        matches!(
-            err,
-            InsertError::ViaSetback {
-                event: CornerEvent::Join(JoinKind::Unequal),
-                why: SetbackWhy::UnequalSizes,
-                ..
-            }
-        ),
+        matches!(err, InsertError::TooLarge { edge, fits, .. } if edge == line && fits == 0.5),
         "{err:?}"
     );
-    assert_eq!(err.row(), Some("BL14g"));
-    assert_eq!(err.name(), "blend_via_setback");
+    assert_eq!(err.name(), "blend_too_large");
+    run(&body, &[ask(vec![line], 0.5), ask(vec![arc], 0.5)]).unwrap();
 }
 
 #[test]

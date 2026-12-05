@@ -186,3 +186,79 @@ pub(super) fn image(
         }),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! The rail's refusals by name (the offset sheets' tests reach the defined route only
+    //! through bodies; test gap of row PF1107).
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::Line;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Definition, Plane, Revolution};
+
+    /// The line at x = 2 from z = 0 to z = 1 revolved about z: a procedural cylinder, `u`
+    /// the turn, `v` the height.
+    fn revolved() -> Surface {
+        let g =
+            Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap());
+        let r = Revolution::new(
+            &g,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        Surface::Procedural(Arc::new(
+            Procedural::new(Definition::Revolution(r)).unwrap(),
+        ))
+    }
+
+    /// The pcurve along the turn at height `h`, over `u` in [0, 1].
+    fn across(h: f64) -> Curve2 {
+        Curve2::Line(scx_curve::Line2::new(Point2::new(0.0, h), Vec2::new(1.0, 0.0)).unwrap())
+    }
+
+    fn unit() -> Extent1d {
+        Extent1d::new(0.0, 1.0).unwrap()
+    }
+
+    fn run(s: &Surface, map: &UvMap, p: &Curve2) -> Result<Image, Rail> {
+        image(
+            s,
+            map,
+            p,
+            unit(),
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// A plane has closed-form images: no rail. A pcurve of a kind the map does not carry
+    /// (a circle under a shift, which `mapped` keeps only for lines and angle lines) is
+    /// `Unmapped`, before any fit is spent.
+    #[test]
+    fn a_plane_and_an_unmapped_pcurve_are_refused_by_name() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        assert_eq!(
+            run(&plane, &UvMap::IDENTITY, &across(0.5)).err(),
+            Some(Rail::NotProcedural)
+        );
+        let circle = Curve2::Circle(
+            scx_curve::Circle2::new(
+                scx_num::frame::Frame2::new(Point2::new(0.5, 0.5), Vec2::new(1.0, 0.0)).unwrap(),
+                Length::from_mm(0.25),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            run(&revolved(), &UvMap::shifting(0.0, 0.1), &circle).err(),
+            Some(Rail::Unmapped)
+        );
+    }
+}

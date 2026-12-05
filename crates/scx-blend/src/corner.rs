@@ -2412,6 +2412,16 @@ fn crossing_in_spans(
     None
 }
 
+/// Whether the curve `nc`, leaving its vertex at `nt` (from `side`) along a plane square to
+/// unit `m`, bends off it to `m`'s side: its second derivative there leans along `m` by more
+/// than [`LEAN`] of its length, the second order of the first-order test `lean > LEAN` on its
+/// tangent. Either end's parameter direction gives the same second derivative.
+fn bends_off(nc: &Curve, nt: f64, side: Approach, m: Vec3) -> bool {
+    let d2 = nc.jet::<2>(nt, side).d[1];
+    let len = d2.length();
+    len.is_finite() && d2.dot(m) > LEAN * len
+}
+
 /// The most moves [`station_on`] makes.
 const STATION_STEPS: usize = 32;
 
@@ -2528,6 +2538,9 @@ pub(crate) fn cap_by(
             match curved_in_plane(nc, *ni, nt, foot, point, m, tol) {
                 Some(true) => SpokeKind::Split,
                 Some(false) => SpokeKind::Whole,
+                // not in the plane: it bends off it, to the side a leaning edge leaves to
+                // ([`bends_off`]), and the spoke is the plane's section as for a lean
+                None if bends_off(nc, nt, nside, m) => SpokeKind::Lean,
                 None => return None,
             }
         } else if lean > LEAN {

@@ -126,12 +126,15 @@ pub enum NotAFillet {
     NoRails,
     /// Its rails sit at more than two places across the section.
     RailsOffTwoSides,
-    /// The face is not tangent to its support across this rail (refuted by proof).
+    /// The face is not tangent to its support across this rail: refuted by proof, or, across
+    /// a NURBS face, not proved within the pin's 5 degrees (the pin's test, module `nurbs`).
     NotTangent {
         /// The rail.
         edge: EdgeId,
     },
-    /// The tangency proof could not decide this edge within its budget or to rounding.
+    /// The tangency proof could not decide this edge within its budget or to rounding. Where
+    /// the edge is one a chain might run on across (a round's transverse edge, a ball's
+    /// edge), the whole chain is not recognised: where it ends is not known (row `PF1097`).
     TangencyUndecided {
         /// The edge.
         edge: EdgeId,
@@ -291,10 +294,16 @@ pub fn identify(
             Local::Round(round) => {
                 seen.insert(f, (round.kind, round.how, round.definition.clone()));
                 for &(e, g) in &round.transverse {
-                    if r.joins(&round, e, g)? {
-                        todo.push(g);
-                    } else {
-                        closed = false;
+                    match r.joins(&round, e, g)? {
+                        Join::Joins => todo.push(g),
+                        Join::Ends => closed = false,
+                        // row PF1097: where the chain runs on is not decided, so neither is
+                        // the chain
+                        Join::Undecided(edge) => {
+                            return Ok(Recognised::NotRecognised {
+                                why: NotAFillet::TangencyUndecided { edge },
+                            });
+                        }
                     }
                 }
             }
@@ -710,38 +719,66 @@ impl Reader<'_, '_, '_> {
         for (e, g) in across {
             let fits = match self.local(g)? {
                 Local::Round(r) => r.radius.is_some_and(|x| (x - radius).abs() <= self.zone),
+                // row PF1097: a face across that is a round but for an undecided rail
+                Local::Not(why @ NotAFillet::TangencyUndecided { .. }) => {
+                    return Ok(Local::Not(why));
+                }
                 _ => false,
             };
             if !fits {
                 return Ok(Local::Not(NotAFillet::BallOffRound { edge: e }));
             }
-            if self.tangent(e)?.is_err() {
-                return Ok(Local::Not(NotAFillet::BallOffRound { edge: e }));
+            match self.tangent(e)? {
+                Ok(()) => {}
+                // row PF1097: undecided is not "off the round"
+                Err(why @ NotAFillet::TangencyUndecided { .. }) => return Ok(Local::Not(why)),
+                Err(_) => return Ok(Local::Not(NotAFillet::BallOffRound { edge: e })),
             }
             rounds.push(g);
         }
         Ok(Local::Ball { radius, rounds })
     }
 
-    /// Whether the chain runs on from `round` across its transverse edge `e` into `g`.
-    fn joins(&mut self, round: &Round, e: EdgeId, g: FaceId) -> Result<bool, LocalError> {
+    /// Whether the chain runs on from `round` across its transverse edge `e` into `g`
+    /// ([`Join`]). Undecided where `g` is a round but for a rail whose tangency is undecided,
+    /// or where the join rests on the tangency of `e` and that is undecided (row `PF1097`).
+    fn joins(&mut self, round: &Round, e: EdgeId, g: FaceId) -> Result<Join, LocalError> {
+        let ends = |on: bool| if on { Join::Joins } else { Join::Ends };
         match self.local(g)? {
-            Local::Not(_) => Ok(false),
-            Local::Ball { radius, .. } => Ok(round
-                .radius
-                .is_some_and(|r| (r - radius).abs() <= self.zone)),
+            Local::Not(NotAFillet::TangencyUndecided { edge }) => Ok(Join::Undecided(edge)),
+            Local::Not(_) => Ok(Join::Ends),
+            Local::Ball { radius, .. } => Ok(ends(
+                round
+                    .radius
+                    .is_some_and(|r| (r - radius).abs() <= self.zone),
+            )),
             Local::Round(other) => {
                 let same = match (round.radius, other.radius) {
                     (Some(a), Some(b)) => (a - b).abs() <= self.zone,
                     _ => false,
                 };
                 if same && !round.supports.is_disjoint(&other.supports) {
-                    return Ok(true);
+                    return Ok(Join::Joins);
                 }
-                Ok(self.tangent(e)?.is_ok())
+                Ok(match self.tangent(e)? {
+                    Ok(()) => Join::Joins,
+                    Err(NotAFillet::TangencyUndecided { edge }) => Join::Undecided(edge),
+                    Err(_) => Join::Ends,
+                })
             }
         }
     }
+}
+
+/// Whether a chain runs on across a transverse edge ([`Reader::joins`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Join {
+    /// Into the face across.
+    Joins,
+    /// Not: the edge is one of the chain's ends.
+    Ends,
+    /// Not decided: the tangency of this edge is undecided (row `PF1097`).
+    Undecided(EdgeId),
 }
 /// Whether the faces across `e` are tangent all along it (`Ok(())`, or the reason not),
 /// memoised in `memo`; the proof charges `budget`.
@@ -763,10 +800,12 @@ fn tangent_of(
         })
     });
     if nurbs_side {
+        // not proved is not tangent: the pin skips an edge its test rejects (row PF1097: so
+        // it is never undecided, which would refuse the chain)
         let t = if nurbs::tangent(body, e, budget, stop)? {
             Ok(())
         } else {
-            Err(NotAFillet::TangencyUndecided { edge: e })
+            Err(NotAFillet::NotTangent { edge: e })
         };
         memo.insert(e, t.clone());
         return Ok(t);

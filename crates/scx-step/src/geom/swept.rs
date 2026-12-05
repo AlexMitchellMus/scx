@@ -13,15 +13,21 @@
 //! the allowance of the axis a sphere, one in a plane through the axis a torus. An extruded
 //! line is a plane, a circle or an ellipse whose section square to the vector is a circle
 //! within the allowance a cylinder. Each is a recognition (the file wrote a swept kind), with
-//! the deviation proved here: zero, or the bound named at its arm. Every other generator is
-//! the procedural kind ([`Revolution`], [`Extrusion`]), built only for a caller that can use
-//! it; the build cannot yet (its gaps and pcurves on a procedural face are not built), so
-//! there the face waits as the file's kind before any net is paid for.
+//! the deviation proved here: zero, or the bound named at its arm. Every other revolution (of a
+//! NURBS curve or polyline, a conic that sweeps no quadric, a skew line) is the procedural
+//! [`Revolution`], the one implementation, axis kept, as the pin's placed revolution
+//! (`topology::swept::revolution_of`, `revolved`). Every other extrusion is the exact NURBS
+//! form of the procedural [`Extrusion`], its net by rule (the same points at the same
+//! `(u, v)`), as the pin's exact spline (`extrusion`, `extruded`). Where the surface is
+//! unbounded along a direction (an extrusion's vector, a skew line's run) it is made over the
+//! piece the face needs, from `reach`, a box certified to
+//! hold the face (its edges' enclosures); with no box it waits as the file's kind.
 
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::Curve;
+use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -31,12 +37,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
 use scx_surface::{
-    Cone, Cylinder, Extrusion, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface,
-    SurfaceError, Torus,
+    Cone, Cylinder, Definition, Extrusion, Plane, Procedural, ProceduralError, Revolution, Sphere,
+    Surface, SurfaceError, Torus,
 };
 
 use super::circle::{SplineCircle, spline_circle};
-use super::{NotMade, Recognize, curve, curve_err, default_ref, point, surface_err, vec};
+use super::{NotMade, Recognize, curve, default_ref, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
 
 /// A direction this close to parallel or square (as the sine or cosine of the angle) is taken
@@ -139,21 +145,6 @@ fn trim_at(basis: &geom::Curve, g: &Curve, trims: &[Trim], pref: TrimPreference)
     }
 }
 
-/// `g` run the other way, and the parameter that maps `t` to the same point.
-fn reversed(g: &Curve) -> Result<Curve, NotMade> {
-    Ok(match g {
-        Curve::Line(l) => Curve::Line(Line::new(l.origin(), -l.direction()).map_err(curve_err)?),
-        Curve::Circle(k) => Curve::Circle(
-            Circle::new(*k.frame(), k.radius(), k.sense().reversed()).map_err(curve_err)?,
-        ),
-        Curve::Ellipse(e) => Curve::Ellipse(
-            Ellipse::new(*e.frame(), e.semi_x(), e.semi_y(), e.sense().reversed())
-                .map_err(curve_err)?,
-        ),
-        _ => return Err(NotMade::Waits(Waits::OtherCurve)),
-    })
-}
-
 /// The swept curve: a `SURFACE_CURVE` is its 3-D curve, and a `TRIMMED_CURVE` its basis, run
 /// backwards where `sense_agreement` is false (the standard's parametrisation of the trimmed
 /// curve, which sets the surface's normal), with the middle of its trimmed piece.
@@ -194,8 +185,9 @@ fn generator(c: &geom::Curve) -> Result<Generator, NotMade> {
             if *sense {
                 Ok(Generator { curve: g, mid })
             } else {
+                // `Curve::reversed` is `C(-t)` for every kind, a NURBS curve's too.
                 Ok(Generator {
-                    curve: reversed(&g)?,
+                    curve: g.reversed(),
                     mid: mid.map(|t| -t),
                 })
             }
@@ -250,8 +242,21 @@ fn span(bx: &Extent3d, a: Vec3) -> (f64, f64) {
     out
 }
 
-fn procedural(def: impl Into<scx_surface::Definition>) -> Made {
+/// The exact NURBS form of the procedural surface `def` over its whole domain (a revolution's
+/// turn, the generator's range, an extrusion's `v`), periodic where it closes: the net
+/// [`Procedural::to_nurbs`] builds by rule, so the file's surface exactly, with no deviation.
+/// The build's gaps and pcurves read a NURBS face; a procedural one would wait there.
+fn exact(def: impl Into<Definition>) -> Made {
     let p = Procedural::new(def).map_err(refused)?;
+    let over = p.domain().working(Clamp::Sample, Clamp::Sample);
+    let n = p.to_nurbs(&over).map_err(surface_err)?.with_periods();
+    Ok((Surface::Nurbs(Arc::new(n)), None))
+}
+
+/// The procedural [`Revolution`] `r`, the one implementation of a revolution that sweeps no
+/// quadric: its axis kept for the seams and closed forms that read it (ruled 12-05).
+fn procedural(r: Revolution) -> Made {
+    let p = Procedural::new(r).map_err(refused)?;
     Ok((Surface::Procedural(Arc::new(p)), None))
 }
 
@@ -276,14 +281,15 @@ fn with_bound((s, d): (Surface, Option<Length>), bound: f64) -> (Surface, Option
 }
 
 /// A `SURFACE_OF_REVOLUTION`: the quadric its generator sweeps where it is one, else the
-/// procedural [`Revolution`], built only where `procedural` gives the box the surface is used
-/// in (a line generator's range is the piece the box needs); with `None` such a surface
-/// waits as [`Waits::Revolution`] before anything is built.
+/// procedural [`Revolution`] of the standard's surface: a NURBS or conic generator's whole
+/// turn; a skew line's over the piece of it the box `reach` (certified to hold the face)
+/// needs. Built only for a caller that gives `reach` (the build; it can place a procedural
+/// face): with `None` it waits as [`Waits::Revolution`] before anything is built.
 pub(crate) fn revolution(
     profile: &geom::Curve,
     axis: &geom::Axis1,
     rec: &mut Recognize<'_>,
-    procedural_in: Option<&Extent3d>,
+    reach: Option<&Extent3d>,
 ) -> Made {
     let c = point(axis.origin);
     let v = match axis.direction {
@@ -304,7 +310,7 @@ pub(crate) fn revolution(
     {
         return Ok(with_bound(made, bound));
     }
-    revolve(&g, c, v, rec, procedural_in)
+    revolve(&g, c, v, rec, reach)
 }
 
 /// [`revolution`] of the generator `g` about the axis through `c` along unit `v`.
@@ -313,8 +319,17 @@ fn revolve(
     c: Point3,
     v: Vec3,
     rec: &mut Recognize<'_>,
-    procedural_in: Option<&Extent3d>,
+    reach: Option<&Extent3d>,
 ) -> Made {
+    // A NURBS generator (a B-spline, a polyline) sweeps no quadric here (one that is a circle
+    // was taken above): its whole turn, exactly, the pin's placed revolution of the whole
+    // spline (`topology::swept::revolution_of`, `whole`).
+    if let Curve::Nurbs(n) = &g.curve {
+        if reach.is_none() {
+            return Err(NotMade::Waits(Waits::Revolution));
+        }
+        return procedural(Revolution::new(&g.curve, n.domain(), c, v).map_err(refused)?);
+    }
     let radial = |w: Vec3| w - v * w.dot(v);
     let foot = |p: Point3| c + v * (p - c).dot(v);
     let (at, iso) = sample(g, |p, d| {
@@ -372,7 +387,7 @@ fn revolve(
                 )?;
                 return recognized(s, e, w0.length());
             }
-            let Some(bx) = procedural_in else {
+            let Some(bx) = reach else {
                 return Err(NotMade::Waits(Waits::Revolution));
             };
             let (z0, z1) = span(bx, v);
@@ -430,7 +445,8 @@ fn revolve(
                     return recognized(s, chord, r);
                 }
             }
-            if procedural_in.is_none() {
+            // Any other conic: its whole turn (the box only says the caller can use it).
+            if reach.is_none() {
                 return Err(NotMade::Waits(Waits::Revolution));
             }
             let turn = Extent1d::new(0.0, TAU)
@@ -442,13 +458,14 @@ fn revolve(
 }
 
 /// A `SURFACE_OF_LINEAR_EXTRUSION`: a line's plane, a conic's cylinder where its section is
-/// a circle within the allowance, else the procedural [`Extrusion`] over the piece of `v`
-/// the box `procedural` needs; with `None` that waits as [`Waits::Extrusion`].
+/// a circle within the allowance, else the exact NURBS form of the standard's surface
+/// ([`exact`], the pin's `extruded`) over the piece of `v` the box `reach` (certified to hold
+/// the face) needs; with `None` that waits as [`Waits::Extrusion`].
 pub(crate) fn extrusion(
     profile: &geom::Curve,
     vector: &geom::Vector,
     rec: &mut Recognize<'_>,
-    procedural_in: Option<&Extent3d>,
+    reach: Option<&Extent3d>,
 ) -> Made {
     let a = vector_mm(vector).ok_or_else(placement)?;
     let ah = a.normalized().ok_or_else(placement)?.as_vec();
@@ -463,7 +480,7 @@ pub(crate) fn extrusion(
     {
         return Ok(with_bound(made, bound));
     }
-    extrude(&g, a, ah, rec, procedural_in)
+    extrude(&g, a, ah, rec, reach)
 }
 
 /// [`extrusion`] of the generator `g` along `a` (unit `ah`).
@@ -472,7 +489,7 @@ fn extrude(
     a: Vec3,
     ah: Vec3,
     rec: &mut Recognize<'_>,
-    procedural_in: Option<&Extent3d>,
+    reach: Option<&Extent3d>,
 ) -> Made {
     let acc = rec.accuracy.length().mm();
     let mm = Length::from_mm;
@@ -517,7 +534,7 @@ fn extrude(
                 )?;
                 return Ok((s, Some(mm(snapped(dev, s1)))));
             }
-            let Some(bx) = procedural_in else {
+            let Some(bx) = reach else {
                 return Err(NotMade::Waits(Waits::Extrusion));
             };
             // `v |A|^2 = (p - G) . A`, `G . A` within `O . A +- |(a . A, b . A)|`.
@@ -532,7 +549,28 @@ fn extrude(
                 .ok_or_else(|| refused(ProceduralError::Range { min: v0, max: v1 }))?;
             let turn = Extent1d::new(0.0, TAU)
                 .ok_or_else(|| refused(ProceduralError::Range { min: 0.0, max: TAU }))?;
-            procedural(Extrusion::new(&g.curve, turn, a, v).map_err(refused)?)
+            exact(Extrusion::new(&g.curve, turn, a, v).map_err(refused)?)
+        }
+        // A NURBS generator (a B-spline, a polyline; one that is a circle was taken above),
+        // whole along `u` as the pin sweeps it (`whole`), over the `v` the box needs:
+        // `v |A|^2 = (p - G) . A`, `G` within the enclosure of the generator's points.
+        Curve::Nurbs(n) => {
+            let Some(bx) = reach else {
+                return Err(NotMade::Waits(Waits::Extrusion));
+            };
+            let dom = n.domain();
+            let e = g.curve.enclose_over(dom.min(), dom.max());
+            let hull = Extent3d::from_corners(
+                Point3::new(e.x.lo, e.y.lo, e.z.lo),
+                Point3::new(e.x.hi, e.y.hi, e.z.hi),
+            )
+            .ok_or_else(|| refused(ProceduralError::NotFinite))?;
+            let ((lo, hi), (g0, g1)) = (span(bx, a), span(&hull, a));
+            let k = a.dot(a);
+            let (v0, v1) = ((lo - g1) / k, (hi - g0) / k);
+            let v = Extent1d::new(v0, v1)
+                .ok_or_else(|| refused(ProceduralError::Range { min: v0, max: v1 }))?;
+            exact(Extrusion::new(&g.curve, dom, a, v).map_err(refused)?)
         }
         _ => Err(NotMade::Waits(Waits::Extrusion)),
     }

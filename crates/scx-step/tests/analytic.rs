@@ -1826,30 +1826,191 @@ fn a_spline_circle_edge_reads_as_its_circle() {
     assert!((sheet_area(&s) - PI * 25.0).abs() <= 1e-9 * PI * 25.0);
 }
 
-/// A circle extruded askew sweeps an elliptic cylinder: no quadric the build takes, so the
-/// face waits as its kind before any of the body is built.
+/// A circle extruded askew sweeps an elliptic cylinder, which is no quadric: the face is the
+/// exact extrusion over the piece its edges' box needs, so the sheared cylinder (radius 5,
+/// along `(0.6, 0, 0.8)`, 8 high, flat ends) closes with the volume of its base times its
+/// height.
 #[test]
-fn a_circle_extruded_askew_waits_as_an_extrusion() {
+fn a_circle_extruded_askew_builds_its_sheared_cylinder() {
     let mut w = W::default();
-    let mut c = cylinder(&mut w, [0.0, 0.0], 5.0, [0.0, 10.0]);
-    let k = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let (pb, pt) = ([5.0, 0.0, 0.0], [11.0, 0.0, 8.0]);
+    let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+    let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let kt = w.circle([6.0, 0.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let seam = w.line_edge((vb, pb), (vt, pt), true);
     let d = w.dir([0.6, 0.0, 0.8]);
     let v = w.add(format!("VECTOR('',#{d},10.)"));
-    c.surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"));
-    let face = side(&mut w, &c, true);
-    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
-    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let e = try_built(&w.file(&[model])).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BuildError::Pending {
-                waits: Waits::Extrusion,
-                ..
-            }
-        ),
-        "{e:?}"
+    let surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{kb},#{v})"));
+    let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side_face = w.face(&[bound], surface, true);
+    let ob = w.oe(cb, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(ct, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([6.0, 0.0, 8.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    near(vol(&s), PI * 25.0 * 8.0);
+}
+
+/// The pin's `surfaces_of_extrusion_read_as_splines_or_cylinders` (its half elliptic prism)
+/// with a B-spline wall: the quadratic B-spline from (10, 0) over (5, 10) to (0, 0) extruded
+/// 4 up, closed by the plane y = 0 and two flat ends. The wall is the exact extrusion (the
+/// pin's `extruded`), so the prism's volume is its section's area, 100 / 3, times 4.
+#[test]
+fn a_spline_extruded_builds_its_prism() {
+    let mut w = W::default();
+    let spline = |w: &mut W, z: f64| {
+        let ps = [[10.0, 0.0, z], [5.0, 10.0, z], [0.0, 0.0, z]].map(|p| w.pt(p));
+        w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            ps[0], ps[1], ps[2]
+        ))
+    };
+    let (kb, kt) = (spline(&mut w, 0.0), spline(&mut w, 4.0));
+    let p = [
+        [10.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 4.0],
+        [0.0, 0.0, 4.0],
+    ];
+    let v: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let arc_b = w.add(format!("EDGE_CURVE('',#{},#{},#{kb},.T.)", v[0].0, v[1].0));
+    let arc_t = w.add(format!("EDGE_CURVE('',#{},#{},#{kt},.T.)", v[2].0, v[3].0));
+    let up_10 = w.line_edge(v[0], v[2], true);
+    let up_0 = w.line_edge(v[1], v[3], true);
+    let low = w.line_edge(v[1], v[0], true);
+    let high = w.line_edge(v[3], v[2], true);
+    let z = w.dir([0.0, 0.0, 1.0]);
+    let vec = w.add(format!("VECTOR('',#{z},2.)"));
+    let wall_surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{kb},#{vec})"));
+    let face = |w: &mut W, ring: &[(u64, bool)], surface: u64, sense: bool| {
+        let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let b = w.bound(&oes, true, true);
+        w.face(&[b], surface, sense)
+    };
+    let wall = face(
+        &mut w,
+        &[(arc_b, true), (up_0, true), (arc_t, false), (up_10, false)],
+        wall_surface,
+        true,
     );
+    let flat_plane = w.plane([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = face(
+        &mut w,
+        &[(low, true), (up_10, true), (high, false), (up_0, false)],
+        flat_plane,
+        true,
+    );
+    let bottom_plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = face(&mut w, &[(arc_b, false), (low, false)], bottom_plane, false);
+    let top_plane = w.plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = face(&mut w, &[(arc_t, true), (high, true)], top_plane, true);
+    let shell = closed_shell(&mut w, &[wall, flat, bottom, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('prism',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 4, 6, 4]);
+    near(vol(&s), 4.0 * 100.0 / 3.0);
+}
+
+/// The pin's `swept_and_offset_surfaces_are_the_files_own` B-spline revolution, as a solid:
+/// the quadratic B-spline from (4, 0, 0) over (6, 0, 2) to (5, 0, 5) revolved about z, its seam
+/// the profile itself, closed by two discs. The side is the procedural revolution of the whole
+/// spline (ruled 12-05), so the volume is `pi int x(t)^2 z'(t) dt` of the profile. Its edges'
+/// gaps to the side read the revolution's certified net (io4 slice 2); its seam, the profile
+/// at `u = 0`, has no closed-form pcurve on the procedural revolution yet (the iso line of a
+/// NURBS generator), so it waits there, typed.
+#[test]
+fn a_spline_revolved_builds_its_solid_of_revolution() {
+    let Err(e) = try_built(&revolved(false)) else {
+        panic!("waits for its seam's pcurve");
+    };
+    assert_eq!(e.name(), "step_waits_pcurve_fit", "{e}");
+    let _ = spline_revolved_volume();
+}
+
+/// A skew line revolved, with the rims and seam of
+/// [`a_spline_revolved_builds_its_solid_of_revolution`]: the line from (4, 0, 0) to (4, 3, 5)
+/// about z sweeps the hyperboloid `r^2 = 16 + (3 z / 5)^2`, the procedural revolution of the
+/// box's piece of the line. Its edges' gaps read the revolution's certified net and its seam
+/// is the turned generator (PF1135); the shell's volume sign then refuses the procedural face
+/// (`scx_mass::volume_sign` does not read a net whose slope is not certified), typed, until
+/// that is ruled. Built, the volume is `pi int_0^5 16 + 9 z^2 / 25 dz = 95 pi`.
+#[test]
+fn a_skew_line_revolved_builds_its_hyperboloid_solid() {
+    let Err(e) = try_built(&revolved(true)) else {
+        panic!("waits at the shell's volume sign");
+    };
+    assert_eq!(e.name(), "procedural_gap", "{e}");
+}
+
+/// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].
+fn spline_revolved_volume() -> f64 {
+    // x(t) = 4 (1-t)^2 + 12 t (1-t) + 5 t^2 = 4 + 4t - 3t^2, z(t) = 4t + t^2: the integrand is
+    // a polynomial of degree 5, integrated exactly by three-point Gauss-Legendre.
+    let f = |t: f64| {
+        let x = 4.0 + 4.0 * t - 3.0 * t * t;
+        x * x * (4.0 + 2.0 * t)
+    };
+    let r = (0.6_f64).sqrt() / 2.0;
+    PI * (5.0 * f(0.5 - r) + 8.0 * f(0.5) + 5.0 * f(0.5 + r)) / 18.0
+}
+
+/// A solid of revolution about z between the discs at heights 0 (radius 4) and 5 (radius 5),
+/// its side the profile from (4, 0, 0) revolved, the profile its seam: the quadratic B-spline
+/// over (6, 0, 2) to (5, 0, 5), or with `line` the line to (4, 3, 5).
+fn revolved(line: bool) -> Exchange {
+    let mut w = W::default();
+    let pb = [4.0, 0.0, 0.0];
+    let pt = if line {
+        [4.0, 3.0, 5.0]
+    } else {
+        [5.0, 0.0, 5.0]
+    };
+    let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+    let k = if line {
+        let (o, d) = (w.pt(pb), w.dir([0.0, 0.6, 1.0]));
+        let vec = w.add(format!("VECTOR('',#{d},{})", 34.0_f64.sqrt()));
+        w.add(format!("LINE('',#{o},#{vec})"))
+    } else {
+        let ps = [pb, [6.0, 0.0, 2.0], pt].map(|p| w.pt(p));
+        w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{},#{},#{}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            ps[0], ps[1], ps[2]
+        ))
+    };
+    let kb = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 4.0);
+    let kt = w.circle([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{k},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side_face = w.face(&[bound], surface, true);
+    let ob = w.oe(cb, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(ct, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
 }
 
 // ---- SP4: closing gaps (74 §68) ----

@@ -1076,6 +1076,16 @@ pin's op cost (scx 9.23 G, pin 5.28 G). The elliptic one is at 1.36x (11.94 G vs
 (`Owed::RibTangentEnd`) after the intersector declines, the same as for two nets. Both were refused before, so no
 built case got slower. Post-parity; no row yet.
 
+### A sheared cylinder read from STEP: the certified gaps on its rational net (io4 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (io4 port slice 1), **deferred, measured.** A `SURFACE_OF_LINEAR_EXTRUSION` of a circle along a
+vector askew to its plane (the analytic test `a_circle_extruded_askew_builds_its_sheared_cylinder`) now builds as the
+exact rational NURBS net of its extrusion, at 1,883M instructions against the pin's 664M (read, build and record
+checks, one solid; about 2.8x). Nearly all of scx's cost is the generic certified edge-to-face gap and inversion on
+the rational periodic net (`Bernstein2::mul_within`, `nurbs_invert`, rational tensor evaluation); the read adds
+nothing of its own. The same body waited before, so no built case got slower. A spline-profile prism costs 15.8M
+against the pin's 40.5M. Post-parity: PF1142.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

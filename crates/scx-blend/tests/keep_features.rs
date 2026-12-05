@@ -11,13 +11,14 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, KeepError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -688,26 +689,77 @@ fn a_boss_in_a_concave_round_s_band_stands_through_it() {
     assert_eq!(faces, 11);
 }
 
-/// A hole under a concave round's fill has no one answer (closed in as a cavity, or filled as
-/// the pin fills it): the blend as it was refuses its footprint.
+/// The concave round r 3's material inside the column of height `top` over the disc r 0.5
+/// about (20, `c`): with the fill's height over the top `h(y) = 3 - sqrt(9 - (13 - y)^2)`,
+/// the integral of `min(top, h)` over the disc. With `y = c + 0.5 sin(phi)` the disc's chord
+/// is `cos(phi)` and the integrand `0.5 cos(phi)^2 min(top, h(y))` is smooth on each side of
+/// the kink where `h = top`, so Simpson's rule on each side is exact to rounding.
+fn fill_in_column(c: f64, top: f64) -> f64 {
+    let g = |phi: f64| {
+        let y = c + 0.5 * fmath::sin(phi);
+        let u = 13.0 - y;
+        let h = 3.0 - (9.0 - u * u).sqrt();
+        0.5 * fmath::cos(phi) * fmath::cos(phi) * h.min(top)
+    };
+    let (lo, hi) = (-PI / 2.0, PI / 2.0);
+    let kink = 13.0 - (9.0 - (3.0 - top) * (3.0 - top)).sqrt();
+    let s = (kink - c) / 0.5;
+    if top < 3.0 && s.abs() < 1.0 {
+        let k = fmath::asin(s);
+        simpson(g, lo, k, 2000) + simpson(g, k, hi, 2000)
+    } else {
+        simpson(g, lo, hi, 2000)
+    }
+}
+
+/// A cut under a concave round's fill would be sealed by it (ruled 12-05): neither the closed
+/// cavity nor the cut filled in (the pin's answer, `bug:concave-fill-hole-filled`) keeps the
+/// hole open to the outside, so it is refused naming the asked edge and the cut's two faces.
 #[test]
 fn a_hole_in_a_concave_round_s_band_is_refused() {
     let hole = cylinder([20.0, 12.0, 18.0], UP, 0.5, 3.0);
     let refused = step_rounded_with(&hole, BooleanOp::Subtract).unwrap_err();
-    assert!(
-        matches!(refused, InsertError::Consumed { .. }),
-        "{refused:?}"
+    let InsertError::Kept {
+        cause: KeepError::SealedCut { edge, cut },
+        ..
+    } = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    let b = op(
+        &op(
+            &the_block(),
+            &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+            BooleanOp::Union,
+        ),
+        &hole,
+        BooleanOp::Subtract,
     );
+    assert_eq!(*edge, pick(&b, [20.0, 10.0, 20.0]));
+    assert_eq!(cut.len(), 2, "{refused:?}");
+    assert_eq!(refused.kind(), ErrorKind::Refused);
 }
 
-/// A boss the concave round's fill covers in part (its top under the fill near the wall) has
-/// no one answer (the ball rolled over it, or the boss standing through): refused.
+/// A boss the concave round's fill covers in part stands through it as a boss clear of the
+/// fill does (ruled 12-05: one re-apply rule for every kept boss): the step, its fill, and
+/// the boss's part above the fill. Where the fill covers the boss's foot, it meets the boss's
+/// wall in a sharp edge. The pin loses the boss (`bug:concave-band-boss-lost`).
 #[test]
-fn a_boss_the_concave_fill_covers_in_part_is_refused() {
+fn a_boss_the_concave_fill_covers_in_part_stands_through_it() {
+    // the top z 22 above the fill everywhere over the disc, but under the chord the
+    // up-front test of slice 1 read
     let boss = cylinder([20.0, 10.8, 20.0], UP, 0.5, 2.0);
-    let refused = step_rounded_with(&boss, BooleanOp::Union).unwrap_err();
-    assert!(
-        matches!(refused, InsertError::Consumed { .. }),
-        "{refused:?}"
-    );
+    let (v, faces) = step_rounded_with(&boss, BooleanOp::Union).unwrap();
+    println!("concave boss near the wall: volume {v:.17}, faces {faces}");
+    let want = 28000.0 + 40.0 * spandrel(3.0) + PI * 0.25 * 2.0 - fill_in_column(10.8, 2.0);
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 11);
+    // the top z 21 under the fill on the wall's side of y = 13 - sqrt 5: the boss's top
+    // face is cut by the fill
+    let boss = cylinder([20.0, 10.6, 20.0], UP, 0.5, 1.0);
+    let (v, faces) = step_rounded_with(&boss, BooleanOp::Union).unwrap();
+    println!("concave boss under the fill: volume {v:.17}, faces {faces}");
+    let want = 28000.0 + 40.0 * spandrel(3.0) + PI * 0.25 - fill_in_column(10.6, 1.0);
+    assert_near_closed_form(v, want);
+    assert_eq!(faces, 11);
 }

@@ -359,3 +359,72 @@ fn a_chord_width_on_a_cylinder_wall_puts_its_feet_that_far_apart() {
         );
     }
 }
+
+/// The bar whose top is a wall too: its section is the box `[0, 15] x [0, 4]` cut on the left
+/// by the circle of radius 10 about `(10, 4)` and on top by the circle of radius 100 about
+/// `(0, -96)`, both through the edge at `(0, 4)` with their axes along it; run 10 along z.
+fn two_walled() -> Brep {
+    let doc = Document::default();
+    let p = Point2::new;
+    let a = 10.0 - 84.0_f64.sqrt();
+    let yt = 9775.0_f64.sqrt() - 96.0;
+    let segs = vec![
+        Segment::line(p(a, 0.0), p(15.0, 0.0)),
+        Segment::line(p(15.0, 0.0), p(15.0, yt)),
+        Segment::arc(p(0.0, -96.0), p(15.0, yt), p(0.0, 4.0), Sense::Forward),
+        Segment::arc(p(10.0, 4.0), p(0.0, 4.0), p(a, 0.0), Sense::Forward),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The two-walled bar's volume once its edge at `(0, 4)` is rounded `r`, for a round whose
+/// foot on the left wall lies below the bottom. The ball's centre is `10 - r` from the left
+/// wall's axis and `100 - r` from the top's, inside the edge's wedge; the section loses the
+/// region between the left wall, the bottom, the round and the top, by Green's theorem.
+fn two_walled_rounded(r: f64) -> f64 {
+    let ((ax, ay), (bx, by)) = ((10.0, 4.0), (0.0, -96.0));
+    let ang = |c: (f64, f64), q: (f64, f64)| fmath::atan2(q.1 - c.1, q.0 - c.0);
+    let yt = 9775.0_f64.sqrt() - 96.0;
+    let wall = arc(ax, 10.0, PI, PI + fmath::asin(0.4));
+    let whole = arc(bx, 100.0, ang((bx, by), (15.0, yt)), PI / 2.0) + wall + 15.0 * yt;
+    // the two offset circles' meet nearest the edge
+    let (da, db) = (10.0 - r, 100.0 - r);
+    let (ex, ey) = (bx - ax, by - ay);
+    let l = fmath::hypot(ex, ey);
+    let s = (da * da - db * db + l * l) / (2.0 * l);
+    let h = (da * da - s * s).sqrt();
+    let (mx, my) = (ax + ex * s / l, ay + ey * s / l);
+    let c = [
+        (mx - ey / l * h, my + ex / l * h),
+        (mx + ey / l * h, my - ex / l * h),
+    ]
+    .into_iter()
+    .filter(|c| c.0 - (c.1 - 4.0) > 0.0)
+    .min_by(|p, q| fmath::hypot(p.0, p.1 - 4.0).total_cmp(&fmath::hypot(q.0, q.1 - 4.0)))
+    .unwrap();
+    let top = (bx + (c.0 - bx) * 100.0 / db, by + (c.1 - by) * 100.0 / db);
+    let cross = (c.0 - (r * r - c.1 * c.1).sqrt(), 0.0);
+    let taken = wall
+        + arc(c.0, r, ang(c, cross) + 2.0 * PI, ang(c, top))
+        + arc(bx, 100.0, ang((bx, by), top), PI / 2.0);
+    10.0 * (whole - taken)
+}
+
+/// Both of the edge's faces are cylinders along it: the ball stands on the two circles
+/// continued, its foot on the left wall below the bottom, and the round is cut at its crease
+/// with the bottom.
+#[test]
+fn a_round_between_two_cylinder_walls_runs_on_both_continued() {
+    let body = two_walled();
+    for r in [3.0, 3.5] {
+        let e = edge_at(&body, Point3::new(0.0, 4.0, 5.0));
+        let got = run(&body, e, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        let out = &got.done.body;
+        sound(out);
+        let (v, want) = (vol(out), two_walled_rounded(r));
+        assert!((v - want).abs() <= 1e-9 * want, "{r}: {v} != {want}");
+    }
+}
