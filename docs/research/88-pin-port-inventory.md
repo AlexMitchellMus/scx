@@ -35312,3 +35312,23 @@ Added in `scx-local/tests/extend.rs`:
 None removed.
 
 Cost: a sheet of one NURBS face now goes through the grid path. With one cell it calls the same `extend_by_distance` (`at = dom`) and puts the one surface back, so no added work beyond the side lookups. No corpus case runs `extend_sheet` (difftest `t_local` lists it as Open), so there is no case-cost run. Sampled: none. solidcore bugs: none.
+## fillet-corner7 port slice 1 as built (12-05)
+
+Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corner_are_refused_naming_where_the_corner_leaves_the_face`, three rounds at either corner of the unit box cut by the torus (1, 0.6)).
+
+- Probe of scx past the pin's r* = 0.0958289 (the radius from which the ball touching the +x and +y faces and the torus has its foot on the torus past the face's rim):
+  - 0.0958 (within r*): builds, sound (check Solid, contract), the corner the exact sphere; the volume taken off matches the independent rolling-ball integral `taken_off` to 1e-3 relative (the grid's own error, as at 0.09 and 0.095). The pin refuses it, naming r* less its fit margin (the margin, not the geometry); scx keeps the build (truth over pin; the geometry fits).
+  - 0.0959: refused `CornerSolve Apart` (gap 1.1e-4) before. Now refused `TooLarge` on a torus round naming r* - 0.01 (1000 edge accuracies), the pin's answer: `blend_turned` sends a `CornerSolve` whose cause is `Apart` to `corners_fit` at that vertex, beside the `Mitre` arm. The size is decided from the geometry (`fit::corner_leaves_face`, the radius at which the corner's ball reaches the face's boundary); the failure only gates it, as the pin's trim failure does.
+  - 0.1: already `TooLarge` naming r* - 0.01 (unchanged).
+- Mapping: `p3::FilletExecutive::refuse_corner_past_its_face -> scx_blend::insert::corners_fit` (whole; now also reached after `CornerSolve Apart`).
+- Tests: `torus_ball_corner.rs` builds 0.0958 too (sound, sphere, truth), and the new `three_rounds_past_r_star_are_too_large_naming_r_star` holds 0.0959 and 0.1 at both corners to TooLarge naming r* - 0.01. No test removed.
+- Corpora: no count file has a `blend_corner_solve` refusal, so no corpus case's final answer can change.
+- sampled: none new. solidcore bugs: none (the pin's 0.0958 refusal is its fit margin, a refusal within the margin, not a wrong body).
+
+## area-blend-roll2 slice 1 as built (12-05): the whole-length roll's sections owe a proof (RollSections)
+
+- `tangent_roll::off_all_along` (the pin's `sides_wholly_off`) decides whether a side rolls over the whole length from the ball's contact at the pin's 17 sections (ends and `SAMPLES` 16 cuts; the middle is read once in `decide`). That decision is sampled: a contact back on the face between two cuts escapes it. It is now tagged `Owed::RollSections` (code 142) at `tangent_roll::ROLL_BASIS` (exported as `scx_blend::ROLL_BASIS`). Proof owed: the contact's feet enclosed over each span of the edge (the section's Krawczyk box, as the certified trace's spans) and that box proved outside the face's trim.
+- A wrong answer is a refusal, never a wrong body: a side rolled over where its contact is back on the face somewhere is traced on the face beyond's surface, and the leaves on that face refuse the rail where it leaves it.
+- Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
+- Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
+- Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
