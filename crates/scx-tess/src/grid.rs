@@ -72,7 +72,7 @@ use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::sqrt;
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Procedural, Surface};
 
 use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
@@ -208,6 +208,34 @@ fn unrolled(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<Near> {
         }
     }
     out
+}
+
+/// A procedural surface's net over the copies of its domain the box meets, as [`unrolled`]
+/// reads a NURBS face's (PF827), and its gap from the definition: the copies' gap from the
+/// net plus the net's bound of its gap from the definition. Only where the definition has
+/// the net's period along each direction the net has one: then the net and the definition
+/// both repeat, and the bound at `uv` holds a period on. `None` otherwise, where the box is
+/// inside the net's domain, and where the net's bound is not finite: the face is then
+/// meshed as before.
+fn unrolled_procedural(p: &Procedural, lo: Point2, hi: Point2) -> Option<Near> {
+    let net = p.net();
+    let d = p.domain();
+    for (axis, own) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
+        if let Some(period) = net.period(axis)
+            && own.period() != Some(period)
+        {
+            return None;
+        }
+    }
+    let (_, bound) = p.net_over(&net.domain())?;
+    if !bound.is_finite() {
+        return None;
+    }
+    let r = unrolled(net, lo, hi)?;
+    Some(Near {
+        gap: r.gap + bound,
+        ..r
+    })
 }
 
 /// The face's `uv` box: the hull of its pcurves' enclosures.
@@ -782,6 +810,7 @@ impl Grid {
         // A net is read past its cut as the copies of it there.
         let round = match surface {
             Surface::Nurbs(n) => unrolled(n, lo, hi),
+            Surface::Procedural(p) => unrolled_procedural(p, lo, hi),
             _ => None,
         };
         let domain = match (&round, surface) {
@@ -1930,5 +1959,34 @@ mod tests {
         // Equal rows are charged nothing.
         let g = Grid::over_box(&round(0.0, 0.0), uv, &spec(0.1)).unwrap();
         assert_eq!(g.apart, Apart::ZERO);
+    }
+
+    /// A procedural face across its net's cut is meshed over the whole box, on the net's
+    /// copies there (PF827): a revolution turned from 0.6 to 1.4 of its turn, its net closed
+    /// with the turn's period. Before, the box was cut at the net's end, 1.0.
+    #[test]
+    fn a_procedural_face_past_its_nets_cut_is_meshed_over_the_whole_box() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::Revolution;
+        let g = Curve::Line(
+            Line::through(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0)).unwrap(),
+        );
+        let r = Revolution::new(
+            &g,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            Vec3::Z,
+        )
+        .unwrap();
+        let p = Procedural::new(r).unwrap();
+        assert_eq!(p.net().period(ParamAxis::U), Some(1.0));
+        let s = Surface::Procedural(Arc::new(p));
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default()).unwrap();
+        let uv = (Point2::new(0.6, 0.0), Point2::new(1.4, 1.0));
+        let g = Grid::over_box(&s, uv, &spec).unwrap();
+        assert_eq!(g.us.first().copied(), Some(0.6), "{:?}", g.us);
+        assert_eq!(g.us.last().copied(), Some(1.4), "{:?}", g.us);
     }
 }
