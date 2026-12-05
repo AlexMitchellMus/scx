@@ -30,7 +30,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::polyhedron;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -199,8 +199,7 @@ pub(crate) fn net_region(
     // reach past the cut is taken); at most `REACH_TRIES` steps, then `Section`. The law is
     // a polynomial read past the edge, so the reach has no closed form here.
     let mut ends = Vec::with_capacity(2);
-    for (k, sign) in [(0, -1.0), (1, 1.0)] {
-        let xk = xc.get(k).copied().unwrap_or(0.0);
+    for (xk, sign) in [(xc0, -1.0), (xc1, 1.0)] {
         let mut m = 2.0 * e;
         let mut found = None;
         for _ in 0..REACH_TRIES {
@@ -246,7 +245,8 @@ pub(crate) fn net_region(
     // no ball folds over the run (the round past the edge, too)
     if r.blend
         .balls_fold(run, cx.stop)
-        .map_err(|_| CreaseError::Stopped)?
+        // its one cause is the stop
+        .map_err(|Stopped| CreaseError::Stopped)?
         .is_some()
     {
         return Ok(Err(RollWhy::Section));
@@ -508,7 +508,7 @@ pub(crate) fn net_region(
     }
     let inside = r.start + r.dir * (0.5 * (xc0 + xc1));
     let (long_region, ids) =
-        closed_region(&vertices, edges, faces, inside, doc).map_err(|_| CreaseError::Region)?;
+        closed_region(&vertices, edges, faces, inside, doc).map_err(CreaseError::Region)?;
     if ids.is_empty() {
         return Err(CreaseError::NoRound);
     }

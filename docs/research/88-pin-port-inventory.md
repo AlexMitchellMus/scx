@@ -36921,3 +36921,51 @@ retries: none. The new check is `.is_some()` on a proof inside a `matches!` guar
   - Against: it is not the pin's shape. The second plan and pass are paid on every case that reaches it, and a refusal steers the route.
   - Follow-up: port the up-front decision (PF1204 stays open). For now the site carries a `// retry: PF1204` and a `// perf:` comment. These are interim: it becomes `Owed::ScxRetry` (code 144), recorded when the path runs, once that kind merges.
 - sampled: none added. retries: `insert.rs` `passes()`, the BL23 re-plan, which is pre-existing, now commented as a home retry (PF1204); no new retry. slow-downs: not measured, because only a comment changed in code. The re-plan's known cost is a second plan and pass, noted with a `// perf:` comment. solidcore bugs: the chamfer case is added to `partial-roll-over-refused-between-built-sizes`.
+
+## blend-exec9 port slice 2 as built (12-05): end passing over its end face, least over the session; crease retry audit (PF1219)
+
+**end_passing_over_end_face: ported.** The pin names the least fit over every End of the session, judged on each corner's
+topology whether or not its vertices are computed. scx's `geom::passes_over` took the least over the failed chain's Ends
+only. Now `geom::least_over_end` judges one chain's Ends, and `passes_over` takes the least over the failed chain and then
+every other chain of the plan, also where the End was already refused so at its own vertex (`geom::end_fit`, which
+named only that End's fit before); a chain without such an End of its own keeps its failure, as the pin's (its judgement of
+the failed corner returns no fit, so the error stands). Running out of budget or a stop in another chain's judgement
+stands as itself; any other failure of a judgement establishes no fit, as the pin's ("another corner's judgement that
+fails proves nothing of this one's"). Test: `run_out::a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain`
+(two tiles: the front foot line, limit 2/3, asked with the back corner arc at the far end, a chain of its own, limit 1/2:
+refused naming the radius under 1/2).
+
+**Crease retry audit (PF1219).**
+- `crease::section` (was crease.rs 1300, HOME, removed): a size not read across the wedge with a wall beside fell back to
+  the cusp ball, and the sides' reading was swallowed (`.ok()`) into a Section refusal. Now the cusp is decided up front
+  from the reading (no wedge, as `Size::at_wedge` reads one: the faces leave the edge together, beside a wall, no law),
+  before any size is read; a failure of the sides' reading there is its own typed refusal (`PlanError::Trace`). A size
+  that fails across a real wedge refuses Section without trying the cusp ball.
+- `crease::meet` (crease.rs 526, HOME, kept, `// retry: PF1219` at the site): any refusal of the crease's checks for two
+  met run-out ends on one end face falls back to the insert's routed path. For: `meet` is an extra route asked only for
+  met ends, and the routed path is what answered before it existed, so no case that built or refused before changes;
+  which of the crease's many checks will refuse is only known by running `prepare`, so deciding up front would repeat
+  most of it. Against: the crease's typed refusals are hidden behind the routed path's answer, and a crease that should
+  have built but was refused by a wrong check goes unnoticed.
+
+retries: one kept and declared, `crease::meet` (`// retry: PF1219`, as above); one removed (`crease::section`'s cusp
+fallback). `geom::passes_over`'s `Err(_)` arms on other chains' judgements are the pin's own ("proves nothing"), not a
+retry: no second method is tried.
+The kept `meet` site takes `Owed::ScxRetry` (144), recorded on the result when it runs, once that kind is in the tree
+(Brett 12-05); until then the `// retry: PF1219` comment marks it. slow-downs: `passes_over` now judges every chain's Ends after a failure no other route
+builds (one `over_end_fit` per End per side, more chains judged than before); asked only on that refusal path. Measured
+in the slice report (case-cost). sampled: none. solidcore bugs: none.
+
+**band_kept_beyond: replaced (by design, with band_cut_of).** The pin's function walks the tangent chain of blended convex
+edges on from an open end of a band and says whether one keeps material behind a section, which sets `band_cut_of`'s
+`beyond` flags. `band_cut_of` is already replaced by `room::room` (blend-session4 slice 1, NG10: room judges the built
+faces). The flag only feeds it, so it goes with it: a band that runs on into a neighbour round of the same pass is judged
+on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pin refuses it too.
+
+**Coordinator fixes (12-05) in crease_net.**
+- `CreaseError::Region` carries `RegionError` (now public, with its kind): a typed refusal where the faces' geometry
+  gives the region no exact curve or loop, or the draft's structure or geometry does not finish; `Defect` only for the
+  writer's own indices and a missing curve, `Exhausted` for a full table. Was a bare `Defect`.
+- Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
+- `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
+

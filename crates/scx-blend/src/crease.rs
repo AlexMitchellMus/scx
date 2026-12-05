@@ -185,6 +185,7 @@ use scx_surface::{ProceduralError, Surface, pcurve_of};
 use crate::chain::{decide_sides, read};
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
+use crate::region_writer::RegionError;
 use crate::trace::in_cusp;
 use crate::{
     Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
@@ -207,8 +208,9 @@ pub enum CreaseError {
     Net(NetError),
     /// A curved law's net is no procedural surface.
     Surface(ProceduralError),
-    /// A curved law's region's faces do not close a solid: a defect.
-    Region,
+    /// A curved law's region is not written ([`crate::crease_net`]): a refusal where its
+    /// faces' geometry gives it no exact form or does not close a solid.
+    Region(RegionError),
     /// Stopped.
     Stopped,
 }
@@ -220,7 +222,8 @@ impl CreaseError {
         match self {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::NoRound | Self::Region => ErrorKind::Defect,
+            Self::NoRound => ErrorKind::Defect,
+            Self::Region(e) => e.kind(),
             Self::Flatten(e) => e.kind(),
             Self::Net(e) => e.kind(),
             Self::Surface(e) => e.kind(),
@@ -238,7 +241,7 @@ impl core::fmt::Display for CreaseError {
             Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
             Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
             Self::Surface(e) => write!(f, "a curved law's net is no surface: {e}"),
-            Self::Region => write!(f, "a curved law's region does not close"),
+            Self::Region(e) => write!(f, "a curved law's region is not written: {e}"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -587,6 +590,9 @@ pub(crate) fn meet(
     match prepare(body, plan, asks, overflow, Entry::Meet, budget, cx) {
         Ok(ready) => take(body, plan, ready, budget, cx).map(Some),
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+        // retry: PF1219: any refusal of the crease's checks (`prepare`) falls back to the
+        // insert's routed path for the met ends, which answers as it did before this route;
+        // the crease's own refusal is dropped (kept, docs/research/88 blend-exec9 slice 2)
         Err(_) => Ok(None),
     }
 }
@@ -1342,29 +1348,33 @@ fn section(
         }
         size => size,
     };
-    let at = match law {
-        Some(x) => law_at_wedge(x, edge, 0.0, wedge),
-        None => size.at_wedge(edge, reading.faces, wedge, ask.section),
-    };
     // a knife edge on a wall (a cusp: the faces leave the edge together, no wedge to read the
-    // size across): the ball of the asked size that fits between the plane and the wall's
-    // circle, as the trace seeds it ([`in_cusp`]), placed on the two by [`walled`]
-    let mut cusp = false;
-    let at = match at {
-        Ok(at) => at,
-        Err(_) if law.is_none() && walls.iter().any(Option::is_some) => {
-            let gap = decide_sides(body, edge, &reading, size.scale().mm())
-                .ok()
-                .and_then(|(_, gap)| gap);
-            match gap.and_then(|gap| in_cusp(size, ask.section, gap)) {
-                Some(at) => {
-                    cusp = true;
-                    at
-                }
-                None => return Ok(Err(RollWhy::Section)),
-            }
+    // size across), decided up front from the reading: the ball of the asked size that fits
+    // between the plane and the wall's circle, as the trace seeds it ([`in_cusp`]), placed on
+    // the two by [`walled`]; the sides' reading failing is its own typed refusal
+    // (no wedge: as `Size::at_wedge` reads one)
+    let wedged = wedge.is_finite() && wedge > 0.0 && wedge <= std::f64::consts::PI;
+    let cusp = !wedged && law.is_none() && walls.iter().any(Option::is_some);
+    let at = if cusp {
+        let (_, gap) = decide_sides(body, edge, &reading, size.scale().mm()).map_err(|cause| {
+            InsertError::Plan(PlanError::Trace {
+                ask: ask_index,
+                cause,
+            })
+        })?;
+        match gap.and_then(|gap| in_cusp(size, ask.section, gap)) {
+            Some(at) => at,
+            None => return Ok(Err(RollWhy::Section)),
         }
-        Err(_) => return Ok(Err(RollWhy::Section)),
+    } else {
+        let at = match law {
+            Some(x) => law_at_wedge(x, edge, 0.0, wedge),
+            None => size.at_wedge(edge, reading.faces, wedge, ask.section),
+        };
+        match at {
+            Ok(at) => at,
+            Err(_) => return Ok(Err(RollWhy::Section)),
+        }
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's
     let grow = match law {

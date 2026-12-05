@@ -1031,11 +1031,14 @@ pub fn faces(
 /// on its end face has a run-out rail that passes over that face
 /// ([`crate::runout::over_end_fit`]: the largest ball whose rail still ends on the face,
 /// less the fit margin, is below the round), the chain is refused
-/// [`GeomError::PassesOverEndFace`] naming the least such fit over every End of the chain (a
-/// size under one End's limit and over another's builds neither), at that End's edge and end
-/// face. Each End's judgement is a geometric fact of its rail, whichever step failed first:
-/// the pin asks it after the End's vertices, edges or face fail. Anything else, a failure
-/// that already names a fit or is sized later (`MidRun`, by its fit on its faces), or one
+/// [`GeomError::PassesOverEndFace`] naming the least such fit over every End of the plan,
+/// this chain's and every other chain's alike (the pin's least over every End of the session:
+/// a size under one End's limit and over another's builds neither), at that End's edge and
+/// end face. Only a chain with such an End of its own is refused so. Each End's judgement is
+/// a geometric fact of its rail, whichever step failed first: the pin asks it after the End's
+/// vertices, edges or face fail, so an End already refused so at its vertex (`end_fit`, with
+/// its own fit) is named by that least too. Anything else, a failure that already names
+/// another fit or is sized later (`MidRun`, by its fit on its faces), or one
 /// whose judgement fails, keeps `failed` (running out of budget or stopped stands as itself).
 pub(crate) fn passes_over(
     body: &Brep,
@@ -1053,13 +1056,53 @@ pub(crate) fn passes_over(
             | GeomError::MidRun { .. }
             | GeomError::PastSideEdge { .. }
             | GeomError::OverflowsSideEdge { .. }
-            | GeomError::PassesOverEndFace { .. }
     ) {
         return failed;
     }
-    let Some(trace) = plan.chains().get(chain).and_then(|c| c.trace()) else {
+    let Some(own) = plan.chains().get(chain).and_then(|c| c.trace()) else {
         return failed;
     };
+    // an End refused at its own vertex already names its fit (`end_fit`); the least is still
+    // taken over the session's Ends, as the pin asks after any failure of the End
+    let named = match failed {
+        GeomError::PassesOverEndFace { edge, face, fits } => Some((fits, edge, face)),
+        _ => None,
+    };
+    let mut least = match (least_over_end(body, plan, own, budget, stop), named) {
+        (Ok(Some(found)), Some(n)) if n.0 <= found.0 => n,
+        (Ok(Some(found)), _) => found,
+        (Ok(None), Some(n)) => n,
+        (Ok(None), None) => return failed,
+        (Err(e), _) => return e,
+    };
+    for (i, other) in plan.chains().iter().enumerate() {
+        let Some(trace) = other.trace().filter(|_| i != chain) else {
+            continue;
+        };
+        match least_over_end(body, plan, trace, budget, stop) {
+            Ok(Some(found)) if found.0 < least.0 => least = found,
+            Ok(_) => {}
+            Err(e) => return e,
+        }
+    }
+    let (fits, edge, face) = least;
+    GeomError::PassesOverEndFace { edge, face, fits }
+}
+
+/// The least fit over the Ends of `trace` whose run-out rail passes over its end face
+/// ([`passes_over`]), with that End's edge and end face; `None` where no End's does.
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`] and [`GeomError::Stopped`]. A judgement that fails otherwise
+/// establishes no fit, as the pin's.
+fn least_over_end(
+    body: &Brep,
+    plan: &Plan,
+    trace: &crate::trace::Trace,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, EdgeId, FaceId)>, GeomError> {
     let mut least: Option<(f64, EdgeId, FaceId)> = None;
     for run in trace.runs() {
         let e = run.edge();
@@ -1090,17 +1133,16 @@ pub(crate) fn passes_over(
                     Ok(Some(fits)) if fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) => {
                         least = Some((fits, e, f));
                     }
-                    Err(crate::runout::Missed::Exhausted(x)) => return GeomError::Exhausted(x),
-                    Err(crate::runout::Missed::Stopped) => return GeomError::Stopped,
+                    Err(crate::runout::Missed::Exhausted(x)) => {
+                        return Err(GeomError::Exhausted(x));
+                    }
+                    Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
                     Ok(_) | Err(_) => {}
                 }
             }
         }
     }
-    match least {
-        Some((fits, edge, face)) => GeomError::PassesOverEndFace { edge, face, fits },
-        None => failed,
-    }
+    Ok(least)
 }
 
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
