@@ -38887,3 +38887,32 @@ retries: none (the diff was checked for retry shapes; the runout arm is decided 
 - No pin test: the pin's trim is internal to SMLib and has no test of its own.
 
 Ledger: none (PF801 is a pin-fix row). sampled: none. retries: none (a move `end_moved` cannot write or `lifted` cannot bound, or past the zone, leaves the joint as written: decided before anything is written, nothing tried and undone). slow-downs: one pass over the result's uses per boolean (a vertex lookup per use; the move's arithmetic only at a recorded vertex with a gap); case-cost in the slice report. solidcore bugs: none.
+## fillet corner p8 port slice 1 as built (12-05): the cone-wall rounds' last Boolean refusals (PF1229, PF1217)
+
+**PF1229 (stage 3, `scx_boolean::points`).** For the radius 2 rounds, `B \ W` cut a sliver at the body's bottom corner. `W`'s cap arc on the plane y = 0 meets the body's bottom edge (the x axis) at `W`'s corner vertex, tangent to it there. The edge against `W`'s Blend face gave a tangent hit 8.66e-5 along the arc (a double root, placed only to within the stretch where the two are within coincidence, about 6e-3 here), farther than the coincidence from the corner's own touch. Two points cut the section curve of the body's front plane with the Blend face into a 4e-5 piece, whose samples are all Near the face's rim and on no edge. Stage 4 refused it `UndecidedSpan`, and `after_feet` reported it as `Nurbs` at the arc. The fix is a third join rule in `components`, `one_touch`: a tangent contact of two edges and a contact of one of them with an end vertex of the other are one place when the piece of the other edge from the hit to the vertex is proved within the contact's reach of the first edge (`piece_near`). This is the tangent form of the pin's one proto vertex per crossing (#17595). The proof is the pin's `edge_piece_in_face_band` bound, to a curve instead of a face: a part is within half the sum of its ends' distances and its certified length (`Curve::length_at_most`), halved up to 10 times (`PIECE_HALVINGS`, the pin's `MAX_CROSSING_HALVINGS`). An end's distance is to the nearest point of the edge (the curve's foot inside its interval, else the nearer end), always an upper bound. Only tangent contacts are joined: a crossing is placed by its own solve. The pin has no `B \ W` here (it trims the round at the creases), so this follows the pin's rule for the same kind of question, not a pin call path.
+
+**PF1217 (`scx_surface::fit_pcurve::spline_pcurve`).** A blend's procedural surface is exactly its net (`Procedural::exact_net`: the same points at the same uv), so its pcurve is now fitted on that NURBS surface, as the pin fits one on its blend's B-spline skin. Other procedural kinds (a fit within a bound) still refuse `ProceduralFace`. split1 writes split tools on their exact NURBS image instead; nothing is shared or done twice. `// perf:` one copy of the net per fit.
+
+**Mapping.**
+- pin solidcore::topology::proto_topology::p3::ProtoTopologyManager::is_same_edge_face_crossing -> scx_boolean::points::one_touch (partial: the tangent edge-edge form only; the edge-face crossing form is not built, boolean area key, not edited here)
+- pin solidcore::topology::proto_topology::p3::edge_piece_in_face_band -> scx_boolean::points::piece_near (partial: to a curve; boolean area key, not edited here)
+- pin blend B-spline skin pcurve fit -> scx_surface::fit_pcurve::spline_pcurve on Procedural::exact_net (whole for blends)
+
+**Results.** Volumes against the quadrature (fcp7's truth2, N=32); scx's check passes each as a solid. The pin's probe gives the same volumes to about 1e-11, but its own check fails each of the six newly built cases (docs/12 `cone-wall-round-curves-fail-check`).
+| case | truth (body after) | scx | pin |
+|---|---|---|---|
+| 0.2 r2 | 44.251632009625 | within 1e-7 | 44.251632009633, check fails |
+| 0.3 r2 | 71.993652206145 | within 1e-7 | 71.993652206147, check fails |
+| 0.4 r2 | 100.739468883027 | within 1e-7 | 100.739468883029, check fails |
+| 0.6 r2 | 158.953939370177 | within 1e-7 | 158.953939370181, check fails |
+| 0.2 r1.2 | 53.834856549726 | within 1e-7 | 53.834856549728, check fails |
+| 0.3 r1.5 | 79.840188673045 | within 1e-7 | 79.840188673047, check fails |
+
+**Cost (op alone, instructions:u, best of 3, one pinned core, same host).** All six were refused on main. Each is built now, far over the pin (SD8 / PF1231, the `B \ W` Boolean): 0.2 r2 56.7 G vs the pin's 1.51 G (37x); 0.3 r2 76.4 G vs 3.56 G (21x); 0.4 r2 100.8 G vs 3.94 G (26x); 0.6 r2 178.5 G vs 4.92 G (36x); 0.2 r1.2 74.9 G vs 3.41 G (22x); 0.3 r1.5 87.3 G vs 3.26 G (27x). A case built before, 0.4 r1.5: 121.5 G vs 3.37 G (36x). The join rule adds at most a few curve inversions per tangent contact. The pcurve fit adds one copy of the net per fit.
+
+**Tests.** scx-boolean `tests/touch.rs` (new): `a_tangent_hit_in_the_stretch_to_a_touched_corner_is_that_touch`, `a_crossing_hit_beside_a_touched_corner_stays_its_own_point`, `a_tangent_hit_past_the_shared_stretch_stays_its_own_point`. scx-blend `tests/cone_wall.rs`: new `rounds_cut_across_their_blend_face_take_the_quadrature_s_volume` (0.2 r1.2, 0.3 r1.5) and `radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume` (the four r2 cases). `smaller_rounds_on_the_cone_wall_keep_their_answers` now builds r 2. Its refusal assertion (r 2 refused `Unrolled`/`Leaves` naming the fold at the closed-form station) is removed on purpose: r 2 builds now. The fold station stays covered by `a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold`. The pin has no tests for these.
+
+- sampled: none.
+- retries: none (the join is decided up front from the contacts, and `piece_near` is a search refined by a stated bound).
+- slow-downs: the six newly built cases at 21-37x the pin (SD8 / PF1231); case-cost in the slice report.
+- solidcore bugs: the pin's check fails on all six (existing slug `cone-wall-round-curves-fail-check`).
