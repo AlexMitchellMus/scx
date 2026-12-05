@@ -535,10 +535,12 @@ fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
     assert!(nurbs::iso_row_gap(n, &p, &finer, span, None).is_none());
 }
 
-/// A procedural surface is refused by name in the curve's gap, before any work; a pcurve's gap
-/// reads its net.
+/// A procedural revolution's curve gap reads its net, built by rule and certified over its
+/// whole turn, widened by the bound: the generator is on it (the bracket within the bound),
+/// and the generator moved 1e-3 off along the radius is off it (the bracket excludes 0 and
+/// holds 1e-3). A pcurve's gap reads the net too.
 #[test]
-fn a_procedural_surface_is_refused_by_name_in_the_curve_gap() {
+fn a_procedural_revolution_gap_reads_its_certified_net() {
     use crate::{Procedural, Revolution};
     let g =
         Curve::Line(Line::through(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.5, 1.0)).unwrap());
@@ -550,10 +552,29 @@ fn a_procedural_surface_is_refused_by_name_in_the_curve_gap() {
     )
     .unwrap();
     let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    assert!(matches!(q.proof(), NetProof::Certified { .. }));
     let o = over(0.0, 1.0);
-    let mut budget = Budget::new(1_000);
-    let e = curve_surface_gap(&g, &o, &s, Aim::Width(1e-6), &mut budget, &Stop::new());
-    assert_eq!(e, Err(GapError::Procedural));
+    let mut budget = Budget::new(100_000);
+    let on = curve_surface_gap(&g, &o, &s, Aim::Width(1e-9), &mut budget, &Stop::new()).unwrap();
+    assert!(on.upper <= 1e-9 + 2.0 * q.bound(), "{on:?}");
+    // The point at height z of the hyperboloid is at radius |(1 + z, z / 2)|: moving the
+    // line's points 1e-3 out along their radius puts it 1e-3 off along the normal's radial
+    // part, so between 1e-3 times the cosine of the generator's tilt and 1e-3.
+    let off = |p: Point3| {
+        let rho = fmath::hypot(p.x, p.y);
+        Point3::new(p.x * (rho + 1e-3) / rho, p.y * (rho + 1e-3) / rho, p.z)
+    };
+    let (a, b) = (
+        off(Point3::new(1.0, 0.0, 0.0)),
+        off(Point3::new(2.0, 0.5, 1.0)),
+    );
+    let h = Curve::Line(Line::through(a, b).unwrap());
+    let gap = curve_surface_gap(&h, &o, &s, Aim::Width(1e-7), &mut budget, &Stop::new()).unwrap();
+    assert!(gap.lower > 0.0 && gap.lower <= 1.1e-3, "{gap:?}");
+    assert!(gap.upper >= 5e-4, "{gap:?}");
     // The generator itself, `u = 0` and `v` its own parameter.
     let p = Curve2::Line(
         scx_curve::Line2::new(
@@ -562,17 +583,12 @@ fn a_procedural_surface_is_refused_by_name_in_the_curve_gap() {
         )
         .unwrap(),
     );
-    assert_eq!(budget.used(), 0);
     // A pcurve's gap reads the net, widened by its bound: the generator lies on it.
-    let Surface::Procedural(q) = &s else {
-        unreachable!()
-    };
     // The width of a widened bracket is at least the bound, so the aim is the check's.
     let tol = 1e-6 + 4.0 * q.bound();
     let b = pcurve_edge_gap(&s, &p, &g, &o, Aim::Against(tol), &mut budget, &Stop::new());
     let b = b.unwrap();
     assert!(b.upper <= tol, "{b:?}");
-    assert!(budget.used() > 0);
 }
 
 /// A pcurve that leaves the procedural surface's net box has no bound there: undecided,

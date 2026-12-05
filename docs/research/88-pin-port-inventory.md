@@ -33364,3 +33364,33 @@ Sampled: none. Solidcore bugs: none.
   - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
   - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
 - Sampled: none added. Solidcore bugs: none.
+
+## io4 port slice 2 as built (12-05): the curve gap to a procedural revolution through its certified net
+
+- **The gap** (`scx_surface::gap::curve_surface_gap`, ruled 12-05). A procedural surface that is not exactly its net used to be `GapError::Procedural`. It is now read through its net, with the bracket widened both ways by `Procedural::bound`, when two conditions hold:
+  - `proof()` is `Certified`;
+  - the net's box covers the surface's whole domain: a periodic direction's one period, a bounded direction's range.
+
+  Every point of the surface is then within the bound of the net and back, so a point's distance from the surface is within the bound of its distance from the net. A revolution's and an extrusion's net are built by rule (the exact rational net, rounded once), so their bound is a few ulps. Any other surface stays `GapError::Procedural` (`through_net`, `widened`).
+- **What it reaches.** Every caller of `curve_surface_gap` on a procedural face with a certified, covering net now gets a bracket instead of `Procedural`:
+  - the STEP use proof (`scx_brep::use_proof`);
+  - `scx_bodyq::cap`;
+  - the boolean's `faceface` and `imprint`;
+  - the blend's `apart` and `corner`.
+
+  Blend nets are exact and unchanged.
+- **Where a revolution read from STEP stops now:**
+  - The spline-revolved solid passes its gaps, then waits at its seam's pcurve (`step_waits_pcurve_fit`). The NURBS generator's own meridian has no closed-form pcurve on the procedural revolution yet; brepmake slice 5 adds it.
+  - The skew-line hyperboloid solid passes its gaps and pcurves, then stops at the shell's volume sign (`scx_mass::volume_sign` refuses a procedural face: `procedural_gap`). That is sent for a ruling.
+- **Tests.**
+  - `a_procedural_revolution_gap_reads_its_certified_net` replaces `a_procedural_surface_is_refused_by_name_in_the_curve_gap`, removed on purpose: it proved the refusal this slice lifts. The new test checks:
+    - the generator is on the surface (bracket within the bound);
+    - the generator moved 1e-3 out along its radius is off it (lower end above 0, at most 1.1e-3);
+    - the pcurve gap reads the net.
+  - `a_skew_line_revolved_builds_its_hyperboloid_solid` (new) asserts the typed `procedural_gap` refusal; built, the volume is 95 pi.
+  - `a_spline_revolved_builds_its_solid_of_revolution` now asserts `step_waits_pcurve_fit`.
+- Not tested directly: the `Unproven` refusal (no test builds an unproven revolution or extrusion net). It is asserted in code.
+- **Cost.** The STEP analytic suite and the existing gap tests are unchanged: they had no procedural face, and a blend's net is read as before. A face that was refused before now pays the NURBS gap search on its net.
+- docs/13: the sheared cylinder's cost from slice 1 is recorded there (PF1142).
+- Mapping: revolution_of, revolved stay partial (the meridian pcurve, brepmake-5; the shell sign, ruling).
+- Sampled: none added. Solidcore bugs: none.

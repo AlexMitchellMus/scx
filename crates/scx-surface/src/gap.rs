@@ -59,6 +59,7 @@ use std::collections::BinaryHeap;
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -70,8 +71,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::span_tree::{SpanBox, span_box};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::NurbsSurface;
 
 use crate::common::Axes;
+use crate::procedural::{NetProof, Procedural};
 use crate::surface::Surface;
 use crate::{cone, sphere, torus};
 
@@ -264,10 +267,11 @@ pub enum GapError {
         /// The value given.
         value: f64,
     },
-    /// The surface is procedural and not exactly its net (a blend's is, and is read as
-    /// that NURBS surface): a curve's gap from it ([`curve_surface_gap`]) would need the
-    /// nearest point past the net's box too, and that arm is not built. A pcurve's gap
-    /// ([`pcurve_edge_gap`]) reads the net, widened by its bound.
+    /// The surface is procedural, not exactly its net (a blend's is, and is read as that
+    /// NURBS surface), and its net's bound is not certified over its whole domain: a
+    /// curve's gap from it ([`curve_surface_gap`]) would need the nearest point past the
+    /// net's box too, and that arm is not built. A pcurve's gap ([`pcurve_edge_gap`])
+    /// reads the net, widened by its bound.
     Procedural,
 }
 
@@ -1080,7 +1084,9 @@ fn kind_of(s: &Surface) -> Option<(Kind, Axes)> {
 /// point search runs out or fails); [`GapError::NotFinite`] for an infinite range;
 /// [`GapError::BadAim`]; [`GapError::Procedural`] for a procedural surface that is not
 /// exactly its net (a blend's is: [`Procedural::exact_net`](crate::Procedural::exact_net),
-/// read as that NURBS surface).
+/// read as that NURBS surface) and whose net is not certified over its whole domain (a
+/// revolution's or extrusion's is: the gap to its net widened by
+/// [`Procedural::bound`](crate::Procedural::bound)).
 pub fn curve_surface_gap(
     curve: &Curve,
     over: &Extent1d,
@@ -1094,11 +1100,11 @@ pub fn curve_surface_gap(
     let cuts = cuts_of(lo, hi, &knots3(curve));
     let Some((kind, axes)) = kind_of(surface) else {
         let n = match surface {
-            Surface::Nurbs(n) => Some(&**n),
-            Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
+            Surface::Nurbs(n) => Some((&**n, 0.0)),
+            Surface::Procedural(p) => Some(through_net(p)?),
             _ => None,
         };
-        let Some(n) = n else {
+        let Some((n, pad)) = n else {
             return Err(GapError::Undecided {
                 reached: Bracket {
                     lower: 0.0,
@@ -1108,13 +1114,64 @@ pub fn curve_surface_gap(
             });
         };
         let field = nurbs::CurveToNurbs::new(curve, n);
-        return distance(search(&field, &cuts, aim, budget, stop));
+        return widened(distance(search(&field, &cuts, aim, budget, stop)), pad);
     };
     let field = ToSurface {
         src: Source::new(curve, axes),
         kind,
     };
     distance(search(&field, &cuts, aim, budget, stop))
+}
+
+/// A procedural surface as its net and the bound of the net's gap from it: a blend's exact
+/// net with none; else the net built by rule (a revolution's or extrusion's, rounded once) or
+/// fitted, where its bound is certified ([`NetProof::Certified`]) and the net covers the
+/// surface's whole domain, so every point of the surface is within the bound of the net and
+/// back. A point's distance from the surface is then within the bound of its distance from
+/// the net (io4, ruled 12-05). Anything else is [`GapError::Procedural`].
+fn through_net(p: &Procedural) -> Result<(&NurbsSurface<3>, f64), GapError> {
+    if let Some(n) = p.exact_net() {
+        return Ok((n, 0.0));
+    }
+    let NetProof::Certified { bound } = p.proof() else {
+        return Err(GapError::Procedural);
+    };
+    let whole = |d: ParamDomain| match d {
+        ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+        ParamDomain::Bounded(e) => Some(e),
+        _ => None,
+    };
+    let dom = p.domain();
+    let (Some(u), Some(v)) = (whole(dom.u), whole(dom.v)) else {
+        return Err(GapError::Procedural);
+    };
+    let have = p.net().domain();
+    let (lo, hi) = (have.min(), have.max());
+    let covers = lo.x <= u.min() && u.max() <= hi.x && lo.y <= v.min() && v.max() <= hi.y;
+    if !covers || !bound.is_finite() {
+        return Err(GapError::Procedural);
+    }
+    Ok((p.net(), bound))
+}
+
+/// A gap to a net, widened by `pad` both ways into the gap to the surface the net is within
+/// `pad` of.
+fn widened(r: Result<Bracket, GapError>, pad: f64) -> Result<Bracket, GapError> {
+    if pad == 0.0 {
+        return r;
+    }
+    let widen = |b: Bracket| Bracket {
+        lower: round_down(b.lower - pad).max(0.0),
+        upper: round_up(b.upper + pad),
+    };
+    match r {
+        Ok(b) => Ok(widen(b)),
+        Err(GapError::Undecided { reached, why }) => Err(GapError::Undecided {
+            reached: widen(reached),
+            why,
+        }),
+        Err(e) => Err(e),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2204,7 +2261,7 @@ pub fn curve_curve_gap(
 pub fn seam_angle(
     curve: &Curve,
     over: &Extent1d,
-    sides: [&scx_nurbs_surface::NurbsSurface<3>; 2],
+    sides: [&NurbsSurface<3>; 2],
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
