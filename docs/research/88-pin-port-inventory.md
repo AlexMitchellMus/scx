@@ -31117,6 +31117,15 @@ Run-to-run noise on these small bodies is about 4% (the base cavity read 3.35 G 
 
 Sampled: none. Solidcore bugs: none.
 
+## tess port slice 7 as built (2026-12-05): holes beside the outer loop (PF503 crack)
+
+- **Cause.** PF503's knurled cap (a knurled ring united with its inner thread) left an open crack round the rim holes of one cylinder face at every chord. The Boolean wrote those holes' pcurves a period past the outer loop's, (u one turn on). In `uv` the holes then lie outside the outer loop: the triangulation fills them and the face round them is left without its edges along the holes, so the mend sees a crack.
+- **`mesher::holes_beside_outer` -> `scx_tess::curved::Points::holes_beside_outer` (whole).** As the pin does, the outer loop is the loop of largest `uv` area, and every other loop moves by whole periods, in each periodic direction, to the copy whose middle is nearest the outer loop's middle. `gather` calls it after the weld, before the poles are marked. One pass over the loops' points; faces within one period are not touched. The ledger had this row as replaced (pcurves loaded per trim); the cap shows the repair is still needed for loops a Boolean writes a period on.
+- **Test.** New unit test `curved::a_hole_a_period_past_the_outer_loop_is_moved_beside_it`: a hole written a period past a cylinder's outer loop fills before the move (area 42) and is a hole after it (area 38, the hole moved by one period); a face within one period is unchanged whichever loop comes first. The knurled cap itself was checked with a probe (the crack gone at chords 1 to 0.2), not a test: its body is built in scx-make (test-gaps line).
+- **Left.** At chords 0.5 to 1 the cap still meets a fold where a circle edge at the cap's ends meets a flank helix 1.9 degrees off the end plane: the edge's long segment leaves the cylinder triangle almost flat against the plane's. That is slice 8 (ruled: one more reason to halve an edge segment in the shaping rounds).
+- **PF565** (size field seeds) moved post-parity, docs/13 note: no caller of `SizeField` outside scx-tess tests.
+
+Sampled: none. Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.

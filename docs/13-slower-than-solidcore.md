@@ -1155,3 +1155,9 @@ the sections once and solves every control column against it. scx's `scx_nurbs_s
 calls `scx_nurbs::fit::interpolate_on` for each column, which forms and solves the same matrix again. A loft has few
 sections, so the matrix is small, and no case is known to be slow for this reason. The cheap fix is to factor once
 per skin and reuse the factor, as the pin does. Post-parity; no row yet.
+
+Found on 2026-12-05 (tess port slice 7), **deferred, not measured.** A size field's seeds are not laid at once. The
+pin's `mesh_seeds` spaces a curved face's seed rows across (v) by the field and seeds a planar face from it; scx seeds
+from the spec and lets the refinement rounds (up to 32 a face) meet a field that asks for much less. No caller of
+`scx_tess::SizeField` exists outside scx-tess's own tests, in scx or in the pin's users, so no case is slower today.
+Post-parity: PF565.
