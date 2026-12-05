@@ -268,15 +268,13 @@ pub(super) fn trace(
     }
 }
 
-/// Whether the patch closes on itself over its extent with no period to cut it at (two
-/// opposite sides meeting, as a NURBS image of a whole cylinder's) or has a side collapsed
-/// to a point (a pole). The field path cuts its field side's chains at seams and poles from
-/// the side's period, which such a patch's domain does not state: its inverse jumps across
-/// the closing side and the pcurve with it (a NURBS bicylinder's branch along the seam was
-/// 41 mm off on that side). Such a patch is not taken as the field side; the pair goes on to
-/// the next step.
+/// Whether the patch has a side collapsed to a point (a pole). The field path finds a pole
+/// on its field side from the jump of the side's uv over a chord, and a NURBS patch's pole
+/// has no period to read that jump against. Such a patch is not taken as the field side;
+/// the pair goes on to the next step. A patch that closes on itself across a parameter (a
+/// NURBS image of a whole cylinder) is taken: the field path cuts it at the extent's sides
+/// as at a period (`field::periods`).
 fn wraps(s: &Surface, e: &Extent2d, tol: f64) -> bool {
-    let d = s.domain();
     let (u0, u1, v0, v1) = (e.x_min(), e.x_max(), e.y_min(), e.y_max());
     let at = |u: f64, v: f64| s.point(Point2::new(u, v));
     let ts = (0..=6).map(|i| f64::from(i) / 6.0);
@@ -292,12 +290,7 @@ fn wraps(s: &Surface, e: &Extent2d, tol: f64) -> bool {
         let p = f(0.0);
         meet(f, &|_| p)
     };
-    (d.u.period().is_none() && meet(&u_lo, &u_hi))
-        || (d.v.period().is_none() && meet(&v_lo, &v_hi))
-        || point(&u_lo)
-        || point(&u_hi)
-        || point(&v_lo)
-        || point(&v_hi)
+    point(&u_lo) || point(&u_hi) || point(&v_lo) || point(&v_hi)
 }
 
 /// The search for a patch's implicit form a degree at a time, lowest first (the pin's

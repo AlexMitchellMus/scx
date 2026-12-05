@@ -57,6 +57,7 @@
 //! decided from the asks and the faces before any work.
 
 use scx_brep::op::PlainCx;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -610,6 +611,10 @@ pub(crate) fn corner_fill(
         && let Some(curved) =
             curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
+        let hole = setback_hole(body, plan, asks, corner, opts)?;
+        if let Some(refusal) = springs_refusal(body, plan, asks, corner, opts, &hole, stop)? {
+            return Err(refusal);
+        }
         let fill = grown_fill(body, plan, asks, corner, opts, Some(&curved), budget, stop)?;
         return Ok(fill.into());
     }
@@ -672,7 +677,11 @@ fn grown_fill(
         let SectionForm::Arc { radius, .. } = section.form else {
             return Err(not_certified);
         };
-        let room = room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?;
+        // beside curved faces the room along the edge's own length (an arc's, not its chord)
+        let room = match curved.and_then(|c| c.ends.iter().find(|e| e.set.edge == set.edge)) {
+            Some(end) => end.room,
+            None => room(body, plan, asks, opts, set.edge, v).map_err(HoleError::Setback)?,
+        };
         most.push((set.edge, set.chosen.mm().max(room - 0.25 * radius.mm())));
     }
     let at = |k: f64| -> Result<BlendOptions, FillError> {
@@ -704,13 +713,155 @@ fn grown_fill(
         }
     })?;
     match search.found {
-        ScaleFound::At { scale, .. } => built
-            .into_iter()
-            .find(|(k, _)| *k == scale)
-            .map(|(_, fill)| fill)
-            .ok_or(defect("the grown fill")),
+        ScaleFound::At { scale, .. } => {
+            let fill = built
+                .into_iter()
+                .find(|(k, _)| *k == scale)
+                .map(|(_, fill)| fill)
+                .ok_or(defect("the grown fill"))?;
+            // the grown setbacks keep every spring curve on its face, or none is taken (the
+            // pin's `grow_curved`, #2343 (d)): a spring off its face at these is taken to stay
+            // off at every larger one, as the pin takes it
+            if curved.is_some()
+                && let Some(face) = spring_off_face(body, &fill.hole, stop)?
+            {
+                return Err(FillError::Curved(CurvedFillWhy::GrownSpringLeaves {
+                    face,
+                    grown: scale,
+                }));
+            }
+            Ok(fill)
+        }
         ScaleFound::Nowhere { .. } => Err(not_certified),
     }
+}
+
+/// The first face, in the hole's order, on which a spring curve of `hole` is not proved clear
+/// of every edge of the face but those at the corner's vertex (the pin's `springs_on_faces`,
+/// #2343 (d), the owner's ruling B there, condition 1): by more than the corner's tolerance
+/// and the edge's accuracy ([`Curve::proved_apart`], on boxes of the curves as defined). Each
+/// spring starts inside its face, so it stays inside where it keeps clear of those edges; the
+/// edges at the vertex are left out whole, the spring lying past their rounds' rails there.
+fn spring_off_face(
+    body: &Brep,
+    hole: &SetbackHole,
+    stop: &Stop,
+) -> Result<Option<FaceId>, FillError> {
+    let tol = body.resolution().approx().mm();
+    let v = hole.vertex;
+    for spring in &hole.springs {
+        let mut faces = spring.faces.to_vec();
+        faces.dedup();
+        for f in faces {
+            let face = body.face(f).ok_or(defect("a spring's face"))?;
+            let mut seen = BTreeSet::new();
+            for edge in face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(scx_brep::Use::edge)
+            {
+                if !seen.insert(edge.id()) || edge.ends().contains(&v) {
+                    continue;
+                }
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    return Ok(Some(f));
+                };
+                let gap = Length::from_mm(tol + crate::chain::accuracy(body, edge));
+                let apart = spring
+                    .curve
+                    .proved_apart(spring.over, curve, *interval, gap, stop)
+                    .map_err(|_| FillError::Patch(PatchError::Stopped))?;
+                if !apart {
+                    return Ok(Some(f));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How many times [`largest_clear_scale`] halves the last cell of its grid at most (the
+/// pin's `REFINE`: a thousandth of a setback of a metre is halved below 1e-9 in 30).
+const REFINE: usize = 30;
+
+/// Where a spring curve may leave its face at the corner's setbacks ([`spring_off_face`]),
+/// the refusal naming the largest common scale of them, at or above their least, at which
+/// none does (the pin's `springs_refusal` for its condition 1, with `largest_clear_scale`):
+/// the first thousandth at or above the least, then bisection of the thousandths below 1
+/// (every scale is tried with its setbacks placed afresh; a hole not made counts as leaving),
+/// then the last cell halved to the corner's tolerance along the longest setback. `None`
+/// where every spring is clear.
+fn springs_refusal(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    hole: &SetbackHole,
+    stop: &Stop,
+) -> Result<Option<FillError>, FillError> {
+    let Some(face) = spring_off_face(body, hole, stop)? else {
+        return Ok(None);
+    };
+    let (mut least, mut longest) = (0.0_f64, 0.0_f64);
+    for s in &hole.setbacks {
+        least = least.max(s.least.mm() / s.chosen.mm());
+        longest = longest.max(s.chosen.mm());
+    }
+    let off = |k: f64| -> Result<bool, FillError> {
+        let Ok(at) = scaled_options(body, plan, asks, corner, opts, k) else {
+            return Ok(true);
+        };
+        match setback_hole(body, plan, asks, corner, &at) {
+            Ok(h) => Ok(spring_off_face(body, &h, stop)?.is_some()),
+            Err(_) => Ok(true),
+        }
+    };
+    let tol = body.resolution().approx().mm();
+    let clear = largest_clear_scale(least, longest, tol, off)?;
+    Ok(Some(FillError::Curved(CurvedFillWhy::SpringLeaves {
+        face,
+        clear,
+    })))
+}
+
+/// The largest scale at or above `least` at which `off` is false, `off(1)` known true
+/// ([`springs_refusal`]); `None` where it is true at the first thousandth at or above `least`.
+fn largest_clear_scale(
+    least: f64,
+    longest: f64,
+    tol: f64,
+    mut off: impl FnMut(f64) -> Result<bool, FillError>,
+) -> Result<Option<f64>, FillError> {
+    let at = |i: u32| f64::from(i) / 1000.0;
+    let Some(lo) = (1..1000).find(|&i| at(i) >= least) else {
+        return Ok(None);
+    };
+    if off(at(lo))? {
+        return Ok(None);
+    }
+    let (mut clear, mut out) = (lo, 1000);
+    while out - clear > 1 {
+        let mid = u32::midpoint(clear, out);
+        if off(at(mid))? {
+            out = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    let (mut clear, mut out) = (at(clear), at(out));
+    for _ in 0..REFINE {
+        if (out - clear) * longest <= tol {
+            break;
+        }
+        let mid = 0.5 * (clear + out);
+        if off(mid)? {
+            out = mid;
+        } else {
+            clear = mid;
+        }
+    }
+    Ok(Some(clear))
 }
 
 /// The corners of Gⁿ rounds the pin builds no Setback at (`classify_setback`; PF1005), from

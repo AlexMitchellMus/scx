@@ -387,12 +387,16 @@ fn a_torus_closes_on_its_seams_with_the_new_tube() {
     assert!(rel(volume_of(&out.done.body), 2.0 * PI * PI * 10.0 * 16.0) < 1e-9);
 }
 
-/// A NURBS face has no edge image here: it is refused by name, whatever its distance.
+/// A NURBS face's offset is the procedural route (row PF1107, the pin's
+/// `offset_surface_rail`): each edge is the certified cubic fit of its image, its pcurve the
+/// source's. A piece of a radius-5 cylinder as a NURBS face, moved out by 1 and in by 1, is
+/// the same piece of radius 6 or 4: every edge point at that distance from the axis (within
+/// the aim), the area the source's scaled by `r / 5`, and the sheet checks clean.
 #[test]
-fn a_defined_offset_is_refused_by_name() {
+fn a_defined_offset_fits_its_edges() {
     let c = Cylinder::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap();
     let n = c
-        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 2.5 * PI, 10.0).unwrap())
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 0.5 * PI, 10.0).unwrap())
         .unwrap();
     let s = Surface::Nurbs(Arc::new(n));
     let dom = match &s {
@@ -405,15 +409,38 @@ fn a_defined_offset_is_refused_by_name() {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    let e = run(&made.body, &[(made.faces, 1.0)]).unwrap_err();
-    assert!(matches!(
-        e,
-        OffsetSheetsError::NeedsEdgeCurves {
-            route: Route::Defined,
-            ..
+    let source = area_of(&made.body);
+    for (d, r) in [(1.0, 6.0), (-1.0, 4.0)] {
+        let out = run(&made.body, &[(made.faces, d)]).unwrap();
+        assert!(!out.closed);
+        assert_eq!(out.faces[0].offset.offset.route, Route::Defined);
+        let body = &out.done.body;
+        let mut fitted = 0;
+        for e in body.edges() {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if matches!(curve, Curve::Nurbs(_)) {
+                fitted += 1;
+            }
+            for k in 0..=8 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0;
+                let p = curve.point(t);
+                let rho = scx_num::fmath::hypot(p.x, p.y);
+                assert!((rho - r).abs() < 2.0 * AIM, "offset {d}: {rho} at {t}");
+            }
         }
-    ));
-    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
+        assert_eq!(fitted, 4, "offset {d}");
+        let a = area_of(body);
+        assert!(rel(a, source * r / 5.0) < 1e-6, "offset {d}: {a}");
+        let found = scx_check::check(
+            body,
+            &mut PlainCx::new().cx(&Document::default()),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert!(found.list.is_empty(), "offset {d}: {:?}", found.list);
+    }
 }
 
 // ------------------------------------------------------- certified_offset_net

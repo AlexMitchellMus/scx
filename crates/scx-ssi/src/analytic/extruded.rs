@@ -28,6 +28,9 @@
 //! | `certify_in_plane`, `generator_in_plane` (control net within the working precision) | [`in_plane`]'s bound (control data within the tolerance), certified |
 //! | `net_points` (the split's rounding of the control net) | not needed: the bound reads the stored control points of the spans that meet the range, not a split |
 //! | the region `R = I cut to D` (monotone sweep, slab), its boundary curves, `close_ring`, `merged_corner`, vertex merges | the pieces cut to the plane's extent: the boolean takes a coincident region's boundary from its lying edges (`scx_boolean` stage 4), not from the intersection |
+//! | `flat_stretches_shorter_than` (a monotone range's stretch along the sweep bounded by its two copies while shorter than the sweep) | [`flat_runs`]: a run of pieces along the sweep (no area) between pieces with area, shorter than the sweep, is on their edges and left out; longer, or at a range end, [`Closed::General`] (Open at an end, where the pin answers with the end's directrix) |
+//! | `bisect`, `roots`, `chord` (the monotone sweep's breaks where `mu` passes a corner of the domain or a copy crosses a side; the line `uv + v E` cut to the domain) | not needed: each piece's parallelogram is clipped to the plane's extent exactly, so no break is searched |
+//! | `plane_deviation`, `Plane::curve_deviation`, `curve_source_deviation` (the output curves' distance to the plane and to the extrusion, on their control nets) | the bound is the construction's: [`in_plane`]'s on the generator's control data, a directrix's `near` its height, drift and offset (`parallel`), [`carried`]'s `near` the ruled net's offset |
 //! | ranges of the generator in the plane, `past_end`, `extended_ranges`, the point solutions beside them | Open: an extrusion only partly in the plane meets it along curves (the directrices where it leaves) as well as over a region, which [`Intersection`] cannot hold together; such a pair stays [`Closed::General`] |
 //!
 //! A plane across the sweep (PF543; research 88, `PF543` as built): the pin's
@@ -123,9 +126,11 @@ pub(super) fn in_plane(
 /// cut to the plane's extent `pe` (module docs): `[a, b]` cut at `cuts` and halved until the
 /// plane uv at a quarter, the middle and three quarters lies within half of `tol` of the chord,
 /// each piece's parallelogram clipped to `pe` and carried back to the surface's uv by
-/// `to_uv(u, v)` (clamped to its extent there). Pieces that only touch `pe` (within `tol`)
-/// when none crosses it; empty when none meets it. `None` past [`MAX_PIECES`] or a piece
-/// with no area.
+/// `to_uv(u, v)` (clamped to its extent there). A piece's parallelogram may turn either way
+/// in the plane's uv (the generator running back across the sweep, a fold): its pieces
+/// overlap there, each kept. Pieces that only touch `pe` (within `tol`) when none crosses
+/// it; empty when none meets it. `None` past [`MAX_PIECES`] or for a flat stretch
+/// [`flat_runs`] refuses.
 fn region(
     base: &dyn Fn(f64) -> Point2,
     cuts: &[f64],
@@ -143,21 +148,30 @@ fn region(
             (base(m) - chord).length() <= 0.5 * tol
         })
     })?;
+    let e3 = ev * (v1 - v0);
+    let mut flat = Vec::with_capacity(pieces.len());
+    for &[a, b] in &pieces {
+        let e1 = base(b) - base(a);
+        let det = e1.x * e3.y - e1.y * e3.x;
+        if !det.is_finite() {
+            return None;
+        }
+        flat.push(det == 0.0);
+    }
+    if !flat_runs(&pieces, &flat, base, e3) {
+        return None;
+    }
     let mut out = Vec::new();
     for slack in [0.0, tol] {
-        for &[a, b] in &pieces {
+        for (&[a, b], _) in pieces.iter().zip(&flat).filter(|(_, f)| !**f) {
             let q0 = base(a) + ev * v0;
             let e1 = base(b) - base(a);
-            let e3 = ev * (v1 - v0);
             let det = e1.x * e3.y - e1.y * e3.x;
-            if det == 0.0 || !det.is_finite() {
-                return None;
-            }
             let quad = [q0, q0 + e1, q0 + e1 + e3, q0 + e3];
             let clipped = clip(&quad, pe, slack);
             let area = polygon_area(&clipped);
             let keep = if slack == 0.0 {
-                clipped.len() >= 3 && area > 0.0
+                clipped.len() >= 3 && area != 0.0
             } else {
                 clipped.len() >= 2
             };
@@ -181,6 +195,53 @@ fn region(
         }
     }
     Some(out)
+}
+
+/// Whether each maximal run of flat pieces (`flat[i]`: the piece runs along the sweep `e3`,
+/// its parallelogram of no area) lies between pieces with area and spans, along the sweep,
+/// less than the sweep's length `|e3|` (the pin's `flat_stretches_shorter_than`). The run's
+/// image is then on the edges its neighbours share with it, the copies of its ends swept
+/// over the extent, which overlap or meet along it: the region is the other pieces'. A run
+/// as long as the sweep would leave a gap between those edges that the surfaces share only
+/// along a line, and a run at an end of the range a line past its neighbour's edge, which
+/// pieces with area cannot hold (the general method answers; Open at a range end, where the
+/// pin answers with the end's directrix).
+fn flat_runs(pieces: &[[f64; 2]], flat: &[bool], base: &dyn Fn(f64) -> Point2, e3: Vec2) -> bool {
+    let sweep = e3.length();
+    if !(sweep > 0.0 && sweep.is_finite()) {
+        return false;
+    }
+    let along = e3 * (1.0 / sweep);
+    let n = flat.len();
+    let mut at = 0;
+    for run in pieces
+        .iter()
+        .zip(flat)
+        .collect::<Vec<_>>()
+        .chunk_by(|x, y| x.1 == y.1)
+    {
+        let (start, end) = (at, at + run.len());
+        at = end;
+        if !run.first().is_some_and(|(_, f)| **f) {
+            continue;
+        }
+        if start == 0 || end == n {
+            return false;
+        }
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &(&[a, b], _) in run {
+            for u in [a, b] {
+                let d = base(u).to_vec().dot(along);
+                lo = lo.min(d);
+                hi = hi.max(d);
+            }
+        }
+        let short = hi - lo < sweep * (1.0 - REL_SLACK);
+        if !short {
+            return false;
+        }
+    }
+    true
 }
 
 /// The section of the extrusion `e` over `se` by `plane` over `pe` where the sweep crosses
@@ -427,7 +488,10 @@ fn carried(
             curve: Curve::Nurbs(Arc::new(curve)),
             span,
             contact: Contact::Transversal,
-            near: Length::ZERO,
+            // The curve is on the swept generator (to `P`'s rounding, as every closed
+            // form's), the surface asked within `off` of that sweep: the pin's
+            // `curve_source_deviation`, zero for an extrusion's own sweep.
+            near: Length::from_mm(sweep.off),
         }],
         Vec::new(),
     ))

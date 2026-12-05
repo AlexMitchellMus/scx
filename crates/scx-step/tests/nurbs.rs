@@ -165,6 +165,21 @@ fn same_nets(body: &Brep, w: &Written, b: &Built) -> (usize, usize) {
         };
         let Curve::Nurbs(want) = curve else { continue };
         let got = body_curve(&b.body, edge_of[&entity]);
+        // A rational spline that is exactly a circle is read as its circle (the pin's
+        // `circle_edge`, PF1123): every point of the written spline lies on it.
+        if let Curve::Circle(c) = &got {
+            let (f, r) = (c.frame(), c.radius().mm());
+            let d = want.domain();
+            for k in 0..=32 {
+                let p = curve.point(d.min() + d.length() * f64::from(k) / 32.0);
+                let w = p - f.origin();
+                let h = w.dot(f.z().as_vec());
+                let off = scx_num::fmath::hypot((w - f.z().as_vec() * h).length() - r, h);
+                assert!(off <= 1e-9 * r, "#{entity}: {off} off its circle");
+            }
+            curves += 1;
+            continue;
+        }
         let Curve::Nurbs(got) = got else {
             panic!("edge #{entity}: {got:?}")
         };

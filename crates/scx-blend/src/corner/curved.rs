@@ -110,6 +110,9 @@ pub(crate) struct CurvedEnd {
     /// The unit tangents of the rails at the feet, away from the vertex, in the order of
     /// `set.faces`.
     pub rails: [Vec3; 2],
+    /// The edge's room (module docs): its certified length less the far end's claim and the
+    /// fit margin.
+    pub room: f64,
 }
 
 /// A corner beside curved faces at its setbacks ([`curved_setbacks`]).
@@ -683,6 +686,7 @@ pub(crate) fn curved_setbacks(
             centre: ring.at + centre,
             along,
             rails,
+            room,
         });
     }
     let faces = ring

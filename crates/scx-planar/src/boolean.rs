@@ -35,8 +35,10 @@ use scx_num::hash::FixedState;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
-use crate::profiles::{Origin, at, chords, exact_loop_on};
-use crate::{CrossError, Curve2 as Conic, Place, PlanarError, Region, Segment, Which, crossings};
+use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
+use crate::{
+    CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, crossings,
+};
 
 /// Both operands, in order.
 const BOTH: [Which; 2] = [Which::A, Which::B];
@@ -107,6 +109,38 @@ pub struct RegionPiece {
     /// `None` where the region is exact; [`CHORDED`] where an ellipse arc or a cubic of an
     /// operand was cut as chords and put back exact.
     pub basis: Option<Basis>,
+    /// Where each segment of the region came from: given by [`boolean_with_sources`],
+    /// `None` from the other entries.
+    pub sources: Option<Sources>,
+}
+
+/// An operand's segment that a segment of a [`boolean_with_sources`] answer lies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SegmentSource {
+    /// The operand.
+    pub operand: Which,
+    /// The index of the region in the operand.
+    pub region: usize,
+    /// The loop of the region.
+    pub in_loop: LoopId,
+    /// The index of the segment in the loop as it was given to [`Region::new`]: where that
+    /// turned the loop ([`Region::outer_reversed`], [`Region::holes_reversed`]), the slot
+    /// of the segment before it was turned.
+    pub segment: usize,
+    /// Whether the answer's segment is the whole of this one: every piece of this segment
+    /// between the arrangement's cuts lies on the answer's segment, and nothing else does.
+    pub whole: bool,
+}
+
+/// For each segment of a region's loops, the operand segments it lies on (more than one
+/// where segments of the operands coincide or one curve's segments were joined), least
+/// first, in the region's loop order: the outer loop's segments, then each hole's.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sources {
+    /// The outer loop's.
+    pub outer: Vec<Vec<SegmentSource>>,
+    /// Each hole's.
+    pub holes: Vec<Vec<Vec<SegmentSource>>>,
 }
 
 /// The basis of a result whose operands had an ellipse arc or a cubic ([`boolean_chorded`]).
@@ -138,7 +172,7 @@ pub fn boolean(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(a, b, op, res, budget, stop, false)
+    arrange_boolean(a, b, op, res, budget, stop, Ask::Exact)
 }
 
 /// [`boolean`] for operands that may have ellipse arcs and cubics.
@@ -164,7 +198,39 @@ pub fn boolean_chorded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    arrange_boolean(a, b, op, res, budget, stop, true)
+    arrange_boolean(a, b, op, res, budget, stop, Ask::Chorded)
+}
+
+/// [`boolean_chorded`] with the source of every answer segment ([`RegionPiece::sources`]):
+/// the segments of the operands it lies on, each marked whole where the answer's segment is
+/// all of it. The pin's `planar_regions_boolean_with_history`. The same arrangement runs;
+/// the sources are carried from each operand segment's pieces through the groups of
+/// coinciding pieces (both operands' united) to the traced loops, so the answer is the one
+/// [`boolean_chorded`] gives.
+///
+/// # Errors
+///
+/// As [`boolean_chorded`].
+pub fn boolean_with_sources(
+    a: &[&Region],
+    b: &[&Region],
+    op: RegionOp,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    arrange_boolean(a, b, op, res, budget, stop, Ask::Sources)
+}
+
+/// What an entry asks of [`arrange_boolean`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// Lines and arcs only.
+    Exact,
+    /// Ellipse arcs and cubics as chords.
+    Chorded,
+    /// As `Chorded`, and the answer's sources.
+    Sources,
 }
 
 fn arrange_boolean(
@@ -174,8 +240,10 @@ fn arrange_boolean(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-    chord: bool,
+    ask: Ask,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    let chord = ask != Ask::Exact;
+    let tracked = ask == Ask::Sources;
     let general = a.iter().chain(b).any(|r| {
         core::iter::once(r.outer())
             .chain(r.holes())
@@ -185,11 +253,17 @@ fn arrange_boolean(
         return Err(RegionBooleanError::GeneralCurve);
     }
     let mut origins: Vec<Origin> = Vec::new();
+    // For each segment of the chorded operands, the operand segment it was cut from, in
+    // the order `atoms` reads them.
+    let mut cut_from: Vec<u32> = Vec::new();
     let chorded: Option<[Vec<Region>; 2]> = if general {
         let mut piece = 0;
+        let mut source = 0;
         let mut one = |rs: &[&Region]| -> Result<Vec<Region>, RegionBooleanError> {
             rs.iter()
-                .map(|r| chorded_region(r, res, &mut piece, &mut origins))
+                .map(|r| {
+                    chorded_region(r, res, &mut piece, &mut origins, &mut source, &mut cut_from)
+                })
                 .collect()
         };
         let (ca, cb) = (one(a)?, one(b)?);
@@ -207,40 +281,147 @@ fn arrange_boolean(
             b: b.to_vec(),
         },
     };
-    let atoms = atoms(&sides);
+    let atoms = atoms(&sides, chorded.is_some().then_some(cut_from.as_slice()));
     let cuts = cut(&atoms, res, Touches::Crossings, &|_, _| None, budget, stop)?;
-    let arrangement = arrange(&atoms, &cuts, &sides, res)?;
+    // Each operand segment, in the order the atoms are numbered by.
+    let table: Vec<SegmentSource> = if tracked {
+        source_table(a, b)
+    } else {
+        Vec::new()
+    };
+    let arrangement = arrange(&atoms, &cuts, &sides, res, table.len())?;
     let kept = select(&arrangement, op);
     let loops = trace(&kept, Touches::Crossings, &|_, _| None)?;
-    Ok(
-        // A pinch here is a meet within the resolution the crossings found: undecided, as
-        // before profiles learnt touches.
-        regions(
-            &loops,
-            &single_exits(&kept),
-            Unplaced::Refuse,
-            Touches::Crossings,
-            res,
-            &|segs, _| {
-                if origins.is_empty() {
-                    segs.to_vec()
-                } else {
-                    exact_loop_on(segs, &origins, res.zone().mm())
+    // A pinch here is a meet within the resolution the crossings found: undecided, as
+    // before profiles learnt touches.
+    let built = regions(
+        &loops,
+        &single_exits(&kept),
+        Unplaced::Refuse,
+        Touches::Crossings,
+        res,
+        &|segs, _| {
+            if origins.is_empty() {
+                Restored {
+                    segs: segs.to_vec(),
+                    from: None,
                 }
-            },
-        )
-        .map_err(|e| match e {
-            RegionBooleanError::Pinched => RegionBooleanError::Undecided,
-            other => other,
-        })?
+            } else {
+                exact_loop_on(segs, &origins, res.zone().mm())
+            }
+        },
+    )
+    .map_err(|e| match e {
+        RegionBooleanError::Pinched => RegionBooleanError::Undecided,
+        other => other,
+    })?;
+    let named = |loop_: &[Prov]| -> Vec<Vec<SegmentSource>> {
+        loop_
+            .iter()
+            .map(|p| p.named(&table, &arrangement.pieces_of))
+            .collect()
+    };
+    Ok(built
         .into_iter()
         .map(|b| RegionPiece {
+            sources: tracked.then(|| {
+                let mut loops = b.provs.iter();
+                Sources {
+                    outer: loops.next().map_or_else(Vec::new, |l| named(l)),
+                    holes: loops.map(|l| named(l)).collect(),
+                }
+            }),
             region: b.region,
             left: [b.faces.a, b.faces.b],
             basis: general.then_some(CHORDED),
         })
-        .collect(),
-    )
+        .collect())
+}
+
+/// Every segment of the operands as a [`SegmentSource`] (marked whole), in the order
+/// [`atoms`] numbers them: `a`'s regions then `b`'s, each region's outer loop then its
+/// holes, each loop's segments in order. A loop [`Region::new`] turned names its segments
+/// by their slots as given.
+fn source_table(a: &[&Region], b: &[&Region]) -> Vec<SegmentSource> {
+    let mut out = Vec::new();
+    for (operand, rs) in [(Which::A, a), (Which::B, b)] {
+        for (region, r) in rs.iter().enumerate() {
+            let loops = core::iter::once((LoopId::Outer, r.outer(), r.outer_reversed())).chain(
+                r.holes().iter().enumerate().map(|(h, l)| {
+                    let turned = r.holes_reversed().get(h).copied().unwrap_or(false);
+                    (LoopId::Hole(h), l, turned)
+                }),
+            );
+            for (in_loop, l, turned) in loops {
+                let n = l.segments().len();
+                out.extend((0..n).map(|k| SegmentSource {
+                    operand,
+                    region,
+                    in_loop,
+                    segment: if turned { n - 1 - k } else { k },
+                    whole: true,
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// The pieces of a run of kept pieces that lie on each operand segment.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Prov {
+    /// How many kept pieces the run has.
+    len: usize,
+    /// For each operand segment (by number) with a piece in the run, how many.
+    counts: BTreeMap<u32, usize>,
+    /// Whether the run's segment is one of several parts it was cut into.
+    part: bool,
+}
+
+impl Prov {
+    fn of(run: &[&Kept]) -> Self {
+        let mut p = Self::default();
+        for k in run {
+            p.len += 1;
+            for &s in &k.srcs {
+                *p.counts.entry(s).or_default() += 1;
+            }
+        }
+        p
+    }
+
+    /// The traced segments `m` names of `provs`, as one.
+    fn made(provs: &[Self], m: Made) -> Self {
+        let mut p = Self {
+            part: m.part,
+            ..Self::default()
+        };
+        let n = provs.len().max(1);
+        for j in 0..m.count {
+            if let Some(q) = provs.get((m.first + j) % n) {
+                p.len += q.len;
+                p.part |= q.part;
+                for (&s, &c) in &q.counts {
+                    *p.counts.entry(s).or_default() += c;
+                }
+            }
+        }
+        p
+    }
+
+    /// The operand segments, whole where every piece of the run lies on the segment and
+    /// every piece of the segment is in the run.
+    fn named(&self, table: &[SegmentSource], pieces_of: &[usize]) -> Vec<SegmentSource> {
+        self.counts
+            .iter()
+            .filter_map(|(&s, &c)| {
+                let i = s as usize;
+                let mut src = *table.get(i)?;
+                src.whole = !self.part && c == self.len && pieces_of.get(i) == Some(&c);
+                Some(src)
+            })
+            .collect()
+    }
 }
 
 /// `r` with each ellipse arc and cubic drawn as chords, each chord recorded in `origins`
@@ -250,10 +431,13 @@ fn chorded_region(
     res: Resolution,
     piece: &mut usize,
     origins: &mut Vec<Origin>,
+    source: &mut u32,
+    cut_from: &mut Vec<u32>,
 ) -> Result<Region, RegionBooleanError> {
     let mut flat = |segs: &[Segment]| -> Vec<Segment> {
         let mut out = Vec::with_capacity(segs.len());
         for seg in segs {
+            let before = out.len();
             if seg.is_general() {
                 let n = chords(seg);
                 let mut from = seg.start();
@@ -273,6 +457,8 @@ fn chorded_region(
             } else {
                 out.push(*seg);
             }
+            cut_from.extend((before..out.len()).map(|_| *source));
+            *source += 1;
         }
         out
     };
@@ -309,7 +495,7 @@ impl Atom {
     #[must_use]
     pub fn split(seg: Segment, which: Which, index: usize) -> Vec<Self> {
         let mut out = Vec::new();
-        split(seg, which, index, &mut out);
+        split(seg, which, index, 0, &mut out);
         out
     }
 
@@ -483,6 +669,8 @@ impl Bbox {
 pub struct Atom {
     side: Which,
     face: usize,
+    /// The number of the operand segment it is a piece of ([`source_table`]'s order).
+    src: u32,
     geo: Geo,
     a: Point2,
     b: Point2,
@@ -509,14 +697,20 @@ fn on(c: Point2, r: f64, ang: f64) -> Point2 {
     Point2::new(c.x + r * fmath::cos(ang), c.y + r * fmath::sin(ang))
 }
 
-pub(crate) fn atoms(sides: &Pair<Vec<&Region>>) -> Vec<Atom> {
+/// The atoms of every segment of both sides, each numbered by its segment: in reading
+/// order, or by `cut_from` (for each segment read, the operand segment it was cut from).
+pub(crate) fn atoms(sides: &Pair<Vec<&Region>>, cut_from: Option<&[u32]>) -> Vec<Atom> {
     let mut out = Vec::new();
+    let mut read: u32 = 0;
     for side in BOTH {
         for (face, p) in sides.get(side).iter().enumerate() {
             let loops = core::iter::once(p.outer()).chain(p.holes());
             for l in loops {
                 for s in l.segments() {
-                    split(*s, side, face, &mut out);
+                    let src =
+                        cut_from.map_or(read, |c| c.get(read as usize).copied().unwrap_or(read));
+                    split(*s, side, face, src, &mut out);
+                    read += 1;
                 }
             }
         }
@@ -524,7 +718,7 @@ pub(crate) fn atoms(sides: &Pair<Vec<&Region>>) -> Vec<Atom> {
     out
 }
 
-fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
+fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) {
     let piece = |geo: Geo, a: Point2, b: Point2, sweep: f64| {
         let (conic, bbox) = match geo {
             Geo::Line => (Conic::Line { start: a, end: b }, Bbox::of(&[a, b])),
@@ -548,6 +742,7 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
         Atom {
             side,
             face,
+            src,
             geo,
             a,
             b,
@@ -1115,6 +1310,8 @@ pub(crate) struct Sub {
     pub(crate) geo: Geo,
     pub(crate) side: Which,
     pub(crate) face: usize,
+    /// The operand segment its atom is a piece of.
+    pub(crate) src: u32,
     pub(crate) from: Vtx,
     pub(crate) to: Vtx,
 }
@@ -1133,10 +1330,15 @@ struct Group {
     /// Per operand: the faces on the left and on the right of `from -> to`.
     left: Pair<Vec<usize>>,
     right: Pair<Vec<usize>>,
+    /// The operand segments of its pieces, where sources are asked for.
+    srcs: Vec<u32>,
 }
 
 struct Arrangement {
     groups: Vec<Group>,
+    /// For each operand segment, how many pieces it was cut into, where sources are asked
+    /// for (empty otherwise).
+    pieces_of: Vec<usize>,
 }
 
 /// The place along an atom of a point on it, increasing along the atom.
@@ -1203,6 +1405,7 @@ pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
                     geo: a.geo,
                     side: a.side,
                     face: a.face,
+                    src: a.src,
                     from,
                     to,
                 });
@@ -1226,11 +1429,14 @@ pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
     by_ends.into_values().flatten().collect()
 }
 
+/// The arrangement of the atoms' pieces; with `sources` operand segments (none: not asked),
+/// each group's segments and each segment's piece count.
 fn arrange(
     atoms: &[Atom],
     cuts: &Cuts,
     sides: &Pair<Vec<&Region>>,
     res: Resolution,
+    sources: usize,
 ) -> Result<Arrangement, RegionBooleanError> {
     let zone = res.zone().mm();
     // Each region's box, from its atoms': a point outside it is outside the region.
@@ -1245,6 +1451,7 @@ fn arrange(
     }
     let groups_of = pieces(atoms, cuts, zone);
     let mut groups = Vec::new();
+    let mut pieces_of = vec![0; sources];
     for members in groups_of {
         let Some(rep) = members.first().copied() else {
             continue;
@@ -1255,7 +1462,18 @@ fn arrange(
             geo: rep.geo,
             left: Pair::default(),
             right: Pair::default(),
+            srcs: Vec::new(),
         };
+        if sources > 0 {
+            for sub in &members {
+                if let Some(n) = pieces_of.get_mut(sub.src as usize) {
+                    *n += 1;
+                }
+                if !g.srcs.contains(&sub.src) {
+                    g.srcs.push(sub.src);
+                }
+            }
+        }
         for sub in &members {
             let faces = if sub.from.id == g.from.id {
                 g.left.get_mut(sub.side)
@@ -1298,7 +1516,7 @@ fn arrange(
         }
         groups.push(g);
     }
-    Ok(Arrangement { groups })
+    Ok(Arrangement { groups, pieces_of })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1312,6 +1530,8 @@ pub(crate) struct Kept {
     pub(crate) geo: Geo,
     /// The faces of each operand on its left.
     pub(crate) faces: Pair<Vec<usize>>,
+    /// The operand segments it lies on, where sources are asked for.
+    pub(crate) srcs: Vec<u32>,
 }
 
 fn keeps(op: RegionOp, a: bool, b: bool) -> bool {
@@ -1340,6 +1560,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
                 to: g.to,
                 geo: geo(false),
                 faces: g.left.clone(),
+                srcs: g.srcs.clone(),
             }
         } else {
             Kept {
@@ -1347,6 +1568,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
                 to: g.from,
                 geo: geo(true),
                 faces: g.right.clone(),
+                srcs: g.srcs.clone(),
             }
         });
     }
@@ -1371,7 +1593,7 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
 pub(crate) type HeadingAt<'a> = dyn Fn(&Kept, bool) -> Option<(f64, f64)> + 'a;
 
 /// A loop's segments with their exact curves restored.
-pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize]) -> Vec<Segment> + 'a;
+pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize]) -> Restored + 'a;
 
 /// The traced loops: each a list of kept pieces, in order. `exact` gives a piece's heading
 /// at its start or end (as [`heading`]) where its own geometry does not stand for the curve
@@ -1454,6 +1676,9 @@ pub(crate) struct Built {
     /// The faces on the left of the outer loop, and of each hole (in the region's order).
     pub(crate) outer_faces: Pair<Vec<usize>>,
     pub(crate) hole_faces: Vec<Pair<Vec<usize>>>,
+    /// For each loop of `region` (the outer first) and each of its segments, the run of
+    /// kept pieces it was made from, where the pieces carry sources (empty otherwise).
+    pub(crate) provs: Vec<Vec<Prov>>,
 }
 
 fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
@@ -1553,6 +1778,8 @@ pub(crate) struct Ring {
     pub(crate) segs: Vec<Segment>,
     pub(crate) faces: Pair<Vec<usize>>,
     pub(crate) area: f64,
+    /// For each segment, its run of kept pieces, where they carry sources (empty otherwise).
+    pub(crate) provs: Vec<Prov>,
 }
 
 pub(crate) fn ring(
@@ -1582,6 +1809,7 @@ pub(crate) fn ring(
     for k in lp {
         merge_faces(&mut faces, &k.faces);
     }
+    let tracked = lp.iter().any(|k| !k.srcs.is_empty());
     // One curve all the way round: a whole circle. With decided touches (profiles), also one
     // broken only where it meets another curve at one point; the region boolean keeps such a
     // loop as before (a degenerate arc, so undecided).
@@ -1596,7 +1824,17 @@ pub(crate) fn ring(
         let sense = if ccw { Sense::Forward } else { Sense::Reversed };
         let segs = vec![Segment::circle(c, r, sense)];
         let area = loop_area(&segs);
-        return Ok(Ring { segs, faces, area });
+        let provs = if tracked {
+            vec![Prov::of(lp)]
+        } else {
+            Vec::new()
+        };
+        return Ok(Ring {
+            segs,
+            faces,
+            area,
+            provs,
+        });
     };
     let mut runs: Vec<Vec<&Kept>> = Vec::new();
     for (k, &j) in lp.iter().zip(&joined).cycle().skip(first).take(n) {
@@ -1606,6 +1844,7 @@ pub(crate) fn ring(
         }
     }
     let mut segs = Vec::with_capacity(runs.len());
+    let mut provs = Vec::new();
     for run in &runs {
         let (Some(head), Some(tail)) = (run.first(), run.last()) else {
             return Err(defect());
@@ -1613,27 +1852,52 @@ pub(crate) fn ring(
         if touches == Touches::Decided && head.from.id == tail.to.id && run.len() > 1 {
             // A whole circle passed through once at a touch (a pinched loop): two arcs, so
             // that no segment closes on itself.
-            let mid = run.get(run.len() / 2).ok_or_else(defect)?;
+            let half = run.len() / 2;
+            let mid = run.get(half).ok_or_else(defect)?;
             segs.push(segment_of(head.geo, head.from.at, mid.from.at));
             segs.push(segment_of(head.geo, mid.from.at, tail.to.at));
+            if tracked {
+                let (x, y) = run.split_at(half);
+                provs.extend([Prov::of(x), Prov::of(y)]);
+            }
         } else {
             segs.push(segment_of(head.geo, head.from.at, tail.to.at));
+            if tracked {
+                provs.push(Prov::of(run));
+            }
         }
     }
     let area = loop_area(&segs);
-    Ok(Ring { segs, faces, area })
+    Ok(Ring {
+        segs,
+        faces,
+        area,
+        provs,
+    })
+}
+
+/// The runs of `ring` that the restored segments were made from; empty where the ring
+/// carries none.
+fn restored_provs(ring: &Ring, restored: &Restored) -> Vec<Prov> {
+    if ring.provs.is_empty() {
+        return Vec::new();
+    }
+    match &restored.from {
+        Some(from) => from.iter().map(|&m| Prov::made(&ring.provs, m)).collect(),
+        None => ring.provs.clone(),
+    }
 }
 
 /// An outer loop, alone as a region, with the holes placed in it.
 struct Placed<'a> {
     ring: &'a Ring,
-    /// The ring with its exact curves put back.
-    segs: Vec<Segment>,
+    /// The ring with its exact curves put back, and what they were made from.
+    restored: Restored,
     alone: Region,
     /// Whether `alone` is of `segs`, so a ring with no hole placed in it is built already.
     alone_exact: bool,
     /// The holes placed, each with its exact curves.
-    holes: Vec<(&'a Ring, Vec<Segment>)>,
+    holes: Vec<(&'a Ring, Restored)>,
 }
 
 /// What becomes of a clockwise loop that lies in no counter-clockwise one.
@@ -1691,7 +1955,8 @@ pub(crate) fn regions(
     let mut placed = outers
         .into_iter()
         .map(|ring| {
-            let segs = exact(&ring.segs, &ring.faces.a);
+            let restored = exact(&ring.segs, &ring.faces.a);
+            let segs = &restored.segs;
             // With no hole to place, the exact ring is built once, here. With holes, the flat
             // ring places them as it always did (the exact one is built at the end), and the
             // exact one stands in where the flat one is undecided (a sampled touch).
@@ -1700,16 +1965,16 @@ pub(crate) fn regions(
                     .map(|alone| (alone, true))
                     .map_err(pinched_or_undecided)
             };
-            let built = if has_holes && segs != ring.segs {
+            let built = if has_holes && *segs != ring.segs {
                 Region::new(ring.segs.clone(), Vec::new(), res)
                     .map(|alone| (alone, false))
-                    .or_else(|_| exact_alone(&segs))
+                    .or_else(|_| exact_alone(segs))
             } else {
-                exact_alone(&segs)
+                exact_alone(segs)
             };
             built.map(|(alone, alone_exact)| Placed {
                 ring,
-                segs,
+                restored,
                 alone,
                 alone_exact,
                 holes: Vec::new(),
@@ -1743,22 +2008,39 @@ pub(crate) fn regions(
             merge_faces(&mut faces, &h.faces);
         }
         let hole_faces = pl.holes.iter().map(|(h, _)| h.faces.clone()).collect();
+        // The runs each loop's segments were made from, in the loops' order as traced.
+        let mut provs: Vec<Vec<Prov>> = if pl.ring.provs.is_empty() {
+            Vec::new()
+        } else {
+            core::iter::once(restored_provs(pl.ring, &pl.restored))
+                .chain(pl.holes.iter().map(|(h, r)| restored_provs(h, r)))
+                .collect()
+        };
         // With no hole placed, the exact ring alone is the region, already checked.
         let region = if pl.holes.is_empty() && pl.alone_exact {
             pl.alone
         } else {
             Region::new(
-                pl.segs,
-                pl.holes.into_iter().map(|(_, segs)| segs).collect(),
+                pl.restored.segs,
+                pl.holes.into_iter().map(|(_, r)| r.segs).collect(),
                 res,
             )
             .map_err(pinched_or_undecided)?
         };
+        // Turned with the loops [`Region::new`] turned.
+        let turned = core::iter::once(region.outer_reversed())
+            .chain(region.holes_reversed().iter().copied());
+        for (p, reversed) in provs.iter_mut().zip(turned) {
+            if reversed {
+                p.reverse();
+            }
+        }
         out.push(Built {
             region,
             faces,
             outer_faces: pl.ring.faces.clone(),
             hole_faces,
+            provs,
         });
     }
     Ok(out)
@@ -1791,7 +2073,7 @@ pub(crate) fn directed_regions(
         .collect();
     let cuts = cut(&atoms, res, Touches::Decided, &|_, _| None, budget, stop)?;
     // No operand region to test a point against: every piece is a member of its own group.
-    let arrangement = arrange(&atoms, &cuts, &Pair::<Vec<&Region>>::default(), res)?;
+    let arrangement = arrange(&atoms, &cuts, &Pair::<Vec<&Region>>::default(), res, 0)?;
     let kept = select(&arrangement, RegionOp::Union);
     let loops = trace(&kept, Touches::Decided, &|_, _| None)?;
     let built = regions(
@@ -1800,7 +2082,10 @@ pub(crate) fn directed_regions(
         Unplaced::Refuse,
         Touches::Decided,
         res,
-        &|segs, _| segs.to_vec(),
+        &|segs, _| Restored {
+            segs: segs.to_vec(),
+            from: None,
+        },
     )?;
     let mids: Vec<(Point2, &[usize])> = kept
         .iter()
