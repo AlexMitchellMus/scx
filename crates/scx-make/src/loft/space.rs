@@ -70,17 +70,14 @@ use scx_nurbs_surface::fit::{Edge, grid_parameters};
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, ParamAxis};
 
-use crate::error::Defect;
 use scx_brep::op::Raise;
-use scx_brep::{Document, EdgeId, Entity, FaceId, FinishCause, OrientationCause};
-use scx_num::frame::{Frame, Sense};
+use scx_brep::{Document, Entity, FaceId};
 use scx_num::units::Length;
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::{Plane, Surface};
 
 use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cells, Grid, Points};
+use super::grid::{Cap, Cells, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds, unproved};
 use super::rails::{Anchor, MAX_RAILS, Parts, Railed, middle};
 use super::two_rails::{sheet, unit};
@@ -198,15 +195,6 @@ enum Shape {
     Closed(Option<[Cap; 2]>),
 }
 
-/// A plane cap on an end section: a point of the plane, its normal out of the solid, and a
-/// direction in it.
-#[derive(Debug, Clone, Copy)]
-struct Cap {
-    origin: Point3,
-    out: Vec3,
-    across: Vec3,
-}
-
 /// The walls of `done`'s skin closed round its sections, cut at the middle of its `u`, with
 /// the plane `caps` on its first and last rows if given (a solid, as the closed planar
 /// loft's [`Plan::body`](super::build::Plan::body)), and a [`Raise`] per wall to the worst
@@ -238,31 +226,13 @@ fn tube(
     }
     .write(&mut asm)?;
     let ends = match caps {
-        Some([first, last]) => {
-            let plane = |c: Cap| {
-                Frame::new(c.origin, c.out, c.across)
-                    .map(|f| Surface::Plane(Plane::new(f)))
-                    .ok_or(MakeError::Defect(Defect::PlaneFrame))
-            };
-            let start: Vec<(EdgeId, Sense)> = rows[0]
-                .iter()
-                .rev()
-                .map(|&e| (e, Sense::Reversed))
-                .collect();
-            let end: Vec<(EdgeId, Sense)> = rows[1].iter().map(|&e| (e, Sense::Forward)).collect();
-            Some([
-                asm.face(plane(first)?, &[start])?,
-                asm.face(plane(last)?, &[end])?,
-            ])
-        }
+        Some([first, last]) => Some([
+            cap_face(&mut asm, first, false, &[&rows[0]])?,
+            cap_face(&mut asm, last, true, &[&rows[1]])?,
+        ]),
         None => None,
     };
-    let body = asm.finish().map_err(|e| match e {
-        MakeError::Defect(Defect::Finish(FinishCause::Orientation(OrientationCause::Inward {
-            ..
-        }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
-        e => e,
-    })?;
+    let body = finish_solid(asm)?;
     // A span's bound is the whole row's: every wall takes the worst.
     let worst = unproved(&done.spans, tolerance.length().mm())?
         .into_iter()
@@ -535,7 +505,7 @@ fn caps(sections: &[CurveSection], skin: &NurbsSurface<3>) -> Result<[Cap; 2], L
         Ok(Cap {
             origin,
             out: if at_end { ahead } else { -ahead },
-            across: point_at(&row, 0.0)? - centre,
+            x: point_at(&row, 0.0)? - centre,
         })
     };
     Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])

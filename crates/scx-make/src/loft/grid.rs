@@ -11,7 +11,9 @@
 
 use std::sync::Arc;
 
-use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{
+    Brep, EdgeId, EdgeUse, FaceId, FinishCause, LoopRecord, OrientationCause, UseGeom, VertexId,
+};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -59,6 +61,52 @@ pub(super) struct Cells {
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
     /// the first), column after column.
     pub(super) rows: [Vec<EdgeId>; 2],
+}
+
+/// A plane cap on a skin's first or last row: a point of its plane, its normal out of the
+/// solid, and the plane's `x` (a direction in it, not along the normal).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Cap {
+    pub(super) origin: Point3,
+    pub(super) out: Vec3,
+    pub(super) x: Vec3,
+}
+
+/// The plane face of `cap` on the first row (`last` false) or the last, bounded by `rings`:
+/// each one loop's row edges, column after column as [`Cells::rows`] gives them, the outer
+/// loop first. The first row's edges run against the cap's outward normal, so they are taken
+/// reversed and backwards; the last row's run with it. A hole, wound the other way round,
+/// bounds the cap from inside. The one cap writer of the lofts' solids (PF1202).
+pub(super) fn cap_face(
+    asm: &mut Assembly<'_>,
+    cap: Cap,
+    last: bool,
+    rings: &[&[EdgeId]],
+) -> Result<FaceId, MakeError> {
+    let frame =
+        Frame::new(cap.origin, cap.out, cap.x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let rings: Vec<Vec<(EdgeId, Sense)>> = rings
+        .iter()
+        .map(|edges| {
+            if last {
+                edges.iter().map(|&e| (e, Sense::Forward)).collect()
+            } else {
+                edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
+            }
+        })
+        .collect();
+    asm.face(Surface::Plane(Plane::new(frame)), &rings)
+}
+
+/// `asm` finished as a loft's solid: a body whose faces finish facing in is the loft turned
+/// inside out ([`LoftRefusal::InsideOut`]).
+pub(super) fn finish_solid(asm: Assembly<'_>) -> Result<Brep, MakeError> {
+    asm.finish().map_err(|e| match e {
+        MakeError::Defect(Defect::Finish(FinishCause::Orientation(OrientationCause::Inward {
+            ..
+        }))) => LoftError::Refused(LoftRefusal::InsideOut).into(),
+        e => e,
+    })
 }
 
 const fn bad() -> MakeError {
