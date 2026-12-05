@@ -173,3 +173,4 @@ mod two_end_faces;
 mod unequal_join_chain;
 mod unequal_turn;
 mod vertex_chamfer;
+mod zero_speed_spine;

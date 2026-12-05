@@ -9,9 +9,10 @@
 
 use core::f64::consts::PI;
 
+use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Turn;
 use scx_mass::{RelAccuracy, volume};
@@ -24,6 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -50,22 +52,10 @@ fn tip() -> (f64, f64) {
     (a, 10.0 - 3.0 / fmath::tan(a))
 }
 
-/// The block less the drill: the profile (0, tip) - (3, 10) - (3, 21) - (0, 21) turned
-/// about the vertical through (20, 20).
-fn drilled() -> Brep {
+/// The drill: the profile (0, tip) - (3, 10) - (3, 21) - (0, 21) turned about the vertical
+/// through (20, 20).
+fn drill() -> Brep {
     let d = Document::default();
-    let block = scx_make::block(
-        &Frame::new(
-            Point3::ORIGIN,
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-        .unwrap(),
-        [40.0, 40.0, 20.0].map(Length::from_mm),
-        &mut PlainCx::new().cx(&d),
-    )
-    .unwrap()
-    .body;
     let (_, zt) = tip();
     let pts = [[0.0, zt], [3.0, 10.0], [3.0, 21.0], [0.0, 21.0]];
     let profile: Vec<Segment> = (0..4)
@@ -82,10 +72,27 @@ fn drilled() -> Brep {
     )
     .unwrap();
     let region = Region::new(profile, vec![], d.resolution()).unwrap();
-    let drill = scx_make::revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&d))
+    scx_make::revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&d))
         .unwrap()
-        .body;
-    with_cx(|cx| boolean(&block, &drill, BooleanOp::Subtract, cx))
+        .body
+}
+
+/// The block less the drill.
+fn drilled() -> Brep {
+    let d = Document::default();
+    let block = scx_make::block(
+        &Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [40.0, 40.0, 20.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| boolean(&block, &drill(), BooleanOp::Subtract, cx))
         .unwrap()
         .body
 }
@@ -248,4 +255,152 @@ fn a_pointed_cone_shrunk_or_its_faces_moved_keeps_a_sharp_apex() {
             .faces()
             .all(|f| !matches!(f.surface(), Surface::Sphere(_)))
     );
+}
+
+// The caps on the shell's other routes (offset-exec3 slice 1). The pin's extended offset caps
+// every apex whatever else the offset does (`do_extended_offset`'s vertex caps run after its
+// collapsed-face mating), so a drilled tip takes its ball on the routes that leave a round or
+// a thin pin out of the cavity's source too.
+
+fn at(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn bx(o: [f64; 3], s: [f64; 3]) -> Brep {
+    let d = Document::default();
+    scx_make::block(&at(o), s.map(Length::from_mm), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body
+}
+
+fn cyl(f: &Frame, r: f64, h: f64) -> Brep {
+    let d = Document::default();
+    scx_make::cylinder(
+        f,
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, o, cx)).unwrap().body
+}
+
+/// `b` shelled 2 inward open at `open`, [`held`] to `want` about `tip`.
+fn capped_shell(b: &Brep, open: FaceId, want: f64, tip: Point3) {
+    let made = with_cx(|cx| shell(b, &[open], Length::from_mm(-2.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    held(&made, want, tip);
+}
+
+/// `made` held to `want`, with one ball of radius 2 about `tip` and the checker's `Solid`.
+fn held(made: &Brep, want: f64, tip: Point3) {
+    let v = vol(made);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+    let balls: Vec<(f64, Point3)> = made
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Sphere(s) => Some((s.radius().mm(), s.frame().origin())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(balls.len(), 1, "{balls:?}");
+    let (r, c) = balls[0];
+    assert!((r - 2.0).abs() <= 1e-12, "{r}");
+    assert!(c.distance(tip) <= 1e-9, "{c:?}");
+    let class = with_cx(|cx| scx_check::check(made, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}
+
+/// A drill of radius 3 about the vertical through `(x, y)` with the 118 degree tip, its
+/// cylinder's end at `edge` and its tip pointing up (drilled from below, out past z = 0).
+fn drill_up(x: f64, y: f64, edge: f64) -> Brep {
+    let d = Document::default();
+    let (a, _) = tip();
+    let apex = edge + 3.0 / fmath::tan(a);
+    let pts = [[0.0, apex], [0.0, -1.0], [3.0, -1.0], [3.0, edge]];
+    let profile: Vec<Segment> = (0..4)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let frame = Frame::new(
+        Point3::new(x, y, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let region = Region::new(profile, vec![], d.resolution()).unwrap();
+    scx_make::revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body
+}
+
+/// `offset_drop`'s boss (a block 40 x 30 x 10, a boss of radius 5 and height 10 at (20, 15),
+/// its top rim rounded by 1) drilled 3 deep from below at (8, 8), shelled closed: the wall
+/// passes the rim's round, which the cavity's source drops (`drop`). The cavity is the sharp
+/// boss's, a block 36 x 26 x 6 and a boss of radius 3 and height 10, less the hole grown by 2
+/// above the floor (the WR-531 hole turned over: its edge 1 above the floor, as 10 is 1 below
+/// 11). The pin builds the same (`do_extended_offset` caps the tip after mating the rim's
+/// neighbours across it).
+#[test]
+fn a_drilled_boss_whose_rim_round_the_wall_passes_caps_the_tip() {
+    let rim = op(
+        &bx([0.0; 3], [40.0, 30.0, 10.0]),
+        &cyl(&at([20.0, 15.0, 10.0]), 5.0, 10.0),
+        BooleanOp::Union,
+    );
+    let edges = rim
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()).z - 20.0).abs() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    };
+    let boss = with_cx(|cx| blend(&rim, &[ask], cx)).unwrap().done.body;
+    let b = op(&boss, &drill_up(8.0, 8.0, 3.0), BooleanOp::Subtract);
+    let (a, _) = tip();
+    let h = 3.0 / fmath::tan(a);
+    let body = 40.0 * 30.0 * 10.0 + PI * 25.0 * 10.0
+        - 2.0 * PI * (25.0 / 6.0 - PI)
+        - PI * 9.0 * 3.0
+        - PI * 9.0 * h / 3.0;
+    let cavity = 36.0 * 26.0 * 6.0 + PI * 9.0 * 10.0 - grown_hole(11.0);
+    let made = with_cx(|cx| shell(&b, &[], Length::from_mm(-2.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    held(&made, body - cavity, Point3::new(8.0, 8.0, 3.0 + h));
+}
+
+/// The drilled block with a pin of radius 1.5 and height 5 on its top at (8, 8), shelled
+/// open at x = 0: the pin is thinner than the wall and stays solid (`thin`), so the shell is
+/// the pin's WR-531 shell and the pin.
+#[test]
+fn a_drilled_block_with_a_thin_pin_caps_the_tip() {
+    let b = op(
+        &drilled(),
+        &cyl(&at([8.0, 8.0, 20.0]), 1.5, 5.0),
+        BooleanOp::Union,
+    );
+    let (_, zt) = tip();
+    let want = truth(false) + PI * 2.25 * 5.0;
+    capped_shell(&b, plane_at(&b, 0, 0.0), want, Point3::new(20.0, 20.0, zt));
 }

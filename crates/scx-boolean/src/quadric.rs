@@ -15,7 +15,8 @@
 //!   surface the type names;
 //! - **a sphere** is the whole surface: its seam meridian and two poles;
 //! - **a ring torus** is the whole surface: its outer equator and the meridian through the
-//!   frame's x axis, meeting at one vertex, as scx-make's torus. A horn torus is not taken.
+//!   frame's x axis, meeting at one vertex, as scx-make's torus. A horn torus is the
+//!   `iso_tool` module's (its exact image, the pole an iso-line inside the face).
 //!
 //! **The solid** ([`solid`]) is the same face with the solid it bounds behind it (the face
 //! is written with its normal outward, away from the axis or the centre): a sphere's ball, a

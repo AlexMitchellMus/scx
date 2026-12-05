@@ -95,6 +95,9 @@ pub struct Leave {
     pub(crate) onto: FaceId,
     pub(crate) vertex: Option<VertexId>,
     pub(crate) smooth: bool,
+    /// The proof owed where the crossing is found at samples, not certified (row `PF1144`'s
+    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` for a certified crossing.
+    pub(crate) owed: Option<scx_num::cert::Owed>,
 }
 
 impl Leave {
@@ -619,6 +622,7 @@ fn leave_fenced(
         onto: c.onto,
         vertex,
         smooth: fenced.contains(&k),
+        owed: None,
     })
 }
 
