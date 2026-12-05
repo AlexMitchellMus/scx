@@ -1803,11 +1803,32 @@ fn blend_turned(
                 cause: crate::TraceError::Folds { edge, .. },
                 ..
             })),
-        ) => Err(match corners_fit(body, asks, edge, cx) {
-            Ok(Some(refused)) => refused,
-            Ok(None) => e,
-            Err(stopped) => stopped,
-        }),
+        ) => {
+            let corners = body.edge(edge).map_or_else(Vec::new, |x| x.ends().to_vec());
+            Err(match corners_fit(body, asks, &corners, cx) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
+        // the same where the corner's mitre is not resolved, or a rail leaves its face before
+        // the corner (row `PF1144`: with the rails past a fitted edge's open end on the centre
+        // curve, the box cut by a torus at 0.0959 and 0.1): at the mitre's vertex, else at
+        // every vertex two asked rounds share
+        Err(e @ InsertError::Mitre { vertex, .. }) => {
+            Err(match corners_fit(body, asks, &[vertex], cx) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
+        Err(e @ InsertError::Unrolled { .. }) if leaves(&e) => Err(
+            match corners_fit(body, asks, &shared_vertices(body, asks), cx) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            },
+        ),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -1924,6 +1945,32 @@ impl LeastFit {
     }
 }
 
+/// Whether `e` is a rail that leaves its face before the run's end ([`Overflow::Leaves`]).
+fn leaves(e: &InsertError) -> bool {
+    matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
+}
+
+/// The vertices two edges of `asks` share: where two asked rounds meet at a corner.
+fn shared_vertices(body: &Brep, asks: &[BlendAsk]) -> Vec<VertexId> {
+    let mut seen: Vec<VertexId> = Vec::new();
+    let mut shared = Vec::new();
+    for e in asks.iter().flat_map(|a| &a.edges) {
+        let Some(edge) = body.edge(*e) else {
+            continue;
+        };
+        for v in edge.ends() {
+            if seen.contains(&v) {
+                if !shared.contains(&v) {
+                    shared.push(v);
+                }
+            } else {
+                seen.push(v);
+            }
+        }
+    }
+    shared
+}
+
 /// The pin's `FilletExecutive::refuse_corner_past_its_face` (#20359): two rounds that roll
 /// on one face and meet at a corner, a vertex both asked edges hold, where the corner's ball
 /// (touching that face and the other face of each) has its contact with the shared face past
@@ -1933,19 +1980,16 @@ impl LeastFit {
 /// edge's accuracy, the refusal [`InsertError::TooLarge`] naming the least such bound less the
 /// pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open), at the face
 /// and boundary point of that bound. `None` where no corner is past its face. Only constant
-/// rounds are sized (the pin's balls), and only at the corners of `failed`, the edge whose
-/// trace failed (the pin's solver edge).
+/// rounds are sized (the pin's balls), and only at `corners` (the pin's: the corners of the
+/// solver edge whose trim failed).
 fn corners_fit(
     body: &Brep,
     asks: &[BlendAsk],
-    failed: EdgeId,
+    corners: &[VertexId],
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     use crate::fit::{Round, corner_leaves_face};
     let mut budget = cx.budget();
-    let Some(corners) = body.edge(failed).map(|f| [f.start().id(), f.end().id()]) else {
-        return Ok(None);
-    };
     let mut rounds: Vec<(Round<'_>, [VertexId; 2], f64, f64)> = Vec::new();
     for ask in asks {
         let crate::Size::Radius(r) = ask.size else {

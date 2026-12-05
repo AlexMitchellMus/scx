@@ -34654,3 +34654,21 @@ Sampled: none. Solidcore bugs: none.
 - Cost (op only, instructions:u, best of 3): corners_fit adds about 0.40 G where it runs and finds nothing (pair low 0.09: 1.675 -> 2.068 G; high 0.09: 0.693 -> 1.091 G), the same where it refuses (low 0.0959: 1.777 -> 2.177 G; low 0.1: 8.586 -> 8.986 G; high 0.1: 0.675 -> 1.079 G). Refused cases cost more than main: the fit is the pin's (its 32-step ball searches up to twice the radius on every boundary edge). Searching only up to the radius cut it to +0.07 G but loses the bracket where the stations' balls pass the radius (the pair at 0.1 low then names nothing), so it is not taken. The 0.09/0.095 cases stop paying it once they build (next slice).
 - Tests: ported #20359 (`two_rounds_meeting_past_their_shared_face_s_rim_are_refused_naming_where_the_corner_leaves_it`, refusal half; build half ignored) and #20314 (`the_rounds_below_the_bound_build`, ignored). Removed: none (the PF1144 probe was never committed).
 - sampled: fit.rs corner_leaves_face, Owed FitSize (as every fit in fit.rs), the pair cases above; the proof owed is an enclosure of the touching radius. solidcore bugs: none.
+
+## blend-setback4 port slice 2 as built (12-05): rails past a fitted edge's open end on the centre curve (PF1144, ruling (a))
+
+- Coordinator ruling (a), 12-05. Past an open end (unjoined, not vanishing, no law) of a link whose curve is a fitted spline (a NURBS edge with a recorded accuracy), the trace runs on the centre spine (`trace::centre_spine`, PF1087), marched past the end by the reach. This is decided up front. The fit's own continuation past its end is geometry nobody asked for. The centre curve on the faces themselves is their true meeting continued, and the pin runs its extension on the centre curve too. Where no such spine is built or its run fails, the edge's own march runs as before. An exact spline (an extruded profile's edge) still runs on its own curve: its continuation is the faces'. A first version that took every NURBS edge moved the extruded-cubic rounds (extrusion_round) and the rollover ends (end_rail_rollover), so it is not taken.
+- The spine past an open end now runs to the PT10b run-on limit where that is farther than the reach (`past` from `lims`). On the true centre curve the x|torus rail crosses the box's bottom at about t -0.24, farther than the reach (-0.216). The fit's drift had crossed it early.
+- `insert::corners_fit` takes the corners it sizes. It also runs on an unresolved mitre (`InsertError::Mitre`, at its vertex) and on a rail that leaves its face (`Overflow::Leaves`, at every vertex two asked rounds share). With the rails now on the centre curve, the torus pair at 0.0959 reaches the mitre and at 0.1 the leave before failing, and both are refused naming r* less the margin as before.
+- Box ∩ torus after the change (both corners, volumes equal low/high and x/y to 1e-12):
+  - x|torus alone: 0.0858 0.8145008, 0.09 0.8144908 (main built it at 0.814490776), 0.095 0.8144778, 0.0959 0.8144754.
+  - y|torus alone: the same. Before: RunOut at every size.
+  - pair: 0.0858 0.8144274, 0.09 0.8144092, 0.095 0.8143858. Before: RunOut. At 0.0959 and 0.1 it refuses TooLarge 0.0858289 as in slice 1.
+  - The pin builds these. Its volumes are not recorded in its tests, so the check against truth is the symmetry, and the x|torus volume at 0.09 is unchanged from main's (to 3e-9), where main built it on the edge's own spine.
+- Open (ignored test `the_corner_and_the_turn_beside_the_torus_build`):
+  - the pair at its exact named fit 0.0858289 gives Overflow Unsettled NoCrossing (edge 31 on the torus). 0.0858 builds.
+  - the three edges are the pin's N-sided corner (fcorner5).
+  - the turn of a torus round and the upright round (ViaSetback Turn NotPlanar): its side rails leave apart, a side-face turn of a cylinder and a net round. Next in this area.
+  - one round alone at 0.1: Unrolled Leaves at its far end.
+- Tests: tests/torus_corner.rs `the_rounds_below_the_bound_build` is now live (pair at 0.0858/0.09/0.095, single rounds to 0.0959, both corners). The refusal test is unchanged. Removed: none.
+- sampled: none new (the centre spine's stations are certified as the edge's are). solidcore bugs: none.

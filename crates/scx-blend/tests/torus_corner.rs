@@ -14,11 +14,12 @@
 //! the fit margin (1000 of the edge's accuracy); the pin names it less 1000 of its edge
 //! tolerance.
 //!
-//! Open (row `PF1144`, ignored test below): the pin builds the pair, the three edges with the
-//! upright edge x|y, and a single round, at 0.09 and 0.095, and a single round with or
-//! without x|y at 0.1. scx refuses them: the trace past a fitted edge's open end runs on the
-//! fit's own continuation (`Geom RunOut`), and the three-edge corner beside the torus is no
-//! closed form (`ViaSetback NotPlanar`).
+//! Below the bound the pair and a single round build, their rails past the fitted edges'
+//! open ends on the centre curve. Open (ignored test below): the pin builds the three edges
+//! with the upright edge x|y at 0.09 and 0.095, and a single round with or without x|y at
+//! 0.1. scx refuses them: the three-edge corner beside the torus is the pin's N-sided corner,
+//! the turn of a torus round and the upright round is no turn scx takes yet (`ViaSetback
+//! NotPlanar`), and a single round at 0.1 has its rail leave at its far end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -27,6 +28,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -181,8 +183,8 @@ fn two_rounds_meeting_past_their_shared_face_s_rim_are_refused_naming_where_the_
     }
 }
 
-/// The blend of `which` at `near` by `r`, built and a solid.
-fn builds(body: &Brep, near: Point3, which: &[Which], r: f64) {
+/// The blend of `which` at `near` by `r`, built and a solid: its volume.
+fn builds(body: &Brep, near: Point3, which: &[Which], r: f64) -> f64 {
     let done = round(body, near, which, r)
         .unwrap_or_else(|e| panic!("{which:?} at {near:?} r {r}: {e:?}"))
         .done
@@ -194,27 +196,61 @@ fn builds(body: &Brep, near: Point3, which: &[Which], r: f64) {
     )
     .unwrap();
     assert_eq!(report.class, Class::Solid, "{which:?} at {near:?} r {r}");
+    scx_mass::volume(
+        &done,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
-/// #20314 and #20359, the sizes the pin builds: the pair at its named fit, at 0.09 and 0.095;
-/// the three edges at 0.09 and 0.095, and refused at 0.0958 and 0.0959 as the pair is; one
+/// #20359 and #20314, the sizes the pin builds below the bound: the pair just under its
+/// named fit (0.0858) and at 0.09 and 0.095, and one round alone up to 0.0959, at both
+/// corners. The rails past
+/// the fitted edges' open ends run on the centre curve (row `PF1144`); before, the y|torus
+/// rail past its end ran on the fit's own continuation, which bends off its plane, and the
+/// run-out was refused. The body is symmetric in z about 0.5 and in x and y: each blend's
+/// volume is the same at both corners, and with x and y swapped.
+#[test]
+fn the_rounds_below_the_bound_build() {
+    use Which::{XTorus, YTorus};
+    let body = box_in_torus();
+    for r in [0.0858, 0.09, 0.095] {
+        let low = builds(&body, LOW, &[XTorus, YTorus], r);
+        let high = builds(&body, HIGH, &[XTorus, YTorus], r);
+        assert!((low - high).abs() < 1e-9, "pair r {r}: {low} {high}");
+    }
+    for r in [0.09, 0.095, 0.0959] {
+        let x = builds(&body, LOW, &[XTorus], r);
+        for (near, which) in [(LOW, YTorus), (HIGH, XTorus), (HIGH, YTorus)] {
+            let v = builds(&body, near, &[which], r);
+            assert!((x - v).abs() < 1e-9, "{which:?} at {near:?} r {r}: {x} {v}");
+        }
+    }
+}
+
+/// #20314 and #20359, the sizes the pin builds that scx does not yet: the pair at its named
+/// fit (its rail on the torus meets the rim with no certified crossing), the three edges with
+/// the upright edge at 0.09 and 0.095, refused at 0.0958 and 0.0959 as the pair is; one
 /// round, alone or with the upright edge, at 0.1.
 #[test]
-#[ignore = "Open (row PF1144): the trace past a fitted edge's open end (Geom RunOut) and the three-edge corner beside the torus (ViaSetback NotPlanar)"]
-fn the_rounds_below_the_bound_build() {
+#[ignore = "Open: the pair at its named fit (Overflow Unsettled NoCrossing); the three-edge corner beside the torus is the pin's N-sided corner (ViaSetback Ball NotPlanar); the turn of a torus round and the upright round (ViaSetback Turn NotPlanar, row PF1144); one round alone at 0.1 (Unrolled Leaves at its far end)"]
+fn the_corner_and_the_turn_beside_the_torus_build() {
     use Which::{XTorus, Xy, YTorus};
     let body = box_in_torus();
     for near in [LOW, HIGH] {
         let fit = refused_fit(&body, near, &[XTorus, YTorus], 0.1);
         builds(&body, near, &[XTorus, YTorus], fit);
         for r in [0.09, 0.095] {
-            builds(&body, near, &[XTorus, YTorus], r);
             builds(&body, near, &[Xy, XTorus, YTorus], r);
         }
         for r in [0.0958, 0.0959] {
             refused_fit(&body, near, &[Xy, XTorus, YTorus], r);
         }
-        for which in [&[XTorus][..], &[XTorus, Xy][..]] {
+        for which in [&[XTorus][..], &[XTorus, Xy][..], &[YTorus, Xy][..]] {
             builds(&body, near, which, 0.1);
         }
     }
