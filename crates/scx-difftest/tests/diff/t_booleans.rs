@@ -1352,20 +1352,8 @@ fn a_wedge_less_a_grooved_target_keeps_the_groove_sliver() {
 /// within rounding). The intersection keeps the sliver as the copy of a plane that goes: `t & w` has
 /// the counts and the volume of `w & t`, the pin's
 /// `each_traced_wedge_intersected_with_the_grooved_target_is_the_intersect_either_way_round`.
-///
-/// On a thread with the corpus workers' stack: `scx_check` recurses deeper than the test
-/// harness's default stack gives.
 #[test]
 fn a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round() {
-    std::thread::Builder::new()
-        .stack_size(256 << 20)
-        .spawn(grooved_target_either_way_round)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-fn grooved_target_either_way_round() {
     let (target, wedges) = wedge_operands();
     let vt = scx_volume(&target).unwrap();
     let doc = Document::default();
