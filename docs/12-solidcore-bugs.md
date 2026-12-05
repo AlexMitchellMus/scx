@@ -177,6 +177,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`bands-meet-between-stations`](#bands-meet-between-stations): the size named for rounds whose bands meet may be too large to build.
 - [`signed-pivot-mirror-pairs`](#signed-pivot-mirror-pairs): the least angle to turn one curve about a pivot until it touches another may be taken at a pair that does not touch.
 - [`signed-angle-candidates-only`](#signed-angle-candidates-only): the least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.
+- [`slant-run-out-far-past-vertex-fails`](#slant-run-out-far-past-vertex-fails): a round whose rail ends on its side edge's line far past the vertex fails, though nearer ends build.
 
 ## Wrong solids
 
@@ -1471,6 +1472,15 @@ Evidence: a run of the pin on that body, research 88, "fillet-corner port slice 
 ### `partial-roll-over-refused-between-built-sizes`
 
 **A concave round that rolls over part of its length onto a rim round is refused at one size between sizes it builds, naming a fit of 0.0368.** The body is the L step (a wall at x = 0 over a strip y in [-5, 0], 10 long). It is cut by the half-space x < 2 + 0.2 z, so the strip's rim runs slanted from 2 to 4. The rim is rounded at 1, then the wall's foot is rounded at r. The pin builds r 1, 1.2, 1.8, 2 and 2.5, all valid. At r 1.5 it returns `TooLarge { RailLeavesFace }`, naming 0.0368. That cannot be the largest ball: a ball of radius 1 never leaves the flat, and the pin builds it. The round at 1.5 exists. Its volume by a separate integration is 1652.586650: the body in closed form plus, per z-slice, the area under the envelope of the rolling balls, whose centres are at x = r, y = r on the flat and at distance 1 + r from the rim's slanted axis past it. This integration matches the pin's flat r 1 to 3e-6. The pin's built rolled sizes also lie under that integration, by 1.1e-3 at r 1.2, 1.6e-2 at r 1.8 and 2.4e-2 at r 2 (1655.932 against 1655.957). Whether that gap is the pin's fit or the integration's limit is still open. Evidence: pin probe (blend-pf2) and research 88, "blend-pf2 slice 3". scx refuses all the rolled sizes today (row PF1157). Current pin.
+
+### `slant-run-out-far-past-vertex-fails`
+
+**A round whose rail ends on its side edge's line 16 mm past the vertex fails (status 1001, "Vertex Computation Failure").** The body is `run_out.rs`'s `slant`: a wall 200 x 20 x 8 with a bar under it whose end face meets the wall along the line from `(40 - 10 k, 0)` to `(40, 10)`; the edge the bar's top makes with the wall is rounded 2, with every upstream fix. The rail on the wall passes the vertex and ends on the end face's line run on, at `x = 40 + 2 k`.
+- The pin builds k = -3.1 to 7 to the closed form `100 · 4 (1 - pi/4) + 8 k (5/6 - pi/4)` (88.525104157 at k = 7).
+- It fails at k = 8.
+- scx builds k = 7, 8 and 9 to that closed form with nothing owed (`crates/scx-blend/tests/run_out.rs`, `a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced`).
+
+Evidence: a run of the pin on that body, research 88, "blend-corner-ends slice 17". Current pin.
 
 ## Fixed in solidcore
 
