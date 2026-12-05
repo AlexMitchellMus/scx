@@ -377,6 +377,13 @@ pub enum SweepSolidUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// A selected face on a cylinder, a cone or a sphere slid with a pole (a collapsed edge),
+    /// or not proved to cross itself one way over the whole face (the slide runs along it
+    /// somewhere, or both ways): no route is built.
+    CurvedSlide {
+        /// The face.
+        face: FaceId,
+    },
     /// A selected edge slid other than as a line, or a circle along its axis: its ruled
     /// face is not built in the body yet.
     SlidEdge {
@@ -464,6 +471,9 @@ impl SweepSolidError {
                 "sweep_selected_turned_edge"
             }
             Self::Unsupported(SweepSolidUnsupported::SlidEdge { .. }) => "sweep_selected_slid_edge",
+            Self::Unsupported(SweepSolidUnsupported::CurvedSlide { .. }) => {
+                "sweep_selected_curved_slide"
+            }
             Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => "sweep_solid_surface",
             Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => "sweep_solid_quadrics",
             Self::Unsupported(SweepSolidUnsupported::Lean { .. }) => "sweep_solid_lean",
@@ -607,6 +617,10 @@ impl fmt::Display for SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::SlidEdge { .. }) => write!(
                 f,
                 "sweep_selected: a selected edge is slid other than as a line or a circle along its axis, not built yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::CurvedSlide { .. }) => write!(
+                f,
+                "sweep_selected: a selected curved face has a pole or is not proved to cross itself one way under the slide, not swept yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Pipe { .. }) => write!(
                 f,
