@@ -1121,8 +1121,6 @@ impl Quadric {
                 (apex, v - axis * ((1.0 + slope * slope) * axis.dot(v)), axis)
             }
         };
-        Frame::new(at, normal, hint)
-            .or_else(|| Frame::new(at, normal, Vec3::Y))
-            .or_else(|| Frame::new(at, normal, Vec3::Z))
+        Frame::toward_first(at, normal, &[hint, Vec3::Y, Vec3::Z])
     }
 }

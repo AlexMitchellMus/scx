@@ -59,6 +59,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
+- [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds is 4.1e-7 too small, though the base matches.
 
 **Wrong intersections, projections and sections**
 
@@ -90,6 +91,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
 - [`record-round-trip-drifts`](#record-round-trip-drifts): saving and reading a body again and again keeps changing the record.
+- [`inside-out-void-shells-counted-as-material`](#inside-out-void-shells-counted-as-material): a record whose void shells are turned inside out has its voids counted as material.
 
 **Meshes**
 
@@ -661,6 +663,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/run_out.rs::both_rails_past_their_side_edges_name_the_least_fit`; research 88, "blend-corner-ends port slice 4 as built".
 - Seen: current pin.
 
+### `fillet1019-feature-body-volume-low`
+
+**The feature body of `fillet1019`'s three rounds is 4.1e-7 too small, though the base matches.**
+
+- Input: the feature-executive fixture `fillet_group_fillet1019_rb23`: `fillet1019` (a frustum of four walls drafted in from the 50.8 square over height 25.4, its bottom, corner and top edges rounded 5.08), with faces 3, 6 and 8 as one feature, base `ExtendSurface`, feature `FromOtherBrep`.
+- Truth: the feature body is the frustum less the body. The frustum is `4 (W^3 - top^3) / (3 t)` = 59980.767954. The body is the frustum less the three rounds' gaps with their overlaps put back (the gap integrals of the pin's own model in `issue_3218_defeature_limits.rs`, midpoint rule converged to 2e-8 at 2e6 steps): 59314.638854, so the feature is 666.129100.
+- solidcore: base 59980.767954 (matches), feature 666.128826, 2.7e-4 (4.1e-7 relative) under. Its body volume (59314.639148, recorded on the rb11 script) is 2.9e-4 over. The cause is not traced: either the pin's mass accuracy on the rounds' spline faces, or its feature body's geometry.
+- scx: the input's certified volume is 59314.638854 and its feature body (`separate`'s `filled`) is 666.129100, both within 1e-9 of the truth. The replay judges the feature by the truth.
+- Evidence: `crates/scx-difftest/tests/diff/t_defeature_replay.rs` (`fillet1019`, `FE_FEATURE_TRUTH`); research 88, "blend-misc12 slice 1 as built".
+- Seen: current pin (the recorded golden volume).
+
 ## Wrong intersections, projections and sections
 
 ### `curve-on-surface-false-overlap`
@@ -908,6 +921,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the fault was measured on solidcore only.
 - Evidence: [issues-as-filed/j-record-round-trip-not-stable.md](research/issues-as-filed/j-record-round-trip-not-stable.md) (#21927, open when last looked at).
 - Seen: earlier pin.
+
+### `inside-out-void-shells-counted-as-material`
+
+**A record whose void shells are turned inside out is taken as it is, and the voids are counted as material in the volumes the pin reports.**
+
+- Input: the feature-executive fixture `Platte` (upstream `extended_surface_9_Platte`), a plate with four cylindrical voids of radius 2.1 and length 18 (record regions 2-5, shells 1-4). Each void's faces are marked forward, but their natural normals point out of the void and into the material. The record's own convention is that closed-shell normals point out of the material.
+- Truth: each void is `pi 2.1^2 18` = 249.379625, so the four take 997.518499 off the plate. scx's opened input is 1309476.821192 (certified mass, the voids subtracted). With the face-80 pocket filled by the pin's own feature volume 25909.642982 (which holds no void), the base is 1335386.464174.
+- solidcore: its base volume is 1337381.501173. That is 1995.036999 over the truth, exactly `8 pi 2.1^2 18`, the four voids added instead of taken off (the pin's base less that is the truth to 1e-9).
+- scx: under `Trust::Heal`, `scx_import_sc::open` reverses each closed shell found inside out in place (its faces' sides swapped, every id kept, a `ShellReversed` warning on the shell). Under `Trust::Exact` it refuses `Orientation(Inward)`. The replay judges the case by the truth (`FE_TRUTH`). scx then refuses the defeature itself (`Delete:NeighbourCount`), so the base is not compared yet.
+- Evidence: `crates/scx-difftest/tests/diff/t_defeature_replay.rs` (`FE_TRUTH`), `crates/scx-import-sc/tests/open.rs`; research 88, "blend-misc12 slice 1 as built".
+- Seen: current pin (the recorded golden volume).
 
 ## Meshes
 

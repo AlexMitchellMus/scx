@@ -15,6 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use super::section::hyperboloid::Hyperboloid;
 use super::{Contact, IntersectionCurve, IntersectionPoint};
 
 /// A frame's origin and axes, z times the kind's sense (research 63 D14), as the kinds
@@ -350,14 +351,14 @@ impl Rect {
 }
 
 /// An angle range at least this wide is a whole turn.
-const FULL_TURN: f64 = TAU - 1e-12;
+pub(super) const FULL_TURN: f64 = TAU - 1e-12;
 
-fn within(x: f64, [lo, hi]: [f64; 2], tol: f64) -> bool {
+pub(super) fn within(x: f64, [lo, hi]: [f64; 2], tol: f64) -> bool {
     x >= lo - tol && x <= hi + tol
 }
 
 /// Whether the angle `theta` is in `[a0, a1]` within `atol`, periodically.
-fn angle_within(theta: f64, [a0, a1]: [f64; 2], atol: f64) -> bool {
+pub(super) fn angle_within(theta: f64, [a0, a1]: [f64; 2], atol: f64) -> bool {
     if a1 - a0 >= FULL_TURN {
         return true;
     }
@@ -385,6 +386,8 @@ enum Region {
         u: [f64; 2],
         v: [f64; 2],
     },
+    /// A line revolved about a skew axis.
+    Hyperboloid(Hyperboloid),
 }
 
 /// The STEP extent of a revolution kind over `e`, from its uv map (monotone in each
@@ -456,6 +459,7 @@ impl Region {
                 let (u, v) = r.uv(p);
                 Point2::new(u, v)
             }
+            Self::Hyperboloid(h) => h.step_of(p),
             Self::Revolved { axes, kind, .. } => {
                 let [x, y, z] = axes.local(p);
                 let rho = fmath::hypot(x, y);
@@ -473,6 +477,7 @@ impl Region {
     fn contains(&self, p: Point3, tol: f64) -> bool {
         match self {
             Self::Plane(r) => r.contains(p, tol),
+            Self::Hyperboloid(h) => h.contains(p, tol),
             Self::Revolved { axes, kind, u, v } => {
                 let [x, y, z] = axes.local(p);
                 let rho = fmath::hypot(x, y);
@@ -495,6 +500,7 @@ impl Region {
     fn sides(&self, out: &mut Vec<Side>) {
         match self {
             Self::Plane(r) => r.sides(out),
+            Self::Hyperboloid(h) => h.sides(out),
             Self::Revolved { axes, kind, u, v } => {
                 let [u0, u1] = *u;
                 if u1 - u0 < FULL_TURN {
@@ -543,6 +549,8 @@ enum Normal<'a> {
     Fixed(Vec3),
     /// The kind's, at the point's uv.
     Kind(&'a Surface),
+    /// A hyperboloid's, from the equation its region holds.
+    Hyperboloid,
 }
 
 /// One surface of a pair: its extent as a region and its normal.
@@ -561,6 +569,14 @@ impl<'a> Part<'a> {
         }
     }
 
+    /// A line revolved about a skew axis, over its extent.
+    pub(super) fn hyperboloid(h: Hyperboloid) -> Self {
+        Self {
+            normal: Normal::Hyperboloid,
+            region: Region::Hyperboloid(h),
+        }
+    }
+
     /// `s` over `e`; `None` for a NURBS surface.
     pub(super) fn of(s: &'a Surface, e: &Extent2d) -> Option<Self> {
         Some(match s {
@@ -576,6 +592,12 @@ impl<'a> Part<'a> {
     fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {
             Normal::Fixed(n) => return Some(n),
+            Normal::Hyperboloid => {
+                return match &self.region {
+                    Region::Hyperboloid(h) => Some(h.normal(p)),
+                    _ => None,
+                };
+            }
             Normal::Kind(s) => s,
         };
         let step = self.region.step_of(p);

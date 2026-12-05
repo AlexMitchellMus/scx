@@ -12,7 +12,12 @@
 //!   measured, and a pcurve standing off its edge raises that use's bound (reported on its
 //!   face, whose accuracy its uses' bounds are), [`Basis::Measured`] (a [`Raise`] with an
 //!   [`AccuracyRaised`](WarningKind::AccuracyRaised) warning, as `scx-stitch` raises the
-//!   entities it merges); an entity found off again by no more than its raise is refused. A record whose
+//!   entities it merges); an entity found off again by no more than its raise is refused. A
+//!   closed shell the checks find turned inside out ([`OrientationCause::Inward`]: its faces
+//!   enclose a volume of the wrong sign for its region) is reversed in place, each of its
+//!   faces' two sides swapped, so every id stays, with a
+//!   [`ShellReversed`](WarningKind::ShellReversed) warning on the shell; one found inward again
+//!   is refused. A record whose
 //!   structure fails (a shell its regions misplace, faces turned against their neighbours, a
 //!   closed shell with an open edge) is built again as sheets ([`Layout::Sheets`]) and sewn by `scx-stitch`, which joins
 //!   what lies within reach and orients a closed result by its certified volume sign
@@ -28,7 +33,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Outcome, Raise, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeId, Entity, FaceId, FinishCause, GeometryCause, Unfinished, VertexId,
+    Brep, Changes, Draft, EdgeId, Entity, FaceId, FinishCause, GeometryCause, OrientationCause,
+    ShellId, Unfinished, VertexId,
 };
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
@@ -235,13 +241,14 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
     let mut budget = cx.budget();
     let heal = trust == Trust::Heal;
     let mut raised = Vec::new();
+    let mut reversed = Vec::new();
     let refuse = |index: &Index, cause: FinishCause| OpenError {
         site: site(index, &cause),
         cause: OpenCause::Finish(cause),
     };
     // As written; `None` sends a heal to the sheets build: a shell its regions misplace, or a
     // structure the checks refuse.
-    let exact = match build_as(record, Layout::Record, &doc, &mut budget, cx.stop) {
+    let exact = match build_as(record, Layout::Record, trust, &doc, &mut budget, cx.stop) {
         Ok(built) => {
             let Built {
                 draft,
@@ -249,8 +256,10 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
                 forms,
                 stored,
                 fitted,
+                raised: built_raised,
             } = built;
-            match settle(draft, trust, doc, &mut raised) {
+            raised.extend(built_raised);
+            match settle(draft, trust, doc, &mut raised, &mut reversed) {
                 Ok(body) => Some((body, index, forms, stored, fitted)),
                 Err(FinishCause::Structure(_)) if heal => None,
                 Err(cause) => return Err(refuse(&index, cause)),
@@ -283,14 +292,18 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
             // Built again as sheets, stitched and oriented. The ids are the same in both
             // layouts.
             raised.clear();
+            reversed.clear();
             let Built {
                 draft,
                 index,
                 forms,
                 stored,
                 fitted,
-            } = build_as(record, Layout::Sheets, &doc, &mut budget, cx.stop)?;
-            let body = settle(draft, trust, doc, &mut raised).map_err(|c| refuse(&index, c))?;
+                raised: built_raised,
+            } = build_as(record, Layout::Sheets, trust, &doc, &mut budget, cx.stop)?;
+            raised.extend(built_raised);
+            let body = settle(draft, trust, doc, &mut raised, &mut reversed)
+                .map_err(|c| refuse(&index, c))?;
             let want = if record.regions.iter().skip(1).any(|r| !r.void) {
                 Want::Solid
             } else {
@@ -319,6 +332,12 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
         });
         report.raised.push(r);
     }
+    report
+        .warnings
+        .extend(reversed.into_iter().map(|shell| Warning {
+            entity: Entity::Shell(shell),
+            kind: WarningKind::ShellReversed,
+        }));
     report.warnings.sort();
     report.warnings.dedup();
     report.raised.sort_by_key(|r| r.entity);
@@ -348,12 +367,14 @@ const RAISES: u32 = 16;
 /// The draft finished; under [`Trust::Heal`], each vertex or use a gap leaves off raised to
 /// the gap and the draft finished again. A raise covers the sample the checks met first; one
 /// found off again further along, by more, is raised again (at most [`RAISES`] times), and one
-/// off again by no more than its raise is refused.
+/// off again by no more than its raise is refused. A closed shell found inward is reversed in
+/// place ([`reverse`]) and pushed to `reversed`; one found inward again is refused.
 fn settle(
     mut draft: Draft,
     trust: Trust,
     doc: scx_brep::Document,
     raised: &mut Vec<Raise>,
+    reversed: &mut Vec<ShellId>,
 ) -> Result<Brep, FinishCause> {
     // Each target raised, its raise's index in `raised`, its gap and how often.
     let mut done: Vec<(Off, usize, f64, u32)> = Vec::new();
@@ -366,6 +387,14 @@ fn settle(
         draft = d;
         if trust == Trust::Exact {
             return Err(cause);
+        }
+        if let FinishCause::Orientation(OrientationCause::Inward { shell, .. }) = cause {
+            if reversed.contains(&shell) {
+                return Err(cause);
+            }
+            reverse(&mut draft, shell);
+            reversed.push(shell);
+            continue;
         }
         let Some((target, gap)) = off(&cause) else {
             return Err(cause);
@@ -423,6 +452,21 @@ fn settle(
     }
 }
 
+/// `shell` turned the other way out: each face with it on a side has its two sides swapped,
+/// so its normal points to what was its back. Exact (no geometry moves) and every id stays.
+fn reverse(draft: &mut Draft, shell: ShellId) {
+    let faces: Vec<FaceId> = draft
+        .faces()
+        .filter(|f| f.record().sides.contains(&shell))
+        .map(scx_brep::Face::id)
+        .collect();
+    for f in faces {
+        if let Some(rec) = draft.face_mut(f) {
+            rec.sides.swap(0, 1);
+        }
+    }
+}
+
 /// What a gap cause leaves off and the gap that puts it within: a curve or use end off its
 /// vertex raises the vertex (its reach alone then covers it), a pcurve off its edge raises
 /// that use's bound.
@@ -443,7 +487,8 @@ fn off(cause: &FinishCause) -> Option<(Off, f64)> {
     }
 }
 
-fn measured(mm: f64) -> Option<Arc<Recorded>> {
+/// A raise to `mm`, [`Basis::Measured`]; `None` for a gap no accuracy holds.
+pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
     Accuracy::new(Length::from_mm(mm)).map(|acc| {
         Arc::new(Recorded {
             acc,
