@@ -104,9 +104,9 @@ impl core::fmt::Display for KeepError {
             Self::Delete(e) => write!(f, "the features' faces are not deleted: {e}"),
             Self::Make(e) => write!(f, "a boss's column is not made: {e}"),
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
-            Self::OtherRound { face } => write!(
+            Self::OtherRound { .. } => write!(
                 f,
-                "a boss's column reaches the round of face {face:?}, which does not roll on its face"
+                "a boss's column reaches a round that does not roll on the boss's face"
             ),
         }
     }

@@ -785,10 +785,10 @@ impl fmt::Display for InsertError {
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
             }
-            Self::Kept { face, cause } => {
+            Self::Kept { cause, .. } => {
                 write!(
                     f,
-                    "the feature on face {face:?} in a round's band: {cause} (row PT202)"
+                    "a feature in a round's band is not kept: {cause} (row PT202)"
                 )
             }
             Self::Flatten { cause, .. } => write!(
