@@ -1714,6 +1714,18 @@ fn blend_turned(
         // proved off its face (the pin's `refuse_rollover_past_its_fit`, #16016): refused as
         // too large where the rolled ball's fit on the faces it rolls on names a size, else as
         // it is
+        // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
+        // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`)
+        Err(
+            e @ InsertError::Unrolled {
+                why: RollWhy::Corner { vertex },
+                ..
+            },
+        ) if crate::plan::open_at(body, vertex) => Err(match faces_fit(body, asks, cx, false) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         Err(
             e @ InsertError::Unrolled {
                 why: RollWhy::OffFace { .. },
@@ -4234,6 +4246,7 @@ fn refuse_ends(
                 | FaceEnd::Rounded { .. }
                 | FaceEnd::Seam { .. }
                 | FaceEnd::Capped { .. }
+                | FaceEnd::Open { .. }
                 | FaceEnd::Mitred { .. }
                 | FaceEnd::SideCut { .. }
                 | FaceEnd::Lens { .. } => {}
@@ -4566,6 +4579,13 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             self.sampled(id, rib);
                             capped.push((*vertex, f.edge(), id, rib.over(), *wall));
+                            id
+                        }
+                        // an open end's section (#24959): a free edge of the round, the
+                        // vertex's other edges re-ended at its ends as at any corner
+                        FaceEnd::Open { vertex, rib } => {
+                            let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            self.sampled(id, rib);
                             id
                         }
                         FaceEnd::Cuts {
@@ -8791,7 +8811,8 @@ impl Insert<'_> {
                         | FaceEnd::Cut { rib, .. }
                         | FaceEnd::Rounded { rib, .. }
                         | FaceEnd::Seam { rib, .. }
-                        | FaceEnd::Capped { rib, .. },
+                        | FaceEnd::Capped { rib, .. }
+                        | FaceEnd::Open { rib, .. },
                     ),
                     None,
                 ) => {
