@@ -537,3 +537,56 @@ fn a_drafted_half_discs_cone_wall_keeps_exact_edges_and_pcurves() {
         "pcurve off its edge by {worst_lift}"
     );
 }
+
+/// A horn: the arc of the circle about the origin (radius 10) from its tip (10, 0) up to
+/// (0, 10), a line to (5, 5) and the arc of the circle about (5, 0) (radius 5) back down to the
+/// tip. The two circles touch at the tip, so the horn narrows to a cusp there.
+fn horn() -> Region {
+    region(
+        vec![
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
+            Segment::line(p(0.0, 10.0), p(5.0, 5.0)),
+            Segment::arc(p(5.0, 0.0), p(5.0, 5.0), p(10.0, 0.0), Sense::Reversed),
+        ],
+        vec![],
+    )
+}
+
+/// PF1059 (#24053): the horn drafted outward from its touching tip. The two circles touch at
+/// the tip, and outward the first grows while the second shrinks, so the continued carriers part
+/// at once: `Extend` and `Tangent` refuse at the tip (height 0), where the cusp used to be a
+/// `Defect(SeamMissing)`; `Round` closes it with a half turn about the tip, and the solid is the
+/// horn's area `A0 = 18.75 pi - 37.5`, its length `L0 = 7.5 pi + 5 sqrt 2` and the offset's
+/// `A(z) = A0 + L0 t z + pi t^2 z^2` (the total turning of the outline is a whole turn).
+#[test]
+fn a_horn_drafted_outward_is_rounded_at_its_tip_or_refused_there() {
+    let (a0, l0) = (18.75 * PI - 37.5, 7.5 * PI + 5.0 * 2f64.sqrt());
+    for deg in [-1.0_f64, -15.0] {
+        for corner in [Corner::Extend, Corner::Tangent] {
+            match taper(&horn(), &plain(), [0.0, 4.0], deg, corner) {
+                Err(TaperError::Refused(TaperRefusal::CornerParts { at, point, between })) => {
+                    assert_eq!(at.mm(), 0.0, "{deg} {corner:?}");
+                    assert!(
+                        (point.x - 10.0).abs() < 1e-9 && point.y.abs() < 1e-9,
+                        "{point:?}"
+                    );
+                    assert_eq!(between[0].segment, 2);
+                    assert_eq!(between[1].segment, 0);
+                }
+                other => panic!("{deg} {corner:?}: {:?}", other.map(|_| ())),
+            }
+        }
+        let (b, _) = built(&horn(), &plain(), [0.0, 4.0], deg, Corner::Round);
+        let (t, h) = (fmath::tan(deg.abs().to_radians()), 4.0);
+        let want = a0 * h + l0 * t * h * h / 2.0 + PI * t * t * h * h * h / 3.0;
+        close(volume(&b, Point3::ORIGIN), want, 1e-8);
+    }
+}
+
+/// Inward the horn's tip is eaten as the draft grows: built as before.
+#[test]
+fn a_horn_drafted_inward_still_builds() {
+    for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+        built(&horn(), &plain(), [0.0, 0.5], 3.0, corner);
+    }
+}

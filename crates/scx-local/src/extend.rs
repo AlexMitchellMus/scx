@@ -1379,9 +1379,9 @@ impl Grow<'_, '_> {
                         ExtendUnsupported::Continuation(face).into()
                     }
                     SurfaceError::BelowLeastStep { .. } => ExtendRefusal::BelowResolution.into(),
-                    SurfaceError::Across(_) | SurfaceError::NotExact { .. } => {
-                        ExtendUnsupported::NotExact(e).into()
-                    }
+                    SurfaceError::Across(_)
+                    | SurfaceError::AcrossSide(_)
+                    | SurfaceError::NotExact { .. } => ExtendUnsupported::NotExact(e).into(),
                     SurfaceError::NotReached { .. } | SurfaceError::WeightVanishes { .. } => {
                         ExtendRefusal::TooFar(e).into()
                     }
