@@ -333,3 +333,56 @@ fn open_sides_that_overlap_are_flagged() {
         "{flaws:?}"
     );
 }
+
+/// The square tube of [`open_sides_that_overlap_are_flagged`], its last wall raised by
+/// `rise`: the sides `u = 0` and `u = 1` share `z` in `[rise, 1]` on the line `x = y = 0`.
+fn raised_tube(rise: f64) -> NurbsSurface<3> {
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    surface(clamped(1, &[0.25, 0.5, 0.75]), clamped(1, &[]), |i, j| {
+        #[allow(clippy::cast_precision_loss)]
+        let z = j as f64 + if i == 4 { rise } else { 0.0 };
+        [corners[i][0], corners[i][1], z]
+    })
+}
+
+/// Row `PT44b` / the pin's `assert_test_surface6` (its coincidence checker's
+/// `RangeOfValues` on the two iso boundaries): an overlap of the sides shorter than a
+/// sixteenth of a side (the old 17-sample screen needed two neighbouring samples on it) is
+/// flagged. At a rise of 0.97 the sides share `z` in `[0.97, 1]`, 0.03 long; at a rise of 1
+/// they only touch at one point, and at 1.5 they are apart.
+#[test]
+fn a_short_overlap_of_open_sides_is_flagged() {
+    let s = raised_tube(0.97);
+    assert_eq!(
+        super::base::sides_overlap(&s),
+        Some(Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+    assert!(
+        nurbs_health(&s)
+            .flaws
+            .contains(&Flaw::SidesOverlap { axis: ParamAxis::U })
+    );
+    for rise in [1.0, 1.5] {
+        assert_eq!(
+            super::base::sides_overlap(&raised_tube(rise)),
+            None,
+            "rise {rise}"
+        );
+    }
+}
+
+/// Two sides that meet only at both ends (a lens: `u = 0` bows to `x = 1/2`, `u = 1` to
+/// `x = -1/2`, both from `(0, 0, 0)` to `(0, 0, 2)`) run together nowhere: the ends are
+/// within the tolerance, but the run between them is not, so it is no overlap.
+#[test]
+fn sides_meeting_only_at_their_ends_do_not_overlap() {
+    let s = surface(clamped(1, &[]), clamped(2, &[]), |i, j| {
+        let bow = if i == 0 { 1.0 } else { -1.0 };
+        match j {
+            0 => [0.0, 0.0, 0.0],
+            1 => [bow, 0.0, 1.0],
+            _ => [0.0, 0.0, 2.0],
+        }
+    });
+    assert_eq!(super::base::sides_overlap(&s), None);
+}
