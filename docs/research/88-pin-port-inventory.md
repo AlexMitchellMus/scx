@@ -28608,6 +28608,26 @@ away from the touch and at it, volume `pi r^2 R pi / 2` to 1e-9 and a clean soli
 by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_touches`;
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
+## offset port slice 18 as built (2026-12-05): two empty lenses on one rim
+
+**Before.** A cylinder whose top rim is cut at both `-x` and `+x` has two lenses. The up-front route deletes one, then offsets the rest, which reads the second lens again. With the `-x` lens deleted first, the rim left at the `+x` lens (across the seam) is two edges, one spoke at each junction. `delete::lens::across_seam` took only the first spoke round its whole period and left the second in place, so the patch's loop was open (`Pcurves(LoopOpen)`), a defect.
+
+**Built.**
+- `delete::lens::across_seam` takes both junctions' spokes. Where they are one edge, it runs round its whole period ending at the seam's hit, as before. Where they are two, each runs on from its junction to that point, which must lie on each spoke's curve within the tolerance. Both junctions and the seam's vertex merge there.
+- `scx_offset::lens::empty` is unchanged. Several empty faces already went one at a time, through the recursive offset of the rest; the docs now say so.
+
+**Mapping.**
+- `solidcore::offset::offset_executive::empty_lens::delete_offset_faces -> scx_local::delete::lens::across_seam (partial: one seam vertex inside a run, one or two spokes)`
+- `solidcore::offset::offset_executive::empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty (partial: several, one at a time)`
+
+**Tests.**
+- `scx-local` `delete_gaps.rs`: `two_rim_cut_lenses_deleted_in_turn_give_the_shaft` deletes the two lenses in turn, in both orders. The result is `π·10²·20`, three faces, Solid and equal bytes. The `-x`-first order failed `LoopOpen` before.
+- `scx-offset` `offset_topology.rs`: `two_rim_cut_lenses_moved_in_past_their_offsets_go`. At `d` = 1.8 and 3 the volume is `π(10 − d)²(20 − 2d)` with three faces. At `d` = 1 both lenses stay (five faces, Solid). Before, it failed `LoopOpen`.
+- No tests removed.
+
+Cost: the work added is nil on the paths that existed. `lens::empty` is unchanged. `across_seam` does the same reads for one spoke, plus one foot and interval for a second spoke.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## make-primitives port slice 1 as built (12-05)
 

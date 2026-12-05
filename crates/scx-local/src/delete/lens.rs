@@ -10,10 +10,12 @@
 //! exactly; only the foot of the far junction on it is computed.
 //!
 //! **Across a seam** (research 88 "offset port slice 17 as built"). A lens across a
-//! neighbour's own seam holds the seam's vertex inside that neighbour's run, and the rim left
-//! is one edge, the spoke at both junctions. The seam runs on along its curve to where it
-//! hits the other neighbour, which must lie on the spoke's curve; the spoke runs on round its
-//! whole period from that point, and both junctions and the seam's vertex merge there.
+//! neighbour's own seam holds the seam's vertex inside that neighbour's run. The seam runs
+//! on along its curve to where it hits the other neighbour, which must lie on the spokes'
+//! curves; each spoke runs on from its junction to that point, and both junctions and the
+//! seam's vertex merge there. Where the rim left is one edge, the spoke at both junctions,
+//! it runs on round its whole period from that point; where it is two (a second lens on the
+//! rim deleted first, research 88 "offset port slice 18 as built"), each runs on to it.
 //!
 //! **Not built.** One spoke at both junctions without a seam inside a run, more than one
 //! vertex inside the runs, spokes on two curves or on a curve with no period:
@@ -100,7 +102,15 @@ pub(super) fn close(
         return Ok(None);
     };
     if let [(face, v)] = inner[..] {
-        return across_seam(work, faces, runs, (face, v), (sa, ja, jb), given, plan);
+        return across_seam(
+            work,
+            faces,
+            runs,
+            (face, v),
+            [(sa, ja), (sb, jb)],
+            given,
+            plan,
+        );
     }
     // The first runs on along the curve to the second's junction, and merges into it.
     if sa == sb {
@@ -157,16 +167,16 @@ fn take_runs(runs: &[Run], plan: &mut Plan) {
 }
 
 /// A lens across `seam.0`'s own seam, which meets the gap at vertex `seam.1` inside its run
-/// (module docs): both junctions take the one spoke `spoke.0`, from `spoke.1` to `spoke.2`
-/// the long way round. The seam runs on along its curve to the other neighbour, where the
-/// spoke's curve must pass; the spoke runs on round its whole period from there, and the
-/// junctions and the seam's vertex merge at that point.
+/// (module docs). The seam runs on along its curve to the other neighbour, where the spokes'
+/// curves must pass; each spoke runs on from its junction to that point (one spoke at both
+/// junctions, the long way round: its whole period ending there), and the junctions and the
+/// seam's vertex merge at it.
 fn across_seam(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     runs: &[Run],
     (face, v): (FaceId, VertexId),
-    (s, ja, jb): (EdgeId, VertexId, VertexId),
+    spokes: [(EdgeId, VertexId); 2],
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Option<Extent3d>, LocalError> {
@@ -182,17 +192,20 @@ fn across_seam(
     if work.fins(seam)? != [face, face] || !shared_ok(body, plan, seam, v)? {
         return Ok(None);
     }
-    let curve_of = |e: EdgeId| -> Result<Option<(Curve, Extent1d)>, LocalError> {
-        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
-            return Ok(None);
+    let curve_of =
+        |e: EdgeId| -> Result<Option<(Curve, Extent1d, VertexId, VertexId)>, LocalError> {
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                return Ok(None);
+            };
+            Ok(Some((
+                curve.clone(),
+                *interval,
+                edge.start().id(),
+                edge.end().id(),
+            )))
         };
-        Ok(Some((curve.clone(), *interval)))
-    };
-    let (Some((rim, old)), Some((line, _))) = (curve_of(s)?, curve_of(seam)?) else {
-        return Ok(None);
-    };
-    let Some(per) = rim.domain().period() else {
+    let Some((line, ..)) = curve_of(seam)? else {
         return Ok(None);
     };
     let other = runs
@@ -205,16 +218,41 @@ fn across_seam(
     let Some(p) = work.hit(&line, &far, vx.point(), &corners)? else {
         return Ok(None);
     };
-    let inv = work.foot_on(&rim, p)?;
-    let (at, distance) = (inv.foot().at, inv.foot().distance);
-    if distance > work.tol {
-        return Ok(None);
-    }
-    // The turn ending at the seam's point, past the spoke's end, holding the old spoke.
-    let end = at + ((old.max() - at) / per).ceil() * per;
-    let new = Extent1d::new(end - per, end).ok_or(LocalDefect::Boundary)?;
-    if new.min() > old.min() {
-        return Ok(None);
+    // Each spoke's new interval, running on from its junction to `p`.
+    let [(sa, ja), (sb, jb)] = spokes;
+    let mut runs_on = Vec::with_capacity(2);
+    for (s, j) in if sa == sb {
+        vec![(sa, ja)]
+    } else {
+        vec![(sa, ja), (sb, jb)]
+    } {
+        let Some((curve, old, start, end)) = curve_of(s)? else {
+            return Ok(None);
+        };
+        let Some(per) = curve.domain().period() else {
+            return Ok(None);
+        };
+        let inv = work.foot_on(&curve, p)?;
+        let (at, distance) = (inv.foot().at, inv.foot().distance);
+        if distance > work.tol {
+            return Ok(None);
+        }
+        let new = if sa == sb {
+            // The turn ending at the seam's point, past the spoke's end, holding the old spoke.
+            let end = at + ((old.max() - at) / per).ceil() * per;
+            Extent1d::new(end - per, end).filter(|n| n.min() <= old.min())
+        } else if j == start {
+            Extent1d::new(at - ((at - old.min()) / per).ceil() * per, old.max())
+        } else if j == end {
+            Extent1d::new(old.min(), at + ((old.max() - at) / per).ceil() * per)
+        } else {
+            None
+        };
+        let Some(new) = new else { return Ok(None) };
+        if new.max() - new.min() > per + work.tol {
+            return Ok(None);
+        }
+        runs_on.push((s, curve, new, old));
     }
     let prior = placed(plan);
     let moved = BTreeMap::from([(v, p)]);
@@ -223,12 +261,13 @@ fn across_seam(
     };
     let mut patch: Option<Extent3d> = None;
     let mut grown = Vec::new();
-    for (lo, hi, part) in growth(work, &rim, new, old)? {
-        patch = Some(patch.map_or(part, |q| q.union(part)));
-        grown.push((s, rim.clone(), lo, hi));
+    for (s, curve, new, old) in &runs_on {
+        for (lo, hi, part) in growth(work, curve, *new, *old)? {
+            patch = Some(patch.map_or(part, |q| q.union(part)));
+            grown.push((*s, curve.clone(), lo, hi));
+        }
     }
-    let patch = patch.ok_or(LocalDefect::NoBox)?;
-    let mut patch = patch;
+    let mut patch = patch.ok_or(LocalDefect::NoBox)?;
     for (e, (c, i)) in extended {
         if let Some(more) = spoke_growth(body, e, &c, i)? {
             patch = patch.union(more);
@@ -239,7 +278,9 @@ fn across_seam(
     plan.merges.insert(ja, v);
     plan.merges.insert(jb, v);
     plan.points.insert(v, p);
-    plan.spokes.insert(s, (rim, new));
+    for (s, curve, new, _) in runs_on {
+        plan.spokes.insert(s, (curve, new));
+    }
     take_runs(runs, plan);
     Ok(Some(patch))
 }
