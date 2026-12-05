@@ -128,6 +128,7 @@ tags! {
         BlendNet = 8, "blend_net";
         Offset = 9, "offset";
         Revolution = 10, "revolution";
+        BlendAcross = 11, "blend_across";
     }
 }
 
@@ -946,11 +947,20 @@ impl Record for Surface {
                 n.put(w)
             }
             Self::Procedural(p) => match p.definition() {
-                Definition::Blend(b) => {
-                    w.tag(SurfaceKind::BlendNet);
-                    w.line();
-                    crate::blend::put_face(w, b)
-                }
+                Definition::Blend(b) => match b.across() {
+                    None => {
+                        w.tag(SurfaceKind::BlendNet);
+                        w.line();
+                        crate::blend::put_face(w, b)
+                    }
+                    Some(across) => {
+                        w.tag(SurfaceKind::BlendAcross);
+                        w.line();
+                        crate::blend::put_face(w, b)?;
+                        w.f64(across.min())?;
+                        w.f64(across.max())
+                    }
+                },
                 Definition::Sweep(s) if matches!(s.motion(), Motion::Screw(_)) => {
                     w.tag(SurfaceKind::Sweep);
                     w.line();
@@ -1024,7 +1034,11 @@ impl Record for Surface {
             }
             SurfaceKind::BlendNet => {
                 r.line();
-                crate::blend::take_face(r, at)
+                crate::blend::take_face(r, at, false)
+            }
+            SurfaceKind::BlendAcross => {
+                r.line();
+                crate::blend::take_face(r, at, true)
             }
             SurfaceKind::Sweep => {
                 r.line();
