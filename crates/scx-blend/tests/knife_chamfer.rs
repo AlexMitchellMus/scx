@@ -16,7 +16,7 @@
 //! refused, naming that distance less the fit margin.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -293,4 +293,29 @@ fn other_sizes_stay_refused() {
     ] {
         assert!(chamfer_with(&b, size.clone()).is_err(), "{size:?} built");
     }
+}
+
+/// The pin's `a_distance_below_resolution_is_refused_on_a_knife_edge` (#21004): equal
+/// distances at the body's zone, below eight zones, are refused as too small, naming the edge
+/// and the distance, as any other chamfer's setbacks are.
+#[test]
+fn a_distance_below_resolution_is_refused_on_a_knife_edge() {
+    let b = part(false);
+    let e = knife(&b);
+    let zone = Document::default().resolution().zone();
+    let err = chamfer_with(&b, Size::Chamfer(Chamfer::Equal(zone))).unwrap_err();
+    let InsertError::Plan(PlanError::Trace {
+        cause:
+            TraceError::Size {
+                edge,
+                cause: SizeError::BelowResolution { size, zone: z },
+            },
+        ..
+    }) = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(edge, e);
+    assert_eq!(size, zone);
+    assert_eq!(z, zone);
 }
