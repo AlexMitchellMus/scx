@@ -126,12 +126,17 @@ fn a_round_too_large_for_the_cone_wall_is_refused_where_its_centres_fold() {
         );
         let RollWhy::ConeWall {
             face,
-            cause: Some(WallCause::Folds { t }),
+            cause: Some(WallCause::Folds { t, centre }),
         } = *why
         else {
             panic!("r {r}: {got:?}");
         };
         assert_eq!(face, cone);
+        // r 2.5's fold lies past the edge's start but its centre still above the end face
+        // (y = 0): no ball covers the body by that face, so the region refuses at once
+        if r == 2.5 {
+            assert!(centre.y > 0.0, "r {r}: {centre:?}");
+        }
         // decided in closed form before any march, at the fold itself
         let station = (t - t0) / (t1 - t0);
         assert!(
@@ -169,7 +174,7 @@ fn smaller_rounds_on_the_cone_wall_keep_their_answers() {
         "r {r}: {got:?}"
     );
     let RollWhy::ConeWall {
-        cause: Some(WallCause::Folds { t }),
+        cause: Some(WallCause::Folds { t, .. }),
         ..
     } = *why
     else {
