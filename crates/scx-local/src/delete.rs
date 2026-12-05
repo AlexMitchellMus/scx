@@ -70,8 +70,9 @@
 //! the new edge are healed across and the draft finishes.
 //!
 //! [`Rebuild::PlanarCap`] (for [`crate::defeature`]) asks instead that each cycle be capped by
-//! its plane: a cycle off every plane is [`DeleteRefusal::LoopNotPlanar`], and a cap on a plane
-//! neighbour's own plane is its hole loop dropped (`capped`). The result contract is not run
+//! its plane: a cycle off every plane is [`DeleteRefusal::LoopNotPlanar`], a cap on a plane
+//! neighbour's own plane is its loop dropped, and any other cap is a new plane face on the gap
+//! edges (`capped`); a face whose box meets a capped piece's is named. The result contract is not run
 //! (research 78 R11). The input is read only.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
-    UseGeom, VertexId, VertexRecord,
+    ShellId, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_curve::plane_of::PlaneError;
@@ -97,7 +98,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_ssi::analytic::Contact;
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -269,10 +270,8 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A planar cap whose plane is not a neighbour's own: the gap's cycles are planar but
-    /// not each a whole hole loop of a plane neighbour, so the cap would be a new face,
-    /// which this build does not make; or a cycle's edges have no control hull to show a
-    /// plane on (a weight not positive).
+    /// A planar cap whose cycle's edges have no control hull to show a plane on (a weight
+    /// not positive), or whose plane's tests overflow.
     PlanarCap {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
@@ -289,7 +288,7 @@ pub enum Rebuild {
     Extend,
     /// Each gap cycle is capped by the plane it lies in, the pin's `PlanarCap`: a cycle off
     /// every plane is [`DeleteRefusal::LoopNotPlanar`]. A cap on a plane neighbour's own
-    /// plane, the cycle a whole hole loop of it, is that loop dropped.
+    /// plane, the cycle a whole loop of it, is that loop dropped; any other is a new face.
     PlanarCap,
 }
 
@@ -333,14 +332,17 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_by(body, faces, reach, Rebuild::Extend, cx)
+    delete_by(body, faces, reach, true, Rebuild::Extend, cx)
 }
 
-/// [`delete_faces_within`] with the gap closed as `rebuild` says.
+/// [`delete_faces_within`] with the gap closed as `rebuild` says. A reach that is not
+/// `strict` bounds only the closures that measure their growth (a ring's); the others take
+/// no reach, as though none were given.
 pub(crate) fn delete_by(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
     rebuild: Rebuild,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
@@ -401,7 +403,7 @@ pub(crate) fn delete_by(
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
-    let made = plan(&mut work, &gone, reach, rebuild)
+    let made = plan(&mut work, &gone, reach, strict, rebuild)
         .map_err(lift)
         .and_then(|plan| match apply(body, &gone, &plan, cx) {
             Ok(made) => {
@@ -434,7 +436,7 @@ pub(crate) fn delete_by(
             let mut one = gone.iter().copied();
             let extend = rebuild == Rebuild::Extend;
             if let (Some(face), None, true, true) =
-                (one.next(), one.next(), reach.is_empty(), extend)
+                (one.next(), one.next(), reach.is_empty() || !strict, extend)
                 && let Some(done) =
                     crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
             {
@@ -670,6 +672,21 @@ struct Plan {
     /// NURBS neighbours continued past their domains ([`continue_nurbs`]): each takes its
     /// continued surface where its new loops leave its own domain.
     wide: BTreeMap<FaceId, Surface>,
+    /// Planar caps, each a new face ([`capped`]).
+    caps: Vec<Cap>,
+}
+
+/// A planar cap: a new plane face over a gap cycle, on its gap edges, which stay.
+#[derive(Debug)]
+struct Cap {
+    /// The plane's frame, its normal the way out once the loop is read ([`apply`]).
+    frame: Frame,
+    /// The shells on each side: front (the way out), then back.
+    sides: [ShellId; 2],
+    /// The loop: the gap edges in turn, each used the way the deleted face used it.
+    uses: Vec<(EdgeId, Sense)>,
+    /// The deleted face along the cycle's first gap edge, named for the cap's refusals.
+    of: FaceId,
 }
 
 /// The gap cycles of each piece, then the closure of each.
@@ -677,6 +694,7 @@ fn plan(
     work: &mut Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
     reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
     rebuild: Rebuild,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
@@ -701,10 +719,13 @@ fn plan(
             .filter(|(_, q)| *q == p)
             .map(|(f, _)| *f)
             .collect();
-        if rebuild == Rebuild::PlanarCap {
-            capped(work, &faces, cycles)?;
-        }
-        let added = close(work, &faces, cycles, reach, &mut plan)?;
+        let caps = plan.caps.len();
+        let added = if rebuild == Rebuild::PlanarCap {
+            capped(work, &faces, cycles, (reach, strict), &mut plan)?
+        } else {
+            close(work, &faces, cycles, (reach, strict), &mut plan)?
+        };
+        let cap = plan.caps.len() > caps;
         let mut hull = *nth(&added.parts, 0)?;
         for p in &added.parts {
             hull = hull.union(*p);
@@ -778,6 +799,12 @@ fn plan(
             }
         }
         meets.sort_unstable();
+        // A cap is a new face where the deleted ones were: no neighbour moves, so the
+        // closures' certificates (each about a neighbour's growth) do not speak for it, and a
+        // face whose box meets its piece's is named.
+        if cap && !meets.is_empty() {
+            return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
+        }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
         if !near.is_empty() {
@@ -1407,21 +1434,35 @@ impl Reach {
     }
 }
 
-/// Plans the closure of one piece into `plan`; returns what it adds.
-/// A planar cap's check (the pin's `planar_cap_rebuild`, `blend/feature_executive.rs`): each
-/// cycle lies in a plane, shown on its edges' control hulls within the intersection tolerance
-/// ([`scx_curve::plane_of`], the pin's own planarity proof), and is a whole hole loop of a
-/// plane neighbour. Such a cycle lies in the neighbour's plane (its edges are the
-/// neighbour's), so the cap is that plane over the hole: the loop drop that [`close`] makes.
+/// A planar cap (the pin's `planar_cap_rebuild`, `blend/feature_executive.rs`): each cycle
+/// lies in a plane, shown on its edges' control hulls within the intersection tolerance
+/// ([`scx_curve::plane_of`], the pin's own planarity proof), else
+/// [`DeleteRefusal::LoopNotPlanar`].
 ///
-/// The pin makes the cap a face of its own and leaves it beside the neighbour (one plane in
-/// two faces); scx's loop drop gives the neighbour the capped ground.
-fn capped(work: &Work<'_, '_>, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Result<(), LocalError> {
+/// A cycle that is a whole loop of a plane neighbour lies in that neighbour's plane (its
+/// edges are the neighbour's): [`close`] drops it, as it drops any such loop (an outer loop
+/// is refused there). The pin makes that cap a face of its own beside the neighbour (one
+/// plane in two faces); scx's loop drop gives the neighbour the capped ground.
+///
+/// Any other cycle is capped by a new plane face on its gap edges, as the pin's
+/// (`CreatePlanarFaceWith3DCurves`): the edges stay, each used the way the deleted face
+/// used it, and the cap takes the deleted face's shells, the way out in front. The plane's
+/// normal is set to the way out once the loop's pcurves show its sense ([`apply`]).
+fn capped(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    cycles: &[Vec<Bound>],
+    given: (&BTreeMap<FaceId, Length>, bool),
+    plan: &mut Plan,
+) -> Result<Reach, LocalError> {
     let body = work.body;
-    let piece = || faces.to_vec();
-    let mut own = true;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut own = Vec::new();
+    let mut caps = Vec::new();
+    let mut cover: Option<Extent3d> = None;
     for c in cycles {
         let mut pieces = Vec::with_capacity(c.len());
+        let mut uses = Vec::with_capacity(c.len());
         for b in c {
             let u = bound_use(body, b)?;
             let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
@@ -1431,15 +1472,25 @@ fn capped(work: &Work<'_, '_>, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Resul
             {
                 pieces.push((curve, *interval));
             }
+            // The bound reads the neighbour's use the way out; the cap's runs the other way.
+            uses.push((u.edge, u.sense.reversed()));
         }
-        match scx_curve::plane_of::plane_of(&pieces, work.tol) {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(DeleteRefusal::LoopNotPlanar { faces: piece() }.into()),
+        let plane = match scx_curve::plane_of::plane_of(&pieces, work.tol) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                return Err(DeleteRefusal::LoopNotPlanar {
+                    faces: faces.to_vec(),
+                }
+                .into());
+            }
             Err(PlaneError::NoHull { .. } | PlaneError::Overflow) => {
-                return Err(DeleteUnsupported::PlanarCap { faces: piece() }.into());
+                return Err(DeleteUnsupported::PlanarCap {
+                    faces: faces.to_vec(),
+                }
+                .into());
             }
             Err(_) => return Err(LocalDefect::Boundary.into()),
-        }
+        };
         let first = *nth(c, 0)?;
         let face = body
             .face(first.face)
@@ -1450,20 +1501,57 @@ fn capped(work: &Work<'_, '_>, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Resul
             .get(first.lp)
             .is_some_and(|l| l.uses.len() == c.len())
             && c.iter().all(|x| x.face == first.face && x.lp == first.lp);
-        own &= whole && matches!(face.surface(), Surface::Plane(_));
+        if whole && matches!(face.surface(), Surface::Plane(_)) {
+            own.push(c.clone());
+            continue;
+        }
+        uses.reverse();
+        for (curve, interval) in &pieces {
+            let b = enclose(curve, interval.min(), interval.max())?;
+            cover = Some(cover.map_or(b, |x| x.union(b)));
+        }
+        let of = gap_face(body, &gone, first)?;
+        let sides = body
+            .face(of)
+            .ok_or_else(|| absent(of.into()))?
+            .record()
+            .sides;
+        let sides = if out_reversed(body, of)? {
+            [sides[1], sides[0]]
+        } else {
+            sides
+        };
+        let normal = plane.normal.as_vec();
+        let [_, across, _] = normal
+            .make_unit_ortho_vectors(None)
+            .map_err(|_| LocalDefect::Boundary)?;
+        let frame =
+            Frame::new(plane.origin, normal, across.as_vec()).ok_or(LocalDefect::Boundary)?;
+        caps.push(Cap {
+            frame,
+            sides,
+            uses,
+            of,
+        });
     }
-    if own {
-        Ok(())
-    } else {
-        Err(DeleteUnsupported::PlanarCap { faces: piece() }.into())
+    let Some(mut cover) = cover else {
+        return close(work, faces, cycles, given, plan);
+    };
+    if !own.is_empty() {
+        for p in close(work, faces, &own, given, plan)?.parts {
+            cover = cover.union(p);
+        }
     }
+    plan.caps.extend(caps);
+    Ok(Reach::whole(cover))
 }
 
+/// Plans the closure of one piece into `plan`; returns what it adds.
 fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
-    reach: &BTreeMap<FaceId, Length>,
+    (reach, strict): (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
@@ -1537,11 +1625,12 @@ fn close(
             return ring(work, faces, [*b0, *b1], [r0, r1], plan).map(Reach::whole);
         }
     }
-    // No other closure measures how far its neighbours grow.
+    // No other closure measures how far its neighbours grow: a strict reach refuses it, any
+    // other is not for it.
     if let Some(b) = cycles
         .iter()
         .flatten()
-        .find(|b| reach.contains_key(&b.face))
+        .find(|b| strict && reach.contains_key(&b.face))
     {
         return Err(DeleteUnsupported::Reach { face: b.face }.into());
     }
@@ -1857,7 +1946,7 @@ fn ring(
     // The new edge's two uses, read the way out (as the rails), run opposite ways (CO28: a
     // countersink's top plane and its bore, whose natural normals point out of and into the
     // material, take them alike in their loops); neighbours on other shells are refused.
-    let sides = |x: &Bound| -> Result<[scx_brep::ShellId; 2], LocalError> {
+    let sides = |x: &Bound| -> Result<[ShellId; 2], LocalError> {
         Ok(body
             .face(x.face)
             .ok_or_else(|| absent(x.face.into()))?
@@ -2346,7 +2435,7 @@ fn ring_chain(
     }
     // Every new edge has one use on each neighbour, read the way out: opposite (as
     // [`ring`]).
-    let sides = |f: FaceId| -> Result<[scx_brep::ShellId; 2], LocalError> {
+    let sides = |f: FaceId| -> Result<[ShellId; 2], LocalError> {
         Ok(body.face(f).ok_or_else(|| absent(f.into()))?.record().sides)
     };
     let (f0, f1) = (sides(side[0])?, sides(side[1])?);
@@ -2964,16 +3053,8 @@ fn collapse(
             }
             None => ivl,
         };
-        // A growth within the tolerance adds nothing: an end that stays, its parameter read
-        // back a rounding past the old one, would otherwise stretch the box to that far end.
-        let (a, b) = (near.min().min(old.min()), near.max().max(old.max()));
-        for (lo, hi) in [(a, old.min()), (old.max(), b)] {
-            if lo < hi {
-                let part = enclose(&curve, lo, hi)?;
-                if part.max_length() > work.tol {
-                    patch = patch.union(part);
-                }
-            }
+        for part in growth(work, &curve, near, *old)? {
+            patch = patch.union(part);
         }
         plan.spokes.insert(e, (curve, ivl));
     }
@@ -3541,16 +3622,14 @@ fn band(
         let EdgeShape::Curve { interval: old, .. } = &edge.geometry().shape else {
             return Err(absent(e.into()));
         };
-        if ivl.min() < old.min() {
-            parts.push(enclose(&curve, ivl.min(), old.min())?);
-        }
-        if ivl.max() > old.max() {
-            parts.push(enclose(&curve, old.max(), ivl.max())?);
-        }
+        parts.extend(growth(work, &curve, ivl, *old)?);
         plan.spokes.insert(e, (curve, ivl));
     }
     for (face, bounds) in found.out.iter().chain([&found.cap]) {
         plan.touched.insert(*face);
+        if let Some(x) = work.wide.get(face) {
+            plan.wide.insert(*face, x.clone());
+        }
         for b in bounds {
             plan.edits
                 .entry((*face, b.lp))
@@ -3634,8 +3713,12 @@ fn band_try(
     }
     for f in &seen {
         let s = work.surface_of(*f)?;
-        if !is_analytic(s) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
+        let nurbs = matches!(s, Surface::Nurbs(_));
+        if !(nurbs || is_analytic(s)) || matches!(s, Surface::Sphere(_) | Surface::Torus(_)) {
             return Ok(None);
+        }
+        if nurbs {
+            continue_nurbs(work, *f)?;
         }
     }
     let off_gap = |v: VertexId| -> Result<Vec<EdgeId>, LocalError> {
@@ -3722,7 +3805,7 @@ fn band_try(
             let Some(p) = meet(work, a, &sx)? else {
                 return Ok(None);
             };
-            if nth(&spokes, b)?.1.invert(p, None)?.foot().distance > tol {
+            if work.foot_on(&nth(&spokes, b)?.1, p)?.foot().distance > tol {
                 return Ok(None);
             }
             let (ja, jb) = (nth(runs, a)?.junction, nth(runs, b)?.junction);
@@ -3776,14 +3859,20 @@ fn band_try(
         let NewCurve::Pieces(pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
             return Ok(None);
         };
-        let through = pieces.iter().find(|pc| {
-            pc.contact != Contact::Tangent
-                && [pa, pb].iter().all(|&p| {
-                    pc.curve
-                        .invert(p, None)
-                        .is_ok_and(|x| x.foot().distance <= tol)
-                })
-        });
+        // Feet by the operation's inversion, which a traced (NURBS) piece needs.
+        let mut through = None;
+        for pc in &pieces {
+            if pc.contact == Contact::Tangent {
+                continue;
+            }
+            let on = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
+                Ok(work.foot_on(&pc.curve, p)?.foot().distance <= tol)
+            };
+            if on(work, pa)? && on(work, pb)? {
+                through = Some(pc);
+                break;
+            }
+        }
         let Some(pc) = through else {
             return Ok(None);
         };
@@ -4588,6 +4677,27 @@ fn arc(
     Ok(best.map(|(_, c, i)| (c, i)))
 }
 
+/// The boxes of what a spoke gains on `curve` running `new` past its `old` run, at either
+/// end. A growth within the tolerance adds nothing: an end that stays, its parameter read back
+/// a rounding past the old one, would otherwise stretch a box to that far end.
+fn growth(
+    work: &Work<'_, '_>,
+    curve: &Curve,
+    new: Extent1d,
+    old: Extent1d,
+) -> Result<Vec<Extent3d>, LocalError> {
+    let mut out = Vec::new();
+    for (lo, hi) in [(new.min(), old.min()), (old.max(), new.max())] {
+        if lo < hi {
+            let part = enclose(curve, lo, hi)?;
+            if part.max_length() > work.tol {
+                out.push(part);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
     let p = c.enclose_over(a, b);
     Ok(Extent3d::from_intervals(span(p.x)?, span(p.y)?, span(p.z)?))
@@ -4746,7 +4856,12 @@ fn apply(
         edges.extend(face.uses().map(|u| u.record().edge));
     }
     let mut kept_ends = BTreeSet::new();
-    for &e in &plan.kept {
+    // A cap's edges stay, as they are (protected from the heal).
+    let capped = plan
+        .caps
+        .iter()
+        .flat_map(|c| c.uses.iter().map(|(e, _)| *e));
+    for e in plan.kept.iter().copied().chain(capped) {
         edges.remove(&e);
         kept_ends.extend(body.edge(e).ok_or_else(|| absent(e.into()))?.ends());
     }
@@ -4771,6 +4886,20 @@ fn apply(
     }
     for &v in &vertices {
         draft.remove_vertex(v);
+    }
+    let mut caps = Vec::with_capacity(plan.caps.len());
+    for cap in &plan.caps {
+        let lp = cap
+            .uses
+            .iter()
+            .map(|&(e, sense)| EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)))
+            .collect();
+        let rec = FaceRecord::new(
+            Surface::Plane(Plane::new(cap.frame)),
+            cap.sides,
+            vec![LoopRecord::new(lp)],
+        );
+        caps.push((draft.add_face(rec).map_err(LocalDefect::Full)?, cap));
     }
     // Fused groups: each face takes its group's least face's surface (one set, exactly), so
     // the heal's merge on equal surfaces joins them across the kept edges.
@@ -4810,18 +4939,24 @@ fn apply(
     let mut raised = Vec::new();
     let mut budget = cx.budget();
     for &f in &touched {
-        if fitted(&draft, f, plan) {
-            let fit = draft
-                .write_pcurves_fitting(f, cx.doc, &mut budget, cx.stop)
-                .map_err(|e| match cx.stop.check() {
-                    Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
-                })?;
-            raised.extend(fit.into_iter().filter_map(|u| u.raise));
-        } else {
-            draft
-                .write_pcurves(f, cx.doc)
-                .map_err(LocalDefect::Pcurves)?;
+        pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+    }
+    // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
+    // read the way out), so its region is bounded about that normal: a loop that bounds a
+    // hole about the plane's normal turns the plane over.
+    for (f, cap) in caps {
+        pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+        let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
+        match rec.is_bounded_region() {
+            Some(true) => {}
+            Some(false) => {
+                let turned = Surface::Plane(Plane::new(cap.frame.half_turn_about_x()));
+                draft
+                    .edit_face(f, |r| r.surface = turned)
+                    .ok_or_else(|| absent(f.into()))?;
+                pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
+            }
+            None => return Err(DeleteUnsupported::LoopSense { face: cap.of }.into()),
         }
     }
     // A continued face whose uses stay on its own surface's domain keeps that surface: the
@@ -4853,6 +4988,31 @@ fn apply(
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
     Ok((made, changes, raised))
+}
+
+/// Writes face `f`'s pcurves: fitted where [`fitted`] says, else exact.
+fn pcurves(
+    draft: &mut Draft,
+    f: FaceId,
+    plan: &Plan,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    raised: &mut Vec<Raise>,
+) -> Result<(), LocalError> {
+    if fitted(draft, f, plan) {
+        let fit = draft
+            .write_pcurves_fitting(f, cx.doc, budget, cx.stop)
+            .map_err(|e| match cx.stop.check() {
+                Err(_) => LocalError::Stopped,
+                Ok(()) => LocalDefect::Pcurves(e).into(),
+            })?;
+        raised.extend(fit.into_iter().filter_map(|u| u.raise));
+    } else {
+        draft
+            .write_pcurves(f, cx.doc)
+            .map_err(LocalDefect::Pcurves)?;
+    }
+    Ok(())
 }
 
 /// Whether face `f` of `draft` needs the fitting pcurve writer: its surface is not analytic

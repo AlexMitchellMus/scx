@@ -183,6 +183,28 @@ fn concentric_circles_are_stretches() {
     }
 }
 
+/// At a fine tolerance the stretches are proved in pieces about `∛tol` long (to second
+/// order along the line of answers), within a budget the first-order bound (pieces about
+/// `√tol` long, 668,310 halvings) ran far past.
+#[test]
+fn concentric_circles_are_stretches_at_a_fine_tolerance() {
+    let (a, b) = (circle(1.0), circle(3.0));
+    let mut budget = Budget::new(100_000);
+    let r = a
+        .pair_zeros(
+            ext(0.0, TAU),
+            &b,
+            ext(0.0, TAU),
+            PairEquations::Normal(Seen::Whole),
+            1e-6,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(r.len(), 3, "{r:?}");
+    assert!(r.iter().all(|z| z.proved && z.to.is_some()), "{r:?}");
+}
+
 /// Parallel segments overlapping: one stretch, proved in one piece.
 #[test]
 fn parallel_segments_are_a_stretch() {

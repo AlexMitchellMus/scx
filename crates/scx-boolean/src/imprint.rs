@@ -52,7 +52,9 @@ use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::certified::gamma;
+use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::atan2;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -1663,10 +1665,19 @@ impl Build<'_> {
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
                 .point();
             let at = foot(p)?;
-            // A sphere is smooth at its poles: its normal there orders the half-edges.
-            let pole = poles.contains_key(&v) && !matches!(surface, Surface::Sphere(_));
-            if !pole && let Some(n) = surface.normal(at, [Approach::Above; 2]) {
-                normals.insert(v, n.as_vec());
+            // At a pole of the face, only a normal proved over the whole pole line (a
+            // sphere's) orders the half-edges: the foot of a cone's apex has the normal along
+            // one generator.
+            let pole = poles.contains_key(&v);
+            let n = if pole {
+                pole_normal(surface, p)
+            } else {
+                surface
+                    .normal(at, [Approach::Above; 2])
+                    .map(UnitVec3::as_vec)
+            };
+            if let Some(n) = n {
+                normals.insert(v, n);
                 continue;
             }
             let first = leaving.first().and_then(|&h| halves.get(h));
@@ -2113,6 +2124,21 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3, zone: f64) -> Option
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))
     })
+}
+
+/// The normal at the surface's pole line nearest `p`, where one cone is proved to hold the
+/// normal along the whole line ([`Surface::normal_cone_over`]): its axis. `None` where the
+/// surface lists no pole line or the line has no proved normal (a cone's apex).
+fn pole_normal(surface: &Surface, p: Point3) -> Option<Vec3> {
+    let line = surface
+        .pole_lines()
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| (a.point - p).length().total_cmp(&(b.point - p).length()))?;
+    let u = surface.domain().u.working(Clamp::Sample);
+    let uv = Extent2d::from_intervals(u, Extent1d::point(line.v)?);
+    let (axis, _) = surface.normal_cone_over(uv)?;
+    axis.normalized().map(UnitVec3::as_vec)
 }
 
 /// How the half-edges round a vertex where the surface has no normal are ordered: by where

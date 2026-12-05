@@ -40,6 +40,11 @@
 //! in the region's hull and cover the rest of the turn, so a gap always lies over the two
 //! arcs. A seam that ends on any other broken rim is refused ([`SeamError::SeamShape`]), and
 //! so is one that would have to leave its two arcs (that, or [`SeamError::Crossing`]).
+//!
+//! **A closed B-spline** (#19691). No rotation is the identity on a B-spline's point set,
+//! so [`seam_frame`] has none for it; [`seam_room`] and [`turn_seam`] place and move its seam
+//! in the parameter instead, the gap read in turns of the period from its loops' pcurves and
+//! the net cut and joined again at the new place (the `spline` module).
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -67,6 +72,7 @@ use crate::record::{EdgeShape, FaceRecord};
 
 mod chain;
 mod lift;
+mod spline;
 
 pub use lift::LiftGone;
 
@@ -171,7 +177,8 @@ pub enum SeamError {
         /// The face.
         face: FaceId,
     },
-    /// A closed NURBS face: no rotation is the identity on its point set.
+    /// A closed NURBS face asked for what only a rotation gives: its [`seam_frame`], or
+    /// room clear of a footprint or band ([`Region::Footprint`], [`Region::Band`]).
     ClosedBSpline {
         /// The face.
         face: FaceId,
@@ -234,6 +241,14 @@ pub enum SeamError {
         /// The writer's cause.
         cause: PcurveWriteError,
     },
+    /// A closed B-spline's net could not be moved to the new seam, or read along it
+    /// ([`scx_nurbs_surface::NurbsSurface::seam_moved`], its iso lines).
+    Spline {
+        /// The face.
+        face: FaceId,
+        /// The net's cause.
+        cause: scx_nurbs_surface::NurbsSurfaceError,
+    },
     /// A seam end carried back off the rim's arc left the arc's two pieces at the vertex it
     /// landed on, and the join refused them ([`Draft::join_edges_at_anew`]).
     Join {
@@ -264,6 +279,7 @@ impl SeamError {
             Self::Surface { cause, .. } => cause.kind(),
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurves { cause, .. } => cause.kind(),
+            Self::Spline { cause, .. } => cause.kind(),
         }
     }
 }
@@ -293,6 +309,7 @@ impl fmt::Display for SeamError {
             Self::Surface { cause, .. } => write!(f, "seam: the face: {cause}"),
             Self::Curve { cause, .. } => write!(f, "seam: the edge: {cause}"),
             Self::Pcurves { cause, .. } => write!(f, "seam: the face: {cause}"),
+            Self::Spline { cause, .. } => write!(f, "seam: the face's net: {cause}"),
             Self::Join { cause, .. } => {
                 write!(f, "seam: the rim's arc at the face's seam end: {cause}")
             }
@@ -1229,12 +1246,14 @@ fn axis_refusal(surface: &Surface, face: FaceId) -> SeamError {
 }
 
 /// Where `face`'s seam can go so that it clears `region`: [`SeamRoom::Clear`] where it
-/// already sits in the middle third of the widest gap, else the dyadic turn into it.
+/// already sits in the middle third of the widest gap, else the dyadic turn into it. A
+/// closed B-spline's turn is in turns of its period, read from its pcurves (module docs).
 ///
 /// # Errors
 ///
-/// [`SeamError`]: an absent face or edge; a face with no seam or none a rotation can turn
-/// (`NotClosed`, `ClosedBSpline`, `NoAxis`); a region whose hull is the whole turn, or whose
+/// [`SeamError`]: an absent face or edge; a face with no seam or none a turn can move
+/// (`NotClosed`, `NoAxis`; `ClosedBSpline` for a closed B-spline asked to clear a footprint
+/// or band); a region whose hull is the whole turn, or whose
 /// widest gap is under three tolerance angles (`NoGap`); a footprint or band that reaches
 /// a pole (`PoleInBand`) or a cone's apex (`ApexInRegion`); for [`Region::Loops`] and
 /// [`Region::Features`], a face whose seam the turn cannot carry (`SeamShape`), refused
@@ -1261,6 +1280,17 @@ fn room_beside(
     band: &Hull,
 ) -> Result<SeamRoom, SeamError> {
     let read = read_body(body, face)?;
+    if let Some(c) = spline::closed(&read.surface) {
+        // A band is built on a seam frame, which a B-spline has none of.
+        if band.is_whole() || !band.arcs().is_empty() {
+            return Err(SeamError::ClosedBSpline { face });
+        }
+        let rec = body.face(face).ok_or_else(|| SeamError::Absent {
+            entity: face.into(),
+        })?;
+        let edges = body.edges().map(|e| (e.id(), e.ends()));
+        return spline::room(&read, rec.record(), &c, face, region, edges);
+    }
     let frame = seam_frame(&read.surface, face)?;
     let zone = body.resolution().zone().mm();
     let hull = match region {
@@ -1383,6 +1413,7 @@ pub struct Turned {
     carried_whole: bool,
     slid: bool,
     lifted: Option<(lift::Lifted, EdgeShape)>,
+    spline: Option<spline::Back>,
 }
 
 impl Turned {
@@ -1532,12 +1563,13 @@ fn write_all(
 /// end between grown and shrunk to meet there), with the pcurves of every face using those
 /// written again. The face's id and every other id are kept: [`Draft::finish`] reports the
 /// face (and a wrapping face's moved edges, vertices and neighbours) as modified. A
-/// [`SeamRoom::Clear`] writes nothing.
+/// [`SeamRoom::Clear`] writes nothing. A closed B-spline face's seam moves in the parameter
+/// instead (module docs), its other pcurves moved by whole periods.
 ///
 /// # Errors
 ///
 /// [`SeamError`], the draft unchanged: an absent face or pending edge; a face no rotation
-/// turns; a wrapping face whose turned seam would cross one of its edges (`Crossing`) or
+/// turns; a closed B-spline whose net does not move (`Spline`); a wrapping face whose turned seam would cross one of its edges (`Crossing`) or
 /// whose seam meets an edge the turn cannot carry (`SeamShape`); the exact writer's refusal
 /// (`Pcurves`).
 pub fn turn_seam(
@@ -1548,7 +1580,13 @@ pub fn turn_seam(
 ) -> Result<Turned, SeamError> {
     let zone = doc.resolution().zone().mm();
     let read = read_draft(draft, face, zone)?;
-    let frame = seam_frame(&read.surface, face)?;
+    let spline = spline::closed(&read.surface);
+    if let (Some(c), SeamRoom::Turn { by, .. }) = (&spline, room) {
+        return spline::turn(draft, face, read, c, *by, *doc);
+    }
+    if spline.is_none() {
+        seam_frame(&read.surface, face)?;
+    }
     let SeamRoom::Turn { by, .. } = *room else {
         return Ok(Turned {
             face,
@@ -1561,9 +1599,11 @@ pub fn turn_seam(
             joins: Vec::new(),
             carried_whole: false,
             lifted: None,
+            spline: None,
             slid: false,
         });
     };
+    let frame = seam_frame(&read.surface, face)?;
     let now = turned_surface(&read.surface, &frame, by, face)?;
     let lay = layout(&read, &frame);
     let rot = Rotation::new(frame, by);
@@ -1625,6 +1665,7 @@ pub fn turn_seam(
         joins: Vec::new(),
         carried_whole: false,
         lifted: None,
+        spline: None,
         slid,
     })
 }
@@ -1704,6 +1745,7 @@ fn turn_split(
         carried_whole: true,
         slid: false,
         lifted: None,
+        spline: None,
     })
 }
 
@@ -1782,6 +1824,7 @@ fn turn_lifted(
         carried_whole: false,
         slid: true,
         lifted: Some((lifted, input)),
+        spline: None,
     })
 }
 
@@ -1965,6 +2008,8 @@ enum Plan {
     Plain,
     /// A face whose seam end is carried back off the rim's arc first.
     Lifted(lift::Back),
+    /// A closed B-spline face whose seam was moved in the parameter ([`spline`]).
+    Spline,
 }
 
 /// Whether `t`'s face can be turned back now, and how (see [`turn_back`]).
@@ -1987,6 +2032,9 @@ fn plan_back(draft: &Draft, t: &Turned, zone: f64) -> Result<Result<Plan, Kept>,
             .all(|&(id, _, after)| draft.vertex(id).is_some_and(|v| v.record().point == after));
     if !untouched {
         return Ok(Err(Kept::Moved));
+    }
+    if let Some(back) = &t.spline {
+        return Ok(spline::plan_back(draft, t.face, back).map(|()| Plan::Spline));
     }
     let read = read_draft(draft, t.face, zone)?;
     let frame = seam_frame(&read.surface, t.face)?;
@@ -2106,6 +2154,11 @@ pub fn turn_back(
             )
         };
         match plan {
+            Plan::Spline => {
+                if let Some(back) = &t.spline {
+                    spline::write_back(draft, t, back, *doc)?;
+                }
+            }
             Plan::Plain => write(draft)?,
             Plan::Lifted(back) => {
                 // the face is left unchanged on a refusal

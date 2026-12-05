@@ -172,3 +172,162 @@ fn a_floor_lowered_leaves_its_chamfer_to_grow() {
         vol(&m)
     );
 }
+
+/// The faces of `b` on the plane normal to the unit axis `n` at `at` along it.
+fn planes_at(b: &Brep, n: Vec3, at: f64) -> usize {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let o = p.frame().origin();
+                p.frame().z().as_vec().cross(n).length() < 1e-12
+                    && (o.x * n.x + o.y * n.y + o.z * n.z - at).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn a_floor_raised_to_the_top_closes_the_wall_and_joins_the_top() {
+    // The floor raised 6 lands on the top: the chamfer closes at its height, the wall at 6,
+    // and the floor and the top are one face on y = 10 (the pin's `join_across_closed_walls`,
+    // `on_target`). Before, refused `TopologyChanges`.
+    for c in [1.0, 2.0] {
+        let b = step(c);
+        let m = moved(&b, 6.0);
+        let want = raised(c, 6.0);
+        assert!(
+            (vol(&m) - want).abs() <= 1e-9 * want,
+            "{c}: {} != {want}",
+            vol(&m)
+        );
+        assert_eq!(class(&m), Class::Solid, "{c}");
+        assert_eq!(planes_at(&m, Vec3::new(0.0, 1.0, 0.0), 10.0), 1, "{c}");
+        // The block's six faces and the hole.
+        assert_eq!(m.faces().count(), 7, "{c}");
+    }
+}
+
+/// A block 40 x 30 x 10 with a pocket 10 x 10 x 4 down from its top and a hole of radius 3
+/// through it at (30, 15).
+fn pocketed() -> Brep {
+    let doc = Document::default();
+    let mut px = PlainCx::new();
+    let block = scx_make::block(
+        &Frame::WORLD,
+        [mm(40.0), mm(30.0), mm(10.0)],
+        &mut px.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let pocket_at = Frame::new(
+        Point3::new(5.0, 5.0, 6.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let pocket = scx_make::block(&pocket_at, [mm(10.0), mm(10.0), mm(10.0)], &mut px.cx(&doc))
+        .unwrap()
+        .body;
+    let hole_at = Frame::new(
+        Point3::new(30.0, 15.0, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(&hole_at, mm(3.0), mm(20.0), &mut px.cx(&doc))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&block, &pocket, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&b, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_pocket_floor_raised_to_the_top_fills_the_pocket() {
+    let b = pocketed();
+    let floor = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - 6.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let m = with_cx(|cx| offset_faces(&b, &[(floor, mm(4.0))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let want = 40.0 * 30.0 * 10.0 - PI * 9.0 * 10.0;
+    assert!(
+        (vol(&m) - want).abs() <= 1e-9 * want,
+        "{} != {want}",
+        vol(&m)
+    );
+    assert_eq!(class(&m), Class::Solid);
+    assert_eq!(planes_at(&m, Vec3::new(0.0, 0.0, 1.0), 10.0), 1);
+    assert_eq!(m.faces().count(), 7);
+}
+
+/// The face of `b` on the plane normal to the unit axis `n` at `at` along it.
+fn face_at(b: &Brep, n: Vec3, at: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let o = p.frame().origin();
+                p.frame().z().as_vec().cross(n).length() < 1e-12
+                    && (o.x * n.x + o.y * n.y + o.z * n.z - at).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn a_floor_landing_on_the_top_while_the_far_side_moves_on() {
+    // The floor raised 6 lands on the top, the side x = 30 moves out 6 with it: one face on
+    // y = 10, the profile a 36 x 10 rectangle along 20.
+    for c in [1.0, 2.0] {
+        let b = step(c);
+        let end = face_at(&b, Vec3::new(1.0, 0.0, 0.0), 30.0);
+        let asks = [(floor(&b), mm(6.0)), (end, mm(6.0))];
+        let m = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{c}: {e:?}"))
+            .body;
+        let want = 36.0 * 10.0 * 20.0 - PI * 9.0 * 10.0;
+        assert!(
+            (vol(&m) - want).abs() <= 1e-9 * want,
+            "{c}: {} != {want}",
+            vol(&m)
+        );
+        assert_eq!(class(&m), Class::Solid, "{c}");
+        assert_eq!(planes_at(&m, Vec3::new(0.0, 1.0, 0.0), 10.0), 1, "{c}");
+        assert_eq!(m.faces().count(), 7, "{c}");
+    }
+}
+
+#[test]
+fn a_pocket_filled_while_the_bottom_moves_down() {
+    // The pocket's floor raised 4 lands on the top; the bottom moves down 4 with it.
+    let b = pocketed();
+    let floor = face_at(&b, Vec3::new(0.0, 0.0, 1.0), 6.0);
+    let bottom = face_at(&b, Vec3::new(0.0, 0.0, 1.0), 0.0);
+    let asks = [(floor, mm(4.0)), (bottom, mm(4.0))];
+    let m = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let want = 40.0 * 30.0 * 14.0 - PI * 9.0 * 14.0;
+    assert!(
+        (vol(&m) - want).abs() <= 1e-9 * want,
+        "{} != {want}",
+        vol(&m)
+    );
+    assert_eq!(class(&m), Class::Solid);
+    assert_eq!(planes_at(&m, Vec3::new(0.0, 0.0, 1.0), 10.0), 1);
+    assert_eq!(m.faces().count(), 7);
+}

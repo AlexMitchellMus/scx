@@ -20,6 +20,14 @@
 //! body is outside the winding route's domain ([`crate::planar::takes`]), which builds a
 //! body of planes whatever closes on the way; a closing at the distance itself (within the
 //! tolerances) counts, where the pin's one pass squeezes the face out of the same body.
+//!
+//! A move that ends with a moved plane meeting a face that stays (a floor raised to the top
+//! of its step, the wall between closing to nothing) is the pin's last pass followed by its
+//! join across the closed walls (`join_across_closed_walls`, the faces on the new surfaces
+//! found by `on_target`): one face on the plane where there were two. scx makes it as the
+//! deletion of the moved planes that land with the faces that close there, the face that
+//! stays extended over their place ([`landing`]); the moved planes that do not land move on,
+//! on that body, as they do in the pin's one local operation.
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
@@ -40,8 +48,20 @@ struct Plane {
     normal: Vec3,
 }
 
+/// What [`squeezed`] made of the move: the body less the faces that close on the way and the
+/// planes that land, still to be moved, or the body the whole move makes, where every moved
+/// plane lands on a face that stays ([`landing`]).
+pub(crate) enum Squeezed {
+    /// The body less the closing faces and the landed planes; the move of the asked faces
+    /// left in it is still to be made on it.
+    Closed(Done<Offset>),
+    /// The moved faces landed and joined with the faces they meet: the move is made.
+    Landed(Done<Offset>),
+}
+
 /// `body` less the faces that the move of `asks` closes on the way (module docs), or `None`
-/// where no face closes or the events are not read.
+/// where no face closes or the events are not read. Where the move ends with every moved
+/// plane meeting a face that stays ([`landing`]), the whole move is made here.
 ///
 /// # Errors
 ///
@@ -51,7 +71,7 @@ pub(crate) fn squeezed(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Offset>>, OffsetError> {
+) -> Result<Option<Squeezed>, OffsetError> {
     let Some(&(_, d)) = asks.first() else {
         return Ok(None);
     };
@@ -73,24 +93,110 @@ pub(crate) fn squeezed(
         let Some(c) = first_closing(cur, &moved, distance, tol) else {
             break;
         };
-        let cut = delete_faces(cur, &[c], cx).map_err(|e| match e {
+        let cut = deleted(cur, &[c], &moved, cx)?;
+        done = Some(then(done, cut));
+    }
+    let cur = done.as_ref().map_or(body, |x| &x.body);
+    if let Some(Landing { all, gone }) = landing(cur, &moved, distance, tol) {
+        let cut = deleted(cur, &gone, &moved, cx)?;
+        let cut = then(done, cut);
+        return Ok(Some(if all {
+            Squeezed::Landed(cut)
+        } else {
+            Squeezed::Closed(cut)
+        }));
+    }
+    Ok(done.map(Squeezed::Closed))
+}
+
+/// `faces` deleted from `body`, the neighbours extended to close the gap; a gap that does not
+/// close is [`OffsetUnsupported::TopologyChanges`] naming `faces` and the `moved` faces.
+fn deleted(
+    body: &Brep,
+    faces: &[FaceId],
+    moved: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    delete_faces(body, faces, cx)
+        .map(|cut| Done::new(cut.body, cut.changes, Report::empty(cut.report.work)))
+        .map_err(|e| match e {
             LocalError::Refused(_) | LocalError::Unsupported(_) => {
-                let mut faces = vec![c];
-                faces.extend_from_slice(&moved);
-                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+                let mut named = faces.to_vec();
+                named.extend(moved.iter().filter(|f| !faces.contains(f)));
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces: named })
             }
             e => OffsetError::Local(e),
-        })?;
-        done = Some(match done {
-            None => Done::new(cut.body, cut.changes, Report::empty(cut.report.work)),
-            Some(prev) => {
-                let work = prev.report.work.saturating_add(cut.report.work);
-                let changes = prev.changes.then(cut.changes, &cut.body, |o| o);
-                Done::new(cut.body, changes, Report::empty(work))
-            }
-        });
+        })
+}
+
+/// `cut` made after `prev`, their changes and work summed.
+fn then(prev: Option<Done<Offset>>, cut: Done<Offset>) -> Done<Offset> {
+    match prev {
+        None => cut,
+        Some(prev) => {
+            let work = prev.report.work.saturating_add(cut.report.work);
+            let changes = prev.changes.then(cut.changes, &cut.body, |o| o);
+            Done::new(cut.body, changes, Report::empty(work))
+        }
     }
-    Ok(done)
+}
+
+/// The moved planes that land and the faces to delete with them, where the move of the planes
+/// `moved` by `distance` ends on faces that stay (the pin's `join_across_closed_walls`, with
+/// `on_target` finding the faces on the new planes): a moved plane lands where a face beside
+/// it closes at the distance itself, within the tolerances, against a face that stays in the
+/// moved plane there ([`closes_at`], `meets_staying`), a pocket's floor raised to the top.
+/// The local operation moves the plane there, squeezes out the faces that close and joins the
+/// moved face with the face it meets, one face on one plane. That is the face that stays,
+/// extended over the moved face's place to its neighbours extended to meet it, which is `body`
+/// with the landing planes and the faces that close beside them at the distance deleted
+/// ([`scx_local::delete_faces`]). The planes that do not land move on, on that body, and meet
+/// the face that stays as the pin's do. `None` where no moved plane lands.
+fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Landing> {
+    let mut landed = Vec::new();
+    let mut gone = Vec::new();
+    for &f in moved {
+        let p = outward_plane(body, f)?;
+        let mut meets = false;
+        let mut closing_here = Vec::new();
+        for u in body.face(f)?.uses() {
+            for c in u.edge().fins().map(|x| x.face) {
+                if moved.contains(&c) {
+                    continue;
+                }
+                let Some(closing) = closes_at(body, c, p, moved, tol) else {
+                    continue;
+                };
+                let at = closing.height * distance > 0.0
+                    && (closing.height.abs() - distance.abs()).abs() <= closing.tolerance;
+                if at {
+                    meets |= closing.meets_staying;
+                    if !closing_here.contains(&c) {
+                        closing_here.push(c);
+                    }
+                }
+            }
+        }
+        if meets {
+            landed.push(f);
+            gone.push(f);
+            for c in closing_here {
+                if !gone.contains(&c) {
+                    gone.push(c);
+                }
+            }
+        }
+    }
+    (!landed.is_empty()).then_some(Landing {
+        all: landed.len() == moved.len(),
+        gone,
+    })
+}
+
+/// What [`landing`] found: the faces to delete, and whether every moved plane lands.
+struct Landing {
+    all: bool,
+    gone: Vec<FaceId>,
 }
 
 /// The face that the move of the planes `moved` by `distance` closes first, at or short of

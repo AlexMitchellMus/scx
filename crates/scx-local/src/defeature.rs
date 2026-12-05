@@ -19,21 +19,32 @@
 //! A feature's reach bounds how far its neighbours grow (the pin's base extension distance,
 //! `base_ext_dist`): each neighbour takes it in [`crate::delete_faces_within`], so a reach that
 //! does not close the gap is refused there and a closure that does not measure its growth is
-//! [`DeleteUnsupported::Reach`](crate::DeleteUnsupported::Reach). The pin's
+//! [`DeleteUnsupported::Reach`](crate::DeleteUnsupported::Reach). A feature with no reach
+//! takes the pin's automatic distance, twice the largest side of its loop edges' box, where
+//! the closure measures its growth (a ring); the other closures do not measure it yet and grow
+//! without bound. The pin's
 //! `ExtensionWithinTolerance` (an extension inside the loop vertices' identity radius) is
 //! SMLib's vertex tolerance and has no counterpart.
 //!
-//! Not ported: the separated feature body and its own
-//! rebuild (`feature_rb_type`, `fbrep`); crossing patches joined
-//! (`trimmed_crossing_base_patches`, `join_patches`).
+//! [`separate`] takes one feature off and gives its own body as well, the pin's feature B-rep
+//! (`partition_feature`, `into_feature_breps`): the material the closure filled where the
+//! feature was cut in (the body after less the body before) and the material it stood out with
+//! (the body before less the body after), each by [`scx_boolean::boolean`].
+//!
+//! Not ported: the feature body's own rebuild (`feature_rb_type`: the pin closes the feature
+//! B-rep by its own patch; scx's is the difference of the two bodies, closed by the Boolean);
+//! crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, EdgeId, FaceId};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 
-use crate::delete::{DeleteRefusal, Rebuild, delete_by};
+use scx_boolean::{BooleanError, BooleanOp};
+
+use crate::delete::{DeleteRefusal, Deleted, Rebuild, delete_by};
 use crate::error::{LocalError, LocalRefusal};
 use crate::replace::absent;
 
@@ -165,10 +176,8 @@ pub fn defeature(
     let mut work = 0_u64;
     for (item, feature) in features.iter().enumerate() {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let reach = feature
-            .reach
-            .map_or_else(BTreeMap::new, |r| neighbours(now, &feature.faces, r));
-        match delete_by(now, &feature.faces, &reach, feature.rebuild, cx) {
+        let (reach, strict) = reach_of(now, feature);
+        match delete_by(now, &feature.faces, &reach, strict, feature.rebuild, cx) {
             Ok(next) => {
                 work = work.saturating_add(next.report.work);
                 let mut raised = next.report.raised;
@@ -202,6 +211,76 @@ pub fn defeature(
         done.changes,
         Report::new(done.report.warnings, kept, done.report.raised, work),
     ))
+}
+
+/// A feature taken off and the body it was ([`separate`]).
+#[derive(Debug)]
+pub struct Separated {
+    /// The body with the feature off.
+    pub base: Done<Deleted>,
+    /// The material the closure filled, where the feature was cut in (a hole's, a pocket's):
+    /// the base less the body. Empty where the feature only stood out.
+    pub filled: Brep,
+    /// The material the feature stood out with (a boss's): the body less the base. Empty where
+    /// the feature was only cut in.
+    pub stood: Brep,
+}
+
+/// `feature` taken off `body`, and its own body (module docs): the pin's partitioned feature
+/// B-rep, which its caller takes with `into_feature_breps`.
+///
+/// # Errors
+///
+/// The deletion's, as [`crate::delete_faces`]; [`LocalError::Boolean`] for a Boolean that
+/// does not finish, its cause as it is.
+pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separated, LocalError> {
+    let (reach, strict) = reach_of(body, feature);
+    let base = delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx)?;
+    let filled = less(&base.body, body, cx)?;
+    let stood = less(body, &base.body, cx)?;
+    Ok(Separated {
+        base,
+        filled,
+        stood,
+    })
+}
+
+/// `a` less `b`.
+fn less(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Brep, LocalError> {
+    match scx_boolean::boolean(a, b, BooleanOp::Subtract, cx) {
+        Ok(done) => Ok(done.body),
+        Err(BooleanError::Cancelled) => Err(LocalError::Stopped),
+        Err(e) => Err(LocalError::Boolean(e)),
+    }
+}
+
+/// The reach each neighbour of `feature` takes, and whether it binds every closure. A feature
+/// with no reach takes the pin's automatic distance, twice the largest side of its loop
+/// edges' box (`extension_distance`), for the closures that measure their growth; the others
+/// do not yet, and grow without bound there.
+fn reach_of(body: &Brep, feature: &Feature) -> (BTreeMap<FaceId, Length>, bool) {
+    if let Some(r) = feature.reach {
+        return (neighbours(body, &feature.faces, r), true);
+    }
+    let mut loop_box: Option<Extent3d> = None;
+    for &f in &feature.faces {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.uses() {
+            let Some(edge) = body.edge(u.record().edge) else {
+                continue;
+            };
+            if edge.fins().all(|fin| feature.faces.contains(&fin.face)) {
+                continue;
+            }
+            if let Some(b) = edge.bounding_box() {
+                loop_box = Some(loop_box.map_or(b, |x| x.union(b)));
+            }
+        }
+    }
+    let reach = loop_box.map_or_else(BTreeMap::new, |b| {
+        neighbours(body, &feature.faces, Length::from_mm(2.0 * b.max_length()))
+    });
+    (reach, false)
 }
 
 /// Each face sharing an edge with `faces` and not among them, with `reach`.
