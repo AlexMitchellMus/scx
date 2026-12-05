@@ -33,7 +33,7 @@ booleans/2008-coaxial-cylinders-join-one-wall#6 built truth+pin pin=built
 booleans/20390-edge-notches-with-arcs-tangent-to-the-plates-side#11 built truth+pin pin=built
 booleans/2055-countersink-holes-from-several-sketch-points#7 built pin pin=built
 booleans/2076-rectangular-pattern-of-cylinder-join#75 built truth+pin pin=built
-booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 built truth+pin pin=built
+booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 built sampled owed=RunAlongSampled pin=built
 booleans/21687-insert-intersect-chamfered-block-corner#7 built truth pin=built
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#2 unsupported operand made by revolve pin=unsupported
 booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#4 unsupported operand made by boolean pin=unsupported
@@ -302,7 +302,7 @@ sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6 built sampled owed=Nu
 sweeps/271-loft-cut-with-targets-keeps-the-bystander#7 built pin pin=built
 sweeps/2820-pipe-cut-oblique-hole-through-a-block#6 built truth+pin pin=built
 sweeps/2862-three-pipes-meeting-at-one-point#6 built truth+pin pin=built
-sweeps/2891-twisted-sweep-cut-through-a-tube#6 built truth+pin pin=built
+sweeps/2891-twisted-sweep-cut-through-a-tube#6 built sampled owed=RunAlongSampled pin=built
 sweeps/3006-second-sweep-from-a-plane-along-a-closed-path#6 built truth+pin pin=built
 sweeps/3088-coil-thread-joined-flush-with-a-cylinder#6 built truth+pin pin=built
 sweeps/3156-revolve-join-end-faces-flush-with-a-face#6 built truth+pin pin=built
@@ -310,7 +310,7 @@ sweeps/3191-revolve-cut-leaves-a-cone#6 built truth+pin pin=built
 sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6 built truth+pin pin=built
 sweeps/3528-revolved-dome-cut-by-a-ball-on-its-seam#6 built truth+pin pin=built
 sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6 built truth+pin pin=built
-sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built truth+pin pin=built
+sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built sampled owed=RunAlongSampled pin=built
 sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
