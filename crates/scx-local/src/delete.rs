@@ -55,7 +55,8 @@
 //!
 //! The predicate of §2.6 (a closure through other faces needs the Boolean branch) is checked
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
-//! deleted faces' boxes, the new points and the new edge) is
+//! deleted faces' boxes, a NURBS one's met with its control points' box over its uv box
+//! (`gap_box`), the new points and the new edge) is
 //! [`DeleteUnsupported::MeetsOtherFaces`], unless it is a polygon certified clear of the heal
 //! (`clears`), a cylinder wider than the heal (`beyond`), or a face whose exact NURBS image
 //! keeps out of the heal's boxes patch by patch on its control net (`net_apart`, the pin's
@@ -728,8 +729,7 @@ fn plan(
         let mut gap: Option<Extent3d> = None;
         let mut boxes = Vec::with_capacity(faces.len());
         for &g in &faces {
-            let b = body.face(g).ok_or_else(|| absent(g.into()))?;
-            let b = b.bounding_box().ok_or(LocalDefect::NoBox)?;
+            let b = gap_box(body, g)?;
             hull = hull.union(b);
             gap = Some(gap.map_or(b, |x| x.union(b)));
             boxes.push(b);
@@ -1219,6 +1219,43 @@ fn patch_meets(
         }
     }
     Ok(None)
+}
+
+/// A box holding deleted face `g`: its stored box, met, on a NURBS surface, with the box of
+/// that surface's control points restricted to the face's uv box, grown as the stored box is
+/// (by the face's accuracy and the zone). With every weight positive the restricted surface
+/// lies in its control points' box (the convex-hull property, as [`net_apart`] reads it), and
+/// the face lies on it. The stored box encloses the whole uv box at once and can run far past
+/// the face along a rolling ball's rails (a top round ending on a corner round, the pin's
+/// `issue_3218_defeature_limits.rs`), so a
+/// wall beside the round that the heal never reaches would be named.
+fn gap_box(body: &Brep, g: FaceId) -> Result<Extent3d, LocalError> {
+    let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+    let stored = face.bounding_box().ok_or(LocalDefect::NoBox)?;
+    let (Surface::Nurbs(n), Some(uv)) = (face.surface(), face.uv_box()) else {
+        return Ok(stored);
+    };
+    // A face on the surface's continuation past its domain is not in the restricted net.
+    let d = n.domain();
+    if !(d.contains_point(uv.min(), 0.0) && d.contains_point(uv.max(), 0.0)) {
+        return Ok(stored);
+    }
+    let Ok(net) = face.surface().to_nurbs(&uv) else {
+        return Ok(stored);
+    };
+    let positive = |w: &f64| w.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
+    if net
+        .weights()
+        .is_some_and(|w| !w.points().iter().all(positive))
+    {
+        return Ok(stored);
+    }
+    let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + body.resolution().zone().mm();
+    let points = net.points().points().iter();
+    let tight = Extent3d::hull(points.map(|p| Point3::new(p[0], p[1], p[2])))
+        .and_then(|b| b.expanded(grow))
+        .and_then(|b| b.intersect(stored));
+    Ok(tight.unwrap_or(stored))
 }
 
 /// The points of a face's vertices.
@@ -1946,17 +1983,16 @@ fn ring(
     Ok(patch)
 }
 
-/// The piece within `tol` of every point of `on`.
+/// The piece within its reach of every point of `on`, each given with that reach.
 fn piece_through<'p>(
     work: &mut Work<'_, '_>,
     pieces: &'p [scx_ssi::analytic::IntersectionCurve],
-    on: &[Point3],
+    on: &[(Point3, f64)],
 ) -> Option<&'p scx_ssi::analytic::IntersectionCurve> {
-    let tol = work.tol;
     pieces.iter().find(|pc| {
-        on.iter().all(|&p| {
+        on.iter().all(|&(p, reach)| {
             work.foot_on(&pc.curve, p)
-                .is_ok_and(|i| i.foot().distance <= tol)
+                .is_ok_and(|i| i.foot().distance <= reach)
         })
     })
 }
@@ -3012,12 +3048,16 @@ fn collapse(
             }
             None => ivl,
         };
+        // A growth within the tolerance adds nothing: an end that stays, its parameter read
+        // back a rounding past the old one, would otherwise stretch the box to that far end.
         let (a, b) = (near.min().min(old.min()), near.max().max(old.max()));
-        if a < old.min() {
-            patch = patch.union(enclose(&curve, a, old.min())?);
-        }
-        if b > old.max() {
-            patch = patch.union(enclose(&curve, old.max(), b)?);
+        for (lo, hi) in [(a, old.min()), (old.max(), b)] {
+            if lo < hi {
+                let part = enclose(&curve, lo, hi)?;
+                if part.max_length() > work.tol {
+                    patch = patch.union(part);
+                }
+            }
         }
         plan.spokes.insert(e, (curve, ivl));
     }
@@ -4177,7 +4217,17 @@ fn run_on(
     let NewCurve::Pieces(pieces, _) = work.section(e, fa, fb, corners)? else {
         return Ok(None);
     };
-    let Some(pc) = piece_through(work, &pieces, &ends) else {
+    // Each end is on the meet within the tolerance or within its vertex's recorded accuracy,
+    // whichever is wider: a vertex recorded off its edges by that much stands for any point
+    // so near (a rolling ball's corner read from a file).
+    let reach = |v: VertexId| -> Result<f64, LocalError> {
+        let x = work.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let acc = x.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        Ok(work.tol.max(acc))
+    };
+    let [v0, v1] = edge.geometry().ends;
+    let on = [(ends[0], reach(v0)?), (ends[1], reach(v1)?)];
+    let Some(pc) = piece_through(work, &pieces, &on) else {
         return Ok(None);
     };
     let on = pc.curve.clone();
@@ -4282,6 +4332,7 @@ fn meet_edge(
         .into_iter()
         .chain(lifted.iter().map(|(q, _)| *q))
         .collect();
+    let on: Vec<(Point3, f64)> = on.into_iter().map(|p| (p, work.tol)).collect();
     let Some(pc) = piece_through(work, &pieces, &on) else {
         return Ok(None);
     };
