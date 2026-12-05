@@ -30806,6 +30806,89 @@ The boss's rim (`offset_drop`) and `a_tilted_pin_stays_solid` miss it. Their cir
 
 The puck shells are now below the routes slice 1 replaced (180.5M, 115.4M and 255.4M). The exact tests cost about 0.05M where they miss.
 
+## blend-corners3 port slice 1 as built (12-05): the Join gap bound and swept turns between torus and cylinder rounds
+
+**Before.** The 10 open rows of `blend/blend_corner/join_gap.rs` (#13911) were partial. The pin widens the Join at a three-edge corner of upright walls to the cross-section tolerance, by an over-side gap bound (`rail_curvature`, `sagitta`, `overlap_gap`, `spline_curvature`, `edge_bend`, `ruling_tilt`, `net_tilt`, `rungs_tilt`, `at_vertex`, `join_tolerance_deg`). Its caller is the corner planner (`fillet_corner/p3.rs`). `swept::classify_swept` and `swept_corner_edge_geom` were partial: scx swept only cylinder rounds and refused a torus round `NotSquare`. The pin also sweeps a torus round wherever its square test passes.
+
+**Built.**
+- **Join gap: replaced, no kernel code.** scx joins only where the side edge is smooth to rounding (`plan::turns_at_side_edge`, `chain::decide_sides`, the knife-edge rule). Elsewhere it turns exactly, by a mitre or a swept horn torus, so there is no approximate Join to bound. The corners the pin joins near straight are mitres in scx, checked against closed forms.
+- **Swept turn on torus rounds.**
+  - `swept::classify` takes `swept_round`. That is a round on planes, or a circle edge on a plane whose normal is the circle's axis, with a coaxial cylinder wall.
+  - `swept::section` gives the round's section at the vertex: for a cylinder, its axis; for a torus, its tube circle in the plane through the axis and the vertex.
+  - `swept_turn` trims circle rails exactly (`turn::trim_exact_to`) and line rails as before.
+
+Pin probes (pin built at the pin SHA, 12-05):
+
+| case | pin | scx | truth |
+|---|---|---|---|
+| D boss (a 40 x 40 x 10 plate; a D of radius 10 cut at x = 25, 5 high), base rounded r 1, Swept / Auto | 17276.711321252977, valid | the closed form to 1e-9, sound, two horn tori | 17276.711321252980 |
+| the same, Mitre | 17276.721292486254 | (not compared) | |
+| plate's convex corner 0.35 degrees off straight, rounds of a constant cubic law (control radii all 1) | fails (`find_fillet_brep_edge`, `FilletEdgeMatchesNoBrepEdge`) | refused `ViaSetback { event: Turn(Mitre), why: SizeNotRadius }` | |
+
+**Mapping.**
+- `join_gap.rs`: `rail_curvature`, `sagitta`, `overlap_gap`, `spline_curvature`, `edge_bend`, `ruling_tilt`, `net_tilt`, `rungs_tilt`, `at_vertex`, `join_tolerance_deg` -> replaced by `scx_blend::plan::turns_at_side_edge` (exact turns, no gap bound).
+  - Tests: `near_straight` `rounds_and_chamfers_mitre_at_near_straight_turns` (kinks 0.35 and 0.375 added, the pin's convex pair), `rounds_mitre_at_near_straight_turns_on_drafted_walls` (the pin's drafted plate, walls at 30 degrees, 0.97 and 1.03 of the pin's largest kink), `a_constant_law_round_at_a_near_straight_corner_is_refused_like_the_pin`.
+- `classify_swept` -> `scx_blend::corner::swept::classify`, still partial: walls of other extrusions (ellipse, spline), which the pin's square test also takes, are refused `NotSquare`.
+- `swept_corner_edge_geom` -> `scx_blend::corner::swept::swept_turn`, still partial for the same walls.
+  - Test: `swept_turn` `a_d_boss_base_swept_turns_a_torus_round_into_a_cylinder_round` (Pappus closed form).
+
+Pin tests:
+- **Ported:** the 0.35 and 0.375 kinks, the drafted plate, and the variable-radius corner (as a refusal; the pin cannot build it either).
+- **Not portable:** `the_over_side_join_holds_only_for_a_ring_of_the_two_walls` tests the pin's bound function, and the unit tests of `overlap_gap`, `sagitta` and `rail_curvature` test functions scx does not have.
+- **Already covered:** `a_near_straight_corner_s_join_is_bounded_by_the_brep_not_the_solvers` is covered in substance by the concave mitre at 1e-2 in `rounds_and_chamfers_mitre_at_near_straight_turns`.
+
+No tests removed.
+
+Cost, op only, instructions:u, best of 3 on one pinned core:
+
+| D boss, r 1 | scx | pin |
+|---|---|---|
+| Swept | 6.55M | 401.9M |
+| Mitre | 388.4M | 3668M |
+
+Before this slice, scx's Auto on this body fell back to the mitre. It now sweeps, at 6.55M.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+## blend-corners3 port slice 2 as built (12-05): separate ends off the world axes
+
+**Before.** `separate_ends::corridor::resolved_vertex` was not ported. The pin (#21240) intersects the three planes at a corner vertex, one coordinate from each, only where every plane is square to a world axis. Otherwise it reads placed polygons in a turned frame. `independent_separate_ends` was partial.
+
+**Built.** No kernel code. scx reads the stored vertices in the sweep's own frame with the body's tolerances (`free_cap::runs_on`, `Frame::face`), in any orientation, so no cardinal read is needed. A new test turns the pin's post foot 30 degrees about z.
+
+Probes on the pin:
+
+| post foot (5 x 5 opening) | pin, square | pin, turned 30 degrees | scx, turned |
+|---|---|---|---|
+| round 2 | 12917.168146928205 | 12917.168146928208 | the closed form to 1e-9 |
+| chamfer 5 | 13150 | refused, `TooLarge` 4.99994 | 13150 to 1e-9 |
+| asked 6, round or chamfer | `TooLarge` 5 | `TooLarge` 4.99994 | `TooLarge` 5 to 1e-9 |
+
+The pin's turned fit is 6e-5 short (docs/12 `blend-separate-ends-turned-fit-short`).
+
+**Mapping.**
+- `resolved_vertex` -> replaced by `scx_blend::free_cap::runs_on` and `Frame::face`. Test: `separate_ends` `a_turned_post_foot_blends_as_the_square_one`.
+- `independent_separate_ends` stays partial. Still left: the pin's check that two pairs' swept envelopes are disjoint. Where they are not, the pin falls back to its general corner, while scx proves each corner on its own.
+
+No tests removed. Cost: no library code changed.
+
+**Sampled.** None. **Solidcore bugs.** `blend-separate-ends-turned-fit-short` (new).
+
+## blend-corners3 port slice 3 as built (12-05): Auto chooses the swept turn up front
+
+**Before.** `TurnChoice::Auto` chose at each corner with `swept::classify`. It also kept a whole-blend retry (PT8b step 5): if a blend with a swept turn failed with a defect, the whole blend was run again as Mitre. Only one corpus row needed the retry, `s3267-round-notched-top-loop-auto-turn#2`. With the retry off, it lands worse (`blend_corner_solve`); every scx-blend test and every blend_replay row is unchanged.
+
+**Built.**
+- New refusal `SweptRefusal::ShortRound { edge, length }`, the last check in `swept::classify`. It fires when a turn round's edge, measured end to end, is shorter than the radius, and its far end is another corner of the blend (another asked edge meets it there). That corner's trim reaches back along the rail by up to the radius, so it may pass this turn's section. Under Auto the corner takes the mitre's routes.
+- The whole-blend retry and its `Choice` record are removed from `insert.rs`. Auto now decides only at the corner, and no blend is run twice.
+- The pin's own mechanism for the notched loop was not found (PT8b's Open). This is a geometric rule that reaches the pin's outcome.
+
+**Tests.** `swept_turn` `a_turn_beside_a_round_shorter_than_its_radius_is_mitred_by_auto` uses the s3267 body: Auto builds with no tori and 18 faces, at the closed form 59519.84660669563 to 1e-9. Swept asked is refused at the block's own convex corners (NoRoom). In the corpus, s3267#2 still builds to truth.
+
+**Mapping.** `classify_swept` -> `swept::classify`, which adds `ShortRound`. The pin has no such line; its Auto gives the mitred body there.
+
+No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see the case-cost line in the hand-back).
+
 **Sampled.** None. **Solidcore bugs.** None.
 ## tess port slice 6 as built (2026-12-05): PT28 leftover, boundary welding, PT2 decided
 
