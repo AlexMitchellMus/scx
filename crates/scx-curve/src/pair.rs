@@ -24,6 +24,7 @@
 //! | a projected `Single` maximum's feasible witnesses and corner bounds | the ranges' corners are the first points evaluated; every bound is proved |
 //! | `dist_tol` | the tolerance the answer is proved within |
 //! | `Normalize`, `AtDistance`, the projected and directed operations with `All` (`FindCcNormalEnfo`'s equations, its Newton solve and the pin's line test) | [`Curve::pair_zeros`] with [`PairEquations`]: every answer, each proved unique in its pair of ranges by the Krawczyk test, or a pair spreading under the tolerance |
+//! | a line of answers (the pin's `RangeOfValues`) | a stretch, [`PairZero::to`] |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -39,6 +40,7 @@ use crate::Curve;
 use crate::property::{PropertyError, charge, pieces, tolerance};
 
 mod extremes;
+mod stretch;
 
 pub use extremes::PairExtreme;
 
@@ -399,10 +401,16 @@ pub struct PairZero {
     pub at: [f64; 2],
     /// The ranges the answer is known within: one of each curve.
     pub within: [Extent1d; 2],
-    /// Whether exactly one answer is proved within `within` (`at` then polished to it);
-    /// otherwise one is not ruled out there, and each curve's points over its range spread
-    /// less than the tolerance.
+    /// For one answer, whether exactly one is proved within `within` (`at` then polished to
+    /// it); otherwise one is not ruled out there, and each curve's points over its range
+    /// spread less than the tolerance. For a stretch, whether it is proved (see `to`).
     pub proved: bool,
+    /// For a stretch of answers, its other end (`at` is its first): a curve of parameters
+    /// from `at` to `to`, one curve's parameter running over its range and the other's a
+    /// function of it, on which the first equation holds and the second is within the
+    /// tolerance (as [`Curve::pair_zeros`] scales it). Its ends are known within the
+    /// tolerance. `None` for one answer.
+    pub to: Option<[f64; 2]>,
 }
 
 impl Curve {
@@ -418,8 +426,10 @@ impl Curve {
     /// second.
     ///
     /// Two curves with a line of answers (concentric circles in one plane for the common
-    /// normals, parallel stretches) have answers no pair of ranges can isolate: the search
-    /// then runs out of its budget.
+    /// normals, parallel stretches) are answered as stretches ([`PairZero::to`]): a pair the
+    /// test cannot settle is tested as a stretch first. Answers filling a whole area (both
+    /// equations zero everywhere there) have no stretch: the search then runs out of its
+    /// budget.
     ///
     /// # Errors
     ///
@@ -469,6 +479,7 @@ fn zero_search(
     }
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut pieces = Vec::new();
     while let Some((ranges, limits)) = stack.pop() {
         if !keep(ranges) {
             continue;
@@ -492,11 +503,19 @@ fn zero_search(
                         at,
                         within,
                         proved: true,
+                        to: None,
                     });
                 }
             }
-            Normal::Small => near.push(ranges),
+            Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
+                Some(piece) => pieces.push(piece),
+                None => near.push(ranges),
+            },
             Normal::Split(spread) => {
+                if let Some(piece) = stretch::stretch(sys, ranges, limits, tol) {
+                    pieces.push(piece);
+                    continue;
+                }
                 charge(budget, stop)?;
                 match halves(ranges, spread) {
                     Some([lo, hi]) => {
@@ -509,7 +528,7 @@ fn zero_search(
         }
     }
     let mut out = proved;
-    out.extend(joined(near));
+    out.extend(stretch::settle(pieces, joined(near)));
     out.sort_by(|p, q| {
         p.at[0]
             .total_cmp(&q.at[0])
@@ -955,6 +974,7 @@ fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
                 at: [within[0].mid(), within[1].mid()],
                 within,
                 proved: false,
+                to: None,
             });
         }
     }
