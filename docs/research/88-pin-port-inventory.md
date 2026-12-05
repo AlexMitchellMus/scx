@@ -29858,6 +29858,29 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 8 (2026-12-05): run on into the part only past the vertex
+
+The pin refuses a blend run on into the part (#21936, `fit_of_end_into_the_part` and `run_on_into_the_part`) only at an End on its end face where `blend_runs_out_past_vertex` holds. Two things must both be true for that:
+- an edge not asked continues the blended edge along one of its faces (`continuing_edges` without the run-out test);
+- every such edge is one past which the blend runs out of the part (`continuing_edges` with the test finds none).
+
+scx's `plan::into_the_part` ran first in `end_at`, ahead of `at_smooth` and without that gate. So a round that the pin caps at the smooth vertex was refused as run on into the part.
+
+**The probe body.** A plate 10 high. Its top edge runs on collinearly into an edge not asked, over a wall that leans in below it. The top's side then bends into the top along an R3 arc to a concave corner where a taller block stands.
+
+**Results before the fix:**
+- The pin builds every size, capped at the vertex. Its volumes are the closed form `(1 - pi/4) r^2 * 10` removed.
+- scx built r 2 and r 3 to every printed digit of the pin.
+- scx refused r 4.5, 5 and 6 with `IntoThePart`, fits 4.
+
+**The fix.**
+- `end_at` asks `at_smooth` first. Where it gives an edge, the end is the cap at the smooth vertex and nothing runs on.
+- `into_the_part` is then asked only where `runs_on_past` holds: an edge along a face of `e` continues it (`shares_face`, `bend_runs_on`). That is the pin's gate; `at_smooth`, having found none, gives its second half.
+
+**Test.** `run_out.rs a_round_capped_at_a_smooth_vertex_does_not_run_on_into_the_part` checks r 2, 3, 4.5, 5 and 6 against both the closed form and the pin's volumes, to 1e-9 relative. The 21936 difftest cases are unchanged, still refused as the pin refuses them.
+
+**Ledger.** `blend_runs_out_past_vertex -> scx_blend::plan::runs_on_past (ported)`.
+
 ## blend-corner-ends slice 9 (2026-12-05): an End at a smooth vertex handed to the crease trim
 
 This change unblocks blend-cliff slice 2, whose section end in a cliff overflow is the pin's `fillet_cliff_overflow::section_end`.
