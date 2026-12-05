@@ -28890,6 +28890,33 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 - `nurbs::certificate` meridian collapse, 12 rows (`on_circle`, `circle_piece_within`, `circle_point_outside`, `axis_foot`, `meridian_collapse`, `meridian_plane`, `collapse_pieces`, `one_sign`, `meridian_piece`, `strict_sign`, `profile_piece`, `collapse_piece`) -> moved to area offset (coordinator, 12-05). The pin's only non-test caller is `SurfOfRevolution::offset_collapses`, the offset executive's face drop (WR-464/WR-567, `faceuse_offset_with_backend`). Today scx refuses such a revolution offset with `Collapses{Fold}` from the fold check of `defined()`. The target is a typed `Collapses{Everywhere}` in scx-offset's surface.rs that the executive drops.
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
+
+## blend-corners port slice 9 as built (2026-12-05)
+
+#2358 tilted 20 degrees at the radius its refusal names, 0.262514174: refused
+`RibNeedsGeneral` on the cap, now built (11 faces; -0.6356869142 removed, within 4.1e-8 of the
+pin's -0.635686873036 for the same round on the seam turned 170 degrees, the gap scx's 0.2625
+already shows).
+
+- **A rail that crosses the edge and back between two samples** (`scx_blend::runout::crossing`,
+  `runout::least`): just under the radius whose rail touches the rim, the wall's rail crosses
+  the rim and comes back within 0.03 of the overhang's middle, and the run-out's 32-sample scan
+  steps over both crossings. Its touch branch (row `PT10b`) took the least `|side|` by golden
+  section, which with two zeros in the bracket lands on either; here the second, past the
+  middle, which the cap's cut does not reach. The least is now of the signed side (the same
+  search where the rail only touches); where it lies on the other side the rail crosses, and
+  its end is the first crossing, bisected from the sample before. The pin finds the rail's end
+  on the side edge by intersection (`calc_rail_int_edgeuse`), the first along the rail.
+
+Not built: the seam turned 170 degrees at 0.2625 and 0.262514174 stays `PastFace`. The turn
+before the blend (`seam_pieces::off_open_round`, pin #24782) puts the seam at the coarsest
+dyadic turn in the overhang's middle third, 1.25 degrees (0.13) off its middle, and the -y
+End's rail ends past that vertex, on the next rim edge. The pin continues the side edge across
+the seam's vertex (`side_edge_chain_to`, `calc_rail_int_edgeuse`'s continuation, 63c7962) and
+carries the wall's seam across the rail; scx's insert re-ends only the side edge at the end
+vertex, and its turn does not carry a seam across a rail (`seams_back`).
+
+Tests added: `mixed_end_overflow::tilt_20_at_the_named_radius_builds`. Removed: none.
 ## blend-solver port slice 12 as built
 
 **Scope.** In the pin's `spline_seam_in_gap` (#19691), a closed B-spline face whose seam has one end on a rim and the other on a feature of the face. The case here is the floor of a notch cut over the seam. The pin's `turn_seam` carries such a seam to the gap. For a cone, scx's `seam::lift` (#24728) already does this: the end leaves the feature and lands on the rim's arc at the new place.

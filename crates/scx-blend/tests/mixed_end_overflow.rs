@@ -190,3 +190,15 @@ fn tilt_40_rail_continued_across_the_seam_vertex() {
     assert!((removed - -33.432_507_092_853).abs() <= 1e-7, "{removed}");
     assert_eq!(faces, 10);
 }
+
+/// At the radius the refusal names, 0.262514174, the round builds, 11 faces. The rail on the
+/// wall crosses the rim and back within 0.03 of the overhang's middle, between two of the
+/// run-out's samples: its end is the first crossing, not the second. The pin builds this
+/// radius on the seam turned 170 degrees (`tilt_20_seam_over_the_rim_refused_on_the_whole_rim`:
+/// -0.635686873036 removed, 10 faces, the same round); scx's volume is within 1e-7 of it.
+#[test]
+fn tilt_20_at_the_named_radius_builds() {
+    let (removed, faces) = rounded(20.0, 0.0, 0.262_514_174).unwrap();
+    assert!((removed - -0.635_686_873_036).abs() <= 1e-7, "{removed}");
+    assert_eq!(faces, 11);
+}
