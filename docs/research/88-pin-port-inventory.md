@@ -26668,6 +26668,38 @@ Tests:
 
 Cost: on a NURBS band only, one more crossing search per loop (the samples the lift already
 made), before the vertex search it replaces where it succeeds.
+
+## io port slice 21 as built (a spline closed in v with its pole at a u end)
+
+The pin's `spline_axis` gives a B-spline surface closed in one parameter its seam line and
+its poles in either direction (`Kind::Iso { dir }`). scx's `nurbs_poles` names poles only at
+the ends in `v` of a surface closed round `u`, because a `Pole` is a `v`. A spline closed
+round `v` whose first `u` row collapses to an apex therefore waited `step_waits_seamless`.
+
+`Assembler::seam_face` now handles a NURBS surface closed round `v` alone that has a `u` side
+`collapsed_side` proves one point. It takes the surface with `u` and `v` exchanged
+(`NurbsSurface::swapped`, exact, carrying its periods). That turns its normal, so the face's
+`natural` is turned with it, and the face is then seamed as a surface closed round `u`. Its
+pole is now at a `v` end, where `nurbs_poles` reads it. A surface closed round `v` without
+such a pole keeps its parameters: its band seam already took the `v` direction.
+
+Departure: the face's surface is the written one with its parameters exchanged, the same
+points. The pin keeps the parameters and seams along the row instead. This is equal truth,
+through the `u`-closed path the seams already prove.
+
+Tests (`tp_step`):
+- Added `a_spline_closed_in_v_without_a_seam_is_the_prism` (pin
+  `a_spline_closed_in_v_without_a_seam_gets_one`). It already built before this slice; it
+  checks no findings, 3 faces, 3 edges and 2 vertices, and the volume within 1e-9 of 4 times
+  the closed curve's area (Green's theorem, Gauss-Legendre exact on the cubic spans).
+- Added `a_spline_cone_closed_in_v_is_the_cone_to_its_apex` (pin
+  `a_spline_cone_closed_in_v_gets_a_seam_to_its_apex`). It waited `Seamless` before this
+  slice. It checks no findings and the volume within 1e-9 of a third of base area times
+  height. It also checks 3 edges: the base, the seam, and the apex's collapsed edge, which
+  scx records and the pin does not.
+
+Cost: one `collapsed_side` check (control points) per face on a NURBS surface closed round
+`v` alone.
 ## ssi PF1062 as built (2026-12-05): a turn run past by its ends' rounding is the turn
 
 A cone drafted 3 degrees and a boss cylinder r 2.4 on a parallel axis (offset's PF737, about 1.7 mm apart) were refused: `Unresolved` over the boss's whole box. The boss's `u` range, a face's, is `[-5.3e-15, 15.07964473723103]`, 2.84e-14 (8.5 ulps of the turn) longer than `2 pi r`. `Arcs::fits` let a range past a turn by `4 eps (max |end| + turn)` only (2.68e-14 here), so `Cylinder::to_nurbs` refused it (`OutsideDomain`); the survey kept the whole cylinder as one cell, and the field path refused it at `Net::of`.
