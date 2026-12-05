@@ -28634,6 +28634,16 @@ away from the touch and at it, volume `pi r^2 R pi / 2` to 1e-9 and a clean soli
 by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_touches`;
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
+
+## bodyq port slice 15 as built (2026-12-05): the washer's exact truth and the sampled seam reading
+
+**Washer truth (#13685).** BR27 ported the pin's tube certificate (`tangent_edge::{tube_regularity, tube_run, tube_bounds}` as `scx_bodyq::tube::tube_regularity`) and added the washer outset to scx-offset `tests/offset_round.rs`, with volumes recorded from scx. This slice replaces those constants with the exact volume (`washer_outset`). Within `d` of a solid of revolution is, in each half-plane through the axis, within `d` of the section or its mirror. The section is convex, so its dilation is the section, a rectangle per edge and a sector per vertex. Below `sqrt(2)` only the ridge's sector crosses the axis, and the mirror of the crossing part lies inside it, so Pappus over the dilation less the crossing segment is exact. scx is within 2.1e-15 (relative) of it at 0.75, 1.1, 1.25 and 1.3.
+
+**The ridge's radius.** At `d = 1 -+ 1e-12` the hole closes to a point. scx builds one solid whose two sides touch at a vertex on the axis: the check names it (`VertexNotManifold`, 2 pieces) and the volume is at the exact truth. That is the true shape at the resolution. The new test `at_the_ridges_radius_the_washer_outset_touches_itself_on_the_axis` holds it, and it is held for review rather than routed as a fix. The pin's away-facing cylinder case is BR27's closed-form `a_cylinders_rim_tubes_facing_away_from_the_axis_never_fold`, so it is not repeated.
+
+**Seam reading.** `continuity::seam_normal_angle` reads at 257 stations. `seam_angle_rounding` is the rounding of its `acos`, and `seam_angle_farther` is a forwarder. Their only kernel caller is `coons_side_seams`, which is not needed (the mean-twist corner patch is never built in scx); the rest are used by goldens only. `scx_surface::gap::seam_angle` proves the angle by bracket, and `Aim::Against` gives the screen's early refusal. All three rows are not needed.
+
+**Ledger.** 3 seam rows not-needed; the tube rows stay as BR27 mapped them. **Tests.** One added (the ridge-radius touch), one changed (the washer outset now against the exact volume); none removed. **Sampled.** None. **Solidcore bugs.** None.
 ## offset port slice 18 as built (2026-12-05): two empty lenses on one rim
 
 **Before.** A cylinder whose top rim is cut at both `-x` and `+x` has two lenses. The up-front route deletes one, then offsets the rest, which reads the second lens again. With the `-x` lens deleted first, the rim left at the `+x` lens (across the seam) is two edges, one spoke at each junction. `delete::lens::across_seam` took only the first spoke round its whole period and left the second in place, so the patch's loop was open (`Pcurves(LoopOpen)`), a defect.
