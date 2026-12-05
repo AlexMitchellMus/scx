@@ -20039,6 +20039,35 @@ Area builder blend-exec, branch `area-blend-exec-4`. The pin's `creation_bands_m
 **Mapping.**
 - `session::creation_bands_meet -> scx_blend::insert::{bands_fit, chamfer_bands_fit}` (partial: chamfers of unequal offsets off a plane; the face and point named)
 
+## blend-exec port slice 7 as built (12-05): the kept-choice plumbing gone; PF1029's trace and what is left
+
+Area builder blend-exec, branch `area-blend-exec-7`.
+
+**The kept-choice plumbing removed** (coordinator 12-05). Slice 6 deleted `refit`, the only caller that asked a trace to keep an earlier attempt's choice of sampled runs (row `BB1b`). `trace::Kept`, every `kept` parameter through the plan and the trace, the tracer's `kept` field and `plan_kept` are gone. `Tracer::contracted` decides at each run's first knot, as it always did when nothing was kept. `trace_kept` is now `trace_on_rims`, since it differs from `trace` only in taking the closed chains' rims, and the insert asks `plan`. No behaviour changes: every count file is unchanged.
+
+**PF1029, not landed.** `ladder_021_round_runs_on_into_the_earlier_round` (blend_replay, issue_2656) is three rounds on one block:
+- a round of 5 on a top edge;
+- a round of 3 on the side top edge, which cuts the first round's end;
+- a round of 2 on a chain of three links: the upright edge, the first round's end arc (from the upright to where the two rounds meet), and the rounds' intersection edge.
+
+The end arc curves tighter (about 2.9) than its ball's centre lies from it (about 3.08), so its own stations fold (`plan_trace_trace_folds`).
+
+A spine for open links was built on a separate branch. Row `BL44`'s `centre_spine` marches the ball's centres for a closed ring; the same march for an open link works like this:
+- it goes from the edge's normal plane at the link's start to the one at its end;
+- the end's centre is found in that plane, or is the last centre within a step of it where the supports turn tangent;
+- the result is a cubic by arc length, leaving and reaching along the edge's own tangents.
+
+With it the link plans, and the rails are traced certified against it. No other case in either corpus changes.
+
+The insert then refuses `Loop` on the first round's face (`Insert::splice_piece`). The face's loop has three faults:
+- the arc link's rail there already runs to the point where the ball touches all three faces (the side plane, both rounds). The roll-on piece over the side plane / second round seam, from the end plane to that point, duplicates its last part;
+- the first round's back rail (its seam with the back face, which the upright link's rail rolls over) is not re-ended where that rail crosses it;
+- the intersection link's rail ends at a new vertex coincident with the first round's top rail's end, not at it.
+
+The same splice is `PF1001`'s (open, unstaffed). Landing only the spine would move the case from `unsupported` to `differs failed blend_loop`, a row landing worse, so it stays on the branch until the splice is done.
+
+**Tests.** None added, changed or removed. `scx-blend` 662 integration and 130 unit tests pass unchanged.
+
 ## blend-exec port slice 6 as built (12-05): a round too small, collapsed ends covered, refit gone
 
 Area builder blend-exec, branch `area-blend-exec-6`. Slice 5 left `insert::refit` on two causes the pin's fits did not name. Both now take the pin's route, and `refit` (scx's trial-build bisection of the asked sizes, with no pin twin) is deleted with its kept-choice state (`Choice::given`, the `BB1b` noted runs; `plan_kept` is now always asked with none).
