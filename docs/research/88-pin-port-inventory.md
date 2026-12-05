@@ -26421,6 +26421,83 @@ choice, not a proof. **Solidcore bugs.** None.
 **Cost.** One `slit_path` scan (linear in the loop) per face with exactly one loop and no
 points, at the start of `seam_face`. Most loops fail at the first even/turn test. Only slit
 faces go on to the closed-form circle checks (a few products per edge) and the new edges.
+
+## io port slice 19 as built (spindle tori, PF1067)
+
+The pin reads a torus whose tube reaches its axis (`major <= minor`, or a negative major) as
+its tube circle revolved about the axis, the arc on the face's side kept pole to pole
+(`torus_revolved`, `conic_side_arc`); the face's boundary, not a degenerate torus's
+`select_outer`, says which part (apple or lemon) it is on. scx refused a spindle
+`TOROIDAL_SURFACE` as self-intersecting and made every spindle or inner-part
+`DEGENERATE_TOROIDAL_SURFACE` wait (`Waits::DegenerateTorus`).
+
+The surface builder's `scx_surface::SpindlePart` (PF1067) is each part as a revolution of its
+tube arc, apex to apex in closed form. The reader now uses it:
+
+1. `DEGENERATE_TOROIDAL_SURFACE`: equal radii and `select_outer` is the horn
+   (`Torus::horn`, slice 17), as before. A tube that misses its axis (`minor < |major|`) is
+   the ring torus, whichever part is selected. Otherwise `SpindlePart::new` with the apple for
+   `select_outer` true and the lemon for false. The lemon of a horn torus is a point, so it is
+   refused (`Degenerate`).
+2. Plain `TOROIDAL_SURFACE` with `minor >= |major|` that the surface alone does not make (the
+   horn and a near-sphere still come from the surface alone): the build reads the face's
+   loops first, then takes the first boundary point that `SpindlePart::at` can place on one
+   part. The points are tried in order: each edge's middle, then its ends, then the face's
+   vertex-loop points. A face with no such point keeps the surface's own refusal
+   (`SelfIntersecting`). This is the pin's choice of side from the face's boundary, in closed
+   form. The pin probes the profile at sampled parameters.
+3. The surface is the part's exact NURBS form (`SpindlePart::to_nurbs`, periodic round the
+   axis). A procedural surface waits at the gaps (`gap_procedural`) and has no poles for the
+   pole seams. The NURBS form is the pin's form, and it reaches both.
+   `Waits::DegenerateTorus` is removed, because nothing produces it now.
+
+Departures from the pin:
+- A degenerate torus whose tube misses its axis is built as the ring torus. The pin revolves
+  the whole tube circle, which is the same set of points. Equal truth, and a kind
+  (`Torus`) the rest of the kernel reads in closed form.
+- The side is read in closed form (`SpindlePart::at` measures the distance to each tube
+  circle against a size tie), not from sampled profile parameters. More correct: an apex
+  point is refused as ambiguous, never guessed.
+
+Owed:
+- The pin's `a_band_round_a_spindle_torus_gets_its_seam_on_a_quarter_line` (0.84455/1.905,
+  vertices at 0.5 and 0.3 rad) is ported but ignored. The widest circle runs along the form's
+  `v` knot line and crosses the `u` period's end, starting from its vertex. Its pcurve fit
+  misses (`fit_pcurve_missed`: spans past the last quarter knot have no finite bound), so the
+  face waits `step_waits_pcurve_fit`. Any circle vertex off `u = 0` fails the same way
+  (probed: 40/60 at 0.3 and 0.5 rad too). The pin puts its seam on the form's quarter line and
+  splits both circles there. The fit is the pcurve fitter's (`scx_surface::fit_pcurve`); filed
+  to the coordinator.
+- Spikes well past a horn (1.3/2.0) at 1e4 from the origin build with a sampled surface
+  health finding: a crease at the form's `u` quarter knot, read at the apex where the `u`
+  tangents are rounding noise. That health test is the pin's test 4; the fix belongs to
+  surface health. The test runs those spikes at the pin's first two centres.
+
+Tests (tp_step):
+- Added `a_spindle_torus_spike_is_its_apple_up_to_the_apex`. It ports the pin's
+  `a_spindle_torus_a_hair_from_a_horn_ends_its_form_where_its_tube_crosses_the_axis` and adds
+  spindles 1.3/2.0 and 0.5/2.0. Each is written plain and degenerate `.T.`, and the volume is
+  checked to 1e-5 against closed form (the disk's cylinder less the tube arc turned, Pappus).
+- Added `a_face_on_a_spindle_torus_lemon_is_the_lemon`: half a lemon, plain and degenerate
+  `.F.`, volume against closed form to 1e-5.
+- Added `a_spindle_torus_band_with_its_vertex_a_hair_off_the_quarter_line_is_its_apple_band`
+  (pin `a_spindle_torus_band_splits_its_circle_just_short_of_a_vertex_near_the_quarter_line`,
+  40/60 at 5e-9): built, no findings, volume to 1e-9.
+- Added `a_band_round_a_spindle_torus_is_its_apple_band` (pin
+  `..._gets_its_seam_on_a_quarter_line`), ignored as owed above.
+- `horn_torus_spike` is now `torus_spike` with a `torus_entity` helper. The horn test is
+  unchanged.
+
+Tests changed:
+- `geom.rs` `a_cone_of_angle_zero_is_the_cylinder_and_a_spindle_torus_a_sphere`: a spindle
+  degenerate torus is now a NURBS surface for both parts. A ring degenerate torus is the ring
+  torus. A horn's inner part is refused `Degenerate`. It had expected
+  `Waits::DegenerateTorus`.
+- `geom_truth` `a_spindle_torus_is_refused_a_horn_read_and_only_a_near_sphere_is_recognised`:
+  doc only. The surface alone still refuses a spindle; the build makes the part.
+
+Cost: none for other faces. A face on a spindle reads its loops before its surface and tries
+O(edges) closed-form side tests.
 ## ssi PF1062 as built (2026-12-05): a turn run past by its ends' rounding is the turn
 
 A cone drafted 3 degrees and a boss cylinder r 2.4 on a parallel axis (offset's PF737, about 1.7 mm apart) were refused: `Unresolved` over the boss's whole box. The boss's `u` range, a face's, is `[-5.3e-15, 15.07964473723103]`, 2.84e-14 (8.5 ulps of the turn) longer than `2 pi r`. `Arcs::fits` let a range past a turn by `4 eps (max |end| + turn)` only (2.68e-14 here), so `Cylinder::to_nurbs` refused it (`OutsideDomain`); the survey kept the whole cylinder as one cell, and the field path refused it at `Net::of`.

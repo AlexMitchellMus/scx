@@ -378,7 +378,8 @@ fn a_cone_a_hair_under_a_right_angle_is_a_cone_and_a_right_angle_is_refused() {
 }
 
 /// A torus whose tube crosses its axis (a spindle: minor above major) is refused as
-/// self-intersecting until its part is read (PF1067); one whose tube touches it (a horn:
+/// self-intersecting from the surface alone (the build makes the part its face is on,
+/// PF1067); one whose tube touches it (a horn:
 /// minor equal to major) is the horn torus, its pole at the centre, exactly; only a major
 /// radius within the body's accuracy of zero is the sphere of the minor radius, with the
 /// deviation recorded.

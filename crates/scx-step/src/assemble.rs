@@ -364,6 +364,24 @@ impl<'a> Assembler<'a> {
             .map(|&(e, flipped)| (e, along(!flipped)))
     }
 
+    /// Points of the edge: its curve's middle, then its ends.
+    pub fn edge_points(&self, edge: EdgeId) -> Vec<Point3> {
+        let Some(e) = self.edges.iter().find(|e| e.id == edge) else {
+            return Vec::new();
+        };
+        let mut points = vec![e.curve.point(e.interval.mid())];
+        points.extend(e.ends.iter().filter_map(|&v| self.vertex_point(v)));
+        points
+    }
+
+    /// Where the vertex is.
+    pub fn vertex_point(&self, vertex: VertexId) -> Option<Point3> {
+        self.vertices
+            .iter()
+            .find(|&&(_, id, _)| id == vertex)
+            .map(|&(_, _, p)| p)
+    }
+
     /// The vertex's foot on its edge's curve: the analytic kinds' closed forms, a NURBS curve's
     /// certified search (charged to `budget`).
     fn foot(
