@@ -31,6 +31,7 @@ mod corner;
 mod crowded_ball;
 mod ellipse_rim;
 mod end;
+mod end_rail_rollover;
 mod end_section;
 mod far_crown;
 mod fin_top_round;

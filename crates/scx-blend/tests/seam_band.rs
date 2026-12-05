@@ -277,12 +277,25 @@ fn tangent_chain(b: &Brep, pick: EdgeId, degrees: f64) -> Vec<EdgeId> {
 /// #24782: a cut swept along a line, a quarter turn and a line out through a cylinder's
 /// wall rounds r 0.25 alike wherever the cylinder's seam lies against the cut (the pin's
 /// `a_swept_cut_rounds_at_the_cylinder_seam`, its truths: the cut part 6128.769529474,
-/// rounded 6128.069499031). The stock's seam stays where it was given. The cut builds to
-/// the pin's volume at every placement; the round runs out (`RunOut`) at the picked edge's
-/// end at every placement, the seam's included, so the gap is the run-out, not the seam.
+/// rounded 6128.069499031). The cut and the round build to the pin's volumes at every
+/// placement: the round's rail on the stock, far off the sharp edge, runs past the cut's
+/// corner and ends where it crosses the roof's cone continued (row PF541).
 #[test]
-#[ignore = "Open: the round runs out at the cut's corner at every seam placement (RunOut), research 88 LP1-NG1b"]
 fn a_swept_cut_rounds_at_the_cylinder_seam() {
+    swept_cut_rounds(false);
+}
+
+/// #24782's other half: the stock's seam stays where it was given. With the seam at 0
+/// degrees, in the cut's window, it ends elsewhere: with the cut at 0 and 10 degrees the
+/// round turns it away (to 180) and `seams_back` does not put it back, and with the cut at
+/// 5 degrees the cut itself leaves it at 90.
+#[test]
+#[ignore = "Open: a seam in the cut's window stays turned after the round (PF541, research 88 blend-solver slice 8)"]
+fn a_swept_cut_round_keeps_the_cylinder_seam() {
+    swept_cut_rounds(true);
+}
+
+fn swept_cut_rounds(check_seam: bool) {
     use core::f64::consts::FRAC_PI_2;
     use scx_make::{Path, PathFrame, Piece, Shape, sweep};
     use scx_num::vector2d::Point2;
@@ -386,6 +399,9 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
             (rounded - 6_128.069_499_031).abs() < 1e-5,
             "round at {angle} with the seam at {seam}: {rounded}"
         );
+        if !check_seam {
+            continue;
+        }
         // The stock's seam: an edge used twice by one face, on r 10, at `seam` degrees.
         let mut stock_seams = 0;
         for e in made.edges() {

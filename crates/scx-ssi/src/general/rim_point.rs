@@ -17,8 +17,13 @@
 //! Dupin indicatrices, which is the same question): definite is a touch, of rank one is a
 //! curve along its null direction, anything else is a start.
 //!
-//! A side that is the seam of a closed patch is never read as a touch. The pin walks it with a
-//! test of its own; here the point stays a start, which a curve must then pass through.
+//! A side that is the seam of a closed patch is walked the same way, and the walk also asks
+//! whether the seam *passes* the other surface there (row PF90, the pin's `beside_seam`): the
+//! point's two surface points are apart (by more than rounding), and the gap grows from that
+//! offset in its own direction. Where it passes both ways and the point is not a touch, the
+//! point is the seam's closest approach to the other surface, which it passes without meeting
+//! it: no point of the intersection, so neither a touch nor a start ([`Class::Beside`]). The
+//! curve it runs beside is marched from its own starts or found by the search.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -100,8 +105,8 @@ impl<'s> Here<'s> {
     }
 
     /// The sides the point is on that are tangent to the other surface, u's first: the
-    /// direction into the patch, and the side's tangent. `None` where one is a seam.
-    fn tangent_sides(&self, other: Vec3, tol: f64) -> Option<Vec<(Vec3, Vec3)>> {
+    /// direction into the patch, the side's tangent, and whether the side is a seam.
+    fn tangent_sides(&self, other: Vec3, tol: f64) -> Vec<(Vec3, Vec3, bool)> {
         let mut out = Vec::new();
         for (axis, at, ivl, inward, along) in [
             (
@@ -136,25 +141,33 @@ impl<'s> Here<'s> {
                 Surface::Nurbs(n) => closes(n, axis, Tol::Within(tol)),
                 _ => false,
             };
-            if seam {
-                return None;
-            }
-            out.push((inward, along));
+            out.push((inward, along, seam));
         }
-        Some(out)
+        out
     }
 }
 
-/// Whether the two patches only touch at `p`, so that no curve of the intersection starts
-/// there (module docs). `s` and `e` are in the order of `p.uv`, `tol` the tolerance.
-pub(super) fn only_touches(
+/// What a point where a patch's side meets the other patch is (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Class {
+    /// The patches only touch there.
+    Touch,
+    /// A curve of the intersection starts there.
+    Start,
+    /// A seam's closest approach to the other surface, which it passes without meeting it.
+    Beside,
+}
+
+/// What the two patches do at `p` (module docs). `s` and `e` are in the order of `p.uv`, `tol`
+/// the tolerance.
+pub(super) fn classify(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     p: &RimPoint,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, Cut> {
+) -> Result<Class, Cut> {
     let [ua, ub] = p.uv;
     let a = Here::at(s[0], e[0], ua).ok_or(Cut::Undecided)?;
     let b = Here::at(s[1], e[1], ub).ok_or(Cut::Undecided)?;
@@ -162,12 +175,12 @@ pub(super) fn only_touches(
     let (dir, crosses) = if across.length() > EFF_ZERO_RAD {
         (across * (1.0 / across.length()), true)
     } else if apart(&a, &b).ok_or(Cut::Undecided)? {
-        return Ok(true);
+        return Ok(Class::Touch);
     } else {
         match contact(&a, &b)? {
-            Shape::Point => return Ok(true),
+            Shape::Point => return Ok(Class::Touch),
             Shape::Along(d) => (d, false),
-            Shape::Other => return Ok(false),
+            Shape::Other => return Ok(Class::Start),
         }
     };
     let (da, db) = (
@@ -180,16 +193,14 @@ pub(super) fn only_touches(
     };
     let ways = [1.0, -1.0].map(|w| (w, inside(w * EFF_ZERO_SQRT)));
     if ways.iter().all(|(_, inside)| !inside) {
-        return Ok(true);
+        return Ok(Class::Touch);
     }
     if !crosses {
-        return Ok(false);
+        return Ok(Class::Start);
     }
+    let mut beside = false;
     for (on, d, other, od) in [(&a, da, &b, db), (&b, db, &a, da)] {
-        let Some(sides) = on.tangent_sides(other.n, tol) else {
-            return Ok(false);
-        };
-        let Some(&(inward, along)) = sides.first() else {
+        let Some(&(inward, along, seam)) = on.tangent_sides(other.n, tol).first() else {
             continue;
         };
         let walk = Walk {
@@ -199,18 +210,39 @@ pub(super) fn only_touches(
             od,
             inward,
             along,
+            seam,
             tol,
         };
         let stride = 100.0 * (tol / along.length() / 2.0);
-        let mut opens = true;
+        // A way that leaves a patch at once opens, and does not pass.
+        let (mut opens, mut passes) = (true, true);
         for (way, inside) in ways {
-            opens = opens && (!inside || walk.opens(way * stride, budget, stop)?);
+            let side = if inside {
+                walk.side(way * stride, budget, stop)?
+            } else {
+                Side {
+                    opens: true,
+                    passes: false,
+                }
+            };
+            opens &= side.opens;
+            passes &= side.passes;
         }
+        beside |= passes;
         if opens {
-            return Ok(true);
+            return Ok(Class::Touch);
         }
     }
-    Ok(false)
+    Ok(if beside { Class::Beside } else { Class::Start })
+}
+
+/// What the gap walk found one way from the point.
+#[derive(Clone, Copy)]
+struct Side {
+    /// No curve leaves that way.
+    opens: bool,
+    /// A seam passes the other surface that way without meeting it (module docs).
+    passes: bool,
 }
 
 /// Whether no direction of the tangent plane the two share leads into both patches, or along a
@@ -290,13 +322,19 @@ struct Walk<'w> {
     /// Into the patch from the side, and along the side.
     inward: Vec3,
     along: Vec3,
+    /// The side is a seam.
+    seam: bool,
     tol: f64,
 }
 
 impl Walk<'_> {
-    /// Whether the gap opens one way from the point, by the sign of `delta`: no curve leaves
-    /// that way.
-    fn opens(&self, mut delta: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, Cut> {
+    /// The gap one way from the point, by the sign of `delta`: whether it opens, so that no
+    /// curve leaves that way, and whether a seam passes the other surface there.
+    fn side(&self, mut delta: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, Cut> {
+        let neither = Side {
+            opens: false,
+            passes: false,
+        };
         let own = self.other.point - self.on.point;
         let zero_gap = EFF_ZERO * (1.0 + self.on.point.to_vec().max_dimension());
         let (mut zero, mut grows, mut faster) = (true, true, true);
@@ -304,11 +342,14 @@ impl Walk<'_> {
         let mut reached = 0.0;
         for i in 1..=MAX_GAP_SAMPLES {
             let Some((c, foot)) = self.sample(delta, budget, stop)? else {
-                return Ok(i < 3
-                    || (grows
-                        && faster
-                        && self.inward.dot(last) > 0.0
-                        && reached < 10.0 * self.tol));
+                return Ok(Side {
+                    opens: i < 3
+                        || (grows
+                            && faster
+                            && self.inward.dot(last) > 0.0
+                            && reached < 10.0 * self.tol),
+                    passes: false,
+                });
             };
             reached = (c - self.on.point).length();
             let gap = (foot.point - c) - own;
@@ -322,10 +363,16 @@ impl Walk<'_> {
                     faster = faster && g != 0.0 && g >= before + 1.0001 * before;
                 }
                 if !(grows && faster) {
-                    return Ok(false);
+                    return Ok(neither);
                 }
                 if !zero {
-                    return Ok(self.is_open(c, &foot));
+                    // The point's two surface points are apart, and the gap grows from that
+                    // offset in its own direction: the seam passes the other surface.
+                    let passes = self.seam && own.length() > zero_gap && own.dot(gap) > 0.0;
+                    return Ok(Side {
+                        opens: self.is_open(c, &foot),
+                        passes,
+                    });
                 }
             }
             last = gap;

@@ -97,7 +97,7 @@ fn the_source_net_is_kept_bit_for_bit_and_the_end_knot_moves_by_the_step() {
         ] {
             let x = grown(&s, Boundary::UMax, how, 0.3);
             assert_eq!(x.source, 0.0);
-            let bound = x.extension.unwrap();
+            let bound = x.extension;
             assert!(bound.is_finite() && bound < 1e-10, "{how:?} {bound}");
             let r = &x.surface;
             assert_eq!(r.knot_vector(ParamAxis::V), s.knot_vector(ParamAxis::V));
@@ -219,7 +219,7 @@ fn a_low_side_is_the_high_side_of_the_surface_turned() {
 fn natural_is_the_surface_continued() {
     let s = rational();
     let x = grown(&s, Boundary::VMax, ExactContinuity::Natural, 0.25);
-    assert_eq!(x.extension, None);
+    assert!(x.extension > 0.0 && x.extension < 1e-12, "{}", x.extension);
     let d = s.domain();
     let want = s
         .extended(scx_num::extent2d::Extent2d::from_intervals(
