@@ -3188,9 +3188,16 @@ impl Ctx<'_> {
         // round's march with that surface first; the cut over the face's own box, which
         // stops at its edge, only where the march finds none
         if self.crossed.get(end).copied().unwrap_or(false) {
-            if let Some(rib) =
-                self.marched_rib(surface, re, f, p, OnFace::Extended, self.march(), budget)?
-            {
+            if let Some(rib) = self.marched_rib(
+                surface,
+                re,
+                f,
+                p,
+                OnFace::Extended,
+                self.march(),
+                None,
+                budget,
+            )? {
                 return Ok(rib);
             }
             return self.cut_between(
@@ -3881,17 +3888,35 @@ impl Ctx<'_> {
         {
             self.reaches_past(f, v, p, budget)?;
         }
-        // a rail end off a bounded end surface's domain is refused at the cut on its
-        // continuation: the march, on the face's own surface, does not reach it (row `PT10c`)
-        let off = end.as_ref().is_some_and(|b| b.off);
-        match self.cut_through(surface, re, f, p, end, budget) {
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
-                if !off =>
-            {
-                self.marched_rib(surface, re, f, p, on, march, budget)?
-                    .ok_or(refused)
-            }
-            found => found,
+        // a rail end off a bounded end surface's domain: the cut on the surface's continuation
+        // stands, but where the general intersector left the crossing unresolved the march
+        // runs on that continuation, the one the face takes on (row `PT10c`); a cut that
+        // finds no piece there is refused, for the routes past the refusal. A round on a net
+        // keeps its marched rib in the face's box (row `BL7s`), so it is not marched there:
+        // the refusal stands, and a NURBS wall standing for a plane is blended on its plane
+        let past = end
+            .as_ref()
+            .filter(|b| b.off)
+            .map(|b| (b.surface.clone(), b.grown));
+        match (self.cut_through(surface, re, f, p, end, budget), past) {
+            (
+                Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. })),
+                None,
+            ) => self
+                .marched_rib(surface, re, f, p, on, march, None, budget)?
+                .ok_or(refused),
+            (
+                Err(
+                    refused @ GeomError::RibTrace {
+                        cause: SsiError::Unresolved { .. },
+                        ..
+                    },
+                ),
+                Some((s, g)),
+            ) if !matches!(surface, Surface::Nurbs(_)) => self
+                .marched_rib(surface, re, f, p, on, march, Some((s.as_ref(), g)), budget)?
+                .ok_or(refused),
+            (found, _) => found,
         }
     }
 
@@ -4035,6 +4060,7 @@ impl Ctx<'_> {
     /// `p[1]` (row `BL7r`), where the certified cut gave none; `None` where the march
     /// finds no rib between them. The rib is sampled: the march's span enclosures are the
     /// certificate it is owed.
+    #[allow(clippy::too_many_arguments)]
     fn marched_rib(
         &self,
         surface: &Surface,
@@ -4043,6 +4069,7 @@ impl Ctx<'_> {
         p: [Point3; 2],
         on: OnFace,
         march: March,
+        past: Option<(Option<&Surface>, Option<Extent2d>)>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -4061,7 +4088,10 @@ impl Ctx<'_> {
         } else {
             None
         };
-        let fs = face.surface();
+        let (fs, grown) = match past {
+            Some((continued, grown)) => (continued.unwrap_or_else(|| face.surface()), grown),
+            None => (face.surface(), None),
+        };
         let bounded = |s: &Surface, e: Option<&Extent2d>| match s {
             Surface::Nurbs(n) => e.copied().or_else(|| Some(n.domain())),
             _ => None,
@@ -4137,7 +4167,7 @@ impl Ctx<'_> {
                     }),
                 };
                 Ok(Some(Rib {
-                    grown: None,
+                    grown,
                     curve: m.curve,
                     over: m.over,
                     on_blend,

@@ -2193,3 +2193,65 @@ fn a_side_from_a_collapsed_corner_is_bounded_by_its_distance() {
         }
     }
 }
+
+/// A circle of radius `r` about local `(c, 0, 0)` of `f` in its `xz` plane, the plane
+/// through the axis.
+fn meridian(f: &Frame, c: f64, r: f64) -> Curve {
+    let fr = frame_at(at(f, c, 0.0, 0.0), *f.y(), *f.x());
+    Curve::Circle(Circle::new(fr, mm(r), Sense::Forward).unwrap())
+}
+
+/// PF1152: a horn torus's meridian runs through the pinch pole, where `sqrt(x^2 + y^2)` has
+/// no bounded derivatives; in the meridian's plane the distance is smooth there, and the
+/// whole meridian closes in a few hundred points (before, the pieces beside the pole were
+/// cut to picometres and the search ran on to any budget).
+#[test]
+fn a_horn_torus_meridian_through_its_pinch_closes_in_its_plane() {
+    let f = tilted();
+    let r = 5.0;
+    let s = Surface::Torus(Torus::horn(f, mm(r), Sense::Forward).unwrap());
+    for (lo, hi) in [(0.0, TAU), (PI - 0.14, PI), (PI, PI + 1e-3)] {
+        let mut budget = Budget::new(100_000);
+        let b = curve_surface_gap(
+            &meridian(&f, r, r),
+            &over(lo, hi),
+            &s,
+            Aim::Against(1e-5),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper() <= 1e-5, "{lo} {hi}: {b:?}");
+        assert!(budget.used() < 5_000, "{lo} {hi}: {} units", budget.used());
+    }
+}
+
+/// The plane's bound is sound where the curve crosses the axis: a circle in the meridian
+/// plane about `(2, 0, 0)` of radius 5 crosses it twice, and its gap from the horn torus is
+/// the largest over it of the distance from the nearer of the two tube circles.
+#[test]
+fn a_circle_crossing_a_horn_torus_axis_in_its_plane_is_bracketed() {
+    let f = tilted();
+    let r = 5.0;
+    let s = Surface::Torus(Torus::horn(f, mm(r), Sense::Forward).unwrap());
+    let truth = (0..=20_000)
+        .map(|i| {
+            let (sn, cs) = fmath::sin_cos(TAU * f64::from(i) / 20_000.0);
+            let (x, z) = (2.0 + 5.0 * cs, 5.0 * sn);
+            let tube = |c: f64| ((x - c) * (x - c) + z * z).sqrt();
+            (tube(r).min(tube(-r)) - r).abs()
+        })
+        .fold(0.0, f64::max);
+    let mut budget = Budget::new(1_000_000);
+    let b = curve_surface_gap(
+        &meridian(&f, 2.0, 5.0),
+        &over(0.0, TAU),
+        &s,
+        Aim::Width(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(b.upper() >= truth - 1e-12, "{b:?} below {truth}");
+    assert!(b.lower() <= truth + 1e-9, "{b:?} above {truth}");
+}

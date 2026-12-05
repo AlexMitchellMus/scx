@@ -36,10 +36,13 @@
 //! The vertex's other edges then re-end at the rails' ends and `F` takes the cut, as for any
 //! cut by an end face ([`crate::insert`]): nothing new is written there.
 
+use std::borrow::Cow;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -341,8 +344,8 @@ pub(crate) fn crossing(
     // continued past the face, within the reach of the vertex (as TB16's past a bounded
     // side edge)
     let Some(ek) = ek else {
-        let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
-        let t = on_surface(s, fs, [start, reached], budget, stop)?;
+        let fs = continued(body, f)?;
+        let t = on_surface(s, &fs, [start, reached], budget, stop)?;
         let q = s.surface().point(s.rail().point(t));
         // within the round's section there of the vertex: the rails' chord at the vertex
         let chord = {
@@ -600,10 +603,10 @@ pub(crate) fn end_surface_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
-    let (Some(s), Some(face)) = (run.blend().supports().get(k), body.face(f)) else {
+    let (Some(s), Ok(fs)) = (run.blend().supports().get(k), continued(body, f)) else {
         return Ok(None);
     };
-    match on_surface(s, face.surface(), [a, b], budget, stop) {
+    match on_surface(s, &fs, [a, b], budget, stop) {
         Ok(t) => Ok(Some(t)),
         Err(Missed::NoCrossing) => Ok(None),
         Err(m) => Err(m),
@@ -642,7 +645,7 @@ fn beyond(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         Ok(Inversion::Outside(_)) | Err(_) => return Err(Missed::NoCrossing),
     };
-    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let fs = continued(body, f)?;
     let off = match fs.invert(p, None, None, budget, stop) {
         Ok(i) => (p - i.into_foot().point).length(),
         Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
@@ -711,9 +714,9 @@ fn past_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Missed> {
-    let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
+    let fs = continued(body, f)?;
     let vertex = curve.point(near);
-    let t = nearest_on_surface(s, fs, span, vertex, budget, stop)?;
+    let t = nearest_on_surface(s, &fs, span, vertex, budget, stop)?;
     let off = s.surface().point(s.rail().point(t)) - vertex;
     if off.length() <= reach {
         return Ok(t);
@@ -739,6 +742,39 @@ fn past_vertex(
     } else {
         Err(Missed::NoCrossing)
     }
+}
+
+/// End face `f`'s surface continued past the face: the one continuation the rib is cut on
+/// and the face takes on ([`scx_surface::extend`], as geom's end box), so a rail end found
+/// on it lies on the surface the cut runs over. A NURBS or procedural surface is carried on
+/// by its own end pieces over the face's uv box grown by its own size on every side (the
+/// same surface bit for bit on its domain); an analytic kind is its own continuation, and a
+/// continuation refused leaves the surface as it is. A foot on the face's bounded surface
+/// alone stops at the domain's edge, so the side read past it was the tangent plane's
+/// there, which no surface carries (blend-corner-ends slice 20: a cubic end face's rail end
+/// 0.24 off the cut's continuation, its rib refused).
+fn continued(body: &Brep, f: FaceId) -> Result<Cow<'_, Surface>, Missed> {
+    let face = body.face(f).ok_or(Missed::NoCrossing)?;
+    let fs = face.surface();
+    if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Ok(Cow::Borrowed(fs));
+    }
+    let Some(b) = face.uv_box() else {
+        return Ok(Cow::Borrowed(fs));
+    };
+    let (x, y) = (b.x_interval(), b.y_interval());
+    let Some(to) = Extent2d::from_bounds(
+        x.min() - x.length(),
+        y.min() - y.length(),
+        x.max() + x.length(),
+        y.max() + y.length(),
+    ) else {
+        return Ok(Cow::Borrowed(fs));
+    };
+    Ok(match scx_surface::extend(fs, to) {
+        Ok(e) => Cow::Owned(e.surface),
+        Err(_) => Cow::Borrowed(fs),
+    })
 }
 
 /// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest

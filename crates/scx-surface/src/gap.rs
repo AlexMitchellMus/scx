@@ -36,6 +36,16 @@
 //! series' bound is padded by ([`angle_pad`]). Every other pcurve goes through
 //! [`Surface::box_over`] and the jets as before.
 //!
+//! **Through the axis** (PF1152). `rho = sqrt(x^2 + y^2)` has no bounded derivatives where a
+//! curve meets the axis, so beside a horn torus's pinch pole the chord bound fails and the
+//! pieces were cut to picometres. A line, circle or ellipse also carries its coordinates
+//! along a direction across the axis and the normal to it in the axis's plane, `along` and
+//! `off` (`rho^2 = along^2 + off^2` exactly); the torus's distance through `|along|` on one
+//! side of the axis is smooth there, within `|off| + 2 max(0, -along)` of the true one (the
+//! distance is 1-Lipschitz in `rho`). Each point's bracket and each piece's bound is the
+//! tighter of the two enclosures; for a curve in a plane through the axis (a meridian) `off`
+//! is zero to rounding.
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `distance_bound::surface_distance_lower_bound`, `face_distance_lower_bound`: a lower bound on a point's distance to a surface piece by Bezier hulls | [`point_curve_gap`] for curves (a bracket); a point to an analytic surface is its closed form ([`Surface::invert`]); to a NURBS surface, [`Surface::invert`]'s certified nearest |
@@ -788,12 +798,33 @@ struct Loc {
     qxy: Jet2,
     /// `x^2 + y^2 + z^2`.
     q: Jet2,
+    /// The curve's coordinates across the axis in a plane through it ([`Plane`]).
+    plane: Option<Plane<Jet2>>,
+}
+
+/// A curve's coordinates across a kind's axis along a direction `e` and its turn `n` (both
+/// across the axis): `rho = sqrt(along^2 + off^2)` exactly, so `|along| <= rho <= |along| +
+/// |off|`. For a curve in a plane through the axis `off` is zero to rounding and `rho` is
+/// `|along|`, smooth where the curve meets the axis, where `sqrt(x^2 + y^2)` has no bounded
+/// derivatives (a meridian through a horn torus's pinch, PF1152).
+#[derive(Clone, Copy, Debug)]
+struct Plane<T> {
+    along: T,
+    off: T,
 }
 
 /// A curve in a surface's frame: its series where the kind has one, else its jet.
 enum Source<'a> {
-    Series { z: Series, qxy: Series, q: Series },
-    Jet { curve: &'a Curve, axes: Axes },
+    Series {
+        z: Series,
+        qxy: Series,
+        q: Series,
+        plane: Option<Box<Plane<Series>>>,
+    },
+    Jet {
+        curve: &'a Curve,
+        axes: Axes,
+    },
 }
 
 impl<'a> Source<'a> {
@@ -835,7 +866,25 @@ impl<'a> Source<'a> {
         let (x, y, z) = (along(axes.x), along(axes.y), along(axes.z));
         let qxy = x.times(&x).plus(&y.times(&y));
         let q = qxy.plus(&z.times(&z));
-        Self::Series { z, qxy, q }
+        // `e`: the widest of the coefficient vectors across the axis, so a curve in a plane
+        // through the axis has `off` zero to rounding; divided by its enclosed length, so
+        // `along^2 + off^2` encloses `x^2 + y^2` (any `e` is sound, a poor one only loose).
+        let wide = [c, a, b]
+            .map(|k| (dot(k, axes.x).mid(), dot(k, axes.y).mid()))
+            .into_iter()
+            .max_by(|p, q| (p.0 * p.0 + p.1 * p.1).total_cmp(&(q.0 * q.0 + q.1 * q.1)));
+        let plane = wide.and_then(|(ex, ey)| {
+            let (ex, ey) = (Ivl::from(ex), Ivl::from(ey));
+            let len = (ex * ex + ey * ey).sqrt();
+            (len.lo > 0.0).then(|| {
+                let (ex, ey) = (ex / len, ey / len);
+                Box::new(Plane {
+                    along: x.scaled(ex).plus(&y.scaled(ey)),
+                    off: y.scaled(ex).plus(&x.scaled(Ivl::from(0.0) - ey)),
+                })
+            })
+        });
+        Self::Series { z, qxy, q, plane }
     }
 
     /// Whether the curve is a line (its series polynomial).
@@ -851,10 +900,14 @@ impl<'a> Source<'a> {
 
     fn loc(&self, t: Ivl) -> Loc {
         match self {
-            Self::Series { z, qxy, q } => Loc {
+            Self::Series { z, qxy, q, plane } => Loc {
                 z: z.jet(t),
                 qxy: qxy.jet(t),
                 q: q.jet(t),
+                plane: plane.as_ref().map(|p| Plane {
+                    along: p.along.jet(t),
+                    off: p.off.jet(t),
+                }),
             },
             Self::Jet { curve, axes } => {
                 let j = curve.jet_over::<Ivl, 2>(t, Approach::Above);
@@ -876,6 +929,7 @@ impl<'a> Source<'a> {
                     z,
                     qxy,
                     q: qxy + z * z,
+                    plane: None,
                 }
             }
         }
@@ -934,6 +988,60 @@ impl Kind {
                 Dist::Cone { perp, apex, w }
             }
         }
+    }
+}
+
+impl Kind {
+    /// The torus's distance through the curve's [`Plane`] coordinates on the side `sign` of
+    /// the axis, `g = sqrt((sign along - R)^2 + z^2) - r`, smooth across the axis, and the pad
+    /// `|g_true - g| <= |off| + 2 max(0, -sign along)`: the distance is 1-Lipschitz in `rho`,
+    /// and `| |along| - sign along |` is twice the part on the other side. `None` for other
+    /// kinds and for curves with no plane.
+    fn planar(self, l: &Loc, sign: f64) -> Option<(Jet2, f64)> {
+        let (Self::Torus { major, minor }, Some(p)) = (self, l.plane) else {
+            return None;
+        };
+        let rho = p.along.scale(sign);
+        let across = rho - Jet2::lift(major);
+        let g = (across * across + l.z * l.z).sqrt() - Jet2::lift(minor);
+        let other = rho.f.lo.min(0.0);
+        let pad = round_up(p.off.f.mag() + round_up(-2.0 * other));
+        pad.is_finite().then_some((g, pad))
+    }
+
+    /// The side of the axis the curve's [`Plane`] coordinate `along` is mostly on there.
+    fn side(l: &Loc) -> f64 {
+        l.plane.map_or(1.0, |p| {
+            if p.along.f.hi >= -p.along.f.lo {
+                1.0
+            } else {
+                -1.0
+            }
+        })
+    }
+}
+
+/// `b` narrowed by a second enclosure of the same gap, `|g|` within `pad`.
+fn narrowed(b: Bracket, planar: Option<(Jet2, f64)>) -> Bracket {
+    let Some((g, pad)) = planar else {
+        return b;
+    };
+    let lower = round_down(g.f.mig() - pad);
+    let upper = round_up(g.f.mag() + pad);
+    let lower = if lower.is_nan() {
+        b.lower
+    } else {
+        b.lower.max(lower)
+    };
+    let upper = if upper.is_nan() {
+        b.upper
+    } else {
+        b.upper.min(upper)
+    };
+    // Both hold the gap; rounding apart, they meet.
+    Bracket {
+        lower: lower.min(upper),
+        upper,
     }
 }
 
@@ -1000,7 +1108,9 @@ impl Field for ToSurface<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
-        Ok((bracket_of(&self.kind.dist(&self.src.loc(Ivl::from(t)))), ()))
+        let l = self.src.loc(Ivl::from(t));
+        let b = bracket_of(&self.kind.dist(&l));
+        Ok((narrowed(b, self.kind.planar(&l, Kind::side(&l))), ()))
     }
 
     fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
@@ -1012,8 +1122,26 @@ impl ToSurface<'_> {
     /// [`Field::over`]'s bound, which does no work to charge.
     fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
         let h = b - a;
-        let d = |t: Ivl| self.kind.dist(&self.src.loc(t));
-        match (d(Ivl::from(a)), d(Ivl::from(b)), d(Ivl::new(a, b))) {
+        let (la, lb, li) = (
+            self.src.loc(Ivl::from(a)),
+            self.src.loc(Ivl::from(b)),
+            self.src.loc(Ivl::new(a, b)),
+        );
+        // Through the curve's plane, on one side of the axis over the whole piece: the pad
+        // over the piece holds at its ends too.
+        let sign = Kind::side(&li);
+        let planar = match (
+            self.kind.planar(&la, sign),
+            self.kind.planar(&lb, sign),
+            self.kind.planar(&li, sign),
+        ) {
+            (Some((ga, _)), Some((gb, _)), Some((gi, pad))) => {
+                round_up(chord((ga.f, gb.f), gi.d2.mag(), gi.f, h) + pad)
+            }
+            _ => f64::INFINITY,
+        };
+        let d = |l: &Loc| self.kind.dist(l);
+        let direct = match (d(&la), d(&lb), d(&li)) {
             (Dist::Exact(ga), Dist::Exact(gb), Dist::Exact(gi)) => {
                 chord((ga.f, gb.f), gi.d2.mag(), gi.f, h)
             }
@@ -1042,7 +1170,8 @@ impl ToSurface<'_> {
                 }
             }
             _ => f64::INFINITY,
-        }
+        };
+        direct.min(planar)
     }
 }
 
