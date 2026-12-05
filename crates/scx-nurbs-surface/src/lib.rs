@@ -39,6 +39,8 @@
 //!   [`NurbsSurface::pole_normal`], the normal approached at one (PT64);
 //! - [`sweeps`]: the swung surface, the translational sweep and the derivative strip of a
 //!   vector field, exact nets of curves (R10K5);
+//! - [`shape`]: a plane, surface of revolution, extrusion or ruled surface recognised within
+//!   a tolerance (the pin's `surface_type`, sampled; nurbs slice 20);
 //! - [`NurbsSurface::certify_no_fold`]: a continued surface proved not to fold past its
 //!   natural domain (PT66);
 //! - [`NurbsSurface::remove_knot`], [`NurbsSurface::remove_knots`], [`NurbsSurface::joined`]:
@@ -89,6 +91,7 @@ pub mod planar_chart;
 mod removal;
 pub mod rim_coincidence;
 mod seconds;
+pub mod shape;
 pub mod skin;
 #[cfg(test)]
 mod skin_tests;
@@ -148,4 +151,5 @@ const _: () = {
     ok::<skin::Skinned<3>>();
     ok::<skin::SkinError>();
     ok::<sweeps::SweepError>();
+    ok::<shape::SurfaceShape>();
 };

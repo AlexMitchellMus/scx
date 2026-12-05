@@ -62,4 +62,5 @@ owed_kinds! {
     TraceOnRound = 130, "trace_on_round", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy";
     ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type";
     ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces";
+    SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type";
 }
