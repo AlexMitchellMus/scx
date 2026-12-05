@@ -27267,6 +27267,48 @@ No test removed.
 
 Sampled: none. Solidcore bugs: none.
 
+## blend-corners port slice 6 as built (2026-12-05)
+
+SolidCraft #19691 (corpus case `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2`,
+rebuilt from its records: the notch `b3` cut from the extruded spline outline `b4`, its three
+top edges chamfered 0.4 along the top and 0.2 down) builds to the case's analytic volume
+(160478.0419584 against 160478.0419587, tolerance 0.002). Before: `Corner { Turn }` at the
+notch's corner. Five pieces, each needed:
+
+- **The seam off the short piece** (`scx_blend::seam_pieces::off_short_pieces`, called in
+  `blend_clean` after `off_near_ends`): the pin's `seam_pieces::pieces` for a face's own seam
+  (an asked edge ending at a vertex of three edges, the face's own seam and the next piece, the
+  two pieces between the same two faces, asked at one size and section, one proved no longer
+  than the ask's largest size). `off_split_seams` only took a seam in two or more pieces. The
+  face's seam is turned with `Region::Features`, its end sliding along the two pieces into the
+  widest gap of the face's features. Deviation: the pin moves it into the widest gap the chain
+  leaves (here the notch, the seam then ending on the notch's floor and the two pieces joined);
+  a closed B-spline's turn keeps the seam's ends on the rims they were on. The point set and the
+  blend are the same; the short piece is gone either way. Without the turn the corner at the
+  piece's far end is refused (`Mitre { Unresolved }`).
+- **Recorded rims read as lines** (`scx_curve::Curve2::as_line`, used by
+  `scx_brep::seam::spline::iso_line`): a file's rim pcurve is a degree-1 NURBS of two points,
+  not a `Line2`, and the closed B-spline turn refused it (`SeamShape` on the bottom rim).
+  `Curve2::as_line` is `Curve::as_line` in 2-D, by the same parameter.
+- **A net mitred against an analytic chamfer** (`scx_blend::turn::chord_turn`,
+  `turn::net_mitre`, `corner::mitre`): a turn of a net chamfer (the rim's, on the spline wall)
+  and an analytic one (the arc's, a cone) whose side rails leave at one point was row `BL22b`'s
+  ("no solve"). It is now `net_mitre` with the analytic face read on its own surface over its
+  face's box (the pin's `calc_nx2_vert_fillet_x_fillet` meets two fillet surfaces whatever they
+  are); its rails' pcurves on it are rebuilt after the trim, as `stepped_mitre` does. Rails
+  that leave apart still go to `stepped_mitre` (rows `PF528`, `PF962`).
+- **The shared rails' crossing nearest the corner** (`turn::crossing`): it started from the
+  rail's end nearer the side point. The rim's rail, run on past the corner across the notch,
+  crosses the notch's rail a second time past the notch's other end, and that crossing was
+  taken; the march between the side point and it was declined. It now starts from the foot of
+  the side point (or vertex, its other callers).
+- **A joint whose near span leaves a face** (`trace::Tracer::joint`): the march stepping onto
+  a knot line of a support (the moved spline's old seam) refused the trace when the span to the
+  line left an open rail's face. It now gives no joint, so the march shortens its step and meets
+  the exit short of the line (`JOINT_HALVINGS`, as for a joint not proved).
+
+Tests added: `t_fillets::notch_seam::the_notch_beside_the_seam_is_chamfered_to_its_truth`.
+Removed: none.
 ## blend-solver port slice 9 as built
 
 **Scope.** Follow-up to slice 8 (PF541): the reason for the straight-edge guard, and a corpus row that slice 8 moved without recording it.

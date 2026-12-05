@@ -4040,9 +4040,10 @@ impl<'a> Tracer<'a> {
 
     /// The march's step across a knot line from `cur` towards `t1` ([`Tracer::cross`]):
     /// the near span pushed onto `leg`, `cur` moved to the far piece's knot at the joint,
-    /// and the tracer on the far piece returned. `None` where no joint is proved from `cur`
-    /// (the march shortens its step, [`JOINT_HALVINGS`]); `refused` where the near span
-    /// leaves an open rail's face or the far knot folds.
+    /// and the tracer on the far piece returned. `None` where no joint is proved from `cur`,
+    /// or the near span leaves an open rail's face (the march shortens its step,
+    /// [`JOINT_HALVINGS`], and meets the exit short of the line); `refused` where the far
+    /// knot folds.
     #[allow(clippy::too_many_arguments)]
     fn joint(
         &self,
@@ -4067,7 +4068,9 @@ impl<'a> Tracer<'a> {
                         .exit(j, &from, knot, span, dir, budget, stop)?
                         .is_some()
                 {
-                    return Err(refused);
+                    // the rail leaves its face short of the line: the march shortens its
+                    // step and meets the exit on this piece (SolidCraft #19691)
+                    return Ok(None);
                 }
             }
             from = *knot;

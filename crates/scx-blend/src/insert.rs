@@ -957,6 +957,11 @@ fn blend_clean(
     if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx) {
         return blend_off(off, opts, 0, cx);
     }
+    // a closed face's own seam that cuts off a piece of the chain no longer than the blend
+    // reaches: turned clear first (pin #19691)
+    if let Some(off) = crate::seam_pieces::off_short_pieces(body, asks, opts, cx) {
+        return blend_off(off, opts, 0, cx);
+    }
     // a single open round beside a cylinder whose seam its End may reach: the seam turned
     // into the widest gap the round's edge leaves first, and put back after (pin #24782)
     if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {

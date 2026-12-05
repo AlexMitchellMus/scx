@@ -3698,8 +3698,15 @@ pub(crate) fn mitre(
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
-    // an analytic chamfer and a net that share no support (row `PF528`)
+    // an analytic chamfer and a net: met on the analytic one's surface where their side
+    // rails leave at one point (SolidCraft #19691), else stepped where they share no
+    // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
     if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
+        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+            && (xa - xb).length() <= reach
+        {
+            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
