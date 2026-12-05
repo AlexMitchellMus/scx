@@ -2818,11 +2818,17 @@ fn others_then_trimmed(
         size: ask.size.clone(),
         section: ask.section,
     }];
-    let faces: Vec<FaceId> = first
+    // the first pass's faces, each with the edge whose blend made it (none for a fill)
+    let faces: Vec<(FaceId, Option<EdgeId>)> = first
         .made
         .iter()
-        .map(|m| m.face)
-        .chain(first.fills.iter().flat_map(|m| m.faces.iter().copied()))
+        .map(|m| (m.face, Some(m.edge)))
+        .chain(
+            first
+                .fills
+                .iter()
+                .flat_map(|m| m.faces.iter().map(|&f| (f, None))),
+        )
         .collect();
     let Some((out, changes, made, fills)) = unroomed(
         &first.done.body,
@@ -2842,7 +2848,7 @@ fn others_then_trimmed(
             || changes.faces.removed.contains(&f)
             || changes.faces.split_of(f).is_some()
     };
-    if faces.iter().any(|&f| gone(f)) {
+    if faces.iter().any(|&(f, _)| gone(f)) {
         return Ok(None);
     }
     crate::room::room(&out, &changes, &made, &fills, budget, cx.stop)?;
@@ -2895,12 +2901,13 @@ fn trimmed(
     Ok(Some(made))
 }
 
-/// [`trimmed`] before its room check ([`crate::room::room`]), not taken where it cuts a face
-/// of `kept` ([`crate::crease_trim`]).
+/// [`trimmed`] before its room check ([`crate::room::room`]), refused
+/// [`InsertError::BandsCross`] where it is proved to cut a face of `kept` that another edge's
+/// blend made (row `PF831`, [`crate::crease_trim`]).
 fn unroomed(
     body: &Brep,
     asks: &[BlendAsk],
-    kept: &[FaceId],
+    kept: &[(FaceId, Option<EdgeId>)],
     tolerance: Length,
     budget: &mut Budget,
     cx: &mut Cx<'_>,

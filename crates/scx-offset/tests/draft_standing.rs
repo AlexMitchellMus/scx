@@ -31,7 +31,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
-use scx_local::{DeleteRefusal, Drafted, LocalError, LocalRefusal};
+use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin, tan};
@@ -301,9 +301,7 @@ fn a_boss_the_round_never_reaches_stays_on_the_top() {
 }
 
 /// The mitred rounds follow with no boss: in by the closed form, out against the block
-/// drafted first and rounded after. One side alone is refused at once, as before: its round's
-/// contact then ends apart from its neighbours' on the corner's edge, where the block drafted
-/// first is not rounded either.
+/// drafted first and rounded after.
 #[test]
 fn a_blocks_mitred_rounds_follow_its_drafted_sides() {
     let b = rounded_block();
@@ -321,14 +319,102 @@ fn a_blocks_mitred_rounds_follow_its_drafted_sides() {
     let first = drafted(&sharp, &sides(&sharp), -THREE).unwrap().body;
     let want = vol(&rounded(&first, 25.0));
     assert_solid("out", &drafted(&b, &all, -THREE).unwrap().body, want);
-    for some in [&all[..1], &all[..2], &all[..3]] {
-        assert!(matches!(
-            drafted(&b, some, THREE),
-            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
-                why: BlendWhy::Chain,
-                ..
-            }))
-        ));
+}
+
+/// The block's side facing `n` (x +-30, y +-20).
+fn side_facing(b: &Brep, n: Vec3) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                let reach = if n.x == 0.0 { 20.0 } else { 30.0 };
+                z.cross(n).length() < 1e-12
+                    && ((p.frame().origin() - Point3::ORIGIN).dot(n) - reach).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// Row `PF736`: some of the sides under the four mitred rounds drafted, the rest standing. The
+/// whole chain comes off and is made again on the drafted block: the block drafted first and
+/// rounded after, leaning in and out, with a boss over the round at x 26 too. The pin builds
+/// every case but two opposite sides (`BlendsNotFollowed`) to the same volumes: one side in
+/// 59182.340143998, out 60480.002892673; two beside each other 58221.791813468 and
+/// 61467.991631013; three 57586.803663897 and 62130.639763754.
+#[test]
+fn some_sides_under_mitred_rounds_draft_as_the_block_drafted_first() {
+    let normals = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y];
+    for which in [&[0usize][..], &[0, 1], &[0, 2], &[0, 1, 2]] {
+        for angle in [THREE, -THREE] {
+            let what = format!("{which:?} {angle}");
+            let sharp = block_at([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]);
+            let faces: Vec<FaceId> = which
+                .iter()
+                .map(|&i| side_facing(&sharp, normals[i]))
+                .collect();
+            let first = drafted(&sharp, &faces, angle).unwrap().body;
+            let want = vol(&rounded(&first, 25.0));
+            for boss in [None, Some(26.0)] {
+                let b = match boss {
+                    Some(x) => join(
+                        &rounded_block(),
+                        &post([x, 0.0, 25.0], 2.4, 4.8, 0.0),
+                        BooleanOp::Union,
+                    ),
+                    None => rounded_block(),
+                };
+                let faces: Vec<FaceId> =
+                    which.iter().map(|&i| side_facing(&b, normals[i])).collect();
+                let d = drafted(&b, &faces, angle).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let boss_vol = if boss.is_some() { BOSS } else { 0.0 };
+                assert_solid(&format!("{what} {boss:?}"), &d.body, want + boss_vol);
+            }
+        }
+    }
+}
+
+/// Row `PF737`: a boss r 2.4 standing on the plane of the cylinder's top past its round, at rho
+/// 21 and 22.3, so it overhangs the side and touches nothing (two pieces from the start: the
+/// round lies 0.09 under the boss's foot at rho 18.6). Leaning in, the drafted top's flat ends at
+/// rho 14.96, the boss stays apart, and the body is the drafted cylinder and the boss, as the pin
+/// builds it (64173.502784853). Leaning out the flat runs to rho 21.04, under the boss's foot
+/// (from rho 18.6 or 19.9): the pin returns the two pieces touching over that face
+/// (87822.857883312), which is no solid; scx refuses. The draft's check of the drafted cone
+/// against the boss's wall, off its axis, has no closed form and is traced.
+#[test]
+fn a_boss_over_the_side_itself_stays_while_the_side_drafts_in() {
+    let part = rounded(&post([0.0; 3], 20.0, 60.0, 0.0), 60.0);
+    let side = |b: &Brep| {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9)
+            })
+            .unwrap()
+            .id()
+    };
+    let lean_in = drafted(&part, &[side(&part)], THREE).unwrap().body;
+    assert!((vol(&lean_in) / CYLINDER - 1.0).abs() < 1e-12);
+    for rho in [21.0, 22.3] {
+        let b = join(
+            &part,
+            &post([rho, 0.0, 60.0], 2.4, 4.8, 0.0),
+            BooleanOp::Union,
+        );
+        let d = drafted(&b, &[side(&b)], THREE).unwrap_or_else(|e| panic!("rho {rho}: {e:?}"));
+        assert_solid(&format!("rho {rho}"), &d.body, CYLINDER + BOSS);
+        let out = drafted(&b, &[side(&b)], -THREE);
+        assert!(
+            matches!(
+                out,
+                Err(OffsetError::Local(LocalError::Refused(
+                    LocalRefusal::Draft(DraftRefusal::BreaksThrough { .. })
+                )))
+            ),
+            "rho {rho} out: {:?}",
+            out.map(|d| vol(&d.body))
+        );
     }
 }
 

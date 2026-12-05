@@ -40,9 +40,13 @@
 //! **Refused early** (row `PF106`): a chain whose solid is proved, before any loft, to take a
 //! corner of a face of the blends made before it (`cuts_into`). The pin refuses two bands on
 //! one face where a rail of one is inside the other by more than the tolerance; here the
-//! Boolean would cut the made face and the insert would drop the result, so the proof only
-//! spares the loft and the Booleans. Bands that touch, and cuts that take no corner, go on to
-//! the Boolean.
+//! Boolean would cut the made face and the insert would drop the result. The proof is the
+//! answer (row `PF831`): the two bands overlap on that face, refused
+//! [`InsertError::BandsCross`] as the pin refuses them (`refuse_overlapping_bands`,
+//! `NoRoomReason::BandsOverlap`), naming the chain's edge, the edge whose blend made the face,
+//! the face and the corner. A corner of a corner fill's face only names no blend: the trim
+//! does not take the plan. Bands that touch, and cuts that take no corner, go on to the
+//! Boolean.
 
 use std::sync::Arc;
 
@@ -86,16 +90,21 @@ const PAST_FEET: f64 = 0.1;
 const APEX: f64 = 2.0;
 
 /// The crease trim of `plan` (traced past its face, [`crate::plan::plan_past`]) on `body`
-/// (the module docs); `None` where it does not take the plan, or where its first sections
-/// show that it cuts a face of `kept` ([`cuts_into`]), decided before any loft.
+/// (the module docs); `None` where it does not take the plan. `kept` are the faces of the
+/// blends made before it, each with the edge whose blend made it (`None` for a corner fill),
+/// made faces first.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop. [`InsertError::BandsCross`] where its first sections show,
+/// before any loft, that it cuts a face a blend of another edge made ([`cuts_into`], row
+/// `PF831`): the two bands overlap on that face, the pin's `refuse_overlapping_bands`
+/// (`NoRoomReason::BandsOverlap`). A cut only into a corner fill's face names no edge, and
+/// the trim does not take the plan (`None`).
 pub(crate) fn crease_trim(
     body: &Brep,
     plan: &Plan,
-    kept: &[FaceId],
+    kept: &[(FaceId, Option<EdgeId>)],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -157,8 +166,17 @@ pub(crate) fn crease_trim(
     ) else {
         return Ok(None);
     };
-    if cuts_into(body, kept, &runs, &stations, [p0, p1], tol, budget, cx)? {
-        return Ok(None);
+    if let Some((face, other, at)) =
+        cuts_into(body, kept, &runs, &stations, [p0, p1], tol, budget, cx)?
+    {
+        return match other {
+            Some(other) => Err(InsertError::BandsCross {
+                edges: [first.edge(), other],
+                face,
+                at,
+            }),
+            None => Ok(None),
+        };
     }
     // the sheet, its stations refined until it keeps within the tolerance of its chords
     let Some(Sheet {
@@ -317,8 +335,9 @@ fn started<'a>(
     Ok(Some((runs, stations)))
 }
 
-/// Whether the solid to be taken off is proved to cut a face of `kept`: a corner of the face
-/// is inside the section through it, between the two end cuts. `stations` are the first of
+/// Where the solid to be taken off is proved to cut a face of `kept`: a corner of the face
+/// is inside the section through it, between the two end cuts. Gives the first face of
+/// `kept` holding that corner, its edge and the corner. `stations` are the first of
 /// `runs`; the section through a corner is solved between the two it lies between
 /// ([`section_at`]).
 ///
@@ -329,28 +348,37 @@ fn started<'a>(
 #[allow(clippy::too_many_arguments)]
 fn cuts_into(
     body: &Brep,
-    kept: &[FaceId],
+    kept: &[(FaceId, Option<EdgeId>)],
     runs: &[Taken<'_>],
     stations: &[Vec<(f64, Chord)>],
     ends: [Cut; 2],
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<bool, InsertError> {
-    let mut corners: Vec<VertexId> = kept
+) -> Result<Option<(FaceId, Option<EdgeId>, Point3)>, InsertError> {
+    // each corner with the first face of `kept` holding it (its place in `kept`, the face
+    // and its edge)
+    let mut corners: Vec<(VertexId, usize, FaceId, Option<EdgeId>)> = kept
         .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.loops().flat_map(|l| l.uses().map(|u| u.record().edge)))
-        .filter_map(|e| body.edge(e))
-        .flat_map(scx_brep::Edge::ends)
+        .enumerate()
+        .filter_map(|(i, &(id, edge))| body.face(id).map(|f| (i, f, id, edge)))
+        .flat_map(|(i, f, id, edge)| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.record().edge))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(move |e| (i, e, id, edge))
+        })
+        .filter_map(|(i, e, id, edge)| body.edge(e).map(|x| x.ends().map(|v| (v, i, id, edge))))
+        .flatten()
         .collect();
-    corners.sort_unstable();
-    corners.dedup();
+    corners.sort_unstable_by_key(|c| (c.0, c.1));
+    corners.dedup_by_key(|c| c.0);
     let corners = corners
         .into_iter()
-        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
-        .filter(|p| ends.iter().all(|c| (*p - c.at).dot(c.normal) > tol));
-    for p in corners {
+        .filter_map(|(v, _, face, edge)| body.vertex(v).map(|v| (v.point(), face, edge)))
+        .filter(|(p, ..)| ends.iter().all(|c| (*p - c.at).dot(c.normal) > tol));
+    for (p, face, edge) in corners {
         for ((run, _), st) in runs.iter().zip(stations) {
             for (a, b) in st.iter().zip(st.iter().skip(1)) {
                 let tips = [triangle(&a.1), triangle(&b.1)];
@@ -360,12 +388,12 @@ fn cuts_into(
                 }
                 let at = section_at(body, run, a, b, p, tol, budget, cx)?;
                 if at.is_some_and(|c| depth(&c, p) > 3.0 * tol) {
-                    return Ok(true);
+                    return Ok(Some((face, edge, p)));
                 }
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// The most sections [`section_at`] solves.
