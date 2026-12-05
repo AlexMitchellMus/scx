@@ -33950,6 +33950,23 @@ sampled: none. solidcore bugs: none.
 | reference: `thicken_spline::a_saddle_thickens_between_ruled_walls` (unchanged route) | 23081.0M |
 
 The exact route costs more downstream than the fit: its images are degree 6 in packed Bezier pieces, so the ruled walls are heavier for the check and the volume. It is kept because it is exact (no gap recorded); a docs/13 note can weigh it after parity.
+## fillet-corner port slice 8 as built (12-05): a side-face turn cut square to its round's axis (PF1141, #2364)
+
+**Scope.** The pin's #2364 plate (`issue_2364_round_ending_in_an_earlier_round.rs`): a plate 10 high whose far end is a quarter arc wall of radius 21 that meets the back at a knife-edge tip. Its back top edge and the tip's upright are rounded 2 together. The pin builds 9428.557343079308, with 8 faces. scx refused it `CornerSolve { cause: Shape }` at the vertex the two rounds share with the arc's top edge.
+
+**Cause.** The corner is a side-face turn (row BL64a, the pin's `FilletXSideFace`). The two cylinder rounds share the back plane, and their side rails reach the arc's top edge apart. The shallower round, the back edge's, ends on the mitre. The deeper round, the tip's, runs on past the mitre and is cut by the shallower round's side face, the top. The top is square to the tip round's upright axis, so the cut is a circle. `corner::plane_cut` built only the ellipse, and normalising the axis's part in the plane (zero here) refused `Shape`.
+
+**Built.** `corner::plane_cut` makes the circle where the plane is square to the axis: where the axis has no part in the plane to normalise, with the cosine within `1e-12` of one. A part that normalises, however short, keeps the ellipse along it, as before (the near-straight mitres, kinks down to 3e-7 degrees, hold their 1e-11 volumes only so). `PlaneCut` now carries a `Curve`, either the ellipse or the circle, and its parameter and short arc read both. The circle is one helper, `square_cut`, which `cylinder_cut` also calls under its own test (the cosine within `1e-12` of one), so its circle and frame are as before. Every other caller still gets the same ellipse.
+
+**Truth.** scx builds 9428.557342810. The pin's own run on the same body, with its volume at 1e-12, gives 9428.557342809941, the same number to every printed digit. (The 9428.557343079 in the pin's test is its volume at 1e-8.) The body is one solid with 8 faces and passes the check, and a repeat run gives the same bytes. Rounding the back edge first and the tip after it builds 9428.557343079310 in scx. That is the pin's in-turn number, and it agrees with the together body to 2.9e-11.
+
+**Mapping.** There are no ledger rows to move: the pin's side-face cut `calc_fillet_int_side_face*` is already `replaced` by the corner events.
+
+**Tests.** `run_out::a_round_ending_in_an_earlier_round_matches_the_pin` now also builds the back edge and the tip together, through `twice`, with 8 faces at the pin's volume. Before, it only recorded the refusal in its doc. No tests were removed. The test-gaps.md line `#2364 | BCE13` is now covered.
+
+**Cost.** No corpus case is refused `blend_corner_solve` (the count files have none), and the ellipse path is unchanged, so no case-cost run is needed (the same reasoning as slice 7). Op-only cost (instructions:u, one pinned core, best of 3, the run less the run skipping the op): scx 70.7M, the pin 352.7M (0.20x).
+
+Sampled: none. Solidcore bugs: none.
 
 ## offset-exec3 port slice 2 as built (12-05): the offset face drivers decided (test and ledger only)
 

@@ -756,8 +756,8 @@ fn edge_through(body: &Brep, at: Point3) -> EdgeId {
 /// top past the side edge: the pin's `end_face_runs_on_past_side_edge`. Here the End is cut
 /// by the earlier round's face (`OnEndFace`), and the volumes are the pin's. Rounding the arc
 /// edge and the tip together gives the pin's volume too. Rounding the back edge and the tip
-/// together is refused at their shared vertex (`CornerSolve`), where the pin builds
-/// 9428.557343079308; that gap is recorded in `coord/test-gaps.md`.
+/// together builds the pin's volume too: a side-face turn whose deeper round, the tip's, is
+/// cut by the top in a circle (row `PF1141`).
 #[test]
 fn a_round_ending_in_an_earlier_round_matches_the_pin() {
     let w = 41.0 + 1.0 / 6.0;
@@ -824,6 +824,15 @@ fn a_round_ending_in_an_earlier_round_matches_the_pin() {
     let both = ask(vec![edge_through(&body, arc_top), edge_through(&body, tip)]);
     let out = run(&body, &[both]).unwrap().done.body;
     close(vol(&out), 9452.927854285643, "arc together");
+    // the tip round runs on past the mitre and is cut by the top, square to its axis: a
+    // circle (row PF1141)
+    let both = ask(vec![
+        edge_through(&body, p(0.5 * (w + 21.0), 0.0, 10.0)),
+        edge_through(&body, tip),
+    ]);
+    let out = twice(&body, &[both]);
+    assert_eq!(out.faces().count(), 8);
+    close(vol(&out), 9428.557343079308, "back together");
 }
 
 /// A round whose rail rolls past its side edge's far end onto the face beyond (the pin's
