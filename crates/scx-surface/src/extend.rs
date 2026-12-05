@@ -390,6 +390,10 @@ pub struct ByDistance {
     /// source: 0 but for a Ruled span past its rows' reach, which writes the source in its
     /// product form ([`scx_nurbs_surface::SideExtension::source`]).
     pub source: f64,
+    /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) where an ask was refused and a
+    /// shorter one taken (a blend's, RD4): the caller notes it on its operation
+    /// (`Scratch::owe`). `None` where no retry was taken.
+    pub retried: Option<Owed>,
 }
 
 /// A NURBS surface continued past side `side` of its face box `dom` by `distance`, measured
@@ -555,6 +559,7 @@ pub fn extend_by_distance_at(
                     bound,
                     extension: None,
                     source: 0.0,
+                    retried: None,
                 });
             }
             AtLength::PastEnd { .. } => e *= 2.0,
@@ -662,6 +667,7 @@ pub fn extend_offset_by_distance(
         bound: base.bound,
         extension: base.extension,
         source: base.source,
+        retried: base.retried,
     })
 }
 
