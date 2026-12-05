@@ -92,13 +92,13 @@
 
 use core::fmt;
 
-use scx_algo::krawczyk::Invert;
+use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_down};
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
@@ -863,7 +863,7 @@ fn feet_series(
     // the same with each unknown measured as the distance it moves its foot: the rows' sums
     // alone depend on the units the supports' parameters are in
     let scaled = station::foot_scales(&ov.columns)
-        .map(|d| (d, station::scaled_norm(&e, d)))
+        .map(|d| (d, scaled_contraction(&e, &d)))
         .filter(|&(_, n)| n < 1.0);
     if !(norm < 1.0) && scaled.is_none() {
         return None;
@@ -876,21 +876,17 @@ fn feet_series(
         let (f, _) = system_series(blend, homes, &held, spine)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
-        // `|x_k| <= max_i d_i |yc_i| / (1 - norm) / d_j`, in each norm that contracts
-        let radius = |d: [f64; 4], norm: f64| -> [f64; 4] {
-            let top = yc.iter().zip(d).fold(0.0_f64, |m, (v, di)| {
-                m.max((Ivl::from(v.mag()) * Ivl::from(di)).hi)
-            });
-            let rho = Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm));
-            d.map(|dj| (rho / Ivl::from(dj)).hi)
+        // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
+        let radius = |d: Option<&[f64; 4]>, norm: f64| -> [f64; 4] {
+            radii_in(&yc.map(Ivl::mag), round_down(1.0 - norm), d)
         };
         let mut reach = if norm < 1.0 {
-            radius([1.0; 4], norm)
+            radius(None, norm)
         } else {
             [f64::INFINITY; 4]
         };
         if let Some((d, n)) = scaled {
-            for (r, s) in reach.iter_mut().zip(radius(d, n)) {
+            for (r, s) in reach.iter_mut().zip(radius(Some(&d), n)) {
                 *r = r.min(s);
             }
         }

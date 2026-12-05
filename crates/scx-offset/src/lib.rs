@@ -19,6 +19,7 @@
 mod blends;
 mod bridge;
 mod closes;
+mod consumed;
 mod draft;
 mod error;
 mod extinct;
