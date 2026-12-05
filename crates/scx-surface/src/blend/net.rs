@@ -2836,6 +2836,39 @@ impl BlendNet {
         (floor && self.is_far()).then_some(most)
     }
 
+    /// In place, over the spans that meet `over` ([`Self::bound_over`]; with `open`, a closing
+    /// piece left out): where every span is certified or stopped at the bisection floor
+    /// ([`Undecided::Floor`]) with a finite sampled distance within `tol`, the net's fit
+    /// tolerance, at least one of them, the largest of the certified bounds and the floor
+    /// spans' sampled distances. Not a bound: the caller records it as sampled
+    /// (`Owed::NetSpanFloor`, the pin's `gn_certify_span_reusing`, which samples the span). A
+    /// net far out is [`Self::far_sampled`]'s; `None` there, and where any span stopped for
+    /// another cause or sampled past `tol`.
+    #[must_use]
+    pub fn floor_sampled_over(&self, over: Extent1d, open: bool, tol: f64) -> Option<f64> {
+        if self.is_far() {
+            return None;
+        }
+        let meets = |s: &&SpanBound| s.along.min() < over.max() && s.along.max() > over.min();
+        let mut most = 0.0_f64;
+        let mut floor = false;
+        for s in self.spans.iter().filter(meets) {
+            match s.proof {
+                SpanProof::Certified { bound } => most = most.max(bound),
+                SpanProof::Closing { .. } if open => {}
+                SpanProof::Unproven {
+                    sampled,
+                    why: Undecided::Floor,
+                } if sampled.is_finite() && sampled <= tol => {
+                    floor = true;
+                    most = most.max(sampled);
+                }
+                _ => return None,
+            }
+        }
+        floor.then_some(most)
+    }
+
     /// Where the net was built by the pin's sampled fit ([`Blend::to_nurbs_sampled`]): the
     /// largest of its spans' sampled distances. Not a bound; the caller records it as
     /// sampled (`Owed::TraceAtSeam`). `None` for a certified net.
