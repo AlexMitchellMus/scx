@@ -33446,6 +33446,33 @@ Sampled: none. Solidcore bugs: none.
 **Ledger.** `continued_surface` stays partial. Its note drops sphere and torus; the cone remains.
 - Cost: case-cost (980 cases) slice 4 against slice 5: 4848.2 / 4848.3 Ginstr, ratio 1.000, no case over threshold.
 - Sampled: none. Solidcore bugs: none.
+### blend-setback3 port slice 1 as built (12-05): quadric_face's NURBS and offset branches
+
+**What the pin does.** `blend_corner/setback.rs` `quadric_face` reads each face at a setback corner through `BlendQuadric::from_surface` (`fillet_exact/class.rs`). A B-spline face is recognised as the plane, cylinder, cone, sphere or torus it is. An offset face (`from_surface_at_depth`) is the offset of its base's quadric. The exact class of the rounds reads the same recognition.
+
+**What scx does now.**
+- New module `scx-blend` `stand_in.rs`. `of_edges` reads each face on the fins of the asked edges once, in `plan_body`, and keeps a `FaceId -> analytic surface` map on the `Plan` and on `closed::Rims`.
+  - A NURBS face is recognised (`scx_surface::recognize`) over its uv box, clipped to its domain, within the body's approximation tolerance. Only a certified recognition counts.
+  - An offset (identity placement, no flips) of an analytic base, or of a NURBS base recognised over the same box, is the base's closed-form offset (`offset(d)` of the five kinds). It is exact, where a recognised net plus its bound would only be certified-approximate. An offset of anything else has no entry.
+  - A NURBS face proved a plane has no entry. The flat pass (`crate::flat`, rows BL60 and PF835) puts it on its plane, as before.
+- `scx-surface` `blend::Support` carries the stand-in: `Support::standing_for`, `analytic()` and `with_rail`, which keeps the stand-in when a rail is re-made. `Blend::exact` (`exact.rs` `read`) reads a support with a stand-in at the stand-in's foot of the support's point, with the stand-in's normal turned to agree with the face's. So a round beside a NURBS cylinder is classed as the cylinder's exact round.
+- `trace.rs` gives the support its stand-in only where the support is the face's own surface. A rolled side's exact net, a closed chamfer's unrolled net and a seam's unroll keep their nets.
+- The corner's quadrics read the same map: `corner::quadric_ball::Quadric::of` and `corner/curved.rs` `ring` go through `Plan::surface_of`.
+- `geom.rs` `on_support_exact`: on a net support with a stand-in, the exact round's rail is placed by the traced rail with its certified gap (`within`), as for a pole run across a span break (PF1021). A net has no closed-form projection.
+
+**Tests.**
+- New, `stand_in.rs` units:
+  - `a_nurbs_cylinder_stands_for_its_cylinder`;
+  - `an_offset_nurbs_cylinder_stands_for_the_offset_cylinder` (R4 net offset by 1 gives R5);
+  - `an_offset_of_an_analytic_base_is_its_closed_form` (an analytic R4 offset by -1 gives R3; a net with one control point pushed radially stands for nothing).
+- New, `tests/quadric_stand_in.rs`, on line_and_arc with its cylinder as a NURBS image. The made round is the analytic body's round, the volume agrees within the recognised deviation over the round's area, and the result is a sound solid:
+  - `an_upright_round_beside_a_nurbs_cylinder_is_the_exact_cylinder` (r 0.5 and 1);
+  - `a_top_round_beside_a_nurbs_cylinder_is_the_exact_torus`.
+- Changed on purpose (the result is more correct):
+  - `nurbs_support::a_rim_round_on_a_side_with_its_period_is_the_sampled_one_still` becomes `..._is_the_exact_torus`. The round is now the exact torus with no `Owed::TraceAtSeam`; volume and face count are unchanged.
+  - `rails_cross::a_cusp_on_a_net_s_refusal_names_its_rib` becomes `a_cusp_on_a_cylinder_s_net_rolls_over_as_on_the_cylinder`. The NURBS peg was refused with `RibTrace`; it now rolls over to the analytic peg's volume (within 1e-6 relative) at r 1 and 2. The removed test proved the refusal of a tangent-end rib on a net. That refusal still stands for nets that are no quadric.
+
+**Not done here.** The ledger keys `fillet_exact::class` `quadric_of_surface` and `from_surface_at_depth` are marked ported but lack these branches in their own module. scx now routes both through `stand_in` for blends. Item 2 of the queue (the D prism far mitre) was already on main as PF1128 (blend-corners4-2).
 
 ## blend-removal port slice 19 as built (12-05): a ring's reach in pieces (PF1129), fitted seam tests, chain rows
 

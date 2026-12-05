@@ -21,7 +21,7 @@ use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, RailSpan, Support, rail_curve_closed};
+use scx_surface::blend::{Blend, RailSpan, rail_curve_closed};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -151,10 +151,7 @@ fn march_past(
         <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let [s0, s1] = own;
     let blend = Blend::new(
-        [
-            Support::new(s0.shared().clone(), s0.side(), r0),
-            Support::new(s1.shared().clone(), s1.side(), r1),
-        ],
+        [s0.with_rail(r0), s1.with_rail(r1)],
         run.blend.spine().clone(),
         run.blend.size(),
         run.blend.section(),
