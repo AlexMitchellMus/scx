@@ -506,9 +506,14 @@ fn issue_1073_rounds_past_half_the_posts_end_are_refused() {
     for r in [3.03, 3.0625, 3.5, 4.0] {
         too_large(&format!("{r}"), &b, &edges.map(|p| (p, Ask::Round(r))), 3.0);
     }
-    // `the_default_kernels_radius_law_notes_the_overlap`
-    let law = edges.map(|p| (p, Ask::Law([3.5; 3], ROUND)));
-    assert_eq!(run(&b, &law).unwrap_err().name(), "blend_trim");
+    // `the_default_kernels_radius_law_notes_the_overlap`: a law of 3.5 all along does not
+    // vary, so it is the radius 3.5 (`Size::law`, row PF1244), refused as too large as above
+    too_large(
+        "law 3.5",
+        &b,
+        &edges.map(|p| (p, Ask::Law([3.5; 3], ROUND))),
+        3.0,
+    );
 }
 
 /// #1073's `all_edges_that_fit_are_kept`.

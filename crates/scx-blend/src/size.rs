@@ -348,6 +348,18 @@ impl EdgeLaw {
         v == Some(&0.0)
     }
 
+    /// The law's one value, millimetres, where every Bernstein value of every piece is
+    /// that value (a polynomial is constant exactly when its Bernstein values are all
+    /// equal), else `None`. Compared exactly: no tolerance.
+    #[must_use]
+    pub fn constant(&self) -> Option<f64> {
+        let first = *self.values(0).first()?;
+        (0..self.pieces)
+            .flat_map(|j| self.values(j).iter())
+            .all(|&v| v == first)
+            .then_some(first)
+    }
+
     /// The vertex the first value is at.
     #[must_use]
     pub const fn from(&self) -> VertexId {
@@ -536,10 +548,20 @@ impl Size {
         }
     }
 
-    /// The size a law makes.
+    /// The size a law makes. A radius law whose value does not vary and is above zero is
+    /// that radius ([`Size::Radius`], row `PF1244`): the balls of one radius make one round
+    /// whichever [`LawRound`] is asked (each station's section through the ball's centre and
+    /// its feet is the ball's great circle), so the law takes the radius's routes, its
+    /// corners among them. A constant chord-width law, and a constant law at or below zero
+    /// (refused as the law's), stay laws.
     #[must_use]
     pub fn law(law: EdgeLaw) -> Self {
-        Self::Law(Arc::new(law))
+        match (law.measure(), law.constant()) {
+            (Measure::Radius, Some(r)) if r > 0.0 && r.is_finite() => {
+                Self::Radius(Length::from_mm(r))
+            }
+            _ => Self::Law(Arc::new(law)),
+        }
     }
 
     /// The ball's radius where the size is one, else `None`.
