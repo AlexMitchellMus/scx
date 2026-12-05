@@ -3468,6 +3468,20 @@ pub(crate) fn room(
     e: EdgeId,
     v: VertexId,
 ) -> Result<f64, SetbackError> {
+    room_and_cut(body, plan, asks, opts, e, v).map(|(room, _)| room)
+}
+
+/// [`room`], and how much of the far end's claim in it is where the far corner's rails cut
+/// `e`'s round (zero where the claim is a setback asked there, or none): where it is not
+/// zero, the room is the round's rail reach (the pin's `gather_ends`, #13647).
+pub(crate) fn room_and_cut(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<(f64, f64), SetbackError> {
     let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
     let [a, b] = edge.ends();
     let far = if a == v { b } else { a };
@@ -3477,18 +3491,23 @@ pub(crate) fn room(
             .ok_or(SetbackError::NoVertex { vertex: x })
     };
     let length = (point(far)? - point(v)?).length();
-    let claim = if far == v {
-        0.0
+    let (claim, cut) = if far == v {
+        (0.0, 0.0)
     } else if let Some(d) = opts.asked(e, far) {
-        d.mm()
+        (d.mm(), 0.0)
     } else {
-        plan.corners()
+        let cut = plan
+            .corners()
             .iter()
             .find(|c| c.vertex() == far)
             .and_then(|c| clearing(body, plan, asks, c.blended(), e, far).ok())
-            .map_or(0.0, |c| c.least)
+            .map_or(0.0, |c| c.least);
+        (cut, cut)
     };
-    Ok(length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge))
+    Ok((
+        length - claim - ROOM_MARGIN * crate::chain::accuracy(body, edge),
+        cut,
+    ))
 }
 
 /// An edge's rails at a corner: on each face (fin order) the rail's distance from the edge

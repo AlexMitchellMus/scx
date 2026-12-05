@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod chamfers_consumed;
 mod crossing_loops;
 mod draft_edge_flip;
 mod draft_notch;
@@ -54,6 +55,7 @@ mod relations;
 mod shell_cut_ball;
 mod shell_open_smooth;
 mod shell_periodic_seam;
+mod shell_round_to_hole;
 mod shell_seam;
 mod shell_smooth_vertex;
 mod shell_spurs;

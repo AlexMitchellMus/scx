@@ -414,17 +414,17 @@ fn touching(
 const CONTACT_STEP: f64 = 1e-3;
 
 /// A surface's point, first partials, unit normal and the normal's partials.
-struct Turn {
-    p: Point3,
-    su: Vec3,
-    sv: Vec3,
-    n: Vec3,
-    nu: Vec3,
-    nv: Vec3,
+pub(super) struct Turn {
+    pub(super) p: Point3,
+    pub(super) su: Vec3,
+    pub(super) sv: Vec3,
+    pub(super) n: Vec3,
+    pub(super) nu: Vec3,
+    pub(super) nv: Vec3,
 }
 
 /// `s` at `uv` to second order, or `None` where it has no normal there.
-fn turn(s: &Surface, uv: Point2) -> Option<Turn> {
+pub(super) fn turn(s: &Surface, uv: Point2) -> Option<Turn> {
     let j = s.jet::<2>(uv, [Approach::Above; 2]);
     let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
     let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);

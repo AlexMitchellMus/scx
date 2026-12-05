@@ -688,3 +688,76 @@ fn a_tilted_near_touch_is_still_cheap() {
         assert!(budget.used() < 400, "2^-{k}: {} units", budget.used());
     }
 }
+
+/// A closed cylinder net of radius 2 and height 1 with its period in `u` (one turn over
+/// `[0, 1]`, four quarter arcs).
+fn closed_net() -> Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let xy = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let mut pts = Vec::new();
+    let mut ws = Vec::new();
+    for (i, &(x, y)) in xy.iter().enumerate() {
+        for z in [0.0, 1.0] {
+            pts.push([2.0 * x, 2.0 * y, z]);
+            ws.push(if i % 2 == 1 { h } else { 1.0 });
+        }
+    }
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let ku = KnotVector::new(2, knots).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ws = Some(Net::new(9, 2, ws).unwrap());
+    let n = NurbsSurface::new(ku, kv, Net::new(9, 2, pts).unwrap(), ws).unwrap();
+    Surface::Nurbs(Arc::new(n.with_period(ParamAxis::U).unwrap()))
+}
+
+/// A box on another copy of a closed net, or across its cut, is cut into pieces at that
+/// copy's knots, as the net's own copy is (PF826): it was one piece, its image past the
+/// knots refused, and halved at its middles from there.
+#[test]
+fn a_closed_net_on_another_copy_is_cut_at_its_knots() {
+    let net = closed_net();
+    let cut = plane_z(0.5);
+    let pieces = |u0: f64, u1: f64| -> Vec<(f64, f64)> {
+        let e = Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap();
+        let c = Candidates::new(
+            &net,
+            &e,
+            &cut.0,
+            &cut.1,
+            acc(),
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let mut us: Vec<(f64, f64)> = c
+            .pairs()
+            .iter()
+            .map(|p| (p.a.uv.x_min(), p.a.uv.x_max()))
+            .collect();
+        us.dedup();
+        us
+    };
+    let own = vec![(0.0, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 1.0)];
+    assert_eq!(pieces(0.0, 1.0), own);
+    let below: Vec<(f64, f64)> = own.iter().map(|&(a, b)| (a - 1.0, b - 1.0)).collect();
+    assert_eq!(pieces(-1.0, 0.0), below);
+    let above: Vec<(f64, f64)> = own.iter().map(|&(a, b)| (a + 2.0, b + 2.0)).collect();
+    assert_eq!(pieces(2.0, 3.0), above);
+    // Across the cut: the copy below's last quarter and the net's own first.
+    assert_eq!(pieces(-0.25, 0.25), vec![(-0.25, 0.0), (0.0, 0.25)]);
+}

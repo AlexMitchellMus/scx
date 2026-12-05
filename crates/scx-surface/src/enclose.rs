@@ -88,7 +88,8 @@ impl Surface {
 
     /// The lines strictly inside `lo..hi` across `axis` where the surface's formula changes:
     /// an analytic kind's arc breaks (a cylinder's, cone's, sphere's or torus's quarter arcs
-    /// round a turn, a sphere's half turn in `v`) and a NURBS surface's knots. None for a
+    /// round a turn, a sphere's half turn in `v`) and a NURBS surface's knots (on each copy of a
+    /// closed net, with the places one copy meets the next). None for a
     /// plane or a procedural surface, and none across an axis with no arcs (a cylinder's or
     /// cone's height). A box cut at them lies on one formula each, as [`crate::patch::Patch`]
     /// reads a box's formula from the piece that holds it: a box over more than one arc
@@ -108,6 +109,11 @@ impl Surface {
             Self::Cone(_) => u.then_some(cone::U),
             Self::Sphere(_) => Some(if u { sphere::U } else { sphere::V }),
             Self::Torus(_) => Some(torus::TURN),
+            // A closed net's other copies have their own knots, and one copy meets the
+            // next at its cut (PF826).
+            Self::Nurbs(n) if n.period(axis).is_some() => {
+                return Some(n.knot_lines(axis, lo, hi).map(|k| k.at).collect());
+            }
             Self::Nurbs(n) => {
                 let parts = knot_parts(n.knot_vector(axis), lo, hi)?;
                 return Some(parts.iter().skip(1).map(|&(a, ..)| a).collect());

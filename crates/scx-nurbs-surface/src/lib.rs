@@ -119,7 +119,7 @@ pub use jets::Jets;
 pub use net::Net;
 pub use pole_factor::PoleFactor;
 pub use removal::SurfaceRemoval;
-pub use surface::{Boundary, NurbsSurface, ParamAxis};
+pub use surface::{Boundary, KnotLine, NurbsSurface, ParamAxis};
 pub use toward::PoleParam;
 
 /// `Result` with [`NurbsSurfaceError`].

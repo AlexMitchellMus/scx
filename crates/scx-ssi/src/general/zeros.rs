@@ -726,8 +726,24 @@ impl Square {
     /// square (research 73 §26.2 decision 7), `|lambda|` the smaller eigenvalue of the
     /// Hessian, bounded below by `-det / |H|_F` over the Hessian's bounds, times the box's
     /// diagonal. `None` where the square is no saddle or the span is not inside it.
-    fn floor_span(&self, bbox: &Extent3d) -> Option<f64> {
+    ///
+    /// `sides` bounds the square's sides in space (along `s`, then `t`). The Hessian is
+    /// taken with each axis scaled to its side's share of the longer one, so the unit
+    /// square has the square's shape in space: a square far longer than wide (in a sliver
+    /// piece, a knot just inside the extent) has tiny second partials across its width,
+    /// which say nothing of the field's curvature there (row `PF1148`). A square whose
+    /// sides are equal in space is measured as before.
+    fn floor_span(&self, bbox: &Extent3d, sides: [f64; 2]) -> Option<f64> {
         let [a, b, c] = self.hessian();
+        let long = sides[0].max(sides[1]);
+        let [rs, rt] = sides.map(|x| {
+            if long.is_finite() && x > 0.0 {
+                Ivl::from(x) / Ivl::from(long)
+            } else {
+                Ivl::from(1.0)
+            }
+        });
+        let (a, b, c) = (a / (rs * rs), b / (rs * rt), c / (rt * rt));
         let det = a * c - b * b;
         let frob = (a.mag() * a.mag() + 2.0 * b.mag() * b.mag() + c.mag() * c.mag()).sqrt();
         let lambda = -det.hi / frob;
@@ -840,7 +856,9 @@ pub(super) struct PortKey {
 
 /// A port as the cells' arcs are linked through it: its point, the slack it is matched
 /// within, and the uv span of its edge segment along the segment's line (`u` for a
-/// horizontal segment, `v` for a vertical one; a node's is empty).
+/// horizontal segment, `v` for a vertical one). A node's third field is instead its rounding
+/// floor ([`Square::floor_span`], the largest of its group's squares) in uv along `u` and
+/// along `v`, infinite where a square's floor is not known.
 pub(super) type Port = (Point2, f64, [f64; 2]);
 
 /// A crossing as an arc's end sees it: its port and its point in the cell's unit square.
@@ -949,6 +967,26 @@ impl<R: Rules> Cell<'_, R> {
         Point2::new(self.u_at(s), self.v_at(t))
     }
 
+    /// Upper bounds of a square's sides in space, along `s` and along `t`: its side in the
+    /// unit square times the cell's side in uv and the bound of the partial along it.
+    fn sides(&self, q: &Square) -> [f64; 2] {
+        let side = Ivl::from(q.side() as f64 / SCALE);
+        let [ju, jv] = self.j;
+        [
+            (side * Ivl::from(self.uv.x_length()) * Ivl::from(ju)).hi,
+            (side * Ivl::from(self.uv.y_length()) * Ivl::from(jv)).hi,
+        ]
+    }
+
+    /// Which of a square's edges (grid `[s0, s1, t0, t1]`) lie on the traced rim, in the
+    /// order of [`Self::rim`]: `s = 0`, `s = 1`, `t = 0`, `t = 1`.
+    fn on_rim(&self, [s0, s1, t0, t1]: [u64; 4]) -> [bool; 4] {
+        let end = 1_u64 << MAX_LEVEL;
+        let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
+        let rim = |k: usize| self.rim.get(k) == Some(&true) && on.get(k) == Some(&true);
+        [rim(0), rim(1), rim(2), rim(3)]
+    }
+
     /// The uv box of the cell's `s` and `t` ranges (each in `[0, 1]`), widened by a few
     /// units of rounding and kept inside the cell's uv: it holds the exact image of the
     /// ranges, which lies in the cell.
@@ -1029,6 +1067,18 @@ impl<R: Rules> Cell<'_, R> {
         }
         match self.runs_along_the_rim(q) {
             Some(Ok(span)) => return Ok((Class::Rim(span), bbox)),
+            // A proved saddle has at most one critical point and no loop: its zero set is
+            // the two branches through (or beside) that point, which cross the rim and do
+            // not run along it. Split towards a node square on the rim (PF1148: a crossing
+            // node on the net side's rim).
+            Some(Err(_)) if R::CRITICAL && q.saddle() => {
+                if let Some(b) = bbox
+                    && diagonal(&b) <= 0.5 * self.tol
+                {
+                    return Ok((Class::Node(b), bbox));
+                }
+                return Ok((Class::Split, bbox));
+            }
             Some(Err(_)) => return Err(self.stall(StallWhy::AlongRim, q, bbox)),
             None => {}
         }
@@ -1479,11 +1529,19 @@ impl<R: Rules> Cell<'_, R> {
         let mut crossings: Vec<Vec<Crossing>> = Vec::with_capacity(nodes.len());
         for (k, (q, _)) in nodes.iter().enumerate() {
             let [s0, s1, t0, t1] = q.grid();
+            // An edge on the rim whose crossings are not decided (the node on it, a double
+            // zero there) has none taken: a branch that leaves through it ends at the node,
+            // which is on the rim within the group's box.
+            let on = self.on_rim([s0, s1, t0, t1]);
+            let or_rim = |e: Option<Vec<Crossing>>, k: usize| match e {
+                None if on.get(k) == Some(&true) => Some(Vec::new()),
+                e => e,
+            };
             let found = [
-                self.edge(memo, cuts, true, t0, s0, s1),
-                self.edge(memo, cuts, true, t1, s0, s1),
-                self.edge(memo, cuts, false, s0, t0, t1),
-                self.edge(memo, cuts, false, s1, t0, t1),
+                or_rim(self.edge(memo, cuts, true, t0, s0, s1), 2),
+                or_rim(self.edge(memo, cuts, true, t1, s0, s1), 3),
+                or_rim(self.edge(memo, cuts, false, s0, t0, t1), 0),
+                or_rim(self.edge(memo, cuts, false, s1, t0, t1), 1),
             ];
             if found.iter().any(Option::is_none) {
                 failed.push(k);
@@ -1528,14 +1586,16 @@ impl<R: Rules> Cell<'_, R> {
             // (the caller judges them by its bar and takes them by the pin's span test,
             // `Owed::TangentContact`, row `PT13f`). Branches that pass each other wider
             // than that (a near miss) stay refused.
-            if err > self.tol {
-                let floor = members
-                    .iter()
-                    .map(|&k| nodes.get(k).and_then(|(q, b)| q.floor_span(b)))
-                    .try_fold(0.0_f64, |m, s| s.map(|s| m.max(s)));
-                if floor.is_none_or(|f| err > self.tol + 2.0 * f) {
-                    return Err(bbox);
-                }
+            let floor = members
+                .iter()
+                .map(|&k| {
+                    nodes
+                        .get(k)
+                        .and_then(|(q, b)| q.floor_span(b, self.sides(q)))
+                })
+                .try_fold(0.0_f64, |m, s| s.map(|s| m.max(s)));
+            if err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f) {
+                return Err(bbox);
             }
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
@@ -1559,7 +1619,24 @@ impl<R: Rules> Cell<'_, R> {
                 continue;
             };
             let [s0, s1, t0, t1] = first.grid().map(|x| x as f64 / SCALE);
-            let at = self.uv_at([0.5 * (s0 + s1), 0.5 * (t0 + t1)]);
+            let mut st = [0.5 * (s0 + s1), 0.5 * (t0 + t1)];
+            // A group on the rim has its node on the rim (inside the group's box, so within
+            // `err` of the zero set as well), where its branches end ([`link`]).
+            for &k in &members {
+                let Some((q, _)) = nodes.get(k) else { continue };
+                let on = self.on_rim(q.grid());
+                for (side, (axis, value)) in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if on.get(side) == Some(&true)
+                        && let Some(x) = st.get_mut(axis)
+                    {
+                        *x = value;
+                    }
+                }
+            }
+            let at = self.uv_at(st);
             let key = PortKey {
                 cell: self.id,
                 horizontal: false,
@@ -1573,7 +1650,11 @@ impl<R: Rules> Cell<'_, R> {
                 .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
                 .reduce(Extent2d::union)
                 .map_or(0.0, |r| r.x_length().max(r.y_length()));
-            ports.insert(key, (at, reach, [at.x; 2]));
+            // The node's floor in uv along each axis, for [`link`]: two crossings nearer
+            // together than it are not told apart from one point of the node.
+            let [ju, jv] = self.j;
+            let in_uv = |j: f64| floor.filter(|_| j > 0.0).map_or(f64::INFINITY, |f| f / j);
+            ports.insert(key, (at, reach, [in_uv(ju), in_uv(jv)]));
             for c in outer {
                 let uv = self.uv_at(c.st);
                 ports.insert(c.key, (uv, self.slack(&c.key, uv), self.span(&c.key)));
@@ -2054,6 +2135,8 @@ pub(super) struct Trace {
     touches: Vec<((u64, u64, u32), Near)>,
     rims: Vec<((u64, u64, u32), RimSpan)>,
     memo: Memo,
+    /// A square the zero set may cross was proved a saddle of `g` ([`Square::saddle`]).
+    saddle: bool,
 }
 
 impl Trace {
@@ -2071,6 +2154,13 @@ impl Trace {
             }],
             ..Self::default()
         }
+    }
+
+    /// Whether the trace has met a square, not dropped, whose Hessian of `g` is proved
+    /// indefinite: the zero set there is branches that cross (or pass beside the crossing),
+    /// which no tangency is (its Hessian is semi-definite along the contact).
+    pub(super) fn met_saddle(&self) -> bool {
+        self.saddle
     }
 
     /// Carries the trace on to its end.
@@ -2120,6 +2210,9 @@ impl Trace {
         stop: &Stop,
     ) -> Result<(), Halt<R::Error>> {
         let (class, bbox) = cell.classify(&q, budget, stop)?;
+        if R::CRITICAL && matches!(class, Class::Node(_) | Class::Split) && q.saddle() {
+            self.saddle = true;
+        }
         match class {
             Class::Drop => {}
             Class::Coincident(o) => self.overlaps.extend(o),
@@ -2223,9 +2316,9 @@ fn split_into<R: Rules>(
     // Below that the quarters, all saddles by the Hessian they inherit, resolve nothing
     // and would only multiply; a wider one is left to the floor, as before.
     let saddle = R::CRITICAL
-        && bbox
-            .as_ref()
-            .is_some_and(|b| diagonal(b) <= cell.tol && q.saddle() && q.floor_span(b).is_some());
+        && bbox.as_ref().is_some_and(|b| {
+            diagonal(b) <= cell.tol && q.saddle() && q.floor_span(b, cell.sides(q)).is_some()
+        });
     if (!saddle && cell.rules.at_floor(cell.size(q), bbox.as_ref())) || q.level >= MAX_LEVEL {
         return Err(cell.stall(StallWhy::Unresolved, q, bbox));
     }
@@ -2378,6 +2471,11 @@ pub(super) struct Chain {
     pub(super) d2: f64,
 }
 
+/// Whether two points are the same bits.
+fn same_bits(p: Point2, q: Point2) -> bool {
+    p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
+}
+
 /// A union-find root.
 pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
     while let Some(&p) = parent.get(x) {
@@ -2525,12 +2623,9 @@ pub(super) fn link(
                     let hi = span_i[0].max(span_i[1]).min(s[0].max(s[1]));
                     lo < hi
                 };
-                let same = |p: Point2, q: Point2| {
-                    p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
-                };
                 let grazes = |j: usize, pj: Point2| {
                     let end = other.get(j).copied().flatten().and_then(info);
-                    end.is_some_and(|(_, (q, _, _))| same(q, pj))
+                    end.is_some_and(|(_, (q, _, _))| same_bits(q, pj))
                 };
                 let through: Vec<usize> = found
                     .iter()
@@ -2539,6 +2634,49 @@ pub(super) fn link(
                     .collect();
                 if through.len() == 1 {
                     found = through;
+                }
+            }
+            // Two pieces sharing an edge see a crossing on it at the same bits, over the same
+            // segment. Where the two ports still left beside a node are two crossings of one
+            // segment of the edge, seen from the piece across it (the node's two branches
+            // crossing the edge closer together than the slack), the one at the same point is
+            // the match (PF1148), when the two are further apart than the node's rounding
+            // floor: nearer, they are not told apart from one point of the node (the torus
+            // figure eight's node inside a piece, 1.2e-6 floor at a 1e-6 coincidence). Only
+            // a crowd that would be refused is decided so. A crowd at a corner of pieces,
+            // its ports on different segments, stays refused.
+            // The floor along the segment of the node the ports lie beside, the largest of
+            // such nodes'; `None` beside no node.
+            let floor = nodes
+                .iter()
+                .filter_map(|&n| info(n))
+                .filter(|(_, (pn, sn, _))| (pi.x - pn.x).abs() + (pi.y - pn.y).abs() <= si + sn)
+                .map(|(_, (_, _, [fu, fv]))| if ki.horizontal { fu } else { fv })
+                .reduce(f64::max);
+            let along = |p: Point2| if ki.horizontal { p.x } else { p.y };
+            let points: Vec<f64> = found
+                .iter()
+                .filter_map(|&j| info(j).map(|(_, (pj, _, _))| along(pj)))
+                .collect();
+            let apart = match (floor, points.as_slice()) {
+                (Some(f), [x, y]) => (x - y).abs() > f,
+                _ => false,
+            };
+            let bits = |x: [f64; 2]| x.map(f64::to_bits);
+            let segment = found.first().and_then(|&j| info(j)).map(|(kj, _)| kj.cell);
+            let one_segment = found.iter().all(|&j| {
+                info(j).is_some_and(|(kj, (_, _, span_j))| {
+                    Some(kj.cell) == segment && bits(span_j) == bits(span_i)
+                })
+            });
+            if found.len() == 2 && one_segment && apart {
+                let exact: Vec<usize> = found
+                    .iter()
+                    .copied()
+                    .filter(|&j| info(j).is_some_and(|(_, (pj, _, _))| same_bits(pi, pj)))
+                    .collect();
+                if exact.len() == 1 {
+                    found = exact;
                 }
             }
         }
@@ -2571,7 +2709,10 @@ pub(super) fn link(
         }
     }
     for (r, list) in &incident {
-        if is_node(*r) && list.len() % 2 == 1 {
+        // A node inside meets an even count of arcs; one on the rim may meet any (its
+        // other branches leave the extent there).
+        let rim_node = info(*r).is_some_and(|(_, (p, _, _))| on_rim(p));
+        if is_node(*r) && list.len() % 2 == 1 && !rim_node {
             let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _, _))| p);
             return Err(unresolved_at(at, 0.0));
         }
@@ -2586,7 +2727,7 @@ pub(super) fn link(
     // The ends first (in port order), then the loops.
     let stops = |r: usize, l: &[(usize, usize)]| {
         if is_node(r) {
-            l.len() != 2
+            l.len() != 2 || info(r).is_some_and(|(_, (p, _, _))| on_rim(p))
         } else {
             l.len() == 1
         }
@@ -2635,7 +2776,7 @@ pub(super) fn link(
             };
             let next = incident
                 .get(&rn)
-                .filter(|l| !(is_node(rn) && l.len() != 2))
+                .filter(|l| !(is_node(rn) && stops(rn, l)))
                 .and_then(|l| l.iter().find(|&&(x, _)| x != a || l.len() == 1).copied());
             match next {
                 Some((na, ne_)) if na != a && used.get(na) == Some(&false) => {

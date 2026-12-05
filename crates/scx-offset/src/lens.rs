@@ -37,7 +37,11 @@
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
-//! Convexity is read last, on a face that passes. Other faces take the face-by-face offset,
+//! A face the asked planes close as they pass it, by the pin's offset of faces' reading
+//! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
+//! here: the passes squeeze it out with every face closing beside it, where deleting it alone
+//! would leave its mitres against chamfers still there. Convexity is read last, on a face that
+//! passes. Other faces take the face-by-face offset,
 //! as before. Several empty faces go one at a time: the rest, offset, is read again (research
 //! 88 "offset port slice 18 as built": two lenses on one rim).
 //!
@@ -346,6 +350,12 @@ pub(crate) fn empty(
 ) -> Result<Option<Lens>, OffsetError> {
     let tol = body.resolution().xsect().mm();
     let found = body.faces().find_map(|f| {
+        // A face beside moved planes that closes as they pass it is the pin's offset of
+        // faces' event: squeezed out on the way with every face that closes beside it
+        // (`crate::passes`), never deleted alone here.
+        if crate::passes::closes(body, asks, f.id()) {
+            return None;
+        }
         let (o, n) = outward_plane(f)?;
         let level = n.dot(o.to_vec());
         let height = level + asked(asks, f.id());

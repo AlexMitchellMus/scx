@@ -36,7 +36,7 @@ use crate::cells::{Faces, Labels, Membership, Rule};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::Operands;
 use crate::given::Incidences;
-use crate::section;
+use crate::{quadric, section};
 
 /// What a body is cut by.
 #[derive(Debug, Clone, Copy)]
@@ -131,9 +131,9 @@ pub enum SplitRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SplitUnsupported {
-    /// The cutting surface is not one the call takes (its kind given): [`split`] takes a
-    /// plane, and a body bounded by another surface waits; [`split_faces`](crate::split_faces)
-    /// takes a plane, cylinder, cone or sphere, so a torus or NURBS surface answers this.
+    /// The cutting surface is not one the call takes (its kind given): [`split`] and
+    /// [`split_faces`](crate::split_faces) take a plane, cylinder, cone, sphere or ring torus,
+    /// so a horn torus, a NURBS or a procedural surface answers this.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
     /// computed yet: neither tool face is a plane met by the other cut's line, circle or
@@ -172,7 +172,8 @@ const fn defect() -> BooleanError {
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): a body that is not solids, a tool
 ///   sheet that is not a sheet or lacks `facing`, a sheet that cannot be turned to agree
 ///   with `facing` where it cuts, or that does not divide the body.
-/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a plane.
+/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a plane,
+///   cylinder, cone, sphere or ring torus (a horn torus, a NURBS or a procedural surface).
 /// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than
 ///   `cx.doc`'s.
 /// - As [`combine`](crate::combine) otherwise: NURBS faces, pairs with no closed form, the
@@ -182,6 +183,7 @@ pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, Boo
     same_document(body, Operand::from_raw(0), cx)?;
     match *tool {
         Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
+        Tool::Surface(by) if quadric::takes(by) => by_quadric(body, by, cx),
         Tool::Surface(other) => Err(BooleanError::Unsupported(BooleanUnsupported::Split(
             SplitUnsupported::Surface(SurfaceKind::of(other)),
         ))),
@@ -243,13 +245,33 @@ fn by_plane(body: &Brep, plane: &Plane, cx: &mut Cx<'_>) -> Result<Sides, Boolea
         let c = body.bounding_box().ok_or_else(defect)?.mid();
         return whole(body, (c - plane.frame().origin()).dot(n) > 0.0, doc);
     };
+    by_block(body, &block, true, cx)
+}
+
+/// The split by a quadric: the cells in the solid it bounds are the back where its normal
+/// points out of that solid, the front where it points in.
+fn by_quadric(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+    let outward = quadric::outward(by).ok_or_else(defect)?;
+    let block = quadric::solid(body, by, *cx.doc)?.ok_or_else(defect)?;
+    by_block(body, &block, outward, cx)
+}
+
+/// The split by `block`, a solid whose faces clear of the body's box are not met: the body's
+/// cells in it are the back where `inside_back`, else the front.
+fn by_block(
+    body: &Brep,
+    block: &Brep,
+    inside_back: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
+    let doc = *cx.doc;
     let rule = Rule {
         solid: &in_body,
         faces: Faces::Walls,
     };
     let mut budget = cx.budget();
     let built = walls(
-        Operands { a: body, b: &block },
+        Operands { a: body, b: block },
         &rule,
         true,
         doc,
@@ -257,19 +279,24 @@ fn by_plane(body: &Brep, plane: &Plane, cx: &mut Cx<'_>) -> Result<Sides, Boolea
         cx,
     )?;
     let cells = built.cells.ok_or_else(defect)?;
-    let (mut front, mut back) = (Vec::new(), Vec::new());
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
     for (r, m) in cells {
         if !in_body(m) {
             continue;
         }
         if m == Membership::A {
-            front.push(r);
+            outside.push(r);
         } else if m == Membership::BOTH {
-            back.push(r);
+            inside.push(r);
         } else {
             return Err(defect());
         }
     }
+    let (front, back) = if inside_back {
+        (outside, inside)
+    } else {
+        (inside, outside)
+    };
     Ok(Sides {
         done: Done::new(built.body, built.changes, Report::empty(budget.used())),
         front,
