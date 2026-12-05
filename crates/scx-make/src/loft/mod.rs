@@ -57,7 +57,8 @@ pub use rails::{MAX_RAILS, loft_rails, loft_rails_to_point};
 pub use runs::{RunSection, SectionRun, joined_pieces, section_runs, unify_columns};
 pub use section::Section;
 pub use sheet::{
-    LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_open, loft_sheet, open_connectors,
+    LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped, loft_open,
+    loft_sheet, open_connectors,
 };
 pub use space::{CurveSection, loft_rails_space};
 pub use spiral::{Spiral, loft_spirals};

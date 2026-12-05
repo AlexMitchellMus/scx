@@ -4,6 +4,7 @@
 
 mod crossing_loops;
 mod draft_edge_flip;
+mod draft_notch;
 mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;
@@ -33,6 +34,7 @@ mod offset_step_walls;
 mod offset_thicken;
 mod offset_thin;
 mod offset_topology;
+mod offset_wall_closes;
 mod pf87_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;

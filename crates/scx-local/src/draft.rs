@@ -1081,7 +1081,8 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
             Closed::Solved(Intersection::Pieces { curves, points }) => {
                 (curves, points.iter().map(|p| p.point).collect())
             }
-            Closed::Solved(Intersection::Coincident(_)) => {
+            // Wholly or partly one surface (`Mixed`: an extrusion partly in a plane).
+            Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. }) => {
                 return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
             }
             Closed::Solved(_) => return Ok(false),

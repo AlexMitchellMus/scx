@@ -17,6 +17,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Finding, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -286,11 +287,11 @@ fn a_swept_cut_rounds_at_the_cylinder_seam() {
 }
 
 /// #24782's other half: the stock's seam stays where it was given. With the seam at 0
-/// degrees, in the cut's window, it ends elsewhere: with the cut at 0 and 10 degrees the
-/// round turns it away (to 180) and `seams_back` does not put it back, and with the cut at
-/// 5 degrees the cut itself leaves it at 90.
+/// degrees, in the cut's window, the round turns it away (to 180, or 90) and `seams_back`
+/// puts it back across the window: the input ruling cut where it crosses the window's edges
+/// and the round's rail, the window's loop merged into the seam's, as the pin's `turn_seam`
+/// back does. The body checks clean.
 #[test]
-#[ignore = "Open: a seam in the cut's window stays turned after the round (PF541, research 88 blend-solver slice 8)"]
 fn a_swept_cut_round_keeps_the_cylinder_seam() {
     swept_cut_rounds(true);
 }
@@ -402,6 +403,26 @@ fn swept_cut_rounds(check_seam: bool) {
         if !check_seam {
             continue;
         }
+        // The put-back adds no finding. The round's corner vertex is wide at every placement,
+        // the seam's in the window or not (blend-solver slice 13: a follow-up to PF541), so
+        // only findings at a vertex wider than a millimetre are let through.
+        let wide: Vec<_> = made
+            .vertices()
+            .filter(|v| v.accuracy().is_some_and(|a| a.acc.length().mm() > 1.0))
+            .map(scx_brep::Vertex::id)
+            .collect();
+        let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+        for f in &report.list {
+            let at_wide = match f {
+                Finding::WideVertex { vertex, .. } => wide.contains(vertex),
+                Finding::VerticesWithinCoincidence { a, b, .. } => {
+                    wide.contains(a) || wide.contains(b)
+                }
+                _ => false,
+            };
+            assert!(at_wide, "{seam} {angle}: {f:?}");
+        }
+
         // The stock's seam: an edge used twice by one face, on r 10, at `seam` degrees.
         let mut stock_seams = 0;
         for e in made.edges() {

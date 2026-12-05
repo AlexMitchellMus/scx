@@ -1884,7 +1884,10 @@ impl Work<'_, '_> {
         // An analytic pair with no closed form here (a spiric section, say) is traced too
         // (research 80 OF3n), held to the same bar.
         match analytic::intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], self.res) {
-            Closed::Solved(Intersection::Coincident(_)) => Ok(NewCurve::Coincident),
+            // Partly one surface (an extrusion partly in a plane) is coincident here too.
+            Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. }) => {
+                Ok(NewCurve::Coincident)
+            }
             // A near pair's curve is no section to the zone: its edge would have to record how
             // far it stands off, and the new edges here record only what is traced.
             Closed::Solved(Intersection::Pieces { curves, points })

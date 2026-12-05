@@ -6,8 +6,9 @@
 //!
 //! [`Intersection`] is where two surfaces meet within their extents: [`Intersection::Empty`],
 //! [`Intersection::Coincident`] (one surface, over the pieces of the patches' overlap, each a
-//! polygon in both surfaces' uv), or
-//! [`Intersection::Pieces`], the curves and isolated points. Each [`IntersectionCurve`] is one
+//! polygon in both surfaces' uv),
+//! [`Intersection::Pieces`], the curves and isolated points, or [`Intersection::Mixed`],
+//! coincident pieces with curves and points elsewhere (an extrusion partly in a plane). Each [`IntersectionCurve`] is one
 //! connected piece: an exact [`Curve`] kind (a line, a circle, an ellipse, a parabola, a
 //! hyperbola's branch, or a rational quartic NURBS for a nodal pair's lobe) and the span of its parameter inside both extents. A curve runs along `n_a x n_b`, the first surface's
 //! normal across the second's (each with its sense); where the surfaces are tangent along
@@ -198,6 +199,19 @@ pub enum Intersection {
     /// extents' overlap (at least one; module docs): two planes, two concentric spheres of
     /// one radius, or two surfaces of revolution on one axis with one meridian.
     Coincident(Vec<Overlap>),
+    /// The surfaces are one surface over these pieces, and meet along these curves and at
+    /// these points elsewhere (at least one piece, and one curve or point): a surface of
+    /// extrusion with a stretch of its generator in a plane along the sweep, crossing it
+    /// elsewhere (row `PT64c`).
+    Mixed {
+        /// The pieces of the extents' overlap where the surfaces are one, as
+        /// [`Intersection::Coincident`]'s.
+        overlaps: Vec<Overlap>,
+        /// The curves, as [`Intersection::Pieces`]'.
+        curves: Vec<IntersectionCurve>,
+        /// The isolated points.
+        points: Vec<IntersectionPoint>,
+    },
     /// Nowhere within the extents. Final: no other algorithm is asked.
     Empty,
 }
@@ -215,16 +229,26 @@ impl Intersection {
     /// The same intersection seen from the other surface: the extents swapped. The curves
     /// are built for the order asked, so nothing else changes here.
     fn swapped(self) -> Self {
+        let flip = |pieces: Vec<Overlap>| -> Vec<Overlap> {
+            pieces
+                .into_iter()
+                .map(|o| Overlap {
+                    on_a: o.on_b,
+                    on_b: o.on_a,
+                })
+                .collect()
+        };
         match self {
-            Self::Coincident(pieces) => Self::Coincident(
-                pieces
-                    .into_iter()
-                    .map(|o| Overlap {
-                        on_a: o.on_b,
-                        on_b: o.on_a,
-                    })
-                    .collect(),
-            ),
+            Self::Coincident(pieces) => Self::Coincident(flip(pieces)),
+            Self::Mixed {
+                overlaps,
+                curves,
+                points,
+            } => Self::Mixed {
+                overlaps: flip(overlaps),
+                curves,
+                points,
+            },
             other => other,
         }
     }

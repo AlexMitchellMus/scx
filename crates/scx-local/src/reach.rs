@@ -33,9 +33,12 @@
 //! reach, the refusal names every neighbour with a reach, each with an upper bound of its
 //! growth within the intersection tolerance.
 //!
-//! A reach asked of a support whose closure is neither (other surfaces, other closures, a
-//! meet outside the gap) is [`DeleteUnsupported::Reach`]: those closures do not measure their
-//! extension yet. A loop drop grows nothing and meets any reach.
+//! The other closures (the corner, the fused pair, the round ends, the band and the rim
+//! round's mouths) measure their growth the same way, over the parts each face grows to. A
+//! ring whose supports are not coaxial cylinders or cones, or whose meet lies outside the gap,
+//! is [`DeleteUnsupported::Reach`]. A loop drop grows nothing and meets any reach; so does a
+//! cap rim, whose face grows over a footprint inside its own outer loop (the pin extends no
+//! surface there).
 //!
 //! **Cost.** Nothing when no reach is given; else, per ring with a reach, a few exact signs
 //! and interval operations.

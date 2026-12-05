@@ -14,7 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_blend::{BlendAsk, GeomError, InsertError, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -24,6 +24,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 fn mm(x: f64) -> Length {
@@ -201,4 +202,105 @@ fn tilt_20_at_the_named_radius_builds() {
     let (removed, faces) = rounded(20.0, 0.0, 0.262_514_174).unwrap();
     assert!((removed - -0.635_686_873_036).abs() <= 1e-7, "{removed}");
     assert_eq!(faces, 11);
+}
+
+/// The pin's `tilt_20_seam_over_the_rim_refused_on_the_whole_rim`, its second half: at the
+/// radius it names the round builds, 10 faces. The -y End's rail ends past the seam's vertex,
+/// on the rim's next piece: the End re-ends that piece there and carries the wall's seam
+/// across the rail (the pin's `side_edge_chain_to` with `calc_rail_int_edgeuse`'s
+/// continuation across a seam's vertex, the fork's 63c7962). The pin removes
+/// -0.635686873036, scx within 1e-7 of it. At 0.2625 too, which the pin tests with the seam
+/// at 0 only: a seam is the surface's parameterisation, so the volume is the seam-0 round's
+/// (`tilt_20_below_the_bound_builds`, `tilt_20_at_the_named_radius_builds`) to the
+/// integration's accuracy, at both radii.
+#[test]
+fn tilt_20_seam_over_the_rim_builds_at_the_named_radius() {
+    for (r, want) in [(0.262_514_174, Some(-0.635_686_873_036)), (0.2625, None)] {
+        let b = boss(20.0, 170.0);
+        let before = vol(&b);
+        let ask = BlendAsk {
+            edges: root(&b, 20.0),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let done = with_cx(|cx| blend(&b, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"))
+            .done
+            .body;
+        let report = with_cx(|cx| scx_check::check(&done, cx, scx_check::Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{r}: {report:?}");
+        assert_eq!(done.faces().count(), 10, "{r}");
+        let removed = before - vol(&done);
+        if let Some(want) = want {
+            assert!((removed - want).abs() <= 1e-7, "{r}: {removed}");
+        }
+        let (seam_0, _) = rounded(20.0, 0.0, r).unwrap();
+        assert!(
+            (removed - seam_0).abs() <= 1e-7,
+            "{r}: {removed} vs {seam_0}"
+        );
+    }
+}
+
+/// `b`, the boss tilted `deg`, its wall split by the plane through the wall's generators at
+/// 120 and 240 degrees from the cap's frame x (the pin's `wall_split`, the fork's capi
+/// `smlib_split_faces`): a real edge between two faces, not a seam.
+fn wall_split(b: &Brep, deg: f64) -> Brep {
+    let a = deg.to_radians();
+    let (s, c) = (fmath::sin(a), fmath::cos(a));
+    let ux = Vec3::new(c, 0.0, -s);
+    let walls: Vec<_> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(walls.len(), 1);
+    let origin = Point3::new(-2.0 * s, 0.0, -2.0 * c) - ux * 3.0;
+    let tool = Surface::Plane(Plane::new(
+        Frame::new(origin, ux, Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+    ));
+    let out = with_cx(|cx| split_faces(b, &walls, &[Tool::Surface(&tool)], cx))
+        .unwrap()
+        .body;
+    assert!(out.faces().count() > b.faces().count());
+    out
+}
+
+/// Tilted 40 degrees, the seam turned 125.13 degrees and the wall split by a real edge at
+/// 120 and 240 degrees (the pin's `tilt_40_wall_split_short_of_the_rail_end_refused`): the
+/// rail ending past the split's vertex is not continued across it (a real edge between two
+/// faces is a corner, the fork's 63c7962). The round builds up to the radius whose rail ends
+/// at 120 degrees, `r120 = (3 sin 40 - 2 cos 40) / (1 - sin 40 / 2)`, less the part's
+/// resolution (the pin's and the fork's named fit, 0.583942733779), and is refused past it.
+/// Past it the wall's rail stops on the split's edge without leaving its face, past the
+/// side edge's far end: the End is refused as `OverflowsSideEdge` naming that fit, decided
+/// from the topology and the trace's end (row PF1095).
+#[test]
+fn tilt_40_wall_split_short_of_the_rail_end_refused() {
+    let a = 40.0_f64.to_radians();
+    let r120 = (3.0 * fmath::sin(a) - 2.0 * fmath::cos(a)) / (1.0 - 0.5 * fmath::sin(a));
+    assert!((r120 - 1e-5 - 0.583_942_733_779).abs() <= 1e-9, "{r120}");
+    let b = wall_split(&boss(40.0, 125.13), 40.0);
+    let at = |r: f64| {
+        let ask = BlendAsk {
+            edges: root(&b, 40.0),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        with_cx(|cx| blend(&b, &[ask], cx))
+    };
+    let done = at(r120 - 1e-5).unwrap().done.body;
+    let report = with_cx(|cx| scx_check::check(&done, cx, scx_check::Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    for r in [r120 + 1e-4, 1.5] {
+        let err = at(r).unwrap_err();
+        let InsertError::Geom {
+            cause: GeomError::OverflowsSideEdge { fits, .. },
+            ..
+        } = err
+        else {
+            panic!("{r}: {err:?}");
+        };
+        assert!((fits - 0.583_942_733_779).abs() <= 1e-9, "{r}: {fits}");
+    }
 }

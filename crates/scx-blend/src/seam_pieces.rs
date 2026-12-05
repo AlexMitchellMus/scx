@@ -505,8 +505,10 @@ pub(crate) fn off_open_round(
 /// The seams `turned` ([`off_open_round`]) put back on the blended `body`, as the pin's
 /// `chain_seams::seams_back` puts them back: each where [`turn_back`] finds it as the turn
 /// left it (the blend moved none of its edges or vertices, and the input seam crosses no edge
-/// of the face now). A seam whose rim the round's End took a piece of stays turned, as
-/// #24554's does: the pin carries it back across the round's rail, which scx's turn does not.
+/// of the face now), or, on a cylinder, across the holes its input ruling crosses now (the
+/// cut's window, the round's rail on it), cut there as the pin's `turn_seam` back cuts it. A
+/// seam whose rim the round's End took a piece of stays turned, as #24554's does: the pin
+/// carries it back across the round's rail, which scx's turn does not.
 /// `None` where none is put back, or the draft does not finish.
 pub(crate) fn seams_back(body: &Brep, turned: &[Turned], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
