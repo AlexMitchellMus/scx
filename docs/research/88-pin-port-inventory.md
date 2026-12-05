@@ -28963,6 +28963,61 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
 
+## ssi 17118 cylinder-cylinder wedges: analysis, parked as PF1093 (12-05)
+
+No code. This records the analysis for the ignored `a_wedge_less_a_grooved_target_keeps_its_volume` (wedges 1, 2, 3, 6, 7, 8 refuse `SsiPair` Cylinder-Cylinder `Unresolved`). The coordinator parked it for parity work and filed the design as PF1093.
+
+**Truth, wedge 1.** The pair is wedge face 3, an r=5 cylinder, against target face 22, the r=1 groove cylinder. The axes are 12.9 degrees apart, at a distance of exactly 4, so the cylinders are internally tangent.
+- They touch at one point P = (9.62911, 1.09254, 15.89297), where the normals are parallel to rounding. P is a node: two curves of the intersection cross there at a small angle.
+- P lies 6.4e-5 beyond the wedge cylinder's u-max side. That is outside its extent, and more than the boolean's accuracy of 4e-5.
+- Inside both extents there are two curves. Both start on that side within about 5e-4 of P and run to the groove's v-max side, ending there about 0.01 apart.
+- Between them is a lens no deeper than 1.5e-5, which is less than the coincidence.
+- These figures come from scx's own surface evaluations. Note that a cylinder's u is its rational arc parameter, of period 2 pi r, not the angle.
+
+**Pin.** One crossing curve with 4 control points, from P to the groove's v-max side, at both 5e-6 and 8e-5. It is one of the two lens curves; the other lies within the coincidence of it. Ruled 12-05: a node-branch pair whose lens is no deeper than the coincidence along its whole length is answered as one curve. This extends SS4's thin-lens rule. It matches the pin and is not a solidcore bug.
+
+**Why scx refuses.**
+1. In `edges()`, the Iso solve on the sides through the lens ends cannot separate the two nearly tangent roots. It refuses `Unresolved`, and so do the plans.
+2. The field path refuses the whole pair. `crosses_at` reads the normals as within 5 degrees, so no march runs.
+3. The tangent pass's solve needs normals parallel within 1e-8. Only P has that, so every probe direction fails.
+4. A march forced by hand (the edges' refusal skipped, `crosses_at` bypassed) finds P as a `CriticalKind::Node`. `leave_node` steps to a point still outside the wedge's extent, and the next step stalls: `first_edge` meets the side at lam 0, and the correction onto the edge fails.
+
+**Design (PF1093, sampled only; the certified path keeps its refusal).**
+- (a) A critical node just outside an extent, with its box meeting the extent, claims the Iso floor boxes it overlaps on the sides. Those roots are its branches entering the extent.
+- (b) Where `leave_node`'s first step lands outside an extent, it is corrected onto the side it crossed, which gives a rim start.
+- (c) The thin-lens pair is answered as one curve.
+- The sampled route also needs the march to run past `crosses_at` for such a node.
+
+Tests: none. Sampled: none. Solidcore bugs: none.
+
+## ssi port slice 10 as built (12-05): a patch lying on the field side's surface (PF686)
+
+Branch `area-ssi-10`. Rows PF686 and the pin's `patches::coincide` (`boundary`, `clip_edge`, `sample`, `sample_points`).
+
+**Was.** A NURBS patch coplanar with a plane, not affine in the plane's uv (a curved side), that overlaps the plane's extent with width was refused `Unresolved` (N1a left it, PF686). The field path takes a coincident piece whole only as a polygon, and its outline here is no polygon. The pin's `coincide::boundary` answers such a pair, a patch on the analytic surface of the other, with the outline of the region they share: each patch's sides where they lie inside the other, joined into loops.
+
+**Built** (`scx-ssi` `general/coincide.rs`, routed by `field::trace` up front):
+- *The route is decided before any trace* (`coincide::routed`): the hull of the patch's control points, in the form's local coordinates, lies within the coincidence band of the field side's form (one interval value of the form over the hull, below the least gradient over it times the coincidence less the form's shift), and the field side's uv is not affine in the patch's (three feet and six points, the check the field path's `overlap` makes of a piece). Such a patch goes to `coincide::region`; where that proves it and finds a region with width, that is the answer, else the trace. Every other pair goes straight to the trace. A first version tried the region after the trace refused `Unresolved`; the coordinator ruled that a catch-and-retry (12-05) and it was rewired.
+- *Lying on the surface is proved.* Every Bezier cell of the net side over its whole extent is within the coincidence of the field side's implicit form, by the bound the field path takes a coincident piece by. The whole patch is then on that surface, and the two share every place inside both faces: `SharedRegion::InBothFaces`, as PF694 answers two NURBS patches that share a region. Any field side, not only a plane.
+- *The points beside the region.* Inside means inside by more than the slack of a part of no width. For each of the patch's sides, the middle sample of the first run of its 33 samples whose feet lie inside the other extent. For each side of the field side's extent, the first place a line of a 33-by-33 lattice over the patch leaves that extent across it, found by bisection. Only feet on the field side are sought, which its closed form gives. A first version also sought feet on the patch; on the spread patch of `a_shallow_patch_that_spreads_along_the_side_is_refused` that took over 100 s. The slack is the coincidence over the bound of the first partials in that surface's uv, the rule `beside` reads a touch by. So a patch that reaches no further into the other claims no region (`a_shallow_patch_that_spreads_along_the_side_is_refused` keeps its refusal).
+- These points serve the readers that ask at points (the faces' sense and the guard) and decide nothing else. Where no side has such a run, the pair keeps its refusal.
+- *Not built:* the outline's arcs. The region is the faces' own, as in PF694.
+
+**Departure from the pin.** The pin's outline is sampled by chord and sag (`sample_points`) and joined into loops. scx gives no outline, so a gap between the outline and the faces' edges cannot arise. A region narrower than a thirty-second of every side may be missed by the samples, and the pair is then refused, not answered empty.
+
+**Departure in the Boolean** (`scx-boolean` `tests/nurbs.rs`, `blocks_flush_with_a_flat_nurbs_top_are_built`). A block standing on a NURBS top whose middle control point is raised 0.7 of the zone, past where the top is read as its plane: the pin refuses the union as a thin wall, under the block's foot. scx now proves the bulge lies on the foot's plane within the coincidence and shares the region, so the union is built and checked, with the volume within the bulge's (72.00001 for 72), as below that raise. The test asks that of the union in both orders; cut gives 64.00003 and 8, and common is still refused as thinner than the resolution. The flush block keeps its refusal (`ssi_pair`). More answers, each checked against its closed-form volume, so truth over the pin's refusal; not a solidcore bug (a refusal, not a wrong answer).
+
+**Tests** (`scx-ssi` `general/tests/field.rs`, both operand orders, same bits):
+- `a_curved_patch_that_overlaps_shares_the_region_in_both_faces`: the bulged patch over the plane's `[-1, 1]^2`. Its points lie on both surfaces within the accuracy, on a side of either extent, and include the bulged side and the extent's side `y = 1`.
+- `a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused`: the same patch 0.3 clear of the extent its control hull reaches into.
+- `the_slack_tells_a_touch_from_a_gap_and_an_overlap`: the patch reaching 1.1 times the slack into the extent is now that region (it was refused).
+- `blocks_flush_with_a_flat_nurbs_top_are_built` (`scx-boolean`): the block on the top raised past the zone now unites in both orders, checked, with its volume (it was refused as a thin wall).
+
+**Removed on purpose.** `a_curved_patch_that_overlaps_is_refused`. It proved the refusal PF686 replaces, and is replaced by the first test above.
+
+**Cost.** On every pair with a field side, the route test: the patch's control points mapped into the form's local coordinates, one gradient bound and one interval value over their hull; where the hull passes, three feet on the field side. Where the route is taken, `region` adds one field per Bezier cell. Where the patch lies on the surface, it also adds 33 feet on the field side for each of the patch's 4 sides, 33 for each of 66 lattice lines, and 41 for each exit it bisects.
+
+Sampled: none (the region is proved; the points only place it). Solidcore bugs: none.
 ## local-make port slice 26 as built (2026-12-05): guide rails on a free-form path (PF921)
 
 **Scope.** `scx_paths::sweep_point_path` with `PathFrame::Railed`, which `PathSweepCause::Rails` refused before. The pin's `smlib_sweeps::sweep_controlled` places the profile at stations by `sweep_path::controlled_stations` (`railed_stations`, `rail_crossing`) and skins the sections.

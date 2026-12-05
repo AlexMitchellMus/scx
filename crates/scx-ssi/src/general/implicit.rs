@@ -258,7 +258,17 @@ impl Implicit {
     /// side of the zero set, which lies within [`Self::shift`] of the kind's surface.
     #[must_use]
     pub fn value(&self, x: Vec3<Ivl>) -> Ivl {
-        let [y1, y2, y3] = self.local(x, 0.0);
+        self.local_value(self.local(x, 0.0))
+    }
+
+    /// The local coordinates `M (p - O)` of the point `p`, enclosed.
+    pub(crate) fn local_point(&self, p: [f64; 3]) -> [Ivl; 3] {
+        let [x, y, z] = p.map(Ivl::from);
+        self.local(Vec3::new(x, y, z), 0.0)
+    }
+
+    /// `f0` over the box `y` in local coordinates, enclosed ([`Self::value`] in space).
+    pub(crate) fn local_value(&self, [y1, y2, y3]: [Ivl; 3]) -> Ivl {
         let sq = |a: Ivl| {
             let m = a.mig();
             let p = a * a;
