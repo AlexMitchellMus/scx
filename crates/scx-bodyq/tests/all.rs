@@ -17,6 +17,7 @@ mod curve_on_face;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
+mod edge_projection;
 mod face_chain;
 mod face_reads;
 mod face_surface;
