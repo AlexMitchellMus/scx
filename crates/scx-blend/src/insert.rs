@@ -1790,6 +1790,24 @@ fn blend_turned(
                 },
             )
         }
+        // two rounds meeting at a corner past the face they share, whose rail runs out at an
+        // end or whose stations fold (the pin's `refuse_corner_past_its_face` after its rails'
+        // trim fails on the solver's edge, #20359): refused as too large where the fit at the
+        // failed edge's corners names a size, else as it is
+        Err(
+            e @ (InsertError::Geom {
+                cause: GeomError::RunOut { edge, .. },
+                ..
+            }
+            | InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::Folds { edge, .. },
+                ..
+            })),
+        ) => Err(match corners_fit(body, asks, edge, cx) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -1863,7 +1881,7 @@ fn faces_fit(
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    let mut least: Option<(f64, EdgeId, FitSite)> = None;
+    let mut least = LeastFit::default();
     for ask in asks {
         for &e in &ask.edges {
             let fit = edge_fit(body, e, ask, tolerance, scope, &mut budget, cx.stop)?;
@@ -1873,18 +1891,105 @@ fn faces_fit(
             let Some(edge) = body.edge(e) else {
                 continue;
             };
-            let accuracy = crate::chain::accuracy(body, edge);
-            // within the edge's accuracy of the bound, the blend is at it, not past it
-            if !(own > fit + accuracy) {
-                continue;
-            }
-            let named = (fit - crate::plan::FIT_MARGIN * accuracy).max(0.0);
-            if least.is_none_or(|(l, ..)| named < l) {
-                least = Some((named, e, site));
-            }
+            least.offer(e, own, fit, crate::chain::accuracy(body, edge), site);
         }
     }
-    Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
+    Ok(least.refusal())
+}
+
+/// The least fit named over the edges sized ([`faces_fit`], [`corners_fit`]): the one path
+/// that turns a bound into the refusal's size.
+#[derive(Default)]
+struct LeastFit(Option<(f64, EdgeId, FitSite)>);
+
+impl LeastFit {
+    /// Edge `e` asked at `own` against its bound `fit` at `site`: past the bound by more than
+    /// the edge's `accuracy` (within it the blend is at the bound, not past it), the bound
+    /// less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open),
+    /// kept where it is the least so far.
+    fn offer(&mut self, e: EdgeId, own: f64, fit: f64, accuracy: f64, site: FitSite) {
+        if !(own > fit + accuracy) {
+            return;
+        }
+        let named = (fit - crate::plan::FIT_MARGIN * accuracy).max(0.0);
+        if self.0.is_none_or(|(l, ..)| named < l) {
+            self.0 = Some((named, e, site));
+        }
+    }
+
+    /// The refusal [`InsertError::TooLarge`] naming the least fit, at its site.
+    fn refusal(self) -> Option<InsertError> {
+        self.0
+            .map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site)))
+    }
+}
+
+/// The pin's `FilletExecutive::refuse_corner_past_its_face` (#20359): two rounds that roll
+/// on one face and meet at a corner, a vertex both asked edges hold, where the corner's ball
+/// (touching that face and the other face of each) has its contact with the shared face past
+/// that face's boundary ([`crate::fit::corner_leaves_face`]): each round's rail on the face
+/// would run from where it leaves the face to the corner, which lies past it, so the rounds
+/// have no length on the face. Where a round's radius lies past that bound by more than its
+/// edge's accuracy, the refusal [`InsertError::TooLarge`] naming the least such bound less the
+/// pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open), at the face
+/// and boundary point of that bound. `None` where no corner is past its face. Only constant
+/// rounds are sized (the pin's balls), and only at the corners of `failed`, the edge whose
+/// trace failed (the pin's solver edge).
+fn corners_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    failed: EdgeId,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    use crate::fit::{Round, corner_leaves_face};
+    let mut budget = cx.budget();
+    let Some(corners) = body.edge(failed).map(|f| [f.start().id(), f.end().id()]) else {
+        return Ok(None);
+    };
+    let mut rounds: Vec<(Round<'_>, [VertexId; 2], f64, f64)> = Vec::new();
+    for ask in asks {
+        let crate::Size::Radius(r) = ask.size else {
+            continue;
+        };
+        for &e in &ask.edges {
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            let ends = [edge.start().id(), edge.end().id()];
+            if !ends.iter().any(|v| corners.contains(v)) {
+                continue;
+            }
+            let accuracy = crate::chain::accuracy(body, edge);
+            let Some((ball, _)) = edge_ball(body, e, r.mm(), &mut budget, cx.stop)? else {
+                continue;
+            };
+            rounds.push((Round { edge: e, ball }, ends, r.mm(), accuracy));
+        }
+    }
+    let mut least = LeastFit::default();
+    for (a, ends_a, own, accuracy) in &rounds {
+        let mut bound: Option<(f64, FitSite)> = None;
+        for (b, ends_b, ..) in &rounds {
+            if a.edge == b.edge {
+                continue;
+            }
+            for &corner in ends_a
+                .iter()
+                .filter(|v| ends_b.contains(v) && corners.contains(v))
+            {
+                let found = corner_leaves_face(body, a, b, corner, *own, &mut budget, cx.stop)?;
+                if let Some((limit, site)) = found
+                    && bound.is_none_or(|(l, _)| limit < l)
+                {
+                    bound = Some((limit, site));
+                }
+            }
+        }
+        if let Some((limit, site)) = bound {
+            least.offer(a.edge, *own, limit, *accuracy, site);
+        }
+    }
+    Ok(least.refusal())
 }
 
 /// Whether `refused`'s fit on the face a round is off ([`FitScope::OnFace`]) is the largest
