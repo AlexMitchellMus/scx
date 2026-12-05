@@ -36723,3 +36723,16 @@ A three-edge vertex blend's patch is not unique, so this is a design difference 
 
 None removed.
 
+## blend-misc10 port slice 2 as built (12-05): the replay drops the pin's extension distance (PF1195, ruling revised)
+
+**Ruling 12-05, revised.** The pin's `set_base_ext_dist` / `set_feature_ext_dist` only size the surfaces `ext_surface_rebuild` extends while it builds the patch (`extension_distance`; negative means twice the loop's box). They are not a limit on the result, and no production caller sets them. `t_defeature_replay` now drops them instead of mapping the base distance to `Feature::within` (scx's reach, a limit on the result that the pin has no counterpart of). The truths follow blend-misc9's triage (branch area-blend-misc9-3, not merged; its lump split is not taken, `Draft::split_lumps` is the one implementation).
+
+**Rows moved.** `ext_dist_1e-09`, `ext_dist_0.5`: refused-on-purpose -> match-pin (1000). `ext_dist_0.0`, `ext_dist_0.001`: refused-by-name -> match-truth (the cube, 1000; the pin refuses 0 as not positive, and 0.001 as `ExtensionWithinTolerance`). feature_executive: match-pin 31, match-truth 4, refused-by-name 33, refused-on-purpose 3, differs 4, unsupported 74. `bug:pin-extension-from-stored-extent` is reworded (slug kept): the pin refuses 0 and 0.001 where the truth is 1000. The `Feature::reach` doc no longer calls it the pin's `base_ext_dist`.
+
+**PF1200 traced.** Both LShape scripts are refused by the collapse closure (`delete::collapse`, the four-run pair test): no opposite pair of neighbours meets (`NoMeet`).
+
+**Tests.** The replay rows above are re-blessed. Added and removed: none. No code a corpus case runs changed, so case-cost and CI were not run; `cargo clippy -p scx-difftest -p scx-local --all-targets -- -D warnings` passes.
+
+sampled: none. retries: none (diff checked for retry shapes). slow-downs: not measured for this slice: replay and docs only, no kernel code changed.
+
+**Slice 1 cost, measured after its merge** (case-cost 2fa223568 vs 591ead2b6, 980 cases): total 4543.3 -> 4543.8 Ginstr, ratio 1.000; no built case over 1.2x. One flag: `blend_hollow a_round_past_an_inside_round_is_refused_as_breaking_through#r30` (refused both sides) 0.0222 -> 0.0228 G, 1.025x. Its built siblings r18 (1.012x) and r25 (1.011x) rise by the same ~0.0006 G, which looks like a per-process constant, not `split_lumps`; the cause was not traced. Work `split_lumps` adds to every `scx_local::delete`: one union-find pass over the faces' loop vertices per solid shell (it pays for a body that is one piece too). Slice 1's retries: none.

@@ -53,9 +53,10 @@ pub struct Feature {
     pub faces: Vec<FaceId>,
     /// How the gap closes.
     pub rebuild: Rebuild,
-    /// How far each neighbour of the faces may grow to close the gap (the pin's base extension
-    /// distance, `base_ext_dist`), or without bound: each neighbour's reach in
-    /// [`crate::delete_faces_within`].
+    /// How far each neighbour of the faces may grow to close the gap, or without bound: each
+    /// neighbour's reach in [`crate::delete_faces_within`]. The pin has no such limit: its
+    /// base extension distance (`base_ext_dist`) only sizes the surfaces it extends while it
+    /// builds the patch.
     pub reach: Option<Length>,
 }
 
