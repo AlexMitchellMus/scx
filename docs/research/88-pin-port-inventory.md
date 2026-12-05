@@ -37744,6 +37744,37 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
 
+## brepmake8 port slice 1 as built (12-05): hyperboloid walls merge (plane sections in closed form)
+
+- What: a face turned about an axis that leans out of its plane (brepmake7 slice 2's
+  `turn_piece`) has hyperboloid walls, the procedural `Revolution` of a side skew to the axis.
+  The piece was built, but the merge refused `SsiPair { Plane, Procedural, Unresolved }`: no
+  closed form read the wall, so the box's face went to the general method against the wall's
+  net, whose field path leaves a curve along the extent's rim unresolved (the box's face and
+  the wall meet exactly along the face's edge, a ruling of the hyperboloid).
+- Fix at the source, in scx-ssi: `analytic::section::hyperboloid`. A line revolved about a
+  skew axis is the quadric `x^2 + y^2 = r0^2 + k^2 z^2` about its waist, and its plane
+  section is closed form, worked as the cone's (`e alpha^2 - g alpha + beta^2 + c0 = 0`, the
+  cone's `e` and `g`, `c0` less `r0^2`): a circle square to the axis, an ellipse, both
+  branches of a hyperbola, a parabola along an asymptote, the two rulings of a plane through
+  a ruling (crossing where it is tangent, a branch point), or the two parallel rulings of a
+  plane through the centre along an asymptote. The extent is its own `Region`
+  (heights, and the turn angle carrying the generator to a point; the end rulings cut by the
+  waist's tangent planes that hold them) and the normal is `S_u x S_v` from the equation's
+  gradient. No sampled step, no tolerance raised; precision guards return `General` as the
+  cone's do.
+- Pin route: the pin's rotational sweep makes the wall an SMLib surface of revolution and its
+  boolean meets it with SMLib's general intersector; scx's general method cannot finish the
+  rim case, the closed form is exact. Result: the leaning quarter turn of the cube's top
+  builds, valid, 11 faces / 20 edges, volume `1000 + (pi/4) 100 (20 / sqrt 5)` to 1e-8 (the
+  turn's flux through the face, linear in the point).
+- Ledger: `non_manifold_rotational_sweep` stays partial (straddling faces, whole turns and
+  curved faces are left); note extended.
+- Tests: scx-ssi `analytic::section::hyperboloid::tests` (six sections against the equation,
+  both orders, orientation along `n_s x n_plane`); scx-make
+  `sweep_selected::a_face_turned_about_an_axis_off_its_plane_fills_its_sweep` now builds the
+  leaning case (the test asserted the typed Boolean refusal before; changed on purpose).
+- sampled: none. retries: none. solidcore bugs: none.
 ## sweep-surf2 port slice 2 as built (12-05): a turned curve whose control hull reaches the axis
 
 - Pin: `RotationalSweepGeometry::edge_sweep_higher` turns any edge curve that `check_curve_sweep` passes. That check intersects the curve with the axis and refuses (RotOnCurve) only a crossing inside the curve.

@@ -18,6 +18,8 @@ use super::Contact::{Tangent, Transversal};
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, step_bounds};
 use super::{Intersection, extruded, nodal, swept};
 
+pub(super) mod hyperboloid;
+
 /// A conic's semi-axis longer than this many units of its last place past the tolerance is
 /// beyond the precision of the closed form: [`Closed::General`]. `2^-50`, a few units of
 /// the last place.
@@ -99,6 +101,24 @@ pub(super) fn section(
         && let Some(answer) = swept::plane(n, se, plane, pe, tol, res.zone().mm(), order)
     {
         return Closed::Solved(answer);
+    }
+    if let Surface::Procedural(q) = s
+        && let Definition::Revolution(r) = q.definition()
+        && let Some(h) = hyperboloid::Hyperboloid::of(r, se)
+    {
+        // A line revolved about a skew axis: the hyperboloid's conic.
+        let flat = Part::plane(plane, pe);
+        let clip = match order {
+            Order::PlaneSecond => Clip::new(Part::hyperboloid(h), flat, tol),
+            Order::PlaneFirst => Clip::new(flat, Part::hyperboloid(h), tol),
+        };
+        let mut found = Found::default();
+        if h.section(*plane.frame().z(), plane.frame().origin(), tol, &mut found)
+            .is_none()
+        {
+            return Closed::General;
+        }
+        return clipped(&clip, found, tol);
     }
     let Some(part) = Part::of(s, se) else {
         return Closed::General;
