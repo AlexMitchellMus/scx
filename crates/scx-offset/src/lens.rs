@@ -6,8 +6,9 @@
 //! **The lens.** A plane face `P` of one loop of two runs of edges, each run between `P` and
 //! a neighbour (`N1`, `N2`, two faces), every edge convex along its whole length, whose two
 //! corners are where only `P`, `N1` and `N2` meet and any vertex inside a run where only `P`
-//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"): the cut a plane takes off the rim between two faces (a flat across
-//! a cylinder's top edge). The planar winding route drops a lens of planes.
+//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"):
+//! the cut a plane takes off the rim between two faces (a flat across a cylinder's top
+//! edge). The planar winding route drops a lens of planes.
 //!
 //! **The strip** (research 88 "offset port slice 15 as built"). A plane face `P` of one loop
 //! of four edges to four distinct faces, every edge convex: a chamfer across an edge between
@@ -33,7 +34,8 @@
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
 //! Convexity is read last, on a face that passes. Other faces take the face-by-face offset,
-//! as before.
+//! as before. Several empty faces go one at a time: the rest, offset, is read again (research
+//! 88 "offset port slice 18 as built": two lenses on one rim).
 //!
 //! **What is built.** An empty face is deleted ([`scx_local::delete_faces`]: a lens's `N1`
 //! and `N2` meet along their own rim, a chamfer's close to the sharp edge) and what is left is
@@ -51,8 +53,7 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens or strip on a curved face, a concave one (a notch's
-//! ceiling), other neighbour pairs, more than one at once,
-//! and a collapsed face of other shapes.
+//! ceiling), other neighbour pairs, and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
