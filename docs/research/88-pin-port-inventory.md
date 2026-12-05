@@ -28816,3 +28816,28 @@ No code. This records the analysis for the ignored `a_wedge_less_a_grooved_targe
 - The sampled route also needs the march to run past `crosses_at` for such a node.
 
 Tests: none. Sampled: none. Solidcore bugs: none.
+
+## ssi port slice 10 as built (12-05): a patch lying on the field side's surface (PF686)
+
+Branch `area-ssi-10`. Rows PF686 and the pin's `patches::coincide` (`boundary`, `clip_edge`, `sample`, `sample_points`).
+
+**Was.** A NURBS patch coplanar with a plane, not affine in the plane's uv (a curved side), that overlaps the plane's extent with width was refused `Unresolved` (N1a left it, PF686). The field path takes a coincident piece whole only as a polygon, and its outline here is no polygon. The pin's `coincide::boundary` answers such a pair, a patch on the analytic surface of the other, with the outline of the region they share: each patch's sides where they lie inside the other, joined into loops.
+
+**Built** (`scx-ssi` `general/coincide.rs`, called by `field::trace` where the trace refuses `Unresolved`):
+- *Lying on the surface is proved.* Every Bezier cell of the net side over its whole extent is within the coincidence of the field side's implicit form, by the bound the field path takes a coincident piece by. The whole patch is then on that surface, and the two share every place inside both faces: `SharedRegion::InBothFaces`, as PF694 answers two NURBS patches that share a region. Any field side, not only a plane.
+- *The points beside the region.* Inside means inside by more than the slack of a part of no width. For each of the patch's sides, the middle sample of the first run of its 33 samples whose feet lie inside the other extent. For each side of the field side's extent, the first place a line of a 33-by-33 lattice over the patch leaves that extent across it, found by bisection. Only feet on the field side are sought, which its closed form gives. A first version also sought feet on the patch; on the spread patch of `a_shallow_patch_that_spreads_along_the_side_is_refused` that took over 100 s. The slack is the coincidence over the bound of the first partials in that surface's uv, the rule `beside` reads a touch by. So a patch that reaches no further into the other claims no region (`a_shallow_patch_that_spreads_along_the_side_is_refused` keeps its refusal).
+- These points serve the readers that ask at points (the faces' sense and the guard) and decide nothing else. Where no side has such a run, the pair keeps its refusal.
+- *Not built:* the outline's arcs. The region is the faces' own, as in PF694.
+
+**Departure from the pin.** The pin's outline is sampled by chord and sag (`sample_points`) and joined into loops. scx gives no outline, so a gap between the outline and the faces' edges cannot arise. A region narrower than a thirty-second of every side may be missed by the samples, and the pair is then refused, not answered empty.
+
+**Tests** (`scx-ssi` `general/tests/field.rs`, both operand orders, same bits):
+- `a_curved_patch_that_overlaps_shares_the_region_in_both_faces`: the bulged patch over the plane's `[-1, 1]^2`. Its points lie on both surfaces within the accuracy, on a side of either extent, and include the bulged side and the extent's side `y = 1`.
+- `a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused`: the same patch 0.3 clear of the extent its control hull reaches into.
+- `the_slack_tells_a_touch_from_a_gap_and_an_overlap`: the patch reaching 1.1 times the slack into the extent is now that region (it was refused).
+
+**Removed on purpose.** `a_curved_patch_that_overlaps_is_refused`. It proved the refusal PF686 replaces, and is replaced by the first test above.
+
+**Cost.** Nil on every pair answered before: the new code runs only where the field path refused `Unresolved`. There it adds one field per Bezier cell. Where the patch lies on the surface, it also adds 33 feet on the field side for each of the patch's 4 sides, 33 for each of 66 lattice lines, and 41 for each exit it bisects.
+
+Sampled: none (the region is proved; the points only place it). Solidcore bugs: none.

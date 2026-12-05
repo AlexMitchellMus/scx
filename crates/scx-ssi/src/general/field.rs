@@ -165,6 +165,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Surface};
 
+use super::coincide;
 use super::flat::FlatEdges;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, seam_loops, seams, shallow};
@@ -303,8 +304,21 @@ pub(super) fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
             .is_ok_and(|p| strict_sign(&p) == Some(-1))
 }
 
+/// The coincidence `tol` in the uv of `s` over `e`, by the bound of its first partials: the
+/// slack of a part of no width (0 where there is no bound).
+pub(super) fn slack(s: &Surface, e: &Extent2d, tol: f64) -> f64 {
+    derivative_bounds(s, e).map_or(0.0, |([ju, jv], _)| {
+        let j = ju.max(jv);
+        if j > 0.0 {
+            (Ivl::from(tol) / Ivl::from(j)).lo
+        } else {
+            0.0
+        }
+    })
+}
+
 /// Whether `|g| < c W^k` over the square.
-fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
+pub(super) fn within(g: &Bounded, wk: &Bounded, c: f64) -> bool {
     c > 0.0
         && wk.scale(c).sub(g).is_ok_and(|p| strict_sign(&p) == Some(1))
         && g.add_scaled(wk, c)
@@ -2619,7 +2633,45 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
 /// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
 /// (taken at most the coincidence).
+///
+/// Where the trace refuses [`SsiError::Unresolved`] and the net side lies on the field
+/// side's surface over its whole extent, the region they share ([`coincide`], row PF686).
 pub(crate) fn trace(
+    found: &Candidates<'_>,
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    floor: f64,
+    bar: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    let refusal = match traced(found, surfaces, extents, floor, bar, budget, stop) {
+        Err(e @ SsiError::Unresolved { .. }) => e,
+        other => return other,
+    };
+    let Some((f, form)) = field_side(surfaces, extents) else {
+        return Err(refusal);
+    };
+    let nside = 1 - f;
+    let ([sa, sb], [ea, eb]) = (surfaces, extents);
+    let (ns, fs, ne, fe) = if nside == 0 {
+        (sa, sb, ea, eb)
+    } else {
+        (sb, sa, eb, ea)
+    };
+    let tol = found.tolerance();
+    let Some(at) = coincide::region([ns, fs], [ne, fe], &form, tol, budget, stop)? else {
+        return Err(refusal);
+    };
+    let region = SharedRegion::InBothFaces(at);
+    Ok(Some(Traced {
+        coincident: vec![if nside == 0 { region } else { region.turned() }],
+        ..Traced::default()
+    }))
+}
+
+/// [`trace`] without the patch on the field side's surface.
+fn traced(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
@@ -2664,14 +2716,7 @@ pub(crate) fn trace(
             c.2.push(fp.bbox);
         }
     }
-    let field_slack = derivative_bounds(fs, fe).map_or(0.0, |([ju, jv], _)| {
-        let j = ju.max(jv);
-        if j > 0.0 {
-            (Ivl::from(tol) / Ivl::from(j)).lo
-        } else {
-            0.0
-        }
-    });
+    let field_slack = slack(fs, fe, tol);
     let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, _)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
