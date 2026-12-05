@@ -35362,6 +35362,35 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+
+
+## ops port slice 21 as built (2026-12-05, area-ops3-3): the 3-2-1 datum alignment
+
+**`scan_align::solve_alignment`: ported** as `scx_algo::geom::align_321`. The coordinator ruled the home 12-05: scx-algo::geom, not scx-mesh, because it takes points and frames, and it is named for what it does. The pin's app crate (`feature-mesh-fit` `ops/scan_align.rs` and its `scan_frame`) builds the alignment in four steps:
+1. It fits a primary plane through measured points (or takes a given one) and reports the rms and largest residual and whether it is planar.
+2. It projects a secondary direction (from two points, or given) into the plane.
+3. It projects an origin onto the plane.
+4. It builds a right-handed frame, with the normal and direction reversed on request, and returns the rigid motion onto a target frame.
+
+scx keeps the same steps and refusals:
+- `fit_primary` fits the plane, on `best_fit_plane`.
+- `source_frame` builds the frame. A direction is taken as an axis, refused only within `MIN_IN_PLANE_SIN = 1e-5` of the normal. Direction points closer than `tol` are refused.
+- `frame_motion` returns the motion as an `Affine`. Its product is the pin's `compose_column_major`.
+- `align_321` runs the whole alignment.
+
+The frame is `scx_num::frame::Frame`, unit and right-handed by construction, so the pin's determinant and orthogonality figures are not carried. The refusals are one typed `Align321Error`. The pin's value-type conversions are not needed, and the kernel `scan_frame` rows that were mapped loosely to `Affine` are re-mapped to these functions.
+
+**Tests** (`scx-algo/src/geom/align_321/tests.rs`). The pin's eight tests are ported as seven, on the same inputs. The scan_frame and scan_align refusal tests are merged into one, `degenerate_inputs_are_refused_by_name`. The others:
+- `a_turned_and_moved_scan_aligns_onto_the_world` (plus onto another target)
+- `noisy_samples_report_their_residuals_and_are_not_planar`
+- `every_reversal_is_a_right_handed_frame_and_a_rigid_motion`
+- `a_large_tolerance_takes_a_direction`
+- `a_fitted_plane_projects_the_origin`
+- `the_motion_composes_with_a_placement`
+
+They pass on wasm32-wasip1 too. None removed.
+
+Cost: a new entry; no corpus case runs it. Sampled: none. solidcore bugs: none.
 ## ops-blend port slice 1 as built (2026-12-05, area-ops-blend-1): split by quadric and closed tools
 
 The pin's `split_body` takes any record surface as its tool; a sphere or a whole torus goes `by_closed_tool` (the body's intersection with the solid the surface bounds behind, their difference in front, #14214), any other surface is a one-face sheet that slices the body. scx's `split` took only a plane.
