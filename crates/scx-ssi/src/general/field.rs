@@ -2517,8 +2517,12 @@ fn touches(
             let all = members.iter().map(|n| n.bbox).reduce(Extent3d::union);
             return Err(all.map_or_else(|| unresolved_at(Point3::ORIGIN, tol), |b| unresolved(&b)));
         };
+        // The point is on the net side; its foot on the field side must be within the
+        // tolerance too. The field proves the touch against the form's zero set, which for a
+        // fitted form runs on past the patch (the curves' gap of "ssi port slice 16 as
+        // built"), so the foot's distance is checked here, as a seam loop's touch is.
         let p = out.place(deepest.uv, 0.0, budget, stop)?;
-        if !p.inside {
+        if !p.inside || p.residual > tol {
             return Err(unresolved_at(p.p, tol));
         }
         out_touches.push(Touch {
