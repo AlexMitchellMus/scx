@@ -2369,16 +2369,17 @@ fn feet_off(
     Ok(None)
 }
 
-/// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is
-/// `curve`'s line moved, decided from their kinds: both supports planes and the edge a line
-/// (the offsets of two planes meet in a line parallel to the planes' own meeting). The edge's
-/// own spine then has the centre curve's normal planes, and a run on it is the closed-form
-/// cylinder.
+/// Row `PF1171`: whether the centre curve of a ball rolled on `supports` along `curve` is a
+/// line along `curve`'s, decided from their kinds: the supports a prismatic pair (two planes,
+/// a plane and a cylinder on an axis parallel to it, two cylinders on parallel axes:
+/// [`crate::tangent_roll::prismatic_direction`]) and the edge, on both, a line (so along
+/// their common direction: a line on a cylinder is a ruling). Every offset of such a pair is
+/// a pair along the same direction, so the offsets meet in lines along it. The edge's own spine then has the centre curve's normal
+/// planes, and a run on it is the closed-form cylinder.
 fn centre_is_edge_line(curve: &Curve, supports: &[Support; 2]) -> bool {
+    let [a, b] = supports;
     matches!(curve, Curve::Line(_))
-        && supports
-            .iter()
-            .all(|s| matches!(s.surface(), Surface::Plane(_)))
+        && crate::tangent_roll::prismatic_direction(a.surface(), b.surface()).is_some()
 }
 
 /// Row `PF1087`: whether a foot of `first` is off its face ([`feet_off`]) across a smooth

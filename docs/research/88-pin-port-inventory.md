@@ -36260,3 +36260,18 @@ All 164 loft tests in scx-make now run in 6 s together; scx-check's 175 tests pa
 **Tests.** Moved to `Scope::Full` (were `Scope::Import`): every check in `loft_runs` (seven, including the corner cuts, the weights, the rectangle against a spline, the rounded rectangles, the square against a smooth section, the joined spans), every check in `loft_connectors` (its `clean` helper; `clean_in` folded into it), and in `loft_sheet` the halved zigzag and the three rings (the `UNBANDED` scope, `held_in` and `opened_in` folded into `held` and `opened`). `loft_runs`' `made` and `clean` lose their scope argument. Added `cross::band::tests::the_bands_sides_bound_a_smooth_joint_and_not_a_fold` (a smooth joint with zero determinant bounded to `e`, a right crease to `sqrt 2 e`, a fold refused, a turning tangent still first order). None removed.
 
 **Sampled.** None. **Retries.** None. **Solidcore bugs.** None.
+
+## area-blend-roll3 slice 2 as built (12-05): a partial roll between a plane and a cylinder is exact (PF1171)
+
+- Pin: `c3_trace_start` traces the centre curve from the end section on the faces. scx marched on the edge's own spine only between two planes (blend-roll2 slice 2). A plane and a cylinder still went through the fitted centre spine and gave a net.
+- scx: `trace::centre_is_edge_line` now asks for a line edge and a prismatic pair (`tangent_roll::prismatic_direction`: two planes, a plane and a cylinder on an axis parallel to it, two cylinders on parallel axes). Every offset of such a pair is again a pair along the same direction, so the centre curve is a line along the edge. A line edge on a cylinder is a ruling, so it already runs along that direction. The run is the exact cylinder of the ball's radius.
+- Test: `tangent_rollover::a_partial_roll_between_a_plane_and_a_cylinder_is_their_exact_cylinder`. The slanted step's wall is an arc of radius sqrt(50) meeting the strip at 45 degrees, with a foot round of 1 (2->4 and 2.5->3.5). It asserts two radius-1 cylinder faces (the rim round and the roll's run) and a sound solid. On main it finds one, a net.
+- Cost (op instructions:u, slanted arc step, r 1):
+
+  | case | main | branch | volume (main / branch) |
+  |---|---|---|---|
+  | 2->4 | 6.34 G | 2.34 G | 1798.12138145561 / 1798.12138145643 |
+  | 2.5->3.5 | 6.29 G | 1.81 G | 1798.52280536970 / 1798.52280536724 |
+
+  The pin is not measured here: its probe has no arc wall.
+- Left of PF1171: the past_end march and the onto_ends cost.
