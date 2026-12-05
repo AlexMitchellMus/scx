@@ -29847,3 +29847,28 @@ Both also check the closed-form volume (the pin's `rolled_volume`) to 1e-11, and
 Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+
+## blend-solver port slice 14 as built (2026-12-05): a sphere's seam over the top into a round (PF1100)
+
+#23000's quarter-about-z socket: the ball's seam runs from the rim over the sphere's top,
+touches the plate's top at a point outside the round (the plate keeps a loop of one
+collapsed edge there), and ends at a pole inside the round. The rail crosses both seam
+pieces, so the face left kept both pieces and the pole edge, and its loop was open in uv
+(`Finish(LoopOpenInUv)`, refused as TooLarge).
+
+- `short_seam::short_of_rails` walks the seam from the round's vertex through such touch
+  vertices (one next seam piece, all fins on the sphere, exactly one other face's collapsed
+  edge) to the pole, at most 8 pieces. A single piece keeps the old closed-form farthest point
+  test. For several pieces, every piece must be an arc of one great circle, the pole inside
+  the band, and every touch outside it. The face left is then a cap about no pole, which needs
+  no seam (scx's idiom: edges cross a non-wrapping face's seam with no vertex).
+- `insert::drop_short_seams` removes every piece, the pole and its edge, and keeps each touch
+  as a loop of the plate's collapsed edge alone, at the touch's uv on the sphere.
+- The pin keeps the seam as a side edge, so the topology differs but the solid is the same.
+- Test: `a_round_on_a_spheres_rim_turned_a_quarter_about_z_builds` (turns of 1e-2 and 0.1 rad)
+  is split out and un-ignored. It checks class Solid, the ring's volume to 1e-9, and a clean
+  Full check. The 1e-5 rad case (Read Collapsed at the poles) stays ignored, as
+  `a_round_on_a_spheres_rim_turned_a_little_builds`; it is not this row's.
+- Cost: across the fillet corpus and blend replay, `short_of_rails` runs once and never takes
+  the over-the-top branch.

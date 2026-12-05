@@ -38,14 +38,20 @@ use crate::Bend;
 /// A seam inside a closed round's band, and what goes with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShortSeam {
-    /// The seam.
+    /// The seam: the piece at the round's vertex.
     pub(crate) seam: EdgeId,
+    /// The seam's other pieces, over the sphere's top (row `PF1100`).
+    pub(crate) more: Vec<EdgeId>,
     /// The sphere face it lies on, both fins.
     pub(crate) face: FaceId,
     /// The pole it ends at.
     pub(crate) pole: VertexId,
     /// The pole's collapsed edges.
     pub(crate) collapsed: Vec<EdgeId>,
+    /// Where the seam's pieces meet over the top, outside the band: each vertex and the
+    /// collapsed edge of the other face that touches the sphere there. The sphere keeps it
+    /// as a loop of that edge alone.
+    pub(crate) touches: Vec<(VertexId, EdgeId)>,
 }
 
 /// The seams at `v` that lie inside the band the round of the closed edge `e` (of bend
@@ -99,54 +105,128 @@ fn short_of_rails(
     else {
         return None;
     };
-    // from `v` to a pole: the far vertex reaches no other edge but collapsed ones
-    let [s0, s1] = s.ends();
-    let far = if s0 == v { s1 } else { s0 };
-    let pole = body.vertex(far)?;
-    let mut collapsed = Vec::new();
-    for x in pole.edges() {
-        match x.shape() {
-            EdgeShape::Collapsed => {
-                if !collapsed.contains(&x.id()) {
-                    collapsed.push(x.id());
-                }
-            }
-            EdgeShape::Curve { .. } if x.id() == seam => {}
-            EdgeShape::Curve { .. } => return None,
+    // from `v` to a pole: the far vertex reaches no other edge but collapsed ones; or over
+    // the sphere's top to it, the seam's pieces meeting at points where another face only
+    // touches the sphere (a collapsed edge of its own, row `PF1100`)
+    let mut pieces = vec![seam];
+    let mut touch_at: Vec<(VertexId, EdgeId)> = Vec::new();
+    let mut from = v;
+    let mut piece = s;
+    let (far, collapsed) = loop {
+        let [s0, s1] = piece.ends();
+        let far = if s0 == from { s1 } else { s0 };
+        if far == v || pieces.len() > MAX_PIECES {
+            return None;
         }
-    }
-    if far == v {
-        return None;
-    }
+        let at = body.vertex(far)?;
+        let (mut next, mut own, mut other) = (None, Vec::new(), Vec::new());
+        for x in at.edges() {
+            let mine = x.fins().all(|fin| fin.face == f);
+            match x.shape() {
+                EdgeShape::Collapsed if mine => {
+                    if !own.contains(&x.id()) {
+                        own.push(x.id());
+                    }
+                }
+                EdgeShape::Collapsed => {
+                    if !other.contains(&x.id()) {
+                        other.push(x.id());
+                    }
+                }
+                EdgeShape::Curve { .. } if pieces.contains(&x.id()) => {}
+                EdgeShape::Curve { .. } if mine && next.is_none() => next = Some(x),
+                EdgeShape::Curve { .. } => return None,
+            }
+        }
+        match (next, own.is_empty(), other.as_slice()) {
+            (None, false, []) => break (far, own),
+            (Some(x), true, &[touch]) => {
+                touch_at.push((far, touch));
+                pieces.push(x.id());
+                from = far;
+                piece = x;
+            }
+            _ => return None,
+        }
+    };
+    let pole = body.vertex(far)?;
     let at_v = body.vertex(v)?.point();
     let centre = sphere.frame().origin();
     let r = sphere.radius().mm();
     let o = plane.frame().origin();
     let n = *plane.frame().z();
-    let p = farthest_from_plane(centre, r, at_v, pole.point(), o, n)?;
-    // on `G`'s plane: the ball is empty there, the seam not inside the band (the pin's `on_g`)
-    if n.dot(p - o).abs() <= body.resolution().zone().mm() {
-        return None;
-    }
+    let zone = body.resolution().zone().mm();
     // `F`'s normal toward the ball: out of the material for a concave round, into it for a
     // convex one
-    let natural = *(p - centre).normalized()? * sphere.sense().sign();
-    let outward = if face_f.shell(FaceSide::Front).region().is_solid() {
-        -natural
+    let solid_front = face_f.shell(FaceSide::Front).region().is_solid();
+    // whether the round's ball touching `F` at `p` reaches past `G`'s plane: `p` inside the
+    // band; on `G`'s plane (within the zone) it is not (the pin's `on_g`)
+    let inside = |p: Point3| -> Option<bool> {
+        if n.dot(p - o).abs() <= zone {
+            return Some(false);
+        }
+        let natural = *(p - centre).normalized()? * sphere.sense().sign();
+        let outward = if solid_front { -natural } else { natural };
+        let m = match bend {
+            Bend::Concave => outward,
+            Bend::Convex => -outward,
+        };
+        Some(n.dot(p + m * radius - o).abs() < radius)
+    };
+    let mut touches = Vec::with_capacity(touch_at.len());
+    if touch_at.is_empty() {
+        let p = farthest_from_plane(centre, r, at_v, pole.point(), o, n)?;
+        if !inside(p)? {
+            return None;
+        }
     } else {
-        natural
-    };
-    let m = match bend {
-        Bend::Concave => outward,
-        Bend::Convex => -outward,
-    };
-    (n.dot(p + m * radius - o).abs() < radius).then_some(ShortSeam {
+        // Over the top: every piece an arc of one great circle, so the distance from `G`'s
+        // plane along the seam is one sinusoid, and the ball grows with it. The seam's ends
+        // (the rim's vertex on the plane, and the pole) inside the band and every touch
+        // outside it, the rail crosses the seam once each side of the touches; the face left
+        // is a cap about no pole, which needs no seam: the seam goes with the band and the
+        // touches stay as loops of their own.
+        let mut normal: Option<Vec3> = None;
+        for &x in &pieces {
+            let EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = body.edge(x)?.shape()
+            else {
+                return None;
+            };
+            let z = c.frame().z().as_vec();
+            if (c.frame().origin() - centre).length() > zone
+                || (c.radius().mm() - r).abs() > zone
+                || normal.is_some_and(|w| w.cross(z).length() * r > zone)
+            {
+                return None;
+            }
+            normal.get_or_insert(z);
+        }
+        if !inside(pole.point())? {
+            return None;
+        }
+        for (w, touch) in touch_at {
+            let p = body.vertex(w)?.point();
+            if inside(p)? {
+                return None;
+            }
+            touches.push((w, touch));
+        }
+    }
+    Some(ShortSeam {
         seam,
+        more: pieces.into_iter().skip(1).collect(),
         face: f,
         pole: far,
         collapsed,
+        touches,
     })
 }
+
+/// The most pieces of a seam over a sphere's top read.
+const MAX_PIECES: usize = 8;
 
 /// The point of the arc of the great circle of the sphere about `centre` of radius `radius`
 /// from its point `from` to its point `to` (less than half a turn) farthest from the plane
