@@ -27,6 +27,8 @@
 //! | `ProjectedTangency`'s squared crosses `|f′ × v|²`, `|g′ × v|²` (each answer a double zero) and its `ProjectedGapShort` refusal | [`PairEquations::Tangent`]: the signed crosses, so an answer is a simple zero the Krawczyk test can prove; a crossing seen along the view is an answer |
 //! | `SignedPivotMinimize`'s second equation, `r_f cos α_f = ±r_g cos α_g` with the sign from the tangents' sides | [`PairEquations::Pivot`]: the tangents' angles to the radii equal modulo a half turn (`σ_A κ_B = σ_B κ_A`), the stationary pairs of the angle turned; the pin's also holds at mirrored angles |
 //! | a line of answers (the pin's `RangeOfValues`) | a stretch, [`PairZero::to`] |
+//! | `ProjectedIntersect`, `PerspectiveIntersect`, `RotatedProjectedIntersect` (`CciGlobalSolver` on the projected curves: the box culls, a segment pair's closed form, the chord tests, `SimpleCoincidenceChecker` and Newton from guesses) | [`PairEquations::Crossing`], [`PairEquations::Sighted`], [`PairEquations::Turned`]: two equations whose zeros are the pairs that meet in the picture, an overlap a stretch |
+//! | `Signed3dDirectedMinimize`, `SignedPivotMinimize`, `SignedAngleMinimize` (the least signed offset along a direction, the least signed angle about a pivot, the least bearing) | [`Curve::pair_least`] with [`PairLeast`] |
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
@@ -43,9 +45,11 @@ use crate::property::{PropertyError, charge, pieces, tolerance};
 
 mod diff;
 mod extremes;
+mod least;
 mod stretch;
 
 pub use extremes::PairExtreme;
+pub use least::{PairLeast, PairValue};
 
 type Result<T> = core::result::Result<T, PropertyError>;
 
@@ -415,6 +419,46 @@ pub enum PairEquations {
         /// A point of the axis (`opt_vectors[1]`).
         pivot: Point3,
     },
+    /// The pairs that meet seen along `view`: the gap along the view, `W·U = W·V = 0` for
+    /// `U`, `V` square to it ([`square_pair`]) (the pin's `ProjectedIntersect`). A line of
+    /// answers is a stretch (the curves overlap in the view).
+    Crossing {
+        /// The view (`opt_vectors[0]`).
+        view: Vec3,
+    },
+    /// The pairs on one line through `eye`: `(A − E) × (B − E)` along `normal`, its parts along
+    /// `U` and `V` square to `normal` nought (the pin's `PerspectiveIntersect`, the curves seen
+    /// from the eye on a plane square to `normal`). A point at the eye is one with any point.
+    Sighted {
+        /// The eye (`opt_vectors[2]`).
+        eye: Point3,
+        /// The view plane's normal (`opt_vectors[1]`).
+        normal: Vec3,
+    },
+    /// The pairs that one turn about the axis through `point` along `axis` brings together:
+    /// as far along the axis, `W·N = 0`, and as far from it, `|N × (A − P)|² = |N × (B − P)|²`
+    /// (the pin's `RotatedProjectedIntersect`, whose plane's x axis only places the picture).
+    Turned {
+        /// A point of the axis (`opt_vectors[0]`).
+        point: Point3,
+        /// The axis (`opt_vectors[1]`).
+        axis: Vec3,
+    },
+}
+
+/// Two vectors square to `n` and to each other: `U = n × e`, `e` the axis along which `n` is
+/// least (its components moved, so exact), and `V = n × U`.
+fn square_pair(n: Vec3) -> (Vec3, Vec3) {
+    let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
+    let e = if x <= y && x <= z {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if y <= z {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let u = n.cross(e);
+    (u, n.cross(u))
 }
 
 /// One answer of [`Curve::pair_zeros`].
@@ -611,6 +655,15 @@ impl<'a> Sys<'a> {
                 return Err(PropertyError::Parallel);
             }
             PairEquations::Pivot { view, pivot } if !(usable(view) && pivot.is_finite()) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Crossing { view } if !usable(view) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Sighted { eye, normal } if !(usable(normal) && eye.is_finite()) => {
+                return Err(PropertyError::Parallel);
+            }
+            PairEquations::Turned { point, axis } if !(usable(axis) && point.is_finite()) => {
                 return Err(PropertyError::Parallel);
             }
             _ => {}
