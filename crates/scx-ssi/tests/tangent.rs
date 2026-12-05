@@ -386,10 +386,16 @@ fn a_contact_line_is_refitted() {
 }
 
 /// Two equal cylinders with crossing axes meet in two ellipses through two nodes, and the
-/// torus's bitangent plane in two Villarceau circles through two: nodes are open (research
-/// 73 §38), so the field path refuses where it lies, the same way on a second run.
+/// torus's bitangent plane in two Villarceau circles through two. The field path leaves a
+/// node open (research 73 §38); its relative second fundamental form is certified
+/// indefinite, so it is a crossing, and the march traces the branches through it, the same
+/// way on a second run (row PF1102, 12-05 ruling): every node is a crossing node of the
+/// answer. Before, each refused `Unresolved` where it lies. One form still refuses there,
+/// as before: the analytic torus against the plane's net, whose march stalls where the
+/// circles pass the torus's corner of both seams, (4, 0, 0) (the march's, not the node's;
+/// the torus's net, with its seams elsewhere, traces).
 #[test]
-fn nodes_are_refused_where_they_lie() {
+fn crossing_nodes_are_traced_through() {
     let c1 = cylinder(
         frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(0.955, 0.296, 0.0)),
         1.0,
@@ -404,7 +410,7 @@ fn nodes_are_refused_where_they_lie() {
         [0.0, TAU],
         [-3.1, 2.7],
     );
-    let t = torus(
+    let ring = torus(
         common::world(),
         3.0,
         1.0,
@@ -423,7 +429,7 @@ fn nodes_are_refused_where_they_lie() {
     let cases: [(&Side, &Side, &[Point3]); 2] = [
         (&c1, &c2, &[p(0.0, 1.0, 0.0), p(0.0, -1.0, 0.0)]),
         (
-            &t,
+            &ring,
             &pl,
             &[
                 p(0.0, 8.0 / 3.0, 8.0_f64.sqrt() / 3.0),
@@ -437,14 +443,30 @@ fn nodes_are_refused_where_they_lie() {
             let (r, _) = ask(&f);
             let (again, _) = ask(&f);
             assert_eq!(format!("{r:?}"), format!("{again:?}"), "{}", f.0);
-            let Err(SsiError::Unresolved { at, .. }) = r else {
-                panic!("{}: {r:?}", f.0)
+            let t = match r {
+                Ok(Answer::Traced(t)) => t,
+                Err(SsiError::Unresolved { at, .. })
+                    if core::ptr::eq(a, &ring) && f.0 == "field" =>
+                {
+                    let d = nodes
+                        .iter()
+                        .map(|q| (at - *q).length())
+                        .fold(f64::MAX, f64::min);
+                    assert!(d <= 1e-3, "refused at {at:?}, {d} from a node");
+                    continue;
+                }
+                r => panic!("{}: {r:?}", f.0),
             };
-            let d = nodes
-                .iter()
-                .map(|q| (at - *q).length())
-                .fold(f64::MAX, f64::min);
-            assert!(d <= 1e-3, "{}: refused at {at:?}, {d} from a node", f.0);
+            assert!(!t.branches.is_empty(), "{}", f.0);
+            for q in nodes {
+                let d = t
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == NodeKind::Crossing)
+                    .map(|n| (n.point - *q).length())
+                    .fold(f64::MAX, f64::min);
+                assert!(d <= TOL, "{}: no crossing node at {q:?} ({d})", f.0);
+            }
         }
     }
 }

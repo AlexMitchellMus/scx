@@ -769,14 +769,18 @@ impl March<'_, '_> {
     /// within the rounding of its point (the march's own allowance, `1024 eps` of the
     /// point's size): the vertex is on the line, its parameter a rounding off it. Only the
     /// one surface's parameter moves, so a wider move (up to the resolution) would leave the
-    /// vertex off the intersection and its spans unproved.
+    /// vertex off the intersection and its spans unproved. The move is read on surface `k`
+    /// itself, from the vertex's own point there: a node vertex stands between the two
+    /// surfaces' points, which may lie the resolution apart (a touch, row PF1102).
     fn on_line(&self, v: &Vert, k: usize, axis: usize, at: f64) -> bool {
         let mut uv = v.uv;
         set_coord(&mut uv, k, axis, at);
         let rounding = 64.0 * 16.0 * f64::EPSILON * v.p.max_dimension();
-        uv.get(k)
-            .and_then(|&w| self.side(k).eval(w))
-            .is_some_and(|e| (e.p - v.p).length() <= rounding)
+        let side = self.side(k);
+        let point = |uv: &[Point2; 2]| uv.get(k).and_then(|&w| side.eval(w)).map(|e| e.p);
+        point(&uv)
+            .zip(point(&v.uv))
+            .is_some_and(|(moved, own)| (moved - own).length() <= rounding)
     }
 
     /// The vertex the corrector finds on the plane across the span's middle; `None` when

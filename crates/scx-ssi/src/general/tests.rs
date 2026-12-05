@@ -196,6 +196,7 @@ fn a_march_that_meets_no_seed_at_the_rim_is_stalled_there() {
         &seeds,
         &[],
         &[],
+        &[],
         tol,
         1e-9,
         false,

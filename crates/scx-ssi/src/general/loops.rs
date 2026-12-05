@@ -164,6 +164,11 @@ pub struct Survey<'s> {
     surfaces: [&'s Surface; 2],
 }
 
+/// A judge of a pair the critical solve cannot resolve, at the refusal's point and size,
+/// charging the budget it is given: whether the pair holds a proved crossing node
+/// ([`Survey::plans_with`]).
+pub(super) type Classify<'c> = &'c mut dyn FnMut(Point3, f64, &mut Budget) -> bool;
+
 /// One pair of pieces, settled: why it holds no loop (or which points a loop must surround)
 /// and the seeds on its edges.
 #[derive(Clone, Debug, PartialEq)]
@@ -376,7 +381,24 @@ impl<'s> Survey<'s> {
     ///
     /// As [`Survey::examine`].
     pub fn plans(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Plan>, SsiError> {
-        self.planned(None, budget, stop)
+        self.planned(None, None, budget, stop)
+    }
+
+    /// [`Survey::plans`], with each pair whose critical solve refuses [`SsiError::Unresolved`]
+    /// (and that halving does not prove apart) offered to `node` at the refusal's point and
+    /// size: where `node` takes it (a proved crossing node, row PF1102), the pair is passed
+    /// over and the march meets the node from the pairs around it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Survey::plans`].
+    pub(super) fn plans_with(
+        &self,
+        node: Classify<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Plan>, SsiError> {
+        self.planned(None, Some(node), budget, stop)
     }
 
     /// [`Survey::plans`], with each pair whose examination refuses [`SsiError::Unresolved`]
@@ -392,7 +414,7 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<(Vec<Plan>, Vec<PiecePair>), SsiError> {
         let mut aside = Vec::new();
-        let plans = self.planned(Some(&mut aside), budget, stop)?;
+        let plans = self.planned(Some(&mut aside), None, budget, stop)?;
         Ok((plans, aside))
     }
 
@@ -400,13 +422,15 @@ impl<'s> Survey<'s> {
     fn planned(
         &self,
         mut aside: Option<&mut Vec<PiecePair>>,
+        mut node: Option<Classify<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         for &pair in self.found.pairs() {
-            let plans = match (self.examine(pair, budget, stop), aside.as_deref_mut()) {
+            let examined = self.examined(pair, node.as_deref_mut(), budget, stop);
+            let plans = match (examined, aside.as_deref_mut()) {
                 (Err(SsiError::Unresolved { .. }), Some(a)) => {
                     a.push(pair);
                     continue;
@@ -492,6 +516,17 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
+        self.examined(pair, None, budget, stop)
+    }
+
+    /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]).
+    fn examined(
+        &self,
+        pair: PiecePair,
+        mut node: Option<&mut (dyn FnMut(Point3, f64, &mut Budget) -> bool + '_)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Plan>, SsiError> {
         let mut out = Vec::new();
         let mut stack = vec![pair];
         while let Some(p) = stack.pop() {
@@ -509,7 +544,13 @@ impl<'s> Survey<'s> {
                 // such as a line where the tangent planes are parallel): no smaller pair
                 // isolates it, so the pair is refused unless halving proves it apart.
                 Err(e @ SsiError::Unresolved { .. }) => {
-                    self.apart_or(&p, e, budget, stop)?;
+                    match self.apart_or(&p, e, budget, stop) {
+                        Err(SsiError::Unresolved { at, size })
+                            if node
+                                .as_deref_mut()
+                                .is_some_and(|n| n(at, size.mm(), budget)) => {}
+                        r => r?,
+                    }
                     continue;
                 }
                 Err(e) => return Err(e),

@@ -35429,3 +35429,52 @@ The pin runs no face-crossing check, so this is beyond the pin: a cost row, not 
   the ridge. The roof test's setup is shared (`ball_and_roof`, `ridge_points`, `verts`, `ridge_branch`, `turns`);
   `a_branch_across_a_crease_turns_there_at_a_triple_knot` unchanged in what it asserts. None removed.
 - No ledger keys. Sampled: none. Solidcore bugs: none.
+
+## offset-gaps port slice 13 as built (2026-12-05): touches classified before the march (PF1102 part 2)
+
+- **What (scx-ssi, PF1102 part 2).** Where the field path refuses `Unresolved` at a square whose normals lie within
+  the pin's 5 degrees, the square is no longer refused on sight: `general/touch_end.rs` finds the common tangency by
+  Newton (feet difference and unit-normal difference across the common normal, 4x4) and proves contact: the gap's
+  enclosure (feet distance plus the march's rounding, `1024 eps` of the size) within the resolution (12-05 ruling:
+  #21215's 4e-10 gaps at 1e-5 are contact); above it, or straddling it, no touch is made and the refusal stands as on
+  main. It then classifies the contact by the relative second fundamental form, certified: the Hessian of each
+  surface's height over the common tangent plane enclosed over a uv box holding the reach (`Surface::jet_over`), and
+  the sign of `det(H_a - H_b)`: proved negative = `Contact::Crossing` (indefinite), proved positive =
+  `Contact::Point`, else `Contact::Undecided` (a semi-definite form is never proved, so no section ends at a touch).
+  Only a crossing is acted on: it becomes a crossing node the march's branches arrive at from both sides
+  (`March::touch_ahead` / `touch_within` / `touch_vert`, `NodeKind::Crossing`); a point contact or an undecided one
+  keeps the field path's refusal.
+- **Every candidate node up front.** On that route (`settled` with touch ends), the survey's plans are made with
+  `Survey::plans_with`: each pair whose critical solve refuses `Unresolved`, and that halving does not prove apart, is
+  offered to the same classifier before the march; a proved crossing joins the touch ends and the pair is passed over
+  (the march meets the node from the pairs around it), anything else keeps the survey's refusal. No retry: the field
+  path's node and the survey's are classified once, before any branch is traced. Every other caller of `settled`
+  (rim curves, the tangent pass) passes no touch ends and plans as on main.
+- **Knot snap read on the surface itself.** `certify.rs` `on_line` now measures the move onto a knot line on surface
+  `k` from the vertex's own point there (it compared with the vertex's point, the middle of the two surfaces' points,
+  which for a touch node stands up to half the gap off each surface, 2e-10 at #21215's edge 22, past the rounding
+  bound). The bound is unchanged (the rounding, slice 12).
+- **Removed on purpose.** The touch end's `Tangent` path (a section ending at a semi-definite touch, `Contact::End`,
+  and the `NodeKind::Tangent` node it made): a semi-definite form has a zero eigenvalue no enclosure proves, so the
+  path could never be taken (12-05 ruling, rule (b)). The test `nodes_are_refused_where_they_lie` (scx-ssi
+  tests/tangent.rs; it proved the field path refused the crossing nodes of two crossing cylinders and of a torus's
+  bitangent plane) is replaced by `crossing_nodes_are_traced_through`, which proves those nodes are now crossing
+  nodes of the traced answer. The touch_end unit test `a_cylinder_resting_on_a_plane_touches_it_along_its_line` is
+  now `..._along_an_undecided_line` (the line contact classifies Undecided).
+- **Results.** #21215 (`offset_tube_flare`): at t 2 both crease sections now march through their touch crossings
+  (edge 22 certifies with the snap read on each surface), and the build goes on to vertex 11 (faces 4, 5, 14, 15: the
+  tube's top and round, the flare's top and round), which refuses `TopologyChanges` as before: it needs the pin's
+  `curved_corner_split` (#24317, next slice). At t 6 the section of edge 16 still refuses `Unresolved` at
+  (6.59, -80, 90.59), as before (the field path's square there is not a proved crossing). The tube/flare union's field
+  refusal at (8, -80, 0) now classifies and marches, then the survey pair at (0, -80, 8) is `Undecided` (a
+  semi-definite line contact) and keeps its refusal, so the union builds by its own route as on main. Two crossing
+  cylinders, and the torus's bitangent plane in the net forms, trace both nodes as crossings (before: `Unresolved`);
+  the analytic torus against the plane's net still refuses `Unresolved` at a node, because its march stalls at
+  (4, 0, 0), the torus's corner of both seams (a march seam limit, ssi's, not this row's). ec1's hair-miss (gap above
+  the resolution) is no contact and keeps main's sampled route.
+- **Tests.** scx-ssi touch_end unit tests per class: crossing (saddle `z = (x-3)(y-2)` on its tangent plane), point
+  (sphere on a plane), undecided (cylinder on a plane), no contact (lifted cylinder, crossing plane);
+  `crossing_nodes_are_traced_through` (above). scx-offset `offset_tube_flare`: the pin's test with its volume oracle
+  (`erosion_wedge`) ported whole; each thickness asserts its present refusal until it builds.
+- **Cost.** COST
+- sampled: none. solidcore bugs: none.

@@ -62,6 +62,7 @@ mod sampled;
 mod shared;
 mod solve;
 mod tangent;
+mod touch_end;
 mod traced;
 mod tube;
 mod valley;
@@ -88,6 +89,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{SingularKind, SsiError};
+use touch_end::{TouchEnd, touch_end};
 
 /// Where `a` over `ae` meets `b` over `be`, by the general method (module docs). The
 /// extents are in each surface's uv (research 63 D13); the tolerance is
@@ -310,16 +312,31 @@ fn traced_here(
         // at its seed, a square where the surfaces touch (a tangent node or touch, which the
         // field path refuses where it lies) keeps its refusal unmarched. The march spends
         // the caller's budget; its own bounds are the pin's trace limits (`march`).
-        Err(e @ SsiError::Unresolved { at, .. }) => {
-            if !crosses_at(a, ae, b, be, at, budget, stop) {
-                return Err(e);
-            }
+        //
+        // Where the surfaces touch at the square (normals within the 5 degrees), the march
+        // still runs from the survey's transverse seeds, as the pin's per-seed skip does,
+        // once the point is proved a common tangency whose relative curvature is certified
+        // indefinite: a crossing node, which the branches arriving from both sides join
+        // (`touch_end`, row PF1102). Every other node the survey cannot resolve is
+        // classified the same way before the march (`settled`). A definite or undecided
+        // contact, or none, keeps the refusal.
+        Err(e @ SsiError::Unresolved { at, size }) => {
+            let ends: Vec<TouchEnd> = if crosses_at(a, ae, b, be, at, budget, stop) {
+                Vec::new()
+            } else {
+                let res = found.floor();
+                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop) {
+                    Some((t, touch_end::Contact::Crossing)) => vec![t],
+                    _ => return Err(e),
+                }
+            };
             let marched = if key(b, be) < key(a, ae) {
                 let [acc_a, acc_b] = acc;
+                let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
                 Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop)
-                    .and_then(|s| marched(b, be, a, ae, &s, true, budget, stop))
+                    .and_then(|s| marched(b, be, a, ae, &s, true, &back, budget, stop))
             } else {
-                marched(a, ae, b, be, &survey, false, budget, stop)
+                marched(a, ae, b, be, &survey, false, &ends, budget, stop)
             };
             return match marched {
                 Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
@@ -329,7 +346,7 @@ fn traced_here(
         }
         Err(e) => return Err(e),
     }
-    marched(a, ae, b, be, &survey, swap, budget, stop)
+    marched(a, ae, b, be, &survey, swap, &[], budget, stop)
 }
 
 /// The pin's seed test for its march: whether the surfaces' normals at their feet of `at`
@@ -367,6 +384,7 @@ fn marched(
     be: &Extent2d,
     survey: &Survey,
     swap: bool,
+    touch: &[TouchEnd],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -376,7 +394,7 @@ fn marched(
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    surveyed(a, ae, b, be, survey, swap, budget, stop)
+    surveyed(a, ae, b, be, survey, swap, touch, budget, stop)
 }
 
 /// The survey's pairs settled, and the curves through its seeds and nodes marched.
@@ -387,10 +405,11 @@ fn surveyed(
     be: &Extent2d,
     survey: &Survey,
     swap: bool,
+    touch: &[TouchEnd],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    settled([a, b], [ae, be], survey, swap, false, budget, stop).map(|(t, _)| t)
+    settled([a, b], [ae, be], survey, swap, false, touch, budget, stop).map(|(t, _)| t)
 }
 
 /// [`surveyed`]; with `search`, the pairs the survey leaves undecided are searched from their
@@ -403,6 +422,7 @@ fn settled(
     survey: &Survey,
     swap: bool,
     search: bool,
+    touch: &[TouchEnd],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -437,11 +457,39 @@ fn settled(
     // order of the operands.
     let mut singular: Option<(Point3, SingularKind)> = None;
     let mut untraced: Option<Point3> = None;
+    // On the touch route (row PF1102), every node the survey cannot resolve is classified
+    // here, before the march: a proved crossing joins the touch ends, anything else keeps
+    // the survey's refusal.
+    let mut ends: Vec<TouchEnd> = touch.to_vec();
     let (plans, aside) = if search {
         survey.plans_beside(budget, stop)?
-    } else {
+    } else if touch.is_empty() {
         (survey.plans(budget, stop)?, Vec::new())
+    } else {
+        let res = found.floor();
+        let mut node = |at: Point3, size: f64, budget: &mut Budget| match touch_end(
+            [a, b],
+            [ae, be],
+            at,
+            size,
+            res,
+            budget,
+            stop,
+        ) {
+            Some((t, touch_end::Contact::Crossing)) => {
+                if !ends
+                    .iter()
+                    .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                {
+                    ends.push(t);
+                }
+                true
+            }
+            _ => false,
+        };
+        (survey.plans_with(&mut node, budget, stop)?, Vec::new())
     };
+    let touch = ends.as_slice();
     let mut add = |s: &Seed| {
         if !seeds.iter().any(|o| o.same_as(s, tol)) {
             seeds.push(*s);
@@ -511,6 +559,7 @@ fn settled(
             seeds,
             &nodes,
             &[],
+            touch,
             tol,
             floor,
             swap,

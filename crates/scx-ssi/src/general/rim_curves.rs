@@ -301,11 +301,20 @@ impl Pair<'_> {
             .candidates_mut()
             .leave_found(&met, budget, stop)
             .map_err(Cut::End)?;
-        let (mut out, searched) = settled([a, b], [ae, be], &survey, self.swap, true, budget, stop)
-            .map_err(|e| match e {
-                SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
-                _ => Cut::Undecided,
-            })?;
+        let (mut out, searched) = settled(
+            [a, b],
+            [ae, be],
+            &survey,
+            self.swap,
+            true,
+            &[],
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
+            SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
+            _ => Cut::Undecided,
+        })?;
         // A curve the search finds again beside one marched from a start is that curve.
         for b in &out.branches {
             if on_branch(b.curve_at_middle(), &traced.branches, tol, budget, stop)? {
@@ -364,6 +373,7 @@ impl Pair<'_> {
             &seeds,
             &[],
             &along,
+            &[],
             found.tolerance(),
             found.floor(),
             self.swap,
