@@ -22,7 +22,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
 
-use crate::boundary::{Cut, faulty, hopeful, mendable, repair};
+use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, triangulate};
 use crate::curved::{
     Corners, Held, Lines, Points, Rules, SLACK, curved_face, folds, gather, refine,
@@ -171,9 +171,18 @@ fn mend_edges(
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
-    let zone = spec.resolution().zone();
     let put = |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts);
-    Ok(repair(body, zone, ids, must, &mut on, &line_of, put, stop)?.then_some(on))
+    Ok(repair(
+        body,
+        Reach::of(spec),
+        ids,
+        must,
+        &mut on,
+        &line_of,
+        put,
+        stop,
+    )?
+    .then_some(on))
 }
 
 /// A display plan of `body` under `spec`: the mesh of every face that can be meshed, and
@@ -303,9 +312,15 @@ pub(crate) fn plan_with(
         let hope = match &made {
             Ok((_, round)) => {
                 let refused = round.unmeshed.iter().filter(|r| mendable(body, &r.reason));
-                let zone = spec.resolution().zone();
                 let line_of = lines_of(body, &on.0);
-                hopeful(body, zone, refused.map(|r| r.face), &on, &line_of, stop)?
+                hopeful(
+                    body,
+                    Reach::of(spec),
+                    refused.map(|r| r.face),
+                    &on,
+                    &line_of,
+                    stop,
+                )?
             }
             Err(_) => true,
         };
@@ -568,6 +583,24 @@ fn cut_edges(
     // The new index of each sample, and of each straight segment's cut by its ends and place.
     let mut moved: Vec<Option<u32>> = vec![None; wire.positions.len()];
     let mut shared: BTreeMap<([u32; 2], u64), u32> = BTreeMap::new();
+    // A node of one polyline put into another ([`crate::boundary`]'s pinch) keeps one index
+    // for both.
+    for cut in cuts {
+        let Some((v, _)) = cut.vertex.filter(|v| v.0 as usize >= vertices) else {
+            continue;
+        };
+        // A cut off every polyline is never made.
+        let Some(edge) = wire.edges.get(cut.line).map(|l| l.edge) else {
+            continue;
+        };
+        let lost = || TessError::Defect(TessDefect::Unindexed { edge });
+        let slot = moved.get_mut(v as usize).ok_or_else(lost)?;
+        if slot.is_none() {
+            let p = *wire.positions.get(v as usize).ok_or_else(lost)?;
+            *slot = Some(index(positions.len(), edge)?);
+            positions.push(p);
+        }
+    }
     let mut cuts = cuts.iter().peekable();
     for (at, (line, inner)) in wire.edges.iter_mut().zip(params.iter_mut()).enumerate() {
         let edge = line.edge;
@@ -601,7 +634,10 @@ fn cut_edges(
                 let t = (1.0 - cut.at) * t + cut.at * u;
                 let i = if let Some((vertex, d)) = cut.vertex {
                     off = off.max(d);
-                    vertex
+                    match moved.get(vertex as usize).copied().flatten() {
+                        Some(i) => i,
+                        None => vertex,
+                    }
                 } else {
                     let place = if p < q { cut.at } else { 1.0 - cut.at };
                     let key = ([p.min(q), p.max(q)], place.to_bits());

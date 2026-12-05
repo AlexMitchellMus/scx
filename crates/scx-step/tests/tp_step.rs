@@ -1775,32 +1775,24 @@ fn a_full_horn_torus_with_meridian_and_parallel_is_its_closed_form() {
     }
 }
 
-/// A spike on a disk (the pin's `torus_spike`): the part of a horn torus (both radii `r`, its
-/// centre `c`) from the circle a tube radius below `c` up to the pole at `c`, where the tube
-/// touches the axis, its face bounded by that circle and a `VERTEX_LOOP` at the pole, closed
-/// by the disk in the circle. The torus is written as a plain `TOROIDAL_SURFACE` of equal
-/// radii, as the pin reads it, or with `degenerate` as the `DEGENERATE_TOROIDAL_SURFACE` (outer
-/// part) scx writes. Built, with no findings.
-fn horn_torus_spike(c: V, r: f64, degenerate: bool) -> Built {
+/// A spike on a disk (the pin's `torus_spike`): the part of a torus whose tube reaches its
+/// axis (major radius `major`, minor radius `minor` no smaller, centre `c`) from the circle a
+/// tube radius below `c` up to the nearest point where the tube meets the axis, its face
+/// bounded by that circle and a `VERTEX_LOOP` there, closed by the disk in the circle. The
+/// torus is a plain `TOROIDAL_SURFACE`, or with `outer` a `DEGENERATE_TOROIDAL_SURFACE` of that
+/// `select_outer`. Built, with no findings.
+fn torus_spike(c: V, major: f64, minor: f64, outer: Option<bool>) -> Built {
     let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let below = [c[0], c[1], c[2] - r];
+    let below = [c[0], c[1], c[2] - minor];
     let mut w = W::default();
-    let v = w.vertex([c[0] + r, c[1], c[2] - r]);
-    let k = w.circle(below, z, x, r);
+    let v = w.vertex([c[0] + major, c[1], c[2] - minor]);
+    let k = w.circle(below, z, x, major);
     let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
-    let apex = w.vertex(c);
+    let apex = w.vertex([c[0], c[1], c[2] - (minor * minor - major * major).sqrt()]);
     let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
     let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
     let a = w.axis(c, z, x);
-    let torus = if degenerate {
-        w.add(format!(
-            "DEGENERATE_TOROIDAL_SURFACE('',#{a},{},{},.T.)",
-            real(r),
-            real(r)
-        ))
-    } else {
-        w.add(format!("TOROIDAL_SURFACE('',#{a},{},{})", real(r), real(r)))
-    };
+    let torus = w.add(torus_entity(a, major, minor, outer));
     // The torus's normal points out of its tube, into the spike: the face is its other side.
     let o = w.oe(rim, true);
     let bound = w.bound(&[o], false, true);
@@ -1812,6 +1804,25 @@ fn horn_torus_spike(c: V, r: f64, degenerate: bool) -> Built {
     let shell = closed_shell(&mut w, &[side, disk]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('spike',#{shell})"));
     built(&w.file(&[solid]))
+}
+
+/// The torus entity on the axis placement `a`: plain, or degenerate with `select_outer`.
+fn torus_entity(a: u64, major: f64, minor: f64, outer: Option<bool>) -> String {
+    match outer {
+        Some(outer) => format!(
+            "DEGENERATE_TOROIDAL_SURFACE('',#{a},{},{},{})",
+            real(major),
+            real(minor),
+            if outer { ".T." } else { ".F." }
+        ),
+        None => format!("TOROIDAL_SURFACE('',#{a},{},{})", real(major), real(minor)),
+    }
+}
+
+/// [`torus_spike`] of a horn torus of radius `r`, written plain or (with `degenerate`) as
+/// the `DEGENERATE_TOROIDAL_SURFACE` (outer part) scx writes: its pole at `c`.
+fn horn_torus_spike(c: V, r: f64, degenerate: bool) -> Built {
+    torus_spike(c, r, r, degenerate.then_some(true))
 }
 
 /// Pin `a_horn_torus_face_to_its_pole_has_a_form_that_ends_on_the_pole`: a horn torus face
@@ -1841,6 +1852,156 @@ fn a_horn_torus_face_to_its_pole_is_the_spike_under_its_quarter_arc() {
             );
         }
     }
+}
+
+/// The volume of [`torus_spike`]: the disk's cylinder below the tube, `pi R^2 r`, less the
+/// tube's lower arc from the rim to the apex turned about the axis,
+/// `2 pi int_0^R rho sqrt(r^2 - (R - rho)^2) d rho = 2 pi (R A - B)` with
+/// `A = (R sqrt(r^2 - R^2) + r^2 asin(R / r)) / 2` and `B = (r^3 - (r^2 - R^2)^(3/2)) / 3`.
+fn spike_volume(major: f64, minor: f64) -> f64 {
+    let (big, r) = (major, minor);
+    let root = (r * r - big * big).sqrt();
+    let a = 0.5 * (big * root + r * r * fmath::asin(big / r));
+    let b = (r * r * r - root * root * root) / 3.0;
+    PI * big * big * r - 2.0 * PI * (big * a - b)
+}
+
+/// Pin `a_spindle_torus_a_hair_from_a_horn_ends_its_form_where_its_tube_crosses_the_axis`, and
+/// spindles well past a horn: a torus face whose tube crosses its axis is the apple (the outer
+/// part, its tube arc on the face's side of the axis, PF1067) up to the apex, written plain (the
+/// part by the face's side) or degenerate with `select_outer` true. A hair from a horn
+/// (minor 1e-9 over major) the apex is 5.1e-5 below the centre, not on it. The solid has the
+/// volume [`spike_volume`] (Pappus).
+#[test]
+fn a_spindle_torus_spike_is_its_apple_up_to_the_apex() {
+    let pin = [[0.0; 3], [137.3, 23.7, 17.9], [0.0, 0.0, 1e4]];
+    for (major, minor) in [(1.3, 1.3 + 1e-9), (1.3, 2.0), (0.5, 2.0)] {
+        let want = spike_volume(major, minor);
+        // Owed: well past a horn at 1e4 from the origin, the sampled surface health check
+        // reads a crease at the form's quarter knot from the apex's rounding (a finding, not
+        // a refusal), so those run at the pin's first two centres.
+        let centres = if minor - major < 1e-6 {
+            &pin[..]
+        } else {
+            &pin[..2]
+        };
+        for &c in centres {
+            for outer in [None, Some(true)] {
+                let s = torus_spike(c, major, minor, outer);
+                assert_eq!(s.kind, SolidOrSheet::Solid, "{c:?} {outer:?}");
+                assert!(
+                    (vol(&s) - want).abs() <= 1e-5 * want,
+                    "{major} {minor} {c:?} {outer:?}: {} vs {want}",
+                    vol(&s)
+                );
+            }
+        }
+    }
+}
+
+/// Half a lemon: the inner part of a spindle torus (centre `c`) from its widest circle, in the
+/// plane of `c`, down to the apex below, closed by the disk in that circle; the torus plain or
+/// degenerate with `select_outer` false. The volume `pi int_0^h (sqrt(r^2 - z^2) - R)^2 dz`,
+/// `h = sqrt(r^2 - R^2)`, is `pi ((r^2 + R^2) h - h^3 / 3 - R (h R + r^2 asin(h / r)))`.
+#[test]
+fn a_face_on_a_spindle_torus_lemon_is_the_lemon() {
+    let (major, minor): (f64, f64) = (0.5, 2.0);
+    let h = (minor * minor - major * major).sqrt();
+    let want = PI
+        * ((minor * minor + major * major) * h
+            - h * h * h / 3.0
+            - major * (h * major + minor * minor * fmath::asin(h / minor)));
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for c in [[0.0; 3], [137.3, 23.7, 17.9]] {
+        for outer in [None, Some(false)] {
+            let mut w = W::default();
+            let v = w.vertex([c[0] + minor - major, c[1], c[2]]);
+            let k = w.circle(c, z, x, minor - major);
+            let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+            let apex = w.vertex([c[0], c[1], c[2] - h]);
+            let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
+            let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
+            let a = w.axis(c, z, x);
+            let torus = w.add(torus_entity(a, major, minor, outer));
+            // The torus's normal points into the lemon: the face is its other side.
+            let o = w.oe(rim, false);
+            let bound = w.bound(&[o], false, true);
+            let side = w.face(&[point, bound], torus, false);
+            let plane = w.plane(c, z, x);
+            let o = w.oe(rim, true);
+            let bound = w.bound(&[o], false, true);
+            let disk = w.face(&[bound], plane, true);
+            let shell = closed_shell(&mut w, &[side, disk]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('lemon',#{shell})"));
+            let s = built(&w.file(&[solid]));
+            assert!(
+                (vol(&s) - want).abs() <= 1e-5 * want,
+                "{c:?} {outer:?}: {} vs {want}",
+                vol(&s)
+            );
+        }
+    }
+}
+
+/// The pin's `spindle_torus_band`: a band round a spindle torus (as the round end of a pin),
+/// between its widest circle (its vertex at angle `at`) and the circle 60 degrees down the
+/// tube (its vertex at 0.3 rad), closed by a disk on each, is the apple's band: built, with no
+/// findings, the volume `pi int_0^h (R + sqrt(r^2 - z^2))^2 dz`, `h = r sin(pi / 3)`, which is
+/// `pi ((R^2 + r^2) h - h^3 / 3 + R (h sqrt(r^2 - h^2) + r^2 asin(h / r)))`.
+fn spindle_torus_band(major: f64, minor: f64, at: f64) {
+    let low = -PI / 3.0;
+    let (r_low, z_low) = (major + minor * fmath::cos(low), minor * fmath::sin(low));
+    let mut w = W::default();
+    let ring = |w: &mut W, r: f64, z: f64, at: f64| {
+        let x = [fmath::cos(at), fmath::sin(at), 0.0];
+        let v = w.vertex([r * x[0], r * x[1], z]);
+        let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], x, r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let equator = ring(&mut w, major + minor, 0.0, at);
+    let lower = ring(&mut w, r_low, z_low, 0.3);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(torus_entity(a, major, minor, None));
+    // The band lies below the equator (running -u) and above the lower circle (running +u).
+    let (x, y) = (w.oe(equator, false), w.oe(lower, true));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let band = w.face(&[bx, by], torus, true);
+    let top = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(equator, true);
+    let bx = w.bound(&[x], true, true);
+    let top = w.face(&[bx], top, true);
+    let bottom = w.plane([0.0, 0.0, z_low], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let x = w.oe(lower, false);
+    let bx = w.bound(&[x], true, true);
+    let bottom = w.face(&[bx], bottom, true);
+    let shell = closed_shell(&mut w, &[band, top, bottom]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('pin end',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    let (big, r, h) = (major, minor, -z_low);
+    let want = PI
+        * ((big * big + r * r) * h - h * h * h / 3.0
+            + big * (h * (r * r - h * h).sqrt() + r * r * fmath::asin(h / r)));
+    assert!(
+        (vol(&s) - want).abs() <= 1e-9 * want,
+        "{major} {minor} {at}: {} vs {want}",
+        vol(&s)
+    );
+}
+
+/// Pin `a_band_round_a_spindle_torus_gets_its_seam_on_a_quarter_line`: the pin end's radii,
+/// both circles' vertices off the quarter lines (at 0.5 and 0.3 rad), so the seam lies on the
+/// form's start line with both circles split there (PF1068); a seam at a vertex left the
+/// widest circle's use across the period's end, where its pcurve fit missed.
+#[test]
+fn a_band_round_a_spindle_torus_is_its_apple_band() {
+    spindle_torus_band(0.84455, 1.905, 0.5);
+}
+
+/// Pin `a_spindle_torus_band_splits_its_circle_just_short_of_a_vertex_near_the_quarter_line`:
+/// a widest circle of radius 100 with its vertex 5e-9 rad round from the quarter line.
+#[test]
+fn a_spindle_torus_band_with_its_vertex_a_hair_off_the_quarter_line_is_its_apple_band() {
+    spindle_torus_band(40.0, 60.0, 5e-9);
 }
 
 /// Pin #23153 wrote the horn torus as a plain `TOROIDAL_SURFACE` of equal radii too; the pin

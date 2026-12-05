@@ -12,9 +12,9 @@
 )]
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, ClassifiedPoint, MaterialSides, NormalFace, SquareFaceLevel,
-    classify_with_normals, distance_across_surface, edge_points, face_normal_at, face_plane_normal,
-    face_square_level, levels_along, material_sides_at,
+    AxisSpan, BodyqError, BodyqRefusal, ClassifiedPoint, MaterialSides, NormalFace,
+    SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
+    face_normal_at, face_plane_normal, face_square_level, levels_along, material_sides_at,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -319,4 +319,50 @@ fn a_distance_across_a_surface_is_along_the_point_s_offset_or_plain_on_it() {
     let o = Point3::ORIGIN;
     let plain = distance_across_surface(o, o, p(3.0, 4.0, 0.0));
     assert!((plain - 5.0).abs() < 1e-12, "{plain}");
+}
+
+fn axis(origin: [f64; 3], dir: [f64; 3], span: (f64, f64)) -> AxisSpan {
+    AxisSpan {
+        origin: Point3::new(origin[0], origin[1], origin[2]),
+        dir: Vec3::new(dir[0], dir[1], dir[2]),
+        span,
+    }
+}
+
+/// The pin's `stretches_of_one_line_overlap_whatever_the_direction_sign`.
+#[test]
+fn stretches_of_one_line_overlap_whatever_the_direction_sign() {
+    let a = axis([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], (-10.0, 0.0));
+    // Reversed axis from z = 5: its 2..12 is z in -7..3.
+    let b = axis([0.0, 0.0, 5.0], [0.0, 0.0, -1.0], (2.0, 12.0));
+    let got = coaxial_overlap(&a, &b, 1e-6, 1e-9).unwrap();
+    assert!((got - 7.0).abs() < 1e-9, "{got}");
+    let got = coaxial_overlap(&b, &a, 1e-6, 1e-9).unwrap();
+    assert!((got - 7.0).abs() < 1e-9, "{got}");
+}
+
+/// The pin's `apart_off_axis_or_tilted_is_nothing`; a direction that is none is refused here.
+#[test]
+fn apart_off_axis_or_tilted_is_nothing() {
+    let a = axis([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], (-10.0, 0.0));
+    let apart = axis([0.0, 0.0, 5.0], [0.0, 0.0, -1.0], (2.0, 4.0));
+    let off = axis([1.0, 0.0, 5.0], [0.0, 0.0, -1.0], (2.0, 12.0));
+    let tilted = axis([0.0, 0.0, 5.0], [0.01, 0.0, -1.0], (2.0, 12.0));
+    for b in [apart, off, tilted] {
+        assert_eq!(coaxial_overlap(&a, &b, 1e-6, 1e-9), Ok(0.0));
+    }
+    let none = axis([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], (2.0, 12.0));
+    assert_eq!(
+        coaxial_overlap(&a, &none, 1e-6, 1e-9),
+        Err(BodyqError::Refused(BodyqRefusal::NoDirection))
+    );
+    let nan = axis([f64::NAN, 0.0, 5.0], [0.0, 0.0, 1.0], (2.0, 12.0));
+    assert_eq!(
+        coaxial_overlap(&a, &nan, 1e-6, 1e-9),
+        Err(BodyqError::Refused(BodyqRefusal::NotFinite))
+    );
+    assert_eq!(
+        coaxial_overlap(&a, &a, -1.0, 1e-9),
+        Err(BodyqError::Refused(BodyqRefusal::Tolerance))
+    );
 }

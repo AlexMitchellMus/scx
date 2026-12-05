@@ -28,7 +28,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::Net;
+use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -580,4 +580,49 @@ fn a_still_ball_whose_circle_leaves_its_face_is_refused() {
         ),
         "{got:?}"
     );
+}
+
+/// The body with its first round (of radius `r`) a NURBS surface with a knot of
+/// multiplicity `times` inserted across its turn at the share `at` of the face's box: the
+/// same surface, its iso lines broken into two spans inside the face.
+fn as_broken_nurbs(body: &Brep, r: f64, at: f64, times: usize) -> Brep {
+    let f = first_round(body, r);
+    let face = body.face(f).unwrap();
+    let b = face.uv_box().unwrap();
+    let image = face.surface().to_nurbs(&b).unwrap();
+    let image = image
+        .insert_knot(
+            ParamAxis::U,
+            b.x_min() + (b.x_max() - b.x_min()) * at,
+            times,
+        )
+        .unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The still ball's circle on a NURBS round whose iso lines break into two spans inside the
+/// face, a knot of multiplicity one or two across the turn (row `PF1021`): no one span's arc
+/// carries the circle, and the run's pcurve on the round is traced from the ball's sections
+/// with its gap certified. Each corner builds and is judged as on the round it is.
+#[test]
+fn a_still_ball_s_circle_across_a_span_break_of_a_nurbs_round_builds() {
+    for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
+        let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
+        for times in [1, 2] {
+            let what = format!("{wall:?} {first:?} {times}");
+            let got = round(
+                &as_broken_nurbs(&one, 2.0, 0.43, times),
+                &chain(wall, first, 2.0),
+                2.0,
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            judge(&what, &got, wall, 2.0, None);
+        }
+    }
 }
