@@ -56,8 +56,8 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
-    AngleAxis, AngleLine2, AngleWave2, Chart, Circle, Circle2, Curve, Curve2, Ellipse, Ellipse2,
-    Hyperbola2, Line2, OnChart, Parabola2,
+    AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
+    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -1597,6 +1597,8 @@ fn on_revolution(
 ///   from the curve's points turned back onto the generator. Of the angle's turns the one
 ///   whose `v` lies in the generator's range is kept, so a copy past the range is not
 ///   taken for one inside it.
+/// - A hyperbola on its revolved spline of rational quadratic pieces ([`Boosts`]): `v` the
+///   spline's parameter of the hyperbola's own `t` (a [`BoostLine2`]), either sense.
 fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 3] {
     let mut out = [None, None, None];
     let Definition::Revolution(r) = s.definition() else {
@@ -1634,6 +1636,32 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
                 *slot = Line2::new(Point2::new(u, v0 - rate * t0), Vec2::new(0.0, rate))
                     .ok()
                     .map(Curve2::Line);
+            }
+        }
+        // A hyperbola on its own revolved spline (`Boosts::spline`, the pin's
+        // `hyperbola_spline`): `v` the spline's parameter of the hyperbola's own `t`, either
+        // way (a copy written with its `y` the other way runs `t` backwards), a
+        // [`BoostLine2`] at the `u` that turns the spline's point onto the curve's.
+        (Curve::Hyperbola(_), Generator::Nurbs(n)) => {
+            let Some(boosts) = Boosts::of_spline(&n) else {
+                return out;
+            };
+            let tm = 0.5 * (t0 + t1);
+            for (slot, sense) in out.iter_mut().zip([Sense::Forward, Sense::Reversed]) {
+                let tau = |t: f64| sense.sign() * t;
+                let (v0, v1) = (boosts.parameter(tau(t0)), boosts.parameter(tau(t1)));
+                if !(inside(v0) && inside(v1)) {
+                    continue;
+                }
+                let g = radial(s.point(Point2::new(0.0, boosts.parameter(tau(tm)))) - o);
+                let p = radial(curve.point(tm) - o);
+                if g.normalized().is_none() || p.normalized().is_none() {
+                    continue;
+                }
+                let u = in_window(TURN.parameter(azimuth(g, p)), window.u);
+                *slot = BoostLine2::new(boosts, AngleAxis::V, 0.0, sense, u, 0.0)
+                    .ok()
+                    .map(Curve2::BoostLine);
             }
         }
         (Curve::Circle(_) | Curve::Ellipse(_), Generator::Conic { origin, a, b }) => {
