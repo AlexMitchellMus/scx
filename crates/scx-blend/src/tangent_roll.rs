@@ -24,8 +24,9 @@
 //!
 //! As the pin does, the section is solved at the edge's ends and [`SAMPLES`] - 1 points
 //! between, and a side rolls over the whole length only where the contact is off its face at
-//! every one ([`off_all_along`], the pin's `sides_wholly_off`). These sections are the
-//! proposal; the certified trace on `B` and its leaves are the proof. A side off its face
+//! every one ([`off_all_along`], the pin's `sides_wholly_off`; sampled, [`ROLL_BASIS`]).
+//! These sections are the proposal; the certified trace on `B` and its leaves are the proof
+//! of the rail on `B`. A side off its face
 //! only part way along (row `PF1157`) is not rolled here: the trace starts where its feet
 //! are on their faces (`trace::rolls_across`, `end_on_faces`), and where its rail crosses
 //! `T` the roll-on piece carries it on `B` to the run's end (the plan's `onto_ends`), the
@@ -41,6 +42,7 @@
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide};
 use scx_curve::CurveError;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -236,11 +238,20 @@ pub(crate) fn decide(
 /// solved at each cut, the edge's ends among them: the pin's `SAMPLES`.
 const SAMPLES: u32 = 16;
 
+/// The basis of [`off_all_along`]'s answer: the pin's sections at the cuts of [`SAMPLES`],
+/// which a contact back on the face between two cuts escapes. Such a side is then traced on
+/// the face beyond where it leaves it, and the leaves refuse it: a wrong answer is a
+/// refusal, never a wrong body.
+pub const ROLL_BASIS: Basis = Basis::Sampled {
+    owed: Owed::RollSections,
+};
+
 /// Whether the ball's contact on face `f`'s surface lies off `f` at every section of edge `e`
 /// at the cuts of [`SAMPLES`] but the middle, which [`decide`] read (the pin's
 /// `sides_wholly_off`). A section not solved, or not on `f`'s surface, is not off. The
 /// sections only propose the roll: the certified trace on the face beyond and its leaves
-/// prove it, as at the middle.
+/// prove the rail on that face, as at the middle. That the contact is off `f` between the
+/// sections is sampled ([`ROLL_BASIS`]).
 ///
 /// # Errors
 ///

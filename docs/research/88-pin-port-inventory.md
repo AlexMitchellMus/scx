@@ -35283,3 +35283,10 @@ sampled: none. solidcore bugs: none.
 **Tests** (`tests/nurbs_revolution_route.rs`): a NURBS ball band clear of its poles takes the definition, onto the ball of `r + d`; the ball over a pole takes the revolution route, onto the ball of `r + d`; a net that is no revolution (one control point moved off its circle) is refused at its pole. None removed.
 
 sampled: none. solidcore bugs: none.
+## area-blend-roll2 slice 1 as built (12-05): the whole-length roll's sections owe a proof (RollSections)
+
+- `tangent_roll::off_all_along` (the pin's `sides_wholly_off`) decides whether a side rolls over the whole length from the ball's contact at the pin's 17 sections (ends and `SAMPLES` 16 cuts; the middle is read once in `decide`). That decision is sampled: a contact back on the face between two cuts escapes it. It is now tagged `Owed::RollSections` (code 142) at `tangent_roll::ROLL_BASIS` (exported as `scx_blend::ROLL_BASIS`). Proof owed: the contact's feet enclosed over each span of the edge (the section's Krawczyk box, as the certified trace's spans) and that box proved outside the face's trim.
+- A wrong answer is a refusal, never a wrong body: a side rolled over where its contact is back on the face somewhere is traced on the face beyond's surface, and the leaves on that face refuse the rail where it leaves it.
+- Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
+- Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
+- Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
