@@ -204,19 +204,14 @@ fn pieces<T: Ranged>(t: T, arcs: Option<Arcs>, side: Approach) -> Option<Vec<(T,
 }
 
 /// The parameters of `axis` inside `over` where the base may fail to be twice
-/// differentiable: its arcs' breaks, a NURBS base's knots, a procedural base's net knots.
+/// differentiable: its arcs' breaks, a NURBS base's knots, a procedural base's net knots
+/// (each on the copy of a closed net the box lies on).
 pub(crate) fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     let (lo, hi) = (over.min(), over.max());
-    let knots = |n: &NurbsSurface<3>| -> Vec<f64> {
-        let mut k: Vec<f64> = n
-            .knots(axis)
-            .iter()
-            .copied()
-            .filter(|&k| lo < k && k < hi)
-            .collect();
-        k.dedup();
-        k
-    };
+    // On whichever copy of a closed net the box lies, with the places one copy meets the
+    // next (PF826).
+    let knots =
+        |n: &NurbsSurface<3>| -> Vec<f64> { n.knot_lines(axis, lo, hi).map(|k| k.at).collect() };
     let mut out = match base {
         Surface::Nurbs(n) => knots(n),
         Surface::Procedural(p) => {

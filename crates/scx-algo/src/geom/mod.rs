@@ -28,13 +28,15 @@
 //! | `smgu_SolveQuadraticEqn` | [`crate::polynomial::solve_quadratic`] (the pin's is a one-line forward to it) |
 //! | `smgu_VectorProjectToPlane` | `scx_num::vector3d::Vec3::project_to_plane` (the same expression) |
 //!
-//! Not from `smgu_*`: [`datum`] holds the pin's construction datums (`geom::datum`, #23716),
+//! Not from `smgu_*`: [`align_321`] is the pin's 3-2-1 datum alignment of measured points
+//! (`scan_align`, #14353); [`datum`] holds the pin's construction datums (`geom::datum`, #23716),
 //! the planes, lines and points built from other geometry with typed refusals;
 //! [`endpoint_incidence`] indexes edge ends for degree-two walks (#25630); [`footprint`]
 //! decides whether a path runs through a profile's inside; [`polyline`]
 //! thins a 3-D stroke and [`segment_band`] finds where a trace touches an eraser's band (the
 //! pin's `geom::polyline` and `geom::segment_band`, #23588).
 
+pub mod align_321;
 pub mod datum;
 pub mod endpoint_incidence;
 pub mod fit;

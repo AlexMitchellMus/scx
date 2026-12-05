@@ -123,7 +123,7 @@ fn centre(r: f64, high: f64) -> Point3 {
     Point3::new(1.0 - r, 1.0 - r, 0.5 + high * d)
 }
 
-/// All three edges at either corner rounded by 0.09 and 0.095 (refused `ViaSetback NotPlanar`
+/// All three edges at either corner rounded by 0.09, 0.095 and 0.0958 (refused `ViaSetback NotPlanar`
 /// before; the torus rounds stopped at `Geom RunOut` until they ran on past the fitted edges'
 /// open ends): a sound solid whose corner is the sphere of radius r about the ball's centre in
 /// closed form, and whose volume is the body's less [`taken_off`], at both corners (the box
@@ -131,7 +131,7 @@ fn centre(r: f64, high: f64) -> Point3 {
 #[test]
 fn three_rounds_beside_a_torus_meet_on_the_ball() {
     let body = box_in_torus();
-    let rs = [0.09, 0.095];
+    let rs = [0.09, 0.095, 0.0958];
     let truth = rs.map(|r| taken_off(r, 300, 600));
     for (near, high) in [(LOW, -1.0), (HIGH, 1.0)] {
         for (r, want) in rs.into_iter().zip(truth) {
@@ -151,6 +151,33 @@ fn three_rounds_beside_a_torus_meet_on_the_ball() {
                 (taken - want).abs() < 1e-3 * want,
                 "{near:?} r {r}: took {taken}, truth {want}"
             );
+        }
+    }
+}
+
+/// The pin test's r*: from this radius up the ball touching both planes and the torus has its
+/// foot on the torus past the face's rim (z = 0 at the low corner, z = 1 at the high one).
+const R_STAR: f64 = 0.095_828_866_164_137_94;
+
+/// Past r* (0.0959 and 0.1) the corner's ball has no foot on the torus face, so the two torus
+/// rounds have no length on it between where they leave it and the corner: refused as too
+/// large on a torus round, naming r* less the pin's fit margin (1000 edge accuracies, the
+/// edges' 1e-5), at both corners, as the pin's `RailLeavesFace`. At 0.0959 scx refused
+/// `CornerSolve Apart` before (the ball's feet 1.1e-4 apart); the pin names r* there too.
+/// At 0.0958, within r*, the corner builds (above); the pin refuses it, naming the same size
+/// (its fit margin, not the geometry).
+#[test]
+fn three_rounds_past_r_star_are_too_large_naming_r_star() {
+    let body = box_in_torus();
+    for near in [LOW, HIGH] {
+        for r in [0.0959, 0.1] {
+            match round(&body, near, r) {
+                Err(InsertError::TooLarge { fits, .. }) => assert!(
+                    (fits - (R_STAR - 1000.0 * 1e-5)).abs() < 1e-9,
+                    "{near:?} r {r}: fits {fits}"
+                ),
+                other => panic!("{near:?} r {r}: {:?}", other.map(|_| ())),
+            }
         }
     }
 }

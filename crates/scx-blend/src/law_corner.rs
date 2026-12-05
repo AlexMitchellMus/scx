@@ -27,6 +27,16 @@
 //! feet that faces the edge. G1 at a dip (the zone touches both cones along their circles),
 //! G0 at a peak: the shape the law's corner gives.
 //!
+//! A curved law, or one on curved supports, makes each piece the net of its touch circles
+//! (row `PF1092`). Its circle at the corner is its run's section there
+//! ([`scx_surface::blend::Blend::section_circle`] at the vertex's station), the corner ball the
+//! station's ball, and the corner is classified the same way before any face is made
+//! ([`net_kind`]). A dip ends each net on its circle, the end row its net was traced to, and
+//! the zone is the corner ball's sphere as for cones (the pin's `build_law_corners` on its
+//! skins' end sections). A peak on a net needs each piece run on past the vertex to the
+//! crossing (the pin's general intersection of its two skins), which is not built yet: the
+//! geometry refuses it before the faces are made.
+//!
 //! Not the pin's: the pin finds the corners from its skins' C0 knots (`touch_circle`'s
 //! `fillet_curve_corners`, `find_law_corner_pieces`) after skinning the whole round and
 //! splits its faces there; here each piece is its own edge's face from the start, so the
@@ -38,16 +48,19 @@
 // `!(x <= reach)` refuses a NaN too
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_brep::{Brep, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, VertexId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Sphere, Surface};
+use scx_surface::{Closed, Sphere, Surface, pcurve_of};
 
-use crate::corner::{At, CornerError, CornerFace, SidesFrom, arc, end_on, rib_on, short_arc};
+use crate::corner::{At, CornerError, CornerFace, SidesFrom, arc, rib_on, short_arc};
+use crate::plan::Plan;
 use crate::turn::face_box;
 use crate::{BlendFace, FaceEnd};
 
@@ -82,8 +95,10 @@ pub(crate) fn ends(all: &[Vec<BlendFace>], v: VertexId) -> Option<[At; 2]> {
         for (r, f) in faces.iter().enumerate() {
             for (k, end) in f.ends.iter().enumerate() {
                 match end {
+                    // a cone's, or a net's (row `PF1092`): the geometry leaves a net's end to
+                    // the corner only at a law corner it classified ([`net_kind`])
                     FaceEnd::Corner { vertex } if *vertex == v => {
-                        cone |= matches!(f.surface, Surface::Cone(_));
+                        cone |= matches!(f.surface, Surface::Cone(_) | Surface::Procedural(_));
                         out.push((c, r, k));
                     }
                     FaceEnd::Join { vertex, .. } if *vertex == v => out.push((c, r, k)),
@@ -104,17 +119,22 @@ pub(crate) fn ends(all: &[Vec<BlendFace>], v: VertexId) -> Option<[At; 2]> {
 /// # Errors
 ///
 /// [`CornerError::Faces`] for an end that is no face's; [`CornerError::NotCylinder`] for a
-/// piece that is not a cone or a cylinder; [`CornerError::Apart`] where the pieces' feet or
+/// piece that is not a cone, a cylinder or a net whose run reads its touch circle at `v`
+/// ([`touch`]); [`CornerError::Apart`] where the pieces' feet or
 /// corner balls stand apart by more than `reach`; [`CornerError::Shape`] where a circle's arc
 /// does not face the edge, or a peak's pieces have no crossing between the feet;
 /// [`CornerError::Pcurve`] for a rib off its surface.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve(
     body: &Brep,
+    plan: &Plan,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     [a, b]: [At; 2],
     reach: f64,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<CornerFace>, CornerError> {
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let fa = face(all, a)?;
@@ -122,7 +142,7 @@ pub(crate) fn solve(
     let [r0, r1] = &fa.rails;
     let feet = [r0, r1].map(|r| near_end(r, vertex));
     let supports = [r0.face, r1.face];
-    let one = side(all, a, feet, vertex, reach)?;
+    let one = side(body, plan, all, a, feet, (v, vertex), reach)?;
     // face b's rails on the same supports end at the same feet
     let fb = face(all, b)?;
     for (s, foot) in supports.iter().zip(feet) {
@@ -136,7 +156,7 @@ pub(crate) fn solve(
             return Err(CornerError::Apart { gap });
         }
     }
-    let two = side(all, b, feet, vertex, reach)?;
+    let two = side(body, plan, all, b, feet, (v, vertex), reach)?;
     let gap = (one.ball.0 - two.ball.0).length() + (one.ball.1 - two.ball.1).abs();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
@@ -151,7 +171,7 @@ pub(crate) fn solve(
         Kind::Matching => {
             let (curve, over) = one.arc.clone();
             for at in [a, b] {
-                rounded(all, at, v, 0, &curve, over, res)?;
+                rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
             }
             Ok(None)
         }
@@ -166,7 +186,11 @@ pub(crate) fn solve(
             let mut ribs = Vec::with_capacity(2);
             for (slot, s) in [&one, &two].into_iter().enumerate() {
                 let (curve, over) = &s.arc;
-                end_on(all, s.at, v, slot, curve, *over, &sphere, res, &mut ribs)?;
+                ribs.push((
+                    slot,
+                    pcurve_of(curve, &sphere, *over, res).map_err(CornerError::Pcurve)?,
+                ));
+                rounded(all, s.at, v, slot, curve, *over, res, budget, stop)?;
             }
             Ok(Some(CornerFace {
                 vertex: v,
@@ -182,7 +206,7 @@ pub(crate) fn solve(
         Kind::Peak => {
             let (curve, over) = crossing(all, [a, b], feet, vertex, reach, res)?;
             for at in [a, b] {
-                rounded(all, at, v, 0, &curve, over, res)?;
+                rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
             }
             Ok(None)
         }
@@ -200,6 +224,67 @@ pub(crate) fn classify(gap: Vec3, along: Vec3, tol: f64) -> Kind {
     } else {
         Kind::Matching
     }
+}
+
+/// A net piece's touch circle at a law corner (row `PF1092`): its run's section at the
+/// vertex's station.
+struct Touch {
+    centre: Point3,
+    /// The circle's plane's normal (either way).
+    axis: Vec3,
+    radius: f64,
+    /// The middle of the arc between the feet that faces the edge.
+    mid: Point3,
+    /// The station's ball, the corner ball.
+    ball: (Point3, f64),
+    /// The spine's direction at the vertex, running toward it.
+    toward: Vec3,
+}
+
+/// The touch circle at `v` of the run of edge `e` ending there ([`Touch`]); `None` where the
+/// run, the edge or the station at the vertex is not there.
+fn touch(body: &Brep, plan: &Plan, e: EdgeId, v: VertexId) -> Option<Touch> {
+    let (run, _) = plan.chains().iter().find_map(|c| c.run_ending(e, v))?;
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return None;
+    };
+    let start = edge.start().id() == v;
+    let (t, side) = if start {
+        (interval.min(), Approach::Above)
+    } else {
+        (interval.max(), Approach::Below)
+    };
+    let blend = run.blend();
+    let [s0, s1] = blend.supports();
+    let st = blend
+        .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+        .ok()?;
+    let (centre, radius) = blend.section_circle(&st).ok()?;
+    let [f0, f1] = st.feet();
+    let axis = (f0 - centre).cross(f1 - centre).normalized()?.as_vec();
+    let chord = f0 + (f1 - f0) * 0.5;
+    let mid = centre + (chord - centre).normalized()?.as_vec() * radius;
+    let d = blend.spine().jet::<1>(t, side).d[0].normalized()?.as_vec();
+    Some(Touch {
+        centre,
+        axis,
+        radius,
+        mid,
+        ball: (st.centre(), st.radius()),
+        toward: if start { -d } else { d },
+    })
+}
+
+/// How the law corner at the plain join `v` lies where its pieces are nets (row `PF1092`):
+/// the pin's [`classify`] on the two runs' touch circles there ([`touch`]), read before any
+/// face is made. `None` where `v` does not join two blended edges or a circle is not read.
+pub(crate) fn net_kind(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> Option<Kind> {
+    let &[a, b] = plan.corner(v)?.blended() else {
+        return None;
+    };
+    let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
+    Some(classify(two.mid - one.mid, one.toward, res.approx().mm()))
 }
 
 fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
@@ -234,39 +319,59 @@ fn far_end(rail: &crate::FaceRail, vertex: Point3) -> Point3 {
     }
 }
 
-/// The piece at `at`: its touch circle through `feet` (the cone's parallel there), the arc
-/// of it between them that faces the edge (toward `vertex`), and the corner ball it touches.
+/// The piece at `at`: its touch circle through `feet` (the cone's parallel there, or a net's
+/// section at the vertex, [`touch`]), the arc of it between them that faces the edge (toward
+/// `vertex`), and the corner ball it touches.
 fn side(
+    body: &Brep,
+    plan: &Plan,
     all: &[Vec<BlendFace>],
     at: At,
     [p, q]: [Point3; 2],
-    vertex: Point3,
+    (v, vertex): (VertexId, Point3),
     reach: f64,
 ) -> Result<Side, CornerError> {
     let f = face(all, at)?;
-    let (frame, sense, slope) = match &f.surface {
-        Surface::Cone(c) => (*c.frame(), c.sense(), c.slope()),
-        Surface::Cylinder(c) => (*c.frame(), c.sense(), 0.0),
-        _ => return Err(CornerError::NotCylinder { edge: f.edge }),
+    let (centre, z, rho, ball) = match &f.surface {
+        Surface::Cone(_) | Surface::Cylinder(_) => {
+            let (frame, sense, slope) = match &f.surface {
+                Surface::Cone(c) => (*c.frame(), c.sense(), c.slope()),
+                Surface::Cylinder(c) => (*c.frame(), c.sense(), 0.0),
+                _ => return Err(CornerError::NotCylinder { edge: f.edge }),
+            };
+            let z = frame.z().as_vec() * sense.sign();
+            let o = frame.origin();
+            // `p`'s height and its radial part: the radius grows by `slope` per unit of
+            // height, so the normal there is `e - slope z` and meets the axis `rho` along it
+            let h = (p - o).dot(z);
+            let centre = o + z * h;
+            let rho = (p - centre).length();
+            let off = ((q - o).dot(z) - h)
+                .abs()
+                .max(((q - centre).length() - rho).abs());
+            if !(off <= reach) {
+                return Err(CornerError::Apart { gap: off });
+            }
+            let ball = (
+                o + z * (h + rho * slope),
+                rho * (1.0 + slope * slope).sqrt(),
+            );
+            (centre, z, rho, ball)
+        }
+        _ => {
+            let t =
+                touch(body, plan, f.edge, v).ok_or(CornerError::NotCylinder { edge: f.edge })?;
+            // the face's rails end on the run's feet there
+            let off = [p, q]
+                .iter()
+                .map(|x| ((*x - t.centre).length() - t.radius).abs())
+                .fold(0.0, f64::max);
+            if !(off <= reach) {
+                return Err(CornerError::Apart { gap: off });
+            }
+            (t.centre, t.axis, t.radius, t.ball)
+        }
     };
-    let z = frame.z().as_vec() * sense.sign();
-    let o = frame.origin();
-    // `p`'s height and its radial part: the radius grows by `slope` per unit of height, so the
-    // normal there is `e - slope z` and meets the axis `rho` along it
-    let h = (p - o).dot(z);
-    let centre = o + z * h;
-    let w = p - centre;
-    let rho = w.length();
-    let off = ((q - o).dot(z) - h)
-        .abs()
-        .max(((q - centre).length() - rho).abs());
-    if !(off <= reach) {
-        return Err(CornerError::Apart { gap: off });
-    }
-    let ball = (
-        o + z * (h + rho * slope),
-        rho * (1.0 + slope * slope).sqrt(),
-    );
     let (curve, over) = arc(centre, z, rho, p, q)?;
     // the round's arc faces the edge, whichever way the edge bends
     let chord = p + (q - p) * 0.5;
@@ -287,7 +392,9 @@ fn side(
 }
 
 /// Ends face end `at` on `curve` over `over` at `slot`, the rib shared with every face that
-/// names the slot.
+/// names the slot: its pcurve in closed form on a cone or a cylinder, fitted and certified on
+/// a net ([`crate::turn::rib_on_net`]).
+#[allow(clippy::too_many_arguments)]
 fn rounded(
     all: &mut [Vec<BlendFace>],
     at: At,
@@ -296,9 +403,15 @@ fn rounded(
     curve: &Curve,
     over: Extent1d,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), CornerError> {
     let f = crate::corner::face_at(all, at)?;
-    let rib = rib_on(f, curve, over, res)?;
+    let rib = if matches!(f.surface, Surface::Procedural(_)) {
+        crate::turn::rib_on_net(f, curve, over, res, budget, stop)?
+    } else {
+        rib_on(f, curve, over, res)?
+    };
     if let Some(end) = f.ends.get_mut(at.2) {
         *end = FaceEnd::Rounded {
             vertex: v,

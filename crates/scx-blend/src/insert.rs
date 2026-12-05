@@ -1815,13 +1815,20 @@ fn blend_turned(
         // the corner (row `PF1144`: with the rails past a fitted edge's open end on the centre
         // curve, the box cut by a torus at 0.0959 and 0.1): at the mitre's vertex, else at
         // every vertex two asked rounds share
-        Err(e @ InsertError::Mitre { vertex, .. }) => {
-            Err(match corners_fit(body, asks, &[vertex], cx) {
-                Ok(Some(refused)) => refused,
-                Ok(None) => e,
-                Err(stopped) => stopped,
-            })
-        }
+        // or the corner's ball does not close onto its three faces there, its feet apart
+        // (row `PF1144` past r*: the box cut by a torus at 0.0959, whose ball's foot on the
+        // torus lies past the face's rim)
+        Err(
+            e @ (InsertError::Mitre { vertex, .. }
+            | InsertError::CornerSolve {
+                vertex,
+                cause: CornerError::Apart { .. },
+            }),
+        ) => Err(match corners_fit(body, asks, &[vertex], cx) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         Err(e @ InsertError::Unrolled { .. }) if leaves(&e) => Err(
             match corners_fit(body, asks, &shared_vertices(body, asks), cx) {
                 Ok(Some(refused)) => refused,
@@ -3771,7 +3778,9 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)) => {
                 if let Some(ends) = crate::law_corner::ends(&all, *v) {
                     budget.charge(1)?;
-                    let made = crate::law_corner::solve(body, &mut all, *v, ends, reach, res);
+                    let made = crate::law_corner::solve(
+                        body, plan, &mut all, *v, ends, reach, res, budget, cx.stop,
+                    );
                     extra.extend(made.map_err(solve)?);
                 }
             }

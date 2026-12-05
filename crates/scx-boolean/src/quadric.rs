@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A quadric tool of [`split_faces`](crate::split_faces) as a sheet to meet: one face on the
-//! cylinder, cone or sphere, cut down to reach past the body's box.
+//! cylinder, cone, sphere or ring torus, cut down to reach past the body's box; and the same
+//! tool of [`split`](crate::split) as the solid it bounds there ([`solid`]).
 //!
 //! The tool is the surface itself, so the sheet's one face lies on it, void on both sides
 //! (a sheet), and stage 1 to 4 meet it with the body as they meet any sheet. What the sheet
@@ -12,7 +13,18 @@
 //!   from the apex out to a rim twice the box's reach past the box's middle (an apex's
 //!   collapsed edge, the one seam ruling and the rim circle). The other nappe is not the
 //!   surface the type names;
-//! - **a sphere** is the whole surface: its seam meridian and two poles.
+//! - **a sphere** is the whole surface: its seam meridian and two poles;
+//! - **a ring torus** is the whole surface: its outer equator and the meridian through the
+//!   frame's x axis, meeting at one vertex, as scx-make's torus. A horn torus is not taken.
+//!
+//! **The solid** ([`solid`]) is the same face with the solid it bounds behind it (the face
+//! is written with its normal outward, away from the axis or the centre): a sphere's ball, a
+//! torus's ring, and for a cylinder and a cone the face closed by a flat disc at each rim, so
+//! the block is the material inside the surface out to past the box. The discs lie past the
+//! box, so only the curved face meets the body, as [`section`](crate::section)'s block is cut
+//! down from a half-space. The pin's `split_body` takes a sphere or a whole torus as this solid
+//! (`by_closed_tool`: the body's intersection with it behind, their difference in front); here
+//! every quadric tool is, so a closed and an open one go the one way.
 //!
 //! The sheet is written on the surface re-framed so its axis is the frame's z, whichever
 //! sense the given surface has: the point set is the same, and only the sheet's own parameters
@@ -31,7 +43,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cone, Cylinder, Sphere, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use crate::error::{BooleanDefect, BooleanError};
 
@@ -43,13 +55,57 @@ fn built() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
-/// The sheet of `by` over `body`'s reach, `None` for a surface that is not a cylinder, a cone
-/// or a sphere, or a body without a box.
+/// The sheet of `by` over `body`'s reach, `None` for a surface that is not a cylinder, a cone,
+/// a sphere or a ring torus, or a body without a box.
 pub(crate) fn sheet(
     body: &Brep,
     by: &Surface,
     doc: Document,
 ) -> Result<Option<Brep>, BooleanError> {
+    written(body, by, doc, false)
+}
+
+/// The solid `by` bounds over `body`'s reach (module docs), its curved face's normal outward;
+/// `None` as for [`sheet`].
+pub(crate) fn solid(
+    body: &Brep,
+    by: &Surface,
+    doc: Document,
+) -> Result<Option<Brep>, BooleanError> {
+    written(body, by, doc, true)
+}
+
+/// Whether `by` is a surface [`sheet`] and [`solid`] take.
+pub(crate) fn takes(by: &Surface) -> bool {
+    match by {
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) => true,
+        Surface::Torus(t) => t.pole().is_none(),
+        _ => false,
+    }
+}
+
+/// Whether `by`'s normal points away from its axis or centre: the side [`solid`]'s face has in
+/// front. `None` for a surface [`takes`] refuses.
+pub(crate) fn outward(by: &Surface) -> Option<bool> {
+    let sense = match by {
+        Surface::Cylinder(s) => s.sense(),
+        Surface::Cone(s) => s.sense(),
+        Surface::Sphere(s) => s.sense(),
+        Surface::Torus(s) if s.pole().is_none() => s.sense(),
+        _ => return None,
+    };
+    Some(sense == Sense::Forward)
+}
+
+fn written(
+    body: &Brep,
+    by: &Surface,
+    doc: Document,
+    solid: bool,
+) -> Result<Option<Brep>, BooleanError> {
+    if !takes(by) {
+        return Ok(None);
+    }
     let Some(bx) = body.bounding_box() else {
         return Ok(None);
     };
@@ -57,34 +113,73 @@ pub(crate) fn sheet(
     let c = bx.mid();
     // Every point of the box lies within `reach` of `c`; twice that clears it.
     let reach = 2.0 * bx.max_distance_to_point(c).max(zone);
-    let mut w = Writer::new(doc)?;
+    let mut w = Writer::new(doc, solid)?;
     match by {
         Surface::Cylinder(s) => cylinder(&mut w, s, c, reach)?,
         Surface::Cone(s) => cone(&mut w, s, c, reach)?,
         Surface::Sphere(s) => sphere(&mut w, s)?,
+        Surface::Torus(s) => torus(&mut w, s)?,
         _ => return Ok(None),
     }
     w.finish().map(Some)
 }
 
-/// A sheet being written: one shell, the outside, on both sides of every face.
+/// A sheet or a solid being written: the outside in front of every face, and behind it the
+/// outside too (a sheet) or the one solid region's shell.
 struct Writer {
     draft: Draft,
     doc: Document,
     outside: scx_brep::ShellId,
+    behind: scx_brep::ShellId,
 }
 
 impl Writer {
-    fn new(doc: Document) -> Result<Self, BooleanError> {
+    fn new(doc: Document, solid: bool) -> Result<Self, BooleanError> {
         let mut draft = Draft::new();
         let outside = draft
             .add_shell(ShellRecord::new(RegionId::OUTSIDE))
             .map_err(defect)?;
+        let behind = if solid {
+            let region = draft.add_region(true).map_err(defect)?;
+            draft.add_shell(ShellRecord::new(region)).map_err(defect)?
+        } else {
+            outside
+        };
         Ok(Self {
             draft,
             doc,
             outside,
+            behind,
         })
+    }
+
+    fn solid(&self) -> bool {
+        self.behind != self.outside
+    }
+
+    /// For a solid, the flat disc closing a rim: `rim`, the closed circle about `frame`'s z,
+    /// used in `sense` by the curved face; the disc's normal is `outward` along that z (+1 or
+    /// -1), away from the solid. Nothing for a sheet.
+    fn disc(
+        &mut self,
+        frame: Frame,
+        rim: EdgeId,
+        sense: Sense,
+        outward: f64,
+    ) -> Result<(), BooleanError> {
+        if !self.solid() {
+            return Ok(());
+        }
+        let plane = Frame::new(
+            frame.origin(),
+            frame.z().as_vec() * outward,
+            frame.x().as_vec(),
+        )
+        .ok_or_else(built)?;
+        self.face(
+            Surface::Plane(Plane::new(plane)),
+            vec![(rim, sense.reversed())],
+        )
     }
 
     fn vertex(&mut self, p: Point3) -> Result<VertexId, BooleanError> {
@@ -137,11 +232,7 @@ impl Writer {
             .exact_loops(&surface, &[uses], &self.doc)
             .map_err(defect)?;
         self.draft
-            .add_face(FaceRecord::new(
-                surface,
-                [self.outside, self.outside],
-                loops,
-            ))
+            .add_face(FaceRecord::new(surface, [self.outside, self.behind], loops))
             .map_err(defect)?;
         Ok(())
     }
@@ -188,7 +279,9 @@ fn cylinder(w: &mut Writer, s: &Cylinder, c: Point3, reach: f64) -> Result<(), B
             (top, Sense::Reversed),
             (seam, up.reversed()),
         ],
-    )
+    )?;
+    w.disc(low, bottom, Sense::Forward, -1.0)?;
+    w.disc(high, top, Sense::Reversed, 1.0)
 }
 
 fn cone(w: &mut Writer, s: &Cone, c: Point3, reach: f64) -> Result<(), BooleanError> {
@@ -211,6 +304,11 @@ fn cone(w: &mut Writer, s: &Cone, c: Point3, reach: f64) -> Result<(), BooleanEr
     let (ring, v) = w.circle(rim, slope.abs() * span)?;
     let tip = w.vertex(apex)?;
     let pole = w.collapsed(tip)?;
+    let ring_sense = if away < 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
     let uses = if away < 0.0 {
         // The apex above the rim: along the rim, up the seam, round the apex backwards in
         // u, down the seam.
@@ -232,7 +330,9 @@ fn cone(w: &mut Writer, s: &Cone, c: Point3, reach: f64) -> Result<(), BooleanEr
             (seam, up),
         ]
     };
-    w.face(surface, uses)
+    w.face(surface, uses)?;
+    // The disc faces away from the apex.
+    w.disc(rim, ring, ring_sense, away)
 }
 
 fn sphere(w: &mut Writer, s: &Sphere) -> Result<(), BooleanError> {
@@ -258,6 +358,33 @@ fn sphere(w: &mut Writer, s: &Sphere) -> Result<(), BooleanError> {
             (sp, Sense::Forward),
             (meridian, Sense::Forward),
             (np, Sense::Forward),
+        ],
+    )
+}
+
+fn torus(w: &mut Writer, s: &Torus) -> Result<(), BooleanError> {
+    let f = upright(s.frame(), s.sense())?;
+    let (big, small) = (s.major().mm(), s.minor().mm());
+    let surface =
+        Surface::Torus(Torus::new(f, s.major(), s.minor(), Sense::Forward).map_err(defect)?);
+    // The outer equator (v = 0), from the vertex on the frame's x axis counter-clockwise about
+    // z; the meridian (u = 0) about the tube's centre on the x axis, from the vertex upward:
+    // its x is the frame's and its z is -y, so its y is the frame's z (scx-make's torus).
+    let (equator, v) = w.circle(f, big + small)?;
+    let (x, y) = (f.x().as_vec(), f.y().as_vec());
+    let plane = frame(f.origin() + x * big, -y, x)?;
+    let turn = Extent1d::new(0.0, core::f64::consts::TAU).ok_or_else(built)?;
+    let circle = Circle::new(plane, s.minor(), Sense::Forward).map_err(defect)?;
+    let meridian = w.edge(Curve::Circle(circle), turn, [v, v])?;
+    // Along the equator, up the meridian a period on in u, back along the equator a period
+    // on in v, down the meridian: counter-clockwise over one period each way.
+    w.face(
+        surface,
+        vec![
+            (equator, Sense::Forward),
+            (meridian, Sense::Forward),
+            (equator, Sense::Reversed),
+            (meridian, Sense::Reversed),
         ],
     )
 }

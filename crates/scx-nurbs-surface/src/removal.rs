@@ -252,6 +252,67 @@ impl<const D: usize> NurbsSurface<D> {
         }
     }
 
+    /// Whether `next` continues this surface past its end along `axis` exactly, as the pieces
+    /// a split leaves do (the pin's `topology::brep::sheet::continues`): the same degrees and
+    /// rationality, the same knots across bit for bit, `next`'s knots along starting where
+    /// this surface's end, and this surface's last line across `next`'s first, points and
+    /// weights bit for bit. Such a pair [`joined`](Self::joined) at tolerance `0` moves
+    /// nothing.
+    #[must_use]
+    pub fn continues(&self, next: &Self, axis: ParamAxis) -> bool {
+        // The last line across of this net and the first of `next`'s, bit for bit.
+        fn line<P: Copy>(net: &Net<P>, axis: ParamAxis, last: bool) -> Option<Vec<P>> {
+            let (rows, cols) = (net.nrows(), net.ncols());
+            match axis {
+                ParamAxis::U => {
+                    let i = if last { rows.checked_sub(1)? } else { 0 };
+                    net.row(i).map(<[P]>::to_vec)
+                }
+                ParamAxis::V => {
+                    let j = if last { cols.checked_sub(1)? } else { 0 };
+                    net.column(j).map(|c| c.copied().collect())
+                }
+            }
+        }
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let bits = |x: &[f64], y: &[f64]| {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+        };
+        if self.degree(ParamAxis::U) != next.degree(ParamAxis::U)
+            || self.degree(ParamAxis::V) != next.degree(ParamAxis::V)
+            || self.is_rational() != next.is_rational()
+            || !bits(self.knots(other), next.knots(other))
+        {
+            return false;
+        }
+        let meet = matches!(
+            (self.knots(axis).last(), next.knots(axis).first()),
+            (Some(x), Some(y)) if x.to_bits() == y.to_bits()
+        );
+        if !meet {
+            return false;
+        }
+        let same_points = match (
+            line(self.points(), axis, true),
+            line(next.points(), axis, false),
+        ) {
+            (Some(a), Some(b)) => bits(&a.concat(), &b.concat()),
+            _ => false,
+        };
+        let same_weights = match (self.weights(), next.weights()) {
+            (Some(a), Some(b)) => matches!(
+                (line(a, axis, true), line(b, axis, false)),
+                (Some(x), Some(y)) if bits(&x, &y)
+            ),
+            (None, None) => true,
+            _ => false,
+        };
+        same_points && same_weights
+    }
+
     /// This surface and `other` joined along `axis`: `other`'s start along `axis` placed at
     /// this surface's end, the two boundary lines across averaged into one, and the joint
     /// knot then removed as often as `tolerance` allows (the pin's `srf_tool::join`). The two

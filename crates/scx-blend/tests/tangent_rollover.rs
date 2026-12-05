@@ -622,3 +622,16 @@ fn a_round_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
         );
     }
 }
+
+/// The whole-length roll is decided at the pin's sections (`sides_wholly_off`): sampled, and
+/// recorded as owing `RollSections` (its certified "off the face all along" bound).
+#[test]
+fn the_whole_length_roll_owes_its_sections_proof() {
+    use scx_num::cert::Owed;
+    assert_eq!(scx_blend::ROLL_BASIS.owed(), Some(Owed::RollSections));
+    assert!(
+        Owed::RollSections
+            .pin_method()
+            .ends_with("tangent_rollover::sides_wholly_off")
+    );
+}
