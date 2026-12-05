@@ -27,13 +27,15 @@ use solidcore::topology::brep::p10::TopologyEnv;
 use solidcore::topology::database_io::FileType;
 use solidcore::topology::topology::NotifyRecords;
 
-/// The files the pin's `issue_3218_defeature_limits.rs` and `issue_3093_extrusion_defeature.rs`
-/// read, and the name each is written under.
-const FILES: [(&str, &str); 4] = [
+/// The files the pin's `issue_3218_defeature_limits.rs`, `issue_3093_extrusion_defeature.rs` and
+/// `wr605_ring_fillet_fixtures.rs` read, and the name each is written under.
+const FILES: [(&str, &str); 6] = [
     ("box_with_large_fillet", "box_with_large_fillet.smb"),
     ("fillet1019", "Fillet/fillet1019.smb"),
     ("cyl_on_box_w_fillet", "Fillet/cyl_on_box_w_fillet.smb"),
     ("defeature_extrusion", "Defeature/extrusion.smb"),
+    ("defillet", "Defeature/defillet.smb"),
+    ("nurb_fillet", "Solids/nurb_fillet.smb"),
 ];
 
 /// The binary bodies the pin's Boolean tests read (under its `solidcore/crates`), and the name

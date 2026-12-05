@@ -970,6 +970,14 @@ fn a_boss_touching_the_rim_deleted_gives_the_block_back() {
         );
         assert_eq!(gone.len(), 2, "{gone:?}");
         healed(&body, &gone, 1000.0);
+        // The top runs on over the footprint inside its own outer loop, where the pin
+        // extends no surface: any reach is enough, none at all too.
+        let top = faces_in(&body, ext([0.0, 0.0, 10.0], [10.0, 10.0, 10.0]));
+        assert_eq!(top.len(), 1, "{top:?}");
+        let reach = std::collections::BTreeMap::from([(top[0], mm(0.0))]);
+        let done = with_cx(|cx| delete_faces_within(&body, &gone, &reach, cx)).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        close(vol(&done.body), 1000.0);
     }
 }
 

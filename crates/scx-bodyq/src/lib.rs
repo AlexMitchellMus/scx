@@ -110,8 +110,10 @@ mod cylinder_wall;
 mod edge_chain;
 mod edge_contacts;
 mod edge_end;
+mod edge_projection;
 mod error;
 mod face_chain;
+mod face_chart;
 mod face_pair;
 mod face_surface;
 mod flush;
@@ -169,8 +171,13 @@ pub use edge_contacts::{
     open_stretches, side_edges,
 };
 pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
+pub use edge_projection::{
+    circle_edge_projection, cylinder_edge_projection, edge_has_parallel_projection, project_edges,
+    projected_edge,
+};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
 pub use face_chain::{Doubt, FaceChain, Undecided, tangent_face_chain_ordered};
+pub use face_chart::{chart_parameters, rectangular_trim, supports_opposed};
 pub use face_pair::{
     Apart, CylinderFace, Directions, DraftedPlanes, Facing, FacingCylinders, FacingPlanes,
     OutwardPlane, axial_range_in, cylinder_face, drafted_planes, facing_cylinders, facing_planes,

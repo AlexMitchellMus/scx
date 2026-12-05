@@ -364,3 +364,105 @@ fn ruled_points(c: &NurbsCurve<3>, d: Vec3) -> Vec<[f64; 3]> {
         .flat_map(|p| [*p, [p[0] + d.x, p[1] + d.y, p[2] + d.z]])
         .collect()
 }
+
+/// A polyline in `z = 0` (degree 1, a knot per corner, `u` from 0 to the corner count less
+/// one) swept along `y` over `[0, 1]`.
+fn polyline(corners: &[[f64; 2]]) -> (Surface, Extent2d) {
+    let n = corners.len();
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(|i| i as f64));
+    knots.push((n - 1) as f64);
+    let pts = corners.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), pts, None).unwrap();
+    extrusion(
+        &Curve::Nurbs(Arc::new(c)),
+        ext(0.0, (n - 1) as f64),
+        Vec3::Y,
+        ext(0.0, 1.0),
+    )
+}
+
+#[test]
+fn a_sweep_turned_back_on_its_generator_covers_its_square() {
+    // The line from (-1, 1) along `x` swept along `-2 y`: the square `[-1, 1]^2` again, its
+    // parallelograms turning the other way in the plane's uv.
+    let line = Line::new(Point3::new(-1.0, 1.0, 0.0), Vec3::X).unwrap();
+    let (s, se) = extrusion(
+        &Curve::Line(line),
+        ext(0.0, 2.0),
+        Vec3::new(0.0, -2.0, 0.0),
+        ext(0.0, 1.0),
+    );
+    let pe = rect(-0.5, -0.5, 0.5, 0.5);
+    let o = pieces(intersect(&s, &se, &ground(), &pe, acc(1e-9), res(1e-9)));
+    let on_b: f64 = o.iter().map(|p| area(&p.on_b).abs()).sum();
+    assert!((on_b - 1.0).abs() < 1e-12, "{on_b}");
+    // A plane extent beside the square, within the tolerance of its side, only touches it:
+    // a piece of no width, as for the square swept the other way.
+    for (s, se) in [(s, se), square_at(0.0)] {
+        let beside = rect(1.0 + 1e-10, -0.5, 2.0, 0.5);
+        let o = pieces(intersect(&s, &se, &ground(), &beside, acc(1e-9), res(1e-9)));
+        assert!(o.iter().all(|p| area(&p.on_b).abs() < 1e-18), "{o:?}");
+    }
+}
+
+#[test]
+fn a_generator_folded_back_across_the_sweep_keeps_both_legs() {
+    // (0, 0) to (2, 0), then back to (1, 3): the second leg runs back across the sweep, so
+    // its parallelogram (base 1, height 1) turns the other way; with the first (base 2) the
+    // pieces hold 3 in the plane's uv, overlapping where the legs' images meet.
+    let (s, se) = polyline(&[[0.0, 0.0], [2.0, 0.0], [1.0, 3.0]]);
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    let o = pieces(intersect(&s, &se, &ground(), &pe, acc(1e-9), res(1e-9)));
+    let on_b: f64 = o.iter().map(|p| area(&p.on_b).abs()).sum();
+    let on_a: f64 = o.iter().map(|p| area(&p.on_a).abs()).sum();
+    assert!((on_b - 3.0).abs() < 1e-12, "{on_b}");
+    assert!((on_a - 2.0).abs() < 1e-12, "{on_a}");
+    for p in &o {
+        for (a, b) in p.on_a.iter().zip(&p.on_b) {
+            assert!((s.point(*a) - Point3::new(b.x, b.y, 0.0)).length() < 1e-12);
+        }
+    }
+}
+
+/// The pin's `flat_stretch_shorter_than_the_sweep_gives_its_copies`: a step along the sweep
+/// of 0.5, the sweep 1 long. The region is the two legs' squares (base 1 each, height 1),
+/// the step's image on the edges they share with it.
+#[test]
+fn a_flat_stretch_shorter_than_the_sweep_is_its_neighbours_edges() {
+    let (s, se) = polyline(&[[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [2.0, 0.5]]);
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    let o = pieces(intersect(&s, &se, &ground(), &pe, acc(1e-9), res(1e-9)));
+    assert_eq!(o.len(), 2);
+    let on_b: f64 = o.iter().map(|p| area(&p.on_b).abs()).sum();
+    assert!((on_b - 2.0).abs() < 1e-12, "{on_b}");
+    // The squares' edges at `x = 1` run over `y` in [0, 1] and [0.5, 1.5]: they meet along
+    // the step, whose image is `y` in [0, 1.5].
+    let at_one = |p: &Overlap| -> Vec<f64> {
+        p.on_b
+            .iter()
+            .filter(|q| (q.x - 1.0).abs() < 1e-12)
+            .map(|q| q.y)
+            .collect()
+    };
+    let mut ys: Vec<f64> = o.iter().flat_map(at_one).collect();
+    ys.sort_by(f64::total_cmp);
+    assert_eq!(ys, vec![0.0, 0.5, 1.0, 1.5]);
+}
+
+/// The pin's `flat_stretch_longer_than_the_sweep_declines`, and a flat stretch at the end of
+/// the range (Open): the surfaces share a line no piece with area holds.
+#[test]
+fn a_flat_stretch_as_long_as_the_sweep_or_at_an_end_stays_general() {
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    for corners in [
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 3.0], [2.0, 3.0]],
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0]],
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.5]],
+        vec![[0.0, 0.0], [0.0, 0.5], [1.0, 0.5]],
+    ] {
+        let (s, se) = polyline(&corners);
+        let got = intersect(&s, &se, &ground(), &pe, acc(1e-9), res(1e-9));
+        assert!(matches!(got, Closed::General), "{corners:?}: {got:?}");
+    }
+}

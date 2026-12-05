@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! The curve certificates: a NURBS curve on a circle ([`on_circle`]) and a NURBS curve's
-//! turn about an axis ([`turn_about_axis`]), solidcore's `on_circle` and `turn_about_axis`.
+//! The curve certificates: a NURBS curve on a circle ([`on_circle`]), a NURBS curve's
+//! turn about an axis ([`turn_about_axis`]) and the angle it sweeps ([`arc_sweep`]),
+//! solidcore's `on_circle`, `turn_about_axis` and `prism::read::circle_span`.
 
 use scx_algo::bernstein::Bounded;
 use scx_curve::Circle;
@@ -13,7 +14,7 @@ use scx_nurbs::NurbsCurve;
 
 use super::{EPS, Proof, curve_spans, defect, forms, max_ratio, point_at, restricted, sq, widen};
 use crate::error::SurfaceError;
-use crate::nurbs_invert::{halved, up};
+use crate::nurbs_invert::{Hb, halved, up};
 
 /// The most pieces [`on_circle`] bounds in all (research 75 R6; past it: undecided).
 const MAX_CIRCLE_PIECES: usize = 1 << 12;
@@ -147,6 +148,86 @@ fn circle_bound(h: &[Bounded; 4], r: f64) -> Result<Option<f64>, SurfaceError> {
     let radial = up(fm / (r + foot) * (1.0 + 4.0 * EPS));
     let b = up(fmath::hypot(radial, plane) * (1.0 + 4.0 * EPS));
     Ok(b.is_finite().then_some(b))
+}
+
+/// The most halvings of one Bezier span in [`arc_sweep`]: the pin's depth twelve
+/// (`prism::read::circle_span`).
+const MAX_SWEEP_HALVINGS: usize = 12;
+
+/// The signed angle the NURBS curve `c` sweeps about `circle`'s axis, counter-clockwise
+/// about its frame's z positive, proved: `c` turns one way about the axis throughout
+/// ([`turn_about_axis`]), and each Bezier span, seen along the axis, lies in the open half
+/// plane about the bisector of its ends, so it turns less than a half turn and its angle is
+/// the principal angle between its ends (solidcore's `prism::read::circle_span`). A span not
+/// in its half plane is halved (de Casteljau at `1/2`), at most 12 times deep and `2^12`
+/// pieces in all. `None` where the turn or a span is not proved. Each piece is one unit of
+/// `budget` and polls `stop`.
+///
+/// It does not test that `c` lies on the circle: [`on_circle`] does.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set, and [`SurfaceError::Defect`] where a Bernstein form cannot be built.
+pub fn arc_sweep(
+    c: &NurbsCurve<3>,
+    circle: &Circle,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, SurfaceError> {
+    let f = circle.frame();
+    let way = match turn_about_axis(c, f.origin(), f.z(), c.domain())? {
+        Turn::Positive => 1.0,
+        Turn::Negative => -1.0,
+        Turn::Undecided => return Ok(None),
+    };
+    let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec()];
+    let d = c.degree();
+    let mut work: Vec<_> = curve_spans(c, f.origin(), axes)
+        .into_iter()
+        .rev()
+        .map(|(_, _, net)| (net, 0_usize))
+        .collect();
+    let mut sweep = 0.0;
+    let mut pieces = 0_usize;
+    while let Some((net, depth)) = work.pop() {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        pieces += 1;
+        if let Some(angle) = span_angle(&net)
+            && angle * way > 0.0
+        {
+            sweep += angle;
+            continue;
+        }
+        if depth >= MAX_SWEEP_HALVINGS || pieces >= MAX_CIRCLE_PIECES {
+            return Ok(None);
+        }
+        let (lower, upper) = halved(&net, (d, 0), true);
+        work.push((upper, depth + 1));
+        work.push((lower, depth + 1));
+    }
+    Ok(Some(sweep))
+}
+
+/// The angle about the frame's z from the first to the last of the homogeneous span `net`
+/// (in the frame), when every control, past its error, lies in the open half plane about
+/// the bisector of its ends and every weight is positive: then the span turns less than a
+/// half turn and the angle is the principal one.
+fn span_angle(net: &[Hb]) -> Option<f64> {
+    let end = |(h, _): &Hb| (h[0] / h[3], h[1] / h[3]);
+    let (s, e) = (end(net.first()?), end(net.last()?));
+    let (ls, le) = (fmath::hypot(s.0, s.1), fmath::hypot(e.0, e.1));
+    if !(ls > 0.0 && le > 0.0 && ls.is_finite() && le.is_finite()) {
+        return None;
+    }
+    let m = (s.0 / ls + e.0 / le, s.1 / ls + e.1 / le);
+    let inside = net.iter().all(|(h, err)| {
+        let along = h[0] * m.0 + h[1] * m.1;
+        let slack = m.0.abs() * err[0] + m.1.abs() * err[1] + 8.0 * EPS * (h[0].abs() + h[1].abs());
+        h[3] - err[3] > 0.0 && along > slack
+    });
+    inside.then(|| fmath::atan2(s.0 * e.1 - s.1 * e.0, s.0 * e.0 + s.1 * e.1))
 }
 
 /// Which way a curve turns about an axis ([`turn_about_axis`]).
