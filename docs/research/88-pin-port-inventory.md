@@ -36434,3 +36434,22 @@ Ruling 12-05 ("skinned_sheet start under leaves"). The pin's `loft_sheet_leaving
 **Ledger.** No pin function: a reach shared by two scx readers. The pin reads the piece against its own merged tolerances.
 
 sampled: none. solidcore bugs: none.
+
+
+## PF fixes 13 slice 1 as built (12-05)
+
+Branch `area-pf13-1`. PF1181 and PF710.
+
+**PF1181.** `imprint_curves` refused a plane face whose boundary has a free-form (NURBS) edge reading as a cubic: the plane route's meets are certified line and conic atoms, and a cubic has none (`PlanarEdge`). The pin has one route for every face: `split_face_by_curves` merges the curves through `merge_curves_on_surface`, which classifies each curve against the face in its uv, plane or not. scx's uv route (PF105) is that route. So a plane face now reads its boundary once with `Reads::WithCubics`. If a segment is general (a cubic), the face goes to the uv route. The choice is made up front from the boundary read: no refusal is caught and retried. A face of lines and arcs reads the same as before and stays on the plane route. The uv route needs ends on each curve, so a whole line is bounded first to the face's uv box widened by its own size (`clipped_lines`). The stretches outside the face are dropped there, as the plane route drops them. `planar::face_region` and `Reads::LinesAndCircles` had no other user and are removed.
+
+Tests, scx-make `planar_free_form_edges.rs`, on the 10 mm square whose top is the cubic from (10, 10) to (0, 10) through (7, 13) and (3, 13), on its top cap:
+- `a_line_across_a_cubic_boundary_halves_the_cap`: x = 5 gives two regions of (100 + 15.3)/2 by symmetry.
+- `a_line_crossing_the_cubic_twice_cuts_off_its_cap`: y = 11 meets the cubic where 9t(1 - t) = 1. It cuts off the bulge above that line, 6.4183433, by the closed-form antiderivative.
+- `crossing_cuts_over_a_cubic_boundary_cut_the_cap_in_four`: a bounded segment and a whole line give four regions: two of 25 and two of 25 + 7.65, summing to 115.3.
+Every area is the result face's exact region area, to 1e-9.
+
+**PF710.** The pin refuses this case too, so no code changes. A local pin probe (kernel `FilletSession`, 10 mm block, linear law 0 to 2 from the vertex) builds the ball round (2.8243596 removed, as scx's RollingBall does). Under the G^n section (cross section 2, continuity 2 or 3) the pin refuses it: `GnSectionFsg` `SectionDegenerate(BallHasNoRadius)`. A positive law 1 to 2 under G^n is refused too ("a section of order 2 and up is built for a ball of one radius only"). This is the pin's own test `wr685_variable_round_touch_circle::a_variable_blend_curve_round_takes_the_gn_default_thumbweight`. The pin's ops API has no section that pairs a law with G^n. scx's `LawNotPositive` refusal stays (scx-blend `rounds_that_all_run_to_zero_at_a_vertex_meet_there`).
+
+**Ledger.** `p2::merge_curves_on_surface` (ported, `imprint_uv`): its note now names the plane face with a cubic boundary.
+
+**Sampled.** None (the uv route's fitted pcurves are certified within the zone; a line on a plane is exact). **Retries.** None. **Solidcore bugs.** None.
