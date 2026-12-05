@@ -470,7 +470,8 @@ pub enum InsertError {
         vertex: VertexId,
     },
     /// An edge of an end face whose rib was cut past the face, on the face's continued
-    /// surface (row `PT10c`), that does not reach the rib: running the edge on is not built.
+    /// surface (row `PT10c`), that does not reach the rib and is not a corner's side edge
+    /// run on along that surface to the rail's end (`extend_past`).
     PastFace {
         /// The edge.
         edge: EdgeId,
@@ -5081,8 +5082,12 @@ impl Insert<'_> {
                 {
                     continue;
                 }
+                // a side edge on an end face whose rib ran past it runs on along the face's
+                // continued surface to the rail's end, as one past a bounded side edge's end
+                // (blend-corner-ends slice 20: a cubic end face's edge, the pin's
+                // `OnExtendEdge`)
                 match self.reend(x, v, v, budget) {
-                    Err(e @ InsertError::Trim { .. }) => {
+                    Err(e @ (InsertError::Trim { .. } | InsertError::PastFace { .. })) => {
                         extended.push(self.extend_past(x, v, budget)?.ok_or(e)?);
                     }
                     done => done?,
@@ -7624,8 +7629,9 @@ impl Insert<'_> {
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
-        // an edge of a face whose rib lies past it would run on along the face's continued
-        // surface, which is not built: refused by name, before any smaller size is tried
+        // an edge of a face whose rib lies past it runs on along the face's continued
+        // surface where a corner's side edge can ([`Self::extend_past`]); elsewhere refused
+        // by name, before any smaller size is tried
         let trim = match on.iter().find(|f| self.past.contains(f)) {
             Some(&face) => InsertError::PastFace { edge: x, face },
             None => InsertError::Trim { edge: x, vertex: v },

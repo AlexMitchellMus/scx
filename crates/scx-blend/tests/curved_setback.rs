@@ -233,9 +233,13 @@ fn d_prism_setbacks_are_one_and_a_half_radii_with_their_feet() {
 /// An asked setback is held within the edge's room measured along the edge (the pin's
 /// `d_prism_corner_room_is_measured_along_its_edges`): the top arc's room is its arc length
 /// `R (2π - 2 acos(a / R))`, 39.65, not its chord 18.33, so 30 along it is taken and 40 is
-/// refused naming the arc less the room margin (1000 of the edge's tolerances, 0.01 here;
-/// the far ends are no corners and claim nothing); under the least is refused naming the
-/// least.
+/// refused naming the arc less the far corner's claim and the room margin (1000 of the
+/// edge's tolerances, 0.01 here); under the least is refused naming the least. The chord and
+/// the arc mitre at their far end `V' = (4, -√84, 10)`, the upright there sharp, and that
+/// mitre cuts both rounds (the pin's rail reach, #13647): on the top the chord's rail `x = 2`
+/// meets the arc's `ρ = 7` at `(2, -√45)`, so the chord's round is cut `√84 - √45` from `V'`
+/// and the arc's `10 (atan(√45 / 2) - atan(√84 / 4))` along the arc from it. The upright's
+/// far end is no corner and claims nothing.
 #[test]
 fn d_prism_room_is_measured_along_the_edges() {
     let prism = Prism::new(0.0);
@@ -261,9 +265,11 @@ fn d_prism_room_is_measured_along_the_edges() {
     };
     assert_eq!(edge, prism.edges[2]);
     let margin = |largest: f64, length: f64| length - largest;
-    let m = margin(largest.mm(), arc);
+    let sqrt45 = 45.0_f64.sqrt();
+    let arc_cut = 10.0 * (fmath::atan2(sqrt45, 2.0) - fmath::atan2(SQRT84, 4.0));
+    let m = margin(largest.mm(), arc - arc_cut);
     assert!(m > 0.0 && m <= 0.011, "{}", largest.mm());
-    for (i, length) in [(0, 2.0 * SQRT84), (1, 10.0)] {
+    for (i, length) in [(0, 2.0 * SQRT84 - (SQRT84 - sqrt45)), (1, 10.0)] {
         let Err(SetbackError::TooLong { largest, .. }) = at(&[(i, length + 0.1)]) else {
             panic!("past edge {i}'s length taken")
         };

@@ -27,7 +27,7 @@ use scx_blend::{
     blend, classify, plan,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -957,5 +957,137 @@ fn a_rail_leaving_partway_onto_a_round_is_too_large() {
             panic!("r {r}: {refused:?}");
         };
         assert!((fits - named).abs() <= 1e-8, "r {r}: {fits}");
+    }
+}
+
+/// The bar `x` from -60 to a cubic end in `y` 0..10, `z` 0..8, under a wall `z` 8..16: the
+/// cubic from `(40 - dx, 0)` to `(40, 10)`, its inner control points a third and two thirds
+/// along the chord and `bow` off it to the chord's right.
+fn cubic_end_bar(dx: f64, bow: f64) -> Brep {
+    let wall = [
+        q(-100.0, 0.0),
+        q(100.0, 0.0),
+        q(100.0, 20.0),
+        q(-100.0, 20.0),
+    ];
+    let wall = extrude(
+        (0..4)
+            .map(|i| Segment::line(wall[i], wall[(i + 1) % 4]))
+            .collect(),
+        8.0,
+        16.0,
+    );
+    let [a, b, c, d] = cubic_end(dx, bow);
+    let segs = vec![
+        Segment::line(q(-60.0, 0.0), q(a.0, a.1)),
+        Segment::cubic(q(a.0, a.1), q(b.0, b.1), q(c.0, c.1), q(d.0, d.1)),
+        Segment::line(q(d.0, d.1), q(-60.0, 10.0)),
+        Segment::line(q(-60.0, 10.0), q(-60.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(8.0));
+    let bar = scx_make::extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    unite(&wall, &bar)
+}
+
+/// [`cubic_end_bar`]'s cubic's control points.
+fn cubic_end(dx: f64, bow: f64) -> [(f64, f64); 4] {
+    let (a, d) = ((40.0 - dx, 0.0), (40.0, 10.0));
+    let (tx, ty) = (d.0 - a.0, d.1 - a.1);
+    let len = fmath::hypot(tx, ty);
+    let (nx, ny) = (ty / len * bow, -tx / len * bow);
+    let b = (a.0 + tx / 3.0 + nx, a.1 + ty / 3.0 + ny);
+    let c = (a.0 + 2.0 * tx / 3.0 + nx, a.1 + 2.0 * ty / 3.0 + ny);
+    [a, b, c, d]
+}
+
+/// The volume the round of radius 2 on the bar's back top edge adds where its end runs past
+/// the cubic end face's edge at `(40, 10)` onto the face's continuation, the cubic carried
+/// on as its own polynomial: the section `h(y) = 2 - sqrt(4 - (y - 12)^2)` over `y` 10..12
+/// times the length to the continued cubic's `x` at `y`, by Simpson's rule in the section's
+/// angle (`y = 12 - 2 cos φ`), each `x` by bisection of the cubic's `y` past its end.
+fn cubic_end_truth(dx: f64, bow: f64) -> f64 {
+    let pts = cubic_end(dx, bow);
+    let at = |t: f64, k: usize| {
+        let s = 1.0 - t;
+        let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+        let c = |i: usize| if k == 0 { pts[i].0 } else { pts[i].1 };
+        w[0] * c(0) + w[1] * c(1) + w[2] * c(2) + w[3] * c(3)
+    };
+    let x_at = |y: f64| {
+        let (mut lo, mut hi) = (1.0, 2.5);
+        for _ in 0..100 {
+            let m = 0.5 * (lo + hi);
+            if (at(m, 1) - y > 0.0) == (at(hi, 1) - y > 0.0) {
+                hi = m;
+            } else {
+                lo = m;
+            }
+        }
+        at(0.5 * (lo + hi), 0)
+    };
+    let f = |phi: f64| {
+        let u = 2.0 - 2.0 * fmath::cos(phi);
+        let h = 2.0 - 2.0 * fmath::sin(phi);
+        (x_at(10.0 + u) + 60.0) * h * 2.0 * fmath::sin(phi)
+    };
+    let n = 2000;
+    let step = 0.5 * PI / f64::from(n);
+    let mut sum = f(0.0) + f(0.5 * PI);
+    for i in 1..n {
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(step * f64::from(i));
+    }
+    sum * step / 3.0
+}
+
+/// A round whose rail runs past a NURBS end face's edge onto the face's continuation (the
+/// pin's `calc_end_cap_edges` and `calc_end_edge_geom` past a cubic end): the rail's end, the
+/// rib and the end face's edge run on are all on the one continuation, the cubic carried on
+/// as its own polynomial (`scx_surface::extend`), and the volume added meets
+/// [`cubic_end_truth`]. The pin builds these three too, 2.1e-3, 2.1e-3 and 5.6e-4 off this
+/// truth (85.590985289, 86.090483994, 85.917265051): its rail ends lie further round
+/// (`x` 38.4898 at `bow` 2 where the cubic carried on reaches `y` 12 at 38.56), on no
+/// continuation of the cubic as written. Where the cubic bows the other way to the chord's
+/// slant, the rail does not reach the continuation, refused as the pin refuses
+/// (`TooLarge`, `EndPassesOverEndFace` and a corner vertex failure).
+#[test]
+fn a_rail_past_a_cubic_end_face_s_edge_ends_on_its_continuation() {
+    for (dx, bow) in [(0.0, 2.0), (0.0, -2.0), (10.0, 3.0)] {
+        let body = cubic_end_bar(dx, bow);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, p(-10.0, 10.0, 8.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let done = twice(&body, &[ask]);
+        let added = vol(&done) - vol(&body);
+        let truth = cubic_end_truth(dx, bow);
+        assert!(
+            (added - truth).abs() <= 1e-7 * truth,
+            "dx {dx} bow {bow}: {added} vs {truth}"
+        );
+    }
+    for (dx, bow) in [(-10.0, 3.0), (10.0, -3.0)] {
+        let body = cubic_end_bar(dx, bow);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, p(-10.0, 10.0, 8.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let got = run(&body, &[ask]);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Geom {
+                    cause: GeomError::RunOut { .. },
+                    ..
+                })
+            ),
+            "dx {dx} bow {bow}: {:?}",
+            got.err()
+        );
     }
 }

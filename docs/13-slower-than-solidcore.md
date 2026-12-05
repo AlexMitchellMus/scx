@@ -1281,3 +1281,7 @@ Follow-up: a PF row (asked of the coordinator).
   pinch, or the slit alone closed by `torus_slit`, the search does not settle within the tests' budget (both tests
   stay ignored).
 - Tried: nothing in the seam pass; the cost is in `scx_surface::gap`, outside this area.
+- **Fixed (PF1152, STEP assembly port slice 10, 12-05).** The torus's distance is also taken through the
+  curve's coordinates in a plane through the axis, smooth where a meridian meets it (research 88, "STEP assembly
+  port slice 10 as built"). On one host: meridian and parallel 1621G -> 1.27G, void in a cube 407G -> 0.20G, the
+  spike 646G -> 0.39G; all now below the pin. The two ignored tests build.

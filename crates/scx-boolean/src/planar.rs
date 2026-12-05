@@ -38,13 +38,14 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean, edge_segment};
+use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean_chorded, edge_segment};
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::{BooleanOp, NoItems};
@@ -59,11 +60,18 @@ mod tests;
 /// none), front along that face's normal, each with exact pcurves.
 ///
 /// Both operands are read as sets of regions: every face must be a plane within the
-/// resolution of the reference plane, bounded by lines and circular arcs (a free-form edge
-/// read exactly as one counts), and a face's loops must form a [`Region`] there. Faces of one operand may share edges (their union
-/// is then what the operand covers). An empty answer (an intersection of sheets that do not
+/// resolution of the reference plane, bounded by lines, circular arcs and free-form edges
+/// read exactly as one of those or as one cubic span ([`edge_segment`]), and a face's loops
+/// must form a [`Region`] there. Faces of one operand may share edges (their union is then
+/// what the operand covers). An empty answer (an intersection of sheets that do not
 /// overlap, say) is a body with no faces. Lineage names, for each result face, the faces of
 /// each operand that lie on its boundary's left.
+///
+/// A cubic is cut as chords and put back exact ([`boolean_chorded`], the pin's "sample, cut,
+/// restore exact"); each stretch of it in the answer is an edge on the operand's own curve
+/// over that stretch, and every edge of a face whose region came through chords is
+/// recorded [`Basis::Sampled`] owing [`Owed::ChordArrangement`](scx_num::cert::Owed). An
+/// answer from lines and arcs alone is exact.
 ///
 /// # Errors
 ///
@@ -72,7 +80,8 @@ mod tests;
 /// - [`BooleanRefusal::NotCoplanarSheet`] for a face that is not a plane in the reference
 ///   plane, and [`BooleanRefusal::BadProfile`] for a face whose loops are no region there.
 /// - [`BooleanUnsupported::PlanarEdge`] for an edge that is not a line or a circle, or a
-///   free-form edge not read exactly as a line or an arc of one.
+///   free-form edge not read exactly as a line, an arc or one cubic span (an ellipse arc
+///   too: the sheet builds no ellipse edge).
 /// - [`BooleanUnsupported::PlanarUndecided`] where the certified crossings or a point test
 ///   cannot settle a meet within the resolution, or where the result's loops are no region
 ///   (a hole touching its outer loop at a point).
@@ -99,7 +108,8 @@ pub fn planar(
         b: read(b, Side::B, &frame, res)?,
     };
     let regions = overlay(&sides, op, res, &mut budget, cx.stop)?;
-    let (body, changes) = sheet(&regions, &sides, &frame, *cx.doc)?;
+    let cubics = operand_cubics(&sides, &Pair { a, b }, &frame);
+    let (body, changes) = sheet(&regions, &sides, &cubics, &frame, *cx.doc)?;
     Ok(Done::new(body, changes, Report::empty(budget.used())))
 }
 
@@ -141,7 +151,7 @@ fn read(
 ) -> Result<Vec<Piece>, BooleanError> {
     let mut out = Vec::new();
     for face in body.faces() {
-        let (region, edges) = face_region_edges(face, side, frame, res, Reads::LinesAndCircles)?;
+        let (region, edges) = face_region_edges(face, side, frame, res, Reads::WithCubics)?;
         out.push(Piece {
             face: face.id(),
             region,
@@ -224,8 +234,11 @@ pub(crate) fn face_region(
 /// The edge curves [`face_region_reading`] takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reads {
-    /// Lines and circles: what the planar Boolean and the imprint cut.
+    /// Lines and circles: what the imprint cuts.
     LinesAndCircles,
+    /// Lines, circles and the cubics a free-form edge reads as: what the planar Boolean
+    /// cuts (a cubic by its chords, put back exact; its result edge the operand's curve).
+    WithCubics,
     /// Lines, circles and ellipses: a section's regions (an ellipse arc is a region's
     /// [`Segment::Ellipse`], a whole ellipse two of them).
     WithEllipses,
@@ -357,13 +370,16 @@ fn face_region_edges(
                 // A free-form edge read as the one segment it is, proved (the pin's
                 // `prism::read::read_pieces`): read along the edge's curve, then turned the
                 // way the use runs. One it cannot read exactly stays refused, and so does a
-                // cubic where only lines and circles are cut (the planar Boolean and the
-                // imprint build their edges back from those alone).
+                // cubic where only lines and circles are cut (the imprint's meets).
                 Curve::Nurbs(_) => {
                     let forward = u.sense() == Sense::Forward;
                     let ends = if forward { [s, e] } else { [e, s] };
                     let seg = edge_segment(curve, *interval, frame, ends, zone)
-                        .filter(|g| reads == Reads::WithEllipses || !g.is_general())
+                        .filter(|g| match reads {
+                            Reads::WithEllipses => true,
+                            Reads::WithCubics => !matches!(g, Segment::Ellipse { .. }),
+                            Reads::LinesAndCircles => !g.is_general(),
+                        })
                         .ok_or_else(|| unsupported(edge.id()))?;
                     segs.push((edge.id(), if forward { seg } else { seg.reversed() }));
                 }
@@ -409,6 +425,8 @@ impl<T> Pair<T> {
 struct Built {
     region: Region,
     faces: Pair<Vec<usize>>,
+    /// `Some` where a cubic was cut as chords and put back exact ([`boolean_chorded`]).
+    basis: Option<Basis>,
 }
 
 /// The regions of `op` over the operands' faces.
@@ -424,7 +442,7 @@ fn overlay(
         BooleanOp::Subtract => RegionOp::Subtract,
         BooleanOp::Intersect => RegionOp::Intersect,
     };
-    let pieces = boolean(
+    let pieces = boolean_chorded(
         &regions(&sides.a),
         &regions(&sides.b),
         op,
@@ -440,6 +458,7 @@ fn overlay(
             Built {
                 region: p.region,
                 faces: Pair { a, b },
+                basis: p.basis,
             }
         })
         .collect())
@@ -463,6 +482,7 @@ pub(crate) fn of_region(e: RegionBooleanError) -> BooleanError {
 fn sheet(
     built: &[Built],
     sides: &Pair<Vec<Piece>>,
+    cubics: &[OperandCubic],
     frame: &Frame,
     doc: Document,
 ) -> Result<(Brep, Changes), BooleanError> {
@@ -477,7 +497,19 @@ fn sheet(
         for l in loops {
             let mut uses = Vec::new();
             for s in l.segments() {
-                let (e, sense) = edge(&mut draft, &mut vertices, frame, s).ok_or_else(defect)?;
+                let (e, sense) = match *s {
+                    Segment::Cubic { .. } => {
+                        cubic_edge(&mut draft, &mut vertices, frame, s, cubics, zone)
+                    }
+                    _ => edge(&mut draft, &mut vertices, frame, s),
+                }
+                .ok_or_else(defect)?;
+                // the chords decided the crossings: every edge of the face owes that proof
+                if let Some(basis) = b.basis
+                    && let Some(g) = draft.edge_mut(e)
+                {
+                    g.accuracy = Some(crate::imprint::owing(basis, g.accuracy.as_deref()));
+                }
                 for from in sources(s, sides, zone) {
                     draft.derive(e, from).map_err(|_| defect())?;
                 }
@@ -512,6 +544,132 @@ fn sheet(
         .map_err(|_| BooleanError::Defect(crate::error::BooleanDefect::Build))
 }
 
+/// An operand's free-form edge read as a cubic: its curve, its interval, and the cubic's
+/// control points running the way the curve does (the Bernstein parameter `t` at the curve's
+/// `lo + t (hi - lo)`, as [`edge_segment`] reads a polynomial span).
+struct OperandCubic {
+    curve: Curve,
+    interval: Extent1d,
+    controls: [Point2; 4],
+}
+
+/// Every operand edge the planar reading took as a cubic.
+fn operand_cubics(
+    sides: &Pair<Vec<Piece>>,
+    bodies: &Pair<&Brep>,
+    frame: &Frame,
+) -> Vec<OperandCubic> {
+    let mut out = Vec::new();
+    for side in Side::BOTH {
+        for piece in sides.get(side) {
+            for &(e, seg) in &piece.edges {
+                let Segment::Cubic { .. } = seg else { continue };
+                let Some(edge) = bodies.get(side).edge(e) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                let first = local(frame, curve.point(interval.min())).0;
+                let along = if dist(first, seg.start()) <= dist(first, seg.end()) {
+                    seg
+                } else {
+                    seg.reversed()
+                };
+                if let Segment::Cubic { start, c1, c2, end } = along {
+                    out.push(OperandCubic {
+                        curve: curve.clone(),
+                        interval: *interval,
+                        controls: [start, c1, c2, end],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The point of the Bézier `p` at `t`, and its first and second derivatives.
+fn bezier(p: &[Point2; 4], t: f64) -> (Point2, Point2, Point2) {
+    let u = 1.0 - t;
+    let [p0, p1, p2, p3] = *p;
+    let comb = |w: [f64; 4]| {
+        Point2::new(
+            w[0] * p0.x + w[1] * p1.x + w[2] * p2.x + w[3] * p3.x,
+            w[0] * p0.y + w[1] * p1.y + w[2] * p2.y + w[3] * p3.y,
+        )
+    };
+    (
+        comb([u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]),
+        comb([
+            -3.0 * u * u,
+            3.0 * u * (u - 2.0 * t),
+            3.0 * t * (2.0 * u - t),
+            3.0 * t * t,
+        ]),
+        comb([6.0 * u, 6.0 * (t - 2.0 * u), 6.0 * (u - 2.0 * t), 6.0 * t]),
+    )
+}
+
+/// The Bernstein parameter of the Bézier `p` nearest `q`, when the curve passes within
+/// `zone` of `q`: the nearest of 33 even samples polished by Newton on `(B - q) . B'`.
+fn bezier_param(p: &[Point2; 4], q: Point2, zone: f64) -> Option<f64> {
+    let samples = 32_u32;
+    let mut t = (0..=samples)
+        .map(|k| f64::from(k) / f64::from(samples))
+        .min_by(|&a, &b| dist(bezier(p, a).0, q).total_cmp(&dist(bezier(p, b).0, q)))?;
+    for _ in 0..16 {
+        let (b, d1, d2) = bezier(p, t);
+        let (rx, ry) = (b.x - q.x, b.y - q.y);
+        let f = rx * d1.x + ry * d1.y;
+        let df = d1.x * d1.x + d1.y * d1.y + rx * d2.x + ry * d2.y;
+        if !(df.is_finite() && df > 0.0) {
+            break;
+        }
+        t = (t - f / df).clamp(0.0, 1.0);
+    }
+    (dist(bezier(p, t).0, q) <= zone).then_some(t)
+}
+
+/// The edge of the cubic result segment `s`: the operand curve it is a piece of (its start,
+/// its middle and its end within `zone` of that curve's cubic), over the stretch between
+/// them, so the result carries the operand's own exact curve rather than a rebuilt one.
+fn cubic_edge(
+    draft: &mut Draft,
+    vertices: &mut BTreeMap<(u64, u64), VertexId>,
+    frame: &Frame,
+    s: &Segment,
+    cubics: &[OperandCubic],
+    zone: f64,
+) -> Option<(EdgeId, Sense)> {
+    let Segment::Cubic { start, c1, c2, end } = *s else {
+        return None;
+    };
+    let mid = bezier(&[start, c1, c2, end], 0.5).0;
+    let (c, ts, te) = cubics.iter().find_map(|c| {
+        let ts = bezier_param(&c.controls, start, zone)?;
+        let te = bezier_param(&c.controls, end, zone)?;
+        bezier_param(&c.controls, mid, zone)?;
+        (ts != te).then_some((c, ts, te))
+    })?;
+    let (lo, hi) = (c.interval.min(), c.interval.max());
+    let at = |t: f64| lo + t * (hi - lo);
+    let (vs, ve) = (
+        vertex(draft, vertices, frame, start)?,
+        vertex(draft, vertices, frame, end)?,
+    );
+    let (interval, ends, sense) = if ts < te {
+        (Extent1d::new(at(ts), at(te))?, [vs, ve], Sense::Forward)
+    } else {
+        (Extent1d::new(at(te), at(ts))?, [ve, vs], Sense::Reversed)
+    };
+    let shape = EdgeShape::Curve {
+        curve: c.curve.clone(),
+        interval,
+    };
+    Some((draft.add_edge(EdgeGeom::new(shape, ends)).ok()?, sense))
+}
+
 /// The operands' edges a result segment `s` lies along over more than the zone: each
 /// stretch of a result's boundary is a stretch of the operands' boundaries, cut where they
 /// meet and joined where nothing else does, so its edge is a piece of each edge it runs
@@ -533,8 +691,26 @@ fn sources(s: &Segment, sides: &Pair<Vec<Piece>>, zone: f64) -> Vec<Origin> {
 }
 
 /// Whether segments `s` and `t` lie on one line or one circle (within `zone`) and share a
-/// stretch longer than `zone`.
+/// stretch longer than `zone`; for two cubics, whether `s` is a piece of `t` (its ends and
+/// middle within `zone` of `t`, its ends more than `zone` apart).
 fn along(s: &Segment, t: &Segment, zone: f64) -> bool {
+    if let (Segment::Cubic { start, c1, c2, end }, Segment::Cubic { .. }) = (*s, *t) {
+        let Segment::Cubic {
+            start: a,
+            c1: b,
+            c2: c,
+            end: d,
+        } = *t
+        else {
+            return false;
+        };
+        let t = [a, b, c, d];
+        let mid = bezier(&[start, c1, c2, end], 0.5).0;
+        return dist(start, end) > zone
+            && [start, mid, end]
+                .into_iter()
+                .all(|q| bezier_param(&t, q, zone).is_some());
+    }
     match (line_of(s), line_of(t)) {
         (Some([p, q]), Some([a, b])) => {
             let len = dist(a, b);
