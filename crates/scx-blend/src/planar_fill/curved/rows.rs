@@ -40,7 +40,7 @@ fn component(row: &[[f64; 4]], c: usize) -> Result<Bernstein2, FillError> {
 }
 
 /// A homogeneous Bezier row at `t` (the pin's `row_middle` at `t = 1/2`).
-fn hom_at(row: &[[f64; 4]], t: f64) -> Result<[f64; 4], FillError> {
+pub(super) fn hom_at(row: &[[f64; 4]], t: f64) -> Result<[f64; 4], FillError> {
     let mut h = [0.0; 4];
     for (c, hc) in h.iter_mut().enumerate() {
         *hc = component(row, c)?.eval(0.0, t);

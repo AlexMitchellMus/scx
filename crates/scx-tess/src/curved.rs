@@ -779,6 +779,89 @@ impl Points {
         self.order = (0..).take(self.uv.len()).collect();
     }
 
+    /// Moves every loop but the outer one (the loop of largest area in `uv`) by whole periods,
+    /// along each closed direction, to the copy whose middle is nearest the outer loop's (the
+    /// pin's `holes_beside_outer`). Each trim's pcurve may lie in any copy of the surface's
+    /// period: a Boolean can write a hole's a period past the outer loop's, outside it in `uv`,
+    /// where the triangulation would fill the hole and leave the face round it open. A face
+    /// that does not wind lies within one period, so the nearest copy is the one inside it.
+    /// Called once the loops are gathered, before [`Points::weld`].
+    fn holes_beside_outer(&mut self, periods: [Option<f64>; 2]) {
+        if self.rings.len() < 2 {
+            return;
+        }
+        // Each loop's points: a run of them, as gathered (before any weld).
+        let spans: Vec<(usize, usize)> = self
+            .rings
+            .iter()
+            .map(|&(from, to)| {
+                let lo = self.order.get(from).map_or(0, |&i| i as usize);
+                let hi = to
+                    .checked_sub(1)
+                    .and_then(|l| self.order.get(l))
+                    .map_or(lo, |&i| i as usize + 1);
+                (lo, hi.max(lo))
+            })
+            .collect();
+        let uv = &self.uv;
+        let ring = |&(lo, hi): &(usize, usize)| uv.get(lo..hi).unwrap_or_default();
+        let area = |q: &[Point2]| {
+            let n = q.len();
+            (0..n)
+                .filter_map(|k| {
+                    let (a, b) = (q.get(k)?, q.get((k + 1) % n)?);
+                    Some(a.x * b.y - b.x * a.y)
+                })
+                .sum::<f64>()
+                .abs()
+        };
+        let middle = |q: &[Point2], d: usize| {
+            let (lo, hi) = q
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                    let x = if d == 0 { p.x } else { p.y };
+                    (a.min(x), b.max(x))
+                });
+            0.5 * (lo + hi)
+        };
+        let Some(outer) = spans
+            .iter()
+            .map(|r| area(ring(r)))
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+        else {
+            return;
+        };
+        let mut shifts: Vec<(usize, usize, f64)> = Vec::new();
+        for (d, per) in periods.into_iter().enumerate() {
+            let Some(per) = per.filter(|p| p.is_finite() && *p > 0.0) else {
+                continue;
+            };
+            let Some(centre) = spans.get(outer).map(|r| middle(ring(r), d)) else {
+                continue;
+            };
+            for (i, r) in spans.iter().enumerate() {
+                let k = ((middle(ring(r), d) - centre) / per).round();
+                if i != outer && k.is_finite() && k != 0.0 {
+                    shifts.push((i, d, k * per));
+                }
+            }
+        }
+        for (i, d, by) in shifts {
+            let Some(&(lo, hi)) = spans.get(i) else {
+                continue;
+            };
+            for q in self.uv.get_mut(lo..hi).unwrap_or_default() {
+                if d == 0 {
+                    q.x -= by;
+                } else {
+                    q.y -= by;
+                }
+            }
+        }
+    }
+
     /// Makes each boundary point repeated at another place of the loops (the same mesh index at
     /// the same `uv`: two loops touching at a vertex they share, or a slit a loop runs out along
     /// and back) one point, which the segments and loops name in each place: the triangulation
@@ -1107,6 +1190,9 @@ pub(crate) fn gather(
             }
         }
     }
+
+    let domain = face.surface().domain();
+    s.holes_beside_outer([domain.u.period(), domain.v.period()]);
 
     // A pole's vertex is a pole wherever it is: the end of a seam at it too.
     let poles: Vec<u32> = s
@@ -2339,5 +2425,38 @@ mod tests {
         let before = (s.uv.clone(), s.segments.clone());
         s.weld().unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
+    }
+
+    /// The pin's `holes_beside_outer` (its #433): a hole whose pcurves lie a period past the
+    /// outer loop's (a Boolean wrote a knurled cap's rim holes so) is outside it in `uv`, where
+    /// the triangulation fills the hole and the face round it is left open along the hole's
+    /// edges. Moved by the period to the copy nearest the outer loop, it is a hole again.
+    #[test]
+    fn a_hole_a_period_past_the_outer_loop_is_moved_beside_it() {
+        // The outer loop over one period of a cylinder's u, [10, 20] x [0, 4], opened at its
+        // seam; the hole [2, 3] x [1, 3] written a period on, at u in [22, 23].
+        let outer = vec![[10.0, 0.0], [20.0, 0.0], [20.0, 4.0], [10.0, 4.0]];
+        let hole = vec![[22.0, 1.0], [22.0, 3.0], [23.0, 3.0], [23.0, 1.0]];
+        let area = |s: &Points| {
+            let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+            closed(s, &tris)
+        };
+        let s = gathered(&[outer.clone(), hole.clone()]);
+        let (_, filled) = area(&s);
+        assert!((filled - 42.0).abs() < 1e-12, "the hole filled: {filled}");
+        let mut s = gathered(&[outer, hole]);
+        s.holes_beside_outer([Some(10.0), None]);
+        assert_eq!(s.uv[4], Point2::new(12.0, 1.0));
+        let (ok, holed) = area(&s);
+        assert!(ok);
+        assert!((holed - 38.0).abs() < 1e-12, "area {holed}");
+        // A face within one period is left as it is, whichever loop is listed first.
+        let mut s = gathered(&[
+            vec![[2.0, 1.0], [2.0, 3.0], [3.0, 3.0], [3.0, 1.0]],
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]],
+        ]);
+        let before = s.uv.clone();
+        s.holes_beside_outer([Some(10.0), None]);
+        assert_eq!(s.uv, before);
     }
 }

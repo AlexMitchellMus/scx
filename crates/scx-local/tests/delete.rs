@@ -756,6 +756,71 @@ fn a_cavity_the_bevel_s_closure_touches_or_crosses_is_refused_by_name() {
     }
 }
 
+/// `b` with face `f`, its edges and their vertices (a shell of its own: a cavity) moved by `map`.
+fn moved_face(b: &Brep, f: FaceId, map: &scx_num::math::Affine) -> Brep {
+    use scx_brep::EdgeShape;
+    let mut d = b.edit();
+    let mut edges = BTreeSet::new();
+    for l in &d.face(f).unwrap().record().loops {
+        edges.extend(l.uses.iter().map(|u| u.edge));
+    }
+    let mut vertices = BTreeSet::new();
+    for &e in &edges {
+        vertices.extend(d.edge(e).unwrap().ends());
+        if let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(e).unwrap().shape {
+            let (moved, shift) = curve.transformed(map).unwrap();
+            assert_eq!(shift, scx_curve::ParamShift::NONE);
+            *curve = moved;
+        }
+    }
+    for v in vertices {
+        let p = d.vertex(v).unwrap().point();
+        d.vertex_mut(v).unwrap().point = map.apply(p);
+    }
+    let rec = d.face_mut(f).unwrap();
+    let (moved, uv) = rec.surface.transformed(map).unwrap();
+    assert_eq!(uv, scx_surface::UvMap::IDENTITY);
+    rec.surface = moved;
+    d.finish(&doc()).map_err(|u| u.cause).unwrap().0
+}
+
+#[test]
+fn a_cavity_touching_the_bevel_s_closure_is_a_finding_of_the_full_check() {
+    use core::f64::consts::PI;
+    use scx_check::{Finding, Scope};
+    // PF1120: the body PF1113's refusal keeps the delete from building, made directly. The
+    // bevel deleted with the cavity (radius 0.1, poles along y) about (3.4, 0, -0.3), well
+    // below the new top z = 0; then the cavity raised by 0.2, so it touches the top at
+    // (3.4, 0, 0), inside both faces and at no vertex. The full check finds the two shells
+    // touching there; raised by 0.19 they are 0.01 apart, and clean.
+    let at = [3.4, 0.0, -0.3];
+    let (b, cone) = common::beveled_ball_on_plate(Some((at, 0.1, Vec3::new(0.0, 1.0, 0.0))));
+    let done = healed(&b, &[cone], (464.0 - 4.0 * 0.001) * PI / 3.0);
+    let cavity = cavity_face(&done.body, at);
+    let tops = faces_in(&done.body, ext([-9.0, -9.0, -1e-3], [9.0, 9.0, 1e-3]));
+    assert_eq!(tops.len(), 1);
+    let top = tops[0];
+    for (lift, touches) in [(0.2, true), (0.19, false)] {
+        let up = scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, lift));
+        let body = moved_face(&done.body, cavity, &up);
+        let full = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        let import = with_cx(|cx| scx_check::check(&body, cx, Scope::Import)).unwrap();
+        assert_eq!(import.class, Class::Solid);
+        if touches {
+            let [Finding::ShellsTouch { a, b, witness, .. }] = full.list.as_slice() else {
+                panic!("{:?} {:?}", full.list, full.undecided);
+            };
+            assert_eq!((*a, *b), (top.min(cavity), top.max(cavity)));
+            assert!(
+                (*witness - Point3::new(3.4, 0.0, 0.0)).length() < 1e-4,
+                "{witness:?}"
+            );
+        } else {
+            assert!(full.is_clean(), "{:?} {:?}", full.list, full.undecided);
+        }
+    }
+}
+
 /// Pin #23071 (T-2531): a plate 40 x 20 x 4 with its corner at (0, 20) rounded r5 (centre
 /// (5, 15)), less a pocket x 1..30, y 1..19, 1 deep from the top, its corners rounded r2.
 fn plate_with_a_pocket() -> Brep {

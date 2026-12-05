@@ -121,13 +121,23 @@ pub(crate) struct CurvedCorner {
     pub faces: Vec<(FaceId, FaceShape)>,
     /// The vertex.
     at: Point3,
-    /// `1` at a convex corner, `-1` at a concave one.
-    s: f64,
     /// Each face's surface about the vertex, its normal out of the material.
     forms: Vec<(FaceId, Quadric)>,
 }
 
 impl CurvedCorner {
+    /// The surface of `face` in world coordinates, its normal out of the material, and that
+    /// normal at the vertex; `None` where it is not one of the corner's faces.
+    pub(crate) fn world_form(&self, face: FaceId) -> Option<(Quadric, Vec3)> {
+        let q = self
+            .forms
+            .iter()
+            .find_map(|&(f, q)| (f == face).then_some(q))?;
+        let normal = q.normal(Vec3::new(0.0, 0.0, 0.0))?;
+        let at = self.at - Point3::ORIGIN;
+        Some((q.moved(at), normal))
+    }
+
     /// The shape of `face`, where it is one of the corner's.
     pub(crate) fn shape(&self, face: FaceId) -> Option<FaceShape> {
         self.faces
@@ -144,7 +154,7 @@ struct Side {
 }
 
 /// The signed distance of `x` (about the vertex) from `q` along its normal (module docs).
-fn distance(q: &Quadric, x: Vec3) -> f64 {
+pub(crate) fn distance(q: &Quadric, x: Vec3) -> f64 {
     match *q {
         Quadric::Plane { o, n } => (x - o).dot(n),
         Quadric::Round { o, z, r, k, sign } => {
@@ -685,7 +695,6 @@ pub(crate) fn curved_setbacks(
         ends,
         faces,
         at: ring.at,
-        s: ring.s,
         forms,
     }))
 }
