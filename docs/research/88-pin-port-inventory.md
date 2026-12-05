@@ -25444,3 +25444,49 @@ A feature with no reach grows without bound, where the pin's automatic distance 
 **Tests.** `scx-local` `defeature`: the square groove with a reach of a quarter is refused `InsufficientReach`; with a reach of two it comes off to the shaft. The replay case `an_extension_by_nothing_is_refused_as_the_extension_s` now runs a reach of nothing and reads `Unsupported:Delete:Reach`. Removed: none.
 
 **Sampled.** None. **Solidcore bugs.** None.
+
+## blend-removal port slice 8 as built (2026-12-05): a planar cap of its own (PT1700)
+
+The pin's `planar_cap_rebuild` makes a plane face on each gap cycle (`CreatePlanarFaceWith3DCurves`) and merges it in. Before this slice, scx built a cap only where the cycle was a whole loop of a plane neighbour; any other planar cycle was `DeleteUnsupported::PlanarCap` (coordinator ruling 12-05: port it). Now:
+- Each cycle is still shown planar by `plane_of`, else `LoopNotPlanar`.
+- A cycle that is a whole loop of a plane neighbour is that loop dropped. The pin leaves a cap face beside the neighbour, one plane in two faces.
+- Any other cycle gets a new plane face on its gap edges. The edges stay, protected from the heal. Each is used the way the deleted face used it, read the way out, and the face takes that face's shells with the way out in front. The plane's normal is turned over where the loop, once its pcurves are written, bounds a hole about it (`is_bounded_region`); an undecided sign is `LoopSense`.
+- No neighbour moves, so the closures' certificates do not speak for a cap. A face outside the gap whose box meets a capped piece's is `MeetsOtherFaces`.
+- `DeleteUnsupported::PlanarCap` is left for a cycle with no control hull (a weight not positive) or an overflow.
+
+**Mapping.**
+- `planar_cap_rebuild`: ported (`delete::capped`).
+- `planar_face`: ported (the cap face in `delete::apply`).
+
+**Tests.** `scx-local` `defeature`:
+- A chamfer capped by planes is a new face on its own plane; the body is as it was (980, 7 faces, solid).
+- A shaft's cone and disc tip, capped, leave a new disc on the cylinder's top circle (25π·20, 3 faces, solid).
+- Removed: `a_planar_cap_off_the_neighbours_planes_is_not_made_yet`, on purpose. It proved the old refusal, which this slice replaces, and its chamfer is the first new test.
+
+**Sampled.** None. **Solidcore bugs.** None.
+
+### The separated feature body (same slice)
+
+The pin's executive parts each feature from the base into a B-rep of its own (`partition_feature`), and gives those to its caller (`into_feature_breps`) (coordinator ruling 12-05: port it). `separate(body, feature, cx)` takes one feature off, as `defeature` does, and returns `Separated`:
+- `base`: the deletion's result.
+- `filled`: what the closure filled where the feature was cut in (a hole's bore, a groove's ring). This is the base less the body.
+- `stood`: what the feature stood out with (a boss's). This is the body less the base.
+
+Each is an `scx_boolean::boolean` subtraction. Where the feature was only cut in, or only stood out, the other is empty. The pin closes its feature B-rep with a patch of its own (`feature_rb_type`); scx's Boolean closes the difference.
+
+A Boolean that does not finish is the new `LocalError::Boolean(BooleanError)`, its typed cause as it is, with `LocalError::kind` taken from that cause. A cancelled Boolean is `LocalError::Stopped`.
+
+**Mapping.**
+- `into_feature_breps` and `partition_feature`: ported (`defeature::separate`).
+- `copy_faces_carrying`: replaced.
+
+**Tests.** `scx-local` `defeature`:
+- A hole separated is its bore filled (π·40, solid; nothing stood).
+- The pin's groove separated is the ring its neighbours filled (π·9·4).
+- The shaft's capped tip separated is its frustum (π·39, solid; nothing filled).
+
+### The automatic extension distance (same slice)
+
+A feature given no reach now takes the pin's automatic distance (`extension_distance`, coordinator 12-05): twice the largest side of its loop edges' box. Each neighbour takes it as its reach, but not strictly. It bounds the closures that measure their growth (rings, through `ring_reach`). The others (collapse, corner, band, mouths) do not measure growth yet; they take no reach, as before, rather than being refused `DeleteUnsupported::Reach` as a reach the caller gives would be. Slice 9 makes them measure it (coordinator ruling (b)). `delete_by` takes a `strict` flag: `delete_faces_within` and a feature's own reach are strict.
+
+**Tests.** No case refuses under the default: ring growth seen so far stays well inside twice the rim box. The defeature tests and replay pass unchanged. The gap is in coord test-gaps.

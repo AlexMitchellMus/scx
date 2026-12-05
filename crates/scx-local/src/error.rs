@@ -27,6 +27,7 @@ use crate::fans::{FanRefusal, FanUnsupported};
 use crate::motion::{MoveRefusal, MoveUnsupported};
 use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
+use scx_boolean::BooleanError;
 
 /// Why a local operation did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,9 @@ pub enum LocalError {
     Defect(LocalDefect),
     /// The caller's stop flag was set.
     Stopped,
+    /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
+    /// is [`LocalError::Stopped`]).
+    Boolean(BooleanError),
 }
 
 /// Why the input was refused. Each is checkable before the call.
@@ -159,7 +163,7 @@ pub enum LocalDefect {
 
 impl LocalError {
     /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
-    /// or [`ErrorKind::Cancelled`].
+    /// or [`ErrorKind::Cancelled`]; a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -167,6 +171,7 @@ impl LocalError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Boolean(e) => e.kind(),
         }
     }
 }
@@ -383,6 +388,7 @@ impl fmt::Display for LocalError {
             Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u}"),
             Self::Defect(d) => write!(f, "defect: {d}"),
             Self::Stopped => f.write_str("stopped"),
+            Self::Boolean(e) => write!(f, "boolean: {e}"),
         }
     }
 }
@@ -542,7 +548,7 @@ impl fmt::Display for DeleteUnsupported {
                 f.write_str("a reach is given a face whose growth this closure does not measure")
             }
             Self::PlanarCap { .. } => {
-                f.write_str("a planar cap would be a new face, which this build does not make")
+                f.write_str("a planar cap's cycle has no control hull to show its plane on")
             }
         }
     }
