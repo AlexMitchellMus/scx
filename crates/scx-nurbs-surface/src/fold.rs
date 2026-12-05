@@ -395,7 +395,9 @@ fn cuts_only(range: Extent1d, knots: &[f64]) -> Vec<f64> {
     out
 }
 
-/// The four quarters of a box.
+/// The four quarters of a box, those with no width left out: a box a few ulps across (a grid
+/// cut next to a knot or a natural side) has a middle on one of its ends, and the quarters
+/// that remain cover it.
 fn quarters(b: Extent2d) -> [Option<Extent2d>; 4] {
     let m = b.mid();
     [
@@ -404,6 +406,7 @@ fn quarters(b: Extent2d) -> [Option<Extent2d>; 4] {
         Extent2d::from_bounds(b.x_min(), m.y, m.x, b.y_max()),
         Extent2d::from_bounds(m.x, m.y, b.x_max(), b.y_max()),
     ]
+    .map(|q| q.filter(|q| q.x_min() < q.x_max() && q.y_min() < q.y_max()))
 }
 
 /// The unit direction of the normal at the middle of its form, when it is finite and not

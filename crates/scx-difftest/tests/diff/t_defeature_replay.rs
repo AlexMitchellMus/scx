@@ -1878,12 +1878,20 @@ fn limits_cases(cs: &mut Vec<Case>) {
             Ok(judge_kept(r, &[], &Want::refuses()))
         });
     }
+    // an extension by nothing: the fillet's neighbours may not grow, so the gap stays (the pin
+    // refuses it as the extension's, `ExtensionRefused`)
+    case(
+        cs,
+        t("an_extension_by_nothing_is_refused_as_the_extension_s"),
+        || {
+            let (b, f) = converted("box_with_large_fillet")?;
+            let fs = [Feature::extended(vec![picked_face(&f, 6)?]).within(Length::from_mm(0.0))];
+            let r = defeat_features(&b, &fs, &Stop::new());
+            Ok(judge_kept(r, &[], &Want::refuses()))
+        },
+    );
+    // the identity radius is SMLib's vertex tolerance: no scx counterpart
     for (name, why, pin) in [
-        (
-            "an_extension_by_nothing_is_refused_as_the_extension_s",
-            "base_extension_distance_option",
-            "refuses_ExtensionRefused",
-        ),
         (
             "an_extension_within_the_loop_s_tolerance_is_refused_naming_the_identity_radius",
             "base_extension_distance_option",
