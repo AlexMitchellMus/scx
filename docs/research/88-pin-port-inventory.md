@@ -37529,6 +37529,26 @@ sampled: none. solidcore bugs: none.
 - Removed: none.
 
 sampled: none. solidcore bugs: none. retries: none (diff checked for retry shapes). slow-downs: none; case-cost 82ca5dfe vs 77ed6da5, 980 cases, total 4544.1 -> 4544.0 Ginstr (1.000), no case over 1.2x. `t | w` had no case on main (refused); it builds now.
+
+## boolean-finish4 port slice 2 as built (12-05): PF1187, a thin plane face far from its frame's origin
+
+**Case.** The #23690 boss over the block's outer edge by `over` = 1e-3 (pin_fix_pf44.rs) unions and shells, but `scx_mass` volume refused `Defect(StepControl)` on the shell. The face is the cavity's plane face under the overhang, 1e-3 wide and 0.123 long. Its frame origin is about 400 away, because scx-offset `terms::side_solid` makes it from a large half-space block with far corners.
+
+**Cause.** `reachable_on` read the coordinates' rounding (8 eps x the far distance) over the face's largest extent, 0.123, which gave 4.3e-12. A plane's `uv` are distances from the frame's origin along its two axes, so the inner integral's ends cancel down to the face's width across the narrower axis, and the noise is about 120 times that. Every attempt was held below the noise and failed step control.
+
+**Route.** On a plane, `reachable_on` reads the rounding over the box's extent across the narrower of the frame's two axes (no wider than before). Other surfaces are unchanged.
+
+**Results.** Every overhang builds, and the volume matches the closed form plus `2t * lens(r - t, over)` to 6e-12: the side's inset plane, extended up to `25 + t`, trims that lens from the cavity.
+- wall 0.5: 1e-4 gives 4808.421238784168, 1e-3 gives 4808.421318370744, 1e-2 gives 4808.423833277287.
+- wall 1: 9365.302654463616, 9365.302791093096, 9365.307107404313.
+
+**Tests.**
+- New: scx-mass `a_thin_plane_face_far_from_its_frames_origin_reads_its_rounding_over_its_width` (unit test).
+- New: scx-offset `a_boss_overhanging_the_outer_edge_past_the_resolution_shells` (1e-4, 1e-3 and 1e-2, against the lens-corrected closed form).
+- Changed: `boss_overhang_fails`'s closed form gains the lens term.
+- Removed: none.
+
+sampled: none. solidcore bugs: none. retries: none added. The integrator's existing StepControl fallbacks in `scx_mass::face::integrate` (the bounded first attempt, then held at the noise, then `InnerError::Noise`) are not declared `Owed::PinRetry` on main. This slice does not touch them, but a thin plane face whose frame's origin is far off now reads a larger noise. If that noise is over `accuracy/10`, the face goes through that path (first attempt capped at FIRST_WORK). Reported to main. slow-downs: case-cost a5bd55f7 vs a58a8c93, 980 cases, total 4544.1 -> 4544.2 Ginstr (1.000), no case over 1.2x. The pf44 shells are not in the corpora: they refused before, so there is no before cost.
 ## RA2 slice 1 as built (12-05): the shared retry sink
 
 - `scx_brep::op::Scratch::owe(Owed, Option<Entity>)` notes a retry where its branch runs. An
