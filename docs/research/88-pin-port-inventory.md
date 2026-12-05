@@ -29858,6 +29858,32 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends port slice 6 as built (2026-12-05): a curved side edge in the cap's plane
+
+**Before.** At a smooth End, `cap_by` gives each side face a spoke beside the face's next edge at the vertex. A spoke along that edge, where the rail ends on it, was taken only for a line (`on_line`). A curved next edge in the cap's plane has `lean` zero there and was refused (row `BL10`).
+- That is the case where a round's tangent edge runs across the End: on the arc-walled block below, the torus round's circle on the wall lies in the plane `z = 7` that caps the front edge's round at the wall.
+
+**The pin.** In `calc_end_cap_edges`, `side_edge_in_cap` checks whether the rail's end lies on the side face's own edge at the vertex, and whether that edge lies in the cap's plane from there to the vertex (three samples). If both hold, the cap's edge on that face is a piece of that edge (`SM_FE_ON_EDGE`), not a new curve laid on it.
+
+**Built.**
+- `corner::curved_in_plane`: for a curved next edge with `lean` zero, it inverts the foot onto the edge and samples the edge between the vertex and the foot against the plane. The spoke is `Split` where the edge runs on past the foot and `Whole` where the foot is its far end.
+- `insert::piece_of_next` (was `piece_of_line`) takes the curved edge's piece. Where the edge runs from the vertex to the foot, the piece is reversed, and the next edge's pcurves are then not reused.
+- A curved next edge that leaves along the plane and bends away from it (the torus's circle on the top at `c = 0`) is still refused. Its spoke is the plane's spiric section, which the general intersector returns `Unresolved` at the vertex (row `PF1131`).
+
+**Truth.** The round's section changes along the front edge, because the torus bends across it by its parallel's radius, so there is no closed form.
+- On the block with its top cut at `z = 9`, the pin builds 1598.922930563809 at r 1 and 1599.356519460739 at r 0.5, both valid.
+- scx builds 1598.922930634 and 1599.356519488, within 5e-11 relative. Each passes the check, twice, with the same bytes.
+
+**Tests.**
+- `run_out.rs` `a_tangent_edge_in_the_cap_plane_is_the_end_s_spoke` checks the volumes above.
+- `a_smooth_end_beside_a_torus_routes_to_its_cap`: the wall Ends at `c = 0, 1, 3` now route `Built(AtSmooth)`. Only the top End at `c = 0` stays `BL10`.
+
+**Cost.** None on the corpus (case-cost below).
+
+**Mapping.**
+- `solidcore::blend::blend_corner::end::side_edge_in_cap -> scx_blend::corner::cap_by (on_line, curved_in_plane); insert::piece_of_next (ported)`
+- `solidcore::blend::blend_corner::end::calc_end_cap_edges -> ... + curved_in_plane; insert::piece_of_next (partial: NURBS side face, PF1131)`
+
 ## blend-corner-ends port slice 5 as built (2026-12-05): cap spokes on cone and torus side faces
 
 **Before.** A smooth End's cap spoke had closed forms on a plane, a cylinder (row `PF973`) and a sphere (row `PF974`). On any other curved side face it was the chord from the rail's end to the vertex, which `spokes_hold` refuses because the chord is off the face, so the End was `Unsupported` (row `BL10`).

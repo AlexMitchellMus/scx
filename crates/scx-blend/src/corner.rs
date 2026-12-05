@@ -2240,6 +2240,48 @@ pub(crate) fn straight_rate(curve: &Curve, interval: Extent1d, tol: f64) -> Opti
     Some(chord * (1.0 / interval.length()))
 }
 
+/// The most work [`curved_in_plane`] may take to find the foot on the next edge.
+const IN_PLANE_WORK: u64 = 100_000;
+
+/// The points [`curved_in_plane`] samples between the vertex and the foot.
+const IN_PLANE_SAMPLES: u32 = 8;
+
+/// Whether a curved next edge `nc` (over `ni`, at the vertex at `nt`) that leaves the vertex
+/// along the cap's plane through `point` square to `m` lies in that plane up to the rail's
+/// foot, so that the spoke on its face is a piece of it (the pin's `side_edge_in_cap`, the
+/// cap edge `SM_FE_ON_EDGE`): `Some(true)` where the edge runs on past the foot
+/// ([`SpokeKind::Split`]), `Some(false)` where the foot is its far end ([`SpokeKind::Whole`]),
+/// `None` where the edge misses the foot or leaves the plane before it.
+fn curved_in_plane(
+    nc: &Curve,
+    ni: Extent1d,
+    nt: f64,
+    foot: Point3,
+    point: Point3,
+    m: Vec3,
+    tol: f64,
+) -> Option<bool> {
+    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
+    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
+    if i.foot().distance > tol {
+        return None;
+    }
+    let tf = i.foot().at;
+    for k in 1..IN_PLANE_SAMPLES {
+        let t = nt + (tf - nt) * f64::from(k) / f64::from(IN_PLANE_SAMPLES);
+        if (nc.point(t) - point).dot(m).abs() > tol {
+            return None;
+        }
+    }
+    let far = if (nt - ni.min()).abs() < (nt - ni.max()).abs() {
+        ni.max()
+    } else {
+        ni.min()
+    };
+    let room = (nc.point(far) - foot).length();
+    Some(room > tol)
+}
+
 /// The most moves [`station_on`] makes.
 const STATION_STEPS: usize = 32;
 
@@ -2340,12 +2382,21 @@ pub(crate) fn cap_by(
             || (along.is_some() && crate::flat::line_of(nc, *ni, tol).is_some());
         let on_line = line && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
         let len = (g.start().point() - g.end().point()).length();
+        let m = along.map_or(out, |(m, _)| m);
         let kind = if on_line && len > d + tol {
             SpokeKind::Split
         } else if on_line && next_rule == Next::InLoop && len >= d - tol {
             SpokeKind::Whole
         } else if on_line && next_rule == Next::InLoop {
             SpokeKind::Short { room: len }
+        } else if !line && lean.abs() <= LEAN {
+            // a curved next edge along the cap's plane at the vertex (a round's tangent edge
+            // across the End): the spoke is its piece where it lies in the plane up to the foot
+            match curved_in_plane(nc, *ni, nt, foot, point, m, tol) {
+                Some(true) => SpokeKind::Split,
+                Some(false) => SpokeKind::Whole,
+                None => return None,
+            }
         } else if lean > LEAN {
             SpokeKind::Lean
         } else {
