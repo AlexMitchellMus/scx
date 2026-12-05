@@ -74,6 +74,7 @@ use scx_surface::{Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
 use super::round::{round_patch, to_curve, u_of};
+use super::tangent_sides::tangent_to_sides;
 use super::three_two::on_line;
 use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
@@ -338,7 +339,7 @@ pub(crate) fn corner(
             .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
-    let srf = if pin {
+    let (srf, on) = if pin {
         // each side's support and its uv there: the rounds' straight lines, the conic in T's
         // chart
         let round = |srf: &Srf| -> Result<Arc<Surface>, MixedStep> {
@@ -369,11 +370,19 @@ pub(crate) fn corner(
                 uv_curve(&[[ua, 0.0], [ua, 1.0]]).ok_or(table)?,
             )),
         ];
-        pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on).map_err(patch)?
+        let srf = pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on.clone()).map_err(patch)?;
+        (srf, Some(on))
     } else {
-        exact_fill(&side_k, &side_a, &side_b, &conic, &across, size)?
+        let srf = exact_fill(&side_k, &side_a, &side_b, &conic, &across, size)?;
+        (srf, None)
     };
-    let face = Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(patch)?));
+    // the pin's fill refined and its side rows projected into the sides' tangent planes, as
+    // the pin's WR-547 (`PF1119`)
+    let face = match &on {
+        Some(on) => tangent_to_sides(&srf, on),
+        None => algebra::srf_to_bspline(&srf),
+    };
+    let face = Surface::Nurbs(Arc::new(face.map_err(patch)?));
 
     // the rails trimmed to the corner's points
     let unit = Extent1d::new(0.0, 1.0).ok_or(refuse(ConcaveNxNStep::NoRoom))?;

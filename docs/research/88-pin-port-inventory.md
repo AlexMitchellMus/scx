@@ -34769,6 +34769,44 @@ Ledger:
 - `face_sweep_same`: replaced by `revolve`'s end face.
 
 Test: `scx-make sweep_selected::a_turn_that_moves_a_vertex_less_than_the_resolution_is_refused`. It covers a vertex, an edge and a face holding the axis, at angles `±1e-9`, `1e-7` and `±(TAU - 1e-9)`. None removed. The pin has no test for `SweepTooShort`. Cost: one sine and a distance per selected vertex, before any build. No corpus case calls `sweep_selected`. sampled: none. solidcore bugs: none.
+## blend-exec5 port slice 1 as built (12-05): PF1092, a curved rolling-ball law on its touch circles, BallsFold
+
+**What the pin does.** A variable round asked as a rolling ball (`LawRound::RollingBall`) is the envelope of its balls. Each section is the ball's touch circle (`fillet_section::definition::evaluate_definition`, n = 1): the plane square to the centres' tangent `c'` through both feet cuts the ball in a circle centred at `c - (r r' / |c'|^2) c'`. Before building, `ball_regular::ball_is_regular` scans the run (32 steps, golden-section refinement, 40-step onset bisection). At each station `judge_ball_at` takes the progress `|c'|^2 - r'^2 - r r'' - (p - c) . c''` over the touch circle's arc in closed form. Where it is not above zero, `p3::refuse_irregular_balls` refuses with NoRoom `BallsFold`, "the round's balls fold over one another where its radius is ..." (wr685).
+
+**What scx did before.** It built a varying rolling-ball law only as its exact cone (a linear law between two planes along their line, BL56c, blend-exec4 slice 2). Any other curved law was refused as `BlendError::RollingBallLaw` / `GeomError::RollingBallLaw`.
+
+**What scx does now.**
+- `scx_surface::blend` net. A circle section of a rolling-ball law reads its touch circle: `Feet::circle` (`Circle::Touch(c')`), `controls` by the normals squared to `c'`. In the certificate's series `c'` is the centre series' derivative (`Ser::derivative`, one order short, so the Hermite remainder reads only the span's own coefficient and K stays 6). A station's `c'` comes from the feet proved about it (`centre_rate`). Touch nets always take two arcs (`wide_angle`), so two pieces of one law meet on one row parametrisation.
+- `Blend::section_circle` (public): the touch circle's centre and radius for ribs (`geom::round_section`).
+- `Blend::balls_fold` (public), called in `trace` right after the seed blend, before any trace:
+  - the pin's 32-step scan, then its 40-step onset bisection, naming the radius;
+  - then certified spans: each span's lower bound comes from the centres' and radii's series over the span (the Krawczyk feet box), with the arc held in the hull of its two arcs' control points;
+  - a span that is not proved is halved, to depth 24; still unproved at the floor, it is refused as a fold at that span's middle.
+  The refusal is the new `BlendError::BallsFold { radius }`.
+- `geom`. A net round's plain join at a smooth law break (the slopes cancel, `law_corner_at`) ends on the shared touch-circle rib (a `Join`). A law corner on a net is still refused, as `GeomError::RollingBallLaw`; the cone pieces keep `law_corner`. `law_split::zero_ends` and `Blend::new` refuse a curved law only under a conic or smooth section.
+
+**Departures.** The fold test is certified where the pin samples (scan + certified spans). The onset radius is the pin's own bisection on the same closed form. Touch nets always take two arcs (the pin's skins choose their own knots).
+
+**Tests** (`scx-blend` `law`):
+- `a_progressive_spline_rolling_ball_law_is_its_balls_envelope` (pin `a_progressive_spline_round_builds`, wr685): the law 2, 2, 6, 3, 0 on the 10 x 20 x 30 block's top edge builds a solid within 3.1e-8 of 5957.718502.
+  - The pin probe built 5957.7184946.
+  - ARGUED independently: each section's corner is integrated as half the squared distance to the nearest ball along each ray, at 4x8, 8x16, 16x32 and 32x64 Gauss panels: 5957.72622, 5957.72123, 5957.71945, 5957.71883.
+- `folding_balls_are_refused_naming_the_radius` (pin test of that name): 2, 2, 40, 3, 2 names 19.6356317 (the pin's 19.63563) and 2, 2, 13.2, 3, 2 names 7.8386732, both within 1e-6.
+- Changed on purpose:
+  - `a_linear_rolling_ball_law_is_its_cone_and_a_curved_conic_one_is_refused_by_name` (was `..._curved_one_...`): the curved law 1, 3, 2 now builds under a circle, so the refusal is checked under a conic section.
+  - `rounds_that_all_run_to_zero_at_a_vertex_meet_there`: the curved law 0, 1, 0 that it asserted refused now builds. It is checked as a solid removing 0.285598 within 2e-6 (ARGUED by the same quadrature, 0.2855803 and 0.2855916 at 8x16 and 16x32, extrapolated at the panels' rate).
+- None removed.
+
+**Cost** (`instructions:u`, best of 3, one pinned core, whole process incl. the block; pin release probe without its volume, scx a dev-profile example with debug assertions). These cases were refused on main, so there is no before figure.
+
+| case | pin | scx |
+|---|---|---|
+| 2, 2, 6, 3, 0 builds | 2625.1M | 2906.8M (1.11x) |
+| 2, 2, 40, 3, 2 refused BallsFold | 16.6M | 68.9M (4.2x; the scan and 40 bisections each solve a station's series) |
+
+**Ledger.** `ball_regular::judge_ball_at`, `ball_is_regular`, `regular_at` target `scx_surface::blend::Blend::balls_fold`. Notes appended on `p3::refuse_irregular_balls` (BallsFold) and `fillet_section::definition::evaluate_definition` (touch circle).
+
+sampled: the refusal side of `Blend::balls_fold` decides on the pin's closed form in `f64` (a scan or floor station whose arc progress is not above zero) and on the depth-24 floor; the building side is certified. Tagged `Owed::BallsFold` (141, `BALLS_FOLD_BASIS`; pin method `ball_is_regular`'s sampled scan; proof owed: the progress enclosed at that station). solidcore bugs: none.
 ## io6 port slice 2 as built (12-05): PF58 triage, the far-from-origin cavity (#23916)
 
 PF58's five pin PRs on current main:
@@ -34797,6 +34835,38 @@ The pin's nets carry their closure the same way (`is_closed` at the kernel's rou
 
 sampled: none. solidcore bugs: none.
 
+## blend-corner-ends slice 16 (2026-12-05): a crest cap with no thickness refused TooLarge (PF17, #23675)
+
+The pin refuses an End whose crest cap's depth or width is within the tolerance with an `EndRefusal` naming the radius whose rail the side edge reaches (`describe_end_edge_grazing_rail`, fit `radius - width`). scx read that band as `Geom::Grazes { fits }`; `insert::blend_turned` now maps `Grazes` with `fits > 0` to `InsertError::TooLarge(edge, fits)`. The lobed disc at bulge 48.13 refuses TooLarge with the fit in (0.49, 0.5), as the pin's `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail`; blend_replay 48.13 moves from geom_grazes to blend_too_large. Test: `t_blend_replay::the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes` (faces added 1/3/3 at bulge 47/49/50). Cost ratio 0.982, no flips.
+
+## blend-corner-ends slice 17 (2026-12-05): a short first run past the vertex runs on to its crest
+
+On the lobed disc at bulge 49.55 to 49.9 (the spline leaving the arc 10 to 16 degrees off, short of the smooth vertex at about 49.92) scx refused `Geom::RunOut`, where the pin caps the round past each vertex (3 faces added, the arc's round plus the run-on integral, 0.770698814362 / 0.779279412964 / 0.786933856783 at 49.55 / 49.75 / 49.9). The trace's first run past the vertex stopped at its reach (0.214 of the arc's 1.92), the side from the rail to the spline's edge halved over it, and `runout::run_on` owed the crossing a little further than the run went (1.5 to 1.6 times), so it gave up as for a near-straight turn; `crossing`'s scan then saw the side still falling at its end and read no crossing. The pin extends the round by the edge's range to find where a rail ends.
+
+Now, at an edge that does not run on from the traced one, a side that fell by a third or more over the run and is owed its crossing within that reach runs the trace on twice the secant's step, to the reach. A side that falls less (the window rim's near-tangent joins fall 2 to 31 percent with their secants within reach, and refuse `Unrolled NotLine` when run on) is still not run on; an edge the rail leaves along keeps the parabola (`PF936`). Nor is it run on past an edge that continues the run's within the pin's 10 degree tangency (`plan::continues_at`): that is the smooth vertex's End, and running on there cost the bulge 50 smooth case 1.8 times its work for nothing. The slanted bar's end at k = 7, 8 and 9 (the rail ending 14 to 18 mm past the vertex) now builds to its closed form with nothing owed; the pin builds k = 7 and fails k = 8 (`slant-run-out-far-past-vertex-fails`, docs/12). k = -3.1 (the slant taking the end back past the trace's other end) stays refused, where the pin builds it (84.651942427): a remaining gap.
+
+scx's crest volumes are within 1.3e-6 of the integral (as at 49.5 and 49.525, which built before), where the pin is within 1e-9: the test holds 2e-6. Tests: `t_blend_replay::the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along_the_arc`; `run_out::a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced` now builds k 7, 8, 9.
+
+## blend-corner-ends slice 18 (2026-12-05): the pin fill made tangent to its sides (PF1119, WR-547)
+
+`scx_blend::mixed::tangent_sides::tangent_to_sides` ports `make_coons_patch_tangent_to_sides` for the pin fill (`concave_nxn::pin_fill`) of the 3x2 corner and the concave NxN corner: refined to 8, 16, 32 and 64 spans each way (`algebra::srf_refine`, the homogeneous Bezier pieces split exactly), the control points next to each side moved into the side support's tangent plane at their Greville station (`project_rows`, the pin's `project_coons_side_rows` with no face sides), until every side reads within 0.5 degrees; a copy is taken only where each side's largest angle is at most every held copy's plus 0.5 degrees. Not the pin: the patch is the exact rational one, not the pin's non-rational interpolant (next to a side its cross derivative carries `w0 (P0 - S)`, along the side to the span's length, so a projected row is tangent to within that); the angles are read at common stations (129 per side), not enclosed, so the patch stays Sampled `MixedCorner`.
+
+On the stair the 3x2 seams turned by 15, 11 and 35 degrees on the bare patch; the 32-span copy is taken and they read under 0.1 degrees at 65 stations (`pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch`). The L notch's 3x2 share moves from 1.349417e-2 to 1.348049e-2 of r · section (`corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch`); the pin's own is 8.016e-3 to 8.021e-3 (r 0.5 to 2), its patch interpolating non-rational sides. Cost: the 1207 bar-and-boss fillet's corner takes 16 spans and costs 8.8 times its work (0.99 to 8.65 G instructions), almost all in `scx_mass`'s per-span power forms (follow-up PF1161); box_diff_cyl curve-sih r1.0 takes 8 spans, 2.0 times; corpora 1.004 fillets, 1.070 blend_replay, 1.000 booleans, no status flips. The 1207 corner meshes to 1312 triangles (380 bare) at unchanged chord error; the mesh budget in `t_fillets::deviation` is raised to 1650 (test gap BCE18b). The pin's single-knot refinement was tried and is worse here (2710 triangles, stair seams 0.16 to 0.29 degrees). Ledger: `make_coons_patch_tangent_to_sides`, `project_coons_side_rows` ported; `refine_to_spans`, `refinement_new_knots`, `coons_takes`, `SideAngle::{no_worse_than, sup}`, `coons_side_angle`, `coons_common_stations`, `coons_side_normal` replaced. The pin's enclosure pieces (`station_enclosure`, `SideAngle::{verdicts, lowers_sup}`, `coons_side_frames*`, `coons_side_normal_nearest`) stay unbuilt: the certification owed is `MixedCorner`'s.
+
+## surf3 port slice 3 as built (12-05): a certified normal enclosure for procedural revolutions
+
+**Row.** Queued by the coordinator (12-05, ahead of PF52/PF73): `Surface::normal_over` gave `None` for every procedural surface but an exact net, so scx_check's radial-order check left three `RadialOrder` findings undecided on each STEP revolution (the hyperboloid of a skew line, the spline-revolved solid).
+
+**Built.** `scx_surface::enclose::procedural_normal` (the `Procedural` arm of `Surface::normal_over`): an exact net reads the net as before; a revolution reads its definition, certified by outward interval arithmetic, cut at the turn's arcs as a torus is:
+- a line or conic generator: its closed form (`ClosedForm::eval`) in the enclosure's `Grad` ring through `normal_parts`, as the analytic kinds;
+- a NURBS generator: over each `v` part, the curve's interval jet (`NurbsCurve::jet_over::<Ivl, 1>`, the hull of both sides across a knot) gives `G` and `G'`, lifted to `Grad` with `G_u = 0`, `G_v = G'`, and turned by the new `pub(crate) Revolution::turned` (the turn's interval `cos`/`sin` from `TURN`): the product rule gives `S_u = theta'(u) Z x (S - O)` and `S_v = Rot(u) G'(v)`.
+`ClosedForm::eval`'s revolution arm now calls `turned` too (one turn formula). Other procedural kinds stay `None`.
+
+No pin counterpart: the pin's radial-order check samples normals; this is scx's certified check reaching one more surface kind (no ledger key).
+
+**Tests.** `enclose::tests::procedural_revolution_normal_boxes_hold_the_normal`: a skew line (hyperboloid), a circle off the axis (part of a torus, quarter-arc range), a non-planar cubic, each over part of a turn, a whole turn, a box past the seam and a point box: the box holds every sampled normal, along the surface's own normal, same way. scx-step `analytic::a_spline_revolved_builds_its_solid_of_revolution` and `a_skew_line_revolved_builds_its_hyperboloid_solid` and `a_parabola_revolved_builds_its_paraboloid_band`: the 3 undecided `RadialOrder` findings each are now decided (none undecided). No test removed.
+
+**Cost.** `coord/case-cost.sh` slice 2 against this slice (fillets, booleans, blend_replay): the total ratio is 1.000 and no case is over the bar. Before, the radial check gave up on a procedural revolution's edges. Now it pays for one interval normal per box, on those edges only.
 ## PF783 as built (12-05)
 
 **Was.** PF744 found that `volume` of a solid with a joined top read differently when the solid was turned. The test is a boss stepped by half a zone whose two tops the union joined into one. Its corners stand off the joined top by up to the step, and its pcurves have no recorded accuracy, so `closure.rs` closes nothing. The same solid (volume 4016) read anywhere from -2.2e-5 to 2.5e-5 off, depending on the turn.
@@ -34828,3 +34898,25 @@ sampled: none. solidcore bugs: none.
 **Extend.** `surface_grown` is marked ported. Like scx, the pin refuses a holed face (`Unsupported("a face with holes")`) and takes one edge. Tangent and Curvature run through `scx_surface::extend_by_distance`'s mirrors (tested by `a_nurbs_sheet_grows_tangent_or_curvature_continuous`); the stale module doc in scx-local `extend.rs` that called them unbuilt is corrected. `one_face` stays partial. Its analytic faces go through scx's closed-form walls, but a cone's ruling and a torus's meridian are refused `Curve`, where the pin grows the analytic box by the length across the side's middle.
 
 **Cost.** sew and hold change only how their refusal is built (one division on a path that already refuses), and no corpus case runs a sew, so no case-cost. **Sampled.** None. **Solidcore bugs.** None.
+## surf3 port slice 4 as built (12-05): remove_round_junction / remove_crossing_pair (trim option c)
+
+The pin's `trim::remove_round_junction`, `remove_feature_with_crossing_patches` and `remove_extended_feature`
+(the FeatureExecutive extend-surface route) are now `scx_local::remove_round_junction` and
+`scx_local::remove_crossing_pair`, two entry points over one `remove_extended`. They check the pin's preconditions
+as typed refusals and then make one `delete_faces` call:
+
+- The faces must form one connected group by shared edges. Otherwise `DeleteRefusal::Disconnected { face }` names
+  the least face not reached from the least face. The pin returns `None` here.
+- The group's boundary (edges with a use off the group, joined by shared vertices) must be one loop for a junction
+  and two for a crossing pair. Otherwise `DeleteRefusal::LoopCount { want, got }`. The pin returns `None`.
+- No faces, a face not in the body and a repeated face keep their existing refusals (`NoFaces`, `NoFace`,
+  `RepeatedFace`).
+
+The pin closes the hole with extended neighbour surfaces plus patch rims, and then checks its crossing-patch trims.
+scx has no patch rims. `delete_faces` grows the neighbours in place, and its ring closure takes two rims with
+crossing extended supports at once (PF1112). The face-count tests prove that no rim face is added:
+
+- the junction on a rounded box goes from 10 faces to 9, with volume 2680 + 30 pi;
+- the bevel pair on a ball over a plate leaves the plate and ball faces, with volume 464 pi / 3.
+
+The pin has no tests for these functions, so the scx tests are new: tests/junction.rs (3 tests).

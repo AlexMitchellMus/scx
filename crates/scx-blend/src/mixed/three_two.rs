@@ -44,11 +44,12 @@
 //! the cubic between its neighbours' end tangents; the point side is a collapsed edge at
 //! `fv0`. The patch meets the rounds tangent only to the fields' fit and their corners'
 //! twists, so the ribs are Sampled ([`Owed::MixedCorner`]; a marched rib keeps
-//! [`Owed::ThreeTwoRib`]): on the stair its seams turn by up to 15 degrees against the
-//! convex round, 11 against the concave one and 35 against the wall, where the plane `P`
-//! creased by 90 to 135. The pin reaches 0.03 and 0.05 degrees only after WR-547
-//! (`make_coons_patch_tangent_to_sides`) refines its patch and projects the side rows
-//! (`PF1119`). No exact fill is possible here yet: scx-make's `n_sided_tangent` is not
+//! [`Owed::ThreeTwoRib`]): on the stair the bare patch's seams turn by up to 15 degrees
+//! against the convex round, 11 against the concave one and 35 against the wall, where the
+//! plane `P` creased by 90 to 135. As the pin's WR-547 (`make_coons_patch_tangent_to_sides`,
+//! `PF1119`) the patch is then refined and its side rows projected into the sides' tangent
+//! planes ([`super::tangent_sides`]), to under 0.1 degrees on the stair. No exact fill is
+//! possible here yet: scx-make's `n_sided_tangent` is not
 //! tangent at the corners (180 and 89 degrees on the stair, unproven), and the exact Coons
 //! of [`super::concave_nxn`] has no twists that agree at the point side
 //! (`TwistsIncompatible`, with the pin's ribs too) (`PF1111`).
@@ -76,6 +77,7 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 use super::algebra::{self, Crv, MixedStep};
 use super::concave_nxn::pin_fill;
 use super::round::{round_patch, to_curve, u_of};
+use super::tangent_sides::tangent_to_sides;
 use super::{Flat, MixedError, Solved, crossings, flat, inside, lift, run_faces, surface, trim_to};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::plan::{Bend, Character};
@@ -404,8 +406,10 @@ pub(crate) fn corner(
             pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?,
         )),
     ];
-    let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on).map_err(fill)?;
-    let face = Surface::Nurbs(Arc::new(algebra::srf_to_bspline(&srf).map_err(fill)?));
+    let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on.clone()).map_err(fill)?;
+    // refined and its side rows projected into the sides' tangent planes, as the pin's
+    // WR-547 (`PF1119`)
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
     // tangent to the rounds only to the fields' fit: the ribs are Sampled
     // ([`Owed::MixedCorner`]); a marched rib keeps its own record ([`Owed::ThreeTwoRib`])
     let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
