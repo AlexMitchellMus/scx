@@ -392,3 +392,128 @@ fn a_rail_s_end_past_its_side_circle_s_vertex_is_proved() {
     let got = vol(&body) - vol(&out);
     assert!((got - want).abs() <= 1e-9 * vol(&body), "{got} vs {want}");
 }
+
+/// A block 40 x 20 x 10 with a step notched out of its front top edge past `x = 20`, `a`
+/// deep and `b` high: the round in the front top edge ends on the step's wall `x = 20`,
+/// where its top rail's side edge is `a` long and its front rail's is `b` long. Past both
+/// (radius 2.5 and 3 against `a`, `b` of 1 and 2) both rails run out past their side
+/// edges' far ends, and the refusal names the least radius at which a rail reaches one,
+/// `min(a, b)`, whichever rail is traced first (the pin's `fit_of_end_past_side_edges`).
+#[test]
+fn both_rails_past_their_side_edges_name_the_least_fit() {
+    for (a, b) in [(1.0, 2.0), (2.0, 1.0)] {
+        let block = extrude(rect(40.0, 20.0), 0.0, 10.0);
+        let cut = extrude(
+            poly(&[(20.0, -1.0), (41.0, -1.0), (41.0, a), (20.0, a)]),
+            10.0 - b,
+            11.0,
+        );
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = boolean(&block, &cut, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let e = edge_at(&body, p(10.0, 0.0, 10.0));
+        for r in [2.5, 3.0] {
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            let got = run(&body, &[ask]);
+            let Err(InsertError::Geom {
+                cause: GeomError::PastSideEdge { fits, .. },
+                ..
+            }) = got
+            else {
+                panic!("a {a} b {b} r {r}: {:?}", got.err());
+            };
+            assert!(
+                (fits - a.min(b)).abs() <= 1e-6,
+                "a {a} b {b} r {r}: fits {fits}"
+            );
+        }
+        // at 1.5 one rail ends on its side edge and the round is the straight one, its
+        // section swept 20 along the edge (the pin builds more than the block:
+        // `bug:round-end-past-step-gains-volume`)
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(1.5)),
+            section: Section::Circle,
+        };
+        let out = twice(&body, &[ask]);
+        let want = 20.0 * (1.0 - FRAC_PI_4) * 1.5 * 1.5;
+        let got = vol(&body) - vol(&out);
+        assert!(
+            (got - want).abs() <= 1e-9 * vol(&body),
+            "a {a} b {b}: {got} vs {want}"
+        );
+    }
+}
+
+/// A block whose right wall is an arc of radius 10 about `(10, -c)`, its top edge rounded
+/// 3 (a torus, the front plane off its axis for `c > 0`), then the round's front edge rounded
+/// 1 alone: at the top it ends at a smooth vertex where the cap's plane cuts the torus in a
+/// spiric section, the spoke the general intersector's branch (the pin's
+/// `calc_end_cap_edges`), and the End routes to its cap. At the wall it ends where the
+/// torus's edge on the wall lies along the cap's plane (`lean` zero), which the cap still
+/// refuses (row `BL10`), as at `c = 0` both ends do.
+#[test]
+fn a_smooth_end_beside_a_torus_routes_to_its_cap() {
+    for c in [0.0, 1.0, 3.0] {
+        let x0 = 10.0 + (100.0_f64 - c * c).sqrt();
+        let segs = vec![
+            Segment::line(q(0.0, 0.0), q(x0, 0.0)),
+            Segment::arc(q(10.0, -c), q(x0, 0.0), q(10.0, 10.0 - c), Sense::Forward),
+            Segment::line(q(10.0, 10.0 - c), q(0.0, 10.0 - c)),
+            Segment::line(q(0.0, 10.0 - c), q(0.0, 0.0)),
+        ];
+        let body = extrude(segs, 0.0, 10.0);
+        let mid = 0.5 * (fmath::atan2(c, x0 - 10.0) + core::f64::consts::FRAC_PI_2);
+        let top = p(
+            10.0 + 10.0 * fmath::cos(mid),
+            -c + 10.0 * fmath::sin(mid),
+            10.0,
+        );
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, top)],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        };
+        let rounded = run(&body, &[ask]).unwrap().done.body;
+        let front = rounded.edges().find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(interval.mid());
+                m.y.abs() < 1e-9 && m.z > 7.0 && m.z < 9.99 && m.x > 15.0
+            }
+            EdgeShape::Collapsed => false,
+        });
+        let asks = [BlendAsk {
+            edges: vec![front.unwrap().id()],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        }];
+        let pl = plan(
+            &rounded,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let mut seen = 0;
+        for k in pl.corners() {
+            let z = rounded.vertex(k.vertex()).unwrap().point().z;
+            let route = classify(&rounded, &pl, &asks, k, &scx_blend::BlendOptions::default());
+            let capped = matches!(
+                route,
+                CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
+            );
+            let lean_zero = c == 0.0 || z < 9.0;
+            assert_eq!(capped, !lean_zero, "c {c} z {z}: {route:?}");
+            seen += 1;
+        }
+        assert_eq!(seen, 2, "c {c}");
+    }
+}

@@ -199,6 +199,80 @@ fn on_circle_charges_the_budget_and_polls_the_stop() {
     assert!(matches!(r, Err(SurfaceError::Stopped)), "{r:?}");
 }
 
+// ---------------------------------------------------------------- arc_sweep
+
+fn sweep(c: &NurbsCurve<3>, k: &Circle) -> Option<f64> {
+    arc_sweep(c, k, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// The whole circle r 2 about the origin in z = 0, four rational quadratic quarters.
+fn whole() -> NurbsCurve<3> {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    curve(
+        &[
+            [2.0, 0.0, 0.0, 1.0],
+            [2.0, 2.0, 0.0, h],
+            [0.0, 2.0, 0.0, 1.0],
+            [-2.0, 2.0, 0.0, h],
+            [-2.0, 0.0, 0.0, 1.0],
+            [-2.0, -2.0, 0.0, h],
+            [0.0, -2.0, 0.0, 1.0],
+            [2.0, -2.0, 0.0, h],
+            [2.0, 0.0, 0.0, 1.0],
+        ],
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+    )
+}
+
+/// A quarter's sweep is a quarter turn, its sign the way it turns about the circle's axis;
+/// a whole circle's is a whole turn, span by span.
+#[test]
+fn an_arcs_sweep_is_its_turn() {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    let q = quarter(0.0);
+    let s = sweep(&q, &circle(C, Z, 2.0)).unwrap();
+    assert!((s - FRAC_PI_2).abs() < 1e-12, "{s}");
+    let s = sweep(&q, &circle(C, [0.0, 0.0, -1.0], 2.0)).unwrap();
+    assert!((s + FRAC_PI_2).abs() < 1e-12, "{s}");
+    let s = sweep(&whole(), &circle([0.0; 3], Z, 2.0)).unwrap();
+    assert!((s - TAU).abs() < 1e-12, "{s}");
+}
+
+/// A span that turns more than a half turn about the centre is halved until each piece lies
+/// in its half plane; a curve that turns back is not swept.
+#[test]
+fn a_long_span_is_halved_and_a_turn_back_is_none() {
+    use core::f64::consts::PI;
+    // Three quarters of the circle r 2 about the origin, one cubic polynomial span from
+    // (2, 0) round to (0, -2): it turns one way but its controls straddle its ends'
+    // bisector, so it is halved.
+    let long = curve(
+        &[
+            [2.0, 0.0, 0.0, 1.0],
+            [2.0, 5.0, 0.0, 1.0],
+            [-5.0, 2.0, 0.0, 1.0],
+            [0.0, -2.0, 0.0, 1.0],
+        ],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    );
+    let s = sweep(&long, &circle([0.0; 3], Z, 2.0)).unwrap();
+    assert!((s - 1.5 * PI).abs() < 1e-12, "{s}");
+    // Out along x and back: no one way about the origin.
+    let back = curve(
+        &[
+            [2.0, 0.0, 0.0, 1.0],
+            [3.0, 1.0, 0.0, 1.0],
+            [4.0, -1.0, 0.0, 1.0],
+            [5.0, 0.0, 0.0, 1.0],
+        ],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    );
+    assert_eq!(sweep(&back, &circle([0.0; 3], Z, 2.0)), None);
+}
+
 // ---------------------------------------------------------------- turn_about_axis
 
 fn interval(a: f64, b: f64) -> Extent1d {

@@ -1490,7 +1490,9 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
             let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
                 continue;
             };
-            if !matches!(curve, Curve::Nurbs(_)) {
+            // Each spline circle is read as its circle (the pin's `circle_edge`, PF1123).
+            assert!(!matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+            if !matches!(curve, Curve::Circle(_)) {
                 continue;
             }
             uses += 1;
@@ -1677,6 +1679,151 @@ fn a_torus_swept_by_revolving_its_meridian_builds_as_the_torus() {
     let s = built(&w.file(&[solid]));
     assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
     near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// The circle about `o` of radius `r` in the plane of the unit vectors `x` and `y`, written
+/// as the rational quadratic B-spline of nine points from `o + r x` towards `o + r y`.
+fn rational_circle(w: &mut W, o: [f64; 3], x: [f64; 3], y: [f64; 3], r: f64) -> u64 {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let pts: Vec<String> = corners
+        .iter()
+        .map(|&(a, b)| {
+            let p = [0, 1, 2].map(|i| o[i] + r * (a * x[i] + b * y[i]));
+            format!("#{}", w.pt(p))
+        })
+        .collect();
+    let ws: Vec<String> = (0..9)
+        .map(|i| real(if i % 2 == 0 { 1.0 } else { s }))
+        .collect();
+    w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.CIRCULAR_ARC.,.T.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.)\
+         CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+         REPRESENTATION_ITEM(''))",
+        pts.join(","),
+        ws.join(",")
+    ))
+}
+
+/// PF1123 (the pin's `swept::spline_circle`): the cylinder of `swept_cylinder`, its side the
+/// extrusion of its bottom circle written as a rational B-spline. The spline is exactly that
+/// circle, so the side is the cylinder, recognized within the proof's bound.
+#[test]
+fn a_spline_circle_extruded_builds_as_the_cylinder() {
+    let mut w = W::default();
+    let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+    let k = rational_circle(
+        &mut w,
+        [1.0, 2.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        5.0,
+    );
+    let d = w.dir([0.0, 0.0, 1.0]);
+    let v = w.add(format!("VECTOR('',#{d},10.)"));
+    c.surface = w.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{k},#{v})"));
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::Recognized { deviation, .. } if *deviation <= 1e-9 * 10.0)),
+        "{:?}",
+        s.notes
+    );
+    near(vol(&s), PI * 25.0 * 10.0);
+}
+
+/// PF1123: the torus of `a_torus_swept_by_revolving_its_meridian_builds_as_the_torus` with its
+/// meridian written as a rational B-spline: the same solid.
+#[test]
+fn a_spline_circle_revolved_builds_as_the_torus() {
+    let mut w = W::default();
+    let v = w.vertex([12.0, 0.0, 0.0]);
+    let equator = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+    let meridian = w.circle([10.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{equator},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{meridian},.T.)"));
+    let ring = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&ring, true, true);
+    let profile = rational_circle(
+        &mut w,
+        [10.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        2.0,
+    );
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let torus = w.add(format!("SURFACE_OF_REVOLUTION('',#{profile},#{axis})"));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * 10.0 * 4.0);
+}
+
+/// PF1123 (the pin's `circle_edge`): a disc bounded by the two halves of one rational
+/// B-spline circle, one edge run with the spline and one against it: each half reads as an
+/// arc of its circle, and the disc's area is the circle's.
+#[test]
+fn a_spline_circle_edge_reads_as_its_circle() {
+    let mut w = W::default();
+    let k = rational_circle(&mut w, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 5.0);
+    let (a, b) = (w.vertex([5.0, 0.0, 0.0]), w.vertex([-5.0, 0.0, 0.0]));
+    // The two halves of the spline, each run its own way.
+    let upper = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+    let lower = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.F.)"));
+    let ring = [w.oe(upper, true), w.oe(lower, false)];
+    let bound = w.bound(&ring, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let s = built(&w.file(&[model]));
+    let circles = s
+        .body
+        .edges()
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(circles, 2);
+    assert!((sheet_area(&s) - PI * 25.0).abs() <= 1e-9 * PI * 25.0);
 }
 
 /// A circle extruded askew sweeps an elliptic cylinder: no quadric the build takes, so the
@@ -2100,6 +2247,80 @@ fn a_patch_across_a_closed_splines_seam_is_built_as_one_away_from_it() {
     assert!((x - y).abs() < 1e-9 * y, "{x} against {y}");
 }
 
+/// The closed elliptic tube of [`stretched_rational`] between the heights 2 and 8, as a
+/// band bounded by its own seam: the file's line at the angle `t0`, used both ways, between
+/// the two full ellipses started there. Alone as a sheet.
+fn elliptic_band(t0: f64) -> Exchange {
+    let (a, bb) = (7.5, 5.0);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let round = Surface::Cylinder(Cylinder::new(f, Length::from_mm(bb), Sense::Forward).unwrap());
+    let whole = round.domain().u.period().unwrap();
+    let n = round
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, whole, 10.0).unwrap())
+        .unwrap();
+    let mut w = W::default();
+    let surface = stretched_rational(&mut w, &n, a / bb);
+    let at = |z: f64| [1.0 + a * fmath::cos(t0), 2.0 + bb * fmath::sin(t0), z];
+    let (p0, p1) = (at(2.0), at(8.0));
+    let (v0, v1) = (w.vertex(p0), w.vertex(p1));
+    let rim = |w: &mut W, z: f64, v: u64| {
+        let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let el = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{el},.T.)"))
+    };
+    let bottom = rim(&mut w, 2.0, v0);
+    let top = rim(&mut w, 8.0, v1);
+    let seam = w.line_edge((v0, p0), (v1, p1), true);
+    let oes = [
+        w.oe(bottom, true),
+        w.oe(seam, true),
+        w.oe(top, false),
+        w.oe(seam, false),
+    ];
+    let bx = w.bound(&oes, true, true);
+    let face = w.face(&[bx], surface, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('band',(#{shell}))"));
+    w.file(&[item])
+}
+
+/// The pin's `start_splines_clear_of_faces` second case (`restarted`, #18779): a band round
+/// a closed spline bounded by its own seam off the start of the spline's knots (a band round a
+/// hole as a general placement writes it). The pin starts the spline anew at the seam so its
+/// two uses are the knots' two ends; scx lifts the loop across the period, so the seam's two
+/// uses are a period apart wherever the seam is. Each band has the whole tube's area between
+/// the heights: the ellipse's perimeter times 6.
+#[test]
+fn a_band_bounded_by_its_own_seam_off_a_closed_splines_start_is_the_whole_band() {
+    let (a, bb) = (7.5_f64, 5.0_f64);
+    // The perimeter by the trapezoid rule, exact to rounding for a smooth periodic integrand.
+    let n = 4096;
+    let perimeter: f64 = (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * f64::from(i) / f64::from(n);
+            fmath::hypot(a * fmath::sin(t), bb * fmath::cos(t))
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n);
+    let truth = 6.0 * perimeter;
+    for t0 in [0.0, 0.7, 2.0, PI, 4.5] {
+        let s = try_built(&elliptic_band(t0)).unwrap_or_else(|e| panic!("{t0}: {e:?}"));
+        assert_eq!(s.faces.len(), 1);
+        let x = sheet_area(&s);
+        assert!(
+            (x - truth).abs() < 1e-8 * truth,
+            "{t0}: {x} against {truth}"
+        );
+    }
+}
+
 /// The pin's `extend` (`extended`, `MAX_EXTENSION`): a face whose edges run a little past
 /// its spline patch's knot range (the open half tube, the face from just before its start, or
 /// to just past its end) is built on the patch continued by its end pieces, with a note,
@@ -2132,4 +2353,154 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
     );
     let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
+}
+
+// ---- replicas (the pin's `CURVE_REPLICA` and `SURFACE_REPLICA`) ----
+
+/// Whether the build turned a face, an edge or a shell of the file (its sense was wrong).
+fn turned(b: &Built) -> bool {
+    b.notes.iter().any(|n| {
+        matches!(
+            n,
+            Note::TurnedFace { .. } | Note::TurnedEdge { .. } | Note::TurnedShell { .. }
+        )
+    })
+}
+
+/// The closed cylinder of `cylinder` `c` (radius 5 about (1, 2), 0 to 10 high) with its side
+/// on `c.surface`, the face's sense `same_sense` and its loop run about the outward normal.
+fn cylinder_solid(mut w: W, c: &Cyl, same_sense: bool) -> Exchange {
+    let [b, t] = c.circles;
+    let ring = [(b, true), (c.seam, true), (t, false), (c.seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side_face = w.face(&[bound], c.surface, same_sense);
+    let ob = w.oe(b, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(t, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// A `CARTESIAN_TRANSFORMATION_OPERATOR_3D` written `('', '', axis1, axis2, origin, scale,
+/// axis3)`, each axis `None` for `$`.
+fn operator(w: &mut W, axes: [Option<V>; 3], origin: V, scale: Option<f64>) -> u64 {
+    let mut dir = |d: Option<V>| d.map_or_else(|| "$".to_owned(), |d| format!("#{}", w.dir(d)));
+    let (a1, a2, a3) = (dir(axes[0]), dir(axes[1]), dir(axes[2]));
+    let o = w.pt(origin);
+    let k = scale.map_or_else(|| "$".to_owned(), real);
+    w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',{a1},{a2},#{o},{k},{a3})"
+    ))
+}
+
+/// The pin's `a_face_on_a_surface_replica_is_the_moved_surface`: the side of the cylinder on
+/// a `SURFACE_REPLICA` of the cylinder 7 mm lower, moved up by an operator written with every
+/// attribute, without its description, or with only its origin. The same solid each time.
+#[test]
+fn a_face_on_a_surface_replica_is_the_moved_surface() {
+    let up = [1.0, 0.0, 0.0];
+    for form in 0..3 {
+        let mut w = W::default();
+        let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+        let a = w.axis([1.0, 2.0, -7.0], [0.0, 0.0, 1.0], up);
+        let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+        let op = match form {
+            0 => operator(
+                &mut w,
+                [Some(up), Some([0.0, 1.0, 0.0]), Some([0.0, 0.0, 1.0])],
+                [0.0, 0.0, 7.0],
+                Some(1.0),
+            ),
+            1 => {
+                let (x, y, z) = (w.dir(up), w.dir([0.0, 1.0, 0.0]), w.dir([0.0, 0.0, 1.0]));
+                let o = w.pt([0.0, 0.0, 7.0]);
+                w.add(format!(
+                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D('',#{x},#{y},#{o},1.,#{z})"
+                ))
+            }
+            _ => operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None),
+        };
+        c.surface = w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"));
+        let s = built(&cylinder_solid(w, &c, true));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{form}");
+        assert!(!turned(&s), "{:?}", s.notes);
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// A `SURFACE_REPLICA` that mirrors: the cylinder about (1, 2) mirrored in the plane x = 1
+/// is the same cylinder, but its `S_u x S_v` points into it (the map's determinant is
+/// negative). So the side is written against it, and the solid is the cylinder. A replica
+/// that scales (radius 2.5 about (0.5, 1), doubled about the origin) is the same cylinder
+/// too, as the face's own normal. The pin refuses both.
+#[test]
+fn a_surface_replica_that_mirrors_or_scales_is_its_image() {
+    for (mirror, same_sense) in [(true, false), (false, true)] {
+        let mut w = W::default();
+        let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+        let (parent, op) = if mirror {
+            let a = w.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+            let axes = [
+                Some([-1.0, 0.0, 0.0]),
+                Some([0.0, 1.0, 0.0]),
+                Some([0.0, 0.0, 1.0]),
+            ];
+            (parent, operator(&mut w, axes, [2.0, 0.0, 0.0], None))
+        } else {
+            let a = w.axis([0.5, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let parent = w.add(format!("CYLINDRICAL_SURFACE('',#{a},2.5)"));
+            (parent, operator(&mut w, [None; 3], [0.0; 3], Some(2.0)))
+        };
+        c.surface = w.add(format!("SURFACE_REPLICA('',#{parent},#{op})"));
+        let s = built(&cylinder_solid(w, &c, same_sense));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "mirror {mirror}");
+        assert!(!turned(&s), "mirror {mirror}: {:?}", s.notes);
+        near(vol(&s), PI * 25.0 * 10.0);
+    }
+}
+
+/// The pin's `an_edge_on_a_curve_replica_is_the_moved_curve`: the cylinder's top rim on a
+/// `CURVE_REPLICA` of its circle 7 mm lower, moved up; and, which the pin refuses, its bottom
+/// rim on the mirror image of the circle about (1, 2) in the plane x = 1. That image runs the
+/// other way round, so the edge is written against it. The same solid.
+#[test]
+fn an_edge_on_a_curve_replica_is_the_moved_curve() {
+    let mut w = W::default();
+    let p = |h: f64| [6.0, 2.0, h];
+    let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(10.0)));
+    let low = w.circle([1.0, 2.0, 3.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let up = operator(&mut w, [None; 3], [0.0, 0.0, 7.0], None);
+    let top = w.add(format!("CURVE_REPLICA('',#{low},#{up})"));
+    let base = w.circle([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let axes = [
+        Some([-1.0, 0.0, 0.0]),
+        Some([0.0, 1.0, 0.0]),
+        Some([0.0, 0.0, 1.0]),
+    ];
+    let mirror = operator(&mut w, axes, [2.0, 0.0, 0.0], None);
+    let bottom = w.add(format!("CURVE_REPLICA('',#{base},#{mirror})"));
+    let circles = [
+        w.add(format!("EDGE_CURVE('',#{v0},#{v0},#{bottom},.F.)")),
+        w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{top},.T.)")),
+    ];
+    let seam = w.line_edge((v0, p(0.0)), (v1, p(10.0)), true);
+    let a = w.axis([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},5.)"));
+    let c = Cyl {
+        circles,
+        seam,
+        surface,
+    };
+    let s = built(&cylinder_solid(w, &c, true));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    assert!(!turned(&s), "{:?}", s.notes);
+    near(vol(&s), PI * 25.0 * 10.0);
 }

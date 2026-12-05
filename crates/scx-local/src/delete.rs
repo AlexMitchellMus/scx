@@ -1692,6 +1692,12 @@ fn close(
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
         return Ok(r);
     }
+    // Neighbours joined round a cycle by kept edges, every round between two of them ([`rebuild`]).
+    if cycles.len() > 1
+        && let Some(cover) = rebuild::close(work, faces, cycles, plan)?
+    {
+        return Ok(Reach::whole(cover));
+    }
     let [c] = cycles else {
         let mixed = DeleteUnsupported::MixedLoops {
             faces: faces.to_vec(),

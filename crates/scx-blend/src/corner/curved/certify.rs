@@ -1,87 +1,39 @@
 // Written for solidcorex. Apache-2.0.
-//! The certificate of a setback fill beside curved faces (#2343; the pin's
-//! `blend_setback/curved.rs` `net_monotone`, `containment_curved` and the convexity rows of
-//! `graph_g1_curved`, the owner's ruling (a) on smlib#85 at `k = 0`), proved on the patch
-//! [`scx_make::n_sided_tangent`] made rather than shaped into it: every patch one rational
-//! Bezier span whose net never turns back, inside every face of the corner, and bending one
-//! way, away from the corner's axis.
+//! The containment of a fill's patch beside curved faces (#2343; the pin's
+//! `blend_setback/curved.rs` `containment_curved`, made exact), and why the curved fill
+//! (`planar_fill/curved/fill.rs`) refuses, typed.
 //!
 //! **Contained.** Each face's implicit form at a patch, signed so that it is not negative on
-//! the fill's side (in the material at a convex corner, out of it at a concave one), about
-//! the corner's vertex, with `U = H_xyz - w o`: a plane's `U . n`; a cylinder's or cone's
+//! the fill's side (in the material at a convex corner, out of it at a concave one), with
+//! `U = H_xyz - w o`: a plane's `U . n`; a cylinder's or cone's
 //! `|U - h z|^2 - (r w + k h)^2`, `h = U . z` (its radius `r w + k h` certified positive over
 //! the patch, so the form's sign is the distance's); a sphere's `|U|^2 - r^2 w^2`. It is
-//! decided from Bernstein coefficients, halved up to [`DEPTH`] times, to [`SLACK`] of its
-//! scale. Along the patch's side on the face (the spring's half) the form vanishes to second
-//! order, the patch G1 to the face there: its two outer lines of coefficients are rounding
-//! (within [`DROPPED`] of its scale), set to zero, and the form divided by the square of the
-//! side's distance (exact in Bernstein form); the quotient is decided instead (the pin's
-//! division by `v^2`).
-//!
-//! **Bent one way.** With `l`, `m`, `n` and `o` the second fundamental form and the axis's
-//! determinants of the homogeneous patch ([`crate::planar_fill`]'s certificate's), `o`
-//! one-signed (`s`), `s l`, `s n` and `l n - m^2` not negative: the patch's second form is
-//! semidefinite, curving away from the axis `e` (the faces' outward normals at the vertex
-//! summed, into the material at a convex corner). This is ruling (a) where `k = 0`: no face
-//! curved against the fill. Along a side on a plane, `l` and `m` (or `n` and `m` across `u`)
-//! vanish identically and are set to zero there, as between planes.
-//!
-//! **Refused.** A corner where a curved face bends against the fill (a bore at a convex
-//! corner: `k < 0`, the pin's normal-field certificate, not yet ported) is
-//! [`CurvedFillWhy::ConcaveFace`] before any patch is read.
+//! decided from Bernstein coefficients, halved up to [`DEPTH`] times, to the caller's slack
+//! of its scale. Along the patch's side on the face (the spring's half) the form vanishes to
+//! second order, the patch G1 to the face there: its two outer lines of coefficients are
+//! rounding (within [`DROPPED`] of its scale), set to zero, and the form divided by the
+//! square of the side's distance (exact in Bernstein form); the quotient is decided instead
+//! (the pin's division by `v^2`).
 
 use scx_algo::bernstein::{Bernstein2, Nonneg};
-use scx_brep::{Brep, FaceId};
-use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, net_turns_back};
+use scx_brep::FaceId;
+use scx_num::vector3d::Vec3;
 
-use super::super::quadric_ball::Quadric;
-use super::CurvedCorner;
+use crate::corner::quadric_ball::Quadric;
 
 /// How many times a piece is halved each way (the pin's `GRAPH_DEPTH`).
 const DEPTH: usize = 6;
-
-/// The slack a form may fall below zero, relative to its scale (the pin's `1e-12`).
-const SLACK: f64 = 1.0e-12;
 
 /// The size, relative to its scale, of a form's coefficients on a side of the patch lying
 /// on the face, read as rounding (the pin's `1e-11`).
 const DROPPED: f64 = 1.0e-11;
 
 /// Why a fill beside curved faces is not certified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum CurvedFillWhy {
-    /// A curved face bends against the fill (`k < 0`): its certificate by the faces' normal
-    /// field is not ported.
-    ConcaveFace {
-        /// The face.
-        face: FaceId,
-    },
     /// The faces' normals at the vertex sum to no axis.
     NoAxis,
-    /// A patch is not one rational Bezier span of positive weights.
-    Span {
-        /// The patch, in the fill's order of faces.
-        patch: usize,
-    },
-    /// A patch's control net turns back.
-    TurnsBack {
-        /// The patch.
-        patch: usize,
-    },
-    /// A patch is not proved inside a face.
-    Outside {
-        /// The patch.
-        patch: usize,
-        /// The face.
-        face: FaceId,
-    },
-    /// A patch is not proved to bend one way, away from the corner's axis.
-    Bent {
-        /// The patch.
-        patch: usize,
-    },
     /// A round's end section is not a circular arc (its ends and middle collinear, or off
     /// the sphere about their circumcentre).
     SectionNotArc {
@@ -118,6 +70,44 @@ pub enum CurvedFillWhy {
         /// The half.
         side: usize,
     },
+    /// The rounds' rail ends are one point: the corner has no size.
+    RailEndsCoincide,
+    /// No spring curve on a face joins its two rounds' rail ends.
+    NoSpring {
+        /// The face, in the fill's order.
+        face: usize,
+        /// Why.
+        why: crate::SpringWhy,
+    },
+    /// A cone's apex lies within the fill's reach on it (its radius there not positive).
+    ConeApex {
+        /// The face, in the fill's order.
+        face: usize,
+    },
+    /// A round's spine at the corner is not a line or circle its faces are symmetric about,
+    /// so its jets have no closed form.
+    SpineNotSymmetric {
+        /// The round, in the fill's order.
+        round: usize,
+    },
+    /// A spring curve on `face` is not proved clear of the face's other edges at the
+    /// corner's setbacks (#2343 (d), condition 1): it may leave its face.
+    SpringLeaves {
+        /// The face.
+        face: FaceId,
+        /// The largest common scale of the setbacks, at or above their least, at which every
+        /// spring curve is proved clear (to the corner's tolerance); `None` where there is
+        /// none.
+        clear: Option<f64>,
+    },
+    /// The setbacks grown until the fill certifies (`grown` times the rule's) take a spring
+    /// curve on `face` off its face, as above: no setback builds.
+    GrownSpringLeaves {
+        /// The face.
+        face: FaceId,
+        /// The scale the growth reached.
+        grown: f64,
+    },
 }
 
 impl CurvedFillWhy {
@@ -125,12 +115,7 @@ impl CurvedFillWhy {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::ConcaveFace { .. } => "curved_fill_concave_face",
             Self::NoAxis => "curved_fill_no_axis",
-            Self::Span { .. } => "curved_fill_span",
-            Self::TurnsBack { .. } => "curved_fill_turns_back",
-            Self::Outside { .. } => "curved_fill_outside",
-            Self::Bent { .. } => "curved_fill_bent",
             Self::SectionNotArc { .. } => "curved_fill_section_not_arc",
             Self::SectionTooWide { .. } => "curved_fill_section_too_wide",
             Self::RailTurnsBack { .. } => "curved_fill_rail_turns_back",
@@ -138,6 +123,12 @@ impl CurvedFillWhy {
             Self::CurvatureUnbounded { .. } => "curved_fill_curvature_unbounded",
             Self::SpringUnmatched { .. } => "curved_fill_spring_unmatched",
             Self::SpringWeight { .. } => "curved_fill_spring_weight",
+            Self::RailEndsCoincide => "curved_fill_rail_ends_coincide",
+            Self::NoSpring { .. } => "curved_fill_no_spring",
+            Self::ConeApex { .. } => "curved_fill_cone_apex",
+            Self::SpineNotSymmetric { .. } => "curved_fill_spine_not_symmetric",
+            Self::SpringLeaves { .. } => "curved_fill_spring_leaves",
+            Self::GrownSpringLeaves { .. } => "curved_fill_grown_spring_leaves",
         }
     }
 }
@@ -145,24 +136,7 @@ impl CurvedFillWhy {
 impl core::fmt::Display for CurvedFillWhy {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::ConcaveFace { .. } => {
-                write!(
-                    f,
-                    "a curved face bends against the fill (not yet certified)"
-                )
-            }
             Self::NoAxis => write!(f, "the faces' normals at the vertex sum to no axis"),
-            Self::Span { patch } => {
-                write!(
-                    f,
-                    "patch {patch} is not one Bezier span of positive weights"
-                )
-            }
-            Self::TurnsBack { patch } => write!(f, "patch {patch}'s control net turns back"),
-            Self::Outside { patch, .. } => {
-                write!(f, "patch {patch} is not proved inside the corner's faces")
-            }
-            Self::Bent { patch } => write!(f, "patch {patch} is not proved to bend one way"),
             Self::SectionNotArc { round } => {
                 write!(f, "round {round}'s end section is not a circular arc")
             }
@@ -185,88 +159,46 @@ impl core::fmt::Display for CurvedFillWhy {
             Self::SpringWeight { side } => {
                 write!(f, "spring half {side}'s weight would not stay positive")
             }
+            Self::RailEndsCoincide => write!(f, "the rounds' rail ends are one point"),
+            Self::NoSpring { face, why } => {
+                write!(f, "no spring curve on face {face} joins its rounds: {why}")
+            }
+            Self::ConeApex { face } => {
+                write!(f, "face {face}'s cone apex lies within the fill's reach")
+            }
+            Self::SpringLeaves { clear, .. } => match clear {
+                Some(k) => write!(
+                    f,
+                    "a spring curve may leave its face; setbacks up to {k} times these keep it on"
+                ),
+                None => write!(
+                    f,
+                    "a spring curve may leave its face at every setback at or above the least"
+                ),
+            },
+            Self::GrownSpringLeaves { grown, .. } => write!(
+                f,
+                "the fill certifies only from {grown} times the setbacks, where a spring curve \
+                 may leave its face"
+            ),
+            Self::SpineNotSymmetric { round } => {
+                write!(
+                    f,
+                    "round {round}'s spine is not a line or circle its faces are symmetric about"
+                )
+            }
         }
     }
 }
 
 impl core::error::Error for CurvedFillWhy {}
 
-/// Whether `faces` of `sheet`, a fill of `corner`'s hole, are certified (module docs).
-///
-/// # Errors
-///
-/// The first certificate not proved, in the order of the module docs.
-pub(crate) fn certify(
-    corner: &CurvedCorner,
-    sheet: &Brep,
-    faces: &[FaceId],
-) -> Result<(), CurvedFillWhy> {
-    let s = corner.s;
-    for &(face, q) in &corner.forms {
-        let sign = match q {
-            Quadric::Plane { .. } => continue,
-            Quadric::Round { sign, .. } | Quadric::Sphere { sign, .. } => sign,
-        };
-        if !(sign * s > 0.0) {
-            return Err(CurvedFillWhy::ConcaveFace { face });
-        }
-    }
-    let zero = Vec3::new(0.0, 0.0, 0.0);
-    let mut sum = zero;
-    for (_, q) in &corner.forms {
-        sum += q.normal(zero).ok_or(CurvedFillWhy::NoAxis)?;
-    }
-    let e = (sum * -s)
-        .normalized()
-        .ok_or(CurvedFillWhy::NoAxis)?
-        .as_vec();
-    for (patch, &f) in faces.iter().enumerate() {
-        let span = CurvedFillWhy::Span { patch };
-        let Some(Surface::Nurbs(n)) = sheet.face(f).map(scx_brep::Face::surface) else {
-            return Err(span);
-        };
-        if net_turns_back(n) {
-            return Err(CurvedFillWhy::TurnsBack { patch });
-        }
-        let form = n.bernstein_over(&n.domain()).map_err(|_| span)?;
-        let w = form
-            .weight()
-            .cloned()
-            .unwrap_or_else(|| Bernstein2::constant(1.0));
-        if !w.coefficients().iter().all(|&x| x > 0.0) {
-            return Err(span);
-        }
-        let [x, y, z] = form.coordinates() else {
-            return Err(span);
-        };
-        let at = corner.at;
-        let h = about(&[x, y, z], &w, at).ok_or(span)?;
-        let mut planes = [false; 4];
-        for &(face, q) in &corner.forms {
-            let outside = CurvedFillWhy::Outside { patch, face };
-            let (g, scale) = implicit(&h, &q, s).ok_or(outside)?;
-            let (g, on) = off_side(&g, scale).ok_or(outside)?;
-            if let (Some(side), Quadric::Plane { .. }) = (on, q)
-                && let Some(slot) = planes.get_mut(side)
-            {
-                *slot = true;
-            }
-            if g.nonneg(SLACK * scale, DEPTH) != Nonneg::Proved {
-                return Err(outside);
-            }
-        }
-        if !bends_one_way(&h, e, planes).unwrap_or(false) {
-            return Err(CurvedFillWhy::Bent { patch });
-        }
-    }
-    Ok(())
-}
-
-/// The homogeneous patch `(w P - w at, w)`: about the vertex `at`.
-fn about(xyz: &[&Bernstein2; 3], w: &Bernstein2, at: Point3) -> Option<[Bernstein2; 4]> {
-    let [x, y, z] = *xyz;
-    let moved = |c: &Bernstein2, a: f64| c.add_scaled(w, -a).ok();
-    Some([moved(x, at.x)?, moved(y, at.y)?, moved(z, at.z)?, w.clone()])
+/// Whether the patch `h` (homogeneous, in `q`'s frame) is proved on the fill's side `s` of
+/// the face `q` (module docs), each form decided to `slack` of its scale.
+pub(crate) fn inside(h: &[Bernstein2; 4], q: &Quadric, s: f64, slack: impl Fn(f64) -> f64) -> bool {
+    implicit(h, q, s)
+        .and_then(|(g, scale)| Some((off_side(&g, scale)?.0, scale)))
+        .is_some_and(|(g, scale)| g.nonneg(slack(scale), DEPTH) == Nonneg::Proved)
 }
 
 /// The face's implicit form at the patch `h` (about the vertex), not negative on the fill's
@@ -344,16 +276,6 @@ fn to_top(g: &Bernstein2, side: usize) -> Bernstein2 {
     }
 }
 
-/// [`to_top`] undone.
-fn from_top(g: &Bernstein2, side: usize) -> Bernstein2 {
-    match side {
-        0 => g.flip_v(),
-        2 => g.flip_v().transpose_uv(),
-        3 => g.transpose_uv(),
-        _ => g.clone(),
-    }
-}
-
 /// `g` divided by the square of the distance from the side of the square it vanishes on to
 /// second order (module docs), and that side; `g` itself where it vanishes so on none.
 /// `None` where the division fails.
@@ -388,58 +310,6 @@ fn off_side(g: &Bernstein2, scale: f64) -> Option<(Bernstein2, Option<usize>)> {
         return Some((q, Some(side)));
     }
     Some((g.clone(), None))
-}
-
-/// Whether the patch `h` bends one way, away from `e` (module docs), `planes` marking its
-/// sides on planes. `None` where the algebra fails.
-fn bends_one_way(h: &[Bernstein2; 4], e: Vec3, planes: [bool; 4]) -> Option<bool> {
-    let du = |r: &[Bernstein2; 4]| r.each_ref().map(Bernstein2::deriv_u);
-    let dv = |r: &[Bernstein2; 4]| r.each_ref().map(Bernstein2::deriv_v);
-    let (hu, hv) = (du(h), dv(h));
-    let (huu, huv, hvv) = (du(&hu), dv(&hu), dv(&hv));
-    let axis = [e.x, e.y, e.z, 0.0].map(Bernstein2::constant);
-    let minors = Bernstein2::det4_minors([h, &hu, &hv]).ok()?;
-    let along = |[a, b, c, d]: &[Bernstein2; 4]| Bernstein2::det4_along([a, b, c, d], &minors).ok();
-    let (mut l, mut m, mut n, o) = (along(&huu)?, along(&huv)?, along(&hvv)?, along(&axis)?);
-    for (side, &on) in planes.iter().enumerate() {
-        if !on {
-            continue;
-        }
-        // along a side on a plane the normal is the plane's: the form along it and across
-        // it vanish there
-        let along_side = if side < 2 { &mut l } else { &mut n };
-        *along_side = zero_side(along_side, side)?;
-        m = zero_side(&m, side)?;
-    }
-    let scale = o.max_abs_coefficient();
-    let sign = if o.nonneg(SLACK * scale, DEPTH) == Nonneg::Proved {
-        1.0
-    } else if o.scale(-1.0).nonneg(SLACK * scale, DEPTH) == Nonneg::Proved {
-        -1.0
-    } else {
-        return Some(false);
-    };
-    let disc = l.mul(&n).ok()?.add_scaled(&m.mul(&m).ok()?, -1.0).ok()?;
-    for check in [l.scale(sign), n.scale(sign), disc] {
-        let eps = SLACK * check.max_abs_coefficient();
-        if check.nonneg(eps, DEPTH) != Nonneg::Proved {
-            return Some(false);
-        }
-    }
-    Some(true)
-}
-
-/// `f` with its coefficients on side `side` of the square ([`to_top`]'s numbering) set to 0.
-fn zero_side(f: &Bernstein2, side: usize) -> Option<Bernstein2> {
-    let t = to_top(f, side);
-    let (du, dv) = t.degrees();
-    let mut c = t.coefficients().to_vec();
-    for row in c.chunks_mut(dv + 1) {
-        if let Some(x) = row.last_mut() {
-            *x = 0.0;
-        }
-    }
-    Some(from_top(&Bernstein2::new(du, dv, c).ok()?, side))
 }
 
 #[cfg(test)]

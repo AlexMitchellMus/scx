@@ -688,9 +688,16 @@ pub(crate) struct Points {
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
     pub(crate) shape: Option<f64>,
-    /// The boundary segments shaping and the pole caps asked to cut, kept across faces until
-    /// the edges are cut.
+    /// The boundary segments shaping, the pole caps and folds against the boundary asked to
+    /// cut, kept across faces until the edges are cut.
     pub(crate) splits: Vec<Split>,
+    /// Whether the edges may still be cut ([`crate::face::CUT_ROUNDS`] not reached): a fold
+    /// [`unfold`] cannot mend then asks the edge segments it leans on halved
+    /// ([`Points::leaned`]); past it, it is refused.
+    pub(crate) cut_folds: bool,
+    /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
+    /// the last [`unfold`] lean on.
+    pub(crate) leaned: Vec<[u32; 2]>,
     /// The triangles of the face's pole caps ([`crate::cap`]), kept as they are: each round's
     /// triangulation leaves them out (they lie beyond the caps' rings) and takes them in.
     pub(crate) fans: Vec<[u32; 3]>,
@@ -777,6 +784,89 @@ impl Points {
     pub(crate) fn set_rings(&mut self, rings: &[(usize, usize)]) {
         self.rings = rings.to_vec();
         self.order = (0..).take(self.uv.len()).collect();
+    }
+
+    /// Moves every loop but the outer one (the loop of largest area in `uv`) by whole periods,
+    /// along each closed direction, to the copy whose middle is nearest the outer loop's (the
+    /// pin's `holes_beside_outer`). Each trim's pcurve may lie in any copy of the surface's
+    /// period: a Boolean can write a hole's a period past the outer loop's, outside it in `uv`,
+    /// where the triangulation would fill the hole and leave the face round it open. A face
+    /// that does not wind lies within one period, so the nearest copy is the one inside it.
+    /// Called once the loops are gathered, before [`Points::weld`].
+    fn holes_beside_outer(&mut self, periods: [Option<f64>; 2]) {
+        if self.rings.len() < 2 {
+            return;
+        }
+        // Each loop's points: a run of them, as gathered (before any weld).
+        let spans: Vec<(usize, usize)> = self
+            .rings
+            .iter()
+            .map(|&(from, to)| {
+                let lo = self.order.get(from).map_or(0, |&i| i as usize);
+                let hi = to
+                    .checked_sub(1)
+                    .and_then(|l| self.order.get(l))
+                    .map_or(lo, |&i| i as usize + 1);
+                (lo, hi.max(lo))
+            })
+            .collect();
+        let uv = &self.uv;
+        let ring = |&(lo, hi): &(usize, usize)| uv.get(lo..hi).unwrap_or_default();
+        let area = |q: &[Point2]| {
+            let n = q.len();
+            (0..n)
+                .filter_map(|k| {
+                    let (a, b) = (q.get(k)?, q.get((k + 1) % n)?);
+                    Some(a.x * b.y - b.x * a.y)
+                })
+                .sum::<f64>()
+                .abs()
+        };
+        let middle = |q: &[Point2], d: usize| {
+            let (lo, hi) = q
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                    let x = if d == 0 { p.x } else { p.y };
+                    (a.min(x), b.max(x))
+                });
+            0.5 * (lo + hi)
+        };
+        let Some(outer) = spans
+            .iter()
+            .map(|r| area(ring(r)))
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+        else {
+            return;
+        };
+        let mut shifts: Vec<(usize, usize, f64)> = Vec::new();
+        for (d, per) in periods.into_iter().enumerate() {
+            let Some(per) = per.filter(|p| p.is_finite() && *p > 0.0) else {
+                continue;
+            };
+            let Some(centre) = spans.get(outer).map(|r| middle(ring(r), d)) else {
+                continue;
+            };
+            for (i, r) in spans.iter().enumerate() {
+                let k = ((middle(ring(r), d) - centre) / per).round();
+                if i != outer && k.is_finite() && k != 0.0 {
+                    shifts.push((i, d, k * per));
+                }
+            }
+        }
+        for (i, d, by) in shifts {
+            let Some(&(lo, hi)) = spans.get(i) else {
+                continue;
+            };
+            for q in self.uv.get_mut(lo..hi).unwrap_or_default() {
+                if d == 0 {
+                    q.x -= by;
+                } else {
+                    q.y -= by;
+                }
+            }
+        }
     }
 
     /// Makes each boundary point repeated at another place of the loops (the same mesh index at
@@ -1108,6 +1198,9 @@ pub(crate) fn gather(
         }
     }
 
+    let domain = face.surface().domain();
+    s.holes_beside_outer([domain.u.period(), domain.v.period()]);
+
     // A pole's vertex is a pole wherever it is: the end of a seam at it too.
     let poles: Vec<u32> = s
         .mesh
@@ -1284,11 +1377,18 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
-        match unfold(s, &leaning, unfolds == 0, surface).ok_or_else(lost)? {
+        match unfold(s, &leaning, unfolds == 0, zone, surface).ok_or_else(lost)? {
             Unfold::None => break,
             Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
             Unfold::Moved | Unfold::Stuck => {
-                return Err(defect(TessDefect::Folded { face: id }));
+                // Folded against the boundary: while the edges may be cut, the run is made
+                // again on them halved, this face meshed as it is till then.
+                if !s.cut_folds || s.leaned.is_empty() {
+                    return Err(defect(TessDefect::Folded { face: id }));
+                }
+                let asked = s.leaned.drain(..).map(|ends| Split { ends, at: 0.5 });
+                s.splits.extend(asked);
+                break;
             }
         }
     }
@@ -1455,9 +1555,19 @@ enum Unfold {
 /// close creases, a sliver between two edges) and a point inside is out of step with the
 /// points beside it. The first time, the folded triangles' inner points are taken out; what is
 /// folded with none gets a point of the surface at the middle of its longest side that is no
-/// boundary's. `None` for an index out of range.
+/// boundary's. The folded triangles' boundary segments that may be cut (longer than the `zone`
+/// allows, [`crate::shape::cuttable`]) are kept in [`Points::leaned`], for the edges to be cut
+/// where the folds are not mended: a long segment of a curved edge leaves the triangle on its
+/// chord nearly flat where the face narrows to a wedge against the next one, and a shorter one
+/// sags less than the wedge is wide. `None` for an index out of range.
 #[inline(never)]
-fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) -> Option<Unfold> {
+fn unfold(
+    s: &mut Points,
+    leaning: &[[u32; 3]],
+    first: bool,
+    zone: f64,
+    surface: &Surface,
+) -> Option<Unfold> {
     // A seam's or a pole's points are two in `uv` and one in the mesh.
     let key = |i: u32| {
         let m = s.mesh.get(i as usize).copied().flatten();
@@ -1509,7 +1619,8 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
         .collect();
     segments.sort_unstable();
     let mut cut = Vec::with_capacity(folded.len());
-    for k in folded {
+    s.leaned.clear();
+    for &k in &folded {
         let mut longest = (0.0, None);
         for [p, q] in sides(*leaning.get(k)?) {
             let side = [p.min(q), p.max(q)];
@@ -1521,6 +1632,8 @@ fn unfold(s: &mut Points, leaning: &[[u32; 3]], first: bool, surface: &Surface) 
                 .count()
                 == 1
             {
+                let leaned = crate::shape::cuttable(s, p, q, zone);
+                s.leaned.extend(leaned);
                 continue;
             }
             let long = (*s.at.get(p as usize)? - *s.at.get(q as usize)?).length_squared();
@@ -2167,28 +2280,47 @@ mod tests {
     fn a_fold_is_mended_by_its_inner_point_and_is_stuck_without_one() {
         let (mut s, surface) = sliver(true);
         let tris = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
-        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::None));
+        assert_eq!(
+            unfold(&mut s, &tris, true, 0.0, &surface),
+            Some(Unfold::None)
+        );
         let back = |s: &Points, t| -normal_of(s, t).unwrap();
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         let (points, _) = sliver(true);
-        assert_eq!(unfold(&mut s, &tris, true, &surface), Some(Unfold::Moved));
+        assert_eq!(
+            unfold(&mut s, &tris, true, 0.0, &surface),
+            Some(Unfold::Moved)
+        );
         assert_eq!(s.uv, points.uv.get(..3).unwrap());
         assert_eq!(s.segments, points.segments);
 
         // Its inner point kept, its longest side inside is split on the surface.
         let (mut s, _) = sliver(true);
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
-        assert_eq!(unfold(&mut s, &tris, false, &surface), Some(Unfold::Moved));
+        assert_eq!(
+            unfold(&mut s, &tris, false, 0.0, &surface),
+            Some(Unfold::Moved)
+        );
         assert_eq!(s.uv.len(), 5);
 
         // Three boundary sides and no inner point: nothing to mend it with.
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, &surface),
+            unfold(&mut s, &[[0, 1, 2]], true, 0.0, &surface),
             Some(Unfold::Stuck)
         );
         assert_eq!(s.uv.len(), 3);
+        // Its boundary segments are kept for the edges to be cut where they may be: past the
+        // shortest a zone allows, none.
+        assert_eq!(s.leaned, vec![[0, 1], [1, 2], [0, 2]]);
+        let (mut s, _) = sliver(false);
+        s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
+        assert_eq!(
+            unfold(&mut s, &[[0, 1, 2]], true, 1.0, &surface),
+            Some(Unfold::Stuck)
+        );
+        assert_eq!(s.leaned, Vec::<[u32; 2]>::new());
     }
 
     /// A display guide's chain follows its points through mending: a point taken out before
@@ -2339,5 +2471,38 @@ mod tests {
         let before = (s.uv.clone(), s.segments.clone());
         s.weld().unwrap();
         assert_eq!((s.uv.clone(), s.segments.clone()), before);
+    }
+
+    /// The pin's `holes_beside_outer` (its #433): a hole whose pcurves lie a period past the
+    /// outer loop's (a Boolean wrote a knurled cap's rim holes so) is outside it in `uv`, where
+    /// the triangulation fills the hole and the face round it is left open along the hole's
+    /// edges. Moved by the period to the copy nearest the outer loop, it is a hole again.
+    #[test]
+    fn a_hole_a_period_past_the_outer_loop_is_moved_beside_it() {
+        // The outer loop over one period of a cylinder's u, [10, 20] x [0, 4], opened at its
+        // seam; the hole [2, 3] x [1, 3] written a period on, at u in [22, 23].
+        let outer = vec![[10.0, 0.0], [20.0, 0.0], [20.0, 4.0], [10.0, 4.0]];
+        let hole = vec![[22.0, 1.0], [22.0, 3.0], [23.0, 3.0], [23.0, 1.0]];
+        let area = |s: &Points| {
+            let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+            closed(s, &tris)
+        };
+        let s = gathered(&[outer.clone(), hole.clone()]);
+        let (_, filled) = area(&s);
+        assert!((filled - 42.0).abs() < 1e-12, "the hole filled: {filled}");
+        let mut s = gathered(&[outer, hole]);
+        s.holes_beside_outer([Some(10.0), None]);
+        assert_eq!(s.uv[4], Point2::new(12.0, 1.0));
+        let (ok, holed) = area(&s);
+        assert!(ok);
+        assert!((holed - 38.0).abs() < 1e-12, "area {holed}");
+        // A face within one period is left as it is, whichever loop is listed first.
+        let mut s = gathered(&[
+            vec![[2.0, 1.0], [2.0, 3.0], [3.0, 3.0], [3.0, 1.0]],
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]],
+        ]);
+        let before = s.uv.clone();
+        s.holes_beside_outer([Some(10.0), None]);
+        assert_eq!(s.uv, before);
     }
 }

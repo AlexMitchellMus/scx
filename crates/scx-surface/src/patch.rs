@@ -19,6 +19,7 @@
 use core::ops::{Add, Div, Mul, Sub};
 
 use crate::Surface;
+use crate::approximate::BoxJet;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -199,6 +200,25 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// The point and partials to total order 4 over `u x v`, as [`Patch::jet`] encloses
+    /// them: a NURBS piece through `partials_over_piece::<4>`, an analytic kind's formula in
+    /// [`BoxJet`] (each coefficient over the box, scaled back to the partial). For a proof
+    /// that needs a function's Taylor series along a path on the surface to order 4 (the
+    /// weld feet's series, `scx_weld`).
+    pub fn jet4(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        let j = match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(span)) => n
+                .partials_over_piece::<4>(span, [u, v], About::Middle)
+                .ok()?,
+            (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
+            (s, Home::Arc(near)) => analytic_jet4(s, u, v, near)?,
+        };
+        let finite = (0..=4).all(|i| {
+            (0..=4 - i).all(|k| j.get(i, k).is_some_and(|c| c.iter().all(|x| x.is_finite())))
+        });
+        finite.then_some(j)
+    }
+
     /// The patch expanded at the middle of `u x v` ([`Near`]), for the jets (`N = 2`) or the
     /// first partials (`N = 1`) over boxes about that point; `None` where a NURBS piece
     /// cannot be expanded (a range not finite). A NURBS expansion taken one point wide in a
@@ -344,6 +364,19 @@ fn analytic_jet(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<Jet> {
         suv: pick(|j| j.uv),
         svv: pick(|j| j.vv),
     })
+}
+
+fn analytic_jet4(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+    let (ju, jv) = (BoxJet::<5>::variable(u, 0), BoxJet::<5>::variable(v, 1));
+    let p = match s {
+        Surface::Plane(k) => k.eval(ju, jv, near),
+        Surface::Cylinder(k) => k.eval(ju, jv, near),
+        Surface::Cone(k) => k.eval(ju, jv, near),
+        Surface::Sphere(k) => k.eval(ju, jv, near),
+        Surface::Torus(k) => k.eval(ju, jv, near),
+        _ => return None,
+    };
+    Some(BoxJet::partials(&[p.x, p.y, p.z]))
 }
 
 /// A value with its partials in `u` and `v` to order 2, each an interval enclosure over the
