@@ -50,10 +50,12 @@ use std::sync::Arc;
 
 use super::{Joint, Miss, Newton, Support, dropped, newton, normal_at, partials};
 
+mod series;
 mod strip;
 
 use crate::error::{BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::Ramp;
+pub(super) use series::{FEET_SERIES_ORDER, FootSeries, JointDerivs, ivl_norm};
 use strip::StripCover;
 pub(super) use strip::{Strip, strip_margin};
 
@@ -797,10 +799,13 @@ impl Joint<'_> {
                 [[su.dot(d), two * w.dot(su)], [sv.dot(d), two * w.dot(sv)]]
             })
         };
-        // proved: one foot in the box for every t, and the box holds the path's ends (the
-        // toes, δ = 0 there), so that foot is theirs
+        // proved: one foot in the region for every t, and the region holds the path's ends
+        // (the toes, δ = 0 there), so that foot is theirs. The pin asks the root's box to
+        // hold δ = 0; on a sliver (a rate's piece) that box is rounding wide and the toes,
+        // solved to rounding, can miss it, though the one foot near them is proved all the
+        // same
         let ProvedRoot { root: held, region } = krawczyk_zero(value, jacobian)
-            .filter(|p| p.root.iter().all(|x| x.lo <= 0.0 && x.hi >= 0.0))?;
+            .filter(|p| p.region.iter().all(|x| x.lo <= 0.0 && x.hi >= 0.0))?;
         Some(PiecePath {
             mid,
             slope,
