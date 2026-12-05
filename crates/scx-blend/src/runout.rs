@@ -360,7 +360,7 @@ pub(crate) fn crossing(
             return beyond(
                 body,
                 (s, support, f, v),
-                (curve, near),
+                (curve, [near, far]),
                 ([start, reached], t),
                 reach,
                 budget,
@@ -378,7 +378,7 @@ pub(crate) fn crossing(
                 return beyond(
                     body,
                     (s, support, f, v),
-                    (curve, near),
+                    (curve, [near, far]),
                     ([start, reached], t),
                     reach,
                     budget,
@@ -517,14 +517,15 @@ pub(crate) fn meets_end_surface(
 fn beyond(
     body: &Brep,
     (s, support, f, v): (&Support, FaceId, FaceId, VertexId),
-    (curve, near): (&Curve, f64),
+    (curve, [near, far]): (&Curve, [f64; 2]),
     (span, t): ([f64; 2], f64),
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, bool), Missed> {
     let Some(seam) = own_seam(body, support, v) else {
-        return past_vertex(body, s, f, curve, near, span, reach, budget, stop).map(|t| (t, true));
+        return past_vertex(body, s, f, curve, [near, far], span, reach, budget, stop)
+            .map(|t| (t, true));
     };
     let EdgeShape::Curve { curve, interval } = seam.shape() else {
         return Err(Missed::NoCrossing);
@@ -582,31 +583,91 @@ pub(crate) fn own_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_bre
     seams.next().is_none().then_some(seam)
 }
 
-/// The crossing of a rail that runs past vertex end `near` of a bounded side-edge curve,
-/// which has no continuation of its own: the rail's crossing with the end face `f`'s
-/// surface, the side edge continued past the vertex as where its faces meet (row `TB16`;
-/// the pin's `RailXExtendedEdgeuse`, `fillet_executive/session.rs`), within `reach` of
-/// the vertex.
+/// The crossing of a rail that runs past vertex end `near` of a bounded side-edge curve
+/// (its other end `far`), which has no continuation of its own: the rail's crossing with
+/// the end face `f`'s surface, the side edge continued past the vertex as where its faces
+/// meet (row `TB16`; the pin's `RailXExtendedEdgeuse`, `fillet_executive/session.rs`), the
+/// one of the scan `span` nearest the vertex (the pin's `calc_rail_int_end_surface`, by
+/// `rail_crossing_nearest`). It is kept within `reach` of the vertex, or past the vertex,
+/// ahead of it along the edge's way out (row PF541: a rail far off a sharp edge crosses
+/// the end face's surface as far off the vertex, and Insert continues the side edge to it,
+/// `extend_past`). A crossing behind the vertex is on the edge's own side, no continuation
+/// of it, and a straight edge's is its line's: both refused as no crossing, as before.
 #[allow(clippy::too_many_arguments)]
 fn past_vertex(
     body: &Brep,
     s: &Support,
     f: FaceId,
     curve: &Curve,
-    near: f64,
+    [near, far]: [f64; 2],
     span: [f64; 2],
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Missed> {
     let fs = body.face(f).ok_or(Missed::NoCrossing)?.surface();
-    let t = on_surface(s, fs, span, budget, stop)?;
-    let q = s.surface().point(s.rail().point(t));
-    if (q - curve.point(near)).length() <= reach {
+    let vertex = curve.point(near);
+    let t = nearest_on_surface(s, fs, span, vertex, budget, stop)?;
+    let off = s.surface().point(s.rail().point(t)) - vertex;
+    if off.length() <= reach {
+        return Ok(t);
+    }
+    // a straight side edge written as a spline runs on as its line: its run-out past the
+    // vertex keeps its route as before (the straight crossing is BL35s Open)
+    if curve.as_line().is_some() {
+        return Err(Missed::NoCrossing);
+    }
+    // the edge's way out at the vertex: its tangent there, turned away from its far end
+    let (side, sign) = if far > near {
+        (Approach::Above, -1.0)
+    } else {
+        (Approach::Below, 1.0)
+    };
+    let Some(tau) = curve.tangent_dir(near, side) else {
+        return Err(Missed::NoCrossing);
+    };
+    if sign * off.dot(Vec3::from(tau)) > reach {
         Ok(t)
     } else {
         Err(Missed::NoCrossing)
     }
+}
+
+/// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest
+/// `vertex`: every sign change of the scan ([`on_surface`]'s) bisected, the nearest kept.
+fn nearest_on_surface(
+    s: &Support,
+    fs: &Surface,
+    [a, b]: [f64; 2],
+    vertex: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Missed> {
+    let side = |t: f64, budget: &mut Budget| side_of_surface(s, fs, t, budget, stop);
+    let at = |i: usize| a + (b - a) * (i as f64 / SCAN as f64);
+    let off = |t: f64| (s.surface().point(s.rail().point(t)) - vertex).length();
+    let mut best: Option<(f64, f64)> = None;
+    let mut keep = |t: f64| {
+        let d = off(t);
+        if best.is_none_or(|(_, e)| d < e) {
+            best = Some((t, d));
+        }
+    };
+    let mut lo = (a, side(a, budget)?.ok_or(Missed::NoCrossing)?);
+    if lo.1 == 0.0 {
+        keep(a);
+    }
+    for i in 1..=SCAN {
+        let t = at(i);
+        let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+        if g == 0.0 {
+            keep(t);
+        } else if lo.1 != 0.0 && (g > 0.0) != (lo.1 > 0.0) {
+            keep(bisect(lo.1 > 0.0, [lo.0, t], side, budget)?);
+        }
+        lo = (t, g);
+    }
+    best.map(|(t, _)| t).ok_or(Missed::NoCrossing)
 }
 
 /// The signed side of support `s`'s rail point at `t` from the surface `fs`: along `fs`'s
