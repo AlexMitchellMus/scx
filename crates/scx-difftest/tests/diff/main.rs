@@ -91,6 +91,7 @@ pub mod t_ssi_coaxial;
 pub mod t_step_replay;
 pub mod t_surface;
 pub mod t_taper;
+pub mod t_tess_bodies;
 pub mod t_tol;
 pub mod t_transform;
 pub mod t_vector;

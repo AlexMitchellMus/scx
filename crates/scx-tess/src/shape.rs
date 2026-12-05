@@ -588,7 +588,7 @@ fn long_enough(s: &Points, i: u32, j: u32, zone: f64) -> Result<bool, CdtError> 
 
 /// The segment `[i, j]` of `s` as the mesh index pair of its edge's points, where it may be
 /// cut: both ends on an edge, off a pole, and longer than [`SHORTEST`] zones in space.
-fn cuttable(s: &Points, i: u32, j: u32, zone: f64) -> Option<[u32; 2]> {
+pub(crate) fn cuttable(s: &Points, i: u32, j: u32, zone: f64) -> Option<[u32; 2]> {
     if !long_enough(s, i, j, zone).ok()? {
         return None;
     }
