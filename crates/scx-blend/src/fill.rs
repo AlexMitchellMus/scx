@@ -215,6 +215,30 @@ pub enum FillError {
     Planar(PlanarFillRefusal),
     /// The fill beside a curved face is not certified (#2343).
     Curved(CurvedFillWhy),
+    /// The setbacks asked at the corner are too short for its fill to certify; grown, it
+    /// certifies from `builds` times them (the pin's `SetbackTooShort`, `ConvexFill` or
+    /// `ConcaveFill`).
+    SetbackTooShort {
+        /// The least scale of the asked setbacks on the thousandths grid up to 2 at which the
+        /// fill certifies, its neighbour below failing; `None` where the setbacks there do
+        /// not fit on their edges.
+        builds: Option<f64>,
+        /// Which certificate refused them.
+        why: TooShortWhy,
+    },
+}
+
+/// Which fill certificate refused asked setbacks as too short
+/// ([`FillError::SetbackTooShort`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TooShortWhy {
+    /// Between planes, the graph fill is not certified to bend one way (the pin's
+    /// `ConvexFill`).
+    ConvexFill,
+    /// Beside a curved face, the fill is not certified no more concave than its faces (the
+    /// pin's `ConcaveFill`).
+    ConcaveFill,
 }
 
 impl FillError {
@@ -226,7 +250,7 @@ impl FillError {
             Self::NotPlane { .. } => ErrorKind::Defect,
             Self::Patch(e) => e.kind(),
             Self::Net { cause, .. } => cause.kind(),
-            Self::Planar(_) | Self::Curved(_) => ErrorKind::Refused,
+            Self::Planar(_) | Self::Curved(_) | Self::SetbackTooShort { .. } => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } => ErrorKind::Unsupported,
         }
     }
@@ -243,6 +267,7 @@ impl FillError {
             Self::UnlikeSections { .. } => "setback_fill_unlike_sections",
             Self::Planar(why) => why.name(),
             Self::Curved(why) => why.name(),
+            Self::SetbackTooShort { .. } => "setback_fill_setback_too_short",
         }
     }
 }
@@ -266,6 +291,24 @@ impl core::fmt::Display for FillError {
             ),
             Self::Planar(why) => write!(f, "setback fill: {why}"),
             Self::Curved(why) => write!(f, "setback fill beside a curved face: {why}"),
+            Self::SetbackTooShort { builds, why } => {
+                let stay = match why {
+                    TooShortWhy::ConvexFill => "bend one way",
+                    TooShortWhy::ConcaveFill => "stay no more concave than its faces",
+                };
+                match builds {
+                    Some(k) => write!(
+                        f,
+                        "setback fill: the asked setbacks are too short for the fill to {stay}: \
+                         {k} times them builds it"
+                    ),
+                    None => write!(
+                        f,
+                        "setback fill: the asked setbacks are too short for the fill to {stay}, \
+                         and those that would be do not fit on their edges"
+                    ),
+                }
+            }
         }
     }
 }
@@ -636,9 +679,8 @@ pub(crate) fn corner_fill(
 /// to the least scale on the grid of thousandths up to 2 whose fill builds, its neighbour
 /// below failing ([`search_scale`], not proved least), each setback held at its most, the
 /// edge's room less a quarter of its radius, or its own where that is longer. Setbacks asked
-/// at a planar corner are not grown: their fill is refused. Asked beside curved faces they
-/// grow unheld and the corner is refused, naming the scale of them that builds where those
-/// fit on their edges ([`CurvedFillWhy::SetbackTooShort`]). The fills the search builds are kept,
+/// at the corner grow unheld and the corner is refused, naming the scale of them that builds
+/// where those fit on their edges ([`FillError::SetbackTooShort`]). The fills the search builds are kept,
 /// so the one taken is not built again. Beside curved faces (`curved`, the pin's
 /// `grow_curved` with `Growth::trial`) the fill is the curved graph fill, each trial's
 /// certified by more than its rounding (#2243), so that the fill the growth takes is
@@ -672,13 +714,14 @@ fn grown_fill(
         made => return made,
     }
     let v = corner.vertex();
-    // setbacks asked at a planar corner are not grown; beside curved faces they grow, not
-    // held at their rooms, so that the refusal names the setbacks that build (the pin's
-    // `grow_curved` with a setback asked)
+    // asked setbacks grow, not held at their rooms, so that the refusal names the setbacks
+    // that build (the pin's `CertifiedScale` and `grow_curved` with a setback asked)
     let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
-    if asked && curved.is_none() {
-        return Err(not_certified);
-    }
+    let too_short_why = if curved.is_some() {
+        TooShortWhy::ConcaveFill
+    } else {
+        TooShortWhy::ConvexFill
+    };
     // each round's most: its room less a quarter of its radius, or its own setback
     let hole = setback_hole(body, plan, asks, corner, opts)?;
     let mut most = Vec::with_capacity(hole.sections.len());
@@ -709,8 +752,29 @@ fn grown_fill(
         }
         Ok(at)
     };
+    // asked setbacks are searched only up to the scale at which each still fits on its edge
+    // (strictly inside its room): past that the hole is not placed, so no fill is tried there
+    let grid = if asked {
+        let mut hi = 2000.0f64;
+        for &(chosen, room) in &rooms {
+            if chosen > 0.0 {
+                hi = hi.min((room / chosen * 1000.0).ceil() - 1.0);
+            }
+        }
+        // thousandths in (1000, 2000]: exact in f64, so the cast is exact
+        let top = ScaleGrid::new(1000, hi.max(1000.0) as u32, 1000);
+        let Some(top) = top else {
+            return Err(FillError::SetbackTooShort {
+                builds: None,
+                why: too_short_why,
+            });
+        };
+        top
+    } else {
+        ScaleGrid::THOUSANDTHS
+    };
     let mut built = Vec::new();
-    let search = search_scale(ScaleGrid::THOUSANDTHS, Monotone::unproven(), |k| {
+    let search = search_scale(grid, Monotone::unproven(), |k| {
         // the corner's own setbacks have just failed
         if k == 1.0 {
             return Ok(false);
@@ -764,14 +828,23 @@ fn grown_fill(
                 }
             }
             // setbacks asked: refused, naming the scale of them that builds where those fit
-            // on their edges (the pin's `SetbackTooShort` `ConcaveFill`)
+            // on their edges (the pin's `SetbackTooShort`)
             if asked {
                 let fits = rooms.iter().all(|&(chosen, room)| scale * chosen < room);
-                return Err(FillError::Curved(CurvedFillWhy::SetbackTooShort {
+                return Err(FillError::SetbackTooShort {
                     builds: fits.then_some(scale),
-                }));
+                    why: too_short_why,
+                });
             }
             Ok(fill)
+        }
+        // asked, with no fitting scale certified: none named (the pin's either names none or
+        // finds none up to twice them; scx does not build past the rooms to tell which)
+        ScaleFound::Nowhere { .. } if asked && grid != ScaleGrid::THOUSANDTHS => {
+            Err(FillError::SetbackTooShort {
+                builds: None,
+                why: too_short_why,
+            })
         }
         ScaleFound::Nowhere { .. } => Err(not_certified),
     }

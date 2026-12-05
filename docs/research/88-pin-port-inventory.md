@@ -32657,6 +32657,30 @@ The existing `cylinder_cliff` round tests are unchanged (0.18G). `wall_width` ru
 
 **Sampled.** No new site. **Solidcore bugs.** None. The pin's volumes match to 1e-12.
 
+## blend-setback port slice 4c-5 as built (12-05): asked setbacks too short for a convex fill name the scale that builds
+
+The planar half of the pin's asked-setback refusal in `make_setback_topology`
+(`SetbackTooShort` with `ConvexFill`). It shares 4c-4's growth.
+
+- **One refusal.** `FillError::SetbackTooShort { builds, why }` is the refusal for both
+  fills.
+  - `why` is `TooShortWhy::ConvexFill` between planes and `ConcaveFill` beside a curved face.
+  - It replaces 4c-4's `CurvedFillWhy::SetbackTooShort`.
+- **Growth.** At a planar corner, asked setbacks now grow unheld, as beside curved faces.
+  - The pin refused them unsized before; in scx the refusal was `NotCertified`.
+- **Search range.** Asked setbacks are searched only up to the scale at which each still
+  fits strictly inside its edge's room. scx places a hole before it tries a fill, so it
+  cannot try one past the rooms; the pin's certificate needs no hole.
+  - Where no fitting scale certifies, `builds` is `None`. The pin would name none in that
+    case too, or say that none up to twice the setbacks certifies; scx does not tell those
+    two apart.
+- **Test.** In `setback_insert::asked_setbacks_too_short_for_a_convex_fill_name_the_scale_that_builds`,
+  block corner rounds 1, 2, 3 are asked at the rule's setbacks 3.25, 3.5, 4.5.
+  - They are refused naming 1.075, the rule's own growth.
+  - Asked at 1.075 times those, the corner is filled and the body is sound.
+  - The 4c-4 test now matches the new variant. No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.
 ## offset-loops port slice 7 as built (2026-12-05): reach R6 vertices, certified corners of the kept net
 
 Fourth slice of the reach plan, after slices 5 and 6. Ruling (a) holds: the kept face is always a NURBS net.
