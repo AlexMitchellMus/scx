@@ -1,0 +1,631 @@
+// Written for solidcorex. Apache-2.0.
+//! Implicit forms fitted to B-spline patches (row PT600; the pin's `patches::algebraic`): a
+//! polynomial `F(x, y, z)` whose zero set holds the patch, so that a NURBS cylinder, sphere
+//! or torus, or a constructed free-form sheet of low implicit degree, gets a field as an
+//! analytic kind's form does ([`Implicit`](super::implicit::Implicit)).
+//!
+//! `F` is the null vector of the patch's composition matrix: column `m` holds the Bernstein
+//! coefficients of monomial `m` composed with the patch's Bézier cells, built from their
+//! control points (no sampling), so `F` composed with the patch is zero exactly when the
+//! matrix times `F`'s coefficients is. Degrees are tried lowest first, and one is taken only
+//! where the matrix's least singular value is at the rounding (`1e-13` of its largest): an
+//! exact form, not a close one. Then the pin's proof: composed with every cell, each
+//! coefficient within `1e-11` of the terms' scale ([`PROOF`]). The fit proposes `F`; the
+//! composition decides.
+//!
+//! The proof is in floating point, as the pin's: a form passing it is used on the Sampled
+//! tier only (`Owed::FittedForm`), which owes an enclosure of the zero set's distance from
+//! the patch and a proof that no other sheet of the zero set lies within reach of the other
+//! patch.
+
+use std::collections::BTreeMap;
+
+use scx_algo::bernstein::Bernstein2;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
+
+use super::field::{field_side, traced};
+use super::implicit::Implicit;
+use super::key;
+use super::loops::Survey;
+use super::net::Net;
+use super::pieces::breaks;
+use super::traced::Traced;
+use crate::error::SsiError;
+
+/// The highest degree tried (the pin's).
+pub(crate) const MAX_DEGREE: usize = 10;
+
+/// The least singular value of the composition matrix, over its largest, at which a degree
+/// has an exact form: rounding, with the matrix's conditioning (the pin's).
+const EXACT: f64 = 1e-13;
+
+/// The largest coefficient of `F` composed with the patch, over the terms' scale, that
+/// takes the patch as on `F = 0` (the pin's; from a strided subset of the rows, about four a
+/// column, else from them all).
+const PROOF: f64 = 1e-11;
+
+/// An implicit polynomial of total degree `degree` in coordinates centred on `center` and
+/// scaled by `length`: the sum of `coef[k] x^a y^b z^c` over `monomials`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fitted {
+    /// The total degree of `F`.
+    pub(crate) degree: usize,
+    /// The largest `|F|` the fit's check met on the patch's cells, over the scale of the
+    /// terms there: how exact `F` is, at most [`PROOF`].
+    pub(crate) residual: f64,
+    pub(crate) center: [f64; 3],
+    pub(crate) length: f64,
+    pub(crate) monomials: Vec<[usize; 3]>,
+    pub(crate) coef: Vec<f64>,
+}
+
+impl Fitted {
+    /// The implicit form of lowest degree of `s` over `e`, where one up to [`MAX_DEGREE`]
+    /// passes the check (the pin's `Algebraic::of`).
+    #[cfg(test)]
+    pub(crate) fn of(s: &Surface, e: &Extent2d) -> Option<Self> {
+        let mut fitter = Fitter::new(s, e)?;
+        while fitter.open() {
+            if let Some(form) = fitter.next() {
+                return Some(form);
+            }
+        }
+        None
+    }
+
+    /// `F` at the point `p`, the length of its gradient in space there, and the size of its
+    /// terms, `sum |c x^a y^b z^c|` (the pin's `value`).
+    pub(crate) fn value(&self, p: [f64; 3]) -> (f64, f64, f64) {
+        let x = [0, 1, 2].map(|k| {
+            (p.get(k).copied().unwrap_or(0.0) - self.center.get(k).copied().unwrap_or(0.0))
+                / self.length
+        });
+        let mut f = 0.0;
+        let mut size = 0.0;
+        let mut g = [0.0; 3];
+        for (m, c) in self.monomials.iter().zip(&self.coef) {
+            let t: [f64; 3] = [0, 1, 2].map(|k| {
+                pow(
+                    x.get(k).copied().unwrap_or(0.0),
+                    m.get(k).copied().unwrap_or(0),
+                )
+            });
+            let term = c * t.iter().product::<f64>();
+            f += term;
+            size += term.abs();
+            for (k, gk) in g.iter_mut().enumerate() {
+                let mk = m.get(k).copied().unwrap_or(0);
+                if mk > 0 {
+                    let d = mk as f64 * pow(x.get(k).copied().unwrap_or(0.0), mk - 1);
+                    let others: f64 = t
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, _)| j != k)
+                        .map(|(_, &tj)| tj)
+                        .product();
+                    *gk += c * d * others / self.length;
+                }
+            }
+        }
+        (f, g.iter().map(|v| v * v).sum::<f64>().sqrt(), size)
+    }
+
+    /// `F` over the box `y` of offsets from the centre, enclosed.
+    pub(crate) fn interval(&self, y: [Ivl; 3]) -> Ivl {
+        let x = y.map(|c| c / Ivl::from(self.length));
+        self.monomials
+            .iter()
+            .zip(&self.coef)
+            .fold(Ivl::from(0.0), |s, (m, c)| {
+                s + Ivl::from(*c) * ipow(x[0], m[0]) * ipow(x[1], m[1]) * ipow(x[2], m[2])
+            })
+    }
+
+    /// The gradient of `F` in space over the box `y` of offsets from the centre, enclosed.
+    pub(crate) fn interval_gradient(&self, y: [Ivl; 3]) -> Vec3<Ivl> {
+        let l = Ivl::from(self.length);
+        let x = y.map(|c| c / l);
+        let mut g = [Ivl::from(0.0); 3];
+        for (m, c) in self.monomials.iter().zip(&self.coef) {
+            for (k, gk) in g.iter_mut().enumerate() {
+                let mut e = *m;
+                let Some(ek) = e.get_mut(k) else { continue };
+                if *ek == 0 {
+                    continue;
+                }
+                let n = *ek as f64;
+                *ek -= 1;
+                *gk = *gk
+                    + Ivl::from(*c)
+                        * Ivl::from(n)
+                        * ipow(x[0], e[0])
+                        * ipow(x[1], e[1])
+                        * ipow(x[2], e[2])
+                        / l;
+            }
+        }
+        Vec3::new(g[0], g[1], g[2])
+    }
+}
+
+fn pow(v: f64, e: usize) -> f64 {
+    (0..e).fold(1.0, |a, _| a * v)
+}
+
+/// `v^e` over an interval, an even power never below zero.
+fn ipow(v: Ivl, e: usize) -> Ivl {
+    let p = (0..e).fold(Ivl::from(1.0), |a, _| a * v);
+    if e.is_multiple_of(2) && e > 0 {
+        let m = v.mig();
+        Ivl::new(
+            p.lo.max(fmath::powi(m, i32::try_from(e).unwrap_or(i32::MAX)) * (1.0 - 1e-15))
+                .max(0.0),
+            p.hi,
+        )
+    } else {
+        p
+    }
+}
+
+/// Where two NURBS patches meet, traced by the field path against a form fitted to one of
+/// them (the pin's `intersect_bodies` with its forms): `None` where a side has an analytic
+/// kind's form (the field path took the pair already), neither patch has a fitted form, or
+/// the trace refuses. Fitted a degree at a time on both, the lower key first (either order
+/// of the operands fits alike), until one has a form; that side is the field side. Sampled
+/// (`Owed::FittedForm`), for [`intersect_sampled`](super::intersect_sampled) alone.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`]: the survey's and the trace's.
+pub(super) fn trace(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if field_side([a, b], [ae, be]).is_some() {
+        return Ok(None);
+    }
+    let order = if key(b, be) < key(a, ae) {
+        [1, 0]
+    } else {
+        [0, 1]
+    };
+    let surfaces = [(a, ae), (b, be)];
+    let mut fitters: Vec<(usize, Fitter)> = order
+        .iter()
+        .filter_map(|&k| {
+            let (s, e) = surfaces.get(k)?;
+            if wraps(s, e, res.approx().mm()) {
+                return None;
+            }
+            Some((k, Fitter::new(s, e)?))
+        })
+        .collect();
+    let mut found: Option<(usize, Fitted)> = None;
+    'rounds: for _ in 0..MAX_DEGREE {
+        for (k, fitter) in &mut fitters {
+            stop.check()?;
+            if fitter.open()
+                && let Some(form) = fitter.next()
+            {
+                found = Some((*k, form));
+                break 'rounds;
+            }
+        }
+    }
+    let Some((f, form)) = found else {
+        return Ok(None);
+    };
+    let Some(&(s, e)) = surfaces.get(f) else {
+        return Ok(None);
+    };
+    let Some(implicit) = Implicit::fitted(form, s, e) else {
+        return Ok(None);
+    };
+    // A survey or trace that refuses leaves the pair to the next step: the form proposes a
+    // field, and the pair may still have no answer from it.
+    let answer = Survey::new(a, ae, b, be, acc, res, budget, stop).and_then(|survey| {
+        let candidates = survey.candidates();
+        traced(
+            candidates,
+            [a, b],
+            [ae, be],
+            candidates.floor(),
+            within.mm(),
+            (f, implicit),
+            budget,
+            stop,
+        )
+    });
+    match answer {
+        Ok(t) => Ok(Some(t)),
+        Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether the patch closes on itself over its extent with no period to cut it at (two
+/// opposite sides meeting, as a NURBS image of a whole cylinder's) or has a side collapsed
+/// to a point (a pole). The field path cuts its field side's chains at seams and poles from
+/// the side's period, which such a patch's domain does not state: its inverse jumps across
+/// the closing side and the pcurve with it (a NURBS bicylinder's branch along the seam was
+/// 41 mm off on that side). Such a patch is not taken as the field side; the pair goes on to
+/// the next step.
+fn wraps(s: &Surface, e: &Extent2d, tol: f64) -> bool {
+    let d = s.domain();
+    let (u0, u1, v0, v1) = (e.x_min(), e.x_max(), e.y_min(), e.y_max());
+    let at = |u: f64, v: f64| s.point(Point2::new(u, v));
+    let ts = (0..=6).map(|i| f64::from(i) / 6.0);
+    let meet = |a: &dyn Fn(f64) -> Point3, b: &dyn Fn(f64) -> Point3| {
+        ts.clone().all(|t| a(t).distance(b(t)) <= tol)
+    };
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let u_lo = |t: f64| at(u0, lerp(v0, v1, t));
+    let u_hi = |t: f64| at(u1, lerp(v0, v1, t));
+    let v_lo = |t: f64| at(lerp(u0, u1, t), v0);
+    let v_hi = |t: f64| at(lerp(u0, u1, t), v1);
+    let point = |f: &dyn Fn(f64) -> Point3| {
+        let p = f(0.0);
+        meet(f, &|_| p)
+    };
+    (d.u.period().is_none() && meet(&u_lo, &u_hi))
+        || (d.v.period().is_none() && meet(&v_lo, &v_hi))
+        || point(&u_lo)
+        || point(&u_hi)
+        || point(&v_lo)
+        || point(&v_hi)
+}
+
+/// The search for a patch's implicit form a degree at a time, lowest first (the pin's
+/// `Fitter`).
+pub(crate) struct Fitter {
+    center: [f64; 3],
+    length: f64,
+    /// A tensor patch of degrees `(m, n)` has an implicit form of degree `2 m n` at most.
+    cap: usize,
+    powers: Vec<Powers>,
+    degree: usize,
+}
+
+impl Fitter {
+    /// The fitter of `s` over `e`, from the Bézier cells of its NURBS form there. `None`
+    /// where a cell has no single Bézier net or the patch is a point.
+    pub(crate) fn new(s: &Surface, e: &Extent2d) -> Option<Self> {
+        let n = s.to_nurbs(e).ok()?;
+        let us = breaks(&n, ParamAxis::U, e.x_min(), e.x_max());
+        let vs = breaks(&n, ParamAxis::V, e.y_min(), e.y_max());
+        let mut nets = Vec::new();
+        for u in us.windows(2) {
+            for v in vs.windows(2) {
+                let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                    return None;
+                };
+                nets.push(Net::of(s, &Extent2d::from_bounds(u0, v0, u1, v1)?)?);
+            }
+        }
+        let points: Vec<[f64; 3]> = nets.iter().flat_map(cartesian).collect();
+        let count = points.len() as f64;
+        let mut center = [0.0; 3];
+        for p in &points {
+            for (ck, pk) in center.iter_mut().zip(p) {
+                *ck += pk / count;
+            }
+        }
+        let length = points.iter().fold(0.0_f64, |m, p| {
+            let d: f64 = p.iter().zip(&center).map(|(a, b)| (a - b) * (a - b)).sum();
+            m.max(d.sqrt())
+        });
+        if length.is_nan() || length <= 0.0 {
+            return None;
+        }
+        let (du, dv) = nets.first()?.w.degrees();
+        let cap = MAX_DEGREE.min(2 * du * dv).max(1);
+        let powers = nets
+            .iter()
+            .map(|net| Powers::new(net, center, length))
+            .collect();
+        Some(Self {
+            center,
+            length,
+            cap,
+            powers,
+            degree: 0,
+        })
+    }
+
+    /// Whether degrees remain to try.
+    pub(crate) const fn open(&self) -> bool {
+        self.degree < self.cap
+    }
+
+    /// The next degree's form, where it passes the check.
+    pub(crate) fn next(&mut self) -> Option<Fitted> {
+        self.degree += 1;
+        let degree = self.degree;
+        let monomials = monomials(degree);
+        // A column per monomial: its composition's coefficients over every cell.
+        let mut columns = vec![Vec::new(); monomials.len()];
+        for p in &mut self.powers {
+            p.raise()?;
+            for (column, term) in columns.iter_mut().zip(p.terms(&monomials)?) {
+                column.extend_from_slice(term.coefficients());
+            }
+        }
+        let power = i32::try_from(degree).ok()?;
+        let proved = |subset: &[Vec<f64>]| -> Result<Fitted, bool> {
+            let Some((coef, ratio)) = null_vector(subset) else {
+                return Err(false);
+            };
+            if ratio > EXACT {
+                return Err(false);
+            }
+            // The check: F composed with every cell, from the compositions of the monomials
+            // already made (each cell's coefficients a run of the columns).
+            let mut start = 0;
+            let mut residual = 0.0_f64;
+            for p in &self.powers {
+                let (du, dv) = p.degrees();
+                let n = (degree * du + 1) * (degree * dv + 1);
+                let base = p
+                    .base
+                    .iter()
+                    .fold(0.0_f64, |m, b| m.max(b.max_abs_coefficient()));
+                let scale = fmath::powi(base, power);
+                let mut largest = 0.0_f64;
+                for r in start..start + n {
+                    let row: Option<f64> = columns
+                        .iter()
+                        .zip(&coef)
+                        .map(|(column, c)| column.get(r).map(|x| c * x))
+                        .sum();
+                    largest = largest.max(row.ok_or(false)?.abs());
+                }
+                if largest.is_nan() || largest > PROOF * scale {
+                    return Err(true);
+                }
+                residual = residual.max(largest / scale);
+                start += n;
+            }
+            Ok(Fitted {
+                degree,
+                residual,
+                center: self.center,
+                length: self.length,
+                monomials: monomials.clone(),
+                coef,
+            })
+        };
+        // The null vector from every stride-th row, about four a column; where that one
+        // fails the check, from them all (the pin's: a sphere's pole cells repeat their
+        // coefficients, and a strided subset of them lost rank).
+        let rows = columns.first().map_or(0, Vec::len);
+        let stride = (rows / (4 * monomials.len())).max(1);
+        if stride > 1 {
+            let some: Vec<Vec<f64>> = columns
+                .iter()
+                .map(|c| c.iter().step_by(stride).copied().collect())
+                .collect();
+            match proved(&some) {
+                Ok(form) => return Some(form),
+                Err(false) => return None,
+                Err(true) => {}
+            }
+        }
+        proved(&columns).ok()
+    }
+}
+
+/// The net's control points, `H / W` at each.
+fn cartesian(net: &Net) -> Vec<[f64; 3]> {
+    let [hx, hy, hz] = &net.h;
+    hx.coefficients()
+        .iter()
+        .zip(hy.coefficients())
+        .zip(hz.coefficients())
+        .zip(net.w.coefficients())
+        .map(|(((x, y), z), w)| [x / w, y / w, z / w])
+        .collect()
+}
+
+/// The homogeneous monomials of one degree composed with a cell, raised a degree at a time
+/// (the pin's `Powers`).
+struct Powers {
+    /// The cell's homogeneous coordinates: `x`, `y`, `z` scaled about the centre, then `W`.
+    base: [Bernstein2; 4],
+    degree: usize,
+    /// By exponents `[a, b, c, w]`, each raised in coordinate order so each is built once.
+    level: BTreeMap<[usize; 4], Bernstein2>,
+}
+
+impl Powers {
+    fn new(net: &Net, center: [f64; 3], length: f64) -> Self {
+        let [hx, hy, hz] = &net.h;
+        let w = &net.w;
+        let scaled = |h: &Bernstein2, c: f64| {
+            h.add_scaled(w, -c)
+                .map_or_else(|_| h.clone(), |d| d.scale(1.0 / length))
+        };
+        let base = [
+            scaled(hx, center[0]),
+            scaled(hy, center[1]),
+            scaled(hz, center[2]),
+            w.clone(),
+        ];
+        Self {
+            base,
+            degree: 0,
+            level: BTreeMap::from([([0; 4], Bernstein2::constant(1.0))]),
+        }
+    }
+
+    /// The cell's degrees.
+    fn degrees(&self) -> (usize, usize) {
+        self.base[3].degrees()
+    }
+
+    fn raise(&mut self) -> Option<()> {
+        let mut next = BTreeMap::new();
+        for (e, b) in &self.level {
+            let last = e.iter().rposition(|&x| x > 0).unwrap_or(0);
+            for (i, coordinate) in self.base.iter().enumerate().skip(last) {
+                let mut raised = *e;
+                *raised.get_mut(i)? += 1;
+                next.insert(raised, b.mul(coordinate).ok()?);
+            }
+        }
+        self.level = next;
+        self.degree += 1;
+        Some(())
+    }
+
+    /// Each of `monomials` (of this degree), `x^a y^b z^c`, homogenized; `None` where one is
+    /// above the degree.
+    fn terms(&self, monomials: &[[usize; 3]]) -> Option<Vec<&Bernstein2>> {
+        let k = self.degree;
+        monomials
+            .iter()
+            .map(|&[a, b, c]| self.level.get(&[a, b, c, k.checked_sub(a + b + c)?]))
+            .collect()
+    }
+}
+
+/// The exponents `[a, b, c]` with `a + b + c` at most `degree`, in the pin's order.
+pub(crate) fn monomials(degree: usize) -> Vec<[usize; 3]> {
+    let mut out = Vec::new();
+    for total in 0..=degree {
+        for a in (0..=total).rev() {
+            for b in (0..=total - a).rev() {
+                out.push([a, b, total - a - b]);
+            }
+        }
+    }
+    out
+}
+
+/// The unit null vector of the matrix with these columns, and its least singular value over
+/// its largest; `None` with fewer rows than columns (the pin's `null_vector`). Householder
+/// QR, whose `R` has the matrix's singular values, then inverse iteration with `R` for the
+/// least (two triangular solves a step, a zero pivot raised to the rounding) and power
+/// iteration for the largest.
+pub(super) fn null_vector(columns: &[Vec<f64>]) -> Option<(Vec<f64>, f64)> {
+    let n = columns.len();
+    let m = columns.first()?.len();
+    if m < n || columns.iter().any(|c| c.len() != m) {
+        return None;
+    }
+    let mut a = columns.to_vec();
+    for j in 0..n {
+        let head = a.get(j)?.get(j..)?;
+        let norm = head.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if norm == 0.0 {
+            continue;
+        }
+        let alpha = if *head.first()? > 0.0 { -norm } else { norm };
+        let mut v = head.to_vec();
+        *v.first_mut()? -= alpha;
+        let v2: f64 = v.iter().map(|x| x * x).sum();
+        if v2 == 0.0 {
+            continue;
+        }
+        for column in a.iter_mut().skip(j) {
+            let tail = column.get_mut(j..)?;
+            let f = 2.0 * v.iter().zip(tail.iter()).map(|(x, y)| x * y).sum::<f64>() / v2;
+            for (x, y) in tail.iter_mut().zip(&v) {
+                *x -= f * y;
+            }
+        }
+    }
+    // R, upper triangular: r(i, j) = a[j][i] for i <= j.
+    let r = |i: usize, j: usize| {
+        a.get(j)
+            .and_then(|column| column.get(i))
+            .copied()
+            .unwrap_or(f64::NAN)
+    };
+    let largest_pivot = (0..n).fold(0.0_f64, |p, i| p.max(r(i, i).abs()));
+    if largest_pivot.is_nan() || largest_pivot <= 0.0 {
+        return None;
+    }
+    let floor = 1e-300_f64.max(f64::EPSILON * 1e-3 * largest_pivot);
+    let pivot = |i: usize| {
+        let d = r(i, i);
+        if d.abs() < floor {
+            floor.copysign(if d == 0.0 { 1.0 } else { d })
+        } else {
+            d
+        }
+    };
+    let times = |x: &[f64]| -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                x.iter()
+                    .enumerate()
+                    .skip(i)
+                    .map(|(j, xj)| r(i, j) * xj)
+                    .sum()
+            })
+            .collect()
+    };
+    let unit = |mut x: Vec<f64>| {
+        let l = x.iter().map(|v| v * v).sum::<f64>().sqrt();
+        for v in &mut x {
+            *v /= l;
+        }
+        x
+    };
+    let mut x = unit((0..n).map(|i| 1.0 + 0.1 * fmath::sin(i as f64)).collect());
+    for _ in 0..6 {
+        // R^T y = x, then R z = y.
+        let mut y: Vec<f64> = Vec::with_capacity(n);
+        for (i, xi) in x.iter().enumerate() {
+            let s: f64 = y.iter().enumerate().map(|(k, yk)| r(k, i) * yk).sum();
+            y.push((xi - s) / pivot(i));
+        }
+        let mut z = vec![0.0; n];
+        for (i, yi) in y.iter().enumerate().rev() {
+            let s: f64 = z
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .map(|(k, zk)| r(i, k) * zk)
+                .sum();
+            if let Some(zi) = z.get_mut(i) {
+                *zi = (yi - s) / pivot(i);
+            }
+        }
+        if !z.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        x = unit(z);
+    }
+    let least = times(&x).iter().map(|v| v * v).sum::<f64>().sqrt();
+    let mut big = unit(vec![1.0; n]);
+    let mut most = 0.0;
+    for _ in 0..30 {
+        let y = times(&big);
+        let back: Vec<f64> = (0..n)
+            .map(|j| {
+                y.iter()
+                    .enumerate()
+                    .take(j + 1)
+                    .map(|(i, yi)| r(i, j) * yi)
+                    .sum()
+            })
+            .collect();
+        most = back.iter().map(|v| v * v).sum::<f64>().sqrt().sqrt();
+        big = unit(back);
+    }
+    (most > 0.0).then(|| (x, least / most))
+}
