@@ -13,7 +13,8 @@ use scx_brep::op::PlainCx;
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    DeleteRefusal, Deleted, LocalError, LocalRefusal, NoClosure, delete_faces, replace_faces,
+    DeleteRefusal, Deleted, LocalError, LocalRefusal, NoClosure, delete_faces, delete_faces_within,
+    replace_faces,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -528,6 +529,48 @@ fn a_step_round_the_top_deleted_gives_the_prism_back() {
     assert_eq!(gone.len(), 5);
     let done = healed(&body, &gone, 2640.0 + 40.0 * std::f64::consts::PI);
     assert_eq!(counts(&done.body), [10, 24, 16]);
+}
+
+#[test]
+fn a_step_s_band_grows_within_its_reach() {
+    // The closed band of the step: the top grows 1 out from the step's rim to the prism's
+    // (its corners less), each wall 2 up from the step's floor to the top.
+    let (body, gone) = stepped(false);
+    let top = faces_in(&body, ext([-1.0, -1.0, 9.9], [21.0, 15.0, 10.1]))[0];
+    let wall = body
+        .faces()
+        .find(|f| {
+            let b = f.bounding_box().unwrap();
+            matches!(f.surface(), Surface::Plane(_))
+                && b.max().z > 7.9
+                && b.max().z < 8.1
+                && b.min().z < 0.1
+        })
+        .unwrap()
+        .id();
+    let within = |reach: &[(FaceId, f64)]| {
+        let reach: std::collections::BTreeMap<FaceId, scx_num::units::Length> =
+            reach.iter().map(|&(f, l)| (f, mm(l))).collect();
+        with_cx(|cx| delete_faces_within(&body, &gone, &reach, cx))
+    };
+    let done = within(&[(top, 1.5), (wall, 2.5)]).unwrap();
+    close(vol(&done.body), 2640.0 + 40.0 * std::f64::consts::PI);
+    for (face, given, need) in [(top, 0.5, 1.0), (wall, 1.5, 2.0)] {
+        let err = within(&[(face, given)]).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+            supports,
+            ..
+        })) = err
+        else {
+            panic!("{err:?}");
+        };
+        let [s] = supports.as_slice() else {
+            panic!("{supports:?}")
+        };
+        assert_eq!((s.face, s.available), (face, Some(mm(given))));
+        let got = s.sufficient.mm();
+        assert!((need..=need + 1e-4).contains(&got), "{got}");
+    }
 }
 
 #[test]
