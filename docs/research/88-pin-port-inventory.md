@@ -30453,3 +30453,16 @@ Tests:
 **Sampled.** `scx_boolean::faceface::judge` (Along, unproved) leads to `Imprint::record_sampled`, which records `Owed::RunAlongSampled` (pin method `curve_class::p7::classify_face_interval`). Difftest count lines whose build owes it read `built sampled owed=RunAlongSampled`.
 
 **Solidcore bugs.** None.
+
+## boolean port slice 2 as built (12-05): curve_class run-along heuristics, ledger only
+
+No code. Seven boolean keys of curve_class move from partial to replaced, each read against the pin and the scx code that does its job today; one blend key stays partial with its owner named.
+
+- p7 `are_coincident_maybe` (and the p3 wrapper) -> `faceface::judge` + `faceface::runs_along`. The pin's own certificates in it (`straight_run_on_line`, a seam run `proved_near`) are runs_along's proofs. Its length heuristics (a run under a tenth of the edge or curve; an end tight at the edge but loose at a vertex) remove an end mislabelled along an edge; scx labels nothing by length: an end neither held on the edge nor on its rim does not run along it (PF1109), and `across` decides the piece.
+- p7 `test_for_partial_coincident_edges`, `partial_coincidence` -> `contact::ef` spans. The pin swaps the curve for the edge curve trimmed to the edges' common range; scx reads an edge lying on the other body's face as a stage-2 span, and the pieces along it end at the span's contacts.
+- p6 `part_lies_on` -> `faceface::judge`: every piece between cuts is sampled and its run proved, so no label reaches past a solution's extent.
+- p5 `run_reaches_ends` -> `faceface::runs_along`: the pin's rule only overrides a length test scx does not have; a one-point piece runs along a closed edge only.
+- p1 `in_reach_region` -> `faceface::pole_points`: at the curve's nearest point to the pole the along component is zero, so the region is the ball test made there; the seam use in p9 filters curve-against-seam-edge solutions that scx does not form (seam edges cut through stage-2 edge-face contacts).
+- p7 `onto_seam`: blend's (fillet vertex onto a seam, #21421), stays partial for the blend area.
+
+Tests: none (no code). Cost: none. Sampled: none. Solidcore bugs: none.
