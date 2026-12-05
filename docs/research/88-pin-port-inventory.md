@@ -36991,6 +36991,19 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+## PF fixes 14 slice 1 as built (12-05): PF1194, a crossing on an arc's own circle
+
+**Was.** `scx_local::crossing::carrier_meets` (the crossings of a plane face's loops once its walls have moved) read an arc's carrier circle with the radius `(start - centre).length()`: the distance of the arc's vertex end from the centre. `use_segment` builds an arc's segment from the vertex points, and a vertex may stand off the edge's circle by its gap, so every meet with that carrier could be off by up to the gap. A meet off by more than the zone was then judged `On::Off` by `on_edge` and lost, and one within the zone was moved onto the vertex the cut makes. This was found in the pf12 audit, beside PF781.
+
+**Now.** Each segment comes with its edge's curve. An arc's carrier is the edge's `Curve::Circle` with its own radius, about the segment's centre (which is already the circle's own centre). This is the pin's route: `crossing_loops::crossings_of` evaluates the edge's own curve. Lines and whole circles are unchanged (a whole circle's segment already carries the curve's radius).
+
+**Mapping.** `crossing_loops::crossings_of -> scx_local::crossing::resolve_face` (whole: `carrier_meets` on the edges' own curves, `on_edge` places the meets). The ledger row named an unrelated `scx_tess::grid::crossings_of` (a match by name only); it now names the real target.
+
+**Tests.** Added `crossing::tests::an_arc_meets_on_its_own_circle_not_at_its_ends_radius`: an arc whose ends stand 1e-4 off its circle of radius 10 (far above the zone). A line through the centre meets the carrier on the circle (within 1e-12, not 1e-4 out), and a circle of radius 10 about (10, 0) meets it on x = 5. Without the fix the meets are 1e-4 out. `scx-offset` `crossing_loops::` (13 tests) pass unchanged. No pin test (the pin PR has none for this). None removed.
+
+**Cost.** One edge lookup for each pair of segments, in offset and draft faces whose loops cross. The fillets, blend_replay and booleans corpora never reach `resolve_crossing_loops`, so case-cost was not run.
+
+sampled: none. retries: none (diff checked: the new `let ... else { return Ok(None) }` is the old "kind not built" answer for an edge with no curve, decided up front, not a retry). slow-downs: not measured: one edge lookup per segment pair in offset/draft faces with crossing loops; no corpus case-cost run reaches it. solidcore bugs: none.
 ## blend-exec9 port slice 3 as built (12-05): an irregular ball on a non-quadric face where no station is found (refuse_irregular_balls, PF117 #25646)
 
 **refuse_irregular_balls: stays partial.** The pin traces every solver, then judges each ball by `BallIsRegular` (the
