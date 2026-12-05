@@ -46,6 +46,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
 use crate::cdt::{CdtError, triangulate};
@@ -494,12 +495,48 @@ fn off_pole(uv: [Point2; 3], pole: [bool; 3]) -> Option<Point2> {
     (n > 0.0).then(|| Point2::new(x / n, y / n))
 }
 
+/// The normal a triangle's corner on a pole gets ([`pole_normal`]).
+enum AtPole {
+    /// The surface's limit normal along the triangle's way in.
+    Limit(Vec3),
+    /// The net's limit was refused (a pole of order above three, or one its enclosure cannot
+    /// read): the corner takes the mean of the face's triangles' normals there
+    /// ([`average_poles`]), and the face is named in [`crate::PlanStats::averaged_poles`].
+    Refused(NurbsSurfaceError),
+    /// An analytic surface's first-order limit does not point: the normal at the middle.
+    None,
+}
+
+/// The net whose points are `surface`'s exactly: a NURBS surface's own, a blend's placed net.
+fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
+    match surface {
+        Surface::Nurbs(n) => Some(n),
+        Surface::Procedural(p) => p.exact_net(),
+        // The analytic kinds (and any later one) have no net of their own here.
+        _ => None,
+    }
+}
+
 /// The surface's limit normal at the pole corner `uv`, along the way a triangle whose corners
-/// off the pole average `off` comes in (the pin's `PoleRule::Limit`), or `None` where it has
-/// none. Along the pole's line one first partial is zero, say `s_u` at `v = v0`, so
+/// off the pole average `off` comes in (the pin's `PoleRule::Limit`), `reach` how near a pole
+/// a side is taken as one (the face's zone).
+///
+/// On a net it is the pin's `limit_normal`: the triangle's own point of the pole (its foot:
+/// `uv` with the collapsed parameter moved to `off`'s) and the first term of `S_u × S_v`'s
+/// expansion from there toward `off` that is certified not to vanish, to order three
+/// ([`NurbsSurface::pole_normal`]). The net's refusal is [`AtPole::Refused`].
+///
+/// On an analytic surface the pole is of first order (a sphere's, an apex's). Along the
+/// pole's line one first partial is zero, say `s_u` at `v = v0`, so
 /// `s_u × s_v = (v - v0) (s_uv × s_v + ...)`: the limit is `s_uv × s_v` at the foot, the
 /// pole's point at the triangle's `u`, its sign that of the normal at the middle `g`.
-fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2) -> Option<Vec3> {
+fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2, reach: f64) -> AtPole {
+    if let Some(net) = net_of(surface) {
+        return match net_limit(net, uv, off, reach) {
+            Ok(n) => AtPole::Limit(n),
+            Err(e) => AtPole::Refused(e),
+        };
+    }
     let side = |from: f64, to: f64| {
         if to >= from {
             Approach::Above
@@ -508,7 +545,9 @@ fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2) -> Option<
         }
     };
     let here = surface.jet::<1>(uv, [side(uv.x, off.x), side(uv.y, off.y)]);
-    let (su, sv) = (here.get(1, 0)?, here.get(0, 1)?);
+    let (Some(su), Some(sv)) = (here.get(1, 0), here.get(0, 1)) else {
+        return AtPole::None;
+    };
     // The pole's line runs along the parameter whose partial vanishes on it.
     let along_u = su.length_squared() <= sv.length_squared();
     let foot = if along_u {
@@ -517,21 +556,83 @@ fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2) -> Option<
         Point2::new(uv.x, off.y)
     };
     let j = surface.jet::<2>(foot, [side(foot.x, off.x), side(foot.y, off.y)]);
-    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-    let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
-    let d = if along_u {
-        suv.cross(sv) + su.cross(svv)
-    } else {
-        suu.cross(sv) + su.cross(suv)
+    let limit = || {
+        let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+        let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+        let d = if along_u {
+            suv.cross(sv) + su.cross(svv)
+        } else {
+            suu.cross(sv) + su.cross(suv)
+        };
+        let n = d.normalized()?.as_vec();
+        let mid = surface.normal(g, [Approach::Above; 2])?.as_vec();
+        Some(if n.dot(mid) < 0.0 { -n } else { n })
     };
-    let n = d.normalized()?.as_vec();
-    let mid = surface.normal(g, [Approach::Above; 2])?.as_vec();
-    Some(if n.dot(mid) < 0.0 { -n } else { n })
+    limit().map_or(AtPole::None, AtPole::Limit)
+}
+
+/// [`pole_normal`] on a net: the foot is `uv` with the parameter the net is collapsed along
+/// there (u first, as the pin's `pole_dir`) moved to `off`'s, and the way in runs from it to
+/// `off`. Oriented along `S_u × S_v`, as [`Surface::normal`].
+fn net_limit(
+    net: &NurbsSurface<3>,
+    uv: Point2,
+    off: Point2,
+    reach: f64,
+) -> Result<Vec3, NurbsSurfaceError> {
+    let collapse = net.collapse([uv.x, uv.y], reach)?;
+    let foot = if collapse.along(ParamAxis::U) {
+        Point2::new(off.x, uv.y)
+    } else if collapse.along(ParamAxis::V) {
+        Point2::new(uv.x, off.y)
+    } else {
+        uv
+    };
+    let n = net.pole_normal([foot.x, foot.y], [off.x - foot.x, off.y - foot.y], reach)?;
+    let [x, y, z] = n.normal;
+    Ok(Vec3::new(x, y, z))
+}
+
+/// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole
+/// corner) the area-weighted mean of the normals of the face's triangles (those from
+/// `from` on, as the mesh holds them) with a corner at that pole's point: the pin's
+/// `averaged_normal`. `None` where they have no area to average a normal from.
+fn average_poles(mesh: &mut Mesh, from: usize, averaged: &[(usize, u32)]) -> Option<()> {
+    for &(t, at) in averaged {
+        let p = *mesh.positions.get(at as usize)?;
+        let mut sum = Vec3::ZERO;
+        for tri in mesh.triangles.get(from..)? {
+            let q = tri.map(|i| mesh.positions.get(i as usize).copied());
+            let [Some(a), Some(b), Some(c)] = q else {
+                return None;
+            };
+            if [a, b, c].contains(&p) {
+                sum += (b - a).cross(c - a);
+            }
+        }
+        let n = sum.normalized()?.as_vec();
+        let corners = *mesh.triangles.get(t)?;
+        let normals = mesh.normals.get_mut(t)?;
+        for (m, i) in normals.iter_mut().zip(corners) {
+            if i == at {
+                *m = n;
+            }
+        }
+    }
+    Some(())
 }
 
 fn centroid(uv: [Point2; 3]) -> Point2 {
     let [a, b, c] = uv;
     Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0)
+}
+
+/// A pole point of a face whose net refused its limit normal ([`Points::averaged`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AveragedPoint {
+    pub(crate) point: Point3,
+    pub(crate) uv: Vec<Point2>,
+    pub(crate) reason: NurbsSurfaceError,
 }
 
 /// One triangle's corners.
@@ -592,6 +693,10 @@ pub(crate) struct Points {
     pub(crate) across: Vec<([u32; 2], Vec3)>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
+    /// The pole points of the face [`refine`] last meshed whose net refused its limit normal,
+    /// each with the `uv` of its corners there and the net's reason (the pin's
+    /// `averaged_poles`).
+    pub(crate) averaged: Vec<AveragedPoint>,
     /// The face's display guides as chains of point indices ([`crate::guided`]), each two in
     /// a row a segment: renumbered when points are taken out ([`Points::drop`]) and given the
     /// middle where a side on one is cut ([`split`]), so they stay the triangles' sides.
@@ -620,6 +725,23 @@ impl Points {
         self.guides.clear();
         self.sided = false;
         self.unshaped = None;
+        self.averaged.clear();
+    }
+
+    /// Names the pole point `at` (a corner at `uv`) as one whose net refused its limit normal.
+    fn refuse_pole(&mut self, at: Point3, uv: Point2, reason: NurbsSurfaceError) {
+        match self.averaged.iter_mut().find(|a| a.point == at) {
+            Some(a) => {
+                if !a.uv.contains(&uv) {
+                    a.uv.push(uv);
+                }
+            }
+            None => self.averaged.push(AveragedPoint {
+                point: at,
+                uv: vec![uv],
+                reason,
+            }),
+        }
     }
 
     /// Loads a planar face's points (`uv`, places and mesh indices) and boundary segments,
@@ -1026,6 +1148,10 @@ pub(crate) fn refine(
     let flip = crate::face::flipped(face);
     // The points before are the boundary's, those from here on the face's own.
     let inner = mesh.positions.len();
+    let from = mesh.triangles.len();
+    // Pole corners whose limit the net refused: (triangle, mesh index), averaged at the end.
+    let mut averaged: Vec<(usize, u32)> = Vec::new();
+    s.averaged.clear();
     let mut leaning = leaning.into_iter().peekable();
     mesh.triangles.reserve(tris.len());
     for t in tris {
@@ -1056,7 +1182,18 @@ pub(crate) fn refine(
             // along the triangle's way in, else the surface's at the triangle's middle.
             let on_pole = s.pole.get(l).copied().unwrap_or(false);
             let normal = if on_pole {
-                off.and_then(|o| pole_normal(surface, uv, o, g))
+                match off.map(|o| pole_normal(surface, uv, o, g, zone)) {
+                    Some(AtPole::Limit(n)) => Some(n),
+                    Some(AtPole::Refused(reason)) => {
+                        // Its place in the mesh: the triangles pushed so far.
+                        averaged.push((mesh.triangles.len(), *m));
+                        let at = *s.at.get(l).ok_or_else(lost)?;
+                        s.refuse_pole(at, uv, reason);
+                        // Any normal: the mean replaces it.
+                        Some(Vec3::ZERO)
+                    }
+                    Some(AtPole::None) | None => None,
+                }
             } else {
                 // On a crease the normal is the side's the triangle is on.
                 let side = |p: f64, q: f64| {
@@ -1107,6 +1244,7 @@ pub(crate) fn refine(
         }
         mesh.face_of.push(id);
     }
+    average_poles(mesh, from, &averaged).ok_or_else(lost)?;
     mesh.chord_bound
         .push((id, chord.max(Length::from_mm(worst))));
     Ok(())

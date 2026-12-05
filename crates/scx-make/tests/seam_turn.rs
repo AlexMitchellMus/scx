@@ -445,3 +445,304 @@ fn a_seam_on_a_dip_is_not_moved_onto_another_notch() {
     );
     assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
 }
+
+/// A cylinder r 5 x 4 about +Z on a closed B-spline wall: the exact rational quadratic circle
+/// (nine points, `u` over `[0, 4]`, a quarter turn a span) moved along z, its rims that
+/// wall's iso lines at `v = 0` and `v = 1`, its seam the iso line at `u = 0`, planar caps;
+/// the wall's id.
+fn spline_cylinder() -> (Brep, scx_brep::FaceId) {
+    use core::f64::consts::{FRAC_1_SQRT_2, PI};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::Curve;
+    use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, spline_body};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::{Plane, Surface};
+    use std::sync::Arc;
+    let (r, h) = (5.0, 4.0);
+    let ring = |z: f64| -> (Vec<[f64; 3]>, Vec<f64>) {
+        (0..9)
+            .map(|k| {
+                let (d, w) = if k % 2 == 1 {
+                    (r * 2f64.sqrt(), FRAC_1_SQRT_2)
+                } else {
+                    (r, 1.0)
+                };
+                let (s, c) = scx_num::fmath::sin_cos(f64::from(k) * PI / 4.0);
+                ([d * c, d * s, z], w)
+            })
+            .unzip()
+    };
+    let around = KnotVector::new(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+    )
+    .unwrap();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let (lo, w) = ring(0.0);
+    let (hi, _) = ring(h);
+    let pts: Vec<[f64; 3]> = lo.iter().zip(&hi).flat_map(|(a, b)| [*a, *b]).collect();
+    let ws: Vec<f64> = w.iter().flat_map(|&w| [w, w]).collect();
+    let wall = NurbsSurface::new(
+        around,
+        up,
+        Net::new(9, 2, pts).unwrap(),
+        Some(Net::new(9, 2, ws).unwrap()),
+    )
+    .unwrap();
+    let iso = |axis, t| Curve::Nurbs(Arc::new(wall.iso(axis, t).unwrap()));
+    let cap = |z: f64| {
+        Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ))
+    };
+    let edge = |curve, to, ends| SplineEdge {
+        curve,
+        interval: Extent1d::new(0.0, to).unwrap(),
+        ends,
+        accuracy: None,
+    };
+    let (f, b) = (Sense::Forward, Sense::Reversed);
+    let body = SplineBody {
+        collapsed: Vec::new(),
+        points: vec![Point3::new(r, 0.0, 0.0), Point3::new(r, 0.0, h)],
+        edges: vec![
+            edge(iso(ParamAxis::V, 0.0), 4.0, [0, 0]),
+            edge(iso(ParamAxis::V, 1.0), 4.0, [1, 1]),
+            edge(iso(ParamAxis::U, 0.0), 1.0, [0, 1]),
+        ],
+        faces: vec![
+            SplineFace {
+                pcurves: Vec::new(),
+                surface: Surface::Nurbs(Arc::new(wall)),
+                front: f,
+                loops: vec![vec![(0, f), (2, f), (1, b), (2, b)]],
+            },
+            SplineFace {
+                pcurves: Vec::new(),
+                surface: cap(0.0),
+                front: b,
+                loops: vec![vec![(0, f)]],
+            },
+            SplineFace {
+                pcurves: Vec::new(),
+                surface: cap(h),
+                front: f,
+                loops: vec![vec![(1, f)]],
+            },
+        ],
+        kind: BodyKind::Solid,
+    };
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let made = spline_body(&body, &cx).unwrap();
+    let face = made.faces.faces[0];
+    (made.body, face)
+}
+
+/// #19691 (the pin's `spline_seam_in_gap`): a closed B-spline wall's seam moves in the
+/// parameter, the net cut at the new place and joined on the old seam. Its loops leave the
+/// whole period free, so the seam stays ([`SeamRoom::Clear`]); moved a quarter round, the
+/// seam is the iso line through `(0, 5)`, its vertices and the rims started there, every id
+/// kept, the body valid with the same measures. The move back leaves no change.
+#[test]
+fn a_closed_spline_walls_seam_moves_in_the_parameter_and_back() {
+    use scx_brep::seam::Gap;
+    let (b, face) = spline_cylinder();
+    let before = measure(&b).unwrap();
+    assert!(matches!(
+        seam_room(&b, face, &Region::Loops),
+        Ok(SeamRoom::Clear { .. })
+    ));
+    assert!(matches!(
+        seam_frame(b.face(face).unwrap().surface(), face),
+        Err(SeamError::ClosedBSpline { .. })
+    ));
+    let room = SeamRoom::Turn {
+        by: 0.25,
+        gap: Gap::WHOLE,
+    };
+    let mut d = b.edit();
+    let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
+    // The seam and the two rims.
+    assert_eq!(t.edges().len(), 3);
+    let (turned, changes) = d
+        .finish_checking_all(&doc())
+        .unwrap_or_else(|u| panic!("{}", u.cause));
+    valid(&turned).unwrap();
+    agree(&before, &measure(&turned).unwrap(), 0.0, true).unwrap();
+    let ids = |b: &Brep| {
+        let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+        let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+        (edges, vertices)
+    };
+    assert_eq!(ids(&b), ids(&turned));
+    for (id, ..) in t.edges() {
+        assert!(changes.edges.touch(*id).is_some(), "{id:?}");
+    }
+    for v in turned.vertices() {
+        let p = v.point();
+        assert!(p.x.abs() < 1e-12 && (p.y - 5.0).abs() < 1e-12, "{p:?}");
+    }
+    let mut d = b.edit();
+    let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
+    assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap().back, vec![face]);
+    let (_, changes) = d.finish_checking_all(&doc()).unwrap();
+    assert!(changes.is_empty(), "{changes:?}");
+}
+
+/// #19691: a hole through a closed B-spline wall beside its seam leaves the widest gap on the
+/// far side; the seam moves into it, clear of the hole, valid with the same measures, and
+/// [`Region::Loops`] finds it clear after.
+#[test]
+fn a_closed_spline_walls_seam_moves_clear_of_a_hole() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let (b, face) = spline_cylinder();
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    // A pin r 0.5 along +Y through x = 4, z = 2: through the wall at about 37 degrees
+    // either side of the seam, the gap between them over the seam the narrower.
+    let frame = Frame::new(
+        Point3::new(4.0, -10.0, 2.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let pin = scx_make::cylinder(&frame, Length::from_mm(0.5), Length::from_mm(20.0), &mut cx)
+        .unwrap()
+        .body;
+    let holed = boolean(&b, &pin, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let before = measure(&holed).unwrap();
+    let room = seam_room(&holed, face, &Region::Loops).unwrap();
+    assert!(matches!(room, SeamRoom::Turn { .. }), "{room:?}");
+    let mut dr = holed.edit();
+    turn_seam(&mut dr, face, &room, &doc()).unwrap();
+    let turned = dr
+        .finish_checking_all(&doc())
+        .unwrap_or_else(|u| panic!("{}", u.cause))
+        .0;
+    valid(&turned).unwrap();
+    agree(&before, &measure(&turned).unwrap(), 0.0, true).unwrap();
+    assert!(matches!(
+        seam_room(&turned, face, &Region::Loops),
+        Ok(SeamRoom::Clear { .. })
+    ));
+}
+
+/// The spline cylinder ([`spline_cylinder`]) less a notch r 0.6 x 2 in its top rim at each of
+/// `at` degrees.
+fn notched_spline(at: &[f64]) -> (Brep, scx_brep::FaceId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let (mut b, face) = spline_cylinder();
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for a in at {
+        let (s, c) = scx_num::fmath::sin_cos(a.to_radians());
+        let frame = Frame::new(
+            Point3::new(5.0 * c, 5.0 * s, 3.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let notch = scx_make::cylinder(&frame, Length::from_mm(0.6), Length::from_mm(2.0), &mut cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &notch, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+    }
+    (b, face)
+}
+
+/// #19691: a closed B-spline wall's seam that ends between two arcs of a notched rim slides
+/// along them clear of the notch, either way round, as a cylinder's does (PF610). The arcs
+/// become the moved net's iso lines meeting at the new place; every id stays, the body stays
+/// valid with the same measures, and the move back leaves no change. [`Region::Loops`]
+/// still refuses such a face.
+#[test]
+fn a_closed_spline_walls_seam_on_a_notched_rim_slides_clear_and_back() {
+    for at in [
+        vec![10.0],
+        vec![-10.0],
+        vec![10.0, -25.0],
+        vec![10.0, 180.0],
+    ] {
+        let what = format!("notches at {at:?}");
+        let (b, face) = notched_spline(&at);
+        assert!(
+            matches!(
+                seam_room(&b, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}"
+        );
+        let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(matches!(room, SeamRoom::Turn { .. }), "{what}: {room:?}");
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        // The seam, the bottom rim and the top rim's two arcs.
+        assert_eq!(t.edges().len(), 4, "{what}");
+        let (turned, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&measure(&b).unwrap(), &measure(&turned).unwrap(), 0.0, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let ids = |b: &Brep| {
+            let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+            let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+            (edges, vertices)
+        };
+        assert_eq!(ids(&b), ids(&turned), "{what}");
+        assert!(
+            matches!(
+                seam_room(&turned, face, &Region::Features),
+                Ok(SeamRoom::Clear { .. })
+            ),
+            "{what}"
+        );
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
+        assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap().back, vec![face]);
+        let (_, changes) = d.finish_checking_all(&doc()).unwrap();
+        assert!(changes.is_empty(), "{what}: {changes:?}");
+    }
+}
+
+/// #19691: a move that would carry a closed B-spline wall's seam end past the two arcs it
+/// ends between (from the notch at 10 degrees round to the one at -25, the half turn lies
+/// on the rim's other arc) is refused, and the draft is left as it was.
+#[test]
+fn a_closed_spline_walls_seam_is_not_slid_past_its_arcs() {
+    use scx_brep::seam::Gap;
+    let (b, face) = notched_spline(&[10.0, -25.0]);
+    let room = SeamRoom::Turn {
+        by: 0.5,
+        gap: Gap::WHOLE,
+    };
+    let mut d = b.edit();
+    let refused = turn_seam(&mut d, face, &room, &doc()).unwrap_err();
+    assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
+    assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
+}

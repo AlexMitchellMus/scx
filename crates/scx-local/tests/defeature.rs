@@ -12,8 +12,7 @@ use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, Feature, LocalCause, LocalError, LocalRefusal, NoClosure,
-    Rebuild, defeature,
+    DeleteRefusal, Feature, LocalError, LocalRefusal, NoClosure, Rebuild, defeature, separate,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -202,9 +201,9 @@ fn a_planar_cap_on_a_corner_round_is_refused_as_not_planar() {
 }
 
 #[test]
-fn a_planar_cap_off_the_neighbours_planes_is_not_made_yet() {
-    // The chamfer's cycle lies in the chamfer's own plane, over four neighbours: the cap would
-    // be a new face.
+fn a_planar_cap_off_the_neighbours_planes_is_a_face_of_its_own() {
+    // The chamfer's cycle lies in the chamfer's own plane, over four neighbours: the cap is a
+    // new face on that plane, and the body is as it was.
     let p = Point2::new;
     let outer = vec![
         Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
@@ -215,13 +214,54 @@ fn a_planar_cap_off_the_neighbours_planes_is_not_made_yet() {
     ];
     let m = extrude(outer, vec![], 10.0);
     let chamfer = m.faces.walls[0][2];
-    let err = run(&m.body, &[Feature::capped(vec![chamfer])]).unwrap_err();
-    assert_eq!(
-        err,
-        LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::PlanarCap {
-            faces: vec![chamfer],
-        }))
-    );
+    let done = run(&m.body, &[Feature::capped(vec![chamfer])]).unwrap();
+    close(vol(&done.body), 980.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 7);
+    assert!(done.report.skipped.is_empty());
+}
+
+#[test]
+fn a_planar_cap_on_a_curved_neighbour_s_loop_is_a_face_of_its_own() {
+    // A shaft of radius 5, 20 long, turned about `z`, with a cone and a disc on top: their
+    // cycle is the circle round the cylinder's top, a whole loop of no plane. The cap is a
+    // new disc, its material below.
+    let pts = [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 20.0),
+        (2.0, 23.0),
+        (0.0, 23.0),
+    ];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let tip: Vec<FaceId> = b
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().z > 19.5)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(tip.len(), 2);
+    let done = run(&b, &[Feature::capped(tip)]).unwrap();
+    close(vol(&done.body), PI * 25.0 * 20.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 3);
 }
 
 /// The edges of `faces` that each share with a face not among them.
@@ -362,4 +402,64 @@ fn a_feature_s_reach_bounds_how_far_its_neighbours_grow() {
     );
     let done = run(&b, &[Feature::extended(groove).within(mm(2.0))]).unwrap();
     close(vol(&done.body), PI * 25.0 * 20.0);
+}
+
+#[test]
+fn a_hole_separated_is_its_bore_filled() {
+    // The hole comes off capped; its own body is the bore the caps closed, nothing stood out.
+    let (b, h0, _) = two_holes();
+    let s = with_cx(|cx| separate(&b, &Feature::capped(vec![h0]), cx)).unwrap();
+    close(vol(&s.base.body), 2000.0 - PI * 40.0);
+    close(vol(&s.filled), PI * 40.0);
+    assert_eq!(class(&s.filled), Class::Solid);
+    assert_eq!(s.stood.faces().len(), 0);
+}
+
+#[test]
+fn a_groove_separated_is_the_ring_its_neighbours_filled() {
+    let (b, groove) = grooved();
+    let s = with_cx(|cx| separate(&b, &Feature::extended(groove), cx)).unwrap();
+    close(vol(&s.filled), PI * (25.0 - 16.0) * 4.0);
+    assert_eq!(s.stood.faces().len(), 0);
+}
+
+#[test]
+fn a_tip_separated_is_the_frustum_it_stood_out_with() {
+    // The shaft's cone and disc tip, capped: its own body is the frustum from radius 5 to 2
+    // over 3, and nothing was filled.
+    let pts = [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 20.0),
+        (2.0, 23.0),
+        (0.0, 23.0),
+    ];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let tip: Vec<FaceId> = b
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().z > 19.5)
+        .map(scx_brep::Face::id)
+        .collect();
+    let s = with_cx(|cx| separate(&b, &Feature::capped(tip), cx)).unwrap();
+    close(vol(&s.stood), PI * (25.0 + 10.0 + 4.0));
+    assert_eq!(class(&s.stood), Class::Solid);
+    assert_eq!(s.filled.faces().len(), 0);
 }

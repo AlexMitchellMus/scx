@@ -76,6 +76,15 @@ pub enum SurfaceError {
         /// The minor radius.
         minor: f64,
     },
+    /// A side point that tells neither part of a spindle torus
+    /// ([`SpindlePart::at`](crate::SpindlePart::at)): as near the one tube circle as the
+    /// other (an apex, or any point when the two parts are one sphere), or not finite.
+    SideAmbiguous {
+        /// Its distance from the torus meridian's own tube circle.
+        own: f64,
+        /// Its distance from the tube circle across the axis.
+        other: f64,
+    },
     /// An extent that is a single value along `axis` (`restrict`, `to_nurbs`): no surface
     /// has an empty domain.
     EmptyExtent {
@@ -219,6 +228,7 @@ impl SurfaceError {
             | Self::NurbsIntersection
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::EmptyExtent { .. }
+            | Self::SideAmbiguous { .. }
             | Self::OutsideDomain { .. }
             | Self::OffRail { .. }
             | Self::MapNotFinite
@@ -247,6 +257,7 @@ impl SurfaceError {
             Self::Degenerate { .. } => "size_degenerate",
             Self::Negative { .. } => "size_negative",
             Self::SelfIntersecting { .. } => "torus_self_intersecting",
+            Self::SideAmbiguous { .. } => "spindle_side_ambiguous",
             Self::EmptyExtent { .. } => "extent_empty",
             Self::OutsideDomain { .. } => "extent_outside_domain",
             Self::OffRail { .. } => "node_off_rail",
@@ -296,6 +307,11 @@ impl fmt::Display for SurfaceError {
                 f,
                 "a torus with minor radius {minor} not below its major radius {major} \
                  intersects itself"
+            ),
+            Self::SideAmbiguous { own, other } => write!(
+                f,
+                "the side point is {own} from one tube circle and {other} from the other, \
+                 so it picks neither part of the spindle torus"
             ),
             Self::EmptyExtent { axis, at } => {
                 write!(f, "the extent is the single value {at} along {axis}")

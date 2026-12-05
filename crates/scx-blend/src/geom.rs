@@ -1114,11 +1114,11 @@ fn roll_on_run(
 }
 
 /// Each rail of a run whose end is a roll-on's seam (row `BL47b`) ends at the crossing.
-fn seam_runs(runs: &mut [[f64; 2]; 2], seams: [Option<(VertexId, f64)>; 2]) {
+fn seam_runs(runs: &mut [[f64; 2]; 2], seams: [Option<crate::plan::SeamEnd>; 2]) {
     for r in runs.iter_mut() {
         for (slot, seam) in r.iter_mut().zip(seams) {
-            if let Some((_, t)) = seam {
-                *slot = t;
+            if let Some(seam) = seam {
+                *slot = seam.t;
             }
         }
     }
@@ -1126,9 +1126,11 @@ fn seam_runs(runs: &mut [[f64; 2]; 2], seams: [Option<(VertexId, f64)>; 2]) {
 
 /// A roll-on's seam end (row `BL47b`) is its section at the crossing, whatever the corner
 /// at the edge's vertex there reads.
-fn seam_ends(ends: [EndAt; 2], seams: [Option<(VertexId, f64)>; 2]) -> [EndAt; 2] {
-    let at = |end: EndAt, seam: Option<(VertexId, f64)>| match seam {
-        Some((v, t)) => EndAt::Seam(v, t),
+fn seam_ends(ends: [EndAt; 2], seams: [Option<crate::plan::SeamEnd>; 2]) -> [EndAt; 2] {
+    let at = |end: EndAt, seam: Option<crate::plan::SeamEnd>| match seam {
+        // the next link joins at the crossing itself (row PF1029): the chain's join there
+        Some(s) if s.joined => EndAt::Join(s.vertex, s.t),
+        Some(s) => EndAt::Seam(s.vertex, s.t),
         None => end,
     };
     let ([a, b], [sa, sb]) = (ends, seams);
@@ -1390,7 +1392,7 @@ fn face(
     plan: &Plan,
     run: &Run,
     leaves: &[Leave],
-    seams: [Option<(VertexId, f64)>; 2],
+    seams: [Option<crate::plan::SeamEnd>; 2],
     tol: f64,
     fit: NetFit,
     res: Resolution,
@@ -1420,7 +1422,7 @@ fn ready(
     plan: &Plan,
     run: &Run,
     leaves: &[Leave],
-    seams: [Option<(VertexId, f64)>; 2],
+    seams: [Option<crate::plan::SeamEnd>; 2],
     tol: f64,
     res: Resolution,
     budget: &mut Budget,
