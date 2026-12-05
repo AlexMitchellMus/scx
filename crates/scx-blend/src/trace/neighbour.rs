@@ -22,7 +22,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::blend::{Blend, Section, Side, Size as DefSize, Support};
 
-use super::{Run, Tracer, Whole, march_run, placeholder};
+use super::{Run, Tracer, Whole, first_station, march_run, placeholder};
 use crate::TraceError;
 use crate::chain::{Reading, read};
 
@@ -204,19 +204,33 @@ pub(super) fn on_neighbour(
             faces,
             ..*start.reading
         };
-        match march_run::<Whole>(
+        let marched = first_station(
             &t,
             &reading,
             start.tm,
             seeds,
             None,
-            [start.lims, [start.reach, 0.0]],
-            start.joins,
-            start.size,
-            start.section,
+            &start.size,
+            &start.section,
             budget,
             stop,
-        ) {
+        )
+        .and_then(|first| {
+            march_run::<Whole>(
+                &t,
+                &reading,
+                start.tm,
+                first,
+                seeds,
+                [start.lims, [start.reach, 0.0]],
+                start.joins,
+                start.size,
+                start.section,
+                budget,
+                stop,
+            )
+        });
+        match marched {
             Ok(run) => return Ok(Some(run)),
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
             Err(_) => {}
