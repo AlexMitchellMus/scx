@@ -28891,6 +28891,34 @@ Ledger decisions only, no code. Area "make", pin files p1/primitives.rs, p2/plan
 
 Tests: none ported (no code). Sampled: none. Solidcore bugs: none.
 
+## local-make port slice 26 as built (2026-12-05): guide rails on a free-form path (PF921)
+
+**Scope.** `scx_paths::sweep_point_path` with `PathFrame::Railed`, which `PathSweepCause::Rails` refused before. The pin's `smlib_sweeps::sweep_controlled` places the profile at stations by `sweep_path::controlled_stations` (`railed_stations`, `rail_crossing`) and skins the sections.
+
+**Built.**
+- `scx_make::RailGuide` is the exact sweep's rail law, read once from the path's start. `RailGuide::new` checks the rails and reads the line across at the start. `RailGuide::place` gives the placement at any station from its point and unit tangent. `sweep::railed` now runs on it, so the free-form route and the exact placements share one implementation.
+- The free-form route places each station by the rails in place of the shape laws (`Laws::Railed`). The stations are one per degree of the path's turn, at least a rail's control points less one (`fractions`' rule). The profile must lie square to the path at its start, as for a perpendicular profile.
+- Rails take this route along lines and arcs as well. The exact sweep has no walls for rails: `scx_make::sweep` answers `NeedsKind`, while the pin skins them.
+- `RailFit::Stretch` sizes the section across the rail only, so its sections are affine images of the profile, not similar ones. Each section is now written in a frame on it whose x is the image of the profile's (`Placed::local`), with the profile carried into that frame by the section's map (`mapped`: an arc's image is `Circle::transformed`'s circle or ellipse arc). A whole circle stretched is an ellipse, and a planar section holds that as two halves. So for `Stretch` every section's circles are cut at the seam and the opposite point (`halves`), and the loft pairs the halves. Cutting only the cap would leave its vertex inside the loft's one smooth face edge, which the stitch cannot cut (`NurbsFoot`). The loft route and the cornered route's caps both use `mapped`, which replaces `scaled`.
+- `PathSweepCause::Rails` is removed: nothing produces it now.
+
+**Refused, and gaps left.**
+- Rails along a path with a corner: `Unsupported::RailsAtCorner`, as along lines and arcs. The pin's `cornered_controlled` cuts the rails at the corners (`run_rails`), where each rail must turn with the path.
+- A closed rail round a closed path meets the start's plane at both of its ends. The crossing (`rail::crossing`: the plane met exactly once) reads that as `RailFault::Twice`. The pin walks each rail on from its last crossing (`rail_crossing`'s cursor) and builds it.
+
+**Mapping.**
+- `smlib_sweeps::sweep_controlled` (with rails) -> `scx_paths::path_sweep::sweep_point_path` (partial: no corner; not a closed rail round a closed path).
+- `sweep_path::controlled_stations`, `railed_stations` (rails) -> `scx_make::RailGuide::{new, place}` (whole for the law; the pin's tolerance `max(1e-3, 1e-6 L)` for a rail's ends becomes the resolution, as in `rail::crossing`).
+- `sweep_path::rail_crossing` -> `scx_make::sweep::rail::crossing` (replaced by: Bernstein roots on exact spans, a plane met exactly once, in place of a walk along a polyline).
+
+**Tests** (`scx-paths` `path_sweep.rs`).
+- `rails_size_the_profile_along_a_straight_path`: a straight path, as a line and as a free-form span on the line. One rail from the profile's rim out to twice its radius gives the frustum `70π/3` with `Scale` and `15π` with `Stretch` (each section an ellipse of area `π k`). A ring stretched gives `45π`, its hole's ellipse in halves. Two rails give the frustum to radius 1.5. All to 1e-6, each a valid solid.
+- `a_concentric_rail_carries_the_profile_round_an_arc`: a rail arc concentric with a quarter-circle path, through the profile's rim, carries the profile unsized: a quarter torus `π · 10 · π/2` to 1e-6. Round a whole circle with a whole-circle rail, it is refused `Rail { fault: Twice }` (the gap above).
+- `what_a_free_form_path_refuses_is_named`: a rails case at a corner is now `rails_at_corner`. The old rails case is removed on purpose: it proved that rails along a free-form span were refused `PathSweepCause::Rails`, and such rails now build.
+
+**Cost.** Shaped paths do the same work as before. The loft's and caps' sections go through `mapped`, the same per-segment work as `scaled` plus one `Circle::transformed` per arc. Rails paths were refused before.
+
+**Sampled.** Unchanged: `Owed::PathSkin` covers the rails sections too. **Solidcore bugs.** None new.
 ## blend-corners port slice 9 as built (2026-12-05)
 
 #2358 tilted 20 degrees at the radius its refusal names, 0.262514174: refused
