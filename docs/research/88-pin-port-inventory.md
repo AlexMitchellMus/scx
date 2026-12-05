@@ -23125,6 +23125,31 @@ Remapped rows (no code): `StretchSpline` (`curve/curve/p8.rs`, the WR-647 certif
 Tests (`pair_least_truth.rs`, new, against closed forms): `crossing_segments_are_lined_up_once`, `a_circle_upright_over_a_line_in_its_plane`, `two_equally_near_crossings_are_both_answers`, `a_cutoff_leaves_out_larger_answers`, `turning_a_radial_segment_onto_a_line` (30° to radius 2 with the side +y, 90° with the side −x), `the_least_bearing_between_two_circles_is_an_inner_tangent` (−asin(2/5)), `a_crossing_in_view_turns_the_bearing_almost_half_round` (the bug's case), `bad_conditions_are_refused`. The pin has no unit tests of these operations. None removed.
 
 sampled: none. solidcore bugs: `signed-angle-candidates-only` (new, suspected).
+
+## curve port slice 19 as built
+
+The pin's WR-647 certificates that two curves meet in one contact over a stretch (`curve/curve/p8.rs`) are mapped onto scx's own. Their cone test and its subdivision (`curves_meet_at_most_once`, `subdivision_parts`, `in_open_half_space`, `cones_part`) are what `Curve::proved_places` already does: halve the pieces, drop the pairs whose hulls are apart, and ask the tangent cones of the pairs left to part. The two certificates scx did not have are `Curve::one_run` (`crates/scx-curve/src/runs.rs`): whether the points of another curve within any distance of this one lie in one run of the other's parameter.
+
+- **A conic** (`conic_parts`): a point within `d` of an ellipse with semi-axes `a`, `b` has `|G| ≤ 2ρ + ρ²`, `ρ = d / min(a, b)`, for the ellipse's cylinder `G(x) = ((x − c)·X / a)² + ((x − c)·Y / b)² − 1`. Where `G` along the other curve is strictly monotone, the parameters where it is within any bound are one interval. Here the slope is enclosed over the range cut into 1, 2, 4, … pieces up to the pin's 64; the pin asks the Bezier coefficients of `w² G` to rise or fall in turn, for an ellipse against a B-spline.
+- **A line** (`touch_is_alone`): a point within `d` of the line has `|g| ≤ d` for `g(u) = n·(x(u) − q)`, `n` a unit square to the line, taken along the other curve's second derivative across the line at the middle of the range (at a touch, where it bends away). Where `g` is strictly convex, `g ≤ d` is one interval. The pin bounds `g`'s second derivative coefficients below by `κ > 0` for a line or degree 1 span against a B-spline or Hermite cubic; here `g''` is enclosed, for any curve, and a NURBS curve that is a line counts as one.
+- The pin also asks a touch's run within its meeting zero to be no longer than the tolerance, and bounds it from `κ` and a speed bound (`curve_speed_bound`). Not needed here: `Curve::meetings` gives a place's contact as one point, and an overlap shorter than a place is one point by its contract.
+
+`Curve::meetings` uses it: where the places are not proved by `proved_places` (a touch, a crossing at a small angle) and no overlap is found, the answer is now `proved` when in every place one curve comes near the other in one run. Only `Meetings::proved` changes; the meetings found are the same. A line touching a circle was searched for and is now proved one meeting.
+
+Cost (local measurement over the `meetings` and `one_run_truth` tests): no added work where `proved_places` settles the curves; where it does not, up to 204 enclosures of the first or second derivative per call (the most in one test, against meetings' own search of hundreds of piece pairs and Newton steps).
+
+Mapping:
+
+- `solidcore::curve::curve::p8::curves_meet_at_most_once` -> `scx_curve::places::Curve::proved_places` (ported, with `one_run` for the conic)
+- `solidcore::curve::curve::p8::conic_parts` -> `scx_curve::runs::Curve::one_run` (ported)
+- `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (ported)
+- `subdivision_parts`, `in_open_half_space`, `cones_part`, `stretch_cone`, `piece_extent`, `conic_forms`, `conic_coefficients`, `de_boor`, `curve_speed_bound`, `coefficient_difference`, `line_offsets` -> replaced (several were mapped to SmCurve plumbing, which they are not)
+
+The certificates' pin caller, `contacts_seen_through_tolerance`, stays not ported: scx's `meetings` is the curve/curve intersector.
+
+Tests (`one_run_truth.rs`, new, closed forms): `a_circle_bends_away_from_its_tangent_line`, `a_line_crossing_a_circle_moves_through_its_quadratic_once`, `two_lines_prove_nothing`, `a_line_touching_a_circle_is_proved_one_meeting` (both ways round, `proved` and one point at the top), `bad_ranges_prove_nothing`. The pin has no unit tests of these certificates. None removed.
+
+sampled: none. solidcore bugs: none.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
