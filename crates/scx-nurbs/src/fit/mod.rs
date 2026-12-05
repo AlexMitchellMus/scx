@@ -16,16 +16,18 @@
 //! | `FitPoint` over `Vec3` and `CPoint` | `[f64; N]` for any `N`, homogeneous points included |
 //! | `approx_end_directions`, `EndDirectionFit` (`end_directions`) | [`least_squares_along`], [`Directed`] |
 //! | `refit_within`, `WithinFit` (`within`) | [`fit_within`] on any [`CurveFn`], [`Fitted`] with a [`SpanBound`] per span |
+//! | `interp_knots_and_tangents` with a knot vector, its parameters on the knots' domain | [`interpolate_near_knots`] ([`NearKnots`]), [`parameters_on`] |
+//! | `approx_closed_conditions` | [`interpolate_closed`] |
+//! | the tangent magnitudes of `interp_first_derivs` and `interp_knots_and_tangents` | [`polygon_length`], [`scaled_tangent`] |
+//! | `calc_matrix`, `cpts_with_matrix`, `cpts_from_srf_data` (one LU kept for many solves) | [`interpolate_on`] per solve: a banded factor is not kept between solves, a surface fit pushes its rows again |
 //!
-//! Not ported here: `interp_knots_and_tangents` (the surface fit's, CN3), the closed-curve conditions
-//! (`approx_closed_conditions`), the `LU`-reuse solves (`cpts_with_matrix`,
-//! `cpts_from_srf_data`; a banded factor is not kept between solves, a surface fit pushes its
-//! rows again), `square_to_plane` (MK12's) and `interp_end_directions`. The fits at given
+//! Not ported here: `square_to_plane` (MK12's) and `interp_end_directions`. The fits at given
 //! parameters do not certify; [`fit_within`] certifies every span of its fit (FT1's bound, or
 //! SU6's branch and bound).
 
 mod along;
 mod band;
+mod conditions;
 mod ends;
 mod error;
 mod interp;
@@ -36,6 +38,10 @@ mod spline_bounds;
 mod within;
 
 pub use along::{Directed, least_squares_along};
+pub use conditions::{
+    NearKnots, interpolate_closed, interpolate_near_knots, parameters_on, polygon_length,
+    scaled_tangent,
+};
 pub use ends::{End, MAX_END_ORDER, Spline};
 pub use error::FitError;
 pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangents};

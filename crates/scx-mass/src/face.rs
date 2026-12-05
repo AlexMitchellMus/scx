@@ -9,6 +9,12 @@
 //!   15-point rule (a span at most [`SHORT`] of the face's `v` range by the 3-point one, its
 //!   error the same two rules' difference and rounding), split at the surface's `v` breaks inside `(base, v)`. Both are held to a
 //!   tenth of the accuracy asked.
+//! - On a plane both levels are polynomial: the inner integrand of degree 3 at most in `v`,
+//!   and along a straight piece (a segment, a line, a NURBS of degree 1 with no weights) the
+//!   outer one of degree 4 at most in `t`. Each takes one piece of the 3-point Gauss rule,
+//!   exact to degree 5 ([`G3`], the pin's `polynomial_iso_lines` and `gauss3_integrate`,
+//!   #23863). scx's planes are unbounded and its faces have no thickness, so the pin's
+//!   domain and thickness conditions do not arise.
 //! - Where `du/dt` is exactly zero (a seam, a meridian) the integrand is zero and the inner
 //!   integral is not taken.
 //! - The outer loop runs counter-clockwise in uv seen from the front and the inner loops
@@ -44,7 +50,7 @@ use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
-use crate::kronrod::{self, Fail, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
+use crate::kronrod::{self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Rule, Tol};
 use crate::rounding::{gamma, larger};
 
 /// The samples a piece is read at to find its crossings, its extent and its length.
@@ -100,6 +106,23 @@ impl Piece<'_> {
                 (j.point, d * sign)
             }
             Path::Segment { a, d } => (a + d * t, d),
+        }
+    }
+
+    /// Whether the path is affine in its parameter between its breaks: a straight path, a
+    /// line, or a NURBS curve of degree 1 with no weights (the pin's `straight`).
+    fn straight(&self) -> bool {
+        match self.path {
+            Path::Segment { .. }
+            | Path::Curve {
+                curve: Curve2::Line(_),
+                ..
+            } => true,
+            Path::Curve {
+                curve: Curve2::Nurbs(c),
+                ..
+            } => c.degree() == 1 && c.weights().is_none(),
+            Path::Curve { .. } => false,
         }
     }
 
@@ -721,6 +744,22 @@ fn polygon_rounding(net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -
     Polygon::of(net).map_or(f64::INFINITY, |p| p.along(net, axis, range))
 }
 
+/// Where along `u` a line of `net` at `u` read from above is evaluated, as a range for
+/// [`Polygon::along`]: just above `u`, and at or past either end of the domain the end span,
+/// which the line reads there. No span lies past an end, and over none the bound would read
+/// nothing: the last attempt then stopped at a blend net's end at 1e-12, the rounding of its
+/// short spans' partials unread.
+fn read_span(net: &NurbsSurface<3>, u: f64) -> (f64, f64) {
+    let d = net.domain();
+    let (first, last) = (d.min().x, d.max().x);
+    if u >= last {
+        (last.next_down(), last)
+    } else {
+        let u = u.max(first);
+        (u, u.next_up())
+    }
+}
+
 /// What [`polygon_rounding`] reads of a whole net, once: its roundings and its polygon's
 /// largest point and weights. Only the reach over the knot gaps depends on the spans.
 #[derive(Clone, Copy)]
@@ -1028,11 +1067,11 @@ impl Inner<'_> {
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
         let mut line = jets.iso_u(u, Approach::Above);
-        // The span at `u` from above, as the line is read.
+        // The span the line is read on.
         let terms = match self.polygon {
             Some((net, polygon)) => {
                 self.terms
-                    .with_du(polygon.along(net, ParamAxis::U, (u, u.next_up())))
+                    .with_du(polygon.along(net, ParamAxis::U, read_span(net, u)))
             }
             None => self.terms,
         };
@@ -1054,7 +1093,12 @@ impl Inner<'_> {
                 within_rounding: self.counted,
             };
             // A trim that runs along the base or a break leaves a span of a few roundings.
-            let rules: &[&Rule] = if b - a <= self.short {
+            // A plane's integrand along `v` is a polynomial of degree 3 at most (its point
+            // affine in `(u, v)`, its normal constant, the monomials of degree 3 at most):
+            // one piece of the 3-point Gauss rule, exact to degree 5 (pin #23863).
+            let rules: &[&Rule] = if self.plane.is_some() {
+                &[&G3]
+            } else if b - a <= self.short {
                 &[&K3]
             } else if self.low {
                 &[&K5, &K15]
@@ -1362,8 +1406,16 @@ fn attempt(
             let (from, to) = (p.point(a), p.point(b));
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
+            // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a
+            // straight piece `(u, v)` is affine in `t`: the integrand `-G du/dt` is one of
+            // degree 4 at most in `t`, one 3-point Gauss piece, exact (pin #23863).
+            let rules = if inner.plane.is_some() && p.straight() {
+                &[&G3][..]
+            } else {
+                outer(small)
+            };
             kronrod::integrate(
-                outer(small),
+                rules,
                 (a, b),
                 tol,
                 value.get_mut(..n).unwrap_or_default(),
@@ -1654,6 +1706,38 @@ mod tests {
         assert!(worst <= bound + placed, "{worst} against {bound}");
         assert!(worst > gamma(PCURVE_ROUNDINGS) * d[0], "{worst}");
         assert!(bound > 1000.0 * gamma(PCURVE_ROUNDINGS) * d[0], "{bound}");
+    }
+
+    /// A line read at or past either end of a net is evaluated on the end span, and the
+    /// polygon bound is read there: over the range just above the upper end it would read no
+    /// span and bound nothing, as it did at a blend net's end (a box's rounded corner whose
+    /// foot is rounded on, at 1e-12).
+    #[test]
+    fn a_line_at_a_nets_end_reads_its_end_span() {
+        let points: Vec<[f64; 3]> = (0..4)
+            .flat_map(|i| (0..2).map(move |j| [5.0 + 1e-4 * f64::from(i), f64::from(j), 3.3]))
+            .collect();
+        let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(4, 2, points).unwrap();
+        let surface = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let whole = polygon_rounding(&surface, ParamAxis::U, (0.0, 1.0));
+        assert!(whole > 0.0);
+        assert_eq!(
+            polygon_rounding(&surface, ParamAxis::U, (1.0, 1.0_f64.next_up())),
+            0.0
+        );
+        for u in [
+            0.0_f64.next_down(),
+            0.0,
+            0.5,
+            1.0_f64.next_down(),
+            1.0,
+            1.0_f64.next_up(),
+        ] {
+            let span = read_span(&surface, u);
+            assert_eq!(polygon_rounding(&surface, ParamAxis::U, span), whole, "{u}");
+        }
     }
 
     /// A net of short spans far out (a blend's net traced at the floor): its `u` derivative

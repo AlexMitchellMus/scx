@@ -339,8 +339,20 @@ pub enum BlendWhy {
     /// The supports no longer meet in one edge after the offset.
     NoEdge,
     /// Something stands over the blend on its flat support (a boss past a rounded edge), and
-    /// it does not come off the body, or go back on the drafted one, whole.
+    /// it does not come off the body, move with a moved support, or go back on the drafted
+    /// or moved one, whole.
     Standing,
+}
+
+/// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WallContact {
+    /// They run along one another.
+    RunAlong,
+    /// They meet without crossing: tangent, or coming up to one another and going back on
+    /// the same side.
+    Touch,
 }
 
 /// Why a shell is not built ([`OffsetUnsupported::Shell`]).
@@ -600,9 +612,28 @@ pub enum OffsetError {
         /// have no common point.
         clear: f64,
     },
+    /// Two loops of a plane face of the offset touch without crossing, or run along one
+    /// another: the offset walls they come from meet there along a line, so the offset pinches
+    /// to nothing and bounds no solid (the pin's `WallsTouch`, solidcore#1442).
+    WallsTouch {
+        /// The face, of the offset body the join built.
+        face: FaceId,
+        /// How the loops meet.
+        contact: WallContact,
+    },
 }
 
 impl OffsetError {
+    /// Whether this is a change of topology the join cannot follow: the routes that take
+    /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
+    /// read it so.
+    pub(crate) const fn changes_topology(&self) -> bool {
+        matches!(
+            self,
+            Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) | Self::WallsTouch { .. }
+        )
+    }
+
     /// The cause's kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -619,6 +650,7 @@ impl OffsetError {
             | Self::FaceCloses { .. }
             | Self::PastSide { .. }
             | Self::MissesWall { .. }
+            | Self::WallsTouch { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
@@ -667,6 +699,7 @@ impl OffsetError {
             Self::FaceCloses { .. } => "offset_face_closes",
             Self::PastSide { .. } => "offset_past_side",
             Self::MissesWall { .. } => "offset_misses_wall",
+            Self::WallsTouch { .. } => "offset_walls_touch",
         }
     }
 }
@@ -722,6 +755,14 @@ impl fmt::Display for OffsetError {
                 f,
                 "a kept wall never meets a moved face's new surface: they are apart within {clear} of their corner"
             ),
+            Self::WallsTouch { contact, .. } => f.write_str(match contact {
+                WallContact::RunAlong => {
+                    "two loops of an offset face run along one another, so the offset walls would meet there"
+                }
+                WallContact::Touch => {
+                    "two loops of an offset face touch without crossing, so the offset walls would meet there"
+                }
+            }),
         }
     }
 }

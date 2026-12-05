@@ -4,6 +4,7 @@
 
 mod blend;
 mod common;
+mod defeature;
 mod delete;
 mod delete_gaps;
 mod delete_reach;

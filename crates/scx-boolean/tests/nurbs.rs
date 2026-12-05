@@ -234,7 +234,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: curved(&branch),
         which: BooleanOp::Intersect,
         want: bi,
-        now: Some("ssi_pair"),
+        now: None,
     });
     // tpipe: pipe radius 2 length 20, branch radius 1.5 length 10 from the axis.
     let tp = t_union_volume(2.0, 20.0, 1.5, 10.0).unwrap();
@@ -256,8 +256,8 @@ fn cases(doc: Document) -> Vec<Case> {
 /// one takes the general intersector's certified branch pcurves as given (75 §13.85c), not
 /// fitted, and a bounded-`u` NURBS face keeps its seam when its pieces are spliced. A kept
 /// piece of a closed NURBS face crossed by that seam is two faces, one at each end of the
-/// `u` range (75 §13.85d; before, its draft did not close, `build`). Two NURBS faces still
-/// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case
+/// `u` range (75 §13.85d; before, its draft did not close, `build`). Two NURBS faces stopped
+/// in the general intersector at a seam (`ssi_pair`) until PF1053 step 2. Before BO23 every case
 /// was refused at stage 4 as `nurbs`; before 75 §13.85c the mixed cases failed at stage 5.
 /// Before `BO32b` the sphere cap against the NURBS block stopped at `ssi_pair`: its curves
 /// met the bar once the chord bend was bounded over halves of the run.

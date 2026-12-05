@@ -233,8 +233,6 @@ fn march_piece(
         unrolled: [None, None],
         swapped: [None, None],
         sampled: run.sampled(),
-        // a roll-on piece marches from its seam knot, never choosing ([`super::Kept`])
-        kept: None,
         entry: None,
         past: [false, false],
     };
@@ -514,6 +512,35 @@ pub(crate) fn next_of(body: &Brep, runs: &[Run], k: usize, at: Crossing) -> Opti
                 .edge(r.edge())
                 .is_some_and(|x| x.ends().contains(&at.vertex))
     })
+}
+
+/// Whether the roll-on of `runs[k]` past `at` has no piece (row `PF1029`, ruling 12-05):
+/// `runs[next]`, the link it rolls on to, already joins at the crossing itself, its rails'
+/// feet at the join `at.vertex` within `tol` of `runs[k]`'s at the crossing (the ball there
+/// touching both runs' faces). The ground the piece would roll over is that link's own.
+pub(crate) fn joins_at_crossing(
+    runs: &[Run],
+    k: usize,
+    next: usize,
+    at: Crossing,
+    tol: f64,
+) -> bool {
+    let (Some(run), Some(nx)) = (runs.get(k), runs.get(next)) else {
+        return false;
+    };
+    let join = TraceEnd::Join { vertex: at.vertex };
+    let Some(e) = (0..2).find(|&e| nx.ends().iter().all(|r| r.get(e) == Some(&join))) else {
+        return false;
+    };
+    let foot = |s: &Support, t: f64| s.shared().point(s.rail().point(t));
+    let [r0, r1] = run.blend().supports();
+    let here = [foot(r0, at.t), foot(r1, at.t)];
+    let [n0, n1] = nx.blend().supports();
+    let [[a0, a1], [b0, b1]] = nx.rails();
+    let (ta, tb) = if e == 0 { (a0, b0) } else { (a1, b1) };
+    let there = [foot(n0, ta), foot(n1, tb)];
+    let near = |i: usize, j: usize| matches!((here.get(i), there.get(j)), (Some(p), Some(q)) if (*p - *q).length() <= tol);
+    (near(0, 0) && near(1, 1)) || (near(0, 1) && near(1, 0))
 }
 
 /// Slot `j` of a pair: the first for 0, else the second.

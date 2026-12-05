@@ -485,3 +485,189 @@ fn a_procedural_top_is_unsupported_by_name() {
             if face == top
     ));
 }
+
+/// A lone 4 x 3 sheet in the plane z = 0, its corner at the origin.
+fn lone_sheet() -> (Brep, FaceId) {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let pts = [
+        Point2::new(0.0, 0.0),
+        Point2::new(4.0, 0.0),
+        Point2::new(4.0, 3.0),
+        Point2::new(0.0, 3.0),
+    ];
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let made =
+        scx_make::sheet(&[region], &frame_at(0.0, 1.0), &mut PlainCx::new().cx(&doc)).unwrap();
+    let face = *made.faces.faces.first().unwrap();
+    (made.body, face)
+}
+
+/// A lone sheet face given a plane parallel to its own, the same way round, moves onto it
+/// whole (the pin's `a_lone_lamina_face` and `moved_surface_on_own_frame`): each corner
+/// moved along the normal by the planes' distance, the area kept, nothing met again.
+#[test]
+fn a_lone_sheet_face_moves_onto_a_parallel_plane() {
+    for d in [2.5, -1.0] {
+        let (b, g) = lone_sheet();
+        let done = replace(&b, &[(g, plane(d, 1.0))]).unwrap();
+        assert_eq!(done.report.work, 0);
+        assert_eq!(done.body.faces().len(), 1);
+        assert_eq!(done.body.edges().len(), 4);
+        let mut corners: Vec<[f64; 3]> = done
+            .body
+            .vertices()
+            .map(|v| {
+                let p = v.point();
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        corners.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        assert_eq!(
+            corners,
+            vec![[0.0, 0.0, d], [0.0, 3.0, d], [4.0, 0.0, d], [4.0, 3.0, d]]
+        );
+        let a = scx_mass::area(
+            &done.body,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        close(a, 12.0);
+    }
+}
+
+/// A lone sheet face given a plane turned the other way, or tilted, is not a move along its
+/// normal: its open edges have no second face to meet the new plane with.
+#[test]
+fn a_lone_sheet_face_given_another_plane_is_refused() {
+    let (b, g) = lone_sheet();
+    let tilted = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.6, 0.8),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    for s in [plane(1.0, -1.0), tilted] {
+        assert!(matches!(
+            replace(&b, &[(g, s)]).unwrap_err(),
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold { .. }))
+        ));
+    }
+}
+
+/// A lone 4 x 3 sheet on a bilinear net in the plane z = 0, raised at its middle by `c`
+/// (flat when `c` is zero): its corner at the origin.
+fn lone_net_sheet(c: f64) -> (Brep, FaceId) {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..3_u8 {
+        for j in 0..3_u8 {
+            let z = if i == 1 && j == 1 { c } else { 0.0 };
+            pts.push([2.0 * f64::from(i), 1.5 * f64::from(j), z]);
+        }
+    }
+    let net = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    let made = with_cx(|cx| scx_make::nurbs_sheet(net, None, cx)).unwrap();
+    (made.body, made.faces)
+}
+
+/// A lone sheet face on a flat net given a plane parallel to the net's, the same way round,
+/// moves onto it whole (the pin's `net_moved_translation`): its corners moved along the
+/// normal onto the plane, which the face now lies on, and its area kept.
+#[test]
+fn a_lone_sheet_face_on_a_flat_net_moves_onto_a_parallel_plane() {
+    for d in [2.5, -1.0] {
+        let (b, g) = lone_net_sheet(0.0);
+        let done = replace(&b, &[(g, plane(d, 1.0))]).unwrap();
+        assert_eq!(done.report.work, 0);
+        assert_eq!(done.body.faces().len(), 1);
+        let face = done.body.faces().next().unwrap();
+        assert!(matches!(face.surface(), Surface::Plane(_)));
+        let mut corners: Vec<[f64; 3]> = done
+            .body
+            .vertices()
+            .map(|v| {
+                let p = v.point();
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        corners.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        assert_eq!(
+            corners,
+            vec![[0.0, 0.0, d], [0.0, 3.0, d], [4.0, 0.0, d], [4.0, 3.0, d]]
+        );
+        let a = scx_mass::area(
+            &done.body,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        close(a, 12.0);
+    }
+}
+
+/// A lone sheet face on a net that is not flat, or on a flat net given a plane turned the
+/// other way, is not a move along a normal: still refused at its open edges.
+#[test]
+fn a_lone_sheet_face_on_a_curved_or_turned_net_is_refused() {
+    for (c, up) in [(0.5, 1.0), (0.0, -1.0)] {
+        let (b, g) = lone_net_sheet(c);
+        assert!(matches!(
+            replace(&b, &[(g, plane(1.0, up))]).unwrap_err(),
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold { .. }))
+        ));
+    }
+}
+
+/// The plane through (0, 0, `d`) whose normal leans from z toward y by `tilt` radians.
+fn leaning(d: f64, tilt: f64) -> Surface {
+    Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, d),
+            Vec3::new(0.0, scx_num::fmath::sin(tilt), scx_num::fmath::cos(tilt)),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ))
+}
+
+/// A lone sheet face, on a plane or a flat net, given a plane parallel to its own within the
+/// resolution over the face (its normal off by rounding) is carried onto it: each corner
+/// lies on the given plane within the resolution. Leaning by a thousandth over the 4 x 3
+/// face, the plane is not parallel and is refused at the open edges.
+#[test]
+fn a_lone_sheet_face_given_a_plane_parallel_within_rounding_moves_onto_it() {
+    let zone = Document::default().resolution().zone().mm();
+    for (b, g) in [lone_sheet(), lone_net_sheet(0.0)] {
+        let s = leaning(2.0, 1e-13);
+        let Surface::Plane(p) = &s else {
+            unreachable!()
+        };
+        let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        let done = replace(&b, &[(g, s.clone())]).unwrap();
+        assert_eq!(done.body.faces().len(), 1);
+        assert_eq!(done.body.vertices().count(), 4);
+        for v in done.body.vertices() {
+            assert!((v.point() - o).dot(n).abs() <= zone, "{:?}", v.point());
+        }
+        assert!(matches!(
+            replace(&b, &[(g, leaning(2.0, 1e-3))]).unwrap_err(),
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NonManifold { .. }))
+        ));
+    }
+}

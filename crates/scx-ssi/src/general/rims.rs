@@ -28,8 +28,10 @@
 //! Its [`Kind`] is read at its middle, or at the first of the pin's other fractions where both
 //! surfaces have normals and curvatures.
 //!
-//! The tolerance is the resolution's zone. The pin's is its trace's approximation tolerance,
-//! which is wider, so a side the pin takes may have no stretch here.
+//! The tolerance is the pair's coincidence (the resolution's zone, or an operand's recorded
+//! accuracy where that is wider): a side within it of the other patch is on it. The pin's
+//! is its trace's approximation tolerance, which is wider, so a side the pin takes may have
+//! no stretch here.
 
 use std::sync::Arc;
 
@@ -51,6 +53,7 @@ use scx_surface::{
 };
 
 use super::loops::Side;
+use super::net::up;
 use crate::error::SsiError;
 
 /// The sides in the pin's order.
@@ -158,18 +161,24 @@ pub(super) fn rims(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     res: Resolution,
+    tol: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
     let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
         return Ok(None);
     };
+    // The pcurves are held to the approximation tolerance, widened by what the operands'
+    // accuracy adds to the coincidence past the resolution.
+    let tol = tol.mm().max(res.zone().mm());
     let mut w = Work {
-        tol: res.zone().mm(),
+        tol,
+        approx: up(res.approx().mm() + (tol - res.zone().mm())),
         res,
         budget,
         stop,
         out: Rims::default(),
+        beside: Vec::new(),
     };
     let patches = [
         Patch {
@@ -198,6 +207,7 @@ pub(super) fn rims(
         tol,
         budget,
         stop,
+        beside,
         ..
     } = w;
     // A stretch found after a point may run over it.
@@ -209,6 +219,7 @@ pub(super) fn rims(
             Err(Cut::End(e)) => return Err(e),
         }
     }
+    kept.extend(beside);
     out.points = kept;
     Ok(Some(out))
 }
@@ -282,6 +293,31 @@ impl Patch<'_> {
     }
 }
 
+/// Whether the side, over a range of it within the tolerance of the other patch, leaves
+/// that patch from its nearer end by bending rather than at a slant: its slope off the
+/// patch's tangent plane at that end, over the range's length, is at most half the
+/// farther end's distance. A side that slants away rises that whole distance at its
+/// first slope; one that leaves from a tangency, as a parabola does, rises more than half
+/// of it by its curvature. Such a range is a stretch however uneven its ends' distances
+/// are: the pin's deviation ratio reads a side at its approximation tolerance, where the
+/// range of a tangency is one touch point.
+fn leaves_tangent(rim: &Rim, over: Extent1d, feet: [(Point2, f64); 2]) -> bool {
+    let [(q0, d0), (q1, d1)] = feet;
+    let (t, q) = if d0 <= d1 {
+        (over.min(), q0)
+    } else {
+        (over.max(), q1)
+    };
+    let (Some(dir), Some(n)) = (
+        rim.curve.tangent_dir(t, Approach::Above),
+        normal(rim.other.s, q),
+    ) else {
+        return false;
+    };
+    let length = (rim.curve.point(over.max()) - rim.curve.point(over.min())).length();
+    dir.as_vec().dot(n).abs() * length <= 0.5 * d0.max(d1)
+}
+
 /// `uv` with the held parameter `c` and the running one `t`.
 const fn on_side(axis: ParamAxis, c: f64, t: f64) -> Point2 {
     match axis {
@@ -299,10 +335,14 @@ pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
 /// One call's state.
 struct Work<'w> {
     tol: f64,
+    /// The bar for a stretch's pcurve on each patch.
+    approx: f64,
     res: Resolution,
     budget: &'w mut Budget,
     stop: &'w Stop,
     out: Rims,
+    /// The points [`Work::beside`] finds, kept apart from the filter by stretches.
+    beside: Vec<RimPoint>,
 }
 
 /// One side of a patch, as a curve.
@@ -334,6 +374,22 @@ impl Work<'_> {
     /// Every stretch and point of one side, added to the answer; false where one of them
     /// could not be decided.
     fn side(&mut self, k: usize, side: Side, this: &Patch, other: &Patch) -> Result<bool, Cut> {
+        let Some(rim) = self.rim(k, side, this, other)? else {
+            return Ok(true);
+        };
+        let ivl = rim.ivl;
+        self.search(&rim, ivl, true)
+    }
+
+    /// Side `side` of `this` as a curve against `other`; `None` where it is a point or its box
+    /// is away from the other patch's.
+    fn rim<'r>(
+        &self,
+        k: usize,
+        side: Side,
+        this: &'r Patch<'r>,
+        other: &'r Patch<'r>,
+    ) -> Result<Option<Rim<'r>>, Cut> {
         let (axis, at, ivl) = this.held(side);
         let line = this
             .n
@@ -344,13 +400,13 @@ impl Work<'_> {
         let hull = Extent3d::hull(line.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)))
             .ok_or(Cut::Undecided)?;
         if hull.max_dimension() <= EFF_ZERO {
-            return Ok(true);
+            return Ok(None);
         }
         let there = other.s.box_over(other.e).ok_or(Cut::Undecided)?;
         if hull.are_disjoint(&there, self.tol) {
-            return Ok(true);
+            return Ok(None);
         }
-        let rim = Rim {
+        Ok(Some(Rim {
             on: (k, side),
             this,
             other,
@@ -358,13 +414,21 @@ impl Work<'_> {
             at,
             ivl,
             curve: Curve::Nurbs(Arc::new(line)),
-        };
+        }))
+    }
+
+    /// Every stretch and point of `rim` over `over`, added to the answer; false where one of
+    /// them could not be decided. A range long enough for a stretch is undecided where
+    /// `stretches` is false.
+    fn search(&mut self, rim: &Rim, over: Extent1d, stretches: bool) -> Result<bool, Cut> {
+        let ivl = rim.ivl;
+        let other = rim.other;
         let (hits, _) = intersect_curve_ranged(
             &rim.curve,
-            &ivl,
+            &over,
             other.s,
             &other.e,
-            self.res,
+            Resolution::new(Length::from_mm(self.tol)).unwrap_or(self.res),
             self.budget,
             self.stop,
         )?;
@@ -373,7 +437,7 @@ impl Work<'_> {
             let found = match hit {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => match contact {
                     Contact::Crossing => Ok((t, uv)),
-                    Contact::Tangent => self.settled(&rim, t, uv),
+                    Contact::Tangent => self.settled(rim, t, uv),
                 }
                 .and_then(|(t, uv)| {
                     let inside = other.e.contains_point(uv, EFF_ZERO);
@@ -382,11 +446,17 @@ impl Work<'_> {
                     } else {
                         self.foot(other, rim.curve.point(t))?.0
                     };
-                    self.point(&rim, t, uv, contact);
+                    self.point(rim, t, uv, contact);
                     Ok(())
                 }),
-                CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => self.stretch(&rim, t),
-                CurveSurfaceHit::Overlap { t } => self.short(&rim, t),
+                CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => {
+                    if stretches {
+                        self.stretch(rim, t)
+                    } else {
+                        Err(Cut::Undecided)
+                    }
+                }
+                CurveSurfaceHit::Overlap { t } => self.short(rim, t),
             };
             match found {
                 Ok(()) => {}
@@ -567,7 +637,7 @@ impl Work<'_> {
         let mid = rim.curve.point(over.mid());
         let (q0, d0) = self.foot(rim.other, p0)?;
         let (q1, d1) = self.foot(rim.other, p1)?;
-        if !is_even(d0, d1) {
+        if !is_even(d0, d1) && !leaves_tangent(rim, over, [(q0, d0), (q1, d1)]) {
             return Ok(());
         }
         if on_stretch(mid, &self.out.stretches, self.tol, self.budget, self.stop)? {
@@ -611,7 +681,56 @@ impl Work<'_> {
             ends,
             kind,
         });
-        Ok(())
+        // Beside a stretch along which the surfaces coincide is their shared region, which
+        // the pin does not search past.
+        match twin {
+            Some(twin) if kind != Kind::Coincident => self.beside(rim, over, twin),
+            _ => Ok(()),
+        }
+    }
+
+    /// The points where a stretch's side meets the other patch away from the stretch, and its
+    /// twin side this patch: where a sheet folds back to the shared side, so that a curve
+    /// across the sheet ends on it. The pin's solve of the side finds those apart from the
+    /// stretch, as short ranges that become start points; the ranged search here answers the
+    /// side as the stretch alone, so each side is searched again against its patch without the
+    /// knot span next to the other side. They are kept although they lie on the stretch: their
+    /// parameters are on the other sheet.
+    fn beside(
+        &mut self,
+        rim: &Rim,
+        over: Extent1d,
+        (side, range): (Side, Extent1d),
+    ) -> Result<(), Cut> {
+        let held = std::mem::take(&mut self.out.points);
+        let found = self.sheets(rim, over, side, range);
+        let new = std::mem::replace(&mut self.out.points, held);
+        self.beside.extend(new);
+        found
+    }
+
+    /// [`Self::beside`]'s two searches.
+    fn sheets(
+        &mut self,
+        rim: &Rim,
+        over: Extent1d,
+        side: Side,
+        range: Extent1d,
+    ) -> Result<(), Cut> {
+        let mut decided = true;
+        if let Some(e) = past_span(rim.other, side) {
+            let other = Patch { e, ..*rim.other };
+            if let Some(r) = self.rim(rim.on.0, rim.on.1, rim.this, &other)? {
+                decided &= self.search(&r, over, false)?;
+            }
+        }
+        if let Some(e) = past_span(rim.this, rim.on.1) {
+            let this = Patch { e, ..*rim.this };
+            if let Some(r) = self.rim(1 - rim.on.0, side, rim.other, &this)? {
+                decided &= self.search(&r, range, false)?;
+            }
+        }
+        if decided { Ok(()) } else { Err(Cut::Undecided) }
     }
 
     /// The largest distance between the side and `pc`'s image on the patch over `over`, where
@@ -726,7 +845,7 @@ impl Work<'_> {
             &rim.curve,
             rim.other.s,
             over,
-            PcurveAim::within(self.res.approx().mm()),
+            PcurveAim::within(self.approx),
             self.res,
             self.budget,
             self.stop,
@@ -759,8 +878,29 @@ impl Work<'_> {
         };
         let pc = Curve2::Line(line);
         let d = self.reach(rim.other, &pc, rim, over)?;
-        Ok(d.filter(|d| *d <= self.res.approx()).map(|d| (pc, d)))
+        Ok(d.filter(|d| d.mm() <= self.approx).map(|d| (pc, d)))
     }
+}
+
+/// `p`'s extent without the knot span next to `side`; `None` where that span is all of it.
+fn past_span(p: &Patch, side: Side) -> Option<Extent2d> {
+    let (axis, c, _) = p.held(side);
+    let ivl = match axis {
+        ParamAxis::U => p.e.x_interval(),
+        ParamAxis::V => p.e.y_interval(),
+    };
+    let knots = p.n.knots(axis).iter().copied();
+    let rest = if matches!(side, Side::UHigh | Side::VHigh) {
+        let k = knots.rev().find(|&k| k < c && k > ivl.min())?;
+        Extent1d::new(ivl.min(), k)?
+    } else {
+        let k = knots.into_iter().find(|&k| k > c && k < ivl.max())?;
+        Extent1d::new(k, ivl.max())?
+    };
+    Some(match axis {
+        ParamAxis::U => p.e.with_x_interval(rest),
+        ParamAxis::V => p.e.with_y_interval(rest),
+    })
 }
 
 /// The pcurve of a patch's own side: the held parameter `c`, the other the curve's own.

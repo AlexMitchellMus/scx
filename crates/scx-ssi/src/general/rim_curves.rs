@@ -5,12 +5,16 @@
 //!
 //! 1. [`rims`] finds the stretches of the sides that lie along the other patch, and the points
 //!    where a side meets it.
-//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]). Where there are
-//!    starts alone, the curves are marched from them (the pin traces from its boundary start
-//!    points before it searches the interior).
+//! 2. Each such point is a touch, or the start of a curve ([`only_touches`]). The curves are
+//!    marched from the starts first (the pin traces from its boundary start points before it
+//!    searches the interior), except beside a shared region, where the march has no direction.
+//!    A curve that runs into a stretch ends there at a node, and the stretch is split.
 //! 3. The search of the rest is the survey's, over the parts of its pairs away from what is
 //!    found ([`Candidates::leave_found`](super::Candidates::leave_found)). As in the pin it
 //!    does not run after a stretch along which the surfaces coincide, unless a start is left.
+//!    A pair the survey leaves undecided is searched as the pin searches its leaf pairs, by
+//!    the local solve from its pieces' middles ([`interior`](super::interior)): a point that
+//!    converges seeds the march, and a pair where none does is passed over.
 //!
 //! There is no answer, and the survey's refusal stands, when a side could not be decided, when
 //! there is no stretch, touch or start, when a start is on no curve found, when a marched
@@ -19,7 +23,9 @@
 //! Patches that share a region beside a stretch ([`region`](super::region)) have it in
 //! [`Traced::coincident`], and the stretches round it are no curves.
 //!
-//! The answer is sampled, and owes `Owed::BoundaryCurve`, or `Owed::CoincidentPatches` with a
+//! The answer is sampled, and owes `Owed::BoundaryCurve`, or `Owed::InteriorStart` where the
+//! search of the rest left pairs undecided and searched them from their middles as the pin
+//! does ([`interior`](super::interior), row PF1053 step 2), or `Owed::CoincidentPatches` with a
 //! shared region: the stretches are ranges a search
 //! gives, a stretch's kind is read at one point, a touch is told from a start by steps, and the
 //! strip beside what is found is not searched.
@@ -34,13 +40,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_SQRT;
-use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::{Seed, Site, Survey};
-use super::march::march;
+use super::march::{Along, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
@@ -48,9 +55,10 @@ use super::rim_point::only_touches;
 use super::rims::{Cut, Kind, RimPoint, Stretch, StretchEnd, normal, on_stretch, ordered, rims};
 use super::shared::{line_on, slope};
 use super::traced::{
-    Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, SharedRegion, Touch, Traced,
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
+    Touch, Traced,
 };
-use super::{key, surveyed};
+use super::{key, settled};
 use crate::error::SsiError;
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
@@ -67,9 +75,9 @@ pub(super) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Traced, Owed)>, SsiError> {
-    // A plane is worked as its exact image over its extent, whose sides are the lines the
-    // pin's plane gives as its boundary curves; the image's rounding is added to what is
-    // found on it ([`widened`]).
+    // A closed-form surface is worked as its exact image over its extent, whose sides are
+    // the iso curves the pin's surface gives as its boundary curves; the image's rounding is
+    // added to what is found on it ([`widened`]).
     let images = [(a, ae), (b, be)].map(|(s, e)| image(s, e));
     let [a, b] = [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
     let swap = key(b, be) < key(a, ae);
@@ -79,6 +87,7 @@ pub(super) fn trace(
         e: ordered(order, [ae, be]),
         acc: ordered(order, acc),
         res,
+        tol: coincident(res, acc[0], acc[1]).mm(),
         swap,
     };
     match pair.answer(budget, stop) {
@@ -88,20 +97,36 @@ pub(super) fn trace(
     }
 }
 
-/// A plane over `e` as its exact NURBS image in the same uv (`Plane::to_nurbs`), with a bound
-/// of the distance between the image's point and the plane's at every uv of `e` (the `delta`
-/// of [`Net::of`]); `None` for any other kind, and where either cannot be had.
+/// A closed-form surface over `e` as its exact NURBS image in the same uv
+/// ([`Surface::to_nurbs`]), with a bound of the distance between the image's point and the
+/// surface's at every uv of `e` (the largest `delta` of [`Net::of`] over the image's spans);
+/// `None` for a NURBS or procedural surface, and where either cannot be had.
 fn image(s: &Surface, e: &Extent2d) -> Option<(Surface, f64)> {
-    let Surface::Plane(p) = s else {
+    if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return None;
+    }
+    let n = s.to_nurbs(e).ok()?;
+    let cuts = |axis: ParamAxis| {
+        let mut k: Vec<f64> = n.knots(axis).to_vec();
+        k.dedup();
+        k
     };
-    let n = p.to_nurbs(e).ok()?;
-    let delta = Net::of(s, e)?.delta;
+    let (us, vs) = (cuts(ParamAxis::U), cuts(ParamAxis::V));
+    let mut delta = 0.0_f64;
+    for u in us.windows(2) {
+        for v in vs.windows(2) {
+            let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                return None;
+            };
+            let span = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            delta = delta.max(Net::of(s, &span)?.delta);
+        }
+    }
     Some((Surface::Nurbs(Arc::new(n)), delta))
 }
 
-/// `t`, found on the planes' images, as it holds of the planes: each branch's curve bound,
-/// and its pcurve's on a plane, grown by that image's `delta` (in the caller's order).
+/// `t`, found on the closed forms' images, as it holds of the surfaces: each branch's curve bound,
+/// and its pcurve's on a closed form, grown by that image's `delta` (in the caller's order).
 fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
     let far = delta.iter().flatten().fold(0.0_f64, |m, d| m.max(*d));
     if far == 0.0 {
@@ -132,6 +157,8 @@ struct Pair<'s> {
     e: [&'s Extent2d; 2],
     acc: [Accuracy; 2],
     res: Resolution,
+    /// The pair's coincidence: a side within it of the other patch lies on it.
+    tol: f64,
     swap: bool,
 }
 
@@ -142,8 +169,8 @@ impl Pair<'_> {
     }
 
     fn answer(&self, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
-        let tol = self.res.zone().mm();
-        let mut found = rims(self.s, self.e, self.res, budget, stop)
+        let tol = self.tol;
+        let mut found = rims(self.s, self.e, self.res, Length::from_mm(tol), budget, stop)
             .map_err(Cut::End)?
             .filter(|r| r.undecided.is_empty())
             .ok_or(Cut::Undecided)?;
@@ -161,17 +188,23 @@ impl Pair<'_> {
                 starts.push(*p);
             }
         }
-        // With starts alone the curves are marched from them first, as the pin traces from its
-        // boundary start points before it searches the interior.
+        // The curves are marched from the starts first, as the pin traces from its boundary
+        // start points before it searches the interior. Beside a shared region they are left to
+        // the search, which keeps away from the region: a march has no direction where the
+        // surfaces coincide.
         let lone = region.is_none() && found.stretches.is_empty() && touches.is_empty();
         if lone && starts.is_empty() {
             return Err(Cut::Undecided);
         }
-        let mut out = Traced::default();
+        let (mut out, mut searched) = (Traced::default(), false);
         let ends_search = found.stretches.iter().any(|s| s.kind == Kind::Coincident);
         if region.is_some() || !ends_search || !starts.is_empty() {
-            let from = if lone { starts.as_slice() } else { &[] };
-            out = self.rest(
+            let from = if region.is_none() {
+                starts.as_slice()
+            } else {
+                &[]
+            };
+            (out, searched) = self.rest(
                 &found.stretches,
                 &touches,
                 from,
@@ -205,10 +238,19 @@ impl Pair<'_> {
         }
         out.touches = kept;
         for s in &found.stretches {
-            out.branches.push(self.branch(s).ok_or(Cut::Undecided)?);
+            let cuts = self.cuts(s, &out.nodes, budget, stop)?;
+            for (piece, ends) in pieces(s, &cuts).ok_or(Cut::Undecided)? {
+                out.branches
+                    .push(self.branch(&piece, ends).ok_or(Cut::Undecided)?);
+            }
         }
         let Some(r) = region else {
-            return Ok((out, Owed::BoundaryCurve));
+            let owed = if searched {
+                Owed::InteriorStart
+            } else {
+                Owed::BoundaryCurve
+            };
+            return Ok((out, owed));
         };
         let at = r.at.into_iter().map(|uv| self.turned(uv)).collect();
         out.coincident.push(SharedRegion::InBothFaces(at));
@@ -226,12 +268,12 @@ impl Pair<'_> {
         region: Option<&Region<'_>>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Traced, Cut> {
+    ) -> Result<(Traced, bool), Cut> {
         let ([a, b], [ae, be]) = (self.s, self.e);
-        let tol = self.res.zone().mm();
+        let tol = self.tol;
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
-        let traced = self.marched(&survey, starts, budget, stop)?;
+        let traced = self.marched(&survey, stretches, starts, budget, stop)?;
         let lines: Vec<(Curve, Extent1d)> = traced
             .branches
             .iter()
@@ -258,8 +300,8 @@ impl Pair<'_> {
             .candidates_mut()
             .leave_found(&met, budget, stop)
             .map_err(Cut::End)?;
-        let mut out =
-            surveyed(a, ae, b, be, &survey, self.swap, budget, stop).map_err(|e| match e {
+        let (mut out, searched) = settled([a, b], [ae, be], &survey, self.swap, true, budget, stop)
+            .map_err(|e| match e {
                 SsiError::Budget(_) | SsiError::Stopped => Cut::End(e),
                 _ => Cut::Undecided,
             })?;
@@ -269,16 +311,29 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
-        out.branches.extend(traced.branches);
+        // The marched curves' nodes follow the search's.
+        let at = out.nodes.len();
+        out.branches
+            .extend(traced.branches.into_iter().map(|mut b| {
+                if let Ends::Open { start, end } = &mut b.ends {
+                    for e in [start, end] {
+                        if let End::Node(n) = e {
+                            *n += at;
+                        }
+                    }
+                }
+                b
+            }));
         out.nodes.extend(traced.nodes);
-        Ok(out)
+        Ok((out, searched))
     }
 
     /// The curves marched from `starts` over the whole patches, by the survey's coincidence
-    /// and resolution; nothing without starts.
+    /// and resolution, ending on `stretches` where they run into one; nothing without starts.
     fn marched(
         &self,
         survey: &Survey<'_>,
+        stretches: &[Stretch],
         starts: &[RimPoint],
         budget: &mut Budget,
         stop: &Stop,
@@ -294,11 +349,20 @@ impl Pair<'_> {
             })
             .collect();
         let found = survey.candidates();
+        let along: Vec<Along<'_>> = stretches
+            .iter()
+            .map(|s| Along {
+                curve: &s.curve,
+                over: s.over,
+                pcurves: &s.pcurves,
+            })
+            .collect();
         let m = march(
             self.s,
             self.e,
             &seeds,
             &[],
+            &along,
             found.tolerance(),
             found.floor(),
             self.swap,
@@ -327,8 +391,47 @@ impl Pair<'_> {
         }
     }
 
-    /// A stretch as a curve of the answer.
-    fn branch(&self, s: &Stretch) -> Option<Branch> {
+    /// Where the marched curves end on stretch `s` ([`NodeKind::Stretch`]): each node's
+    /// index with the stretch's parameter there, in order.
+    fn cuts(
+        &self,
+        s: &Stretch,
+        nodes: &[Node],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(usize, f64)>, Cut> {
+        let tol = self.res.zone().mm();
+        let mut cuts = Vec::new();
+        for (n, node) in nodes.iter().enumerate() {
+            if node.kind != NodeKind::Stretch {
+                continue;
+            }
+            let f = s
+                .curve
+                .invert_within(node.point, Some(&s.over), budget, stop)?
+                .into_foot();
+            // The march's own test (`NEAR`, four coincidences), with the node's parameters
+            // on the stretch's.
+            let near = 4.0 * tol;
+            let uv = self.turned(node.uv);
+            let own = s
+                .pcurves
+                .iter()
+                .zip(uv)
+                .zip(self.s)
+                .all(|((pc, uv), surface)| {
+                    (surface.point(pc.point(f.at)) - surface.point(uv)).length() <= near
+                });
+            if f.distance <= near && own && s.over.contains_value(f.at, 0.0) {
+                cuts.push((n, f.at));
+            }
+        }
+        cuts.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Ok(cuts)
+    }
+
+    /// A stretch as a curve of the answer, with `cut` in place of its own ends where set.
+    fn branch(&self, s: &Stretch, cut: [Option<usize>; 2]) -> Option<Branch> {
         let Curve::Nurbs(curve) = &s.curve else {
             return None;
         };
@@ -358,7 +461,14 @@ impl Pair<'_> {
                 _ => return None,
             });
         }
-        let mut ends = s.ends.map(|e| End::Rim(self.rim(s, &e)));
+        let ends = [0, 1].map(|i| {
+            let own = s.ends.get(i).map(|e| End::Rim(self.rim(s, e)));
+            cut.get(i).copied().flatten().map(End::Node).or(own)
+        });
+        let [Some(e0), Some(e1)] = ends else {
+            return None;
+        };
+        let mut ends = [e0, e1];
         let cross = s.kind == Kind::Crossing;
         if cross {
             // Along `n_a x n_b` in the caller's order.
@@ -405,6 +515,42 @@ impl Pair<'_> {
             Rim::B
         }
     }
+}
+
+/// Stretch `s` cut at `cuts` (node, parameter; in order): each piece with the nodes it ends
+/// at. `None` where a piece's curve cannot be cut.
+fn pieces(s: &Stretch, cuts: &[(usize, f64)]) -> Option<Vec<(Stretch, [Option<usize>; 2])>> {
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    let mut from: (f64, Option<usize>) = (s.over.min(), None);
+    let stops = cuts
+        .iter()
+        .map(|&(n, t)| (t, Some(n)))
+        .chain([(s.over.max(), None)]);
+    let [pa, pb] = &s.pcurves;
+    let end = |t: f64| StretchEnd {
+        point: s.curve.point(t),
+        uv: [pa.point(t), pb.point(t)],
+        corner: false,
+    };
+    for (to, node) in stops {
+        if let Some(over) = Extent1d::new(from.0, to).filter(|o| o.length() > 0.0) {
+            let mut piece = s.clone();
+            piece.over = over;
+            if let Curve::Nurbs(c) = &s.curve {
+                piece.curve = Curve::Nurbs(Arc::new(c.trimmed(over).ok()?));
+            }
+            let [e0, e1] = &mut piece.ends;
+            if from.1.is_some() {
+                *e0 = end(over.min());
+            }
+            if node.is_some() {
+                *e1 = end(over.max());
+            }
+            out.push((piece, [from.1, node]));
+        }
+        from = (to, node);
+    }
+    Some(out)
 }
 
 impl Branch {
