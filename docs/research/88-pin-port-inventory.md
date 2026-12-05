@@ -36991,6 +36991,51 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - Each end's cut position is read from the two cuts directly (no default of 0 for a missing one).
 - `balls_fold`'s error is the stop alone (`Stopped`), now matched on its type instead of `|_|`.
 
+## fillet-corner port slice FC12-1 as built (12-05): a tangent cliff whose wall rail never reaches the cliff (FC11-3)
+
+**Question (FC11-2, ruled 12-05: truth decides).** The pin's `tangent_cliff_join` refuses a tangent cliff whose rim edges are concave (`is_concave_edge`). scx has no such gate.
+
+**Pin probe.** The body is a frustum boss (r 3 -> 1, h 6) on a plate whose cliff x = 3 touches its foot at the seam, and the foot is chamfered.
+- Convex rim (the plate stops at x = 3): the pin builds. It adds 2.1469621321505 at d 0.5 and 8.6037193541654 at d 1.
+- Concave rim (a block 3 <= x <= 9, 0 <= z <= 4 on a wider plate): the pin refuses with `CornerUnsupported`, from its gate.
+- The two-op truth for the concave rim (chamfer the plate and boss alone, then unite with the block) adds the same volume as the convex build (2315.8283711254853 at d 0.5, 2322.2851283475 at d 1). Past the plane, the region lies in the air at a convex rim and inside the block at a concave one.
+
+scx refused both rims with `RibNeedsGeneral`.
+- **Cause:** the chamfer's rail on the frustum (r = 3 - d/sqrt 10) never reaches x = 3. The plane therefore cuts the chamfer cone in one hyperbola that runs from the plate's rail, over an apex at (3, 0, 0.36), and back to the plate's rail. The cut route (`geom`) needs a rib from one rail end to the other, so it refuses.
+- **Cylinder boss:** the wall rail touches the cliff, and both kernels build the convex rim and agree to 1e-12. The concave rim is non-manifold input (the cylinder lies along the block's face).
+
+**Built (route (b), ruled 12-05).** The pin's own route, its crease trim (`tangent_cliff_join` feeding the cliff overflow: the round runs on past the vertex and is cut at the open end by the end face's plane), chosen up front.
+- `cliff::tangent_cliff` returns the cliff W of a tangent cliff (`tangent` is its `is_some`).
+- `insert::once` takes a plan of one corner, a built `Join(Cliff)` that is a tangent cliff, to `crease::tangent_ring`.
+- `tangent_ring` reads the chain's turned section (`section`).
+- The kept side of W's plane is the side the axis is on.
+- Each rail is a circle about the axis, and its least signed distance from the plane toward the kept side is a closed form, d = m.(c - V) - rho |m - (m.a) a|. Rounding is bounded at 16 eps times the lengths read.
+- The route is taken only when one rail is proved clear (d > tol + eps) and the other is proved to reach the plane (d < tol - eps).
+- Both reaching (the cylinder) keeps the cut route.
+- A rail within rounding of the tolerance is refused with the new typed cause `InsertError::CliffTouch` (`blend_cliff_touch`).
+- The region is `turned_region` as it is: the section turned a whole turn, then intersected with the half-space box of a planar `Cut` on W's plane (the mechanism of PF819's end plane).
+- The region is united with the body. One rule covers both rims, with no gate.
+- A face of the region alone that is neither its round nor on W's plane is refused as a lip (`InsertError::Corner`), and so is a loose solid.
+- `take`'s made-face loop moved into `made_faces` (no change), shared by both.
+
+**Tests.**
+- `concave_rim_cliff::a_tangent_cliff_with_a_concave_rim_builds_to_its_two_op_truth`: d 0.5 and 1 build to the truth (1e-9). The result is Solid and contract-clean, with one made face. It replaces the FC11-3 WIP test that held the refusal.
+- `concave_rim_cliff::a_tangent_cliff_on_a_frustum_with_a_convex_rim_builds_as_the_pin`: d 0.5 and 1 gain the truth's volume and equal the pin's volumes (1e-9).
+- The cylinder stays on the cut route: `closed_cliff::*` (unchanged and passing). Its geom topology (degree 4 at (R, 0, d)) is asserted there.
+- Gap: the `CliffTouch` band (a rail within rounding of the tolerance) has no constructed case. It is in test-gaps.md.
+
+**Cost.** Op-only, instructions:u on one pinned core, best of 3, on one host. Both sides' ops are measured with and without the op.
+
+| case | scx op | pin op |
+|---|---|---|
+| frustum convex rim, d 0.5 | 48,917,132 | 530,427,638 (0.09x) |
+| frustum convex rim, d 1 | 48,753,582 | 586,412,629 (0.08x) |
+| frustum concave rim, d 0.5 | 52,373,403 | refuses, 138,633,698 |
+| frustum concave rim, d 1 | 52,211,605 | refuses, 139,331,835 |
+
+On main both rims refused. For case-cost, see the slice report.
+
+retries: none. The route is decided from closed forms before anything is built. Two arms return `None` to keep the cut route: a section `section` does not read, and rails that both reach W. Both are read before any construction, not after a failure. sampled: none (exact cone/torus, plane box, Boolean). slow-downs: none measured on the cases built. Every single-corner tangent-cliff plan (the cylinder shoulders) now also reads its section once (see case-cost). solidcore bugs: none. The pin's refusal of the concave rim is a gate, not a wrong answer.
 
 ## fillet corner p7 port slice 1 as built (12-05): the cone-wall round as a stitched region (PT17, PF1174 step 3)
 
