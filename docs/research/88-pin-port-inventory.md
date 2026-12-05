@@ -34355,3 +34355,27 @@ Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_
 **Cost.** Tests only; no op or case cost.
 
 Sampled: none. Solidcore bugs: none.
+
+## blend-pf2 slice 3 (12-05): PF1157 truth and the pin's r 1.5 refusal (WIP, no code yet)
+
+**Independent truth** for the partial roll-over: the L step cut by x < w0 + k z (k = (w1 - w0)/10), with the rim rounded at 1 and then the foot at r.
+- The body is in closed form: 1900 - 5 * integral of (8 - w) dz - 10 s (1 - pi/4), with s = sqrt(1 + k^2). Each z-slice of the slanted rim round is an ellipse with semi-axes s and 1.
+- The material the round adds is integrated per z-slice: the area between the body's top and the envelope of the balls, from the wall to the contact.
+  - The envelope is `min_t [c_y(t) - sqrt(h^2 - (z - t)^2)]`, with `h^2 = r^2 - (x - r)^2`.
+  - The centres are `x = r` and `c_y = r` while the contact x = r is on the flat (w - 1 >= r). Past that, `c_y = -1 + sqrt((1 + r)^2 - (r + 1 - w)^2 / s^2)`, at distance 1 + r from the rim's slanted axis.
+- Gauss-Legendre is used throughout: x = u^2 at the wall, panels split at the flat's end and at the z where the roll starts, and golden-section minimisation. It is converged to 1e-9 (20 vs 32 nodes, 4 vs 8 panels). The script is kept beside the pin probe.
+
+| case | truth | pin | scx (main) |
+|---|---|---|---|
+| 2->4, r1 (no roll) | 1649.957500 | 1649.957497 | (builds) |
+| 2->4, r1.2 | 1650.898418 | 1650.897356 | (not run) |
+| 2->4, r1.5 | 1652.586650 | TooLarge RailLeavesFace, fit 0.0368 | Crossing |
+| 2->4, r1.8 | 1654.541996 | 1654.526231 | (not run) |
+| 2->4, r2 | 1655.956736 | 1655.932264 | RibNeedsGeneral |
+| 2.5->3.5, r2 | 1656.303010 | 1656.299389 | RibNeedsGeneral |
+
+The pin is wrong at r1.5: it builds 1.2, 1.8, 2 and 2.5 around it, and a ball of radius 1 never rolls. This is recorded in docs/12 as `partial-roll-over-refused-between-built-sizes`. The pin's rolled volumes lie under the truth by up to 1.5e-5 relative. Still open: whether that is the pin's sampled fit or a limit of the truth (end caps on the extended centre curve). scx's port should match the truth within its accuracy.
+
+**Route for PF1157 (not started).** The roll's extent is decided from geometry before the trace: the side rolls where the flat's contact is off the flat (`w - 1 < r` here, in general the section's foot past the smooth far edge), over the parameter run where that holds, found from the contact read along the edge. The rail is cut into pieces at those parameters, on the flat and on the face beyond. Check first whether PF1087's roll-on pieces (`trace::rolls_across`, `end_on_faces`, support swapped where a rail crosses a smooth seam) already carry the swap mid-link. If they do, `tangent_roll::decide` only has to stop refusing a partial proposal and hand the run to them, with no second route.
+
+sampled: none. solidcore bugs: `partial-roll-over-refused-between-built-sizes` (new).
