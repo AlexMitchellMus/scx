@@ -36531,3 +36531,7 @@ retries: none. sampled: none. solidcore bugs: none.
 **Left.** The pin's Hermite end itself (OpenOffSection built). An open end on a curved support. An open cylinder-to-plane sheet corner.
 
 retries: none. sampled: none. solidcore bugs: none.
+
+## blend reach 3 slice 4 as built (12-05): PF1192 noted on the tangent-seam row
+- Ledger only: the line or conic seam that `calc_edge_on_tangent_seam` still leaves (`Insert::continued` reads only a NURBS seam) is filed under PF1192, beside the stepped-pair rows. The plan is in the coordinator's blend-reach handoff.
+- sampled: none. solidcore bugs: none. retries: none. slow-downs: none.
