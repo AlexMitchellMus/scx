@@ -765,30 +765,29 @@ fn closed(base: Surface, over: &Extent2d) -> Surface {
 /// ([`Offset::closed_chamfer_support`]), as the pin's sheets.
 pub const MAX_SUPPORT_SPANS: usize = 1024;
 
-/// The section's axis of an extrusion's net: degree 1 with two rows of points
-/// in one direction only, the second row the first moved by one vector to within rounding.
+/// The section's axis of an extrusion's net: degree 1 with two rows of points in one
+/// direction only (the rulings of [`NurbsSurface::ruling_pairs`], the one reading of a ruled
+/// net), polynomial, each ruling the first one's vector to within rounding.
 fn extrusion_axis(n: &NurbsSurface<3>) -> Option<ParamAxis> {
     let lin = |a: ParamAxis| n.degree(a) == 1 && n.knot_vector(a).point_count() == 2;
-    let sec = match (lin(ParamAxis::U), lin(ParamAxis::V)) {
-        (false, true) => ParamAxis::U,
-        (true, false) => ParamAxis::V,
-        _ => return None,
-    };
-    if n.is_rational() {
+    if (lin(ParamAxis::U) && lin(ParamAxis::V)) || n.is_rational() {
         return None;
     }
-    let p = n.points();
-    let count = n.knot_vector(sec).point_count();
-    let pair = |i: usize| match sec {
-        ParamAxis::U => Some((*p.get(i, 0)?, *p.get(i, 1)?)),
-        ParamAxis::V => Some((*p.get(0, i)?, *p.get(1, i)?)),
+    let pairs = n.ruling_pairs()?;
+    // rulings across the two rows along u, (0, k) to (1, k): the section runs along v
+    let sec = match pairs.first()? {
+        [(0, _), (1, _)] => ParamAxis::V,
+        _ => ParamAxis::U,
     };
-    let (a0, b0) = pair(0)?;
+    let p = n.points();
+    let ends = |[a, b]: [(usize, usize); 2]| Some((*p.get(a.0, a.1)?, *p.get(b.0, b.1)?));
     let step = |a: [f64; 3], b: [f64; 3]| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let (a0, b0) = ends(*pairs.first()?)?;
     let w = step(a0, b0);
-    (0..count)
-        .all(|i| {
-            pair(i).is_some_and(|(a, b)| {
+    pairs
+        .into_iter()
+        .all(|pair| {
+            ends(pair).is_some_and(|(a, b)| {
                 let q = step(a, b);
                 let scale = 1.0 + a.iter().chain(&b).fold(0.0_f64, |m, x| m.max(x.abs()));
                 q.iter()

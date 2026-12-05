@@ -381,3 +381,69 @@ fn a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners() {
     let want = offset_volume(area, len, PI, t, h);
     close(volume(&body, Point3::ORIGIN), want, REL);
 }
+
+/// A segment's length by Simpson's rule on 4000 panels of its own derivative.
+fn segment_length(s: &Segment) -> f64 {
+    let speed = |t: f64| s.derivative_at(t).length();
+    let n = 4000;
+    let h = 1.0 / f64::from(n);
+    let mut sum = speed(0.0) + speed(1.0);
+    for i in 1..n {
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * speed(f64::from(i) * h);
+    }
+    sum * h / 3.0
+}
+
+/// The mixed profile with its cubic replaced by a hyperbola arc or a quartic Bezier
+/// (area-sweep-surf3 slice 2) leaving and reaching the same tangents, so its corners, and
+/// the offset coefficient, are the same.
+#[test]
+fn a_hyperbola_arc_or_a_bezier_profile_matches_its_offset_integral() {
+    let kinds = [
+        Segment::hyperbola(p(5.0, 2.0), p(5.0, 4.0), p(2.0, 4.0), 1.5).unwrap(),
+        Segment::bezier(&[
+            p(5.0, 2.0),
+            p(5.0, 2.7),
+            p(4.5, 3.6),
+            p(2.7, 4.0),
+            p(2.0, 4.0),
+        ])
+        .unwrap(),
+    ];
+    for curve in kinds {
+        let mut segs = mixed();
+        segs[3] = curve;
+        let r = region(segs.clone(), vec![]);
+        // the region's exact area against the shoelace sum over 4000 chords of every segment
+        let green: f64 = segs
+            .iter()
+            .map(|g| {
+                (0..4000)
+                    .map(|i| {
+                        let (a, b) = (
+                            g.point_at(f64::from(i) / 4000.0),
+                            g.point_at(f64::from(i + 1) / 4000.0),
+                        );
+                        0.5 * (a.x * b.y - a.y * b.x)
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        close(r.area(), green, 1e-6);
+        let len = 11.0 + FRAC_PI_2 + segment_length(&curve);
+        let c = 2.0 + FRAC_PI_2;
+        for (t, h) in [(0.1, 2.0), (-0.2, 1.5)] {
+            let (body, f) = built(&r, &plain(), [0.0, h], t);
+            assert_eq!(body.faces().len(), 8, "{curve:?} {t}");
+            assert_eq!(f.walls[0].len(), 6);
+            close(
+                volume(&body, Point3::new(2.5, 2.0, h / 2.0)),
+                offset_volume(r.area(), len, c, t, h),
+                // the hyperbola's drafted wall comes within 2e-7 relative: inside `REL`'s own
+                // estimate (half the resolution times a wall of about 30 over a volume of about
+                // 30, 5e-6) but past `REL`'s margin, which the cubic happens to meet
+                5e-7,
+            );
+        }
+    }
+}

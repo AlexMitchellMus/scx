@@ -187,11 +187,16 @@ pub struct Corners {
 ///
 /// # Errors
 ///
-/// [`CornersError::General`] for a cubic segment.
+/// [`CornersError::General`] for a cubic, a hyperbola arc or a Bézier segment.
 pub fn corners(region: &Region) -> Result<Corners, CornersError> {
     let segs = region.outer().segments();
     let zone = region.resolution().zone().mm();
-    if let Some(i) = segs.iter().position(|s| matches!(s, Segment::Cubic { .. })) {
+    if let Some(i) = segs.iter().position(|s| {
+        matches!(
+            s,
+            Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_)
+        )
+    }) {
         return Err(CornersError::General { segment: i });
     }
     let inward = segs

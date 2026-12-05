@@ -12,7 +12,7 @@
 //! | [`Flaw::FlatCorner`] | at a corner both partials are longer than the section tolerance and parallel within half a degree (base test 1) | neither of the above |
 //! | [`Flaw::Crease`] | across an interior knot of full multiplicity the one-sided tangents turn by more than half a degree and the normals by more than one (base test 4) | neither of the above |
 //! | [`Flaw::NearlySingular`] | a side is point sized within half the zone but not to rounding (base test 5) | neither of the above |
-//! | [`Flaw::SidesOverlap`] | the two sides of an open direction come within the section tolerance (base test 6) | neither of the above |
+//! | [`Flaw::SidesOverlap`] | the two sides of an open direction run together over a stretch within the section tolerance, proved (base test 6) | neither of the above |
 //! | [`Flaw::InternalPole`] | the active control points of a patch side at an interior knot coincide (test 2) | not a point or curve |
 //! | [`Flaw::DegenerateRow`] | an interior control row or column is point sized (test 3) | no pole |
 //! | [`Flaw::Folds`] | a control line turns back by more than 170 degrees, and knot refinement does not show the net monotone (test 5, "a planar control net that doubles back on itself") | no pole or row |

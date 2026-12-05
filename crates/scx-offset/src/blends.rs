@@ -116,7 +116,20 @@ fn found(
     let mut out: Vec<Carried> = Vec::new();
     // The rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
-    for f in near {
+    // Under a turn a chain's rounds off the asked faces come off with it too (row `PF736`):
+    // they are read after the faces near the asks, as they are found.
+    let mut todo: Vec<FaceId> = near.into_iter().collect();
+    let mut next = 0;
+    loop {
+        if moves == Moves::Turned {
+            for &g in &linked {
+                if !todo.contains(&g) {
+                    todo.push(g);
+                }
+            }
+        }
+        let Some(&f) = todo.get(next) else { break };
+        next += 1;
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
@@ -371,9 +384,10 @@ fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
 /// faces, its size the radius of its section. The chain may be of several rounds (put in
-/// `linked`), none asked, each on an asked face. Under [`Moves::Turned`] they also lie on one
-/// flat that stays, every other support asked: where one side alone turns, the rounds' contacts
-/// end apart on the edge between the sides, and no mitre is made there.
+/// `linked`), none asked, each on an asked face. Under [`Moves::Turned`] they each lie on one
+/// flat that stays instead, and those on no asked face come off and are made again with the
+/// rest (row `PF736`): the body turned first and rounded after, its rounds mitred again where
+/// a turned side meets one that stays.
 fn analytic(
     body: &Brep,
     f: FaceId,
@@ -393,7 +407,10 @@ fn analytic(
             }
         }
     }
-    if !across.iter().any(|g| asked.contains_key(g)) {
+    // Under a turn a round of a chain read from another of its rounds comes off with it, on an
+    // asked face or not (row `PF736`).
+    let carried = moves == Moves::Turned && linked.contains(&f);
+    if !carried && !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
     // A round of a chain read from another of its rounds is proved already.
@@ -448,8 +465,13 @@ fn analytic(
                         on.insert(n.face);
                     }
                 }
-                let follows = near.iter().any(|n| asked.contains_key(n))
-                    && (moves == Moves::Offset || stays.is_some_and(|s| near.contains(s)));
+                // Under an offset each round follows an asked face. Under a turn each leans on
+                // the flat that stays, and the whole chain comes off and is made again on the
+                // turned body, as the body turned first and rounded after (row `PF736`).
+                let follows = match moves {
+                    Moves::Offset => near.iter().any(|n| asked.contains_key(n)),
+                    Moves::Turned => stays.is_some_and(|s| near.contains(s)),
+                };
                 if !follows {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }

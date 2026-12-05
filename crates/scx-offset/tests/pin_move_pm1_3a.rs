@@ -441,7 +441,6 @@ fn rounded(case: &str, b: &Brep, edges: Vec<EdgeId>, r: f64) -> Brep {
 /// four slanted edges rounded 4, its top loop 2, shelled 1.5 inwards open at the bottom.
 /// The pin's analytic volume (its case's method, converged to 3e-10): 8884.295533.
 #[test]
-#[ignore = "Open (PF6): the smooth corners now go to their images (the pin's smooth_vertex) and the shell builds the pin's body (35 faces, volume within 1e-6, checked with the gate bypassed), but join::gate refuses Exhausted: scx_check::faces_cross leaves the offset R4 and R2 cylinders that touch only at a smooth corner undecided (AtAllowance), PF1213. research 80 PM1-3ac"]
 fn a_drafted_box_with_rounded_edges_shells_open_at_its_bottom() {
     let t = 10.0 * scx_num::fmath::tan(1.0_f64.to_radians());
     let corners: Vec<Point3> = [(0.0, 0.0), (10.0, t)]

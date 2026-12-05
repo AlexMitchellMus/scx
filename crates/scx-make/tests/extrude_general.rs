@@ -194,7 +194,9 @@ fn truths(r: &Region, frame: &Frame, span: [f64; 2], rel: f64) -> Made<ExtrudeFa
             let q = local(s);
             assert!((q.2 - z).abs() < 1e-9);
             match *g {
-                Segment::Cubic { .. } => assert!(near(q, g.point_at(s))),
+                Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+                    assert!(near(q, g.point_at(s)));
+                }
                 Segment::Ellipse {
                     centre,
                     major,
@@ -484,4 +486,34 @@ fn a_circular_ellipse_arc_extrudes_as_a_cylinder() {
         10.0 * (100.0 + 12.5 * PI),
         1e-12,
     );
+}
+
+#[test]
+fn a_hyperbola_arc_and_a_bezier_extrude() {
+    // A hyperbola's arc (area-sweep-surf3 slice 2) closed by two lines along the axes.
+    let h = Segment::hyperbola(p(3.0, 0.0), p(3.0, 1.0), p(0.0, 1.0), 2.0).unwrap();
+    let r = region(
+        vec![
+            h,
+            Segment::line(p(0.0, 1.0), p(0.0, 0.0)),
+            Segment::line(p(0.0, 0.0), p(3.0, 0.0)),
+        ],
+        vec![],
+    );
+    truths(&r, &plain(), [0.0, 2.0], 1e-8);
+    // A quintic Bezier closed by its chord on the x axis.
+    let b = Segment::bezier(&[
+        p(0.0, 0.0),
+        p(1.0, 2.0),
+        p(2.0, 3.0),
+        p(3.0, 3.0),
+        p(4.0, 2.0),
+        p(5.0, 0.0),
+    ])
+    .unwrap();
+    let r = region(
+        vec![Segment::line(p(0.0, 0.0), p(5.0, 0.0)), b.reversed()],
+        vec![],
+    );
+    truths(&r, &tilted(), [0.0, 3.0], 1e-8);
 }
