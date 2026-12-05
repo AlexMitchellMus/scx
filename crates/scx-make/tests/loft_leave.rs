@@ -461,3 +461,44 @@ fn only_a_plain_loft_takes_a_leave() {
         }
     }
 }
+
+/// The closed polyline through `at`.
+fn ring(at: &[[f64; 3]]) -> Vec<PatchSide> {
+    (0..at.len())
+        .map(|i| line(at[i], at[(i + 1) % at.len()]))
+        .collect()
+}
+
+/// The faces' sources, section `s` curve `c` as `4 s + c`.
+fn traced(m: &Made<LoftSheet>) -> Vec<Vec<usize>> {
+    let faces = m.faces.faces.iter();
+    faces
+        .map(|f| f.sources.iter().map(|s| s.section * 4 + s.curve).collect())
+        .collect()
+}
+
+/// Under leaves a closed section keeps its start (the pin's `skinned_sheet` with `matched`,
+/// ruling 12-05): a square above another that runs back against it and starts a corner on is
+/// turned round, not restarted, so its walls twist a quarter turn. With no leaves it is
+/// restarted at the corner nearest the one below, as `loft_sheet` always has.
+#[test]
+fn a_sheets_leaves_keep_a_closed_sections_start() {
+    let sections = [
+        ring(&[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ]),
+        ring(&[
+            [0.0, 10.0, 10.0],
+            [10.0, 10.0, 10.0],
+            [10.0, 0.0, 10.0],
+            [0.0, 0.0, 10.0],
+        ]),
+    ];
+    let free = sheet_loft(&sections, 1, [Leave::default(); 2]).unwrap();
+    assert_eq!(traced(&free), [[0, 6], [1, 5], [2, 4], [3, 7]]);
+    let left = sheet_loft(&sections, 1, [leave(0.0, 1.5); 2]).unwrap();
+    assert_eq!(traced(&left), [[0, 7], [1, 6], [2, 5], [3, 4]]);
+}

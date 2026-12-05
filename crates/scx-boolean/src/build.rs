@@ -343,8 +343,21 @@ fn selected(
 ) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
     // A lone piece of `b` on a face of `a` goes by its partner's selection, so after it.
-    let lone =
-        |f: &FaceId| cls.owner.get(f).is_some_and(|o| o.0 == Side::B) && cls.lying.contains_key(f);
+    // Where `a` has a lone piece of that face lying on the piece's own face, the two are
+    // copies of each other, a coincident pair: `a`'s copy goes by the pair's rule
+    // ([`Labels::sides`]) and `b`'s goes, as for any coincident pair (PF1156: the screw's
+    // inner wall and the block's face touching it each leave a sliver on the other).
+    let copied = |f: &FaceId, g: FaceId| {
+        cls.owner.get(f).is_some_and(|&(_, of)| {
+            cls.lying
+                .iter()
+                .any(|(h, &k)| k == of && cls.owner.get(h) == Some(&(Side::A, g)))
+        })
+    };
+    let lone = |f: &FaceId| {
+        cls.owner.get(f).is_some_and(|o| o.0 == Side::B)
+            && cls.lying.get(f).is_some_and(|&g| !copied(f, g))
+    };
     // Each one's partner, read before the selection removes the pieces it drops.
     let mut partners: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for (&f, &g) in &cls.lying {

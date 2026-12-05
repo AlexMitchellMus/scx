@@ -1038,6 +1038,11 @@ fn blend_asked(
     if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
         return Err(refused);
     }
+    // a knife edge's equal chamfer whose chord takes the whole part, refused naming the
+    // distance that keeps some of it (pin #15250, `knife_chamfer_keeps_nothing`)
+    if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
+        return Err(refused);
+    }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     if let Some(refused) = bands_before(body, asks, cx)? {
@@ -1103,36 +1108,14 @@ fn blend_clean(
     if let Some(on) = crate::split_support::ahead(body, asks, opts, &mut budget, cx)? {
         return crate::split_support::blend_merged(on, opts, &mut budget, cx);
     }
-    let before = cx.scratch.charged();
-    let first = blend_placed(body, asks, opts, cx);
-    // an end refused as crowded or as running out, where a closed face's own seam ends:
-    // blended once more with such seams turned away, on what the first blend left of the
-    // budget, and if that is refused too the first refusal stands (row `PF915`)
-    let Err(
-        InsertError::Crowded { vertex }
-        | InsertError::ViaSetback {
-            vertex,
-            why: SetbackWhy::Crowded,
-            ..
-        }
-        | InsertError::Corner {
-            vertex,
-            kind: CornerKind::End(EndKind::RunsOut),
-        },
-    ) = first
-    else {
-        return first;
-    };
-    let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx) else {
-        return first;
-    };
-    let mut budget = cx.budget();
-    budget.charge(cx.scratch.charged().saturating_sub(before))?;
-    let spent = budget.used();
-    match cx.metered(&mut budget, |cx| blend_off(off, opts, spent, cx)) {
-        Err(e) if !matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => first,
-        done => done,
+    // a closed face's own seam that ends at an asked edge's end where the end would be refused
+    // with it in place: turned clear first, decided from the body (row `PF915`)
+    if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?
+        && let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx)
+    {
+        return blend_off(off, opts, 0, cx);
     }
+    blend_placed(body, asks, opts, cx)
 }
 
 /// The blend of a body with seams turned off its asks, `work` spent before, its changes told
@@ -1716,13 +1699,16 @@ fn blend_turned(
         // too large where the rolled ball's fit on the faces it rolls on names a size, else as
         // it is
         // an overflowing rail at a sheet's open end (#24959): the pin trims no crease there,
-        // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`)
-        Err(
-            e @ InsertError::Unrolled {
-                why: RollWhy::Corner { vertex },
-                ..
-            },
-        ) if crate::plan::open_at(body, vertex) => {
+        // and refuses the size where a rail leaves its face (`largest_size_on_its_faces`); so
+        // does an overflow that keeps nothing of the part where its limit is not read off the
+        // geometry ([`crate::keeps_nothing`], the pin's `OverflowKeepsNothing` fallback)
+        Err(e @ InsertError::Unrolled { why, .. })
+            if match why {
+                RollWhy::Corner { vertex } => crate::plan::open_at(body, vertex),
+                RollWhy::KeepsNothing { .. } => true,
+                _ => false,
+            } =>
+        {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
@@ -2192,6 +2178,11 @@ fn edge_fit(
     let (kind, size, ratio) = match &ask.size {
         Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
         Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
+        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
+        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
+        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
+            (FitKind::Radius, own, [1.0, 1.0])
+        }
         Size::Chamfer(_) => {
             let Some(wedge) = m.wedge else {
                 return Ok(None);
@@ -3818,7 +3809,10 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Bridge) => {
                 for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
                     budget.charge(1)?;
-                    extra.push(crate::tight::solve(body, &mut all, b, reach, res).map_err(solve)?);
+                    extra.push(
+                        crate::tight::solve(body, &mut all, b, reach, res, budget, cx.stop)
+                            .map_err(solve)?,
+                    );
                 }
             }
             // a rounded Mixed corner (rows BL65b, BL65c): not reached while refuse_corners

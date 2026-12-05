@@ -763,3 +763,81 @@ fn a_boss_the_concave_fill_covers_in_part_stands_through_it() {
     assert_near_closed_form(v, want);
     assert_eq!(faces, 11);
 }
+
+/// The elliptic prism about (20, 4) from z = `z0`, `h` high, semi-axes 3 along x and 2 along
+/// y: its whole ellipse, or (`half`) the half towards y > 4 closed by its chord.
+fn elliptic_prism(z0: f64, h: f64, half: bool) -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let arc = |start: Point2, end: Point2| Segment::Ellipse {
+        centre: Point2::new(0.0, 0.0),
+        major: Vec2::new(3.0, 0.0),
+        ratio: 2.0 / 3.0,
+        start,
+        end,
+        sense: Sense::Forward,
+    };
+    let (e, w) = (Point2::new(3.0, 0.0), Point2::new(-3.0, 0.0));
+    let segs = if half {
+        vec![arc(e, w), Segment::line(w, e)]
+    } else {
+        vec![arc(e, w), arc(w, e)]
+    };
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    scx_make::extrude(
+        &region,
+        &at([20.0, 4.0, z0], UP),
+        scx_make::Span::new(mm(0.0), mm(h)),
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The column between the top and the round r 8 under the elliptic footprint (semi-axes 3
+/// along x, 2 along y, about (20, 4)) between `t0` and `t1`: with y = 4 + 2 sin t the
+/// chord's width is 6 cos t, so 12 cos² t times the column's depth (as
+/// [`column_under_footprint`]). Simpson's rule, 4000 spans.
+fn column_under_ellipse(t0: f64, t1: f64) -> f64 {
+    let f = |t: f64| {
+        let y = 4.0 + 2.0 * fmath::sin(t);
+        12.0 * fmath::cos(t) * fmath::cos(t) * (8.0 - (64.0 - (8.0 - y) * (8.0 - y)).sqrt())
+    };
+    simpson(f, t0, t1, 4000)
+}
+
+#[test]
+fn an_elliptic_boss_and_hole_in_the_band_are_kept() {
+    let base = rounded_r8();
+    for half in [false, true] {
+        let (feature, t0) = if half {
+            (15.0 * PI, 0.0)
+        } else {
+            (30.0 * PI, -PI / 2.0)
+        };
+        let column = column_under_ellipse(t0, PI / 2.0);
+        let boss = with(&elliptic_prism(20.0, 5.0, half), BooleanOp::Union);
+        let (v, _) = rounded(&boss, 8.0).unwrap();
+        assert_near_closed_form(v, base + feature + column);
+        let hole = with(&elliptic_prism(15.0, 6.0, half), BooleanOp::Subtract);
+        let (v, _) = rounded(&hole, 8.0).unwrap();
+        assert_near_closed_form(v, base - feature + column);
+    }
+}
+
+#[test]
+fn an_elliptic_footprint_past_the_band_takes_the_blend_as_it_is() {
+    // the band of a round r 5 runs y 0..5: the ellipse's y 2..6 crosses its contact line
+    for boss in [
+        with(&elliptic_prism(20.0, 5.0, false), BooleanOp::Union),
+        with(&elliptic_prism(15.0, 6.0, false), BooleanOp::Subtract),
+    ] {
+        assert!(!matches!(
+            rounded(&boss, 5.0),
+            Err(InsertError::Kept { .. })
+        ));
+    }
+}

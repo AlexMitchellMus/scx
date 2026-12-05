@@ -114,13 +114,9 @@ pub(crate) fn cut(
             } else {
                 run / total
             };
-            let [ts, te] = link.ends;
-            let length = (te - ts) / (s1 - s0);
-            let tf = ts - s0 * length;
-            let place = [tf, tf + length];
-            if !(length.is_finite() && place.iter().all(|t| t.is_finite())) {
+            let Some((tf, length)) = place(link.ends, s0, s1) else {
                 return Err(refuse(i, e, SizeError::LawChain { edge: e }));
-            }
+            };
             // cut from the top of the parameter down: `e` keeps the bottom each time; a break
             // within a rounding of a chain vertex is that vertex
             let slack = 1e-9;
@@ -144,7 +140,7 @@ pub(crate) fn cut(
             }
             for &piece in &cut {
                 placed_law = placed_law
-                    .placed(piece, place)
+                    .placed(piece, [tf, tf + length])
                     .ok_or_else(|| refuse(i, piece, SizeError::LawChain { edge: piece }))?;
             }
             pieces.extend(cut);
@@ -399,6 +395,19 @@ struct Link {
     /// Its share of the chain (module docs).
     share: f64,
 }
+/// The edge parameter where the law's `s = 0` falls and the edge length of a unit of `s`, for an edge of the chain
+/// running `ends` (edge parameters, its far end second, so a reversed edge runs down) over
+/// the chain's shares `s0` to `s1`; `None` when the shares have no width or the placement
+/// is not finite (the pin's `chain_law_map`: shares that round together, as a running sum
+/// of halvings does, are refused rather than placed by a zero width).
+fn place([ts, te]: [f64; 2], s0: f64, s1: f64) -> Option<(f64, f64)> {
+    if !(s0.is_finite() && s1.is_finite() && s1 > s0) {
+        return None;
+    }
+    let length = (te - ts) / (s1 - s0);
+    let tf = ts - s0 * length;
+    (length.is_finite() && tf.is_finite() && (tf + length).is_finite()).then_some((tf, length))
+}
 
 /// `edges` walked as one open chain from vertex `from`, each with its share (module docs),
 /// or the edge that refuses and why.
@@ -461,4 +470,32 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
         return Err((last.edge, SizeError::LawChain { edge: last.edge }));
     }
     Ok(links)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    /// The pin's `chain_law_map` test: 56 shares 1, 1/2, ... are each above zero, but their
+    /// running sum rounds to the total before the last two, so some edge's shares have no
+    /// width and it is refused; a placement over a quarter to three quarters of an edge
+    /// running either way puts the law's ends half an edge's run either side.
+    #[test]
+    fn shares_that_round_together_are_refused() {
+        let shares: Vec<f64> = (0..56).map(|i| scx_num::fmath::powi(2.0, -i)).collect();
+        let total: f64 = shares.iter().sum();
+        let mut run = 0.0;
+        let mut refused = 0;
+        for share in shares {
+            let from = run / total;
+            run += share;
+            if place([0.0, 1.0], from, run / total).is_none() {
+                refused += 1;
+            }
+        }
+        assert!(refused > 0);
+        assert_eq!(place([0.0, 1.0], 0.5, 0.5), None);
+        assert_eq!(place([2.0, 4.0], 0.25, 0.75), Some((1.0, 4.0)));
+        assert_eq!(place([4.0, 2.0], 0.25, 0.75), Some((5.0, -4.0)));
+    }
 }

@@ -62,6 +62,7 @@ mod join_across_edges;
 mod join_setback;
 mod keep_edge;
 mod keep_features;
+mod knife_chamfer;
 mod knife_edge;
 mod knife_tip_loop;
 mod l_prism_turn;

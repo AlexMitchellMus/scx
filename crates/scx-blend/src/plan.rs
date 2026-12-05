@@ -1450,7 +1450,10 @@ fn plan_body(
     // Row PF102: an asked arc of a corner cylinder tighter than its round, linked to both
     // its flanks, is bridged: the ball's march along it would refuse (`TooTight`), so the
     // arc leaves the chains and each flank ends there (the `tight` module docs).
-    let bridges = bridges_in(body, &order, &ask_of, asks, &links, tolerance);
+    // The faces beside the asked edges read as the quadrics they stand for (a NURBS or offset
+    // face), once, for the bridges here and the rims and corners below.
+    let analytic = crate::stand_in::of_edges(body, &order, budget, stop)?;
+    let bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
     for b in &bridges {
         for v in b.vertices {
             links.remove(&v);
@@ -1502,7 +1505,6 @@ fn plan_body(
             }
         }
     }
-    let analytic = crate::stand_in::of_edges(body, &order, budget, stop)?;
     let rims = crate::closed::Rims::new(body)
         .standing(analytic.clone())
         .asked(&order)
@@ -1962,6 +1964,7 @@ fn bridges_in(
     ask_of: &BTreeMap<EdgeId, usize>,
     asks: &[BlendAsk],
     links: &BTreeMap<VertexId, [EdgeId; 2]>,
+    stands: &BTreeMap<FaceId, Arc<Surface>>,
     tolerance: Length,
 ) -> Vec<crate::tight::Bridge> {
     let mut out = Vec::new();
@@ -1980,7 +1983,7 @@ fn bridges_in(
         if !tight {
             continue;
         }
-        let Some(b) = crate::tight::bridge_at(body, e, big, tolerance.mm()) else {
+        let Some(b) = crate::tight::bridge_at(body, stands, e, big, tolerance.mm()) else {
             continue;
         };
         let linked = b.vertices.iter().zip(b.flanks).all(|(v, f)| {
