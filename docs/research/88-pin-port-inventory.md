@@ -33659,3 +33659,26 @@ sampled: none. solidcore bugs: none.
 **Tests** (`chamfer_band_scale.rs`): `a_distance_angle_chamfer_past_a_narrow_curved_tip_names_its_fit`, `an_equal_chamfer_names_the_endpoint_contact_of_a_curved_tip` (pin tests), `equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet`, `equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet`. None removed.
 
 sampled: none (`pair_zeros` answers are proved; a stretch is exact). Solidcore bugs: none.
+## blend-pf slice 1 as built (12-05): PF1138, a loop round through two knife tips
+
+The case is the pin's #17224: a sphere of radius 25 less a cylinder of radius 15 along y, its axis 10.1 above the centre. The cylinder's top pokes out of the sphere, so the one intersection loop runs round the hole on both sides and over the top through two knife tips at (+-2.716, 0, 24.85), where the faces meet at about 4 degrees. scx's loop is three edges, one chain. The long edge turns back on itself in the cylinder's angle at the -x tip. The sphere's seam ends on the chain at the +x tip, and the cylinder's seam ends on it at (15, +-17.26, 10.1).
+
+Three causes, each fixed where it arises:
+
+- **The centre-curve march ended at its first step** (`trace::open_centre_spine`). The long edge's trace folds at the -x tip, as it should (its station planes fold there), and the run falls back to the centre curve. That march stopped at the first step past the edge's end plane. For a link that turns back on itself, the end plane faces the start, so the start already lies past it and the march ended at once; the first error (the fold) stood. The march now finds the end's centre first (the feet of the edge's end point, then `centre_on` in the end plane) and ends only where a step crosses the end plane within a step of that centre. Where the end's centre is not found (the supports turn tangent there), the plane alone ends it, as before. Cost: two inversions and one corrector per centre-curve run, on the fallback path only.
+- **A rail closed with a span an ulp long.** The centre spine's node parameters were `ta + s / rate`, and the last rounded to an ulp short of `tb`. The trace run on the spine to `tb` then added a last span an ulp long, on which no enclosure is finite, and the rail's pcurve on the sphere was refused (`RailOff`, the chart check undecided at the end). The last node's parameter is now `tb` exactly, for a link not run on past its ends.
+- **The cylinder's loop was left a period open** (`insert::Insert::fit_face`). At 2 the rails cross the cylinder's seam, and the blend takes the seam with the loop's old edges, so the cylinder's new loop is the three rails alone. `fit_face` moved each new use to start at the end of the one before it, walking from a use that is not new; with none, it left the loop as each rail's own window read it, one period open. It now walks from the first use when every use is new. A loop that already closes is unchanged; one that winds a periodic face closes a period apart, as it must.
+
+**Results** (volumes; the cut is 37611.196): r1 37294.300, r2 36554.029 (the pin's replay: 36554.03), r3 35461.938, r3.7 34486.367, r4 34011.692, r5 32157.708, r6 29812.248. Each checks clean.
+
+**Differs from the pin, on purpose: r6 builds.** The pin refuses r6 and r8 (`JoinRailMissesSideEdge`, naming 297.99/80 less its margin: the largest ball that touches the cylinder's seam). The seam is not an edge of the solid. At 6 the ball's centres are the closed loop `y^2 = 22.01 - 20.2 z` on the sphere of radius 19 and the cylinder of radius 21, so the round exists. In the y = 0 section a ball fits up to 10.05 (half the crescent's width at the bottom). scx's volumes fall in turn from r1 to r6.
+
+**Still refused:** r8 (`Station` undecided on the long edge at the -x tip, t 77.299). The pin refuses it too, for another reason. The round exists there by the same reading (up to 10.05). This is left for a later row.
+
+**Tests.** New `scx-blend/tests/knife_tip_loop.rs`:
+- `a_loop_through_two_knife_tips_rounds_as_the_pin_does`: r2 at the pin's 36554.03, checked clean.
+- `a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam`: r6 at 29812.25, checked clean.
+
+None removed.
+
+sampled: none. solidcore bugs: the r6 refusal (`JoinRailMissesSideEdge` naming the largest ball on the cylinder's seam, a seam that bounds nothing) is offered to the coordinator for docs/12.
