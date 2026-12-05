@@ -42,6 +42,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -740,6 +741,51 @@ fn rod_bead_is_the_section_turned_about_the_axis() {
     }
 }
 
+/// A bead on a curved joint keeps its faces' exact surfaces when the body is moved and when
+/// it is written and read back: the pin keeps each foot blend face's definition to rebuild,
+/// recertify and transform it (`FootBlendDefinition`); here the record and the move carry
+/// the surfaces themselves. Moved by a turn and a shift, and read back, the bead stays a
+/// solid of the same faces and volume, and reads back to the same bytes.
+#[test]
+fn a_rod_bead_moved_or_read_back_keeps_its_faces() {
+    let (body, edge, plate) = rod_on_plate();
+    let doc = Document::default();
+    for crown in [Crown::Flat, Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let b = run(&body, j, crown).unwrap().done.body;
+        let v = volume(&b);
+        let kinds = |x: &Brep| {
+            let mut k: Vec<String> = x
+                .faces()
+                .map(|f| {
+                    let d = format!("{:?}", f.surface());
+                    d.split(['(', ' ', '{']).next().unwrap_or("").to_string()
+                })
+                .collect();
+            k.sort();
+            k
+        };
+        let turn = Affine::translation(Vec3::new(4.0, -7.0, 2.5))
+            * Affine::rotation(Point3::new(1.0, 2.0, -3.0), Vec3::new(0.3, -1.0, 0.8), 0.91)
+                .unwrap();
+        let mut d = b.edit();
+        d.transform(&turn, &doc).unwrap();
+        let moved = d.finish(&doc).unwrap().0;
+        assert_solid(&moved);
+        assert_eq!(kinds(&moved), kinds(&b), "{crown:?}: moved");
+        close(volume(&moved), v, 1e-9);
+        let bytes = scx_record::encode(&b).unwrap();
+        let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+        assert_solid(&back);
+        assert_eq!(kinds(&back), kinds(&b), "{crown:?}: read back");
+        close(volume(&back), v, 1e-12);
+        assert!(
+            scx_record::encode(&back).unwrap() == bytes,
+            "{crown:?}: the bytes read back differ"
+        );
+    }
+}
+
 #[test]
 fn rod_bead_sagitta_past_its_bound_names_the_fit() {
     let (body, edge, plate) = rod_on_plate();
@@ -935,6 +981,53 @@ fn rounded_ends_take_two_thirds_of_their_zone() {
     // the zones' nets hold to 0.01 mm at samples (FootRamp, sampled): the volume misses by
     // 0.027 mm^3, 1.9e-4 of this short bead (the pin's miss on its longer one is as large)
     close(volume(&b.done.body), 12.5 * (15.0 - 10.0 / 3.0), 3e-4);
+}
+
+/// A rounded end's toes follow a round of the bead's reach (#18495, the pin's
+/// `a_rounded_end_shrinks_the_section_to_the_tip_in_a_round`): on the square corner (legs 5,
+/// the reach R = 5), each toe on the floor at its distance `d` from the edge, `b` back from
+/// where its zone's full section stands, keeps `d^2 + b^2 = R^2`. The span (0.1, 0.6) of the
+/// 30 long edge runs z 3 to 18, so the zones are z 3 to 8 and 13 to 18. Checked at 41 points
+/// of each toe edge on the floor within a zone, to twice the zones' fit (0.01 mm, sampled).
+#[test]
+fn a_rounded_end_s_toes_follow_a_round_of_its_reach() {
+    let reach = 5.0;
+    for crown in [Crown::Flat, Crown::Convex(mm(1.0))] {
+        let b = along(crown, &[(0.1, 0.6)], [BeadEnd::Round; 2]).unwrap();
+        assert_solid(&b.done.body);
+        let mut checked = 0;
+        for e in b.done.body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let at = |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / 40.0);
+            // a toe on the floor y = 0: not the root edge x = 0, nor a seam across at one z
+            let (a, b) = (at(0), at(40));
+            if !(0..=40).all(|i| at(i).y.abs() < 1e-6)
+                || (0..=40).all(|i| at(i).x < 1e-6)
+                || (a.z - b.z).abs() < 1e-6
+            {
+                continue;
+            }
+            for i in 0..=40 {
+                let q = at(i);
+                let back = if q.z > 3.0 && q.z < 8.0 {
+                    8.0 - q.z
+                } else if q.z > 13.0 && q.z < 18.0 {
+                    q.z - 13.0
+                } else {
+                    continue;
+                };
+                checked += 1;
+                let off = (q.x * q.x + back * back).sqrt() - reach;
+                assert!(
+                    off.abs() <= 2.0 * 0.01,
+                    "{crown:?}: toe {q:?} is {off} off the round"
+                );
+            }
+        }
+        assert!(checked > 20, "{crown:?}: {checked} toe points in the zones");
+    }
 }
 
 #[test]

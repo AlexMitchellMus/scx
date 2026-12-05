@@ -317,23 +317,6 @@ impl Reading<'_> {
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
         let read = self.reader.surface(surface).map_err(|x| x.within(id))?;
-        // A spindle torus is the part its face is on: made once the face's edges are read.
-        let alone = match geom::surface(&read, rec) {
-            Err(n) if geom::sided(&read) => Err(n),
-            m => Ok(m.map_err(|n| made(surface, n))?),
-        };
-        if let Ok((surf, Some(deviation))) = &alone {
-            self.asm.note(Note::Recognized {
-                face: id,
-                deviation: deviation.mm(),
-            });
-            self.asm.recognized(Recognition {
-                face: id,
-                surface,
-                built_on: surf.clone(),
-                deviation: *deviation,
-            });
-        }
         let mut loops = Vec::with_capacity(bounds.len());
         let mut points = Vec::new();
         for bid in bounds {
@@ -386,6 +369,30 @@ impl Reading<'_> {
                 self.asm.copy_use(key, sense);
             }
             loops.push(BoundSpec { uses, outer });
+        }
+        // The face's vertices, where a spline side close to one is made a pole at it.
+        let corners: Vec<Point3> = loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .flat_map(|&(e, _)| self.asm.edge_points(e).into_iter().skip(1))
+            .chain(points.iter().filter_map(|&v| self.asm.vertex_point(v)))
+            .collect();
+        // A spindle torus is the part its face is on: made once the face's edges are read.
+        let alone = match geom::cornered(&read, rec, &corners) {
+            Err(n) if geom::sided(&read) => Err(n),
+            m => Ok(m.map_err(|n| made(surface, n))?),
+        };
+        if let Ok((surf, Some(deviation))) = &alone {
+            self.asm.note(Note::Recognized {
+                face: id,
+                deviation: deviation.mm(),
+            });
+            self.asm.recognized(Recognition {
+                face: id,
+                surface,
+                built_on: surf.clone(),
+                deviation: *deviation,
+            });
         }
         let surf = match alone {
             Ok((surf, _)) => surf,
