@@ -34644,3 +34644,18 @@ Sampled: none. Solidcore bugs: none.
 - First step: build those two fixtures in scx and run the four cases, to see whether scx's `room` claim already bounds the growth (the auto case's far back round of r 1 may be the far corner's least). Only then add a per-edge reach and the typed refusal.
 
 **Tests.** None added or removed (ledger only). Sampled: none. Solidcore bugs: none.
+
+### io topology port slice 3 as built (12-05): Builder::meet decided; the hyperbola seam left
+
+Ledger only; no code.
+
+- `solidcore_step::topology::Builder::meet` -> replaced by `scx_step::build::Joins::join` (closed-edge ends, sub-zone edges, PF1122) and the closing_gaps stitch. Ruled 12-05 (coordinator), option (b).
+  - The pin joins two VERTEX_POINTs that meet within their own tolerances while it reads, and grows the kept tolerance to cover both.
+  - scx keeps R3 (74 §29.3): the stitch joins such corners with a certified gap, and no tolerance grows at read time.
+  - A case where the stitch fails and the pin's join builds is to be filed with the coordinator for a PF number.
+- The hyperbola seam on its revolved spline (slice 1, left) has no closed form within scx's present kinds. The spline's parameter is the boosted `m + 2 atanh(tanh(h/2)(2u - 1))` of `t` on each piece (`scx_curve::FormMap::Boost`), so `v(t)` is piecewise tanh, which no `Curve2` holds. Two exact routes exist, both outside this area's files:
+  - a `Curve2` kind for `v` a boost of `t` at fixed `u`;
+  - a hyperbolic `scx_surface::Generator` (`origin + a cosh t + b sinh t`), on which the seam is `v = t` and rims have closed roots.
+  The third route is a fit on a procedural face, not built (`PcurveFitError::ProceduralFace`).
+
+**Tests.** None. **Corpus.** No change. **Sampled.** None. **Solidcore bugs.** None.
