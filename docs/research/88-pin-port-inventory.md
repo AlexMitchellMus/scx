@@ -30112,3 +30112,33 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 **Sampled.** None. Every move is exact, and its bound is the farthest control point move: the curve or surface is a convex combination of its control points.
 
 **Solidcore bugs.** None.
+
+## io-2 port slice 2 as built (12-05): a closed edge on a curve that runs on past a full turn (`loop_on_open_curve`)
+
+**The pin.** `topology::loop_on_open_curve` (#17808). A record keeps a turn whose seam moved as a spline that goes round more than once, so the curve passes the edge's one vertex twice. The edge is the loop between those two passes. A curve that passes the vertex once, or three times, does not say which loop, and is refused ("a closed edge on an open curve"). The pin finds the passes by projections over the domain less a hundredth either side of each hit found, then merges hits with no point between them past twice the tolerance, judged on 7 samples (`leaves`).
+
+**Before.** `Assembler::add_edge` refused every one-vertex edge on a curve with no period whose ends do not meet as `Degenerate`.
+
+**Built.** `Assembler::loop_on_open_curve` over `assemble::passes::passes`, certified rather than sampled:
+- The curve's hull pieces (`Curve::hull_breaks`, a NURBS curve's knots) are halved until each piece's ball (`Curve::piece_ball`) is either proved farther than the allowance from the vertex or is no wider than a quarter of it.
+- The pieces left, run together where one ends where the next starts, are the stretches. Between two stretches the curve is proved farther than the allowance from the vertex.
+- A stretch is a pass where its certified nearest point (`Curve::invert_within` over the stretch) is within the allowance. The pass's parameter is that nearest point, as the pin takes its projection.
+- Two passes: the edge runs over the interval between them, the edge's way (`same_sense`), as the pin's `with_step: same_sense`. One pass, or three or more, is `Degenerate`, the pin's refusal and main's. A search that does not settle (more than 4096 pieces, or a piece with no ball) is `Pending { waits: BSplineCurve }`, as slice 26's unsettled lengths are. No dedicated cause yet (idiom left, in the ledger note).
+- How it differs from the pin. The pin splits two passes where a sample between them lies past twice the tolerance. scx splits them where the curve is proved past the allowance between them, give or take the leaves' quarter. Both treat a wiggle within the tolerance as one pass. scx's answer is proved; the pin's could miss a pass between samples.
+
+**Mapping.**
+- `solidcore_step::topology::loop_on_open_curve -> scx_step::assemble::Assembler::loop_on_open_curve + assemble::passes::passes (whole; certified passes, no sampling)`
+- `solidcore_step::topology::open_or_closed -> ported`. Its last branch was the loop. The Pending cause for unsettled lengths is the only thing left, and it is idiom, noted in the ledger.
+
+**Tests.**
+- `tests/assemble.rs` `a_closed_edge_on_a_spline_that_runs_on_past_a_full_turn_is_the_turn_between_its_passes` (pin, same name). Five quarter turns of radius 2 from (2, 0), through `Assembler::add_edge`:
+  - with the vertex at (0, 2), passed at 1 and 5, the edge's middle is (0, -2);
+  - with the vertex at (2, 0), passed at 0 and 4, the edge's middle is (-2, 0);
+  - three quarters and nine quarters through (0, 2) are refused `Degenerate`.
+- `assemble::passes::tests` (unit): `a_spline_past_a_full_turn_passes_a_point_on_it_once_a_turn`, the passes themselves to 1e-9 (five quarters: [1, 5] and [0, 4]; three: [1]; nine: [1, 5, 9]; a point 1 µm off or at the centre: none). `passes_within_no_reach_are_not_settled`.
+- `tp_step` `a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder` (added): a cylinder of radius 2 and height 5 whose rims are five-quarter rational splines from (0, -2). Each rim is a closed edge with its vertex at (2, 0) on the seam. It builds with no findings, counts [2, 2, 3, 3, 2], volume 20π to 1e-9. Refused on main (`Degenerate`).
+- No tests removed.
+
+**Cost.** Only one-vertex edges on curves whose ends do not meet do new work, and all of them were refused on main. A two-pass case now builds. A case that still refuses (one pass, three or more) runs the passes search first: a few dozen ball tests per pass and one certified nearest point per stretch. So it refuses above main's cost (main refused at once). No such case is known in any corpus. No exact earlier test tells one pass from two, since the search is the test.
+
+**Sampled.** None. **Solidcore bugs.** None.

@@ -3799,3 +3799,65 @@ fn a_spline_edge_that_runs_out_of_its_start_vertex_the_wrong_way_reads_without_a
         n.points()[1]
     );
 }
+
+/// A cylinder of radius 2 and height 5 whose two rims are each written as five quarter turns
+/// of the rational quadratic circle from (0, -2), a turn whose seam moved written as a spline
+/// that runs on past it (the pin's `loop_on_open_curve`, #17808). Each rim is a closed edge
+/// whose vertex, on the seam at (2, 0), the spline passes at 1 and at 5: the edge is the
+/// turn between. Refused on main as an edge of no length; built now with no findings, the
+/// cylinder's counts and its volume, 20 pi.
+#[test]
+fn a_cylinder_whose_rims_are_splines_running_on_past_a_full_turn_is_its_cylinder() {
+    let (r, h) = (2.0, 5.0);
+    let mut w = W::default();
+    let solid = cylinder_body(&mut w, r, h);
+    let corners = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+    ];
+    let circles: Vec<String> =
+        w.s.lines()
+            .filter(|l| l.contains("=CIRCLE("))
+            .map(str::to_string)
+            .collect();
+    assert_eq!(circles.len(), 2);
+    for (line, z) in circles.iter().zip([0.0, h]) {
+        let id = line.split_once('=').unwrap().0.to_string();
+        let pts: Vec<String> = (0..=10)
+            .map(|i| corners[(6 + i) % 8])
+            .map(|(x, y)| format!("#{}", w.pt([r * x, r * y, z])))
+            .collect();
+        let ws: Vec<String> = (0..=10)
+            .map(|i| {
+                real(if i % 2 == 0 {
+                    1.0
+                } else {
+                    std::f64::consts::FRAC_1_SQRT_2
+                })
+            })
+            .collect();
+        let spline = format!(
+            "{id}=(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,2,3),(0.,1.,2.,3.,4.,5.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+             REPRESENTATION_ITEM(''));",
+            pts.join(","),
+            ws.join(",")
+        );
+        w.s = w.s.replace(line.as_str(), &spline);
+    }
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2]);
+    let want = PI * r * r * h;
+    assert!(
+        (vol(&s) - want).abs() < 1e-9 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
