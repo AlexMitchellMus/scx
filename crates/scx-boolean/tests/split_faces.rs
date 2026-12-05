@@ -746,3 +746,44 @@ fn one_pass_matches_one_tool_at_a_time() {
         assert!(one.report.work <= seq_work, "{name}");
     }
 }
+
+/// The vertical degree-1 NURBS patch in x = 4 over y, z in -5..15 (a NURBS tool, the
+/// pin's `cut_face` on any surface's `sheet_on`), and the same patch stopping at y = 5.
+fn upright_patch(y1: f64) -> Surface {
+    let k = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::Net::new(
+        2,
+        2,
+        vec![
+            [4.0, -5.0, -5.0],
+            [4.0, -5.0, 15.0],
+            [4.0, y1, -5.0],
+            [4.0, y1, 15.0],
+        ],
+    )
+    .unwrap();
+    Surface::Nurbs(std::sync::Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+    ))
+}
+
+#[test]
+fn a_top_face_by_a_nurbs_patch() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let tool = upright_patch(15.0);
+    let done = cut(&body, &[top], &[Tool::Surface(&tool)]).unwrap();
+    covers(&body, &[top], &done);
+    same(&piece_areas(&done, top), want(&mut [40.0, 60.0]));
+    close(volume(&done.body), 1000.0);
+    // Stopping at y = 5 inside the face, it cuts nothing off, as the pin refuses.
+    let short = upright_patch(5.0);
+    assert!(matches!(
+        cut(&body, &[top], &[Tool::Surface(&short)]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort {
+            tool: 0,
+            ..
+        }))
+    ));
+}
