@@ -109,6 +109,14 @@ pub(crate) fn crease_trim(
     let Some(trace) = planned.trace() else {
         return Ok(None);
     };
+    // the chord wall is a chamfer's section only: a round's arc is not its loft (row PF1174)
+    if trace
+        .runs()
+        .iter()
+        .any(|r| r.blend().section() != scx_surface::blend::Section::Chord)
+    {
+        return Ok(None);
+    }
     let chain = planned.chain();
     let Some((runs, stations)) = started(body, chain, trace, tol, budget, cx)? else {
         return Ok(None);

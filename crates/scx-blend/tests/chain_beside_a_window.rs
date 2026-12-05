@@ -269,6 +269,44 @@ fn a_chain_and_a_window_whose_bands_overlap_are_refused() {
     }
 }
 
+/// The same chain asked as a round of 0.4 (row `PF1174`). Its section changes along the
+/// chain, so it is off its face as the chamfer is, but the sampled crease trim lofts the
+/// chord between the feet, a chamfer's section, not a round's arc: the round is refused,
+/// never built as a flat band. With the gate it is decided before the trace past its face
+/// (the tree before it also refused, after about 10 s of tracing).
+#[test]
+fn the_chain_asked_as_a_round_is_not_built_as_the_chamfer_s_chord_wall() {
+    let (s, top) = (1.65, 5.1);
+    let b = part(s, top);
+    let (p, q) = (
+        [1.936_475_578, -8.621_356_808, 6.378_643_192],
+        [1.452_353_202, -7.583_158_943, 7.240_064_786],
+    );
+    let chain = vec![
+        edge(&b, p, [2.579_351_123, -10.0, 5.0]),
+        edge(&b, p, q),
+        edge(&b, [BACK[0], BACK[1], 7.438_696_885], q),
+    ];
+    let ask = BlendAsk {
+        edges: chain,
+        size: Size::Radius(mm(0.4)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let got = with_cx(|cx| blend_with(&b, &[ask], &opts, cx));
+    match got {
+        Err(e) => assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}"),
+        Ok(x) => panic!(
+            "built {} faces, volume {}",
+            x.done.body.faces().count(),
+            vol(&x.done.body)
+        ),
+    }
+}
+
 /// Every order of the four edges.
 fn orders() -> Vec<[usize; 4]> {
     let mut out = vec![];
