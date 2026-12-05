@@ -6,6 +6,7 @@ use core::fmt;
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::vector3d::Point3;
 use scx_surface::ProceduralError;
 use scx_surface::blend::{BlendError, RailError, StationError};
 
@@ -109,6 +110,22 @@ pub enum TraceError {
         face: FaceId,
         /// The largest radius that fits, millimetres.
         fits: f64,
+    },
+    /// Every ball of the constant round touching the edge's two faces lies past the plane
+    /// square to the edge at one of its Ends (one face a plane or a cylinder ending at both
+    /// of the edge's ends in a straight edge tangent to the face beyond): the round has no
+    /// section between the edge's ends, its rail leaving the face it rolls on before either
+    /// end (the pin's `ball_past_an_end`, `NoRoomReason::EndRollsIntoSmoothEnd`, #14846).
+    /// Refused before the march; `fits` is the largest radius whose round has a section
+    /// there less the fit margin, where that one is not refused too.
+    RollsPastEnd {
+        /// The edge.
+        edge: EdgeId,
+        /// The End's point.
+        at: Point3,
+        /// The largest radius that fits, millimetres; `None` where the refusal refuses that
+        /// size too.
+        fits: Option<f64>,
     },
     /// A rail of a round or chamfer about an arc's axis would be an arc whose ends are
     /// `chord` apart, within the resolution (two of the trace's tolerances): its two end
@@ -330,6 +347,7 @@ impl TraceError {
             | Self::StartsOutside { .. }
             | Self::TooTight { .. }
             | Self::OffsetCollapses { .. }
+            | Self::RollsPastEnd { .. }
             | Self::RailBelowResolution { .. }
             | Self::RailPastAxis { .. }
             | Self::Size { .. }
@@ -376,6 +394,7 @@ impl TraceError {
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
             Self::OffsetCollapses { .. } => "trace_offset_collapses",
+            Self::RollsPastEnd { .. } => "trace_rolls_past_end",
             Self::RailBelowResolution { .. } => "trace_rail_below_resolution",
             Self::RailPastAxis { .. } => "trace_rail_past_axis",
             Self::Stalled { .. } => "trace_stalled",
@@ -438,6 +457,20 @@ impl fmt::Display for TraceError {
                 "the ball is as wide as a face it rolls on: its centre does not move along \
                  the edge, and at an end of the edge no round ends: a radius below {fits} fits"
             ),
+            Self::RollsPastEnd { at, fits, .. } => {
+                write!(
+                    f,
+                    "every position of the rolling ball on the edge's faces lies past an end \
+                     of the edge (at ({}, {}, {}))",
+                    at.x, at.y, at.z
+                )?;
+                match fits {
+                    Some(fits) => {
+                        write!(f, ": a radius below {fits} has a section between the ends")
+                    }
+                    None => Ok(()),
+                }
+            }
             Self::RailBelowResolution {
                 chord,
                 resolution,
