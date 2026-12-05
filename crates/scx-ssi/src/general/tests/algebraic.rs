@@ -12,6 +12,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Sphere, Surface, Torus};
 
 use super::super::algebraic::{Fitted, monomials, null_vector};
+use super::super::field::periods;
+use super::super::{OnSurface, intersect, intersect_sampled};
 
 fn frame() -> Frame {
     Frame::new(
@@ -117,4 +119,120 @@ fn a_cylinder_sphere_and_torus_have_forms_of_their_degrees() {
 fn a_plane_has_a_form_of_degree_one() {
     let p = Surface::Plane(scx_surface::Plane::new(frame()));
     fits(&p, &Extent2d::from_bounds(-1.0, -2.0, 3.0, 1.0).unwrap(), 1);
+}
+
+/// The NURBS image of the whole turn of a cylinder of radius `r` about `f`'s z axis, from
+/// `z = -h` to `h`, with its extent (the knots').
+fn nurbs_tube(f: Frame, r: f64, h: f64) -> (Surface, Extent2d) {
+    let c = Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap());
+    let turn = c.domain().u.period().unwrap();
+    let n = c
+        .to_nurbs(&Extent2d::from_bounds(0.0, -h, turn, h).unwrap())
+        .unwrap();
+    let (u0, u1) = n.knot_vector(scx_nurbs_surface::ParamAxis::U).ends();
+    let (v0, v1) = n.knot_vector(scx_nurbs_surface::ParamAxis::V).ends();
+    (
+        Surface::Nurbs(std::sync::Arc::new(n)),
+        Extent2d::from_bounds(u0, v0, u1, v1).unwrap(),
+    )
+}
+
+/// A NURBS tube closes across `u` over its whole turn: the field path reads its extent's
+/// width there as a period, as it reads an analytic cylinder's; it does not close across
+/// `v`, and a part of the turn does not close.
+#[test]
+fn a_whole_nurbs_tube_has_its_extent_as_a_period() {
+    let (t, e) = nurbs_tube(frame(), 1.5, 2.0);
+    let [pu, pv] = periods(&t, &e, 1e-9);
+    assert_eq!(pu, Some(e.x_max() - e.x_min()));
+    assert_eq!(pv, None);
+    let half = Extent2d::from_bounds(
+        e.x_min(),
+        e.y_min(),
+        0.5 * (e.x_min() + e.x_max()),
+        e.y_max(),
+    )
+    .unwrap();
+    assert_eq!(periods(&t, &half, 1e-9), [None, None]);
+}
+
+/// Two crossing NURBS tubes (the bicylinder of radii 2 and 1.5): `intersect` refuses them,
+/// and `intersect_sampled` traces them against the quadric fitted to one, cut at its seam,
+/// owing `FittedForm`. Every branch's samples lie on both tubes within its bound, and the
+/// image of each pcurve within its side's bound (on the field side too: its uv is read
+/// across the seam, not jumping a turn).
+#[test]
+fn crossing_nurbs_tubes_are_traced_against_a_fitted_quadric() {
+    let pipe = nurbs_tube(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        2.0,
+        6.0,
+    );
+    let branch = nurbs_tube(
+        Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+        1.5,
+        6.0,
+    );
+    let res = scx_num::units::Resolution::new(mm(1e-6)).unwrap();
+    let acc = [scx_num::units::Accuracy::ZERO; 2];
+    let stop = scx_num::budget::Stop::new();
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let (a, b) = (&pipe, &branch);
+    assert!(
+        intersect(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc,
+            res,
+            res.approx(),
+            &mut budget,
+            &stop
+        )
+        .is_err()
+    );
+    let (t, owed) = intersect_sampled(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc,
+        res,
+        res.approx(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(owed, Some(scx_num::cert::Owed::FittedForm));
+    assert!(!t.branches.is_empty(), "{t:?}");
+    for br in &t.branches {
+        let bound = br.certificate.curve.to_surfaces().mm();
+        assert!(bound <= res.approx().mm(), "{bound}");
+        let (lo, hi) = br.curve.knot_vector().ends();
+        for i in 0..=64 {
+            let s = lo + (hi - lo) * f64::from(i) / 64.0;
+            let [x, y, z] = br.curve.point(s, scx_nurbs::Approach::Above).unwrap();
+            assert!((fmath::hypot(x, y) - 2.0).abs() <= bound + 1e-12, "{s}");
+            assert!((fmath::hypot(y, z) - 1.5).abs() <= bound + 1e-12, "{s}");
+            for (k, side) in [a, b].iter().enumerate() {
+                let OnSurface::Within(reach) = br.certificate.on_surface[k] else {
+                    panic!("{br:?}");
+                };
+                let img = side.0.point(br.pcurves[k].point(s));
+                let d = fmath::hypot(fmath::hypot(img.x - x, img.y - y), img.z - z);
+                assert!(d <= reach.mm() + 1e-12, "{k} {s} {d} {reach:?}");
+            }
+        }
+    }
 }

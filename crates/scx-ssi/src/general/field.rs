@@ -736,7 +736,7 @@ impl FieldRules<'_> {
                 .map_err(|_| unresolved_at(x, 0.0))?;
             Ok(inv.into_foot().at)
         };
-        let periods = [self.fs.domain().u.period(), self.fs.domain().v.period()];
+        let periods = periods(self.fs, self.fe, self.tol);
         let unwrap = |q: Point2, near: Point2| {
             let fix =
                 |x: f64, n: f64, p: Option<f64>| p.map_or(x, |p| x - p * fmath_round((x - n) / p));
@@ -1446,7 +1446,7 @@ fn runs(
         }
     }
     // Seams.
-    let periods = [out.fs.domain().u.period(), out.fs.domain().v.period()];
+    let periods = periods(out.fs, out.fe, out.bar);
     let mut result = Vec::new();
     for (mut vs, ends) in pieces {
         let jumps = seam_jumps(out, &vs, periods, chain.sag);
@@ -1512,6 +1512,38 @@ fn runs(
         }
     }
     Ok(result)
+}
+
+/// The field side's periods: its domain's, or, for a NURBS side (a fitted form's) whose
+/// extent closes on itself across a parameter (its two sides there meet within `tol` at 7
+/// points, as a NURBS image of a whole cylinder's), that extent's width. The seam cuts then
+/// fall on the extent's sides, as they do on an analytic side's domain.
+pub(super) fn periods(fs: &Surface, fe: &Extent2d, tol: f64) -> [Option<f64>; 2] {
+    let d = fs.domain();
+    let nurbs = matches!(fs, Surface::Nurbs(_));
+    let (u0, u1, v0, v1) = (fe.x_min(), fe.x_max(), fe.y_min(), fe.y_max());
+    let meets = |a: &dyn Fn(f64) -> Point2, b: &dyn Fn(f64) -> Point2| {
+        (0..=6).all(|i| {
+            let t = f64::from(i) / 6.0;
+            fs.point(a(t)).distance(fs.point(b(t))) <= tol
+        })
+    };
+    let across_u = || {
+        meets(&|t| Point2::new(u0, lerp(v0, v1, t)), &|t| {
+            Point2::new(u1, lerp(v0, v1, t))
+        })
+    };
+    let across_v = || {
+        meets(&|t| Point2::new(lerp(u0, u1, t), v0), &|t| {
+            Point2::new(lerp(u0, u1, t), v1)
+        })
+    };
+    [
+        d.u.period()
+            .or_else(|| (nurbs && across_u()).then_some(u1 - u0)),
+        d.v.period()
+            .or_else(|| (nurbs && across_v()).then_some(v1 - v0)),
+    ]
 }
 
 /// The indices `k` where the field uv jumps by more than half a period from vertex `k` to

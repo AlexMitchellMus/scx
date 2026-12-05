@@ -1024,6 +1024,14 @@ The scx tests also build the bead that fits; the pin's refuse it. So the hole an
 
 **Follow-up:** a post-parity speed row, to be filed by the coordinator.
 
+### A line solved again against a face it was just solved against (certified-line-memo, area-surface slice 23, 2026-12-05)
+
+The pin keeps, per thread, the enclosure middles of the last eight NURBS nets its certified line solves enclosed (`certified_line::shared_memo`, `NetMemo`, `LineNet::partials`), keyed by every word of the net. The next line an operation solves against the same face takes the middles the last solve computed. The answers are the same bit for bit; only the work differs. scx's `scx_surface::nurbs_hits::intersect` encloses each box afresh, so an operation that shoots many lines at one face (picking, point-in-body, a ray per vertex) does that enclosure work again for each line.
+
+Not measured: no corpus case has been split into line solves on one face. The memo was set by the pin's own profile, so the work saved there is likely real for many lines on one face. No scx kernel crate keeps a thread-local cache, so the likely scx form is a memo the caller holds over one face's lines; that is a design choice for the speed row.
+
+**Follow-up:** post-parity (coordinator 12-05). Ledger keys `certified_line::shared_memo`, `<NetMemo as Clone>::clone` and `LineNet::partials` stay not-ported until then.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

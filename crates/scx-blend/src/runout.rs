@@ -570,12 +570,26 @@ pub(crate) fn meets_end_surface(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Missed> {
+    Ok(end_surface_crossing(run, k, body, f, [a, b], budget, stop)?.is_some())
+}
+
+/// Where rail `k` of `run` first crosses end face `f`'s surface, continued past the face,
+/// over `[a, b]` of its trace ([`meets_end_surface`]'s search); `None` where it does not.
+pub(crate) fn end_surface_crossing(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
     let (Some(s), Some(face)) = (run.blend().supports().get(k), body.face(f)) else {
-        return Ok(false);
+        return Ok(None);
     };
     match on_surface(s, face.surface(), [a, b], budget, stop) {
-        Ok(_) => Ok(true),
-        Err(Missed::NoCrossing) => Ok(false),
+        Ok(t) => Ok(Some(t)),
+        Err(Missed::NoCrossing) => Ok(None),
         Err(m) => Err(m),
     }
 }
