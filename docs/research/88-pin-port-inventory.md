@@ -33728,3 +33728,25 @@ Sampled: none. Solidcore bugs: none.
 - **Cost.** A shell with no non-exact procedural face pays one scan of its faces per sign-memo miss (a match per face). A non-exact procedural face pays one first-partials enclosure of its net per miss.
 - Mapping: revolution_of and revolved: the build reaches the volume. Left: the radial-order normal enclosure on a procedural revolution.
 - Sampled: none. Solidcore bugs: none.
+
+## PF fixes 3 slice 1 as built (12-05): PF60 mesh folds, PF41 test, triage
+
+Branch `area-pf3-1`. Rows: PF60 (#24237), PF41 (#24189, test only), and the triage of the old unassigned PF rows (coord list, first 40 rows).
+
+**PF60 (#24237).** The mesh is a pyramid on a concave quadrilateral, its base split along the outside diagonal. So the small base triangle lies inside the large one and faces the other way: a fold in the base plane. On main, `faceted` gave each its own face. The two overlapping coplanar faces then ended in `Defect(Finish(Orientation(Inward)))`. The pin's fix keeps them as two faces that overlap (6 faces, volume 60). scx now builds the most correct body: 5 faces, the base the concave quadrilateral, volume 60 (coordinator ruling 12-05).
+- Rule (`faceted.rs` `cancel_folds`, after `grow`). A face of one triangle is a fold of its neighbour's face across a side when:
+  - its far corner is exactly in the neighbour's plane (exact `orient3d`);
+  - the two far corners are on the same side of the shared side (exact `orient2d` on the mesh coordinates, one coordinate dropped).
+- When the fold's far corner lies strictly inside the neighbour triangle, and that triangle holds no other fold, the two cancel. The neighbour's face then bounds its triangle less the fold, because the shared side drops out of its loops. The same holds with the roles swapped, so the order the triangles are listed in does not matter.
+- Any other fold is refused `FoldedFace`, never a Defect. So is a pair that overlaps within the resolution of one plane but not exactly in it.
+- The proof of fit reads the mesh with each cancelled pair replaced by the region left: the host is cut into two triangles through the fold's far corner, and the fold is left out. `FaceSource::triangles` lists the fold under its host.
+- Tests (`scx-mesh` `tests/faceted.rs`):
+  - `coplanar_triangles_facing_opposite_ways_stay_separate_faces` (the pin test's input and volume, both listing orders; 5 faces, proven);
+  - `a_fold_not_exactly_in_its_hosts_plane_is_refused` (the same pyramid tilted and moved, refused `FoldedFace`).
+- Cost: `t_mesh` difftest group, `instructions:u`, one pinned core, best of 3: main 110,903,366,986, branch 110,903,368,085 (+0.000001%). The new case is a 6-triangle mesh, too small to measure against the pin. case-cost's corpora (fillets, blend_replay, booleans) do not reach scx-mesh.
+
+**PF41 (#24189).** The pin test is ported as `scx-blend` `hole_rim_on_chamfer::a_round_on_a_holes_rim_ending_on_a_chamfer_face_at_both_ends_builds`. It builds on main unchanged: one Solid, the corner at P taken off up to the round, the material past it kept, smaller volume. scx's rim on the side face is one edge where the pin's is two. So it makes one round face where the pin makes two, and the face count is asserted as 8 plus the rim's pieces. The pin's counts (edges and vertices) are not portable, because they depend on its seam split.
+
+**Ledger.** `solidcore::mesh_reconstruction::faceted::build`: note extended (the #24237 fold, cancelled exactly; most correct over the pin's overlapping faces).
+
+sampled: none. solidcore bugs: `bug:mesh-fold-keeps-overlapping-faces` (new in docs/12).
