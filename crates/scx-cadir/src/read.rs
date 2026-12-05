@@ -36,6 +36,7 @@ use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
 use scx_check::{Findings, Scope};
 use scx_curve::Curve as MadeCurve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Sense as Way;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -733,6 +734,10 @@ impl<'m> Reader<'m> {
                 .map_err(Cause::Build)?;
             let (sewn, parts, report) =
                 sew(&exploded, parts, kind, allowance, cx).map_err(Cause::Build)?;
+            // Owed::ScxRetry (PF1227, G10): scx's own retry, run only under the caller's
+            // Gaps::Closing: the region's faces did not close as one shell (or a sheet kept
+            // open edges), so each face is built alone and the faces sewn.
+            cx.scratch.owe(Owed::ScxRetry, None);
             (sewn, parts, Some(report))
         } else {
             let (body, parts) = built.map_err(Cause::Build)?;

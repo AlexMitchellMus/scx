@@ -119,11 +119,12 @@ use std::collections::BTreeMap;
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Outcome, Report, Scratch};
 use scx_brep::{
-    Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, ShellId, Since,
-    UseGeom,
+    Brep, Changes, ContractProof, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, ShellId,
+    Since, UseGeom,
 };
 use scx_mass::{MassError, MassRefusal, Sign, SignedVolume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -559,28 +560,39 @@ impl<'a> Signs<'a> {
             self.known.insert(shell, s);
             return Ok(s);
         }
-        let s = match (self.since(shell, budget, stop)?, self.prior) {
-            (Some(s), _) => s,
-            // Firm, so that the next change can start from it (74 CF7b: at import too).
-            (None, _) => scx_mass::net_volume_certified(self.body, shell, scratch, budget, stop)?,
+        // Firm, so that the next change can start from it (74 CF7b: at import too).
+        let s = match self.since(shell, budget, stop)? {
+            FromPrior::Decided(s) => s,
+            FromPrior::NoPrior => {
+                scx_mass::net_volume_certified(self.body, shell, scratch, budget, stop)?
+            }
+            FromPrior::Undecided => {
+                let s = scx_mass::net_volume_certified(self.body, shell, scratch, budget, stop)?;
+                // Owed::ScxRetry (PF1225, G8): scx's own fallback, which the pin does not have
+                // (no incremental certificate there): the change from the prior certificate
+                // was refused or left the sign open, and the shell was certified whole.
+                scratch.owe(Owed::ScxRetry, Some(Entity::Shell(shell)));
+                s
+            }
         };
         self.known.insert(shell, s);
         Ok(s)
     }
 
     /// The shell's volume from the prior certificate and its change, when the sum decides
-    /// its sign; `None` when there is no prior for it, the prior is not firm
-    /// ([`SignedVolume::is_firm`]: a change beside it could not be decided cheaply), the
-    /// enclosure refuses the change, or the sum still holds zero. Only the budget and the
-    /// stop flag are errors.
+    /// its sign ([`FromPrior::Decided`]); [`FromPrior::NoPrior`] when there is no prior for it
+    /// or the prior is not firm ([`SignedVolume::is_firm`]: a change beside it could not be
+    /// decided cheaply), both known before any work; [`FromPrior::Undecided`] when the
+    /// enclosure refuses the change or the sum still holds zero. Only the budget and the stop
+    /// flag are errors.
     fn since(
         &self,
         shell: ShellId,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<SignedVolume>, MassError> {
+    ) -> Result<FromPrior, MassError> {
         let Some((base, cert)) = self.prior else {
-            return Ok(None);
+            return Ok(FromPrior::NoPrior);
         };
         let Some(prior) = cert
             .shells
@@ -588,14 +600,27 @@ impl<'a> Signs<'a> {
             .and_then(|v| SignedVolume::of(v.lo, v.hi))
             .filter(|p| p.is_firm())
         else {
-            return Ok(None);
+            return Ok(FromPrior::NoPrior);
         };
         match scx_mass::net_volume_since(base, self.body, shell, prior, budget, stop) {
-            Ok(v) => Ok(SignedVolume::of(v.lo, v.hi)),
+            Ok(v) => {
+                Ok(SignedVolume::of(v.lo, v.hi).map_or(FromPrior::Undecided, FromPrior::Decided))
+            }
             Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => Err(e),
-            Err(_) => Ok(None),
+            Err(_) => Ok(FromPrior::Undecided),
         }
     }
+}
+
+/// What a shell's prior certificate says of its volume now ([`Signs::since`]).
+enum FromPrior {
+    /// The prior and the change decide the sign.
+    Decided(SignedVolume),
+    /// No firm prior for the shell: it is certified whole, the route chosen up front.
+    NoPrior,
+    /// The change was refused or left the sign open: it is certified whole after all,
+    /// owing [`Owed::ScxRetry`].
+    Undecided,
 }
 
 /// Tests 1 to 3 and the vertex test: the records, and a radial edge's order along it,
