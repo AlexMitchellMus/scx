@@ -1078,12 +1078,25 @@ fn norm(x: [Ivl; 3]) -> Ivl {
 
 /// A bound on the length of the image of the uv segment from `e` by `d`.
 fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
+    image_length(face.surface(), e, d).map_err(|e| match e {
+        PatchFail::Kind => MassError::Unsupported(MassUnsupported::NoSeries { face: face.id() }),
+        PatchFail::Table => MassError::Defect(MassDefect::IntegrandNotFinite {
+            at: Entity::from(face.id()),
+        }),
+    })
+}
+
+/// A bound on the length of the image by `s` of the uv segment from `e` by `d`: the
+/// surface's speeds along `u` and `v` hulled over each patch the segment's box meets, read
+/// on that patch's part of the box alone, so a long span beside a short one never enters
+/// the short one's bound (the pin's #23718, `side_speed_bound` on the active spans).
+fn image_length(s: &Surface, e: Point2, d: Vec2) -> Result<Ivl, PatchFail> {
     if d.x == 0.0 && d.y == 0.0 {
         return Ok(Ivl::from(0.0));
     }
     let u = Ivl::from(e.x).hull(Ivl::from(e.x) + Ivl::from(d.x));
     let v = Ivl::from(e.y).hull(Ivl::from(e.y) + Ivl::from(d.y));
-    let Some(near) = patches(face.surface(), u, v) else {
+    let Some(near) = patches(s, u, v) else {
         return Ok(Ivl::whole());
     };
     let (mut su, mut sv) = (Ivl::from(0.0), Ivl::from(0.0));
@@ -1092,7 +1105,7 @@ fn join_length(face: Face<'_>, e: Point2, d: Vec2) -> Result<Ivl, MassError> {
         let Some((us, vs)) = n.clip(&us, &vs) else {
             continue;
         };
-        let p = eval(face, &us, &vs, n.near())?;
+        let p = patch::eval(s, &us, &vs, n.near())?;
         su = su.hull(norm(p.map(|c| c.at(1, 0))));
         sv = sv.hull(norm(p.map(|c| c.at(0, 1))));
     }
@@ -3555,5 +3568,50 @@ mod tests {
         // a cell whose `u` misses a part reads none of it
         let right = Ser::<SMALL>::var_t(Ivl::new(0.25, 0.5), 1);
         assert!(sliver_part.clip(&right, &vs).is_none());
+    }
+
+    /// The pin's `short_side_length_uses_only_active_control_points` (#23718): a span
+    /// 1e-6 long beside one reaching 400 away, polynomial and with uneven weights. A join
+    /// along the short span's side is bounded near its own length, never by the far control
+    /// point; one that crosses into the long span still holds its true length.
+    #[test]
+    fn a_short_sides_length_reads_only_its_own_span() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        for (w1, w2) in [(1.0, 1.0), (2.0, 0.001)] {
+            let ku = KnotVector::new(1, vec![0.0, 0.0, 1e-6, 1.0, 1.0]).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let xs = [0.0, 1e-6, 400.0];
+            let ws = [1.0, w1, w2];
+            let pts: Vec<[f64; 3]> = xs
+                .iter()
+                .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+                .collect();
+            let wts: Vec<f64> = ws.iter().flat_map(|&w| [w, w]).collect();
+            let s = Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(
+                    ku,
+                    kv,
+                    Net::new(3, 2, pts).unwrap(),
+                    Some(Net::new(3, 2, wts).unwrap()),
+                )
+                .unwrap(),
+            ));
+            let position = |t: f64| 1e-6 * t * w1 / (1.0 - t + t * w1);
+            let exact = position(0.75) - position(0.25);
+            for side in [0.0, 1.0] {
+                let e = Point2::new(0.25e-6, side);
+                let bound = image_length(&s, e, Vec2::new(0.5e-6, 0.0)).unwrap();
+                assert!(
+                    bound.hi >= exact && bound.hi <= 3e-6,
+                    "{w1} {w2} side {side}: {bound:?}, exact {exact}"
+                );
+            }
+            let crossed =
+                image_length(&s, Point2::new(0.5e-6, 0.0), Vec2::new(0.5 - 0.5e-6, 0.0)).unwrap();
+            let t = (0.5 - 1e-6) / (1.0 - 1e-6);
+            let x = (1e-6 * w1 * (1.0 - t) + 400.0 * w2 * t) / (w1 * (1.0 - t) + w2 * t);
+            assert!(crossed.hi >= x - position(0.5), "{w1} {w2}: {crossed:?}");
+        }
     }
 }
