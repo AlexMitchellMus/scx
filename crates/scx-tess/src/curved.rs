@@ -651,6 +651,14 @@ pub(crate) struct Beside {
     pub(crate) face: FaceId,
 }
 
+/// A boundary segment asked to be cut: its edge's points as mesh indices `from, to`, cut at the
+/// fraction `at` of its parameters from `from`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Split {
+    pub(crate) ends: [u32; 2],
+    pub(crate) at: f64,
+}
+
 /// One face's points, kept from face to face.
 #[derive(Default)]
 pub(crate) struct Points {
@@ -675,9 +683,16 @@ pub(crate) struct Points {
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
     pub(crate) shape: Option<f64>,
-    /// The boundary segments shaping asked to cut, as mesh index pairs, kept across faces
-    /// until the edges are cut.
-    pub(crate) splits: Vec<[u32; 2]>,
+    /// The boundary segments shaping and the pole caps asked to cut, kept across faces until
+    /// the edges are cut.
+    pub(crate) splits: Vec<Split>,
+    /// The triangles of the face's pole caps ([`crate::cap`]), kept as they are: each round's
+    /// triangulation leaves them out (they lie beyond the caps' rings) and takes them in.
+    pub(crate) fans: Vec<[u32; 3]>,
+    /// The sides of the pole caps' rings, each with how often it was halved from a side of the
+    /// ring as made ([`crate::shape`] halves one at most [`crate::shape::MOST_RING_SPLITS`]
+    /// times).
+    pub(crate) ring: Vec<([u32; 2], u8)>,
     /// Chords to split at their middle, as mesh index pairs, the lower first: sides of this
     /// face's triangles that another face's are too. Set for one face meshed again.
     pub(crate) apart: Vec<[u32; 2]>,
@@ -741,6 +756,16 @@ impl Points {
         }
     }
 
+    /// Ring boundaries in `uv`, `[from, to)` per loop.
+    pub(crate) fn rings(&self) -> &[(usize, usize)] {
+        &self.rings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rings(&mut self, rings: &[(usize, usize)]) {
+        self.rings = rings.to_vec();
+    }
+
     fn clear(&mut self) {
         self.uv.clear();
         self.at.clear();
@@ -748,6 +773,8 @@ impl Points {
         self.pole.clear();
         self.segments.clear();
         self.rings.clear();
+        self.fans.clear();
+        self.ring.clear();
         self.guides.clear();
         self.sided = false;
         self.unshaped = None;
@@ -800,8 +827,8 @@ impl Points {
         self.pole.pop();
     }
 
-    /// Takes out the points marked in `gone`, none of them a segment's end.
-    fn drop(&mut self, gone: &[bool]) -> Option<()> {
+    /// Takes out the points marked in `gone`, none of them a segment's or a fan's corner.
+    pub(crate) fn drop(&mut self, gone: &[bool]) -> Option<()> {
         fn keep<T>(v: &mut Vec<T>, gone: &[bool]) {
             let mut g = gone.iter();
             v.retain(|_| !g.next().copied().unwrap_or(false));
@@ -816,6 +843,12 @@ impl Points {
             *i = *at.get(*i as usize)?;
         }
         for i in self.guides.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
+        for i in self.fans.iter_mut().flatten() {
+            *i = *at.get(*i as usize)?;
+        }
+        for i in self.ring.iter_mut().flat_map(|r| r.0.iter_mut()) {
             *i = *at.get(*i as usize)?;
         }
         keep(&mut self.uv, gone);
@@ -1073,6 +1106,27 @@ pub(crate) fn refine(
     } else {
         0.0
     };
+    // A shaped face's poles are capped by fans its rounds keep ([`crate::cap`]): a triangle
+    // of one passes as every other must. A face with a cap not made yet is not shaped this time:
+    // it is meshed again once its edges are cut, and shaping toward an uncapped pole, where
+    // `uv` crowds, only adds points.
+    let mut shaping = s.shape;
+    if let Some(min) = s.shape
+        && s.fans.is_empty()
+        && s.pole.contains(&true)
+    {
+        let holds = |c: &Corners| {
+            let [a, b, cc] = c.at;
+            let longest = (b - a)
+                .length()
+                .max((cc - b).length())
+                .max((a - cc).length());
+            longest <= zone || (bound(c).is_some() && !along_ruling(c, longest, size, surface))
+        };
+        if !crate::cap::fan_poles(s, surface, min, chord.mm(), &holds).ok_or_else(lost)? {
+            shaping = None;
+        }
+    }
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
     // chord again, until a round adds none. Then the folds, and all of it again for the points
     // mending them moved.
@@ -1095,6 +1149,10 @@ pub(crate) fn refine(
             worst = 0.0;
             leaning.clear();
             tris.retain(|t| !pole_pair(s, *t));
+            if shaping.is_some() {
+                crate::shape::flip_in_space(s, &mut tris).ok_or_else(lost)?;
+            }
+            tris.extend_from_slice(&s.fans);
             for t in &tris {
                 let c = corners(s, *t).ok_or_else(lost)?;
                 // A triangle whose sides are all within the resolution is a point to the body:
@@ -1144,7 +1202,7 @@ pub(crate) fn refine(
                 s.push(g, surface.point(g), None, false);
             }
         }
-        if let Some(min) = s.shape
+        if let Some(min) = shaping
             && shaped < crate::shape::ROUNDS
             && shape_round(s, &tris, min, scale, zone, surface, budget).map_err(failed)?
         {
@@ -1442,7 +1500,7 @@ fn drop_inner(s: &mut Points, leaning: &[[u32; 3]], folded: &[usize]) -> Option<
             *gone.get_mut(i as usize)? = true;
         }
     }
-    for &i in s.segments.iter().flatten() {
+    for &i in s.segments.iter().flatten().chain(s.fans.iter().flatten()) {
         *gone.get_mut(i as usize)? = false;
     }
     if !gone.contains(&true) {
@@ -1497,7 +1555,7 @@ fn split_apart(s: &mut Points, tris: &[[u32; 3]], surface: &Surface) -> Option<b
 
 /// Adds to `s` the surface's point at the `uv` middle of each of `sides`, cutting a crease's
 /// segment on it there. `None` for an index out of range.
-fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
+pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
     for &[p, q] in sides {
         let (a, b) = (*s.uv.get(p as usize)?, *s.uv.get(q as usize)?);
         let uv = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
@@ -1513,8 +1571,34 @@ fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
             }
         }
         split_chains(&mut s.guides, [p, q], m);
+        split_fans(&mut s.fans, [p, q], m);
+        if let Some(k) = s.ring.iter().position(|r| r.0 == [p, q] || r.0 == [q, p]) {
+            let ([a, b], depth) = s.ring.swap_remove(k);
+            let depth = depth.saturating_add(1);
+            s.ring.push(([a, m], depth));
+            s.ring.push(([m, b], depth));
+        }
     }
     Some(())
+}
+
+/// Splits each of `fans` with the side `[x, y]` (either way round) in two at `m`, keeping its
+/// turn.
+pub(crate) fn split_fans(fans: &mut Vec<[u32; 3]>, [x, y]: [u32; 2], m: u32) {
+    let mut k = 0;
+    while k < fans.len() {
+        let Some(&[p, q, r]) = fans.get(k) else { break };
+        let turned = [[p, q, r], [q, r, p], [r, p, q]]
+            .into_iter()
+            .find(|&[a, b, _]| (a, b) == (x, y) || (a, b) == (y, x));
+        if let Some([a, b, c]) = turned {
+            if let Some(f) = fans.get_mut(k) {
+                *f = [a, m, c];
+            }
+            fans.push([m, b, c]);
+        }
+        k += 1;
+    }
 }
 
 /// Puts point `m` between `x` and `y` wherever they are next to each other in one of `chains`
@@ -1548,11 +1632,15 @@ fn shape_round(
     budget: &mut Budget,
 ) -> Result<bool, CdtError> {
     let mut added = Vec::new();
-    crate::shape::points(s, tris, min, scale, zone, &mut added, budget)?;
-    for &g in &added {
-        s.push(g, surface.point(g), None, false);
+    let mut halve = Vec::new();
+    crate::shape::points(
+        s, tris, min, scale, zone, surface, &mut added, &mut halve, budget,
+    )?;
+    for &(g, at) in &added {
+        s.push(g, at, None, false);
     }
-    Ok(!added.is_empty())
+    split(s, &halve, surface).ok_or(CdtError::Lost)?;
+    Ok(!(added.is_empty() && halve.is_empty()))
 }
 
 /// Names in `s.unshaped` the sharpest triangle of `tris` where it is sharper than `min`.
