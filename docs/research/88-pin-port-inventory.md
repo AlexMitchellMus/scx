@@ -31059,3 +31059,22 @@ case-cost (slice 10 tip to this tip): total 4655.5 to 4691.6 Ginstr, ratio 1.008
 The pin does the same work in the same place: it fits the higher degrees after its `Tangent` refusal. So the cost is parity, kept on this branch. Making the fit cheaper (the composition columns and the QR at degrees 8 to 10) is left as a follow-up.
 
 Sampled: FittedForm (137), new; one site (`general::mod::moved`). Solidcore bugs: none.
+
+## ssi port slice 12 as built (12-05): the corpus scorer reads a region in both faces
+
+Branch `area-ssi-12`, on `area-ssi-11`. Scorer only (`scx-ssi` `tests/corpus/score.rs`); no kernel change, no ledger rows.
+
+**Was.** An answer of `SharedRegion::InBothFaces` (PF694, slice 10, and the sides' step) names the region as every place inside both faces, and gives no outline. The scorer read it as no region, so a coincident pair answered that way scored `INCOMPLETE`: the truth's outline was uncovered (`c6n_*_vs_nurbs*`).
+
+**Built.** The scorer reads the outline that such an answer names: the runs of each side's extent boundary whose points lie on the other side inside its extent (within `1e-6`), 64 steps an edge, each change bisected 40 times. The verdict is then the corpus's usual check against the truth's outline.
+
+**Corpus.**
+- Certified: 80 of 113, up from 79. `c6n_plane_vs_nurbsplane` passes; the other two are refused `ssi_unresolved`, as before.
+- Sampled: 86 of 113, up from 83. All three `c6n` cases pass, answered by the sides' step.
+- No other case changed.
+
+**Tests.** None added or removed: the scorer is a test tool, and its full run is the check.
+
+**Cost.** None in the kernel. The scorer adds about 260 inversions per side, only for such answers.
+
+Sampled: none new. Solidcore bugs: none.
