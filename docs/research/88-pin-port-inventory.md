@@ -27398,6 +27398,28 @@ The straight-edge guard above is the one place scx departs from it, and the depa
 **Sampled.** The peg row is sampled under the existing `Owed::RibTrace`, the same continuation as TB16's 16654 row. No new tag.
 
 **Solidcore bugs.** None.
+
+## blend-solver port slice 10 as built
+
+**Scope.** PF959: two blends' rails that run together along one B-spline or one conic other than a circle, where one ends inside the other. PF833 split them only for lines and arcs of one circle. The pin's `fillet_brep_pieces_along` (fillet_geom/p1.rs) maps a rail onto the edges of the fillet B-rep that cover it end to end, each proved to follow it (`proved_together`: lines, B-splines and conics).
+
+**The case.** A wall bent on an ellipse (semi-axes 30 and 24 outside, 20 and 16 inside), from parameter -π/2 to π/2, 10 high, with the step under the wall cut away from 0 to π/2 below 9. The two outer edges at 10 and at 9 are rounded or chamfered by 0.5, half the wall's thickness, so the blends' rails meet at 9.5 on the outer face. The upper blend's rail runs on past the step over the plate's front, so it is split where the lower one ends. The body is one extrusion with the step cut by a box: the union of a wall and a plate would leave two spline faces of one elliptic cylinder apart, and the pin's Boolean does not merge them either (the boolean builder read the pin). The ends lie on the ellipse's axes, square to it, so the volume has a closed form: a section of area `A` and moment `M` takes `A L - M φ` along a run of length `L` whose normal turns by `φ` (the Pappus form the arc test uses, `L = R θ` and `φ = θ` there).
+
+**main.** It built the body with the two rails as two edges lying on each other along the wall, a certified `EdgesOverlap` on the front.
+
+**Built.**
+- `touch::meetings`: a pair of rails on one support that `lines_miss` and `one_circle` do not decide is tried with `Curve::proved_overlap` (`run_together`). Where the two are proved within the reach over a stretch, the run's ends split them (`run_ends`): an end of one rail inside the other, by more than the reach from the other's ends, splits the other at the run's own parameter there. A pair so proved does not go on to the search. Its ends both drop off the other (the usual pair) cost four drops and go on as before.
+- `Insert::merge_edge` (the fold of the two rails' edges into one): the direction is found with `invert_within`, which inverts a B-spline too (`Curve::invert` refused it, `NurbsInversion`). The kept edge's pcurve on the other procedural round is fitted on its net (`on_net_within`, certified within the approximation tolerance) where there is no closed form.
+
+**Results.** `rails_along.rs` `the_longer_of_two_elliptic_arcs_is_split_where_the_shorter_ends`, round and chamfer, each order of the two edges: no findings (the procedural rounds are undecided against the rest, as on every elliptic round), a solid, the contract, the volume within 1e-9 of the closed form (round 1e-13, chamfer 5e-10 off), and the two run lengths at 9.5.
+
+**Costs.** Counted with temporary counters, not committed. Across the fillets corpus, 659 pairs of rails take the new overlap test: 650 have ends that drop off each other (four drops each), and 9 have a run that is not proved (one `proved_together` try each). None is proved, so no corpus body changes. A bless at this slice's tip moves only the four rows already better on main than `fillets_count.txt` says (slice 9's report). scx-blend's tests all pass.
+
+**Ledger.** `fillet_brep_pieces_along` moves from partial to ported.
+
+**Sampled.** No new site. The built body has one sampled edge under the existing `Owed::RibTrace`: the front's straight edge at the step's corner (x = 30, y = 0), continued from 9 to the rail at 9.5, where the lower blend ends on the step's face. That is the run-out's continuation (TB16), not code this slice changes. It is straight between a plane and the elliptic cylinder, so PF835's flats do not apply.
+
+**Solidcore bugs.** None.
 ## local-make port slice 22 as built (2026-12-05): an edge turned over its own face
 
 The pin's `precise_area_holds_its_accuracy` turns box 5's bottom-face edges a quarter turn about z through the origin. The edge along x from the origin sweeps the quarter disc of radius 5 in z = 0, which lies over the bottom face along its whole area. The pin writes both faces uncut (ruled 12-05: a solidcore bug, `bug:edge-sweep-overlaps-its-own-face` in docs/12). scx refuses: `order_fins` cannot order the sector's fin against the face's, because they leave the edge in one direction and bend alike, so `sweep_selected` gives `Boolean(Unsupported(NonManifold))`. That typed refusal is the honest result for now. Merging the sector into its face by the cellular merge would be more correct, and is left to PF881.

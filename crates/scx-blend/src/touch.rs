@@ -64,7 +64,8 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{BlendFace, FaceRail};
 use scx_brep::FaceId;
-use scx_curve::{Curve, Inversion};
+use scx_curve::proximity::{Overlap, Run};
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -224,12 +225,14 @@ pub(crate) fn meetings<'s>(
             if a.0 != b.0 || (a.1, a.2) == (b.1, b.2) {
                 continue;
             }
+            let [x, y] = [a, b].map(|r| ([r.1, r.2, r.3], r.4));
             if lines_miss((a.4.curve(), a.4.over()), (b.4.curve(), b.4.over()), reach)
                 || one_circle(a.4.curve(), b.4.curve(), reach)
             {
-                let [x, y] = [a, b].map(|r| ([r.1, r.2, r.3], r.4));
                 runs_along(x, y, reach, &mut out.at);
                 runs_along(y, x, reach, &mut out.at);
+            } else if let Some(run) = run_together(a.4, b.4, reach, budget, stop)? {
+                run_ends(x, y, &run, reach, &mut out.at);
             } else {
                 pairs.push((i, j));
             }
@@ -331,6 +334,85 @@ fn one_circle(a: &Curve, b: &Curve, reach: f64) -> bool {
     let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
     let size = r.max(q) + (o - Point3::ORIGIN).length() + (c - Point3::ORIGIN).length();
     (o - c).length() + (r - q).abs() + 2.0 * tilt * r.max(q) + gamma(32) * size <= reach
+}
+
+/// Where `a` and `b`, neither pair of lines nor of arcs [`lines_miss`] and [`one_circle`]
+/// decide, run together over a stretch, proved within `reach` over the whole of it
+/// ([`Curve::proved_overlap`]; the pin's `proved_together` over the pieces, B-splines and
+/// conics, row `PF959`): one ends inside the other or they run on from each other, and meet
+/// at no one point. A pair whose ends lie off each other costs the four drops only. A run
+/// not proved, or one the curves cannot try, is left to the search below.
+fn run_together(
+    a: &FaceRail,
+    b: &FaceRail,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Run>, TouchError> {
+    match a
+        .curve()
+        .proved_overlap(&a.over(), b.curve(), &b.over(), reach, budget, stop)
+    {
+        Ok(Overlap::Proved(run)) => Ok((run.intervals[0].length() > 0.0).then_some(run)),
+        Err(CurveError::Exhausted(e)) => Err(TouchError::Exhausted(e)),
+        Err(CurveError::Stopped) => Err(TouchError::Stopped),
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
+/// The ends of the run of `a` and `b` ([`run_together`]) where one rail ends inside the other,
+/// by more than `reach` from either of its ends: each splits the other there, as
+/// [`runs_along`] for one line or circle, the split's parameter the run's own.
+fn run_ends(
+    (on, a): ([usize; 3], &FaceRail),
+    (of, b): ([usize; 3], &FaceRail),
+    run: &Run,
+    reach: f64,
+    out: &mut Vec<Meeting>,
+) {
+    let [mine, theirs] = run.intervals;
+    let (s0, s1) = if run.same_sense {
+        (theirs.min(), theirs.max())
+    } else {
+        (theirs.max(), theirs.min())
+    };
+    let rail = |[chain, face, rail]: [usize; 3], t, end| RailAt {
+        chain,
+        face,
+        rail,
+        t,
+        end,
+    };
+    // the end of `r` within `reach` of `p`, if any, and its parameter
+    let end_at = |r: &FaceRail, p: Point3| {
+        [r.over().min(), r.over().max()]
+            .into_iter()
+            .enumerate()
+            .find(|&(_, t)| (r.curve().point(t) - p).length() <= reach)
+    };
+    for (t, s) in [(mine.min(), s0), (mine.max(), s1)] {
+        let (p, q) = (a.curve().point(t), b.curve().point(s));
+        let gap = (p - q).length();
+        match (end_at(a, p), end_at(b, q)) {
+            (None, Some((k, end))) => out.push(Meeting {
+                a: rail(on, t, None),
+                b: rail(of, end, Some(k)),
+                point: q,
+                gap,
+                proved: true,
+                along: true,
+            }),
+            (Some((k, end)), None) => out.push(Meeting {
+                a: rail(of, s, None),
+                b: rail(on, end, Some(k)),
+                point: p,
+                gap,
+                proved: true,
+                along: true,
+            }),
+            _ => {}
+        }
+    }
 }
 
 /// The ends of `b` inside `a`, two rails of one line or one circle: each splits `a`. An end
