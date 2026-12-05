@@ -1256,7 +1256,7 @@ fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
 /// 1e-9 relative; the two intersections `w & t` and `t & w` are one volume. A wedge whose
 /// cut scx refuses is listed with the failures.
 #[test]
-#[ignore = "Open: wedges 0, 1, 2 Subtract refused ThinWall (the groove face against the target's face 0/1); wedges 3-9 SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim)"]
+#[ignore = "Open: wedges 0, 1, 2 Subtract: the groove's sliver is now On the target's face 0/1 (classify::turned_far), but the build of the kept patch beside its partner fails, Defect(Build) after the feet, reported as Nurbs at the wedge's edge 2 (the pin's kept_patch_region, #21931); wedges 3-9 SsiPair Cylinder-Cylinder Unresolved near the internal tangency (PF1148: a crossing node on the net side's rim)"]
 fn a_wedge_less_a_grooved_target_keeps_its_volume() {
     let (target, wedges) = wedge_operands();
     let zone = scx_testkit::bodies::check::Tolerance {

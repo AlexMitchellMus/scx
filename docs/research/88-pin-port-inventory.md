@@ -34987,3 +34987,31 @@ Past the reach (1.001e-5) the overlap wedge is thicker than the reach and the in
 **Tests.** `strip_cubes`: the narrow and wide tests take the offsets 1e-5 and 9.99e-6, the hole/notch tests (both) 1e-5, the NURBS-edge test 9.99e-6. The pin's unit tests of the strip-ends functions (`a_bowed_boundary_is_no_strip_side`, `a_straight_spline_or_line_is_a_strip_side`, `the_strip_closes_at_its_innermost_sides`, `a_contact_reaches_an_edge_end_the_band_accepts_at_its_extreme`) are not portable: they test the strip-side reading that scx replaces; the integration tests cover the behaviour. None removed.
 
 sampled: none. solidcore bugs: none.
+
+## boolean-finish2 port slice 2 as built (12-05): a turned piece hugging a plane, bounded by its angles
+
+**Case.** Pin #22878's wedges less a grooved target (`a_wedge_less_a_grooved_target_keeps_its_volume`): wedges 0, 1 and 2 refused `ThinWall` on the groove face against the target's face 0 or 1. The piece there is a triangular sliver of the groove (cylinder, radius 1), tangent to the wedge's slanted plane along a line. One straight edge lies on the plane, and two curve edges run out to 5.93e-6 from it. So the whole piece is within the resolution of the plane. Every inside point read on the plane.
+
+**Cause.** `classify::lies_on` bounded the piece's distance from the plane by the certified box of its surface over its uv box (`far_from`). On a slant that box spans 3e-2, so the piece fell to the point test, and every point read on the plane: `ThinWall`.
+
+**Fix.** `classify::turned_far` and `turned_box_far`, the pin's `cone_face_gap_to_plane` and `cone_box_gap` (#17118):
+- On a cylinder or cone, the plane's signed distance is `C + D h + R(h) S(t)`, with `S` a sinusoid. That is linear in height for each angle, so over an angle-height box its extremes are at the box's ends and at a crest or trough inside it.
+- The box is the hull of the piece's boundary (each edge's `Curve::hull_points`, in place of the pin's B-spline segment control points). It is widened by the hull's error and the edges' accuracy, with the pin's rounding margins.
+- `lies_on` accepts the piece when either bound is within coincidence.
+
+**Results.** Wedges 0-2 are no longer `ThinWall`: the sliver is `Class::On`. The build then fails `Defect(Build)` after the feet, which `after_feet` reports as `Unsupported(Nurbs)` at the wedge's edge 2. That is the pin's `kept_patch_region` (#21931), the build of a kept patch beside its partner, and it stays open in the test's ignore reason. Wedges 3-9 are unchanged (PF1148, ssi3's).
+
+**Ledger.**
+- `cone_box_gap` and `cone_face_gap_to_plane`: ported (`turned_box_far`, `turned_far`).
+- `within_partner`, `points_in_face`, `face_boundary_points`: replaced by `lies_on`. The piece's inside point is on the partner face, and a piece within coincidence of its surface that left its region would cross the other operand's boundary, which would have cut it.
+- `resolve_tangent_patches` and `resolve_tangent_patch` stay partial (the kept patch's build).
+- `proto_topology::p3::on_edge_curve`: replaced. It selects `touch_of_edges`, which is replaced by stage 3, and scx reads a point a hair past a rim as on it by `faceface::on_rim`. Its #23690 case (solidcraft#22787) is open under PF612 (`pin_fix_pf44`, ignored).
+
+**Tests.** New unit tests in `classify/tests.rs`:
+- `a_groove_sliver_tangent_to_a_slanted_plane_is_bounded_by_its_angles`: the wedge's geometry. The bound is `1 - cos 0.003` within 1e-9, while the box of the same points is over 1e-3.
+- `a_cone_piece_is_bounded_by_its_corners_and_crest`: holds over a fine sampling, and is tight to its step.
+- `a_piece_round_more_than_a_half_turn_has_no_angle_bound`.
+
+The pin has no unit tests of these functions; its case test is the wedge test above.
+
+sampled: none. solidcore bugs: none.
