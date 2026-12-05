@@ -36054,3 +36054,20 @@ sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed
 | 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
 
 sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
+## PF fixes 12 slice 2 as built (12-05): PF781, a pinched vertex judged on the edges' own curves
+
+**Cause.** At a plane face's vertex that its loops pass more than once, `touches_hold` reads every use as a `use_segment`, whose arc takes its radius from the vertex. A move that takes the shared vertex to one of the two points where two rims now cross (the tapered boss of `a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex`, moved out 1e-5 to 4e-5) leaves two arcs that cross at the vertex and again about 1.7e-3 on, in a lens one to four zones deep. The cut grows until its corners stand `TOUCH_SPREAD` (4) zones apart; the lens's sides stay within a few zones of each other, so the cut passed its far end and the face held. `offset_faces` refused the same move.
+
+**Built** (the accepted PF781 revision of 12-05).
+- `Lobes` keeps, at each shared vertex, the two legs of every pass (`Leg`): the edge's own curve there, its point, unit tangent into the edge, signed curvature and length. Lines and circles are read whole (their end jet is the curve: closed form); an ellipse's and a NURBS curve's leg is the circle of its exact end jet, from the end's side.
+- `Lobes::legs_cross`: every pair of legs at the vertex is crossed in closed form (circle-circle, circle-line; two lines never make a lens), each square root taken of a product of depths. Two distinct crossings more than the zone apart, each on both legs (one may be the vertex), in a lens deeper than the zone, refuse before the cut: `LoopCrossesItself` where the crossing legs come from one loop, `LoopsCross` where from two.
+- A lens within the zone is a double root within the rounding, a touch, and goes to the cut as before (`rims_crossing_at_the_vertex_and_again_are_refused` names it at 0.5 and 0.99 zones; `corners_whose_curves_cross_past_the_zone_are_refused` at 0, one ulp and half a zone).
+- Departure from the ruling's wording: a lens of two exact legs (lines, circles) refuses at any depth past the zone, not only up to `TOUCH_SPREAD` zones. Measured: at 4e-5 the lens is 4.04 zones deep (the side leans 1 in 7, so the radius grows by `d sqrt(50/49)`) and the cut still held it; from 5e-5 on the cut refuses (`LoopCrossesItself`). An exact crossing deeper than the zone is a crossing wherever it lies on the legs. A leg read from an end jet holds only near the vertex, so its lens counts only up to `TOUCH_SPREAD` zones.
+
+**Mapping.** Beyond the pin (the pin's #25285 touch check has no such case); scx's own judge of a pinched vertex.
+
+**Tests.**
+- `scx-offset/tests/pin_move_pm1_8c.rs` `a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex` (changed on purpose): moved out 1e-5, 2e-5, 3e-5, 4e-5 and 5e-5 is refused `LoopCrossesItself` (built a Solid with overlapping walls on main up to 4e-5); -0.01, -1e-4, -1.5e-5 and +-5e-6 build as before.
+- `scx-local/src/loops.rs` `corners_whose_curves_cross_past_the_zone_are_refused`, `rims_crossing_at_the_vertex_and_again_are_refused`, `a_leg_reads_its_circle_and_where_it_crosses_another` (new).
+
+Removed: none. Sampled: none. Solidcore bugs: none.
