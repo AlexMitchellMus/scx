@@ -9,7 +9,11 @@
 //!   the top and the bottom; with the reference over the middle the two disks are kept
 //!   (area `18 pi`) or taken away (area `600 - 18 pi`);
 //! - the refusals: a direction of no length, a line along the direction, a reference point
-//!   on the curve as the direction sees it.
+//!   on the curve as the direction sees it;
+//! - a tie face the line through the reference point misses, judged by its point nearest
+//!   that line (the pin's minimised distance), read on a fold of its surface: a cylinder's
+//!   and a cone's wall (votes one each way, the cut ending inside), and a sphere's half (no
+//!   vote: all its boundary lies under the curve).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -24,7 +28,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_local::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimmed, project_and_trim,
 };
-use scx_make::block;
+use scx_make::{block, cone, cylinder, sphere};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
@@ -181,4 +185,89 @@ fn the_refusals() {
         )),
         ProjectTrimRefusal::ReferenceOpen
     );
+}
+
+/// A line along `x` at height 5 from `x = -20` to `x = 0`, swept along `-y` both ways.
+fn half_across() -> (Curve, Extent1d) {
+    let l = Line::through(Point3::new(-20.0, 0.0, 5.0), Point3::new(0.0, 0.0, 5.0)).unwrap();
+    (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+const BACK: Vec3 = Vec3::new(0.0, -1.0, 0.0);
+
+fn trim_of(
+    b: &Brep,
+    (curve, extent): (Curve, Extent1d),
+    reference: Point3,
+    trim: ProjectTrim,
+) -> Result<ProjectTrimmed, ProjectTrimError> {
+    with_cx(|cx| project_and_trim(b, &curve, extent, BACK, reference, trim, cx))
+}
+
+#[test]
+fn a_wall_the_line_misses_goes_by_its_nearest_fold() {
+    // A cylinder of radius 5 on z from 0 to 10, its seam at +x (off the curve's end). The cut
+    // ends inside the wall at x = 0, so the wall is judged by the line along y through the
+    // reference, which misses it (|x| = 12 > 5): its nearest point is on the ruling at x = -5,
+    // at the reference's height 8, above the curve. Kept with the top; the bottom goes.
+    let b = cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let at = Point3::new(-12.0, 20.0, 8.0);
+    let r = trim_of(&b, half_across(), at, ProjectTrim::KeepPoint).unwrap();
+    area_is(&r, 125.0 * PI);
+    let r = trim_of(&b, half_across(), at, ProjectTrim::DeletePoint).unwrap();
+    area_is(&r, 25.0 * PI);
+}
+
+#[test]
+fn a_cone_walls_nearest_fold_point_can_lie_across_the_curve() {
+    // A frustum on z from 0 (radius 10) to 10 (radius 2). The reference (-12, 6) as y sees
+    // it is above the curve at z = 5, but the wall's nearest point to its line is on the
+    // ruling from (-10, 0) to (-2, 10): the foot at t = (-2, 6) . (8, 10) / 164 = 44/164
+    // along it, z = 440/164 < 5, below the curve, at 5.31 (nearer than the rims' images,
+    // 6.32 and 10.8).
+    // Keeping the reference's side keeps the top alone.
+    let b = cone(
+        &plain(),
+        [mm(10.0), mm(2.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let at = Point3::new(-12.0, 20.0, 6.0);
+    let r = trim_of(&b, half_across(), at, ProjectTrim::KeepPoint).unwrap();
+    assert_eq!(r.done.body.faces().len(), 1);
+    area_is(&r, 4.0 * PI);
+}
+
+#[test]
+fn a_spheres_half_with_no_vote_goes_by_its_silhouette() {
+    // A ball of radius 5 about the origin, its poles on y and its seam through -z: cut at
+    // z = 0 by a line along x swept along y. The upper half has no vote (its boundary is
+    // under the curve) and the line through the reference misses it; its nearest point is
+    // on the great circle square to y, 5 (12, 0, 3) / sqrt 153, above the curve when the
+    // reference is. Each reference keeps its own half (area 50 pi, every vertex on its side):
+    // the upper one face, the lower two (the seam splits it).
+    let f = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::new(0.0, 0.0, -1.0)).unwrap();
+    let b = sphere(&f, mm(5.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let l = Line::through(Point3::new(-20.0, 0.0, 0.0), Point3::new(20.0, 0.0, 0.0)).unwrap();
+    let c = (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap());
+    for (z, faces) in [(3.0, 1), (-3.0, 2)] {
+        let r = trim_of(
+            &b,
+            c.clone(),
+            Point3::new(12.0, 20.0, z),
+            ProjectTrim::KeepPoint,
+        )
+        .unwrap();
+        assert_eq!(r.done.body.faces().len(), faces);
+        area_is(&r, 50.0 * PI);
+        for v in r.done.body.vertices() {
+            assert!(v.point().z * z >= -1e-9, "{:?}", v.point());
+        }
+    }
 }

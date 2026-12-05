@@ -38,8 +38,8 @@ use scx_num::vector3d::Point3;
 
 use super::diff::{self, Dual2, derivs3};
 use super::{
-    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, dot, extents, holds_zero, ivl3, meet, pt,
-    square, square_pair, sub, sum_sq, vc,
+    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, cross, dot, extents, holds_zero, ivl3, meet,
+    pt, square, square_pair, sub, sum_sq, vc,
 };
 
 /// A stretch proved in one box.
@@ -417,13 +417,4 @@ fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2]) -> Piece {
     let [[c0, c1], [d0, d1]] = r;
     p.within = [[a0.min(c0), a1.max(c1)], [b0.min(d0), b1.max(d1)]];
     p
-}
-
-/// `a × b`, enclosed.
-fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
-    [
-        a[1].mul_ulp(b[2]).sub_ulp(a[2].mul_ulp(b[1])),
-        a[2].mul_ulp(b[0]).sub_ulp(a[0].mul_ulp(b[2])),
-        a[0].mul_ulp(b[1]).sub_ulp(a[1].mul_ulp(b[0])),
-    ]
 }

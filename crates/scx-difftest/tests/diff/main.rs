@@ -71,6 +71,7 @@ pub mod t_offset;
 pub mod t_offset_replay;
 pub mod t_open_conic;
 pub mod t_p21;
+pub mod t_past_end;
 pub mod t_pbox;
 pub mod t_pcurve;
 pub mod t_pcurve_write;

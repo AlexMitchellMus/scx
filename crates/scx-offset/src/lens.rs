@@ -3,10 +3,12 @@
 //! 14 as built"): a face of two edges whose offset shrinks to nothing, its two neighbours
 //! meeting each other directly where it was.
 //!
-//! **The lens.** A plane face `P` of one loop of two edges, each between `P` and a neighbour
-//! (`N1`, `N2`, two faces), convex along its whole length, whose two vertices are where only
-//! `P`, `N1` and `N2` meet: the cut a plane takes off the rim between two faces (a flat across
-//! a cylinder's top edge). The planar winding route drops a lens of planes.
+//! **The lens.** A plane face `P` of one loop of two runs of edges, each run between `P` and
+//! a neighbour (`N1`, `N2`, two faces), every edge convex along its whole length, whose two
+//! corners are where only `P`, `N1` and `N2` meet and any vertex inside a run where only `P`
+//! and that run's face meet (on its own seam: research 88 "offset port slice 17 as built"):
+//! the cut a plane takes off the rim between two faces (a flat across a cylinder's top
+//! edge). The planar winding route drops a lens of planes.
 //!
 //! **The strip** (research 88 "offset port slice 15 as built"). A plane face `P` of one loop
 //! of four edges to four distinct faces, every edge convex: a chamfer across an edge between
@@ -23,15 +25,17 @@
 //! (a face moved to a line or a point goes too: the pin's `empty::collapsed`), while the meet
 //! before the move lies beyond `P` (the face cuts it off: neighbours that part towards `P` do
 //! not qualify). It is decided in closed form:
-//! - a lens on a cylinder and a plane across its axis: `C'` is the circle of the moved
-//!   radius in the moved plane, its greatest height along `P`'s outward normal `n`
-//!   `n·c + r' |n - (n·a)a|` ([`meet_top`]); for a cylinder of radius 10 and height 20 cut by
-//!   `z - x = 29`, all moved in by `d`, empty where `d >= 1/(2 - √2)`;
+//! - a lens on a plane and a cylinder or cone across its axis, or a sphere (research 88
+//!   "offset port slice 16 as built"): `C'` is a circle in the moved plane, its greatest
+//!   height along `P`'s outward normal `n` `n·c + r' |n - (n·m)m|` ([`meet_top`]); for a
+//!   cylinder of radius 10 and height 20 cut by `z - x = 29`, all moved in by `d`, empty where
+//!   `d >= 1/(2 - √2)`;
 //! - a strip whose opposite neighbours `N1`, `N2` are planes meeting in a line square to `n`:
 //!   its height is constant, from a point of the line ([`line_top`]).
 //!
 //! Convexity is read last, on a face that passes. Other faces take the face-by-face offset,
-//! as before.
+//! as before. Several empty faces go one at a time: the rest, offset, is read again (research
+//! 88 "offset port slice 18 as built": two lenses on one rim).
 //!
 //! **What is built.** An empty face is deleted ([`scx_local::delete_faces`]: a lens's `N1`
 //! and `N2` meet along their own rim, a chamfer's close to the sharp edge) and what is left is
@@ -49,8 +53,7 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens or strip on a curved face, a concave one (a notch's
-//! ceiling), a lens across a neighbour's seam, other neighbour pairs, more than one at once,
-//! and a collapsed face of other shapes.
+//! ceiling), other neighbour pairs, and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
@@ -62,7 +65,8 @@ use scx_num::budget::Budget;
 use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
-use scx_num::vector3d::{Alignment, Vec3};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Alignment, Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::consumed::extent;
@@ -77,12 +81,6 @@ fn lens_of(face: Face<'_>) -> Option<[FaceId; 2]> {
         return None;
     };
     let edges: Vec<_> = lp.uses().map(scx_brep::Use::edge).collect();
-    let [a, b] = edges.as_slice() else {
-        return None;
-    };
-    if a.id() == b.id() {
-        return None;
-    }
     let other = |e: &scx_brep::Edge<'_>| {
         let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         match fins.as_slice() {
@@ -91,18 +89,41 @@ fn lens_of(face: Face<'_>) -> Option<[FaceId; 2]> {
             _ => None,
         }
     };
-    let (Some(n1), Some(n2)) = (other(a), other(b)) else {
+    let by: Vec<FaceId> = edges.iter().map(other).collect::<Option<_>>()?;
+    let ids: BTreeSet<_> = edges.iter().map(|e| e.id()).collect();
+    // Two runs of edges, one on each neighbour, in turn round the loop.
+    let turns = (0..by.len())
+        .filter(|&i| by.get(i) != by.get((i + 1) % by.len()))
+        .count();
+    let pair: Vec<FaceId> = by
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let [n1, n2] = pair[..] else {
         return None;
     };
-    if n1 == n2 {
+    if ids.len() != edges.len() || turns != 2 {
         return None;
     }
+    // Its two corners are where only the three faces meet; a vertex inside a run is where only
+    // the lens and that run's face meet (on that face's own seam).
     let three = BTreeSet::from([face.id(), n1, n2]);
-    let corners = [a.start(), a.end()].into_iter().all(|v| {
+    let mut seen = BTreeSet::new();
+    let mut corners = 0;
+    for v in edges.iter().flat_map(|e| [e.start(), e.end()]) {
+        if !seen.insert(v.id()) {
+            continue;
+        }
         let at: BTreeSet<FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
-        at == three
-    });
-    corners.then_some([n1, n2])
+        if at == three {
+            corners += 1;
+        } else if at.len() != 2 || !at.contains(&face.id()) {
+            return None;
+        }
+    }
+    (corners == 2).then_some([n1, n2])
 }
 
 /// The distance `face` is asked to move by, zero where it is not asked.
@@ -112,49 +133,90 @@ fn asked(asks: &[(FaceId, Length)], face: FaceId) -> f64 {
         .map_or(0.0, |&(_, d)| d.mm())
 }
 
+/// `1` where `face`'s natural normal points out of its material, `-1` where it points in.
+fn out_sign(face: Face<'_>) -> f64 {
+    if face.shell(FaceSide::Front).region().is_solid() {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 /// The greatest height along `n` of the moved neighbours' meet `C' = N1' ∩ N2'` near the
-/// lens, in closed form; `None` where the pair is not a cylinder and a plane across its axis,
-/// or the moved cylinder shrinks to its axis. `C'` is then the circle of the moved cylinder's
-/// radius in the moved plane, and its greatest height `n·c + r' |n - (n·a)a|`.
+/// lens, in closed form; `None` for other pairs, or where the moved surface shrinks past
+/// its axis or centre or misses the moved plane. `C'` is a circle in the moved plane (normal
+/// `m`, the circle's axis), about centre `c` of radius `r'`, and its greatest height is
+/// `n·c + r' |n - (n·m)m|`:
+/// - a cylinder and a plane across its axis: `c` on the axis, `r'` the moved radius;
+/// - a cone and a plane across its axis: `c` on the axis, `r'` the cone's radius at that
+///   height plus its move over `cos α` (`√(1 + k²)` for the slope `k`), the radii read at two
+///   of its points;
+/// - a sphere and any plane: `c` the centre's foot on the plane, `r' = √(R'² - e²)` for the
+///   moved radius `R'` and the centre's distance `e` from the plane.
 fn meet_top(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)], n: Vec3) -> Option<f64> {
     let faces = pair.map(|f| body.face(f));
     let [Some(x), Some(y)] = faces else {
         return None;
     };
-    let (cyl, plane) = match (x.surface(), y.surface()) {
-        (Surface::Cylinder(_), Surface::Plane(_)) => (x, y),
-        (Surface::Plane(_), Surface::Cylinder(_)) => (y, x),
+    let (round, plane) = match (x.surface(), y.surface()) {
+        (_, Surface::Plane(_)) => (x, y),
+        (Surface::Plane(_), _) => (y, x),
         _ => return None,
     };
-    let Surface::Cylinder(c) = cyl.surface() else {
-        return None;
-    };
     let (o2, m) = outward_plane(plane)?;
-    let axis = c.frame().z().as_vec();
-    if m.alignment(axis, EFF_ZERO_RAD) == Alignment::Neither {
-        return None;
-    }
-    // The cylinder's way out: its natural normal (away from the axis when forward) turned
-    // out of its material.
-    let natural = if c.sense() == Sense::Forward {
-        1.0
-    } else {
-        -1.0
-    };
-    let away = if cyl.shell(FaceSide::Front).region().is_solid() {
-        -natural
-    } else {
-        natural
-    };
-    let r = c.radius().mm() + away * asked(asks, cyl.id());
-    if r <= body.resolution().xsect().mm() {
-        return None;
-    }
     let level = m.dot(o2.to_vec()) + asked(asks, plane.id());
-    let a0 = c.frame().origin();
-    let t = (level - m.dot(a0.to_vec())) / m.dot(axis);
-    let centre = a0 + axis * t;
-    let across = n - axis * n.dot(axis);
+    let tol = body.resolution().xsect().mm();
+    let moved = asked(asks, round.id());
+    let sign = |s: Sense| if s == Sense::Forward { 1.0 } else { -1.0 };
+    // A circle about an axis `z` through `o` with radius `r(t)` at height `t` along it.
+    let on_axis = |o: Point3, z: Vec3, r: &dyn Fn(f64) -> f64| {
+        if m.alignment(z, EFF_ZERO_RAD) == Alignment::Neither {
+            return None;
+        }
+        let t = (level - m.dot(o.to_vec())) / m.dot(z);
+        Some((o + z * t, r(t)))
+    };
+    let (centre, r) = match round.surface() {
+        Surface::Cylinder(c) => {
+            // The way out: the natural normal (away from the axis when forward) turned out
+            // of the material.
+            let r = c.radius().mm() + sign(c.sense()) * out_sign(round) * moved;
+            on_axis(c.frame().origin(), c.frame().z().as_vec(), &|_| r)?
+        }
+        Surface::Cone(c) => {
+            let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+            let read = |v: f64| {
+                let p = c.point(Point2::new(0.0, v));
+                let w = z.dot(p - o);
+                let radial = (p - o) - z * w;
+                (w, radial)
+            };
+            let ((w0, a0), (w1, a1)) = (read(0.0), read(1.0));
+            let (rho0, rho1) = (a0.length(), a1.length());
+            let k = (rho1 - rho0) / (w1 - w0);
+            // The natural normal's side of the axis, at the wider of the two points.
+            let (v, radial) = if rho0 >= rho1 { (0.0, a0) } else { (1.0, a1) };
+            let natural = c.normal(Point2::new(0.0, v))?.as_vec();
+            let away = natural.dot(radial).signum() * out_sign(round);
+            let grow = away * moved * (1.0 + k * k).sqrt();
+            on_axis(o, z, &|t| rho0 + k * (t - w0) + grow)?
+        }
+        Surface::Sphere(sp) => {
+            let o = sp.frame().origin();
+            let big = sp.radius().mm() + sign(sp.sense()) * out_sign(round) * moved;
+            let e = level - m.dot(o.to_vec());
+            let r2 = big * big - e * e;
+            if big <= tol || r2 <= 0.0 {
+                return None;
+            }
+            (o + m * e, r2.sqrt())
+        }
+        _ => return None,
+    };
+    if r <= tol {
+        return None;
+    }
+    let across = n - m * n.dot(m);
     Some(n.dot(centre.to_vec()) + r * across.length())
 }
 

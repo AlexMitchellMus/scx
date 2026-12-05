@@ -71,6 +71,7 @@ mod sweep_along;
 mod sweep_bridges;
 mod sweep_collinear_upright;
 mod sweep_general;
+mod sweep_horn;
 mod sweep_laws;
 mod sweep_meeting;
 mod sweep_profiles;
