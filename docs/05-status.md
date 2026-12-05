@@ -587,3 +587,15 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-ssi/src/general/mod.rs (moved)`
 - Cases: none
 <!-- sampled-ledger:end -->
+
+Owed kinds tagged at their sites in comments only, not yet in `cert/owed.rs` (no `Basis` is
+recorded, since the result they decide is a refusal or the end face's cut, not a sampled
+entity):
+
+### `TurnsInFoot` (Owed140)
+
+- Sampled: whether the face beyond a rail's partway leave turns toward the ball, read from one foot of a point past the crossing on that face's surface (row `PF1143`).
+- Proof owed: the face beyond's turn sign certified, e.g. a certified normal or curvature enclosure at the foot.
+- Pin method: `solidcore::blend::fillet_executive::p3::refuse_rollover_past_its_fit` (`solidcore-blend/src/blend/fillet_executive/p3.rs:3764`), after the pin's rollover fails.
+- Sites: 1: `scx-blend/src/leave.rs (turns_in)`
+- Cases: the PF1143 prism at r 3 and r 4 (`run_out.rs` `a_rail_leaving_partway_onto_a_round_is_too_large`), refused.

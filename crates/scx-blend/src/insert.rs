@@ -1724,6 +1724,28 @@ fn blend_turned(
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
+        // a rail that rolls over a smooth edge of its face partway along, onto a face the
+        // march does not roll on, or a ball too large to roll on the round beyond (the pin's
+        // rollover failing, then `refuse_rollover_past_its_fit`, #15767): refused as too large
+        // where its fit on its own faces names a size, else as it is (row `PF1143`)
+        Err(
+            e @ (InsertError::Plan(PlanError::Trace {
+                cause: crate::TraceError::RollOn { .. },
+                ..
+            })
+            | InsertError::Geom {
+                cause: GeomError::MidRun { .. },
+                ..
+            }
+            | InsertError::Unrolled {
+                why: RollWhy::Folds { .. },
+                ..
+            }),
+        ) => Err(match faces_fit(body, asks, cx, false) {
+            Ok(Some(refused)) => refused,
+            Ok(None) => e,
+            Err(stopped) => stopped,
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -9821,7 +9843,9 @@ impl Insert<'_> {
     }
 
     /// Moves each use of `face` on one of `new` by the period it starts away from the end
-    /// of the use before it, walking each loop from a use not on `new`.
+    /// of the use before it, walking each loop from a use not on `new`, or from its first
+    /// where every use is on `new` (row `PF1138`: a support whose old edges and seam the
+    /// blend all took, its loop the rails alone, each read on its own turn of the face).
     fn fit_face(&mut self, face: FaceId, new: &[EdgeId]) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
@@ -9831,8 +9855,11 @@ impl Insert<'_> {
         }
         let mut loops = rec.loops.clone();
         for l in &mut loops {
-            let anchor = l.uses.iter().position(|u| !new.contains(&u.edge));
-            let Some(anchor) = anchor else { continue };
+            let anchor = l
+                .uses
+                .iter()
+                .position(|u| !new.contains(&u.edge))
+                .unwrap_or(0);
             let n = l.uses.len();
             let mut order: Vec<EdgeUse> = (0..n)
                 .filter_map(|k| l.uses.get((anchor + k) % n).cloned())
