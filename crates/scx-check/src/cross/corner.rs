@@ -67,7 +67,12 @@
 //! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened): a point
 //! of both faces off that band would have to lie over both domains, which do not meet there.
 //! A point over the band is within `2 acc` of `E`'s projection in the plane, so within
-//! `acc + 2 acc g` of `E` in space, `g` the larger slope bound `sqrt(1 + |grad h|^2)`; `E`
+//! `acc + 2 acc g` of `E` in space, `g` the larger slope bound `sqrt(1 + |grad h|^2)`. The
+//! slope factor bounds the lift: for a face point `p = x + h(x) n` over the band, take the
+//! point `t = x' + h(x') n` of that face's own trim of `E` nearest over the plane, so
+//! `|x - x'| <= 2 acc`; the mean value theorem gives `|h(x) - h(x')| <= |grad h| |x - x'|`,
+//! so `|p - t| = sqrt(|x - x'|^2 + |h(x) - h(x')|^2) <= 2 acc sqrt(1 + |grad h|^2) <= 2 acc g`,
+//! and `t` lies within `acc` of `E`, hence `|p - E| <= acc + 2 acc g`. `E`
 //! bounds both faces, so it scores at most that, plus the vertex's edge-end gap. Then the
 //! cone is read outside `E`'s cone only (widened by the smear), where the faces have no
 //! common point past the inner disc, and the ball's bound is the larger of the inner disc's
