@@ -30076,6 +30076,33 @@ Nothing reads `axial` yet. The local reach still sizes its margin from stations 
 The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come with R1 and R3. Removed: none.
 
 **Sampled.** None new (`ReachSampled` unchanged). **Solidcore bugs.** None.
+## offset-steps slice 2 as built (2026-12-05): an asked cylinder round is offset in place
+
+**Before.** The blends route carried every analytic round between two asked supports, even when the round was asked too. It was taken off with `delete_faces` and made again at `r'`. The pin's shell (`SmApiShellBrepFull`) carries no blends: the extended offset offsets every face, a cylinder round to the cylinder at `r'`. On #21215, a tube joined to a flared loft and shelled -2/-6, the delete refused `Junction` at the crease.
+
+**Built.** In `blends::found`, a cylinder round that is itself asked, at its supports' common distance, with `r' > 0` (`Route::Exact(Some)`), is not carried. It is offset in place as an ordinary face. Every other route is unchanged:
+- `Reblend` and `Moved` keep their routes.
+- `Exact(None)`, the collapsing round, stays with offset-collapse's drop route.
+- A stored blend (no offset surface of its own) is still made again.
+- An asked torus was already offset as itself.
+
+The decision is made up front from the same geometry; there is no retry.
+
+**Proof.** A local, uncommitted counter compared the old and new routes on every scx-offset and scx-plastic test and on the offset_replay corpus (109 cases).
+- Four tests change route, with nine calls between them: offset_blends `a_circular_round_with_both_supports_moved_is_its_exact_offset`, offset_shell `a_rounded_tray_shells_round_its_corners`, and shell_open_smooth `a_block_with_a_rounded_edge_open_at_its_top_ends_the_wall_flat` and `a_rounded_block_turned_in_space_ends_its_wall_flat_alike`.
+- Every call gives the same volume to 1e-9 printed digits, the same face count, Solid, and the same cylinder radii (r' 3, 1, 1 x4, 0.001, 2).
+- No offset_replay case changes route, and the count files are unchanged.
+- The first cut also skipped stored blends. Three pin_move tests then refused `Kind`, so the narrowing is cylinders only.
+
+**Cost.** Whole-test `cpu_core/instructions:u`, minimum of five runs, old to new route:
+- 62.9M -> 55.3M
+- 95.9M -> 85.8M
+- 165.1M -> 163.2M
+- 45.7M -> 47.0M
+
+**Left.** #21215 still stops further on: PF1102 (ssi `Unresolved` at the crease, t 2) and PF1103 (`Net` `Uncertified`, the flare's NURBS offset, t 6). No step-gap case reaches slices 2-3's curved bridges yet.
+
+**Tests.** No new test; the four tests above hold their truths on the new route. No tests removed. **Sampled.** None. **Solidcore bugs.** None.
 ## blend-solver port slice 15 as built (2026-12-05): bands between the same two faces (#24995)
 
 The #24995 notch through a rounded rim was refused as TooLarge 0.13 for any chamfer or

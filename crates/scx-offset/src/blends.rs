@@ -16,7 +16,10 @@
 //! **The route, by case** (80 Q5). With `d1`, `d2` the supports' distances (zero for an
 //! unasked one):
 //!
-//! - `d1 = d2 = d ≠ 0`: the blend face is offset by `d`. A constant circle is the exact
+//! - `d1 = d2 = d ≠ 0`: the blend face is offset by `d`. A cylinder round asked itself at
+//!   `d` whose offset radius `r'` is above zero is offset in place as an ordinary face, as the
+//!   pin's extended offset offsets every face of a shell: its offset is the cylinder at `r'`,
+//!   the same round the exact route below makes. Otherwise a constant circle is the exact
 //!   route: the ball of the offset radius `r'` rolling on the moved supports with the old
 //!   spine has, as its feet, the old feet moved by `d` along the normals, so it *is* the
 //!   offset of the round; it is made again on the moved supports at `r'` (zero or less
@@ -160,6 +163,16 @@ fn found(
         } else {
             Route::Reblend
         };
+        // An asked analytic round whose offset is a round (`r' > 0`) is offset in place as an
+        // ordinary face, as the pin's extended offset offsets it (its offset is the cylinder
+        // at `r'`); only a collapsing one is taken off. A stored blend has no offset surface
+        // of its own and is made again.
+        if let Route::Exact(Some(_)) = route
+            && asked.contains_key(&f)
+            && matches!(face.surface(), Surface::Cylinder(_))
+        {
+            continue;
+        }
         out.push(Carried {
             face: f,
             supports,
