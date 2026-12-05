@@ -167,6 +167,13 @@ fn shape(
                 match (left_onto(j), ends.get(end)?) {
                     (Some(onto), _) if onto == f => {}
                     (None, TraceEnd::RunsOut { .. }) => ran_out = true,
+                    (None, TraceEnd::Boundary { .. })
+                        if supports
+                            .get(j)
+                            .is_some_and(|&s| past_real_edge(body, v, s, f)) =>
+                    {
+                        ran_out = true;
+                    }
                     _ => return None,
                 }
             }
@@ -221,6 +228,60 @@ fn shape(
         }
         _ => None,
     }
+}
+
+/// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends
+/// at its far end on a real edge of `s`: an edge between `s` and a face that is neither `s`
+/// nor `f`. A rail on `s` stopped at its face's boundary there ran past the side edge's far
+/// end across that edge, which the pin does not continue (a real edge between two faces is a
+/// corner, the fork's 63c7962): the End of mixed convexity whose rail overflows its side
+/// edge, refused naming its fit ([`overflow_fit`], row PF1095).
+fn past_real_edge(body: &Brep, v: VertexId, s: FaceId, f: FaceId) -> bool {
+    let Some(edge) = body.vertex(v).and_then(|w| {
+        let mut sides = w.edges().filter(|x| {
+            let fs: Vec<FaceId> = x.fins().map(|fin| fin.face).collect();
+            matches!(fs[..], [p, q] if (p == s && q == f) || (p == f && q == s))
+        });
+        let x = sides.next()?;
+        sides.next().is_none().then_some(x)
+    }) else {
+        return false;
+    };
+    let far = match [edge.start().id(), edge.end().id()] {
+        [a, b] if a == v && b != v => b,
+        [a, b] if b == v && a != v => a,
+        _ => return false,
+    };
+    body.vertex(far).is_some_and(|w| {
+        w.edges().any(|y| {
+            let fs: Vec<FaceId> = y.fins().map(|fin| fin.face).collect();
+            matches!(fs[..], [p, q] if (p == s && q != s && q != f) || (q == s && p != s && p != f))
+        })
+    })
+}
+
+/// Whether rail `k` of the run of `e` at its end at `v`, on end face `f`, stopped on its
+/// face's boundary without leaving it, on a real edge past its side edge's far end
+/// ([`past_real_edge`], row PF1095): the topology and the trace's end only, no geometry read.
+pub(crate) fn overflows_real_edge(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    k: usize,
+    f: FaceId,
+) -> bool {
+    let (Some((run, leaves)), Some(end)) = (run_of(plan, e), end_at(body, e, v)) else {
+        return false;
+    };
+    matches!(
+        run.ends().get(k).and_then(|ends| ends.get(end)),
+        Some(TraceEnd::Boundary { .. })
+    ) && !leaves.iter().any(|l| l.rail() == k && l.end() == end)
+        && run
+            .faces()
+            .get(k)
+            .is_some_and(|&s| past_real_edge(body, v, s, f))
 }
 
 /// Why a run-out rail's end is not found.

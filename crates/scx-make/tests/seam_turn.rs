@@ -133,10 +133,16 @@ use scx_num::budget::Stop;
 /// the seam split them: at 60.001 degrees the seam's vertices cut the hole's top edge
 /// into three, joined into one closed edge; at 60.0001 the hole's top is already one
 /// closed edge at the seam's vertex, and nothing joins. The body stays valid with the
-/// same measures, one seam edge fewer.
+/// same measures, one seam edge fewer. The turn back puts it back across the hole where
+/// each crossing is proved (at 80 degrees).
 #[test]
 fn a_split_seam_is_carried_whole_and_the_hole_joined() {
-    for (seam, joins) in [(60.001, 2), (60.0001, 0), (99.5938, 2)] {
+    for (seam, joins, back) in [
+        (60.001, 2, false),
+        (60.0001, 0, false),
+        (99.5938, 2, false),
+        (80.0, 2, true),
+    ] {
         let what = format!("seam {seam}");
         let (b, face) = cross_hole(seam);
         let before = measure(&b).unwrap();
@@ -172,6 +178,56 @@ fn a_split_seam_is_carried_whole_and_the_hole_joined() {
             })
             .count();
         assert_eq!(seams, 2, "{what}");
+        // The turn back puts the input ruling back across the hole, cut there again and the
+        // hole's loop merged into the seam's (the pin's `turn_seam` back): valid, the same
+        // measures, each seam piece on the input ruling, the hole's top cut again by the
+        // seam's vertices. Near the hole's sides (60.001, 99.5938) the ruling crosses the
+        // hole's top too shallowly for the count to prove each crossing single, and at
+        // 60.0001 it meets the top at its own vertex: those keep the turned seam.
+        let mut d = turned.edit();
+        let undone = turn_back(&mut d, std::slice::from_ref(&t), &doc()).unwrap();
+        if !back {
+            assert_eq!(undone.kept, vec![(face, Kept::CarriedWhole)], "{what}");
+            continue;
+        }
+        assert_eq!(undone.back, vec![face], "{what}: {undone:?}");
+        let undone = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause))
+            .0;
+        valid(&undone).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&before, &measure(&undone).unwrap(), 0.0, false)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(undone.faces().len(), b.faces().len(), "{what}");
+        assert_eq!(undone.edges().len(), b.edges().len(), "{what}");
+        let rec = undone.face(face).unwrap().record();
+        let input = b.face(face).unwrap().record();
+        assert_eq!(rec.loops.len(), input.loops.len(), "{what}");
+        let (s, c) = scx_num::fmath::sin_cos(seam.to_radians());
+        let mut pieces = 0;
+        for u in rec.loops.iter().flat_map(|l| &l.uses) {
+            if rec.loops[0]
+                .uses
+                .iter()
+                .filter(|w| w.edge == u.edge)
+                .count()
+                != 2
+            {
+                continue;
+            }
+            let e = undone.edge(u.edge).unwrap();
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("{what}");
+            };
+            let m = curve.point(0.5 * (interval.min() + interval.max()));
+            let (x, z) = (m.x - 20.0, m.z - 5.0);
+            assert!(
+                (x - 3.0 * c).abs() < 1e-9 && (z - 3.0 * s).abs() < 1e-9,
+                "{what}: {m:?}"
+            );
+            pieces += 1;
+        }
+        assert_eq!(pieces, 4, "{what}");
     }
 }
 

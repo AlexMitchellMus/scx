@@ -21,14 +21,15 @@
 //! segments, a ring. The body is laid out by [`scx_make::spline_body`] (the pin's one-face
 //! construction of a strip, PF110 #25235, is its fitted loops). The toes' curves and the
 //! rungs off a plane lie off their faces between the stations: they are recorded sampled to
-//! the fit, owed [`Owed::FootNet`]; the pin's certified nets and its enclosed sagitta bound
-//! are not ported. The toes are proved over each segment before its stations are solved
+//! the fit, owed [`Owed::FootNet`]; the pin's certified nets are not ported. The toes are proved over each segment before its stations are solved
 //! (row `FB-b`, the [`proof`] module), and every station of the segment solves its feet from
 //! the proved pieces ([`Joint::piece_foot`]); a shaped end's zone is proved under its leg law
 //! to a quarter of the legs (PF591), its stations nearer the tip searched.
 //!
 //! The sagitta is read at 32 check stations ([`Joint::check_stations`]): each station's
-//! bound, the least of them, as the pin's `sagitta_fit` reads it. An arc is made only on
+//! bound, the least of them, as the pin's `sagitta_fit` reads it. Off a straight joint
+//! between planes the sagitta is held to the bound's lower end enclosed over each span (the
+//! [`bound`] module, the pin's `bound_over`), the stations' least the end it closes on. An arc is made only on
 //! supports where that bound keeps it off the surface ([`Joint::arc_unproved`]): a plane the
 //! other toe rises off, or the outside of a cylinder, a cone or a sphere.
 
@@ -60,6 +61,7 @@ use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
 
+mod bound;
 mod proof;
 mod size;
 
@@ -1481,8 +1483,50 @@ impl Joint<'_> {
         if bound && sagitta > 0.0 {
             self.toe_normals_clear(legs, plan, budget, cx)?;
         }
+        if bound && !self.straight() {
+            return self.sagitta_within(sagitta, plan, least, budget, cx);
+        }
         if bound && sagitta.abs() >= least {
             let fit = if least > 0.0 { least.next_down() } else { 0.0 };
+            return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
+                asked: Length::from_mm(sagitta.abs()),
+                fit: Length::from_mm(fit),
+            }));
+        }
+        Ok(())
+    }
+
+    /// Refuses a sagitta above the one that fits over the spans of `plan` (the pin's
+    /// `sagitta_within` and `sagitta_bound` off a straight joint between planes): the float
+    /// below the least of the lower ends [`Self::bound_over`] encloses over each span, the
+    /// bound at the check stations, `upper`, the one it closes on. A span where no lower end
+    /// above 0 is enclosed is refused as not certified, its feet's proof's own refusal first.
+    fn sagitta_within(
+        &self,
+        sagitta: f64,
+        plan: &Plan,
+        upper: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        let legs = self.legs();
+        let mut fit = f64::INFINITY;
+        for &span in &plan.within {
+            match self.bound_over(legs, sagitta, span, upper, budget, cx)? {
+                Ok((lower, _)) if lower > 0.0 => {
+                    fit = fit.min(scx_num::interval::round_down(lower).max(0.0));
+                }
+                _ => {
+                    let [a, b] = span;
+                    let proof = self.prove_law(LegLaw::whole(legs), a, b, budget, cx)?;
+                    return Err(BeadError::Unsupported(BeadUnsupported::NotCertified {
+                        halvings: bound::BOUND_HALVINGS,
+                        stations: proof.stations,
+                    }));
+                }
+            }
+        }
+        if sagitta.abs() > fit {
             return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
                 asked: Length::from_mm(sagitta.abs()),
                 fit: Length::from_mm(fit),

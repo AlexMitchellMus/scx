@@ -386,7 +386,7 @@ place leaves that table in the change that does.
 
 ### `FootNet`
 
-- Proof owed: the pin's proof of the feet over each piece of the joint (`prove_feet`), its certified chord and arc nets, and the sagitta's bound enclosed between the stations.
+- Proof owed: the pin's proof of the feet over each piece of the joint (`prove_feet`) and its certified chord and arc nets. The sagitta's bound off a straight joint between planes is enclosed over the joint (the pin's `bound_over`).
 - Pin method: `solidcore::blend::foot_blend::FootBlend::prove_feet` (`solidcore-kernel/src/blend/foot_blend.rs:6842`)
 - Sites: 1: `scx-weld/src/foot.rs (of_edge)`
 - Cases: none

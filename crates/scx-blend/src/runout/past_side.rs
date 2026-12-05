@@ -294,29 +294,9 @@ pub(crate) fn overflow(
             .map_or(zone, |a| a.length().mm().max(zone)),
     };
     // `e_k` from the vertex on, continued across seams' vertices (the pin's
-    // `side_edge_chain_to`)
-    let mut chain = vec![ek.id()];
-    let mut at = if ek.start().id() == v {
-        ek.end().id()
-    } else {
-        ek.start().id()
-    };
-    for _ in 0..crate::chain::SEAM_STEPS {
-        let Some(&cur) = chain.last() else { break };
-        let Ok(Some(n)) = crate::chain::across_seam_vertex(body, cur, at) else {
-            break;
-        };
-        let Some(en) = body.edge(n) else { break };
-        if chain.contains(&n) {
-            break;
-        }
-        chain.push(n);
-        at = if en.start().id() == at {
-            en.end().id()
-        } else {
-            en.start().id()
-        };
-    }
+    // `side_edge_chain_to`, [`crate::chain::side_chain`])
+    let steps = crate::chain::side_chain(body, ek.id(), v).unwrap_or_default();
+    let chain = core::iter::once(ek.id()).chain(steps.iter().map(|s| s.next));
     let mut most: f64 = 0.0;
     for x in chain {
         let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape)
