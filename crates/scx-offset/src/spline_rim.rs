@@ -182,7 +182,7 @@ impl Place {
             Self::Iso(iso) => iso
                 .image(net, interval)
                 .map(|curve| Fitted { curve, bound: None }),
-            Self::Pcurve(p) => image::image(net, p, interval, aim, budget, stop).ok(),
+            Self::Pcurve(p) => image(net, p, interval, aim, budget, stop).ok(),
         }
     }
 
