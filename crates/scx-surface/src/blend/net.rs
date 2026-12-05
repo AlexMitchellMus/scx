@@ -701,8 +701,13 @@ const FOLD_DEPTH: usize = 24;
 /// the run, before the certified spans.
 const FOLD_STEPS: usize = 32;
 
+/// The most evaluations [`Blend::fold_onset`]'s bracketed solve takes. Its bracket shrinks
+/// superlinearly (Illinois), about a dozen evaluations to the run's resolution; this bounds a
+/// progress that is not smooth across the bracket, where it falls back to halving.
+const ONSET_STEPS: usize = 60;
+
 /// The basis of a fold [`Blend::balls_fold`] names: the pin's closed form read in `f64` at a
-/// station of its scan, or a span still unproved at the floor. A regular round is certified.
+/// station, or a span still unproved at the floor. A regular round is certified.
 pub const BALLS_FOLD_BASIS: Basis = Basis::Sampled {
     owed: Owed::BallsFold,
 };
@@ -711,14 +716,25 @@ impl Blend {
     /// Whether the balls of a rolling ball of varying radius ([`Blend::touches`]) fold over
     /// one another over `along` (row `PF1092`; the pin's `ball_regular`, `BallsFold`): the
     /// envelope is regular where every point `p` of every touch circle's arc is progressive,
-    /// `|c'|^2 - r'^2 - r r'' - (p - c) . c'' > 0`. `None` where that is proved over every
-    /// span: the centres' and radii's series over the span (Krawczyk's feet box) bound it
-    /// below, the arc within the hull of its two arcs' control points; a span not proved is
-    /// halved, [`FOLD_DEPTH`] times at most. `Some(radius)` where the balls fold, the radius at
-    /// the first station where the arc's progress (the pin's closed form over the arc) is not
-    /// above zero, bisected from the station before it; and at a span still unproved at the
-    /// floor, the radius at its middle. Decided from the law and supports before any net.
-    /// A fold is [`BALLS_FOLD_BASIS`] (owed [`Owed::BallsFold`]); `None` is certified.
+    /// `|c'|^2 - r'^2 - r r'' - (p - c) . c'' > 0`.
+    ///
+    /// - The pin's scan first: the first of [`FOLD_STEPS`] stations whose arc's progress (the
+    ///   pin's closed form over the arc) is not above zero brackets the fold with the station
+    ///   before it, and its onset is solved there ([`Blend::fold_onset`]). A dip between two
+    ///   earlier stations is not looked for: proving the run before the station positive
+    ///   costs some 40 times the scan (`Owed::BallsFold`).
+    /// - Then the spans, left to right: a span is proved where the centres' and radii's series
+    ///   over it (Krawczyk's feet box) bound the progress below, the arc within the hull of its
+    ///   two arcs' control points. A span not proved is halved, [`FOLD_DEPTH`] times at most.
+    ///   One still unproved at that floor is read at its middle: not above zero there, the
+    ///   first fold lies between the span's start (every span before it is proved) and the
+    ///   middle, and its onset is solved there; a dip between two of the scan's stations is
+    ///   found so. A building round never reaches the floor, so it reads no middle.
+    ///
+    /// `None` where every span is proved. `Some(radius)` at the fold's onset, or, for a span
+    /// still unproved at the floor, the radius at its middle (undecided, refused). Decided from
+    /// the law and supports before any net. A fold is [`BALLS_FOLD_BASIS`] (owed
+    /// [`Owed::BallsFold`]); `None` is certified.
     ///
     /// # Errors
     ///
@@ -728,12 +744,12 @@ impl Blend {
             return Ok(None);
         }
         let (t0, t1) = (along.min(), along.max());
-        // the pin's scan first: the first station whose arc is not progressive
+        let folds = |t: f64| progress_at(self, t).is_some_and(|p| !(p > 0.0));
         let mut before = t0;
         for k in 0..=FOLD_STEPS {
             stop.check()?;
             let t = t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64;
-            if progress_at(self, t).is_some_and(|p| !(p > 0.0)) {
+            if folds(t) {
                 return Ok(Some(self.fold_onset(before, t)));
             }
             before = t;
@@ -741,6 +757,7 @@ impl Blend {
         let spans = cuts(self.spine(), along);
         let mut stack: Vec<(f64, f64, usize)> = spans
             .windows(2)
+            .rev()
             .filter_map(|w| match w {
                 [a, b] if b > a => Some((*a, *b, 0)),
                 _ => None,
@@ -753,11 +770,11 @@ impl Blend {
             }
             let mid = 0.5 * (a + b);
             if depth >= FOLD_DEPTH || !(a < mid && mid < b) {
-                let at = match progress_at(self, mid) {
-                    Some(p) if !(p > 0.0) => self.fold_onset(a, mid),
-                    _ => mid,
-                };
-                return Ok(Some(radius_at(self, at)));
+                // every span before `a` is proved: a fold here is the first
+                if folds(mid) {
+                    return Ok(Some(self.fold_onset(a, mid)));
+                }
+                return Ok(Some(radius_at(self, mid)));
             }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
@@ -765,21 +782,58 @@ impl Blend {
         Ok(None)
     }
 
-    /// The radius where the arc's progress first falls to zero between `a` (above zero, or
-    /// the run's start) and `b` (not above): 40 bisections, as the pin's onset.
+    /// The radius where the arc's progress falls to zero between `a` (above zero) and `b`
+    /// (not above): a bracketed solve on the pin's closed form (its onset bisects 40 times),
+    /// Illinois steps kept inside the bracket, to the bracket's floating-point resolution or
+    /// [`ONSET_STEPS`] evaluations, a step that would leave the bracket halving it instead;
+    /// the radius at the end whose progress is nearer zero. A progress not had inside is taken
+    /// as not above zero, as [`Blend::balls_fold`] reads it.
     fn fold_onset(&self, a: f64, b: f64) -> f64 {
+        let at = |t: f64| progress_at(self, t).unwrap_or(f64::NEG_INFINITY);
         let (mut lo, mut hi) = (a, b);
-        if progress_at(self, lo).is_some_and(|p| p > 0.0) {
-            for _ in 0..40 {
-                let m = 0.5 * (lo + hi);
-                if progress_at(self, m).is_some_and(|p| p > 0.0) {
-                    lo = m;
-                } else {
-                    hi = m;
+        let (mut flo, mut fhi) = (at(lo), at(hi));
+        // the values read at the ends, before Illinois halves the one kept
+        let (mut plo, mut phi) = (flo, fhi);
+        if !(flo > 0.0) {
+            return radius_at(self, lo);
+        }
+        // the end kept twice in a row has its value halved (Illinois)
+        let mut kept = 0_i8;
+        for _ in 0..ONSET_STEPS {
+            let half = 0.5 * (lo + hi);
+            if !(lo < half && half < hi) {
+                break;
+            }
+            let t = if fhi.is_finite() {
+                let s = lo + (hi - lo) * flo / (flo - fhi);
+                if lo < s && s < hi { s } else { half }
+            } else {
+                half
+            };
+            let f = at(t);
+            if f > 0.0 {
+                lo = t;
+                flo = f;
+                plo = f;
+                if kept < 0 {
+                    fhi *= 0.5;
                 }
+                kept = kept.min(0) - 1;
+            } else {
+                hi = t;
+                fhi = f;
+                phi = f;
+                if kept > 0 {
+                    flo *= 0.5;
+                }
+                kept = kept.max(0) + 1;
+            }
+            if hi - lo <= f64::EPSILON * (lo.abs().max(hi.abs()).max(1.0)) {
+                break;
             }
         }
-        radius_at(self, hi)
+        // the end the progress is nearer zero at: Illinois may leave the other one behind
+        radius_at(self, if plo < -phi { lo } else { hi })
     }
 }
 

@@ -35974,3 +35974,30 @@ Ledger only. The queue asked for each of the three pin rows: port the pin's othe
 ## boolean-finish3 slice 2 (12-05): PF612 narrowed to the resolution
 
 The #23690 boss test in `scx-offset/tests/pin_fix_pf44.rs` said any overhang above 0 (1e-8 up) refused. On main the boss over the edge by 1e-8 and 1e-6 unions to 8 faces (the lens lies within coincidence of the side) and shells to the closed form at walls 0.5 and 1. Over by 1e-5 (the resolution) the union keeps the lens (9 faces, a valid solid by `scx_check`), and the shell refuses `TopologyChanges`. Split: `a_boss_overhanging_the_outer_edge_below_the_resolution_shells` (1e-8, 1e-6) runs; `a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells` (1e-5) stays ignored, Open under PF612. Removed: none. Sampled: none. Solidcore bugs: none.
+## blend-exec7 port slice 1 as built (12-05): the BallsFold onset (p3 `refuse_irregular_balls`)
+
+**What the pin does.** `ball_regular::ball_is_regular` scans a rolling-ball law's run at 32 stations. At the first station whose touch circle's arc is not progressive (`judge_ball_at`), it bisects 40 times between that station and the one before for the onset, and `p3::refuse_irregular_balls` refuses NoRoom `BallsFold`, naming the radius there.
+
+**What scx did before** (blend-exec5 slice 1). `Blend::balls_fold` did the pin's scan and 40 bisections, then certified spans (depth 24). A span still unproved at the floor was refused at its middle's radius.
+
+**What scx does now** (coordinator rulings 12-05, D').
+- The scan stays: the pin's 32 stations, sampled, refused under `Owed::BallsFold`.
+- The onset is a bracketed Illinois solve on the same closed form (`fold_onset`), about a dozen evaluations in place of 40 bisections. A step that would leave the bracket halves it instead (the bisection safeguard, so it is not a retry). The radius named is the one at the end whose progress is nearer zero.
+- When the scan finds no fold, the certified spans run as on main, left to right; an unproved span is split to depth 24 and never passed as clear. At the floor the middle is read. Not above zero there, it is the first fold: every span before it is proved. Its onset is solved from the span's start. Otherwise it is refused as before (undecided). A building round never reaches the floor, so it pays nothing new.
+- **Owed: a certified first fold before a scan-found station.** It was built and measured first (certified spans before any scan, the middle read on every unproved span). The fold test cost 143.4M -> 5786.7M (40x). The span bound only proves spans of about 2^-10 of the run near the onset: about 3700 `progress_over` calls on 2, 2, 40, 3, 2. So a dip between two stations before a station the scan finds folding is not named, as in the pin. It stays owed under `Owed::BallsFold`. The scan's cost on building rounds (33 stations) remains.
+
+**Mapping.** `ball_regular::ball_is_regular` -> `scx_surface::blend::Blend::balls_fold` (whole: scan, Illinois onset, certified spans, first fold at the floor). `p3::refuse_irregular_balls` (BallsFold part) -> the same, refused in `scx_blend::trace` (partial: PF117 is still open on the row). Ledger notes updated.
+
+**Tests.**
+- New: `scx-surface` `blend::net::tests::a_folds_onset_does_not_hang_on_the_scans_stations`. The cubic law 2, 2, 40, 3 over 20 between two square planes (fold near radius 17.86) names the same radius to 1e-9 from runs started at 0, 0.3, 1.1 and 2.7, so wherever the scan's stations fall. The law 2, 3, 3, 2 is certified clear.
+- Unchanged and passing: `scx-blend` `law::folding_balls_are_refused_naming_the_radius` (19.6356317 and 7.8386732, within 1e-6 of the pin) and `law::a_progressive_spline_rolling_ball_law_is_its_balls_envelope`.
+- None removed. A narrow-bump law test (a law bump of 1/50 of the run) was tried and left out: it runs about 750G instructions on main (the bump's pieces), too slow for the suite. Logged in test-gaps.md.
+
+**Cost** (`instructions:u`, best of 3, one pinned core, the whole test in the dev-profile test binary):
+
+| case | main | branch |
+|---|---|---|
+| fold test: 2, 2, 40, 3, 2 and 2, 2, 13.2, 3, 2 (refused) | 143.45M | 97.02M (0.68x) |
+| 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
+
+sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
