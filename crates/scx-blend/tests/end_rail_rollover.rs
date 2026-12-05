@@ -369,3 +369,19 @@ fn the_middle_edge_just_short_of_r_42_23_rolls_over_onto_the_top_face_before_its
     sound("r 42/23", &a);
     check_top_end(&a, r, 1e-8);
 }
+
+/// The round's ball touching the R2 round on T lies short of P (at the angle
+/// asin(2 / (21 + r)) about the wall's axis, short of the vertex's asin(2 / 21)) for every r:
+/// part of the round lies between the edge's ends, so it is not refused as rolling past an
+/// end (#14846). At r 1.9 the wall rail's net stops at the bisection floor where the ball's
+/// offset in the R2 round is 0.1, its sampled distance far inside the fit tolerance: it is
+/// kept sampled (`Owed::NetSpanFloor`), and the round builds to the pin's closed forms.
+#[test]
+fn the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end() {
+    let r: f64 = 1.9;
+    assert!(2.0 / (21.0 + r) < 2.0 / 21.0);
+    let b = front_rounded();
+    let a = middle(&b, r).unwrap();
+    sound("r 1.9", &a);
+    check_top_end(&a, r, 1e-8);
+}
