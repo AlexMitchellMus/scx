@@ -1117,6 +1117,20 @@ fn a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex() {
         assert_eq!(made.vertices().len(), b.vertices().len(), "d {d}");
         assert!(rel(vol(&made), 16.0 + boss(0.0) + boss(d)) < 1e-12, "d {d}");
     }
+    // Moved out past the zone, the rims cross at the vertex and again, in a lens one to four
+    // zones deep, which the cut took for a touch (PF781); deeper, the cut finds it too.
+    for d in [1e-5, 2e-5, 3e-5, 4e-5, 5e-5] {
+        let made = moved_both_ways(&b, &[side], d);
+        assert!(
+            matches!(
+                made,
+                Err(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::LoopCrossesItself { .. }
+                )))
+            ),
+            "d {d}: {made:?}"
+        );
+    }
     assert!(moved_both_ways(&b, &[side], 0.01).is_err());
 }
 
