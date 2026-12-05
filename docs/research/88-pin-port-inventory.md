@@ -35628,6 +35628,26 @@ Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
 
+## PF806 as built (12-05)
+
+**Was.** `faces_cross` decides whether an intersection branch follows a shared edge by sampling. `followed` takes 9 evenly spaced samples, an eighth of the part apart, and bounds nothing between them. A crossing that leaves the edge and comes back between two neighbouring samples was taken to follow the edge, and was cut away unsearched. This was so on main and after PF805.
+
+**Now.** `scx_check::cross::followed` keeps the 9 samples for the feet's span. It then asks the certified one-sided distance (`curve_curve_gap`, `Aim::Decide` against the same `tol`) from the sampled curve over the whole part to the other curve, over `within` or the feet's span. A distance proved above `tol` means the branch does not follow the edge there. A straddling or unsettled answer keeps the samples' verdict, as before. Running out of budget or being stopped halts as other searches here do. The bound is asked only where one of the two curves is NURBS. Two lines or conics within `tol` at all nine samples stay near each other between them, since five points fix a conic. This keeps the analytic bodies' cost as it was: `one_surface_pairs_are_settled_in_uv` went from 297 to 2394 work on a cylinder when every pair was asked. A closed curve is asked over its whole turn, because the feet's span is unwrapped past its ends.
+
+**Where the gap is asked (pf10, same branch).** Asking the certified gap over the whole part cost t_offset_replay 5.1x. `unbounded` now decides first, from the samples, where the curves can part. Between neighbouring samples `s` runs linearly through the feet; at each knot of the branch between them, and at each split, Newton takes it onto the edge's nearest point (any point bounds the gap, so this needs no proof). Cut there and at the edge's knots, `g(t) = c(t) - on(s(t))` is smooth on each piece and `|g| <= max(|g(a)|, |g(b)|) + (b - a)^2 / 8 sup |c'' - s'^2 on''|`, from both curves' second-derivative enclosures over the piece; the centres cancel where the curves run together. A piece whose bound is above `tol` is halved, up to 12 times. `curve_curve_gap` is asked only over the runs still above `tol`, and the whole interval is a run when the feet leave a closed NURBS edge's domain. No run, no gap asked: the samples' verdict is then proved, not sampled.
+
+**Cost** (`instructions:u`, one pinned core, main box): t_offset_replay 18.44G on main, 30.50G with the whole-part gap (first cut of this pass; pf7 measured 5.1x), 18.62G now (+1%).
+
+**Tests** (`faces_cross_shared.rs`). `a_crossing_beside_a_shared_edge_between_its_samples_is_found` builds a sheet folded nearly flat: two planes at 1e-3 rad sharing a cubic edge 8 long. The edge's x is its parameter (control points at the Greville abscissae).
+- A bow of 5e-4 toward the planes' meeting line, wholly between samples 3/8 and 4/8, is now found. It fails on main with no finding.
+- The same bow over a sample is found on both.
+- With no bow the faces meet only along the edge, and nothing is found.
+
+`scx-check/src/cross.rs` `a_bow_between_samples_is_the_only_unbounded_run` (new): a cubic against itself leaves no run, from exact feet or feet a hundredth of the part out of step; against a copy bowed by 5e-4 at its middle, the only runs lie inside the part and one holds the middle.
+
+No test removed.
+
+sampled: none (the 9 samples remain, now backed by a certified bound). solidcore bugs: none.
 ## ssi5 port slice 1 as built (12-05): PF1148, crossing nodes on a piece edge, on the net rim and beside a sliver
 
 **Was.** With the groove first, w1 (17118) refused: `field_side` gave a cost tie to the first operand, so the wedge was the net side, with the crossing node P on its rim (a double zero there). w3 refused where its two branches cross the groove's seam (a piece edge) 7e-6 apart, under the ports' slack. The 012-loft-ribs pad pairs refused at a node on the net rim, and pad2 at a sliver piece 0.0028 wide between the node (on a knot) and the rim.
