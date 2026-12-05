@@ -113,6 +113,10 @@ pub(crate) struct CurvedEnd {
     /// The edge's room (module docs): its certified length less the far end's claim and the
     /// fit margin.
     pub room: f64,
+    /// The edge curve's parameters at the vertex and at the setback.
+    pub run: [f64; 2],
+    /// The edge's point at the setback.
+    pub point: Point3,
 }
 
 /// A corner beside curved faces at its setbacks ([`curved_setbacks`]).
@@ -497,12 +501,18 @@ impl Ring {
         Some(least)
     }
 
-    /// Round `k`'s end at the setback `d` (module docs): the edge's point and unit tangent
-    /// there, the ball's centre in the plane square to it, its feet and the rails' tangents.
+    /// Round `k`'s end at the setback `d` (module docs): the ball's centre in the plane square
+    /// to the edge there, the edge's unit tangent, the ball's feet and the rails' tangents,
+    /// and the edge's parameter and point there.
     /// `None` where the point, the centre or the rails are not found, or the ball's path does
     /// not run along the edge there to within `tol` over the radius.
     #[allow(clippy::type_complexity)]
-    fn end_at(&self, k: usize, d: f64, tol: f64) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2])> {
+    fn end_at(
+        &self,
+        k: usize,
+        d: f64,
+        tol: f64,
+    ) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2], (f64, Point3))> {
         let round = self.rounds.get(k)?;
         let length = if round.forward { d } else { -d };
         let t = match round
@@ -563,7 +573,7 @@ impl Ring {
             let turn = hessian_times(q, x, path)?;
             Some((path + turn * sr).normalized()?.as_vec())
         };
-        Some((x, along, feet, [rail(q0)?, rail(q1)?]))
+        Some((x, along, feet, [rail(q0)?, rail(q1)?], (t, j.point)))
     }
 }
 
@@ -666,7 +676,7 @@ pub(crate) fn curved_setbacks(
             }
         };
         let k = ends.len();
-        let Some((centre, along, feet, rails)) = ring.end_at(k, chosen, tol) else {
+        let Some((centre, along, feet, rails, (t, point))) = ring.end_at(k, chosen, tol) else {
             return Ok(None);
         };
         let [f0, f1] = round.faces;
@@ -687,6 +697,8 @@ pub(crate) fn curved_setbacks(
             along,
             rails,
             room,
+            run: [round.start(), t],
+            point,
         });
     }
     let faces = ring

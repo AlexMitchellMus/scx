@@ -80,7 +80,7 @@ use scx_surface::blend::{
 use scx_surface::certificate::SpanBound;
 
 use crate::corner::curved::certify::CurvedFillWhy;
-use crate::corner::curved::{CurvedCorner, curved_setbacks};
+use crate::corner::curved::{CurvedCorner, CurvedEnd, curved_setbacks};
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, ask_of, room, smooth_planar};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
@@ -90,6 +90,7 @@ use crate::planar_fill::{
     planar_fill, sheet,
 };
 use crate::runout::outward;
+use crate::setback::piece::{Chart, CornerPiece, Holds, OtherEdge, section_trace};
 use crate::setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleFound, ScaleGrid, ScaleSearch, SectionForm,
     SetbackHole, Spring, SpringForm, hole, scaled_options, search_scale, setback_hole,
@@ -612,7 +613,9 @@ pub(crate) fn corner_fill(
             curved_setbacks(body, plan, asks, corner, opts).map_err(HoleError::from)?
     {
         let hole = setback_hole(body, plan, asks, corner, opts)?;
-        if let Some(refusal) = springs_refusal(body, plan, asks, corner, opts, &hole, stop)? {
+        if let Some(refusal) =
+            springs_refusal(body, plan, asks, corner, opts, &hole, &curved, stop)?
+        {
             return Err(refusal);
         }
         let fill = grown_fill(body, plan, asks, corner, opts, Some(&curved), budget, stop)?;
@@ -699,9 +702,10 @@ fn grown_fill(
         if k == 1.0 {
             return Ok(false);
         }
-        match fill_at(&at(k)?, true, budget) {
+        let opts = at(k)?;
+        match fill_at(&opts, true, budget) {
             Ok(fill) => {
-                built.push((k, fill));
+                built.push((k, opts, fill));
                 Ok(true)
             }
             Err(
@@ -714,21 +718,35 @@ fn grown_fill(
     })?;
     match search.found {
         ScaleFound::At { scale, .. } => {
-            let fill = built
+            let (grown, fill) = built
                 .into_iter()
-                .find(|(k, _)| *k == scale)
-                .map(|(_, fill)| fill)
+                .find(|(k, ..)| *k == scale)
+                .map(|(_, opts, fill)| (opts, fill))
                 .ok_or(defect("the grown fill"))?;
-            // the grown setbacks keep every spring curve on its face, or none is taken (the
-            // pin's `grow_curved`, #2343 (d)): a spring off its face at these is taken to stay
-            // off at every larger one, as the pin takes it
-            if curved.is_some()
-                && let Some(face) = spring_off_face(body, &fill.hole, stop)?
-            {
-                return Err(FillError::Curved(CurvedFillWhy::GrownSpringLeaves {
-                    face,
-                    grown: scale,
-                }));
+            // the grown setbacks keep every spring curve on its face and take no piece of a
+            // face that holds another edge of it, or none is taken (the pin's `grow_curved`,
+            // #2343 (d)): a spring off its face at these is taken to stay off at every larger
+            // one, as the pin takes it
+            if curved.is_some() {
+                let off = match curved_setbacks(body, plan, asks, corner, &grown) {
+                    Ok(Some(at)) => springs_off(body, &fill.hole, &at, stop)?,
+                    _ => Some(Off::Holds(curved_face_of(&fill.hole)?)),
+                };
+                match off {
+                    Some(Off::Leaves(face)) => {
+                        return Err(FillError::Curved(CurvedFillWhy::GrownSpringLeaves {
+                            face,
+                            grown: scale,
+                        }));
+                    }
+                    Some(Off::Holds(face)) => {
+                        return Err(FillError::Curved(CurvedFillWhy::GrownPieceHolds {
+                            face,
+                            grown: scale,
+                        }));
+                    }
+                    None => {}
+                }
             }
             Ok(fill)
         }
@@ -784,13 +802,140 @@ fn spring_off_face(
 /// pin's `REFINE`: a thousandth of a setback of a metre is halved below 1e-9 in 30).
 const REFINE: usize = 30;
 
+/// What keeps a setback corner's springs from their faces ([`springs_off`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Off {
+    /// A spring curve on the face may leave it ([`spring_off_face`], condition 1).
+    Leaves(FaceId),
+    /// The corner's piece of the face may hold another edge of it ([`pieces_hold`],
+    /// condition 2).
+    Holds(FaceId),
+}
+
+/// Whether the springs of `hole`, with the corner's setbacks at `curved`, keep on their faces
+/// and take no piece of a face that holds another edge of it (the pin's `springs_on_faces`,
+/// #2343 (d), both conditions): `None` where both hold.
+fn springs_off(
+    body: &Brep,
+    hole: &SetbackHole,
+    curved: &CurvedCorner,
+    stop: &Stop,
+) -> Result<Option<Off>, FillError> {
+    if let Some(face) = spring_off_face(body, hole, stop)? {
+        return Ok(Some(Off::Leaves(face)));
+    }
+    Ok(pieces_hold(body, hole, curved, stop)?.map(Off::Holds))
+}
+
+/// The face of the hole's first spring: the face named where the setbacks are not placed.
+fn curved_face_of(hole: &SetbackHole) -> Result<FaceId, FillError> {
+    hole.springs
+        .first()
+        .map(|s| s.faces[0])
+        .ok_or(defect("a hole's spring"))
+}
+
+/// The first face, in the hole's order, whose piece the corner takes out ([`CornerPiece`]) holds
+/// another edge or loop of it, or is not shown not to (the pin's `pieces_hold`, #2343 (d)
+/// condition 2). On the face of the spring from round `a` to round `b` the piece runs from
+/// the vertex along `b`'s edge to its setback point, along `b`'s end section's trace on the
+/// face to its rail end ([`section_trace`]), back along the spring to `a`'s rail end, along
+/// `a`'s end section's trace to its setback point and back along `a`'s edge to the vertex;
+/// each other edge of the face (not at the vertex, each once) is decided against it
+/// ([`CornerPiece::decide`]) with the gap the springs keep ([`spring_off_face`]). A face
+/// whose piece is not made (a spring split across two faces, a side the face's plane does
+/// not map, a trace not found) is named as undecided.
+fn pieces_hold(
+    body: &Brep,
+    hole: &SetbackHole,
+    curved: &CurvedCorner,
+    stop: &Stop,
+) -> Result<Option<FaceId>, FillError> {
+    let tol = body.resolution().approx().mm();
+    let v = hole.vertex;
+    for spring in &hole.springs {
+        let [f, g] = spring.faces;
+        let Some(piece) = corner_piece(body, spring, curved, tol).filter(|_| f == g) else {
+            return Ok(Some(f));
+        };
+        let face = body.face(f).ok_or(defect("a spring's face"))?;
+        let mut others = Vec::new();
+        let mut seen = BTreeSet::new();
+        for edge in face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
+        {
+            if !seen.insert(edge.id()) || edge.ends().contains(&v) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Ok(Some(f));
+            };
+            let points = [interval.min(), interval.mid(), interval.max()]
+                .map(|t| curve.point(t))
+                .to_vec();
+            others.push(OtherEdge {
+                curve: curve.clone(),
+                over: *interval,
+                gap: tol + crate::chain::accuracy(body, edge),
+                points,
+            });
+        }
+        let holds = piece
+            .decide(&others, stop)
+            .map_err(|_| FillError::Patch(PatchError::Stopped))?;
+        if holds != Holds::Clear {
+            return Ok(Some(f));
+        }
+    }
+    Ok(None)
+}
+
+/// The piece the corner takes out of the face of `spring` ([`pieces_hold`]), in the face's
+/// parameter plane from the spring's ends; `None` where a side is not made.
+fn corner_piece(
+    body: &Brep,
+    spring: &Spring,
+    curved: &CurvedCorner,
+    tol: f64,
+) -> Option<CornerPiece> {
+    let end = |e: EdgeId| curved.ends.iter().find(|c| c.set.edge == e);
+    let (from, to) = (end(spring.from)?, end(spring.to)?);
+    let (form, _) = curved.world_form(spring.faces[0])?;
+    let [m, s] = spring.ends;
+    let mut piece = CornerPiece::new(Chart::new(&form, s, m)?);
+    // a round's edge from the vertex to its setback, run outward or back
+    let edge = |end: &CurvedEnd| -> Option<(Curve, Extent1d, bool)> {
+        let EdgeShape::Curve { curve, .. } = body.edge(end.set.edge)?.shape() else {
+            return None;
+        };
+        let [at_vertex, at_set] = end.run;
+        let over = Extent1d::new(at_vertex.min(at_set), at_vertex.max(at_set))?;
+        Some((curve.clone(), over, at_vertex > at_set))
+    };
+    let (curve, over, inward) = edge(to)?;
+    let made = piece.push_curve(&curve, over, inward, 0.0, false);
+    let (net, off) = section_trace(&form, to.along, to.point, s, tol)?;
+    let made = made && piece.push_net(net, off);
+    let made = made && piece.push_curve(&spring.curve, spring.over, true, 0.0, true);
+    let (mut net, off) = section_trace(&form, from.along, from.point, m, tol)?;
+    net.reverse();
+    let made = made && piece.push_net(net, off);
+    let (curve, over, inward) = edge(from)?;
+    let made = made && piece.push_curve(&curve, over, !inward, 0.0, false);
+    made.then_some(piece)
+}
+
 /// Where a spring curve may leave its face at the corner's setbacks ([`spring_off_face`]),
-/// the refusal naming the largest common scale of them, at or above their least, at which
-/// none does (the pin's `springs_refusal` for its condition 1, with `largest_clear_scale`):
-/// the first thousandth at or above the least, then bisection of the thousandths below 1
-/// (every scale is tried with its setbacks placed afresh; a hole not made counts as leaving),
-/// then the last cell halved to the corner's tolerance along the longest setback. `None`
-/// where every spring is clear.
+/// or the corner's piece of a face may hold another edge of it ([`pieces_hold`]), the refusal
+/// naming the largest common scale of them, at or above their least, at which neither does
+/// (the pin's `springs_refusal`, with `largest_clear_scale`): the first thousandth at or
+/// above the least, then bisection of the thousandths below 1 (every scale is tried with its
+/// setbacks placed afresh; a hole or setbacks not made count as off), then the last cell
+/// halved to the corner's tolerance along the longest setback. `None` where every spring is
+/// clear and no piece holds an edge.
+#[allow(clippy::too_many_arguments)] // the corner's and its setbacks
 fn springs_refusal(
     body: &Brep,
     plan: &Plan,
@@ -798,9 +943,10 @@ fn springs_refusal(
     corner: &Corner,
     opts: &BlendOptions,
     hole: &SetbackHole,
+    curved: &CurvedCorner,
     stop: &Stop,
 ) -> Result<Option<FillError>, FillError> {
-    let Some(face) = spring_off_face(body, hole, stop)? else {
+    let Some(at_base) = springs_off(body, hole, curved, stop)? else {
         return Ok(None);
     };
     let (mut least, mut longest) = (0.0_f64, 0.0_f64);
@@ -812,16 +958,19 @@ fn springs_refusal(
         let Ok(at) = scaled_options(body, plan, asks, corner, opts, k) else {
             return Ok(true);
         };
-        match setback_hole(body, plan, asks, corner, &at) {
-            Ok(h) => Ok(spring_off_face(body, &h, stop)?.is_some()),
-            Err(_) => Ok(true),
-        }
+        let (Ok(h), Ok(Some(c))) = (
+            setback_hole(body, plan, asks, corner, &at),
+            curved_setbacks(body, plan, asks, corner, &at),
+        ) else {
+            return Ok(true);
+        };
+        Ok(springs_off(body, &h, &c, stop)?.is_some())
     };
     let tol = body.resolution().approx().mm();
     let clear = largest_clear_scale(least, longest, tol, off)?;
-    Ok(Some(FillError::Curved(CurvedFillWhy::SpringLeaves {
-        face,
-        clear,
+    Ok(Some(FillError::Curved(match at_base {
+        Off::Leaves(face) => CurvedFillWhy::SpringLeaves { face, clear },
+        Off::Holds(face) => CurvedFillWhy::PieceHolds { face, clear },
     })))
 }
 
