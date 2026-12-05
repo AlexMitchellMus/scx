@@ -26,7 +26,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 use scx_testkit::relations::{Map, moved};
@@ -101,6 +101,40 @@ fn straight_nurbs(body: &Brep, pick: impl Fn(EdgeId) -> bool) -> Brep {
         let ends = [g.start().point(), g.end().point()].map(|p| [p.x, p.y, p.z]);
         let knots = KnotVector::new(1, vec![12.9, 12.9, 38.7, 38.7]).unwrap();
         let line = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+        draft.edge_mut(g.id()).unwrap().shape = EdgeShape::Curve {
+            interval: line.domain(),
+            curve: Curve::Nurbs(Arc::new(line)),
+        };
+    }
+    for f in body.faces() {
+        draft
+            .write_pcurves_fitting(f.id(), &doc, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// `body` with the line edges at `V` that `pick` takes written as NURBS lines of degree 2 whose
+/// two control points nearest `V` are both on it: the curve stays on its line, but its first
+/// derivative is zero at `V`, so only its second gives the edge's direction there.
+fn cusped_nurbs(body: &Brep, pick: impl Fn(EdgeId) -> bool) -> Brep {
+    let doc = Document::default();
+    let mut draft = body.edit();
+    for g in body.edges().filter(|g| pick(g.id())) {
+        let [p, q] = [g.start().point(), g.end().point()];
+        let starts = (p - V).length() < 1e-9;
+        assert!(starts || (q - V).length() < 1e-9, "an edge at V");
+        let points = if starts { [p, p, q] } else { [p, q, q] };
+        let knots = KnotVector::new(2, vec![12.9, 12.9, 12.9, 38.7, 38.7, 38.7]).unwrap();
+        let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
+        let line = NurbsCurve::new(knots, points, None).unwrap();
+        let (at, side) = if starts {
+            (line.domain().min(), Approach::Above)
+        } else {
+            (line.domain().max(), Approach::Below)
+        };
+        let [_, d1] = line.derivs::<2>(at, side).unwrap();
+        assert!(d1.iter().all(|x| *x == 0.0), "{d1:?}");
         draft.edge_mut(g.id()).unwrap().shape = EdgeShape::Curve {
             interval: line.domain(),
             curve: Curve::Nurbs(Arc::new(line)),
@@ -308,6 +342,31 @@ fn straight_edges_written_as_nurbs_build_the_same() {
             let want = PLAIN - round_takes(1.0);
             built(b, &[ask(b, q, Kind::Round(1.0))], want, what);
         }
+    }
+}
+
+/// An edge whose first derivative is zero at the vertex still leaves it along its line, and the
+/// blend ends on the same wall: the degenerate-edge arm of the pin's `edge_leaves_in_face`, which
+/// reads the raw first derivative and answers that such an edge does not leave in the face,
+/// where scx reads its direction from the first derivative that is not zero
+/// (`scx_curve::Curve::tangent_dir`). Each of the vertex's three edges other than the blended
+/// one is written so alone. (The blended edge written so is refused by its trace, `Folds` at
+/// its zero-speed end: a trace matter, not the end's, reported for its own row.)
+#[test]
+fn an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same() {
+    let plain = body(0.25);
+    let at = plain.vertices().find(|v| (v.point() - V).length() < 1e-9);
+    let four: Vec<EdgeId> = at.unwrap().edges().map(scx_brep::Edge::id).collect();
+    assert_eq!(four.len(), 4);
+    let q = middle(0.25);
+    let blended = edge_at(&plain, q);
+    for &x in four.iter().filter(|&&x| x != blended) {
+        let b = cusped_nurbs(&plain, |g| g == x);
+        let what = format!("{x}");
+        let want = PLAIN - chamfer_takes(0.25, 1.0, Stops::X);
+        built(&b, &[ask(&b, q, Kind::Chamfer(1.0))], want, &what);
+        let want = PLAIN - round_takes(1.0);
+        built(&b, &[ask(&b, q, Kind::Round(1.0))], want, &what);
     }
 }
 

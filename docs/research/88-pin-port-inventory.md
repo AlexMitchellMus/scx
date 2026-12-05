@@ -36757,3 +36757,35 @@ None removed.
 sampled: none. retries: none (diff checked for retry shapes). slow-downs: not measured for this slice: replay and docs only, no kernel code changed.
 
 **Slice 1 cost, measured after its merge** (case-cost 2fa223568 vs 591ead2b6, 980 cases): total 4543.3 -> 4543.8 Ginstr, ratio 1.000; no built case over 1.2x. One flag: `blend_hollow a_round_past_an_inside_round_is_refused_as_breaking_through#r30` (refused both sides) 0.0222 -> 0.0228 G, 1.025x. Its built siblings r18 (1.012x) and r25 (1.011x) rise by the same ~0.0006 G, which looks like a per-process constant, not `split_lumps`; the cause was not traced. Work `split_lumps` adds to every `scx_local::delete`: one union-find pass over the faces' loop vertices per solid shell (it pays for a body that is one piece too). Slice 1's retries: none.
+
+## fillet-corner port slice FC11-1 as built (12-05): edge_leaves_in_face's arms, finish_nx1_end and the smooth End mapped
+
+Tests and ledger only; no library code changed.
+
+**edge_leaves_in_face.** The pin asks whether a side edge leaves the vertex in the other end face's tangent plane, and any failure answers "no": a zero first derivative of the edge (`is_perpendicular_to` refuses a vector under `EFF_ZERO`), a normal that cannot be read (a pole), or an edge that does not end at the vertex. In scx the test is `free_cap::end_plane`, and those arms cannot be reached:
+- it runs only where both end faces are planes (`free_cap::walls`), whose normal is everywhere defined;
+- its side edges have already passed `corner::into_face`, which proves each a line (`flat::line_of`), so a direction always exists;
+- at a curved end face scx asks no direction: it cuts by both end faces (FC10-2).
+
+So both arms are not needed, and the row is `ported`. One place where scx differs on purpose: a straight side edge written as a degree-2 NURBS whose two control points nearest the vertex coincide has a zero first derivative there. The pin reads that as "does not leave in the face"; scx's `Curve::tangent_dir` takes the first derivative that is not zero, which is the line's direction. The pin was not probed on this body (code reading only).
+
+**Test.** `cap_on_end_face::an_edge_with_no_first_derivative_at_the_vertex_ends_the_blend_the_same`: each of the three edges at the vertex other than the blended one, written so alone, gives the same chamfer and round as the plain body, to the closed forms (1e-9), Solid and contract-clean. Finding: written so, the blended edge itself is refused by its trace (`Plan(Trace{Folds})` at the zero-speed end, t = 12.9); this is a trace matter, sent to the coordinator for its own row, and not tested here.
+
+**finish_nx1_end: replaced.** Arm by arm:
+- the extension distance: `runout::continued` (exact surfaces continue as themselves);
+- the roll-over seam end (#10876): `rollover::ledge::ledges`;
+- the multi-neighbour end face:
+  - a seam side (#2843): `runout::end_shape` / `runout::beyond`;
+  - one cliff and one side bending with the round: `free_cap::end_plane` (PF963);
+  - two cliffs, a curved face holding the other side edge: `free_cap::holding_end_face` (FC10-1);
+  - two cliffs, neither holding: the cut by both end faces (FC10-2, docs/12 `leaning-two-end-face-round-invalid`);
+  - a pick on the blend's own face, and `rail_ends_on_end_face`: `free_cap::end_plane`;
+  - the cove ends (PT15b): `geom::round_cuts` / `corner::end_chain` (PT15c), built to truth;
+- the cusp side edge (#13156, #14134): not needed (row 112);
+- turned-back arcs: `turned_back` and `Insert::cap_rolled_back`;
+- the cap's vertex on the original vertex and its side edges: `corner::cap` and `Insert`;
+- `Nx1GapCheck`: `free_cap::proved`.
+
+**make_end_at_smooth_vertex: stays partial, note corrected.** The pin's function has no multi-neighbour arm; the "PT15b" words in its note came from finish_nx1_end. Its parts: P is `end_cap_surface` (`corner::smooth_cap`, `held`), the rails' ends on P are `cap_by`'s `station_on`, the rib and `push_end_cap_loop` are `Insert::add_crest`, and `calc_end_cap_edges` is `corner::spoke_curve` (line; cylinder arc and slant ellipse, PF973; sphere, PF974; any other support, `section_spoke`). Left: `cap_by` asks for one edge of each support at the vertex besides the round's (`Next::One`). A support that passes through the vertex twice gives no cap, where the pin cuts the side faces by P whatever their edges.
+
+retries: none (no library code). slow-downs: not measured: test/ledger only, no corpus code changed. sampled: none. solidcore bugs: none recorded (the cusped side edge is a code-reading difference, the pin not probed).
