@@ -231,15 +231,17 @@ fn about(f: &Findings) -> BTreeSet<(FaceId, FaceId)> {
     let mut out = BTreeSet::new();
     for x in &f.list {
         match x {
-            Finding::FacesCross { a, b, .. } => out.insert(pair(*a, *b)),
-            o => panic!("not a crossing: {o:?}"),
+            Finding::FacesCross { a, b, .. } | Finding::ShellsTouch { a, b, .. } => {
+                out.insert(pair(*a, *b))
+            }
+            o => panic!("not a crossing or a touch: {o:?}"),
         };
     }
     for x in &f.undecided {
         match x {
-            Undecided::FacesCross { a, b, .. } | Undecided::SsiRefused { a, b, .. } => {
-                out.insert(pair(*a, *b))
-            }
+            Undecided::FacesCross { a, b, .. }
+            | Undecided::ShellsTouch { a, b, .. }
+            | Undecided::SsiRefused { a, b, .. } => out.insert(pair(*a, *b)),
             o => panic!("not about a pair: {o:?}"),
         };
     }
@@ -350,18 +352,15 @@ fn a_void_poking_through_its_wall_is_found_on_nurbs_twins() {
         assert!(about(&f).is_subset(&want), "{:?} {:?}", f.list, f.undecided);
         assert!(!f.is_clean());
 
-        // acc / 10: within the allowance. No crossing; the intersector stalls at the side
-        // faces' corner on the wall (research 74, CF4 Open), so those pairs may be refused.
+        // acc / 10: within the allowance. No crossing; the void touches its wall at the near
+        // faces (PF1120), and the intersector stalls at the side faces' corner on the wall
+        // (research 74, CF4 Open), so those pairs may be refused instead.
         let (b, wall, near) = poking(ACC / 10.0);
         let want: BTreeSet<_> = near.iter().map(|&(n, _)| pair(wall, n)).collect();
         let f = found(&twin(&b, raise), Scope::Full);
-        assert!(f.list.is_empty(), "{:?}", f.list);
-        for x in &f.undecided {
-            assert!(
-                matches!(x, Undecided::SsiRefused { a, b, .. } if want.contains(&pair(*a, *b))),
-                "{x:?}"
-            );
-        }
+        assert!(crosses(&f).is_empty(), "{:?}", f.list);
+        assert!(about(&f).is_subset(&want), "{:?} {:?}", f.list, f.undecided);
+        assert!(!f.is_clean());
     }
 }
 

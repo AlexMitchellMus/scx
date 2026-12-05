@@ -30902,5 +30902,37 @@ No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see
 - **Tests.** Ported the pin's `loops_touching_at_a_shared_vertex_bound_the_face` and `a_slit_in_a_trimmed_face_has_the_face_on_both_sides` as unit tests in curved.rs on gathered points. The pin's `closed_boundary` check is a test helper there. The touching case refuses `Duplicate` before the weld and follows both holes after it (area 14). The slit covers the square (area 32). New: `a_seams_two_uses_stay_apart`. The pin's slit test goes through `cut_grid`; scx's goes through the CDT. No through-a-body curved case (test-gaps line added): no scx fixture makes a curved face whose loops touch, and `Region` refuses touching holes for a planar one.
 - **Cost** (instructions:u, scx-tess test programs, best of 3, one pinned core, main 20ed08492 -> this branch): curved +0.005%, mend +0.14%, plan +0.15%, poles +0.06%, shape +0.09%, truth +0.03%.
 - **Ledger.** `closed_boundary` ported; `collar::segments` and `motorcycle::traces` replaced.
+## PF1120 as built (12-05): shells that touch, a finding of the full check (blend-removal slice 16)
+
+**Scope.** `scx_check::check` under `Scope::Full` called a body clean when a void touched its solid's skin at one point or along a curve inside a face (PF1113's turned-pole cavity on the new plate top). `cross.rs` kept only transversal curves, and a pair whose crossing scored within the allowance was clean. The pin has no counterpart: its `AssertValid` asks no face pair, and its delete refuses the case before a body exists (PF1113). This is scx's own check, so there is no pin route to follow.
+
+**Built.**
+- `Finding::ShellsTouch { a, b, witness, allowed }` and `Undecided::ShellsTouch { a, b, allowed, why }` (sort key 21).
+- `cross::pair`, from `check` only (`run(.., touch: true)`; `faces_cross` and `faces_cross_pairs`, which the offset gate and the blend room check call, pass `false` and are unchanged): a pair with no shell in common (neither side of one face is a shell of the other) and no shared edge, which the crossing finds clean, is asked again. The items are every crossing item, plus the contact curves (closed-form tangent curves, and traced branches bound only to the surfaces) and the isolated points (closed-form points, traced touches). They are scored by `t(p) = min(sd_a, sd_b, |p - v| - r_v)` over the vertices `v` both faces use, with `r_v` the vertex's reach (at least the zone) plus twice the allowance. A lower bound past `-allowed` is the finding; an upper bound within it is clean; a bracket that holds it is undecided. The search is the crossing's own, with every score lifted by `2 allowed` (`Pair::offset`), so its threshold is still the allowance. The edge-distance bound and the uv short-cut cannot bound a score below zero, so they are not asked.
+- A touch on a vertex both faces use (a point loop's vertex, BO25; a vertex of two regions) is held by the vertex and passes.
+- `Pair::sd`: a face with no boundary edge (every edge a seam or collapsed) is its whole surface, so a foot on its seam counts as deep as any other (it was `(-inf, inf)`). PF1113's touch lies on the cavity's seam.
+
+**Not covered (left as they were).** A pair of faces of one shell (a skin touching itself inside its faces); `Scope::Import`/`Stitched`, which ask no face pair at all (no crossing either); points inside the narrow rim strips the general intersector is not asked about; two shells within the allowance whose surfaces do not intersect (parallel planes 0.5 allowance apart give no item).
+
+**Check results that change.** No corpus case: the difftest corpora and every library caller run `Scope::Import`, which this does not touch. Tests:
+- `faces_cross::a_void_poking_through_its_wall_is_found_past_its_reach_only`: poking by `acc / 10` was clean and is now four `ShellsTouch` (the void meets its wall within coincidence); at `acc`, a near pair may be a touch as well as a crossing.
+- `faces_cross_nurbs::a_void_poking_through_its_wall_is_found_on_nurbs_twins`: the same on the NURBS twins (`acc / 10` is no longer clean; touches or SsiRefused on the near pairs).
+- No other scx-check test, nor the boolean point contacts (11 bodies, all held by point-loop vertices), changes.
+
+**Tests (new).** scx-check `shells_touch`: a void corner on the top face (on it, and 1e-7 below) gives three touches at (1.5, 1.5, 3), Import and Stitched stay clean; a void edge on it gives four touches along y = 1.5; 3e-5 and 0.1 below are clean and 1e-4 through gives crossings only; the unmoved cavity is clean. scx-local `delete::a_cavity_touching_the_bevel_s_closure_is_a_finding_of_the_full_check`: PF1113's body made directly (the bevel deleted with the cavity below, the cavity then raised to touch z = 0 at (3.4, 0, 0) on its seam) gives one touch (top, cavity), and 0.01 below it is clean. scx-boolean `contacts::point_contacts_held_by_a_vertex_are_not_shells_touching` covers the 11 point contacts.
+
+**Cost** (Full check alone, instructions:u, 50 checks a process, best of 3, built minus build-only, one pinned core, base ea289edc):
+
+| body | base | branch | work units |
+|---|---|---|---|
+| testkit cavity (1, 3), void apart | 3.478 G | 3.485 G | 9620 = 9620 |
+| checker (0, 2) | 0.919 G | 0.875 G | 2244 = 2244 |
+| stack (0, 2) | 0.482 G | 0.480 G | 1150 = 1150 |
+| touching (0, 2) | 0.919 G | 0.918 G | 2244 = 2244 |
+| void corner 0.01 below the top | 0.315 G | 0.297 G | 819 = 819 |
+| void corner on the top (3 touches) | 0.318 G | 0.360 G (+13%) | 824 -> 923 |
+| void edge on the top (4 touches) | 1.010 G | 1.079 G (+7%) | 1050 -> 1142 |
+
+Run-to-run noise on these small bodies is about 4% (the base cavity read 3.35 G in one run and 3.48 G in another). Where no pair reaches the touch search, the work is identical and the instructions are within noise. Only bodies whose shells' faces meet pay for the search. `Scope::Import` is not touched.
 
 Sampled: none. Solidcore bugs: none.
