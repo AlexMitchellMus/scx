@@ -502,3 +502,37 @@ fn curved_neighbours_out_of_their_terms_are_refused() {
     );
     assert_eq!(e.name(), "patch_curved_neighbour");
 }
+
+/// A side beside a cone that runs to its apex, where the cone has no normal, is refused before
+/// any patch is made; the same triangle stopped short of the apex is built G1.
+#[test]
+fn a_side_at_a_cones_apex_is_refused() {
+    let o = p(-1.0, 0.5, 2.0);
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    let (r0, h, k) = (3.0, 4.0, -0.75);
+    let cone = Neighbour::Cone {
+        origin: o,
+        axis: z,
+        radius: r0,
+        slope: k,
+    };
+    // the apex, where `r0 + k h` is zero
+    let apex = o + z * h;
+    let sides = vec![
+        quarter(o, z, x, r0),
+        line(o + y * r0, apex),
+        line(apex, o + x * r0),
+    ];
+    let e = tangent(&sides, &[cone; 3]).err().unwrap();
+    assert_eq!(e, PatchError::Unsupported(PatchUnsupported::ConeApex(1)));
+    assert_eq!(e.name(), "patch_cone_apex");
+    // stopped at half the height, a quarter of the cone is built
+    let (top, r1) = (o + z * (0.5 * h), r0 + k * 0.5 * h);
+    let sides = vec![
+        quarter(o, z, x, r0),
+        line(o + y * r0, top + y * r1),
+        quarter(top, z * -1.0, y, r1),
+        line(top + x * r1, o + x * r0),
+    ];
+    proved_g1(&sides, &[cone; 4], "short of the apex");
+}
