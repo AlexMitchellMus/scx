@@ -33278,3 +33278,15 @@ The pin's `round_jets`, ported in full.
   - ported: extrusion, extruded -> `geom::swept::{extrude, exact}`; whole -> `generator` (with `Curve::reversed`); bounded -> `build::face` reach box and `Assembly::edge_box`;
   - partial: revolution_of, revolved (face waits at `gap_procedural`, slice 2); parabola_spline, hyperbola_spline (still wait).
 - Sampled: none added. Solidcore bugs: none.
+### blend-cliff port slice 4 as built (12-05): a round on two cylinder walls continued (PT17)
+
+**What the pin does.** In a cliff overflow, `continued_surface` continues any cylinder, cone, sphere or torus support as itself, so a round whose two faces are both cylinders along a straight edge runs on both continued and is cut at its creases.
+
+**What scx does now.** Blend-feet's `crease::Wall` (FB33) took one wall with a plane. `Round` now carries `walls: [Option<Wall>; 2]`, one per support, and the classify guard that refused a second wall is gone.
+- `two_walls`: the ball's centre is `R -+ r` from each wall's axis (`R - r` where the other face runs into that circle from the edge, as `walled` reads it for a plane). It is the meet of the two offset circles inside the edge's wedge, nearest the edge. Each foot is on the line from its axis through the centre.
+- The region (`region`) draws both sides as arcs, and the slab's padding takes the larger wall's sagitta.
+- `wall_width` (chord width) and the joint refusals (`mitre` and the other two, via `Round::walled`) read either wall.
+
+**Tests** (`scx-blend` `tests/cylinder_cliff.rs`). `a_round_between_two_cylinder_walls_runs_on_both_continued`: the bar's section is `[0, 15] x [0, 4]`, cut on the left by the circle of radius 10 about `(10, 4)` and on top by the circle of radius 100 about `(0, -96)`, both through the edge at `(0, 4)`. At r = 3 and r = 3.5 the left foot lies below the bottom. The volume matches the closed form (Green's theorem over the walls' arcs, the ball's and the bottom) within 1e-9. Before this slice, classify refused the second wall (`RollWhy::NotPlane`).
+
+**Ledger.** `continued_surface` stays partial. Its note drops "two walls"; cone, sphere and torus supports remain.
