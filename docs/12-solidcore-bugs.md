@@ -60,6 +60,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`plane-cone-touch-off-the-cone`](#plane-cone-touch-off-the-cone): a plane section near a cone's apex reports a touch point that is not on the cone.
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
+- [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -164,6 +165,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tee-union-volume-high`](#tee-union-volume-high): the union of two crossing cylinders of radius 2 and 1.5 is 3.3e-5 too big in volume.
 - [`bands-meet-between-stations`](#bands-meet-between-stations): the size named for rounds whose bands meet may be too large to build.
 - [`signed-pivot-mirror-pairs`](#signed-pivot-mirror-pairs): the least angle to turn one curve about a pivot until it touches another may be taken at a pair that does not touch.
+- [`signed-angle-candidates-only`](#signed-angle-candidates-only): the least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.
 
 ## Wrong solids
 
@@ -617,6 +619,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: `find_boundary_start_points_under` (`surface_intersector/p3.rs`) solves the second face's max-u side against the first face and gets the whole side as one range, with deviations 1.692e-10 and 8.769e-14 at its ends. Each is clamped to at least `EFF_ZERO` (1e-12), so the ratio is 169. That is over the rule's 100 ("deviation changes too much"), and the side is skipped. Only the touch at (14.98, 13.25) is left, and the trace of a crossing curve runs along the edge within about 1e-4 from 38.84 to 35.51, where it ends at the boundary.
 - scx: the edge is a `Tangent` stretch, with each pcurve's distance computed. Crossing curves that run into it end at a node there, and the stretch is split. Both end deviations are at rounding, and the rule reads them as even. The pair as a whole is still refused (row PF1053): the crossing curve's span at (38.845, 10.035), where the normals are 0.025° apart, does not certify.
 - Evidence: research 88, "PF1053 step 2 as built"; the pin's solve of that side, run directly from a dump of the two faces.
+- Seen: current pin.
+
+### `flat-contact-misread`
+
+**A NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.**
+
+- Input: the plane z = 0 as a bilinear patch over [-0.5, 1.5] x [-0.5, 1.5], against (1) the biquartic Bezier patch z = (x - 1/2)^4 + (y - 1/2)^4 over the unit square, and (2) the quartic-by-linear strip z = (x - 1/2)^4, 0 <= y <= 1. Each net's control heights are +-1/16 (the Bernstein coefficients of (x - 1/2)^4).
+- Truth: closed form. (1) touches the plane at (1/2, 1/2, 0) alone; (2) along the segment x = 1/2, z = 0, 0 <= y <= 1. At both the relative curvature form is zero, so neither surface's curvatures tell a touch from a curve of contact.
+- solidcore: `global_surface_intersect_with_partial` at tolerance 5e-6, in either order: (1) no curve and no point; (2) two `Touching` points, at (0.49998, 0, 0) and (0.49998, 1, 0), the line's ends on the strip's sides. Where the pin's trace meets such a point, `adv_compute_singularity_point` (`intersect/adv_surface_intersector.rs`) calls it a tangent point or a coincidence, a curve of one point, whatever the contact beyond it.
+- scx: both refused, `ssi_singular` (`DegenerateForm`) at a point of the contact, in either order (`crates/scx-ssi/tests/survey.rs`, `a_contact_of_order_four_along_a_line_is_a_flat_valley_refused_as_singular` and `an_isolated_contact_of_order_four_is_a_flat_valley_refused_as_singular`).
+- Evidence: research 88, "ssi port slice 5 as built"; the pin run directly on the two pairs.
 - Seen: current pin.
 
 ### `antiparallel-planes-called-coincident`
@@ -1289,6 +1302,10 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 ### `signed-pivot-mirror-pairs`
 
 **The least angle to turn one curve about a pivot until it touches another may be taken at a pair that does not touch.** `FindCcNormalEnfo::evaluate_equations` (`curve/curve/p5.rs`) solves `SignedPivotMinimize` with two equations: the points equally far from the axis, and `r_f cos α_f − sign · r_g cos α_g = 0`, `α` each tangent's angle to its radius and `sign` chosen from the tangents' sides, so the second holds wherever `|cos α_f| = |cos α_g|`. Turning one curve onto the other keeps the angle between tangent and radius, so a touching pair (a stationary pair of the angle turned, on the pairs equally far from the axis) needs `α_f = α_g` modulo a half turn; the pin's equation also holds at mirrored angles, `α_f = −α_g`, where the curves cross when turned together. Two segments mirrored in `y = x` about a pivot at the origin (one from (1, 0) at 30° to its radius, the other from (0, 1) at −30°): the pin's equations hold all along the pairs equally far from the axis, where the angle turned, 90° − 2φ, is stationary nowhere (closed form). scx solves `σ_f κ_g − σ_g κ_f = 0` (`σ`, `κ` the sine and cosine parts of the tangent against the radius), which has no answer there (`crates/scx-curve/tests/pair_zeros_truth.rs`, `mirrored_tangents_are_not_turned_onto_each_other`). Needed: a run of the pin's `global_curve_solve` with `SignedPivotMinimize` on that pair, to see whether its minimum takes such a pair. Evidence: by reading, and research 88, "curve port slice 16 as built". Current pin.
+
+### `signed-angle-candidates-only`
+
+**The least bearing from one curve to another is taken over the tangencies and break ends only, so it is too large where the curves cross in view.** `solve_min_signed_angle` (`curve/curve/p9.rs`, `global_curve_solve` with `SignedAngleMinimize`) takes the least signed angle from a direction to the line from a point of one curve to a point of the other, seen along a view, over two kinds of candidate: the projected tangencies, and at each break of either curve the least directed angle to the other. Those are the stationary pairs and the edges of the pairs, so the least is among them only where the angle is smooth over all the pairs. Where the curves cross in view the line from one to the other near the crossing takes every direction, and where it passes `±π` the angle jumps; there the least is near `−π` and the pin gives a larger stationary value. Two segments crossing in view (the x axis from 0 to 4, and a segment over x = 1 from y = −1 to 1): past the crossing the line back to the other runs just under −x, so the least is within the tolerance of −π (closed form); scx finds it (`crates/scx-curve/tests/pair_least_truth.rs`, `a_crossing_in_view_turns_the_bearing_almost_half_round`), and the pin's candidates are only the break ends and the tangencies, none near −π. No caller passes `SignedAngleMinimize`. Needed: a run of the pin on that pair. Evidence: by reading, and research 88, "curve port slice 18 as built". Current pin.
 
 ## Fixed in solidcore
 

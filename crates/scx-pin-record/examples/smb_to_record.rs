@@ -8,6 +8,9 @@
 //! Each output is gzip of `{"b0": <record>, "faces": [..]}`: `faces[i]` is the record face of the
 //! pin's `i`th face (`topology::brep::p1::faces` order, which the pin's tests index by).
 
+// A one-off converter run by hand at the pin: a missing input or a failed read ends it.
+#![allow(clippy::expect_used)]
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 

@@ -35,6 +35,13 @@ use crate::error::{CurveError, Degenerate, Part};
 /// `tan(pi/8) = sqrt(2) - 1`, correctly rounded.
 const TAN_PI_8: f64 = 0.414_213_562_373_095_05;
 
+/// How many ulps (of the larger of an end's magnitude and the turn) a range may run past a
+/// whole turn, or past a break, and still be the turn or end on the break: a face's uv range
+/// converted from angles runs a few ulps past at each end (row PF1062: 8.5 past a cylinder's
+/// turn). As the general intersector's rim reading (`RIM_ULPS` in scx-ssi's zeros), which
+/// takes an extent this near a period for the whole turn.
+const TURN_ULPS: f64 = 64.0;
+
 /// The cosine and sine of each arc's middle angle, for the four arcs of a turn from angle 0.
 const TURN_MIDS: [(f64, f64); 4] = [
     (FRAC_1_SQRT_2, FRAC_1_SQRT_2),
@@ -601,8 +608,7 @@ impl Arcs {
     /// `[0, 1]`.
     pub fn fits(self, lo: f64, hi: f64) -> bool {
         if self.is_turn() {
-            let slack = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + self.length());
-            hi - lo <= self.length() + slack
+            hi - lo <= self.length() + self.slack(lo, hi)
         } else {
             0.0 <= lo && hi <= self.length()
         }
@@ -623,6 +629,11 @@ impl Arcs {
             2 => (-1.0, 0.0),
             _ => (0.0, -1.0),
         }
+    }
+
+    /// The rounding a range's ends may carry past a turn or a break ([`TURN_ULPS`]).
+    fn slack(self, lo: f64, hi: f64) -> f64 {
+        TURN_ULPS * f64::EPSILON * lo.abs().max(hi.abs()).max(self.length())
     }
 
     /// The arcs over `[lo, hi]` as a clamped rational quadratic (`to_nurbs`, 63 §4.8):
@@ -653,7 +664,7 @@ impl Arcs {
             Sweep::Mobius => f64::INFINITY,
             Sweep::Turn | Sweep::Half => self.start_of(k),
         };
-        let slack = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + self.length());
+        let slack = self.slack(lo, hi);
         let mut first = self.piece(lo, Approach::Above).k;
         let mut last = self.piece(hi, Approach::Below).k.max(first);
         if last > first && hi - edge(last) <= slack {
@@ -942,6 +953,21 @@ impl Arcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row PF1062: a face's range on a turn that runs a few ulps past it at each end (a
+    /// cylinder r 2.4's, 2.8e-14 past its period) is the turn: it fits, in four spans, with
+    /// no sliver at either end.
+    #[test]
+    fn a_turn_run_past_by_its_ends_rounding_is_the_turn_in_four_spans() {
+        let a = Arcs::turn(2.0 * core::f64::consts::PI * 2.4);
+        let (lo, hi) = (-5.329070518200753e-15, 15.07964473723103);
+        assert!(hi - lo > a.length());
+        assert!(a.fits(lo, hi));
+        let (knots, ctrl) = a.bezier(lo, hi);
+        assert_eq!(ctrl.len(), 9, "{knots:?}");
+        // Past it by more than rounding, it does not fit.
+        assert!(!a.fits(lo, hi + 1e-9));
+    }
 
     /// The point a home arc's formula has past its end is the direction's own at the
     /// parameter [`HomeArc`] says, both ways and at both ends.

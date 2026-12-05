@@ -670,7 +670,17 @@ fn onto_ends(
         Err(_) => return Ok(Vec::new()),
     };
     let mut more = Vec::new();
+    // the rails that leave their faces exactly at an End's plane (the pin's
+    // #2406 bottom End): the cap cuts them where they reach their seam, nothing rolls on
+    let mut capped = Vec::new();
     for l in ls {
+        if l.smooth()
+            && smooth.get(l.end()) == Some(&true)
+            && let Some(&v) = vertices.get(l.end())
+            && at_cap(body, run, v, &l)
+        {
+            capped.push((l.end(), l.rail()));
+        }
         let fresh = l.smooth()
             && skip.get(l.end()) == Some(&false)
             && !read
@@ -690,6 +700,7 @@ fn onto_ends(
         read.iter()
             .chain(&more)
             .any(|l| l.end() == end && l.rail() == rail)
+            || capped.contains(&(end, rail))
     };
     let left = |end: usize, rail: usize| {
         run.ends()
@@ -794,14 +805,28 @@ fn before_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
     }) {
         return false;
     }
-    let (Some(vertex), Some(into)) = (body.vertex(v), crate::runout::leaving(body, run.edge(), v))
-    else {
-        return false;
-    };
-    // the edge leaving `v` points back along the run: a crossing ahead along it, past the
-    // approximation tolerance, is short of the plane
-    let ahead = (l.point() - vertex.point()).dot(into);
-    ahead > body.resolution().approx().mm()
+    ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead > body.resolution().approx().mm())
+}
+
+/// Whether the smooth crossing `l` of a rail of `run` lies on the End's plane at the smooth
+/// vertex `v`, within the approximation tolerance: the rail reaches the seam,
+/// an edge at `v`, just where the cap cuts the round (the pin's #2406 plate, whose middle
+/// edge's bottom End is the plane of the front round's seam with the front face). The cap
+/// ends the rail there; it does not roll on.
+fn at_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> bool {
+    let at_v = |x: EdgeId| body.edge(x).is_some_and(|g| g.ends().contains(&v));
+    at_v(l.edge())
+        && ahead_of_cap(body, run, v, l)
+            .is_some_and(|ahead| ahead.abs() <= body.resolution().approx().mm())
+}
+
+/// How far the crossing `l` of a rail of `run` lies ahead of the End's plane at `v`, square
+/// to the edge there, back along the run; `None` without the vertex or the edge's tangent.
+fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<f64> {
+    let vertex = body.vertex(v)?;
+    // the edge leaving `v` points back along the run
+    let into = crate::runout::leaving(body, run.edge(), v)?;
+    Some((l.point() - vertex.point()).dot(into))
 }
 
 /// Whether the chain of `e` ends at `v` as an End at a smooth vertex, as the corner reads it

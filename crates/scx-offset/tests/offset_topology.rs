@@ -201,3 +201,61 @@ fn an_l_offset_inward_past_its_short_arm_keeps_the_long_one() {
         Err(OffsetError::NoSolid)
     ));
 }
+
+/// A block 40 x 30 x 10 less a pocket 4 x 10 x 5 deep from its top, `wall` from its side
+/// `x = 40`, and the block's top: a Boolean's body, whose pocket faces have their material on
+/// their surfaces' normal side.
+fn pocketed(wall: f64) -> (Brep, FaceId) {
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let frame = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&frame, s.map(mm), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    let right = 40.0 - wall;
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(
+            &block([0.0; 3], [40.0, 30.0, 10.0]),
+            &block([right - 4.0, 10.0, 5.0], [4.0, 10.0, 10.0]),
+            scx_boolean::BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), scx_surface::Surface::Plane(p)
+                if (p.frame().origin().z - 10.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5)
+        })
+        .unwrap()
+        .id();
+    (b, top)
+}
+
+/// The pocketed block's faces but its top moved in by 1.5: the pocket grows to 7 x 13, its
+/// side meeting the block's side moved in (a wall of 3, twice the distance) or passing it (a
+/// wall of 2). The winding route reads each turned pocket face round its outward normal;
+/// before, its polygons ran the wrong way round and the raw offset did not close
+/// (`TopologyChanges`). The volume is the moved block's less the grown pocket's within it.
+#[test]
+fn a_pocket_grown_to_and_past_the_moved_side_of_a_boolean_body() {
+    for (wall, grown) in [(3.0, 7.0), (2.0, 6.0)] {
+        let (b, top) = pocketed(wall);
+        let asks: Vec<(FaceId, f64)> = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| f != top)
+            .map(|f| (f, -1.5))
+            .collect();
+        offset(&b, &asks, 37.0 * 27.0 * 8.5 - grown * 13.0 * 6.5);
+        let shell =
+            with_cx(|cx| scx_offset::shell(&b, &[top], mm(-1.5), Join::Extend, cx)).unwrap();
+        close(
+            vol(&shell.body),
+            11800.0 - (37.0 * 27.0 * 8.5 - grown * 13.0 * 6.5),
+        );
+        assert_eq!(class(&shell.body), Class::Solid);
+    }
+}

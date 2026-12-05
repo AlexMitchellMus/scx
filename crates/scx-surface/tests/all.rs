@@ -41,6 +41,7 @@ mod project;
 mod recognize;
 mod ruled_strip;
 mod seam_moved_extrusion;
+mod skinned;
 mod src_b_truth;
 mod surface_shape;
 mod sweep_along;

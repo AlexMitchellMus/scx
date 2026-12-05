@@ -10,6 +10,7 @@ mod ec3_matrix;
 mod offset_apex;
 mod offset_blends;
 mod offset_closes;
+mod offset_consumed;
 mod offset_executive;
 mod offset_extinct;
 mod offset_faces;

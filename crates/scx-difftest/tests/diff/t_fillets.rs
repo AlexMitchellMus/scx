@@ -802,6 +802,7 @@ fn landed(e: &InsertError) -> Land {
         InsertError::Geom {
             cause:
                 scx_blend::GeomError::PastSideEdge { fits, .. }
+                | scx_blend::GeomError::OverflowsSideEdge { fits, .. }
                 | scx_blend::GeomError::PassesOverEndFace { fits, .. },
             ..
         } => format!(" fits {fits:.7}"),

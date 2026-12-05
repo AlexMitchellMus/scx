@@ -212,8 +212,12 @@ fn round_trip(bodies: &[(&str, &Brep)], want: &Want) -> Out {
             Surface::Torus(t) => t.pole().is_some(),
             _ => false,
         });
+        // An edge of four uses is written as one edge for each wedge of material, so the
+        // wedges meet at the line's end vertices alone: the pin's record has the same shape.
+        let touching = src.edges().any(|e| e.fins().len() > 2);
         let pinch_only = |f: &scx_check::Finding| {
-            pinch && matches!(f, scx_check::Finding::VertexNotManifold { pieces: 2, .. })
+            (pinch || touching)
+                && matches!(f, scx_check::Finding::VertexNotManifold { pieces: 2, .. })
         };
         if !built.findings.list.iter().all(pinch_only) || !built.findings.undecided.is_empty() {
             return Out::Differs("findings".to_owned());

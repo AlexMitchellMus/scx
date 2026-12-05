@@ -19,6 +19,7 @@
 //! | `IsClosed(uv_domain, param, opt_tol, want_continuity)` | [`closure`] over the surface's whole domain (a caller wanting part of it restricts the surface first) for one direction, the seam's join always read |
 //! | `IsPeriodic(uv_domain, param)` | [`periodic`] |
 //! | `CalculateContinuities(param)`: the iso curves made and classified at their knots | [`knot_joins`]: the one-sided jets of the surface across each knot read directly, no curve made |
+//! | `FindKnotsByMaxContinuity(max, at_continuity)` | [`KnotJoins::knots_up_to`] on each direction's [`knot_joins`] |
 //!
 //! Decisions where the pin's answer is not the true one (each in its function's doc): the
 //! short-iso-line filter of [`closure`] runs whether or not the seam's join is read (the pin
@@ -115,6 +116,13 @@ impl Join {
         geometric: Order::Two,
         parametric: Order::Two,
     };
+
+    /// The join's place on the pin's ladder of `SmContinuityType` codes: by parametric order,
+    /// then geometric (`C0 < G1 < G1G2 < C1 < C1G2 < C2`).
+    #[must_use]
+    pub const fn rank(self) -> (Order, Order) {
+        (self.parametric, self.geometric)
+    }
 
     /// The lesser of two joins, order by order.
     #[must_use]
@@ -1071,6 +1079,26 @@ pub struct KnotJoins {
     pub min: Option<Join>,
     /// [`BASIS`].
     pub basis: Basis,
+}
+
+impl KnotJoins {
+    /// The knots whose join is at most `max` on the pin's ladder ([`Join::rank`]), a knot no
+    /// iso line was read across counting as below all; with `exactly`, those whose join is
+    /// `max` (the pin's `find_knots_by_max_continuity` in one direction, `at_continuity`).
+    #[must_use]
+    pub fn knots_up_to(&self, max: Join, exactly: bool) -> Vec<f64> {
+        self.at
+            .iter()
+            .filter(|&&(_, j)| {
+                if exactly {
+                    j == Some(max)
+                } else {
+                    j.is_none_or(|j| j.rank() <= max.rank())
+                }
+            })
+            .map(|&(t, _)| t)
+            .collect()
+    }
 }
 
 /// The values of `axis`'s other direction the iso lines are read at: its breakpoints, the
