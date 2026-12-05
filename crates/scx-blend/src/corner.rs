@@ -541,10 +541,10 @@ pub fn classify(
                     CornerRoute::Built(event)
                 }
                 // no end face cuts it, but a plane cap through the vertex closes it (pin
-                // `blend_corner::end`, row PT6): the smooth vertex's cap (row BL10)
-                [e] if ball_round(plan, asks, *e) && runout_cap(body, plan, v, *e).is_some() => {
-                    CornerRoute::Built(event)
-                }
+                // `blend_corner::end`, row PT6): the smooth vertex's cap (row BL10), for a
+                // chamfer as for a round, the pin ending both with the same code (#17605,
+                // row PF1169)
+                [e] if runout_cap(body, plan, v, *e).is_some() => CornerRoute::Built(event),
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
