@@ -1448,6 +1448,10 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **Removing the 2 mm flat beside an r = 8 round on a 10 mm box is refused, though the round's cylinder runs on and closes the gap.** The body is `box_with_large_fillet`. Its top strip (pin face 1) is refused `TangentNeighbours` ("faces along the loop meet only tangentially"). Its side strip (pin face 3) is refused `NotEnclosed` (extended by 20). In both, the round's cylinder, centred 8 in from the two strips' planes, run on past the tangent line meets the far plane (x = 0, or z = 0) 9.746 from the axis line's foot. The healed body has volume 10 (20 + F(8) - F(-2)) = 860.9721731439804, with F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2. scx builds both at that volume (`t_defeature_replay`, `match-truth`). Evidence: research 88, "blend-misc10 port slice 1 as built". Current pin.
 
+### `draft-out-floating-boss-touches`
+
+**A cylinder's side drafted out under a floating boss leaves two pieces that touch over a face, which is no solid.** The part is a cylinder r 20 x 60 with its top edge rounded r 2, and a boss r 2.4 x 4.8 standing on the top's plane at rho 21 or 22.3. The boss already floats in the input: the round lies 0.09 under its foot at rho 18.6. Drafting the side out 3 degrees makes the top's radius 23.14, and the drafted top's flat runs to rho 21.04, under the boss's foot. solidcore returns the drafted cylinder and the boss as two pieces sharing that face (87822.857883312, 7 faces). The truth is one piece, with the boss fused onto the top (same volume). Leaning in, the flat ends at rho 14.96 and two separate pieces is the truth; both kernels build that. scx refuses the out case (`DraftRefusal::BreaksThrough`). Building the fused body is PF1254 (post-parity). Evidence: `crates/scx-offset/tests/draft_standing.rs` (`a_boss_over_the_side_itself_stays_while_the_side_drafts_in`); research 88, "offset-finish6 slice 2 as built"; row PF737. Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.

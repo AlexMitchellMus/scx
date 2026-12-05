@@ -115,6 +115,7 @@ mod flat;
 mod held;
 mod lens;
 mod mouths;
+mod prism;
 mod rebuild;
 #[cfg(test)]
 mod tests;
@@ -135,6 +136,10 @@ pub enum NoClosure {
     /// The cycle is one circle round a cylinder neighbour's axis (the wall of a deleted
     /// cap): the cylinder runs on without end past it, so nothing closes the gap.
     Unbounded,
+    /// Every neighbour holds the lines along one direction, and the gap's cycle winds round
+    /// it. However far they run on, the neighbours never enclose the gap ([`prism`], PF1245,
+    /// the pin's `open_piece_limit` `NotEnclosed`).
+    NotEnclosed,
 }
 
 /// Why a deletion is refused: the input asks for a gap that cannot be closed.
@@ -1799,8 +1804,21 @@ fn close(
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
             count,
-        }))) if count >= 5 => {
+        }))) if count >= 5 || count == 1 => {
+            // A cycle no exact closure takes, its count read from the topology alone: where
+            // the neighbours are a prism round it, nothing closes it (PF1245).
+            let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
+            if prism::never_encloses(work.body, faces, &neighbours)? {
+                return Err(DeleteRefusal::GapDoesNotClose {
+                    faces: faces.to_vec(),
+                    why: NoClosure::NotEnclosed,
+                }
+                .into());
+            }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
+            if count == 1 {
+                return Err(e.into());
+            }
             banded(work, faces, cycles, reach, plan, e.into())
         }
         r => r.map(Reach::whole),

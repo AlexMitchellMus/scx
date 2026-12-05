@@ -1169,9 +1169,26 @@ pub struct Plan {
     /// The analytic surfaces the NURBS and offset faces beside the asked edges stand for
     /// ([`crate::stand_in`]), read once.
     analytic: BTreeMap<FaceId, Arc<Surface>>,
+    /// The proof owed where a read the plan made took a refusal as the pin takes it, as
+    /// "none" ([`crate::retried`]): a recognition ([`crate::stand_in`], RD14) or a roll-over's
+    /// far edge ([`crate::tangent_roll::decide`], RD15), a contact ([`crate::trace::contact`],
+    /// RD11). A chain's trace carries its own ([`crate::trace::Trace::retried`], RD16). The
+    /// blend that builds from the plan notes it on its operation.
+    retried: Option<scx_num::cert::Owed>,
 }
 
 impl Plan {
+    /// The proof owed for a refusal the plan's reads, or its chains' traces, took as the pin
+    /// takes it (the field's docs); `None` where none was.
+    pub(crate) fn retried(&self) -> Option<scx_num::cert::Owed> {
+        if self.retried.is_some() {
+            return self.retried;
+        }
+        self.chains
+            .iter()
+            .find_map(|c| c.trace().and_then(Trace::retried))
+    }
+
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
@@ -1571,7 +1588,9 @@ fn plan_body(
     // arc leaves the chains and each flank ends there (the `tight` module docs).
     // The faces beside the asked edges read as the quadrics they stand for (a NURBS or offset
     // face), once, for the bridges here and the rims and corners below.
-    let analytic = crate::stand_in::of_edges(body, &order, budget, stop)?;
+    let stood = crate::stand_in::of_edges(body, &order, budget, stop)?;
+    let mut retried = stood.retried;
+    let analytic = stood.value;
     let bridges = bridges_in(body, &order, &ask_of, asks, &links, &analytic, tolerance);
     for b in &bridges {
         for v in b.vertices {
@@ -1604,6 +1623,7 @@ fn plan_body(
         };
         let decided =
             crate::tangent_roll::decide(body, e, &a.size, a.section, tolerance, budget, stop)?;
+        retried = retried.or(decided.retried);
         rolled_over.extend(decided.rolled);
         folded.extend(decided.folded);
     }
@@ -1734,11 +1754,16 @@ fn plan_body(
                 match crate::trace::first_link_off(
                     body, &other, &a.size, a.section, tolerance, neighbours, &rims, budget, stop,
                 ) {
-                    Ok(Some((edge, f))) if crate::insert::along_every_link(body, &other, f) => {
-                        chain = other;
-                        Err(TraceError::StartsOutside { edge, face: f })
+                    Ok(off) => {
+                        retried = retried.or(off.retried);
+                        match off.value {
+                            Some((edge, f)) if crate::insert::along_every_link(body, &other, f) => {
+                                chain = other;
+                                Err(TraceError::StartsOutside { edge, face: f })
+                            }
+                            _ => traced,
+                        }
                     }
-                    Ok(_) => traced,
                     Err(cause) => Err(cause),
                 }
             }
@@ -2113,6 +2138,7 @@ fn plan_body(
         rolled_over,
         folded,
         analytic,
+        retried,
     })
 }
 

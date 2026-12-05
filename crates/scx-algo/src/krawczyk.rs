@@ -187,9 +187,16 @@ where
         return Ok(None);
     };
     let first = first_radius(&mid, &c, &f);
-    // #15009's widening first, so every box it proves is proved as before, to the bit; only
-    // where its steps run out, the widening of the components that poke out, from the same
-    // first step
+    // One certificate, two widening rules (rf2 ruling, 12-05: refinement, not a retry):
+    // 1. every box, under either rule, gets the same Krawczyk test (`K(Y)` strictly inside
+    //    `Y`), with no looser terms;
+    // 2. the growth is stated and bounded: #15009's rule (`Growth::Every`) first, so every box
+    //    it proves is proved as before, to the bit; where its steps end out, widening only
+    //    the components that poke out (`Growth::Out`) from the same first step; each at most
+    //    `KRAWCZYK_STEPS - 1` steps;
+    // 3. the answer is `K(Y) ∩ Y` with `Y` the box the test ran on, so it never leaves that
+    //    box; a caller's own range is the caller's to meet (unit test
+    //    `an_out_widened_root_stays_in_the_box_it_was_proved_in`).
     let (k, y) = match attempt(&mid, &c, &f, first, &mut jacobian)? {
         Attempt::Proved(p) => return Ok(Some(p)),
         Attempt::Ended => return Ok(None),
@@ -896,6 +903,22 @@ mod tests {
                 b.lo <= 0.0 && 0.0 <= b.hi && r.lo < b.lo && b.hi < r.hi,
                 "{p:?}"
             );
+        }
+    }
+
+    /// The root [`Growth::Out`] proves lies in the box the test ran on (`root` within
+    /// `region`, the region about `mid`), for [`krawczyk`] as for [`krawczyk_region`]: the
+    /// second widening rule never answers outside the box it proved.
+    #[test]
+    fn an_out_widened_root_stays_in_the_box_it_was_proved_in() {
+        let (mid, c, value, jacobian) = coupled();
+        let p = krawczyk_region(mid, c, value, jacobian).unwrap().unwrap();
+        let (mid, c, value, jacobian) = coupled();
+        let root = krawczyk(mid, c, value, jacobian).unwrap().unwrap();
+        assert_eq!(root, p.root);
+        for ((b, r), m) in p.root.iter().zip(&p.region).zip(mid) {
+            assert!(r.lo <= b.lo && b.hi <= r.hi, "{p:?}");
+            assert!(r.lo <= m && m <= r.hi, "{p:?}");
         }
     }
 

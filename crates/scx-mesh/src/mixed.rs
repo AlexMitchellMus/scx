@@ -47,6 +47,7 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Outcome};
 use scx_make::Span;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -305,6 +306,8 @@ impl Search<'_> {
             self.note(NotMixed::NoHole);
             return Ok(None);
         }
+        // Whether a cut along an earlier hole failed: a cut kept after one owes ScxRetry.
+        let mut passed_over = false;
         for hole in &holes {
             if self.attempts >= MAX_ATTEMPTS {
                 self.note(NotMixed::Attempts);
@@ -315,15 +318,26 @@ impl Search<'_> {
                 Ok(s) => s,
                 Err(why) => {
                     self.note(why);
+                    passed_over = true;
                     continue;
                 }
             };
             let Some(base) = self.split(&base, depth + 1, cx)? else {
+                passed_over = true;
                 continue;
             };
             let Some(feature) = self.split(&feature, depth + 1, cx)? else {
+                passed_over = true;
                 continue;
             };
+            if passed_over {
+                // Owed::ScxRetry (PF1227, G10): scx's own search, which the pin does not have
+                // (native::difference takes no cut search): the cut along an earlier hole was
+                // refused or its halves not recognised, and this hole's cut is kept instead.
+                // Kept: which hole cuts is not known before cutting; the fit proof alone
+                // accepts the assembly.
+                cx.scratch.owe(Owed::ScxRetry, None);
+            }
             return Ok(Some(Assembly::Joined {
                 base: Box::new(base),
                 feature: Box::new(feature),

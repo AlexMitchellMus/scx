@@ -1429,7 +1429,7 @@ impl Work<'_, '_> {
             }
         }
         for s in &steps {
-            curves.insert(s.edge, NewCurve::Given(s.line()?));
+            curves.insert(s.edge, NewCurve::Given(s.curve()?));
         }
         let needs_box = changed
             .iter()

@@ -116,6 +116,7 @@ mod planar_bands;
 mod planar_fill;
 mod query;
 mod region_writer;
+mod retried;
 mod rib_march;
 mod rollover;
 mod room;

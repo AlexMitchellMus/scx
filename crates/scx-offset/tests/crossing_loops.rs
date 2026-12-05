@@ -865,3 +865,72 @@ fn a_block_shelled_past_its_bridge_comes_apart_in_two_cavities() {
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// The square frustum `|x|, |y| <= 25`, `0 <= z <= 50`, with `x` and `y` also at most
+/// `25 - 0.3 z` (the block less two big blocks turned onto those planes), less a blind hole of
+/// radius 1.2 about `(7.5, 7.5)` from `z = 40` up.
+fn holed_square_frustum() -> Brep {
+    let a = scx_num::fmath::atan(0.3);
+    let (c, s) = (cos(a), sin(a));
+    let big = |o: Point3, z: Vec3, x: Vec3| {
+        scx_make::block(
+            &Frame::new(o, z, x).unwrap(),
+            [200.0, 200.0, 300.0].map(mm),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body
+    };
+    let xcut = big(
+        Point3::new(25.0 + 100.0 * s, -100.0, -100.0 * c),
+        Vec3::new(-s, 0.0, c),
+        Vec3::new(c, 0.0, s),
+    );
+    let ycut = big(
+        Point3::new(-100.0, 25.0 + 100.0 * s, -100.0 * c),
+        Vec3::new(0.0, -s, c),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let f = op(
+        &op(
+            &block([-25.0, -25.0, 0.0], [50.0; 3]),
+            &xcut,
+            BooleanOp::Subtract,
+        ),
+        &ycut,
+        BooleanOp::Subtract,
+    );
+    op(
+        &f,
+        &cylinder([7.5, 7.5, 40.0], 1.2, 11.0),
+        BooleanOp::Subtract,
+    )
+}
+
+/// [`holed_square_frustum`]'s top moved: down 4 or up 4 the hole stays inside the top
+/// (`(50³ - (50 - 0.3 h)³) / 0.9` less the hole, to `z = 46` or `54`); up 6 its rim crosses
+/// both moved sides at the corner, so its wall and the two sides' meet runs past the sides'
+/// shared edge (a lens whose walls pass through each other along two faces, the pin's
+/// `cut_wall` across more than one wall). The pin refuses it (`LoopsCross { crossing:
+/// Unmerged }`) and so does scx, naming the top; both build the other two, 86152.936639473
+/// and 95920.585492104.
+#[test]
+fn a_hole_carried_out_across_a_frustums_corner_is_refused_as_the_pin_refuses() {
+    let b = holed_square_frustum();
+    let top = flat_at(&b, 50.0, 1e-6);
+    let frustum = |h: f64| (powi(50.0, 3) - powi(50.0 - 0.3 * h, 3)) / 0.9;
+    let hole = PI * 1.2 * 1.2;
+    for (d, pin) in [(-4.0, 86_152.936_639_473), (4.0, 95_920.585_492_104)] {
+        let done = with_cx(|cx| offset_faces(&b, &[(top, mm(d))], Join::Extend, cx)).unwrap();
+        let want = frustum(50.0 + d) - hole * (10.0 + d);
+        let got = vol(&done.body);
+        assert!((got - want).abs() <= 1e-9 * want, "{d}: {got} vs {want}");
+        assert!((got - pin).abs() <= 1e-9 * pin, "{d}: the pin's");
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+    let e = with_cx(|cx| offset_faces(&b, &[(top, mm(6.0))], Join::Extend, cx)).unwrap_err();
+    assert!(
+        matches!(&e, OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) if faces.as_slice() == [top]),
+        "{e:?}"
+    );
+}

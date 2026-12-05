@@ -598,6 +598,12 @@ impl SurfaceMorph {
         let proof = if let Some(s) = sole.filter(|s| s.serves(x, yu, yv)) {
             s
         } else {
+            // The wide box first, else the root's own region: refinement, not a retry (rf2
+            // ruling, 12-05): 1. both are proved by the same Krawczyk operator, with no looser
+            // terms; 2. the boxes are stated up front and bounded (a sixteenth, a sixty-fourth
+            // and a 256th of the domain, then the root's region); 3. neither leaves the base
+            // domain or drops the root: each is strictly inside the domain and holds the root
+            // box (checked above for the root's region, by `serves_root` for the wide ones).
             let region = self.unique_box(x, proved.root).or_else(|| extent(yu, yv))?;
             if !self.only_foot(x, &root, region) {
                 return None;
@@ -749,11 +755,48 @@ impl SurfaceMorph {
                 Point2::new(mu + du, mv + dv),
             )?;
             let (b0, b1) = (b.min(), b.max());
-            let inside = b0.x > lo.x && b1.x < hi.x && b0.y > lo.y && b1.y < hi.y;
-            let holds = ru.lo > b0.x && ru.hi < b1.x && rv.lo > b0.y && rv.hi < b1.y;
             let [ku, kv] = self.k_over(x, b)?;
             let strictly = ku.lo > b0.x && ku.hi < b1.x && kv.lo > b0.y && kv.hi < b1.y;
-            (inside && holds && strictly).then_some(b)
+            (serves_root(b, &self.base.domain, at) && strictly).then_some(b)
         })
+    }
+}
+
+/// Whether box `b` lies strictly inside `domain` and strictly holds the root box `at`
+/// ([`SurfaceMorph::unique_box`]): a wide box never answers outside the domain or away from
+/// the root it was asked about.
+fn serves_root(b: Extent2d, domain: &Extent2d, at: [Ivl; 2]) -> bool {
+    let (lo, hi) = (domain.min(), domain.max());
+    let (b0, b1) = (b.min(), b.max());
+    let [ru, rv] = at;
+    let inside = b0.x > lo.x && b1.x < hi.x && b0.y > lo.y && b1.y < hi.y;
+    let holds = ru.lo > b0.x && ru.hi < b1.x && rv.lo > b0.y && rv.hi < b1.y;
+    inside && holds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(x0: f64, y0: f64, x1: f64, y1: f64) -> Option<Extent2d> {
+        Extent2d::from_corners(Point2::new(x0, y0), Point2::new(x1, y1))
+    }
+
+    /// The wide box is taken only strictly inside the domain and strictly about the root
+    /// (rf2 ruling condition 3): one reaching the rim, or one missing the root, is not.
+    #[test]
+    fn a_wide_box_never_leaves_the_domain_or_the_root() {
+        let (Some(domain), Some(b), Some(rim), Some(off)) = (
+            bx(0.0, 0.0, 1.0, 1.0),
+            bx(0.25, 0.25, 0.75, 0.75),
+            bx(0.0, 0.25, 0.5, 0.75),
+            bx(0.6, 0.6, 0.9, 0.9),
+        ) else {
+            unreachable!("finite corners")
+        };
+        let at = [Ivl::new(0.4, 0.5), Ivl::new(0.4, 0.5)];
+        assert!(serves_root(b, &domain, at));
+        assert!(!serves_root(rim, &domain, at));
+        assert!(!serves_root(off, &domain, at));
     }
 }

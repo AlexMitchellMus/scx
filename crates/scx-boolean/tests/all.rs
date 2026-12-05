@@ -49,6 +49,7 @@ mod section_regions;
 mod sliver;
 mod split;
 mod split_faces;
+mod split_nurbs;
 mod strip_cubes;
 mod tangent_node;
 mod tangent_tee;
