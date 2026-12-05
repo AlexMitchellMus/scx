@@ -965,6 +965,11 @@ pub fn blend_with(
     if let Some(refused) = crate::taken_whole::corners_take(body, asks, cx)? {
         return Err(refused);
     }
+    // chamfer bands on a plane they share that overlap, refused before the build naming the
+    // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
+    if let Some(refused) = bands_before(body, asks, cx)? {
+        return Err(refused);
+    }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
     if let Some(kept) = crate::keep_features::ahead(body, asks, cx)? {
@@ -1957,6 +1962,46 @@ fn bands_fit(
     Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
 }
 
+/// The pin's band check before the build (`refuse_overlapping_bands`, its planar
+/// certificate `planar_bands_overlap`): where two asked chamfer edges sharing a face and no
+/// vertex have bands on it that overlap ([`chamfer_bands_fit`]), the refusal [`bands_fit`]
+/// names, as a failed build's would. Read only where two such edges share a face.
+fn bands_before(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    use scx_surface::blend::Section;
+    // each asked chord edge's ends and faces, read once
+    let chords: Vec<([VertexId; 2], [FaceId; 2])> = asks
+        .iter()
+        .filter(|a| a.section == Section::Chord && !matches!(a.size, crate::Size::Law(_)))
+        .flat_map(|a| a.edges.iter().copied())
+        .filter_map(|e| {
+            let edge = body.edge(e)?;
+            Some((
+                [edge.start().id(), edge.end().id()],
+                crate::tight::faces_of(body, e)?,
+            ))
+        })
+        .collect();
+    let paired = chords.iter().enumerate().any(|(i, (ends_a, faces_a))| {
+        chords.iter().skip(i + 1).any(|(ends_b, faces_b)| {
+            !ends_a.iter().any(|v| ends_b.contains(v))
+                && faces_a.iter().any(|f| faces_b.contains(f))
+        })
+    });
+    if !paired {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let (chamfers, every) = chamfered_edges(body, asks, &mut budget, cx.stop)?;
+    if chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?.is_none() {
+        return Ok(None);
+    }
+    bands_fit(body, asks, cx)
+}
+
 /// Each asked chamfer edge (a chord section that is not a law) as its bands are read, with
 /// its ask's size, and whether every ask is one: the edge's faces and sides from its ball at
 /// that size, its setbacks and offsets at its measured wedge. An edge with no wedge or ball
@@ -2027,7 +2072,7 @@ fn chamfer_bands_fit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, EdgeId)>, InsertError> {
-    use crate::planar_bands::{contact, corner_band, supports};
+    use crate::planar_bands::{contact, corner_band, overlap_candidate, straight, supports};
     use scx_num::math::EFF_ZERO;
     if chamfers.len() < 2 {
         return Ok(None);
@@ -2044,9 +2089,17 @@ fn chamfer_bands_fit(
     let as_scale = every && !common;
     let blended: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let ends_of = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
+    // each band read once for the pin's O(1) prune (#16645)
+    let mut straights = Vec::with_capacity(chamfers.len());
+    for (c, _) in chamfers {
+        straights.push([
+            straight(body, c, 0, &blended, budget, stop)?,
+            straight(body, c, 1, &blended, budget, stop)?,
+        ]);
+    }
     let mut least: Option<(f64, EdgeId)> = None;
-    for (a, own) in chamfers {
-        for (b, _) in chamfers {
+    for ((a, own), sa) in chamfers.iter().zip(&straights) {
+        for ((b, _), sb) in chamfers.iter().zip(&straights) {
             let (Some(ends_a), Some(ends_b)) = (ends_of(a.edge), ends_of(b.edge)) else {
                 continue;
             };
@@ -2056,6 +2109,11 @@ fn chamfer_bands_fit(
             for ra in 0..2 {
                 for rb in 0..2 {
                     if !supports(body, a, b, [ra, rb]) {
+                        continue;
+                    }
+                    if let (Some(Some(x)), Some(Some(y))) = (sa.get(ra), sb.get(rb))
+                        && !overlap_candidate(x, y)
+                    {
                         continue;
                     }
                     let Some(&shared) = a.faces.get(ra) else {

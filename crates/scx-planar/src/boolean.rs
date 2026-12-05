@@ -1763,3 +1763,102 @@ pub(crate) fn regions(
     }
     Ok(out)
 }
+
+// ---------------------------------------------------------------------------------------
+// Directed loops.
+
+/// For each loop of a region (the outer first, then the holes) and each of its segments,
+/// the tags of the pieces it lies on.
+pub(crate) type LoopTags = Vec<Vec<Vec<usize>>>;
+
+/// The regions that directed pieces bound, each piece with its material on its left (an
+/// offset's moved loops at an event, [`Offset::past`](crate::Offset::past)): the pieces are
+/// cut where they meet, a stretch two pieces run along in opposite directions has material
+/// on neither side and is dropped, and the rest is traced into regions as [`boolean`]
+/// traces its answer, touches within the resolution decided ([`Touches::Decided`]). With
+/// each region, for each of its loops (the outer first, then the holes in the region's
+/// order) and each loop's segment, the tags of the pieces it lies on, least first.
+pub(crate) fn directed_regions(
+    tagged: &[(Segment, usize)],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Region, LoopTags)>, RegionBooleanError> {
+    let zone = res.zone().mm();
+    let atoms: Vec<Atom> = tagged
+        .iter()
+        .flat_map(|&(s, tag)| Atom::split(s, Which::A, tag))
+        .collect();
+    let cuts = cut(&atoms, res, Touches::Decided, &|_, _| None, budget, stop)?;
+    // No operand region to test a point against: every piece is a member of its own group.
+    let arrangement = arrange(&atoms, &cuts, &Pair::<Vec<&Region>>::default(), res)?;
+    let kept = select(&arrangement, RegionOp::Union);
+    let loops = trace(&kept, Touches::Decided, &|_, _| None)?;
+    let built = regions(
+        &loops,
+        &single_exits(&kept),
+        Unplaced::Refuse,
+        Touches::Decided,
+        res,
+        &|segs, _| segs.to_vec(),
+    )?;
+    let mids: Vec<(Point2, &[usize])> = kept
+        .iter()
+        .map(|k| (mid(k.geo, k.from.at, k.to.at), k.faces.a.as_slice()))
+        .collect();
+    Ok(built
+        .into_iter()
+        .map(|b| {
+            let tags = core::iter::once(b.region.outer())
+                .chain(b.region.holes())
+                .map(|l| {
+                    l.segments()
+                        .iter()
+                        .map(|s| {
+                            let mut t: Vec<usize> = mids
+                                .iter()
+                                .filter(|(m, _)| holds(s, *m, zone))
+                                .flat_map(|(_, f)| f.iter().copied())
+                                .collect();
+                            t.sort_unstable();
+                            t.dedup();
+                            t
+                        })
+                        .collect()
+                })
+                .collect();
+            (b.region, tags)
+        })
+        .collect())
+}
+
+/// Whether `p` lies on `seg` within `zone`, between its ends.
+fn holds(seg: &Segment, p: Point2, zone: f64) -> bool {
+    match *seg {
+        Segment::Line { start, end } => {
+            let t = place_along(Geo::Line, start, end, p);
+            let foot = Point2::new(
+                start.x + t * (end.x - start.x),
+                start.y + t * (end.y - start.y),
+            );
+            (0.0..=1.0).contains(&t) && dist(foot, p) <= zone
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let r = 0.5 * (dist(centre, start) + dist(centre, end));
+            let geo = Geo::Arc {
+                c: centre,
+                r,
+                ccw: sense == Sense::Forward,
+            };
+            (dist(centre, p) - r).abs() <= zone
+                && place_along(geo, start, end, p) <= place_along(geo, start, end, end)
+        }
+        Segment::Circle { centre, radius, .. } => (dist(centre, p) - radius).abs() <= zone,
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => false,
+    }
+}

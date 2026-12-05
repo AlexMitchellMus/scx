@@ -16,6 +16,7 @@ mod chain_beside_a_window;
 mod chain_end_at_boss;
 mod chamfer_angle;
 mod chamfer_apex;
+mod chamfer_band_scale;
 mod chamfer_corner;
 mod chamfer_notched_loop;
 mod chamfer_on_arc;
