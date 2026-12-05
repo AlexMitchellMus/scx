@@ -26,8 +26,8 @@
 //!   negative one (round a lump) goes to the innermost positive void shell's region holding
 //!   it, else to the outside. Which shell holds which is a point-in-shell test per pair,
 //!   run only where the boxes leave a choice; two shells sharing a face (across a wall)
-//!   never hold each other, and a shell of laminas only (no volume) lies in the void round
-//!   it.
+//!   never hold each other, and a shell of laminas only (no volume) lies in the region round
+//!   it: a void one in the void, a material one in the material shell holding it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -427,10 +427,10 @@ pub(crate) fn nest(
         }
         let sign = sign.get(&s).copied().ok_or_else(defect)?;
         let material = sh.region().is_solid();
-        // A shell of laminas or sheets only bounds no volume: a void one lies in the void
-        // round it, as a negative void shell does; a solid one cannot be.
+        // A shell of laminas or sheets only bounds no volume: it lies in the region round
+        // it, as a negative shell does (a void one in the void, a solid one in the material
+        // shell holding it: a split's sheet ending inside the body, PF1191).
         let sign = match sign {
-            Sign::Zero if material => return Err(defect()),
             Sign::Zero => Sign::Negative,
             s => s,
         };
