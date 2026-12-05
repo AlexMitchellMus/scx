@@ -30462,3 +30462,45 @@ Tests:
 - `the_chain_chamfers_and_rounds_through_the_rounded_rim`: the equal chamfer and the round of
   1 along the chain, as one ask, build solids that check clean in full and equal the chain
   asked edge by edge; the round takes less.
+## blend-exec2 port slice 1 as built (12-05): PF1087 (c), the start at a proved section
+
+Row `PF1087`, part (c), first of three (then (a), then (b)). Fuzz body b27's edge 28 (the crease of an R3 convex round with a spherical pocket, #14846) rounded below the past-an-end cutoff: the pin builds 1.94, 1.9 and 1.7 by tracing the offsets' intersection (the centre curve) from its end sections (`fillet_solver` p4 `c3_trace_start`, the trace starting at the first through point) and rolling the round over the far tangent edge z = 7.5 part way along (p5 `ProcessRollOver`, `Recovery::segments`).
+
+**Cause on main.** scx marches stations in the edge's normal planes from the edge's middle. Below the cutoff those planes fold over the link: in closed form (the ball touching the cylinder at angle t and the sphere from outside), the normal planes of edge 28 at 110 to 175 degrees of its arc meet no ball at r 1.9 (125 to 150 at r 1.7), only the planes near its ends do. The first station at the middle (t 2.574) was refused `Station` Undecided in under 0.1 ms.
+
+**Built.** `trace::run` decides the route from the first station: the station is solved first (`first_station`, split out of `march_run`, which now takes it). Where the edge's middle plane holds no proved section, a whole run (not the `FirstStation`/`AtFirst` reads, not a start off the middle, not a conic centre) is the centre curve's from the start: `centre_spine` (row `PF1029`), whose middle station is solved and proved on it. This is the pin's route (it traces the centre curve, never the edge's planes). No retry: the edge-plane march is not run once the middle has no section. The existing fold/stall fallback onto the centre spine is unchanged. The centre-started run ends at the link's ends (`centre_lims`): past them the spine is its fit's continuation, not the centre curve, and its planes fold before a knot shows it. Without that limit r 1.9 crept to `MAX_SPANS` past both ends (37 s). The pin runs its extension on the centre curve itself, so this limit is a gap left for part (b).
+
+**Results (b27 edge 28).** Main → branch:
+- cutoff − 1e-2: `Station` → `Corner` End AtSmooth (edge 22) at vertex 17.
+- 1.94: `Station` → `Corner` End AtSmooth.
+- 1.9: `Station` → `Folds` t 5.098.
+- 1.7: `Station` → `Folds` t 5.135.
+
+1.5 (`Corner`) and 1.0 (`Stalled` after 47 s at `MAX_SPANS`, past V) are unchanged. The 1.0 stall is on main already, on the edge's own planes: part (a)'s case. None builds yet. On the centre spine, the cylinder rail leaves its face at t ≈ 2.93, across edge 20 onto the plane z = 7.5: part (b)'s split point.
+
+**Cost.** Refused cases: 1.9 goes from 0.08 ms to 169 ms, and 1.7 from 0.06 ms to 209 ms (wall time, one run each, the centre spine and the march up to its fold). The other two refusals stay under 0.5 ms. No corpus case is refused `Station` (count files: none), so the change reaches no corpus case. These rises are over main's cost. They go away once (b) builds these cases; they are recorded here and not optimised.
+
+**Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved`. The pin PR's other b27 tests (the sliver, bend-back and irregular-ball tests) wait for (b) (test-gaps line from blend-feet 23).
+
+**Sampled:** none. **Solidcore bugs:** none.
+
+## blend-exec3 port slice 1 as built (12-05): PF1087 (a) and (b) refused by name, cheaply
+
+Area builder blend-exec3, branch `area-blend-exec3-1`, on blend-exec2 slice 1 (PF1087 (c), carried in this branch). Fuzz body b27, edge 28 (#14846), below the past-an-end cutoff.
+
+**(b), the partial roll-over, found before the march.** On slice 1's centre-started route the trace now looks at the centres of the open centre spine before marching it. `centre_spine` returns the feet of every centre it solved (`Centres`). `trace::rolls_over` checks each foot against its face. Where one lies outside, the face's smooth seam nearest that foot (`neighbour::smooth_neighbours`, the distance by `Curve::invert_within`) is the seam the rail crosses. The run is then refused `TraceError::RollOn { edge, boundary: seam, face: beyond }` with no march. This is the pin's `fillet_solver` p5 `ProcessRollOver` / `Recovery::segments` split, which is still not built here. A foot outside with no smooth seam to cross is left to the march, as before. Only the centre-started route asks this, and no corpus case reaches that route (none is refused `Station` on main). The fold/stall fallback onto the centre spine does not ask it: there a seam crossing toward a join is the `BL47b` roll-on piece (ladder_021).
+
+b27 edge 28, slice 1 → this slice: the size named (cutoff less the fit margin) and 1.94 go from `Corner` End AtSmooth (edge 22) to `RollOn` (edge 20 onto the plane z = 7.5). 1.9 and 1.7 go from `Folds` (t 5.098 / 5.135) to the same `RollOn`. Main refused all four `Station`.
+
+**(a), the creep past an end.** At r 1.0 the middle has a section. The march on the edge's planes runs past both ends with the R3 round's rail already off its face. Instrumented on this branch: past the end on x = 0 the fold test's `g = |C'|^2 - (P - C).C''` stays near 910, and past the other end near 6.4, far from zero. The creep is a limit point of the sections, not a fold. The centre's rate along the spine, `g / (T . C')` with `T` the centre curve's tangent, grows without bound as the edge's plane turns tangent to the centre curve. `folds()` cannot see that, so the steps shrink geometrically (to about 1e-14) until `MAX_SPANS`. The march now marks a leg as creeping at the first span past the edge's end, with a rail already exited on that leg, where each foot moves less than the tolerance. The leg then ends exactly as the `MAX_SPANS` limit ends it: the #2406 run-out where the plan settles that end by its roll-on to an End, else `Stalled`. Same answer, reached earlier. r 1.0: `Stalled` at t -0.3604 in 1.2 s, where main took 47 to 67 s. The remaining second is the edge-plane march (about 0.1 s, `Folds` at t 5.82) and the fallback centre-spine and neighbour marches. Building it needs (b).
+
+**Not done (b's build).** Building these cases needs the split at the crossing, with the plane z = 7.5 as the support past it to W (the existing `roll_on` `Toward::End` piece is the nearest machinery, row `PF1002`). It also needs the End at V (vertex 17, edge 22). There `corner::smooth_cap` finds no crossing of the cap plane on the centre-spine run's rail. At 1.5 and 1.6 the plan has no trace at all (`Overflow::Off`: the middle station's cylinder foot is already past z = 7.5), so the cap has no run. Instrumented: freeing the centre spine's end tangents (the centre curve's own instead of the edge's) lets r 1.9 trace through to the same `Corner` refusal and r 1.7 to `Geom EndPlane` (face 10). The forced end tangents are what fold the spine's planes near tb (spine length 0.70 against the edge's 5.15: the end tangents differ from the centre curve's by about 67 and 16 degrees).
+
+**Cost** (instructions:u, one pinned core, best of 3; main 9ed0b8b77):
+- `t_past_end::a_round_partly_between_the_ends_is_not_refused_past_an_end` (the four radii): main 57.34M, slice 1 3,553.7M (coordinator's figure), this slice 63.40M. That is +6.06M over main, about 1.5M per radius: the open centre spine's centres (about 0.1 ms), its first station and the feet test. This is the cost of naming the roll-over instead of `Station`. The feet are told only once the spine's first station is proved (a spine with no proved middle station keeps `Station`, as `still_ball::a_nurbs_round_is_read_to_a_share_of_the_tolerance` asks).
+- `a_round_partly_between_the_ends_starts_where_a_section_is_proved` (same four radii, plus the seam and face reads): 70.49M.
+- `a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once` (r 1.0): 13.11G. On main the same refusal took 47 to 67 s wall (not counted).
+
+**Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved` now asserts the `RollOn` (seam x = 3, z = 7.5, face the plane z = 7.5) for the four radii. New: `t_past_end::a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once`. The pin's b27 build tests (`the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end`, `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`, `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`) wait for (b)'s build. `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end` (oblique cut bar) is not yet ported. Removed: none.
+
+**Sampled:** none. **Solidcore bugs:** none.
