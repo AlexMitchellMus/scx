@@ -34190,6 +34190,32 @@ Triage of PF95, PF76, PF112, PF120 (the parts no live area owns), already covere
 **Tests.** Added `knife_tip_loop::a_loop_through_two_knife_tips_at_8_is_refused_with_no_section_at_the_tip`, which asserts the typed refusal and the truth figure. No tests removed. No code changed, so no cost or case-cost was run.
 
 sampled: none. solidcore bugs: none new (the pin's r8 refusal names the cylinder's seam like its r6 refusal; see `round-refused-on-a-seam`).
+
+## blend-pf2 slice 2 as built (12-05): blend session leftovers decided
+
+Docs and ledger only, no code.
+
+**Partial tangent roll-over: the pin builds, scx refuses (parity gap, next port).** The body is the L step of `tests/tangent_rollover.rs`: a wall at x = 0 and a strip y in [-5, 0], L = 10. It is cut by the half-space x < w0 + k z, so the strip's rim runs slanted from w0 to w1 along z. The rim is rounded at r1 = 1, then the wall's foot at r. Pin probe (the pin's extrude, Boolean and blend, all upstream fixes on):
+
+| w0 -> w1, r | pin | scx (main) |
+|---|---|---|
+| 2 -> 4, r 2 | builds, 1655.932, valid | `RibNeedsGeneral { edge 11, face 6 }` |
+| 2.5 -> 3.5, r 2 | builds, 1656.299, valid | `RibNeedsGeneral { edge 11, face 6 }` |
+| 2 -> 4, r 1.5 | `TooLarge { RailLeavesFace }`, fit 0.0368 | `Crossing { edge 11, other 41 }` |
+
+The pin's two volumes are plausible against the sections: 1900 - 250 for the cut, less the rim round, plus the foot round, is about 1656. There is no independent truth yet. This is the pin's `roll_over_tangent_edges` taking a roll-over over part of the edge, where scx's `tangent_roll::decide` takes only the whole length. The ledger keys `roll_over_tangent_edges`, `rails_wholly_past`, `carried` and `end_inset_clear_of` stay partial and are marked as this gap. The r1.5 fit of 0.0368 looks too small for a round that does not roll at its far end. Check it against truth when the port lands.
+
+**Decided, left without a case** (reached by no pin test or corpus case; not built, per the 12-05 brief):
+- keep_features (`keep_features_in_bands`, `_steps`, `_on`): every pin test (`fork_eb883ad_keep_features.rs`, `issue_2370_keep_features_band_clear_of_boss.rs`) is replayed in `tests/keep_features.rs`, including the two 12-05 ruled items (a boss the concave fill covers in part, and a cut sealed under it, already on main in b06db0118). Left: curved supports, law sizes, open arcs, other footprint curves, widening bosses.
+- tight_corner `classify_base_quadric`: the pin's "other quadric bases" are NURBS or offset faces that stand for a plane base and a cylinder corner (`BlendQuadric::from_surface`). The pin still bridges only plane + cylinder. The port is to read `crate::stand_in` in `tight::bridge_at`. `contact_in_face` is unchanged.
+- chain_seams `spline_seam_in_gap`: the chain-only gap. 19691 is refused earlier (blend-corners).
+- session.rs `band_kept_beyond`: #21937. The pin refuses it too (BL16 NotLine). `end_passing_over_end_face`: waits on end.rs `largest_ball_ending_on_end_face` (bc-ends).
+- p5 (4 keys): as blend-session5 recorded (no case; `calc_edge_on_tangent_seam` waits for a case).
+- p3 `refuse_corner_past_its_face` and `refuse_irregular_balls`: owned by blend-setback4 and blend-exec5.
+
+**PF80 / NG3** `end_running_on_past_end_face` is already `not-needed` (blend-session4 slice 2: scx cuts the End on the earlier round face). Its helper `blend_corner::end::end_face_runs_on_past_a_side_edge` still reads `not-ported` in the ledger, although blend-session4 says bc-ends mapped it (BCE13). That key belongs to bc-ends.
+
+sampled: none. solidcore bugs: none.
 ## boolean5 port slice 1 as built (12-05): PF1124, a section's open end on a near-tangent edge (WR-580)
 
 Branch `area-boolean5-1`. Ruled 12-05 (b): the pin's topology, no merging of distinct crossings into a measured vertex.
@@ -34290,3 +34316,33 @@ sampled: FittedForm (137), no new site. solidcore bugs: none.
 sampled: none. solidcore bugs: none (design difference, as above).
 
 **Also in this slice (ledger only).** `topology_intersector::p1::intersect_wire_lamina_edges` moves from partial to replaced. Wire edges were already cut by `contact::wire_cuts` (PT60). The pin intersects lamina edges only from merge p3's last step (`lamina = 3`). In scx those edges are free edges of sheet faces, and stage 2's edge-face tests already cover every edge of every paired face, free edges included. Evidence: `split.rs` `a_sheet_that_ends_inside_or_misses_does_not_divide` and `tp_kernel_trim.rs` `a_sheet_that_stops_short_of_another_cuts_nothing_of_it`. A free edge that lies along the other's face, rather than crossing it, was not tested here; it is listed in coord/test-gaps.md.
+
+## io5 port slice 2 as built (12-05): OFFSET_SURFACE on a sweep basis
+
+The pin offsets a `SURFACE_OF_REVOLUTION` or `SURFACE_OF_LINEAR_EXTRUSION` basis by reading it as a rational spline over the face extent (`map_surface_in`) and taking the kernel certified offset (`spline_offset`). scx makes the basis over the face reach grown by `|d|` and offsets it by `Surface::offset`, one route per kind:
+
+| basis | scx | result |
+|---|---|---|
+| extrusion of a spline or askew conic | its exact NURBS net, certified procedural `Offset` (as a B-spline basis) | face on the fitted bicubic net, a recognition within its certified bound |
+| revolution of a spline (procedural `Revolution`) | `Surface::offset` dispatches it to the revolution of its offset meridian (`offset_revolved`, research 74 CO22) | a procedural revolution, a recognition within the file accuracy (the meridian fit is within it or refused) |
+
+The revolution route is exact by construction (the normal of a revolution lies in its meridian plane), and costs one curve fit. The generic certified net over the whole turn took 199 s for the two builds of the 125 pi cylinder test; this route takes 0.17 s (coordinator ruling 12-05). `OffsetError` gained `Revolved(RevolvedError)` (now `Copy`); scx-offset decides the same route by kind (`Surface::offsets_as_revolution`) instead of only after a refusal. A NURBS net read as a revolution keeps scx-offset existing order.
+
+Left: an edge on a procedural revolution that is neither a parallel nor a copy of the meridian (a `LINE` seam on a fitted meridian) needs a pcurve fit on a procedural face (`fit_pcurve_procedural_face`), which is not built; the same holds for any revolution of a spline.
+
+solidcore bug: the pin own test reads a 2.5-inward offset of the 9x4 extruded ellipse, past its least radius of curvature 16/9 (docs/12 `step-offset-past-curvature`); scx refuses it (`SelfIntersecting`).
+
+Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_offset_of_a_revolved_spline_is_the_revolution_of_its_offset_meridian` (swept_truth), `a_side_on_an_offset_of_a_revolved_spline_is_built`, `a_face_on_an_offset_of_an_extruded_spline_is_built` (analytic).
+### fillet-corner port slice 10 as built (12-05): Nx1 ends past tangent side edges (#1474, WR-593)
+
+**Scope.** Two of the pin's Nx1-end cases (`fillet_corner/topology/nx1_end.rs`, the tangent side-edge skip WR-457/WR-499/WR-593) checked in scx against closed forms. No code changed; no ledger status moves (the rows' open parts, curved end faces and multi-neighbour ends, are not what these reach).
+
+**#1474.** A block 40 x 30 x 5 with a cylinder r 10.5 on its top, axis on the front edge so half overhangs; the concave arc rounded R 2. scx builds it: a solid whose ends lie on the front plane `y = 0` (vertices at radius 12.5 on the top and 2 up the cylinder), volume Pappus's over the half turn to 1e-9, 9493.126688044. The pin builds the same volume; its body has 10 faces, 23 edges and 15 vertices, scx's 12, 26 and 16 (scx's cylinder keeps its own seam and cap split; the shape is the same).
+
+**WR-593.** The stadium peg (bar 2R x L with round ends, R 5, L 20, H 10, and a cylinder R on its round end, H..2H), the concave half circle rounded r 2: at its ends the bar's flat sides run tangent into the cylinder. scx builds 8 faces, 3581.98372351129, against the pin's pinned 3581.9837235113023 (agreeing to 3e-15) and against the truth, the half-turn sweep trimmed by the side planes `y = +-R`, `int (pi - 2 acos(R / rho)) rho h(rho) d rho` over the section, taken by composite Simpson after `t = -r cos(phi)` (which leaves the integrand smooth), to 1e-9.
+
+**Tests.** Added `nx1_overhang::round_ends_on_the_front_face_plane` and `nx1_overhang::a_concave_arc_between_tangent_sides_rounds_to_the_trimmed_sweep`. None removed. The pin's residue variant (a 1e-10 sketch residue in the bar's outline) is not ported here.
+
+**Cost.** Tests only; no op or case cost.
+
+Sampled: none. Solidcore bugs: none.

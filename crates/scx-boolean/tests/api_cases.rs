@@ -667,7 +667,6 @@ fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line() {
 }
 
 #[test]
-#[ignore = "BO-defect: the pointed cone turned 30 deg ends in Defect(Loops), turned 137 deg in Defect(LooseSection)"]
 fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_whole() {
     a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(true);
 }

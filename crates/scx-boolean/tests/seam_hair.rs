@@ -225,9 +225,9 @@ fn a_tilted_cut_just_off_a_tubes_seam_gives_the_closed_form_solid() {
 /// contacts merge into one point; on the inner wall they stay two points 1.00000000004e-5
 /// apart, and the section piece between them (1e-5 long, across the seam) is judged to run
 /// along the tube's seam edge and dropped, so two components meet: `Defect(Seeds)`. The same
-/// piece is a section at 1.001e-5 and 9.99e-6, where the cut is exact.
+/// piece is a section at 1.001e-5 and 9.99e-6, where the cut is exact. Built since the piece
+/// joining two points farther apart than the reach is a curve (`faceface::sections`, PF1109).
 #[test]
-#[ignore = "PF1109: a section piece across two seams exactly the reach apart is dropped as along"]
 fn a_tilted_cut_with_its_seam_the_reach_off_a_tubes_seam_gives_the_closed_form_solid() {
     let failures: Vec<String> = [(10e-6, 0.0), (-10e-6, 0.0)]
         .into_iter()
