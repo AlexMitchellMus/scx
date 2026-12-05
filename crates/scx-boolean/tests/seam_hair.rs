@@ -291,3 +291,122 @@ fn a_cut_leaving_a_balls_seam_by_a_hair_gives_the_closed_form_solid() {
     assert_eq!(solids(&b), 1);
     assert!((v - want).abs() < 1e-9, "volume {v} against {want}");
 }
+
+/// The volume a round notch of radius `r` takes out of a torus of ring radius `ring` and tube
+/// radius `tube` (#25023): the notch's axis is parallel to the torus's and passes through its
+/// outer equator, and it is cut from the equator's plane down, deeper than the tube. At the
+/// distance `rho` from the torus's axis it covers the angle
+/// `2 acos((rho^2 + b^2 - r^2) / (2 rho b))`, `b = ring + tube`, over the tube's half height
+/// `sqrt(tube^2 - (rho - ring)^2)`. The midpoint rule in `t`, `rho = b - r (1 - cos t) / 2`,
+/// which takes the square roots at both ends; it is unchanged at 2e5 and 2e6 points
+/// (12.789677116915373 left of the torus).
+fn notch_in_a_torus_equator(ring: f64, tube: f64, r: f64) -> f64 {
+    let b = ring + tube;
+    let n = 20_000;
+    let mut v = 0.0;
+    for i in 0..n {
+        let t = (f64::from(i) + 0.5) * core::f64::consts::PI / f64::from(n);
+        let rho = b - r * (1.0 - fmath::cos(t)) / 2.0;
+        let cover = 2.0 * fmath::acos(((rho * rho + b * b - r * r) / (2.0 * rho * b)).min(1.0));
+        let height = (tube * tube - (rho - ring) * (rho - ring)).max(0.0).sqrt();
+        v += height * rho * cover * r * fmath::sin(t) / 2.0;
+    }
+    v * core::f64::consts::PI / f64::from(n)
+}
+
+/// #25023 (pin `solidcore-ops` test `a_notch_whose_wall_passes_a_torus_s_seam_within_the_tolerance_is_cut`):
+/// a torus of radii 1.8 and 0.6 about -z (its seams the meridian in the xz plane on +x and the
+/// outer equator), less a round notch of radius 0.07 from 0.3 under the equator's plane up to
+/// it, its axis through the outer equator at the arc length `0.07 + d` from the seam, on
+/// either side. The notch's wall lies `d - 9.93e-6` from the seam meridian's plane: it crosses
+/// the seam for d = 1e-6 and 5e-6 and passes it 7.14e-8, 1.01e-5 and 4.0e-5 away for d = 1e-5,
+/// 2e-5 and 5e-5. The pin took the seam's nearest point to the wall for a point of the
+/// section and its check refused the result ("Face crosses Seam"). The notch is deeper than
+/// the tube under its whole footprint, so the cut is the torus less
+/// [`notch_in_a_torus_equator`] wherever it is: 12.789677117, three faces.
+fn notch_beside_a_torus_seam(ds: &[f64]) -> Vec<String> {
+    let (ring, tube, r, depth) = (1.8, 0.6, 0.07, 0.3);
+    let rim = ring + tube;
+    let pi = core::f64::consts::PI;
+    let want = 2.0 * pi * pi * ring * tube * tube - notch_in_a_torus_equator(ring, tube, r);
+    assert!((want - 12.789_677_116_9).abs() < 1e-9, "{want}");
+    let doc = Document::default();
+    let torus = scx_testkit::bodies::made::torus(
+        &frame([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        mm(ring),
+        mm(tube),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let mut failures = Vec::new();
+    for &d in ds {
+        for side in [1.0, -1.0] {
+            let (sin, cos) = fmath::sin_cos((r + d) / rim);
+            let notch = cylinder(
+                &frame(
+                    [rim * cos, side * rim * sin, -depth],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                ),
+                mm(r),
+                mm(depth),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            match op(&torus, &notch, BooleanOp::Subtract, doc) {
+                Ok(b) => {
+                    let v = volume(&b);
+                    if solids(&b) != 1 || b.faces().count() != 3 || (v - want).abs() > 1e-8 * want {
+                        failures.push(format!(
+                            "d {d} side {side}: {} solids, {} faces, volume {v}",
+                            solids(&b),
+                            b.faces().count()
+                        ));
+                    }
+                }
+                Err(e) => failures.push(format!("d {d} side {side}: {e:?}")),
+            }
+        }
+    }
+    failures
+}
+
+/// #25023 where the notch passes the seam beyond the reach: the closed form.
+#[test]
+fn a_notch_whose_wall_passes_a_torus_seam_beyond_the_reach_is_cut() {
+    let failures = notch_beside_a_torus_seam(&[2e-5, 5e-5]);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #25023 at d = 1e-5, the pin's own case: the rim meets the equator 7.5e-6 from the torus's
+/// vertex and is merged into it, and the section leaves the vertex tangent to the seam
+/// meridian on its +y side, its own end 7.5e-6 off the vertex. Imprint orders it by its own
+/// curvature on the seam's other side and the loop winds round the torus: `Defect(Loops)`
+/// (PF1114, open: ordering such ends from the vertex fixed this case and broke six others).
+#[test]
+#[ignore = "PF1114: imprint orders an end merged into a vertex 7.5e-6 off on the wrong side of a seam"]
+fn a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut() {
+    let failures = notch_beside_a_torus_seam(&[1e-5]);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #25023 at d = 1e-6 and 5e-6: the wall crosses the seam meridian at z = -0.0506 at
+/// 1.3e-3 rad, the meridian 8.93e-6 off the wall between its two crossings. The cut crosses
+/// the seam and comes back beside it, leaving the torus a sliver no wider than the
+/// coincidence beside the seam: refused as thinner than the resolution (PF1115, docs/12
+/// `thin-lens-intersection-empty`), where the pin builds the sliver.
+#[test]
+fn a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_thinner_than_the_resolution() {
+    for d in [1e-6, 5e-6] {
+        let failures = notch_beside_a_torus_seam(&[d]);
+        assert_eq!(failures.len(), 2, "d {d}: {failures:#?}");
+        for failure in failures {
+            assert!(
+                failure.contains("ThinnerThanResolution"),
+                "d {d}: {failure}"
+            );
+        }
+    }
+}

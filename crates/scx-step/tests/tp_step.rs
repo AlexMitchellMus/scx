@@ -374,6 +374,18 @@ fn try_built(ex: &Exchange) -> Result<Built, BuildError> {
     build(ex, &r.bodies[0], &mut cx)
 }
 
+/// [`try_built`] in a document of resolution `res` mm.
+fn try_built_at(ex: &Exchange, res: f64) -> Result<Built, BuildError> {
+    use scx_num::units::{Length, Resolution};
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
 /// The file's one body, built, with no findings and nothing raised.
 #[track_caller]
 fn built(ex: &Exchange) -> Built {
@@ -1133,28 +1145,38 @@ fn a_cone_whose_apex_vertex_is_a_little_off_its_apex_is_its_cone() {
     }
 }
 
-/// A circle written between two vertices at one point is not closed on one vertex: the
-/// build does not join them (74 §29.3), so the loops through it do not close and the body is
-/// refused with a typed cause, never built open.
-#[test]
-fn a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined() {
-    let mut w = W::default();
-    let (r, h) = (5.0, 10.0);
+/// [`cylinder`] with each rim circle from its vertex to a second `VERTEX_POINT` at the same
+/// point, as OpenCascade's booleans can write a hole's rim (solidcraft#18784). With `seam_first`
+/// the seam runs from the bottom rim's second vertex, so the build meets it in the side face
+/// before the rim circle that makes the two one.
+fn cylinder_with_twin_rim_ends(w: &mut W, r: f64, h: f64, seam_first: bool) -> Cyl {
     let p = |z: f64| [r, 0.0, z];
     let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(h)));
-    let twin = w.vertex(p(0.0));
-    let circle = |w: &mut W, a: u64, b_: u64, z: f64| {
+    let (t0, t1) = (w.vertex(p(0.0)), w.vertex(p(h)));
+    let circle = |w: &mut W, a: u64, z_: u64, z: f64| {
         let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
-        w.add(format!("EDGE_CURVE('',#{a},#{b_},#{k},.T.)"))
+        w.add(format!("EDGE_CURVE('',#{a},#{z_},#{k},.T.)"))
     };
-    let circles = [circle(&mut w, v0, twin, 0.0), circle(&mut w, v1, v1, h)];
-    let seam = w.line_edge((v0, p(0.0)), (v1, p(h)), true);
+    let circles = [circle(w, v0, t0, 0.0), circle(w, v1, t1, h)];
+    let foot = if seam_first { t0 } else { v0 };
+    let seam = w.line_edge((foot, p(0.0)), (v1, p(h)), true);
     let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
-    let c = Cyl {
+    Cyl {
         circles,
         seam,
         surface,
+    }
+}
+
+/// The closed cylinder of radius 5 and height 10 about the z axis, on [`cylinder_with_twin_rim_ends`]
+/// with `twins`, else on [`cylinder`]. With `side_first` the side face is the shell's first.
+fn closed_cylinder(twins: Option<bool>, side_first: bool) -> Exchange {
+    let mut w = W::default();
+    let (r, h) = (5.0, 10.0);
+    let c = match twins {
+        Some(seam_first) => cylinder_with_twin_rim_ends(&mut w, r, h, seam_first),
+        None => cylinder(&mut w, [0.0, 0.0], r, [0.0, h]),
     };
     let wall = side(&mut w, &c, true);
     let ob = w.oe(c.circles[0], false);
@@ -1165,18 +1187,139 @@ fn a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined() {
     let tb = w.bound(&[ot], true, true);
     let tp = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let top = w.face(&[tb], tp, true);
-    let shell = closed_shell(&mut w, &[bottom, wall, top]);
+    let faces = if side_first {
+        [wall, bottom, top]
+    } else {
+        [bottom, wall, top]
+    };
+    let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
+    w.file(&[solid])
+}
+
+/// The pin's `a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop`
+/// (solidcraft#18784, PF1122): a cylinder whose rims are full circles each from one
+/// `VERTEX_POINT` to a second one at the same point reads as the cylinder whose rims have one
+/// vertex each: each rim is a full turn on one vertex, the loops close, the volume is the
+/// closed form's, and each join is noted. Also the pin's
+/// `the_two_ends_at_one_point_of_an_edge_read_later_meet`: the same when the seam uses the
+/// second vertex before the rim that makes it one is read.
+#[test]
+fn a_full_circle_edge_between_two_vertices_at_one_point_closes_its_loop() {
+    let one = built(&closed_cylinder(None, false));
+    for (seam_first, side_first) in [(false, false), (true, false), (true, true)] {
+        let case = format!("seam first {seam_first}, side first {side_first}");
+        let two = built(&closed_cylinder(Some(seam_first), side_first));
+        assert_eq!(two.kind, SolidOrSheet::Solid, "{case}");
+        assert_eq!(counts(&two), [2, 2, 3, 3, 2], "{case}");
+        assert_eq!(counts(&one), counts(&two), "{case}");
+        near(vol(&two), PI * 25.0 * 10.0);
+        let joined = two
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::EndsJoined { .. }))
+            .count();
+        assert_eq!(joined, 2, "{case}: {:?}", two.notes);
+        let circles = two.body.edges().filter(|e| e.ends()[0] == e.ends()[1]);
+        assert_eq!(circles.count(), 2, "{case}: both rims closed on one vertex");
+    }
+}
+
+/// A unit square sheet bounded by one closed edge on a closed polygon spline round it (its seam
+/// at (1, 0.5)), from the vertex there to itself, or with `twin_ends` to a second `VERTEX_POINT`
+/// at the same point.
+fn spline_outline(twin_ends: bool) -> Exchange {
+    let mut w = W::default();
+    let start = [1.0, 0.5, 0.0];
+    let v = w.vertex(start);
+    let end = if twin_ends { w.vertex(start) } else { v };
+    let pts: Vec<u64> = [
+        start,
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        start,
+    ]
+    .iter()
+    .map(|p| w.pt(*p))
+    .collect();
+    let c = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',1,({}),.POLYLINE_FORM.,.T.,.F.,(2,1,1,1,1,2),\
+         (0.,1.,2.,3.,4.,5.),.UNSPECIFIED.)",
+        list(&pts)
+    ));
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{end},#{c},.T.)"));
+    let oe = w.oe(e, true);
+    let bound = w.bound(&[oe], true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    w.file(&[model])
+}
+
+/// The pin's `a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge`
+/// (PF1122): a closed spline edge written with two vertices at one point reads as the same
+/// edge written with one: the whole spline, not an empty piece of it between one point and
+/// itself.
+#[test]
+fn a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge() {
+    use scx_brep::EdgeShape;
+    let (one, two) = (built(&spline_outline(false)), built(&spline_outline(true)));
+    assert_eq!(counts(&two), [1, 1, 1, 1, 1]);
+    assert_eq!(counts(&one), counts(&two));
+    near(sheet_area(&two), 1.0);
+    let edge = |b: &Built| match b.body.edges().next().unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => (curve.clone(), *interval),
+        s => panic!("{s:?}"),
+    };
+    let ((ca, ia), (cb, ib)) = (edge(&one), edge(&two));
+    assert_eq!(format!("{ca:?}"), format!("{cb:?}"));
+    assert_eq!(ia, ib);
+    let e = two.body.edges().next().unwrap();
+    assert_eq!(e.ends()[0], e.ends()[1]);
     assert!(
-        matches!(
-            e,
-            BuildError::Unfinished(_)
-                | BuildError::Degenerate { .. }
-                | BuildError::Malformed { .. }
-        ),
-        "{e:?}"
+        two.notes
+            .iter()
+            .any(|n| matches!(n, Note::EndsJoined { .. }))
     );
+}
+
+/// The pin's `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`
+/// (PF1122): a LINE edge between two vertices at one point is the closed LINE edge on one
+/// vertex, refused as that is: joining its ends never makes an edge of no length.
+#[test]
+fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
+    for twin_ends in [false, true] {
+        let mut w = W::default();
+        let q = |x: f64, y: f64| [x, y, 0.0];
+        let c = [q(0.0, 0.0), q(1.0, 0.0), q(1.0, 1.0), q(0.0, 1.0)];
+        let vs: Vec<u64> = c.iter().map(|p| w.vertex(*p)).collect();
+        let mut oes = Vec::new();
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            let e = w.line_edge((vs[k], c[k]), (vs[n], c[n]), true);
+            oes.push(w.oe(e, true));
+        }
+        // At the first corner, a LINE from that vertex to itself or to a twin at its point.
+        let end = if twin_ends { w.vertex(c[0]) } else { vs[0] };
+        let (o, d) = (w.pt(c[0]), w.dir([1.0, 0.0, 0.0]));
+        let vec = w.add(format!("VECTOR('',#{d},1.)"));
+        let line = w.add(format!("LINE('',#{o},#{vec})"));
+        let closed = w.add(format!("EDGE_CURVE('',#{},#{end},#{line},.T.)", vs[0]));
+        oes.insert(0, w.oe(closed, true));
+        let bound = w.bound(&oes, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let face = w.face(&[bound], plane, true);
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let e = try_built(&w.file(&[model])).unwrap_err();
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if edge == closed),
+            "twin ends {twin_ends}: {e:?}"
+        );
+    }
 }
 
 /// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
@@ -4061,17 +4204,37 @@ fn bezier_block(span: f64, split: f64) -> Exchange {
 /// With the 1.26e-3 mm micro edge the block is the closed 6000 mm^3 block with no findings on
 /// either span, each edge on the file's knots over a non-empty interval.
 ///
-/// Departure: the 1.283e-6 mm micro edge is shorter than the default document's resolution
-/// zone (1e-5 mm, which the allowance never goes below, above the file's 1e-6), so on either
-/// span the body check refuses it as an edge no longer than its accuracy (`edge_too_short`),
-/// where the pin reads the block. The knot span plays no part in it.
+/// The 1.283e-6 mm micro edge is shorter than the default document's resolution zone (1e-5
+/// mm, which the allowance never goes below, above the file's 1e-6): it is no edge there, so
+/// it is collapsed on import (PF1121, 12-05 ruling) and the block reads with 12 edges and 8
+/// vertices, the split vertex made one with the corner 1.283e-6 mm from it, noted. In a
+/// document as fine as the file (resolution 1e-6 mm) it is kept, as the pin keeps it: 13
+/// edges and 9 vertices. The knot span plays no part in it.
 #[test]
 fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
     use scx_brep::EdgeShape;
     use scx_curve::Curve;
     for span in [20.0, 1.020781457822e-7] {
-        let e = try_built(&bezier_block(span, 1.283e-6)).unwrap_err();
-        assert_eq!(e.name(), "edge_too_short", "knots (0, {span}): {e}");
+        let case = format!("knots (0, {span}), micro edge 1.283e-6 mm");
+        let b = built(&bezier_block(span, 1.283e-6));
+        assert_eq!(counts(&b), [2, 2, 6, 12, 8], "{case}");
+        // The block within the micro edge's length: the corner moved by at most 1.283e-6 mm.
+        let v = vol(&b);
+        assert!(
+            (v - 6000.0).abs() <= 1.3e-6 * 30.0 * 10.0,
+            "{case}: volume {v}"
+        );
+        let collapsed = b
+            .notes
+            .iter()
+            .filter(|n| matches!(n, Note::EdgeCollapsed { .. }))
+            .count();
+        assert_eq!(collapsed, 1, "{case}: {:?}", b.notes);
+        let fine = try_built_at(&bezier_block(span, 1.283e-6), 1e-6)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(counts(&fine), [2, 2, 6, 13, 9], "{case}, resolution 1e-6");
+        assert!(fine.findings.list.is_empty(), "{:?}", fine.findings.list);
+        assert!((vol(&fine) - 6000.0).abs() <= 1e-9 * 6000.0, "{case}");
         for split in [1.26e-3] {
             let case = format!("knots (0, {span}), micro edge {split} mm");
             let b = built(&bezier_block(span, split));
@@ -4096,6 +4259,32 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
             }
         }
     }
+}
+
+/// A face whose loop is nothing but edges no longer than the zone (a triangle of sides 3 um
+/// under the default 10 um zone) bounds no face at the document's resolution: the edges are
+/// collapsed (PF1121) and the face refused with the edge named, never built empty.
+#[test]
+fn a_loop_of_edges_no_longer_than_the_zone_is_refused() {
+    let mut w = W::default();
+    let c = [[0.0, 0.0, 0.0], [3e-6, 0.0, 0.0], [0.0, 3e-6, 0.0]];
+    let vs: Vec<u64> = c.iter().map(|p| w.vertex(*p)).collect();
+    let mut edges = Vec::new();
+    for k in 0..3 {
+        let n = (k + 1) % 3;
+        edges.push(w.line_edge((vs[k], c[k]), (vs[n], c[n]), true));
+    }
+    let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let e = try_built(&w.file(&[model])).unwrap_err();
+    assert!(
+        matches!(e, BuildError::Degenerate { edge } if edges.contains(&edge)),
+        "{e:?}"
+    );
 }
 
 /// The pin's `an_inside_out_outer_shell_is_read_facing_out` (#21738): a closed shell written

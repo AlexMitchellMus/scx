@@ -49,6 +49,7 @@ mod sliver;
 mod split;
 mod split_faces;
 mod strip_cubes;
+mod tangent_node;
 mod tangent_tee;
 mod tangent_under;
 mod thin_lens;

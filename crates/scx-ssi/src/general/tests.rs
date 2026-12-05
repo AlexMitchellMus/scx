@@ -472,6 +472,7 @@ fn an_empty_trace_is_the_proof_of_no_meeting() {
     assert!(Traced::default().is_empty());
 }
 
+mod algebraic;
 mod apart;
 mod field;
 mod interior;
