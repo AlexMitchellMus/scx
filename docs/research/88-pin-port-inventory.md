@@ -37755,6 +37755,22 @@ sampled: none. solidcore bugs: none. retries: none added. The integrator's exist
 - retries: RD47 newly tagged; RD3 and RD4 moved from bare bindings onto the sink; no new retry.
   slow-downs: none on paths that took no retry. A retry path copies the result's edge table
   once if it is shared, and a whole-body note collects the edge ids once.
+## bc-ends4 slice 1 as built (12-05): PF1210, the exact rim crossing in over_end_fit
+
+Branch `area-bc-ends4-1`. Pin: `blend_corner::end::largest_ball_ending_on_end_face` (#19454). The pin bisects the walk along `C` (the end face E crossing the support F) to the last point it reads on F, and takes that point as `C`'s end on F's rim. A point counts as on the rim within the zone of one of F's edges, so the end lies up to the zone past the rim, and a largest ball at the rim names a fit up to a third of the zone too large (0.4900033 for 0.49 on the tiles' corner arcs).
+
+**Change (route decided up front, no fallback).** Where the bisected last point lies within the zone of an edge of F, `C`'s end is the certified crossing (`scx_surface::intersect_curve`) of E's surface with the curves of F's edges within the zone of that point (two at a vertex), the one nearest the bisected point and within the walk's step of it. That point lies on F (the edge bounds it) and on E, so on `C`. A crossing not certified, or none within the step, is `Missed::Unread` (the End's fit is not read), never the bisected point. A rim told only by the region (`UvSide::Near`, no edge in the zone) keeps the bisected point, as there is no edge to cross. Nothing else in the walk changed.
+
+| pin | scx |
+|---|---|
+| `largest_ball_ending_on_end_face`, the rim bisection | `runout::over_end::fit` + `Walk::on_rim` (the exact crossing), `Walk::near_edge` (the zone test, shared by `on_face`) |
+
+Results: the tiles' corner-arc refusals name 0.49 to 1e-12 (were 0.4900033); the ridge and bar cases are unchanged (already within 1e-12).
+Tests: `run_out::passes_over_its_end_face` now asks the named fit to 1e-9 (was the zone): it covers `a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`, `a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing` and `a_refusal_passing_over_an_end_face_names_the_least_fit_over_every_chain`. Nothing removed. The pin has no test for the rim accuracy.
+Cost (instructions:u, one pinned core, best of 3, each test alone): the two corner-arc refusals 5.7907G -> 5.7931G (+0.04%); the build at the named fit 7.9036G both sides; the bar refusals 17.42M -> 17.51M (+0.5%) and 52.34M -> 52.83M (+0.9%): one certified curve/surface intersection per rim end.
+retries: none (the exact crossing replaces the bisected point; its failure is typed Missed::Unread, no fallback).
+slow-downs: none over 1.2x; the small rises are listed above.
+sampled: none. solidcore bugs: none (the pin's named fit is high by up to zone/3; a refusal message only).
 ## blend-misc12 slice 1 as built (12-05): the Platte record opens under a heal; PF1240 judged by truth
 
 PF1201 and PF1240. No pin function is ported, so no ledger rows change.
