@@ -828,6 +828,22 @@ pub(crate) fn across_seam_vertex(
     e: EdgeId,
     v: VertexId,
 ) -> Result<Option<EdgeId>, TraceError> {
+    Ok(seam_step(body, e, v)?.map(|s| s.next))
+}
+
+/// One step of a side edge continued across a seam's vertex ([`across_seam_vertex`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SeamStep {
+    /// The seam's vertex the step crosses.
+    pub at: VertexId,
+    /// The seam that ends there (both its sides on one face).
+    pub seam: EdgeId,
+    /// The edge that continues the one before it across `at`.
+    pub next: EdgeId,
+}
+
+/// [`across_seam_vertex`] with the seam it crosses.
+fn seam_step(body: &Brep, e: EdgeId, v: VertexId) -> Result<Option<SeamStep>, TraceError> {
     let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     if ea.start().id() == ea.end().id() || (ea.start().id() != v && ea.end().id() != v) {
         return Ok(None);
@@ -860,7 +876,7 @@ pub(crate) fn across_seam_vertex(
             next = Some(x);
         }
     }
-    let (Some(n), Some(_)) = (next, seam) else {
+    let (Some(n), Some(seam)) = (next, seam) else {
         return Ok(None);
     };
     let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
@@ -868,7 +884,48 @@ pub(crate) fn across_seam_vertex(
     if en.start().id() == en.end().id() || !same {
         return Ok(None);
     }
-    Ok(runs_on(body, e, n, v)?.then_some(n))
+    Ok(runs_on(body, e, n, v)?.then_some(SeamStep {
+        at: v,
+        seam,
+        next: n,
+    }))
+}
+
+/// Side edge `e` at a corner's vertex `v` continued from its far end across seams'
+/// vertices ([`across_seam_vertex`]), step by step up to [`SEAM_STEPS`] (the pin's
+/// `side_edge_chain_to`, the fork's 63c7962, as `calc_rail_int_edgeuse` walks it to find a
+/// rail's end past the side edge's far end). Empty where `e` is closed, does not end at
+/// `v`, or its far end is no seam's vertex; the walk stops where it comes back to an edge
+/// it took.
+pub(crate) fn side_chain(body: &Brep, e: EdgeId, v: VertexId) -> Result<Vec<SeamStep>, TraceError> {
+    let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let mut at = match [ea.start().id(), ea.end().id()] {
+        [a, b] if a == b => return Ok(Vec::new()),
+        [a, b] if a == v => b,
+        [a, b] if b == v => a,
+        _ => return Ok(Vec::new()),
+    };
+    let mut steps: Vec<SeamStep> = Vec::new();
+    let mut cur = e;
+    for _ in 0..SEAM_STEPS {
+        let Some(s) = seam_step(body, cur, at)? else {
+            break;
+        };
+        if s.next == e || steps.iter().any(|t| t.next == s.next) {
+            break;
+        }
+        let en = body
+            .edge(s.next)
+            .ok_or(TraceError::NoEdge { edge: s.next })?;
+        at = if en.start().id() == at {
+            en.end().id()
+        } else {
+            en.start().id()
+        };
+        cur = s.next;
+        steps.push(s);
+    }
+    Ok(steps)
 }
 
 /// The asked `edges` with, after each, every edge that continues it across a seam's vertex

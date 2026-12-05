@@ -29338,6 +29338,29 @@ In each, an undecided rail ends the chain, so a shell offsets those faces one by
 
 **Sampled.** None. **Solidcore bugs.** None.
 
+## blend-corner-ends port slice 1 as built (2026-12-05): side edges continued across seams' vertices
+
+**Before.** On the #2358 boss tilted 20 degrees with the wall's seam turned 170 degrees, the round at 0.2625 and at the pin's named 0.262514174 was refused `PastFace`. The open-round seam turn (`seam_pieces::off_open_round`) puts the seam 1.25 degrees off the overhang's middle, so the -y End's rail ends past the seam's vertex on the rim's next piece. scx re-ended only the side edge at the end vertex. `chain::across_seam_vertex` was used only by the overflow fit.
+
+**Built.**
+- `chain::side_chain` walks the side edge's steps across seams' vertices from its far end (up to 64, stopping on a repeat). Each `SeamStep` gives the vertex, the seam and the next edge. `across_seam_vertex` is now one step of it.
+- `geom::reaches_past` accepts a rail end that lies on a step's next edge within the reach (`ends_across_seams`; the periodic foot parameter is shifted into the edge's period first). Only the path that was refused before reads it.
+- In `insert`:
+  - `crossings` cuts an open rail where it crosses each seam passed (`seam_crossings`).
+  - `reend` at the corner's vertex re-ends the edge that holds the rail's end and drops the side edge and the pieces between (`reend_across_seams`). Each seam is re-ended at its cut and carried across the rail in its face's loop (`carry_seam`). The seams' vertices go.
+  - The topology walk comes first, so no foot is read where no seam's vertex lies past the side edge.
+- A real edge between two faces is not continued, as in the pin.
+
+**Mapping.**
+- `solidcore::blend::blend_corner::end::side_edgeuse_across_seam_vertex -> scx_blend::chain::seam_step + geom::ends_across_seams + insert::reend_across_seams (ported)`
+- `solidcore::blend::blend_corner::end::side_edge_chain_to -> scx_blend::chain::side_chain (ported)`
+
+**Tests** (`mixed_end_overflow.rs`).
+- `tilt_20_seam_over_the_rim_builds_at_the_named_radius`: seam 170 at 0.262514174 builds with 10 faces and a clean full check. It removes within 1e-7 of the pin's -0.635686873036 (scx -0.6356869140). At 0.2625 it also builds, and both radii match the seam-0 round's volume within 1e-7.
+- `tilt_40_wall_split_short_of_the_rail_end_refused` (the pin's test): the wall is split at 120/240 degrees by `split_faces`. At r120 - 1e-5 = 0.583942733779 the round builds with a clean check. At r120 + 1e-4 and at 1.5 it is refused as `Corner End(RunsOut)`. The pin names `OverflowsSideEdge` there; that is PF1095.
+- No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
 
 ## offset-loops port slice 2 as built (2026-12-05): drafts past a notch, crossings at a loop vertex, the rib at its width
 
