@@ -29158,4 +29158,44 @@ Cost: one interval comparison on each monotone piece.
 
 Cost: the work added per call is a few dot products and one square root in the cylinder and cone branches. In single-threaded runs of the scx-offset suite, the slice 19 base made 1478 `lens::empty` calls, 10.9 ms in all, at most 0.059 ms each, with 42 convex reads. With the change it made 1486 calls (the new test's), 9.6 ms, at most 0.049 ms each, with 46 convex reads (the new test's 4). The difference is within run-to-run noise.
 
+## offset-gaps port slice 5 as built (2026-12-05): seam proofs into a collapsed side (PF971, part 1)
+
+**Scope.** This is the first part of PF971, the offset of a patch that closes to a pole. The pin's `tight_corner_filleted_parts_shell_in_both_directions` shells a box whose upright edges are rounded 2 and whose top edges are rounded 5. Each top corner is bridged by a rational biquadratic patch, the tight corner (PF102), whose v = 1 side collapses to a point. Before scx offset the patch, the shell's blend reading (`scx_local::blend::identify`) never finished:
+- On each r2 cylinder it spent 316 s and ran a 2e7 budget out.
+- With no budget it ran past 14 minutes.
+
+The cause was the 5-degree tangency proof of the eight rails between the r5 cylinders and the patches, each running into the pole (`scx_surface::seam_angle`). Each stayed undecided at [0, 0.2256] rad and spent 2e6 units in 20 to 84 s. The patch's normal at the pole is one line (-z, every u within 1.4e-6 at v = 1 - 1e-6): the true angle is about 0.
+
+**The fault.** Fact 3 of `gap/seam.rs` (the cones near a collapsed side, `apex_cones`) enclosed `M = S_st x S_t` over 32 fixed parts along the side. The interval hull's error over a part does not shrink as the seam's pieces shrink, so every part's cone stayed about 12.9 degrees wide at every scale. The search cut the pieces beside the pole until the budget ran out.
+
+**Built** (`scx-surface/src/gap/seam.rs`, `gap.rs`, `gap/nurbs.rs`):
+- **The cuts.** `apex_cones` now halves a part whose cone is wider than half the seam's aim (the two sides share it). It stops when the last halving no longer halved the part's excess over that target.
+  - The hull's error is first order in the part's width, plus a floor from the strip's depth. While the floor is under the target, halving the width halves the excess exactly, so the cuts reach the target in one halving per halving of the excess. Where the floor is above the target, they stop at once: the stopping rule is read from the geometry, not from a count.
+  - Each halving is charged one budget unit and polls the stop flag. To carry them, `Field::over` (the search's piece bound) now takes the budget and stop and returns `Result<f64, Short>`. The other six fields' bounds do no work and moved unchanged into a `piece` method each.
+  - The starting parts are the 32 of before (`APEX_PARTS`) and the C1 breaks. No new constant.
+- **The typed route up front.** `apexes` now marks each collapsed side `regular` from the net alone (`apex_regular`). At the side, `S_t = f (C - A)` with `f > 0`, and `M = f^2 C' x (C - A)`, where `C` is the rational curve of the row beside the side.
+  - `C - A` lies in the cone of the `q_k - A`.
+  - `C'` lies in the cone of the row's consecutive differences: a rational B-spline's derivative is a nonnegative combination of them.
+  - The side is regular where every `(q_{k+1} - q_k) x (q_j - A)` has a positive dot product with their sum (outward rounded), and the weights are positive.
+  - Where a seam's correspondence reaches a side that is not regular, the proof returns `Short::DegenerateApex` (`gap_degenerate_apex`, kind Unsupported) the first time it needs fact 3 there. It does not search until the budget runs out.
+
+**Costs** on the tight-corner box:
+- Each of the eight pole rails now closes at [0, 0.0773] in about 11,100 to 11,600 units and 0.07 s. Before, each spent more than 2e6 units over 20 to 84 s and stayed undecided.
+- `identify` on every round face of both pin bodies now takes 0.3 to 0.75 s, each returning its chain. Before, one r2 cylinder spent 316 s and exhausted 2e7 units.
+- The other four rails per box (patch to r2 cylinder, 662 to 969 units) are unchanged.
+
+**What the shell does now.** It reaches the patch's offset and refuses it as `NoNormal` at the pole (`at (0, 1)`), in 2.5 to 7 s. That is part 2 of PF971: the pin's factored normal (`sheets.rs`, `factored_reduced_normal`, `detect_pole`, `ErrorForms::new_pole`). The sheets.rs rows stay not-ported until it lands.
+
+**Callers of an undecided rail** (asked by the coordinator). `scx_local::blend::nurbs::tangent` answers false on any error, and `tangent_of` records that as `NotAFillet::TangencyUndecided`, distinct from `NotTangent`. Its readers in `blend.rs` treat both alike:
+- the cylinder's rails (`if let Err(why) = self.tangent(e)?`: the face is not a round);
+- a ball's rounds (`BallOffRound`);
+- `joins` (the chain stops at the edge).
+
+In each, an undecided rail ends the chain, so a shell offsets those faces one by one rather than as a blend. That is safe, but the face misses the blend route. This slice does not widen it: on these bodies no rail is undecided any more.
+
+**Tests.**
+- `scx-surface` `gap/seam/tests.rs`: `an_apex_is_regular_only_where_its_normal_has_a_limit` (a triangle's apex is regular; a quadratic net whose beside-row starts at the apex is not). The existing seam tests carry the new `over` and `both_cones` signatures.
+- `scx-offset/tests/shell_tight_corner.rs`, new: the pin's two bodies, built with the pin's picks; `a_tight_corner_patch_reads_as_a_round` (each patch is found in a chain with its cylinder, within 5e6 units). The pin's shell volumes and areas come with part 2.
+- No tests removed.
+
 **Sampled.** None. **Solidcore bugs.** None.
