@@ -33,7 +33,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, ContractError};
@@ -506,28 +506,23 @@ fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
 /// over r in [4, 12], so its volume is 128 pi and the square cut through it leaves
 /// 128 pi - 9. Each radius round the rim, each way of writing the ray, leaves that body; the
 /// one a ten-thousandth of the zone outside the rim may instead be refused
-/// `ThinnerThanResolution` (`PF506`), as above. Short of the pin: the slender wall (slope
-/// 0.01, 4.6e-3 thick at the rim) with the corner 0.3 to 0.03 of the zone inside its rim
-/// is `TouchSpread`, the typed case of an edge dipping less than the coincidence across a
-/// face beside its tangent point until merged points record a spread (BO-defects, 11-30);
-/// the pin builds it, reading the radial order past the contact band or at the edge point.
+/// `ThinnerThanResolution` (`PF506`), as above. The slender wall (slope 0.01, 4.6e-3 thick
+/// at the rim) with the corner 0.3 to 0.03 of the zone inside its rim, an edge dipping less
+/// than the coincidence across a face beside its tangent point, builds too: the dip is
+/// proved a touch and the tangent point records the spread (boolean slice 12; it was
+/// `TouchSpread`).
 #[test]
 fn a_cut_at_the_rim_of_a_cone_wall_at_any_slope_leaves_its_volume() {
     let want = 128.0 * PI - 9.0;
-    let zone = Document::default().resolution().zone().mm();
     let mut failed = Vec::new();
     for s in [1.0, 0.01, 10.0, 100.0, 1000.0] {
         let hz = 8.0 / s;
         let wall = turned_about_z(&[[4.0, 0.0], [12.0, hz], [12.0, hz + 1.0], [4.0, 1.0]]);
         for ray in rays_at_45() {
             for r in radii_round_a_rim(4.0) {
-                let spread = s == 0.01 && [0.3, 0.1, 0.03].map(|f| 4.0 - f * zone).contains(&r);
                 match cut_at_a_rim(&wall, [r * ray[0], r * ray[1]], ray, [-1.0, hz + 2.0]) {
                     Ok(Err(e)) if r > 4.0 && thinner(&e) => {}
-                    Ok(Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
-                        ..
-                    }))) if spread => {}
-                    Ok(Ok(v)) if !spread && (v - want).abs() <= 1e-6 => {}
+                    Ok(Ok(v)) if (v - want).abs() <= 1e-6 => {}
                     got => {
                         failed.push(format!("s = {s}, r = {r}, {ray:?}: {got:?} against {want}"))
                     }
@@ -688,20 +683,18 @@ fn ball_hole_cut(d: f64) -> Result<Result<f64, BooleanError>, String> {
 /// (the pin's `a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch`).
 /// Lifting the hole by d adds to the tool exactly a slab of its cylinder, radius 4 and height
 /// d, so the cut's volume differs from the touch's by at most 16 pi |d|, and falls as d grows;
-/// 1e-9 of the volume covers the volume integration's accuracy. Short of the pin: a ball
-/// lifted past the touch (d > 0) is `TouchSpread`, the typed case of an edge dipping less
-/// than the coincidence across a face beside its tangent point (BO-defects, 11-30), where
-/// the pin gives the merged point a definition on the ball's seam
-/// (`topology_intersector::seam_straddle`).
+/// 1e-9 of the volume covers the volume integration's accuracy. A ball lifted past the touch
+/// (d > 0), an edge dipping less than the coincidence across a face beside its tangent
+/// point, builds too: the dip is proved a touch and the tangent point records the spread
+/// (boolean slice 12; it was `TouchSpread`, where the pin gives the merged point a definition
+/// on the ball's seam, `topology_intersector::seam_straddle`).
 #[test]
 fn a_ball_ended_hole_cutting_a_hair_across_a_circular_edge_cuts_like_the_touch() {
     let mut failed = Vec::new();
     let mut volumes = Vec::new();
     for d in [-1e-9, 0.0, 1e-10, 2e-10, 1e-9] {
         match ball_hole_cut(d) {
-            Ok(Ok(v)) if d <= 0.0 => volumes.push((d, v)),
-            Ok(Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread { .. })))
-                if d > 0.0 => {}
+            Ok(Ok(v)) => volumes.push((d, v)),
             got => failed.push(format!("d {d}: {got:?}")),
         }
     }
