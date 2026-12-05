@@ -1605,6 +1605,52 @@ fn face(
     build(body, run, r, tol, fit, NetBy::Fit, res, budget, stop)
 }
 
+/// Row `PT17`: the face of `run` with rail `j` over `overs[j]`, each end cut by the plane
+/// `ends[end].2` square to the edge past the edge's end ([`EndAt::Square`], with the end
+/// vertex and the face a refusal names there): the round on a cone wall as the sheet of the
+/// solid [`crate::cone_wall`] takes away. The net is built over the rails' runs, to the
+/// tolerance ([`NetFit::Exact`]).
+///
+/// # Errors
+///
+/// [`GeomError::Empty`] for empty runs, and [`build`]'s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn square_ended(
+    body: &Brep,
+    run: &Run,
+    ends: [(VertexId, FaceId, Frame); 2],
+    overs: [Extent1d; 2],
+    tol: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BlendFace, GeomError> {
+    let [o0, o1] = overs;
+    let along = Extent1d::new(o0.min().min(o1.min()), o0.max().max(o1.max()))
+        .ok_or_else(|| GeomError::Empty { edge: run.edge() })?;
+    let r = Ready {
+        ends: ends.map(|(v, f, frame)| EndAt::Square(v, f, frame)),
+        caps: [None, None],
+        crossed: [false, false],
+        turned: [None, None],
+        along,
+        overs,
+        exact: None,
+        ahead: [true, true],
+    };
+    build(
+        body,
+        run,
+        r,
+        tol,
+        NetFit::Exact,
+        NetBy::Fit,
+        res,
+        budget,
+        stop,
+    )
+}
+
 /// The spine parameter a rail's run ends at where it leaves its face in the certified window
 /// `[a, b]`: the edge's `own` end where the window holds it and the spine has a knot there,
 /// else the window's middle. A run that ended within rounding of the knot would put the knot

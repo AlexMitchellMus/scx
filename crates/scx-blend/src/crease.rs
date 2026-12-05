@@ -534,7 +534,39 @@ pub(crate) fn crease(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
-    let ready = prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx)?;
+    let ready = match prepare(body, plan, asks, overflow, Entry::Overflow, budget, cx) {
+        Ok(r) => r,
+        // a round on a plane and a cone wall, decided from the geometry in closed form before
+        // any march, with no cause to refuse or with its centres folding back past an end of
+        // the edge (row PT17): its region is no sweep, so the solid between its exact sheet
+        // and the edge is taken away ([`crate::cone_wall`], which refuses a fold on the edge
+        // itself); the refusal stands where that is not built. A route chosen from the
+        // geometry, not a second try: nothing before it was built
+        Err(
+            e @ InsertError::Unrolled {
+                why:
+                    RollWhy::ConeWall {
+                        cause: None | Some(WallCause::Folds { .. }),
+                        ..
+                    },
+                ..
+            },
+        ) => {
+            let fold = match &e {
+                InsertError::Unrolled {
+                    why:
+                        RollWhy::ConeWall {
+                            cause: Some(WallCause::Folds { t, centre }),
+                            ..
+                        },
+                    ..
+                } => Some((*t, *centre)),
+                _ => None,
+            };
+            return crate::cone_wall::cone_wall(body, plan, asks, fold, budget, cx)?.ok_or(e);
+        }
+        Err(e) => return Err(e),
+    };
     take(body, plan, ready, budget, cx)
 }
 
@@ -1056,9 +1088,20 @@ fn take(
         at = done.body;
     }
     let changes = own(changes.unwrap_or_default(), &table);
-    // the made faces: those the rounds' surfaces left, by the edge each was made along
+    let made = made_faces(plan, &rounds, &changes);
+    if matches!(overflow, Overflow::End { .. })
+        && let Some(face) = opened(body, &at, &rounds, &changes, &made)
+    {
+        return Err(refuse(RollWhy::Blocked { face }));
+    }
+    Ok((at, changes, made, Vec::new()))
+}
+
+/// The made faces: those the rounds' surfaces left in `changes`, by the edge each was made
+/// along.
+fn made_faces(plan: &Plan, rounds: &[Round], changes: &Changes) -> Vec<MadeFace> {
     let mut by_edge: BTreeMap<EdgeId, &Round> = BTreeMap::new();
-    for r in &rounds {
+    for r in rounds {
         by_edge.insert(r.edge, r);
     }
     let mut made = Vec::new();
@@ -1086,12 +1129,184 @@ fn take(
             });
         }
     }
-    if matches!(overflow, Overflow::End { .. })
-        && let Some(face) = opened(body, &at, &rounds, &changes, &made)
-    {
-        return Err(refuse(RollWhy::Blocked { face }));
+    made
+}
+
+/// Where a closed rail of a whole turn stands from a plane ([`tangent_ring`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clearance {
+    /// Proved clear of the plane, on the kept side, by more than the tolerance.
+    Clear,
+    /// Proved to reach it: within the tolerance of it (a touch) or across it.
+    Reaches,
+    /// Within rounding of the tolerance: neither proved.
+    Undecided,
+}
+
+/// A closed concave round at a tangent cliff whose rail on one support never reaches the
+/// cliff (row `FC12-1`, 88 "FC12-1 as built"): a frustum boss on a plate whose foot touches
+/// the plane cliff `cliff` at `vertex`, the boss leaning away from it above. The cliff's plane
+/// cuts the round from the rail on the plate back to the same rail over the round, never
+/// meeting the rail on the wall, so the cut is no rib from rail end to rail end (the cut
+/// route, [`crate::geom`], refuses it: `RibNeedsGeneral`). The pin builds it by its crease
+/// trim (`tangent_cliff_join` feeding its cliff overflow: the round run on past the vertex and
+/// cut at the open end by the end face's plane), and so does this: the round's region turned
+/// a whole turn ([`turned_region`]), kept on the side of the cliff's plane that the axis is
+/// on (a planar [`Cut`], as at row `PF819`'s end plane), and added to the body (the chain is
+/// concave). One rule for a convex rim (the floor stops at the cliff) and a concave one (a
+/// block stands past it, where the pin's `tangent_cliff_join` refuses): past the plane the
+/// region lies in the air the cliff falls into, or in the block.
+///
+/// Decided up front from the geometry: each rail is a circle about the axis, and its least
+/// signed distance from the plane toward the kept side is a closed form. Taken where one rail
+/// is proved clear of the plane by more than the tolerance and the other proved to reach it.
+/// `None` (the cut route) where both reach it (a cylinder boss: its wall rail touches the
+/// cliff at the touching point), for a section this module does not turn, and for any plan
+/// but one closed concave chain. Refused ([`InsertError::CliffTouch`]) where a rail lies
+/// within rounding of the tolerance.
+///
+/// # Errors
+///
+/// [`InsertError::CliffTouch`] as above; [`InsertError::Corner`] where the region adds a face
+/// besides its round off the cliff's plane (a lip) or leaves a loose solid;
+/// [`InsertError::Crease`] where the region or the Boolean is not made.
+pub(crate) fn tangent_ring(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    vertex: VertexId,
+    cliff: FaceId,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let [planned] = plan.chains() else {
+        return Ok(None);
+    };
+    let [link] = planned.chain().links() else {
+        return Ok(None);
+    };
+    if planned.bend() != Bend::Concave {
+        return Ok(None);
     }
-    Ok((at, changes, made, Vec::new()))
+    let ask = asks
+        .get(planned.ask())
+        .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
+    let mut flats = Flats::default();
+    // a section this module does not turn is the cut route's: read before anything is built,
+    // so a choice of route, not a retry
+    let Ok(r) = section(
+        body,
+        0,
+        planned.ask(),
+        ask,
+        link.edge(),
+        false,
+        &mut flats,
+        budget,
+        cx,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(t) = r.turned.filter(|t| t.whole) else {
+        return Ok(None);
+    };
+    if r.taper.is_some() || r.walled() {
+        return Ok(None);
+    }
+    let Some(Surface::Plane(p)) = body.face(cliff).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    let Some(n) = unit(Vec3::from(p.normal(Point2::new(0.0, 0.0)))) else {
+        return Ok(None);
+    };
+    let Some(at) = body.vertex(vertex).map(scx_brep::Vertex::point) else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let reach = r.feet.iter().map(|f| f.length()).fold(0.0, f64::max);
+    // the rounding of the closed forms below: a few units in the last place of the largest
+    // length they read
+    let scale = t.centre.to_vec().length() + at.to_vec().length() + t.radius + reach;
+    let eps = 16.0 * f64::EPSILON * scale;
+    // the kept side: the axis's (the edge touches the plane from there)
+    let axis_side = n.dot(t.centre - at);
+    // a NaN reads as not clear
+    if axis_side.abs().partial_cmp(&(tol + eps)) != Some(core::cmp::Ordering::Greater) {
+        return Ok(None);
+    }
+    let m = if axis_side > 0.0 { n } else { -n };
+    let tilt = (m - t.axis * m.dot(t.axis)).length();
+    let clearance = |foot: Vec3| {
+        let q = r.start + foot;
+        let c = t.centre + t.axis * (q - t.centre).dot(t.axis);
+        let d = m.dot(c - at) - (q - c).length() * tilt;
+        if d > tol + eps {
+            Clearance::Clear
+        } else if d < tol - eps {
+            Clearance::Reaches
+        } else {
+            Clearance::Undecided
+        }
+    };
+    let [f0, f1] = r.feet;
+    match [clearance(f0), clearance(f1)] {
+        [Clearance::Clear, Clearance::Reaches] | [Clearance::Reaches, Clearance::Clear] => {}
+        rails if rails.contains(&Clearance::Undecided) => {
+            return Err(InsertError::CliffTouch { vertex, cliff });
+        }
+        _ => return Ok(None),
+    }
+    budget.charge(1)?;
+    cx.stop.check()?;
+    let corner = InsertError::Corner {
+        vertex,
+        kind: CornerKind::Join(crate::JoinKind::Cliff),
+    };
+    let cut = Cut {
+        at,
+        normal: m,
+        past: None,
+        cliff: None,
+        on: Some(cliff),
+        gap: None,
+    };
+    let region = turned_region(&r, &t, &[Some(cut), None], budget, cx)
+        .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
+    let Ok((w, round)) = region else {
+        return Err(corner);
+    };
+    let done = boolean(body, &w, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
+        chain: 0,
+        cause: CreaseError::Boolean(e),
+    })?;
+    // a face of the region alone, other than its round and its side on the cliff's plane
+    // (which runs the cliff on over the round), is a lip standing where the body is not
+    let on_cliff = |f: FaceId| {
+        done.body.face(f).is_some_and(|x| match x.surface() {
+            Surface::Plane(q) => {
+                let o = q.point(Point2::new(0.0, 0.0));
+                let qn = Vec3::from(q.normal(Point2::new(0.0, 0.0)));
+                qn.cross(n).length() <= eps && n.dot(o - at).abs() <= tol
+            }
+            _ => false,
+        })
+    };
+    let lipped = done.changes.faces.created.iter().any(|(f, origins)| {
+        let mut theirs = origins.iter().map(|o| match o {
+            Origin::Operand(k, Entity::Face(g)) if k.raw() == 1 => Some(*g),
+            _ => None,
+        });
+        origins.iter().next().is_some()
+            && theirs.all(|g| g.is_some_and(|g| g != round))
+            && !on_cliff(*f)
+    });
+    if lipped || solids(&done.body) != solids(body) {
+        return Err(corner);
+    }
+    let changes = own(done.changes, &[(round, r.edge)]);
+    let made = made_faces(plan, std::slice::from_ref(&r), &changes);
+    Ok(Some((done.body, changes, made, Vec::new())))
 }
 
 /// A face of `body` that a made face of `out` shares an edge with and that is not one of a
@@ -1602,24 +1817,25 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
         return RollWhy::Section;
     };
     let reach = 2.0 * at.setbacks[0].max(at.setbacks[1]) + at.offsets[0].max(at.offsets[1]);
-    if let Some(u) = folds(wall, bis, r.mm())
+    if let Some((u, centre)) = folds(wall, bis, r.mm())
         .into_iter()
         .flatten()
         .flatten()
-        .find(|&(u, least)| {
+        .find(|&(u, least, _)| {
             if least {
                 u > -reach
             } else {
                 u < wall.len + reach
             }
         })
-        .map(|(u, _)| u)
+        .map(|(u, _, centre)| (u, centre))
     {
         let [t0, t1] = wall.span;
         return RollWhy::ConeWall {
             face,
             cause: Some(WallCause::Folds {
                 t: t0 + (t1 - t0) * u / wall.len,
+                centre,
             }),
         };
     }
@@ -1628,14 +1844,15 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
 
 /// The stations along the edge of `wall` (from its start) where the centres of a ball of
 /// radius `r` fold back, each with whether it is the least station on its branch (no ball
-/// before it) or the greatest (none after). The ball lies toward `bis`, between the faces.
+/// before it) or the greatest (none after), and the ball's centre there. The ball lies
+/// toward `bis`, between the faces.
 ///
 /// In the offset plane, `c = c0 + u d + v e` (`d` the edge's direction, `e` square to it),
 /// the offset cone (`rho = r_off + k h`, radius at height `h` along the axis) is the conic
 /// `g(u, v) = |q|^2 - h^2 - (r_off + k h)^2 = 0`, `q = c - O`, on its nappe
 /// `r_off + k h > 0`. The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a
 /// quadratic in one unknown, solved in closed form. `None` where the conic has no such line.
-fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
+fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool, Point3)>; 2]> {
     let cone = &wall.cone;
     let frame = cone.frame();
     let z: Vec3 = frame.z().into();
@@ -1688,7 +1905,8 @@ fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool)>; 2]> {
         // on the nappe the ball's cone offset lies on, and a true turn of the station there
         let on = r_off + k * (h0 + u * hd + v * he) > 0.0;
         let gu = a * u + b * v + dl;
-        (on && gu != 0.0).then_some((u, -c / gu > 0.0))
+        let centre = wall.start + np * (side(np) * r) + d * u + e * v;
+        (on && gu != 0.0).then_some((u, -c / gu > 0.0, centre))
     }))
 }
 
