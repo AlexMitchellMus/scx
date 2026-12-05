@@ -31397,3 +31397,55 @@ Over the 60 tp_step tests the two runs share, the total is 0.99956x main. No tes
 - Removed on purpose: `a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined`. It proved the R3 refusal that PF1122 re-ruled.
 
 sampled: none. solidcore bugs: none.
+
+## io3 port slice 2 as built (12-05)
+
+PF1123: audit the `swept::spline_circle` ledger row.
+
+**Audit.** The row said ported, but it was not. scx-step had no way to read a spline as a circle. A swept surface with a NURBS profile waited (`Waits::Extrusion`, `Waits::Revolution`), and an edge on an exporter's NURBS circle stayed a NURBS edge. The rows for `spline_circle`, `on_circle`, `canonical` and `topology::circle_edge` were all wrong.
+
+**Built** (`scx_step::geom::circle`, new):
+- **`spline_circle`.** A rational B-spline is read as the circle through its points at 0, 1/3 and 2/3 of its domain when all of these hold:
+  - `scx_surface::certificate::on_circle` proves the whole spline lies on that circle, within 1e-9 of the spline's size (the spread of its samples). The proof is on the control points, under the budget.
+  - The angle swept, read at 65 samples, never steps back.
+  - The arc bows out of its chord by more than 1e-6 of the spline's size. A nearly straight spline lies within the proof's reach of a circle of almost any radius (the pin's #20805 and #21379 cases).
+  These are the pin's constants. The pin clamps an unclamped spline before its proof; scx's certificate takes the spline as written.
+- **Swept surfaces (`canonical`).** `geom::swept::{revolution, extrusion}` try a spline-circle profile as its circle first. It then goes the conic path, giving a cylinder or a torus, with the proof's bound added to the recognition's deviation. A profile that is not a circle takes the old path.
+- **`circle_edge`.** In `Reading::edge`, an edge on a rational spline that is exactly a circle of at most a turn is that circle when the edge's arc lies on the spline. For a closed edge, the spline must close in one turn. Otherwise the edge stays on the file's spline, which it is exactly.
+
+**Cost** (instructions:u, best of 3, one pinned P-core, release build; slice 1 against this slice)
+
+| fixture | x | slice 1 | here |
+|---|---|---|---|
+| assembly_extract (built) | 200 | 3.642 G | 3.643 G (1.000x) |
+| closed-spline-cylinder (built) | 100 | 21.532 G | 11.518 G (0.53x) |
+| rod_doubled_edge (refused) | 4 | 23.056 G | 19.824 G (0.86x) |
+| rounded-cube-conic-corners (refused) | 1 | 129.40 G | 129.54 G (+0.11%) |
+| ruled-spline-patch-reparametrised (refused) | 1 | 55.00 G | 54.77 G (0.996x) |
+| stepped_tapered_hole (built) | 40 | 12.600 G | 1.057 G (0.084x) |
+| tetra_disk (built) | 200 | 0.558 G | 0.558 G (1.000x) |
+
+The spline circles become circles, so their pcurves and checks are closed forms. The step and cadir replay count files are unchanged.
+
+**Mapping:**
+- `swept::spline_circle` -> `scx_step::geom::circle::spline_circle` (ported)
+- `swept::on_circle` -> `scx_surface::certificate::on_circle` (replaced)
+- `swept::canonical` -> `geom::swept::{revolution, extrusion, circle_generator}` (ported)
+- `topology::circle_edge` -> `geom::circle::circle_edge` (ported)
+
+**Tests:**
+- New, ported from the pin into `geom/circle/tests.rs`:
+  - `a_nearly_straight_rational_spline_far_from_the_origin_is_not_a_circle`
+  - `a_straight_rational_spline_within_reach_of_a_huge_circle_is_not_a_circle`
+  - `a_spline_that_departs_from_its_circle_between_the_samples_is_not_a_circle`
+  - `a_circle_written_with_unclamped_knots_is_a_circle`
+- New, in `tests/analytic.rs`:
+  - `a_spline_circle_extruded_builds_as_the_cylinder`
+  - `a_spline_circle_revolved_builds_as_the_torus`
+  - `a_spline_circle_edge_reads_as_its_circle`
+- Changed, because a NURBS circle edge is now a `Circle` as in the pin:
+  - `a_cylinder_with_spline_circles_is_built_on_its_charts` (`tests/analytic.rs`)
+  - `same_nets` in `tests/nurbs.rs`: a circle edge is checked against the written spline's points, not compared bit for bit.
+- None removed.
+
+sampled: none. solidcore bugs: none.
