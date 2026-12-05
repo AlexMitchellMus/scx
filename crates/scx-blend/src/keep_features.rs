@@ -28,18 +28,26 @@
 //! the Boolean's; none is written twice.
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
-//! an asked edge of one size (not a law), either straight between two planes or a closed
+//! an asked edge of one size (not a law) whose round is the same in every section, either
+//! straight between two faces each a plane or a cylinder about a line along it, or a closed
 //! circle on a plane square to its axis whose other face turns about that axis (a rim); on
-//! each of its planar faces, a loop holding no asked edge whose rim edges are all concave (a
-//! boss) or all convex (a cut), its faces cut off from the rest of the body by the rim; the
-//! footprint, of lines, circles and ellipses, lies strictly inside the band: for a straight edge along
-//! it strictly between its ends and between the edge and the line of the ball's contact on
-//! that face, for a rim strictly between the edge's circle and the circle of the contact
-//! ([`crate::trace::contact`] at the edge). A boss's walls must keep inside its
-//! footprint's column: planes and cylinders along the normal, cones about it narrowing away
-//! from the face, capped by planes square to it. Anything else (a footprint astride the
-//! contact line, a curved support, a leaning or overhanging boss) takes the blend as it is,
-//! which refuses a footprint in the band as [`InsertError::Consumed`].
+//! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
+//! all convex (a cut), its faces cut off from the rest of the body by the rim; the footprint
+//! lies strictly inside the band ([`crate::trace::contact`] at the edge gives the contact).
+//! The band is read on its closed form, as slabs measured exactly from the footprint's curves
+//! (lines, circles, ellipses, NURBS of positive weights by their control polygons): on a
+//! plane, for a straight edge strictly between its ends and between the edge and the contact
+//! line, for a rim strictly between the edge's circle and the contact's; on a cylinder along
+//! a straight edge, between its ends and on the far side from the axis of the plane through
+//! the edge and the contact ruling (the arc between them); on a cylinder or cone about a
+//! rim's axis, between the heights of the edge's circle and the contact's (PF1076). On a
+//! curved support only a cut is kept (the pin's sections keep a cut on any support, and the
+//! Boolean here does the same). A boss stands only on a plane and its walls must keep inside
+//! its footprint's column: planes and cylinders along the normal, cones about it narrowing
+//! away from the face, capped by planes square to it. Anything else (a footprint astride the
+//! contact line, a boss on a curved support, a leaning or overhanging boss) takes the blend as
+//! it is, which refuses a footprint in the band as [`InsertError::Consumed`]; the pin refuses
+//! a boss on a curved support too (`WallsNotUpright`).
 //!
 //! **A concave edge** keeps only bosses: its round only adds material, so a boss in its band
 //! stands through the round, `R ∪ (B ∩ C)` as above, whether its top clears the fill or the
@@ -275,15 +283,28 @@ pub(crate) fn ahead(
                 let Some(&foot) = contact.station.feet().get(k) else {
                     continue;
                 };
-                let Some(normal) = plane(support).map(|f| Vec3::from(f.z())) else {
-                    continue;
-                };
-                let band = match along {
-                    Along::Line(dir) => Band::strip(a, b, dir, foot),
-                    Along::Ring { centre, axis } => Band::ring(centre, axis, a, foot),
-                };
                 let Some(face) = body.face(support) else {
                     continue;
+                };
+                let normal = plane(support).map(|f| Vec3::from(f.z()));
+                // the band on a plane, or on a curved support the round runs along (module
+                // docs); none on any other support
+                let band = match (along, normal, face.surface()) {
+                    (Along::Line(dir), Some(_), _) => Band::strip(a, b, dir, foot),
+                    (Along::Ring { centre, axis }, Some(_), _) => Band::ring(centre, axis, a, foot),
+                    (Along::Line(dir), None, Surface::Cylinder(c)) => {
+                        let Some(band) = Band::arc(a, b, dir, foot, c.frame().origin(), zone)
+                        else {
+                            continue;
+                        };
+                        band
+                    }
+                    (
+                        Along::Ring { centre, axis },
+                        None,
+                        Surface::Cylinder(_) | Surface::Cone(_),
+                    ) => Band::slab(centre, axis, a, foot),
+                    _ => continue,
                 };
                 for l in face.loops() {
                     if l.uses().any(|u| asked.contains(&u.edge().id())) {
@@ -291,20 +312,16 @@ pub(crate) fn ahead(
                     }
                     budget.charge(1)?;
                     let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
-                    let Some(segs) = footprint(l, &band, normal, zone) else {
+                    let foot = match normal {
+                        Some(normal) => footprint(l, &band, normal, zone)
+                            .map(|(frame, segs, footbox)| (Some((normal, frame, segs)), footbox)),
+                        None => curved_footprint(l, &band, zone).map(|footbox| (None, footbox)),
+                    };
+                    let Some(foot) = foot else {
                         continue;
                     };
-                    let Some(feature) = feature(
-                        body,
-                        support,
-                        &rim,
-                        &asked,
-                        normal,
-                        segs,
-                        size,
-                        &mut budget,
-                        cx,
-                    )?
+                    let Some(feature) =
+                        feature(body, support, &rim, &asked, foot, size, &mut budget, cx)?
                     else {
                         continue;
                     };
@@ -335,7 +352,8 @@ pub(crate) fn ahead(
 /// How an asked edge runs, where this module reads its band ([`ahead`]).
 #[derive(Clone, Copy)]
 enum Along {
-    /// A straight edge between two planes: its direction.
+    /// A straight edge between two faces each a plane or a cylinder about a line along the
+    /// edge (the round is the same in every section): its direction.
     Line(Vec3),
     /// A closed circle on a plane square to its axis, its other face turning about that axis
     /// (a rim): the round is the same in every section, so its contact on the plane is a
@@ -363,8 +381,15 @@ impl Along {
         let [sa, sb] = faces.map(surface);
         let (sa, sb) = (sa?, sb?);
         if let Some((_, dir)) = line_of(curve, interval, 1e-3 * zone) {
-            return matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)))
-                .then_some(Self::Line(dir));
+            // a plane, or a cylinder about a line along the edge: the same in every section
+            let length = (curve.point(interval.max()) - curve.point(interval.min())).length();
+            let tilt = zone / length.max(zone);
+            let along = |s: &Surface| match s {
+                Surface::Plane(_) => true,
+                Surface::Cylinder(c) => Vec3::from(c.frame().z()).cross(dir).length() <= tilt,
+                _ => false,
+            };
+            return (along(sa) && along(sb)).then_some(Self::Line(dir));
         }
         let Curve::Circle(c) = curve else {
             return None;
@@ -388,24 +413,27 @@ impl Along {
     }
 }
 
-/// The part of a planar support a round takes (its band).
+/// The part of a support a round takes (its band). The round is the same in every section
+/// ([`Along`]), so its band runs between the asked edge and the line of the ball's contact,
+/// both the section's points carried along the edge or turned about the axis.
 enum Band {
-    /// A straight round's: from the edge's line to the line of the ball's contact, between
-    /// the edge's ends.
-    Strip {
-        /// A point of the edge's line.
+    /// An intersection of slabs, each the points whose distance from `at` along a unit
+    /// direction lies in a span: a straight round's on a plane (along the edge between its
+    /// ends, and across from the edge to the contact line), a straight round's on a cylinder
+    /// about a line along the edge (along the edge between its ends, and on the far side from
+    /// the axis of the plane through the edge and the contact line: on the cylinder that is
+    /// the arc between them, short of a half turn), and a rim round's on a cylinder or cone
+    /// about the rim's axis (along the axis between the rim's circle and the contact's).
+    Slabs {
+        /// The point the slabs are measured from, on the support.
         at: Point3,
-        /// Along the edge.
-        dir: Vec3,
-        /// Into the face, square to the edge.
-        into: Vec3,
-        /// The edge's ends along `dir`.
-        ends: [f64; 2],
-        /// The contact line's distance from the edge.
-        width: f64,
+        /// A direction in the support at `at`, the x of a planar footprint's frame.
+        x: Vec3,
+        /// Each slab's unit direction and span.
+        slabs: Vec<(Vec3, [f64; 2])>,
     },
-    /// A rim round's: the ring between the edge's circle and the circle of the ball's
-    /// contact.
+    /// A rim round's on its plane: the ring between the edge's circle and the circle of the
+    /// ball's contact.
     Ring {
         /// The circles' centre.
         centre: Point3,
@@ -418,18 +446,19 @@ enum Band {
     },
 }
 
-/// What a footprint reaches, in its band's measures: for a strip, along and across it; for a
-/// ring, its least and greatest distance from the axis (`across` unused).
-struct Reach {
-    along: [f64; 2],
-    across: [f64; 2],
-}
+/// What a footprint reaches, in its band's measures: for slabs, its span along each slab's
+/// direction; for a ring, its least and greatest distance from the axis.
+struct Reach(Vec<[f64; 2]>);
 
 impl Reach {
-    const NONE: Self = Self {
-        along: [f64::INFINITY, f64::NEG_INFINITY],
-        across: [f64::INFINITY, f64::NEG_INFINITY],
-    };
+    const NONE: [f64; 2] = [f64::INFINITY, f64::NEG_INFINITY];
+
+    fn of(band: &Band) -> Self {
+        match band {
+            Band::Slabs { slabs, .. } => Self(vec![Self::NONE; slabs.len()]),
+            Band::Ring { .. } => Self(vec![Self::NONE]),
+        }
+    }
 }
 
 /// `span` grown to hold `lo..hi`.
@@ -438,18 +467,66 @@ fn grow(span: &mut [f64; 2], lo: f64, hi: f64) {
 }
 
 impl Band {
+    /// A straight round's band on a plane: from the edge `a`..`b` along `dir` to the contact
+    /// line through `foot`.
     fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3) -> Self {
         let w = foot - a;
         let across = w - dir * w.dot(dir);
         let width = across.length();
         let into = if width > 0.0 { across / width } else { across };
         let (s, t) = (0.0_f64, (b - a).dot(dir));
-        Self::Strip {
+        Self::Slabs {
             at: a,
-            dir,
-            into,
-            ends: [s.min(t), s.max(t)],
-            width,
+            x: dir,
+            slabs: vec![(dir, [s.min(t), s.max(t)]), (into, [0.0, width])],
+        }
+    }
+
+    /// A straight round's band on a cylinder about the line through `origin` along `dir`
+    /// (the edge's): from the edge `a`..`b` to the contact ruling through `foot`, the arc
+    /// between them being on the far side from the axis of the plane through both rulings.
+    /// `None` where that plane holds the axis or lies within `zone` of it at the rulings (a
+    /// half turn or more, or no width).
+    fn arc(
+        a: Point3,
+        b: Point3,
+        dir: Vec3,
+        foot: Point3,
+        origin: Point3,
+        zone: f64,
+    ) -> Option<Self> {
+        let edge = a + dir * (foot - a).dot(dir);
+        let chord = foot - edge;
+        let n = dir.cross(chord);
+        let len = n.length();
+        if len <= zone {
+            return None;
+        }
+        let n = n / len;
+        let w = edge - origin;
+        let axis_foot = origin + dir * w.dot(dir);
+        // the axis lies on the near side; at the plane it is a half turn
+        let side = (axis_foot - edge).dot(n);
+        if side.abs() <= zone {
+            return None;
+        }
+        let n = if side > 0.0 { -n } else { n };
+        let (s, t) = ((a - edge).dot(dir), (b - edge).dot(dir));
+        Some(Self::Slabs {
+            at: edge,
+            x: dir,
+            slabs: vec![(dir, [s.min(t), s.max(t)]), (n, [0.0, f64::INFINITY])],
+        })
+    }
+
+    /// A rim round's band on a cylinder or cone about `axis` through `centre`: between the
+    /// heights along the axis of the edge's point `on` and of the contact `foot`.
+    fn slab(centre: Point3, axis: Vec3, on: Point3, foot: Point3) -> Self {
+        let (h, k) = ((on - centre).dot(axis), (foot - centre).dot(axis));
+        Self::Slabs {
+            at: centre,
+            x: axis,
+            slabs: vec![(axis, [h.min(k), h.max(k)])],
         }
     }
 
@@ -474,22 +551,23 @@ impl Band {
     /// A point of the support where the footprint's frame stands, and that frame's x.
     fn frame_at(&self) -> (Point3, Vec3) {
         match *self {
-            Self::Strip { at, dir, .. } => (at, dir),
+            Self::Slabs { at, x, .. } => (at, x),
             Self::Ring { centre, x, .. } => (centre, x),
         }
     }
 
-    /// `reach` grown by the segment `p`..`q` (in the support).
+    /// `reach` grown by the segment `p`..`q`.
     fn line(&self, p: Point3, q: Point3, reach: &mut Reach) {
-        match *self {
-            Self::Strip { at, dir, into, .. } => {
+        match self {
+            Self::Slabs { at, slabs, .. } => {
                 for v in [p, q] {
-                    let (s, t) = ((v - at).dot(dir), (v - at).dot(into));
-                    grow(&mut reach.along, s, s);
-                    grow(&mut reach.across, t, t);
+                    for ((u, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
+                        let s = (v - *at).dot(*u);
+                        grow(span, s, s);
+                    }
                 }
             }
-            Self::Ring { centre, axis, .. } => {
+            &Self::Ring { centre, axis, .. } => {
                 let off = |v: Point3| {
                     let w = v - centre;
                     w - axis * w.dot(axis)
@@ -503,62 +581,135 @@ impl Band {
                     0.0
                 };
                 let near = (a + d * t).length();
-                grow(&mut reach.along, near, a.length().max(b.length()));
+                if let Some(span) = reach.0.first_mut() {
+                    grow(span, near, a.length().max(b.length()));
+                }
             }
         }
     }
 
-    /// `reach` grown by the disc of radius `r` about `c` (in the support).
-    fn disc(&self, c: Point3, r: f64, reach: &mut Reach) {
-        match *self {
-            Self::Strip { at, dir, into, .. } => {
-                let (s, t) = ((c - at).dot(dir), (c - at).dot(into));
-                grow(&mut reach.along, s - r, s + r);
-                grow(&mut reach.across, t - r, t + r);
+    /// `reach` grown by the circle of radius `r` about `c` square to the unit `n`: along a
+    /// unit direction `u` it spans `c·u ± r sqrt(1 - (n·u)²)` exactly; about a rim's axis (a
+    /// circle in the ring's plane) it lies within `r` of its centre.
+    fn disc(&self, c: Point3, n: Vec3, r: f64, reach: &mut Reach) {
+        match self {
+            Self::Slabs { at, slabs, .. } => {
+                for ((u, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
+                    let s = (c - *at).dot(*u);
+                    let nu = n.dot(*u);
+                    let h = r * (1.0 - nu * nu).max(0.0).sqrt();
+                    grow(span, s - h, s + h);
+                }
             }
-            Self::Ring { centre, axis, .. } => {
+            &Self::Ring { centre, axis, .. } => {
                 let w = c - centre;
                 let d = (w - axis * w.dot(axis)).length();
-                grow(&mut reach.along, (d - r).max(0.0), d + r);
+                if let Some(span) = reach.0.first_mut() {
+                    grow(span, (d - r).max(0.0), d + r);
+                }
             }
         }
     }
 
-    /// `reach` grown by the whole ellipse `c + a cos φ x + b sin φ y` (in the support, `x`
-    /// and `y` its unit axes). Along a unit direction `u` of the support the ellipse spans
-    /// `c·u ± sqrt((a x·u)² + (b y·u)²)` exactly; about a rim's axis it lies within its
-    /// longer semi-axis of its centre.
+    /// `reach` grown by the whole ellipse `c + a cos φ x + b sin φ y` (`x` and `y` its unit
+    /// axes). Along a unit direction `u` the ellipse spans `c·u ± sqrt((a x·u)² + (b y·u)²)`
+    /// exactly; about a rim's axis it lies within its longer semi-axis of its centre.
     fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
         let half = |u: Vec3| scx_num::fmath::hypot(a * x.dot(u), b * y.dot(u));
-        match *self {
-            Self::Strip { at, dir, into, .. } => {
-                let (s, t) = ((c - at).dot(dir), (c - at).dot(into));
-                let (hs, ht) = (half(dir), half(into));
-                grow(&mut reach.along, s - hs, s + hs);
-                grow(&mut reach.across, t - ht, t + ht);
+        match self {
+            Self::Slabs { at, slabs, .. } => {
+                for ((u, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
+                    let (s, h) = ((c - *at).dot(*u), half(*u));
+                    grow(span, s - h, s + h);
+                }
             }
-            Self::Ring { centre, axis, .. } => {
+            &Self::Ring { centre, axis, .. } => {
                 let w = c - centre;
                 let d = (w - axis * w.dot(axis)).length();
                 let r = a.max(b);
-                grow(&mut reach.along, (d - r).max(0.0), d + r);
+                if let Some(span) = reach.0.first_mut() {
+                    grow(span, (d - r).max(0.0), d + r);
+                }
             }
         }
     }
 
     /// Whether `reach` lies strictly inside, by more than `zone`.
     fn holds(&self, reach: &Reach, zone: f64) -> bool {
-        let (along, across) = (reach.along, reach.across);
-        match *self {
-            Self::Strip { ends, width, .. } => {
-                along[0] > ends[0] + zone
-                    && along[1] < ends[1] - zone
-                    && across[0] > zone
-                    && across[1] < width - zone
-            }
-            Self::Ring { radii, .. } => along[0] > radii[0] + zone && along[1] < radii[1] - zone,
+        match self {
+            Self::Slabs { slabs, .. } => slabs
+                .iter()
+                .zip(&reach.0)
+                .all(|((_, [lo, hi]), r)| r[0] > lo + zone && r[1] < hi - zone),
+            Self::Ring { radii, .. } => reach
+                .0
+                .first()
+                .is_some_and(|r| r[0] > radii[0] + zone && r[1] < radii[1] - zone),
         }
     }
+}
+
+/// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
+/// measures: exact for a line, a whole circle or ellipse (an arc by its whole curve's), a
+/// NURBS of positive weights by its control polygon (which holds it); `None` for another
+/// curve.
+fn reaches(band: &Band, curve: &Curve, (p, q): (Point3, Point3), reach: &mut Reach) -> Option<()> {
+    match curve {
+        Curve::Line(_) => band.line(p, q, reach),
+        Curve::Circle(c) => band.disc(
+            c.frame().origin(),
+            c.frame().z().into(),
+            c.radius().mm(),
+            reach,
+        ),
+        Curve::Ellipse(el) => {
+            let f = el.frame();
+            band.ellipse(
+                f.origin(),
+                (f.x().into(), el.semi_x().mm()),
+                (f.y().into(), el.semi_y().mm()),
+                reach,
+            );
+        }
+        Curve::Nurbs(n) => {
+            if n.weights()
+                .is_some_and(|w| w.iter().any(|x| x.is_nan() || *x <= 0.0))
+            {
+                return None;
+            }
+            let pts: Vec<Point3> = n
+                .points()
+                .iter()
+                .map(|c| Point3::new(c[0], c[1], c[2]))
+                .collect();
+            for (&c0, &c1) in pts.iter().zip(pts.iter().skip(1)) {
+                band.line(c0, c1, reach);
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Whether the footprint loop `l` on a curved support lies whole in `band`, by [`reaches`]
+/// (a cut's: no segments are read, a cut is kept by the Boolean alone), and its box.
+fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Extent3d> {
+    let mut reach = Reach::of(band);
+    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            return None;
+        };
+        boxed.add_extent(edge.bounding_box()?);
+        reaches(
+            band,
+            curve,
+            (u.start().point(), u.end().point()),
+            &mut reach,
+        )?;
+    }
+    band.holds(&reach, zone).then(|| boxed.finish()).flatten()
 }
 
 /// The footprint loop `l` of a support of normal `normal` as segments in a frame on the
@@ -578,7 +729,7 @@ fn footprint(
     let frame = Frame::new(at, normal, x_dir)?;
     let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
     let local = |p: Point3| Point2::new((p - at).dot(x), (p - at).dot(y));
-    let mut reach = Reach::NONE;
+    let mut reach = Reach::of(band);
     let mut segs = Vec::new();
     let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     for u in l.uses() {
@@ -588,9 +739,9 @@ fn footprint(
         };
         let (p, q) = (u.start().point(), u.end().point());
         boxed.add_extent(edge.bounding_box()?);
+        reaches(band, curve, (p, q), &mut reach)?;
         match curve {
             Curve::Line(_) => {
-                band.line(p, q, &mut reach);
                 segs.push(Segment::line(local(p), local(q)));
             }
             Curve::Circle(c) => {
@@ -602,7 +753,6 @@ fn footprint(
                     return None;
                 }
                 let r = c.radius().mm();
-                band.disc(centre, r, &mut reach);
                 if (p - q).length() <= zone {
                     segs.push(Segment::Circle {
                         centre: local(centre),
@@ -622,7 +772,7 @@ fn footprint(
             }
             Curve::Ellipse(el) => {
                 let f = el.frame();
-                let (ex, ey): (Vec3, Vec3) = (f.x().into(), f.y().into());
+                let ex: Vec3 = f.x().into();
                 let (a, b) = (el.semi_x().mm(), el.semi_y().mm());
                 if Vec3::from(f.z()).cross(normal).length() > zone / a.max(b) {
                     return None;
@@ -631,7 +781,6 @@ fn footprint(
                 if (centre - at).dot(normal).abs() > zone {
                     return None;
                 }
-                band.ellipse(centre, (ex, a), (ey, b), &mut reach);
                 let major = local(centre + ex * a) - local(centre);
                 let arc = |s: Point2, e: Point2, m: Point2| {
                     // the arc from s to e through m runs counter-clockwise where m lies to the
@@ -672,10 +821,6 @@ fn footprint(
                     return None;
                 }
                 let spans = elliptic_spans(n, interval, &local)?;
-                // the curve lies in its control polygon's hull (positive weights)
-                for (&c0, &c1) in pts.iter().zip(pts.iter().skip(1)) {
-                    band.line(c0, c1, &mut reach);
-                }
                 // the use runs along the curve or against it
                 let (&first, &last) = (pts.first()?, pts.last()?);
                 let along = (p - first).length() <= (p - last).length();
@@ -826,16 +971,15 @@ fn reversed_ellipse(s: Segment) -> Segment {
 
 /// The feature whose footprint is the loop of rim edges `rim` on `support`: its faces, cut
 /// off from the rest of the body by the rim, and a boss's column; `None` where the rim is not
-/// all of one bend, the faces reach the support or an asked edge, or a boss's faces do not
-/// keep inside its column (module docs).
+/// all of one bend, the faces reach the support or an asked edge, a boss stands on a curved
+/// support (`planar` is `None`), or a boss's faces do not keep inside its column (module docs).
 #[allow(clippy::too_many_arguments)]
 fn feature(
     body: &Brep,
     support: FaceId,
     rim: &[scx_brep::EdgeId],
     asked: &BTreeSet<scx_brep::EdgeId>,
-    normal: Vec3,
-    (frame, segs, footbox): (Frame, Vec<Segment>, Extent3d),
+    (planar, footbox): (Option<(Vec3, Frame, Vec<Segment>)>, Extent3d),
     size: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
@@ -902,7 +1046,11 @@ fn feature(
             column: None,
         }));
     }
-    // a boss: towards it from the support
+    // a boss: only on a plane, its walls continued along the plane's normal (module docs)
+    let Some((normal, frame, segs)) = planar else {
+        return Ok(None);
+    };
+    // towards it from the support
     let o = frame.origin();
     let side = faces
         .iter()
