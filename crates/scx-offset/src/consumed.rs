@@ -70,7 +70,7 @@ impl Side {
 
 /// Bounds on `u · q` over every point `q` of `face` (module docs), or `None` where the face
 /// or one of its edges is of a kind not read.
-fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
+pub(crate) fn extent(face: Face<'_>, u: Vec3) -> Option<(f64, f64)> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |m: f64, r: f64| {
         lo = lo.min(m - r);
