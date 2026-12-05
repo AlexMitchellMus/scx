@@ -79,6 +79,7 @@ use crate::pin_cache::{self, Dec, Pins};
 
 mod deviation;
 mod forward;
+mod notch_seam;
 mod read_back;
 mod wing;
 
