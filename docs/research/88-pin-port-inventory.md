@@ -30504,3 +30504,55 @@ b27 edge 28, slice 1 → this slice: the size named (cutoff less the fit margin)
 **Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved` now asserts the `RollOn` (seam x = 3, z = 7.5, face the plane z = 7.5) for the four radii. New: `t_past_end::a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once`. The pin's b27 build tests (`the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end`, `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`, `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`) wait for (b)'s build. `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end` (oblique cut bar) is not yet ported. Removed: none.
 
 **Sampled:** none. **Solidcore bugs:** none.
+
+## offset-collapse port slice 3 as built (12-05): a round's tangency decided at one point by symmetry (PF1110)
+
+**Before.** Slice 1's drop proves every edge of a candidate tangent with `scx_bodyq::tangent_all_along` to `TANGENT_ANGLE` (1e-8). That proof runs Taylor-model enclosures piece by piece around each circle. On the puck shells it cost 2.1 to 2.4 times the old route.
+
+**Built.** `tangent_all_along` gets a symmetric route, chosen up front from the geometry (`along::Claim::turned`). It applies when:
+- the edge is a circle whose frame is exactly orthonormal; and
+- both faces' closed-form fields turn about the circle's axis exactly (`along::Field::turns_about`):
+  - a plane's normal is parallel to the axis;
+  - a sphere's centre is on it;
+  - a cylinder's, cone's or torus's frame is exactly orthonormal, with its z parallel to the axis and its origin on it.
+
+Every test is exact (`scx_num::expansion::Expansion`), with no tolerance.
+
+Why one point is enough: every rotation about that line maps both faces' fields and the circle to themselves, so the angle between the normals is the same at every point of the edge. The quantities are bracketed at angle 0 and at the edge's middle, and the two brackets of the one value are intersected. At angle 0 the circle's point is its origin plus its radius along x, with no trigonometric rounding.
+- A holding bracket gives `Tangent { bound }`.
+- A failing bracket gives `NotTangent` at the middle.
+- A straddling bracket gives `Undecided` at the middle. It does not fall through to the pieces, which would read the same value.
+
+Faces read through a NURBS net, non-circles, and fields off the axis by any amount take the piecewise proof as before.
+
+**Touched in scx-bodyq.**
+- `tangent::tangent_all_along`: one branch for `Faces::Two`, and a doc paragraph.
+- `along`: new `Field::turns_about` and `Claim::turned`, and the private helpers `exact`, `cross_zero`, `parallel`, `on_line`, `orthonormal` and `meet`.
+- No public API change.
+
+**Tests.** `scx-bodyq` `along.rs` unit tests:
+- `a_round_about_its_neighbours_axis_is_decided_at_one_point`: on the puck's rim, the cylinder of radius 6 and a torus of tube 1 about the same axis are `Holds` by one point and by the pieces. A plane square to the side is `Fails` both ways.
+- `a_round_off_the_axis_by_an_ulp_takes_the_pieces`: the torus's axis moved off by `f64::EPSILON` takes no symmetric route. Neither does a circle whose frame's x is a turned unit vector (0.6, 0.8, 0), which is not exactly orthonormal.
+- The scx-bodyq suite and the offset suites pass unchanged.
+
+**Which cases take it** (side-channel print over `offset_shell`, `offset_drop` and `offset_thin`):
+- the three puck shells, and the disc open at its rounded end;
+- the half-ball and pin cases, `a_cylinder_open_at_its_side` and `a_wall_with_no_room`.
+
+The boss's rim (`offset_drop`) and `a_tilted_pin_stays_solid` miss it. Their circles' frames come out of the Boolean or the blend not exactly orthonormal, so they keep the piecewise proof.
+
+**Cost** (`perf stat -e instructions:u`, best of 3, one pinned core, whole test):
+
+| Test | Before | After |
+|---|---|---|
+| `a_rounded_puck_hollowed_past_its_rounds` | 494.9M | 160.7M |
+| `a_puck_shelled_open_past_its_bottom_round` | 277.7M | 110.7M |
+| `a_round_ending_on_the_opening_drops_out_past_the_wall` | 728.3M | 227.0M |
+| `a_disc_shelled_open_at_its_rounded_end_drops_the_round` | 1458.9M | 1015.6M |
+| `a_boss_rim_rounded_tighter_than_the_wall_is_dropped_from_the_cavity` | 305.7M | 305.7M |
+| `a_cylinder_open_at_its_side` | 67.4M | 67.4M |
+| `a_half_ball_shelled_outward_open_at_its_dome` | 107.1M | 106.9M |
+
+The puck shells are now below the routes slice 1 replaced (180.5M, 115.4M and 255.4M). The exact tests cost about 0.05M where they miss.
+
+**Sampled.** None. **Solidcore bugs.** None.
