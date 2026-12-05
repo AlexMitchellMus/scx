@@ -57,13 +57,20 @@
 //! conservatively: a face outside `G` and `N` whose box meets the closing patch's box (the
 //! deleted faces' boxes, the new points and the new edge) is
 //! [`DeleteUnsupported::MeetsOtherFaces`], unless it is a polygon certified clear of the heal
-//! (`clears`). The exact geometry reuses LO3's engine: the
+//! (`clears`), a cylinder wider than the heal (`beyond`), or a face whose exact NURBS image
+//! keeps out of the heal's boxes patch by patch on its control net (`net_apart`, the pin's
+//! patch validation). A collapse's NURBS spoke runs on along its two faces' meet past its
+//! knots (`run_on`). The exact geometry reuses LO3's engine: the
 //! closed-form section of two surfaces, the curve-surface hit nearest the old point, and an
 //! edge's interval between moved ends (refused where the ends cross).
 //!
 //! Every edge of `G` goes, every vertex left on no edge goes, the touched neighbours get
 //! exact pcurves ([`Draft::write_pcurves`](scx_brep::Draft::write_pcurves)), the spokes and
-//! the new edge are healed across and the draft finishes. The result contract is not run
+//! the new edge are healed across and the draft finishes.
+//!
+//! [`Rebuild::PlanarCap`] (for [`crate::defeature`]) asks instead that each cycle be capped by
+//! its plane: a cycle off every plane is [`DeleteRefusal::LoopNotPlanar`], and a cap on a plane
+//! neighbour's own plane is its hole loop dropped (`capped`). The result contract is not run
 //! (research 78 R11). The input is read only.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +81,7 @@ use scx_brep::{
     UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
+use scx_curve::plane_of::PlaneError;
 use scx_num::budget::Budget;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -170,6 +178,13 @@ pub enum DeleteRefusal {
         /// The face it was given.
         face: FaceId,
     },
+    /// A planar cap is asked for and a gap cycle does not lie in a plane (the pin's
+    /// `DefeatureFailure::LoopNotPlanar`): no plane holds the cycle's edges within the
+    /// intersection tolerance, shown on their control hulls ([`scx_curve::plane_of`]).
+    LoopNotPlanar {
+        /// The deleted faces of the piece, ascending.
+        faces: Vec<FaceId>,
+    },
 }
 
 /// What a deletion does not heal yet.
@@ -246,6 +261,28 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// A planar cap whose plane is not a neighbour's own: the gap's cycles are planar but
+    /// not each a whole hole loop of a plane neighbour, so the cap would be a new face,
+    /// which this build does not make; or a cycle's edges have no control hull to show a
+    /// plane on (a weight not positive).
+    PlanarCap {
+        /// The deleted faces of the piece, ascending.
+        faces: Vec<FaceId>,
+    },
+}
+
+/// How a deletion closes its gap: the pin's base rebuild type (`blend/feature_executive.rs`,
+/// `RebuildBrepType`), for [`crate::defeature`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Rebuild {
+    /// The neighbours run on to close it (module docs), the pin's `ExtendSurface`.
+    #[default]
+    Extend,
+    /// Each gap cycle is capped by the plane it lies in, the pin's `PlanarCap`: a cycle off
+    /// every plane is [`DeleteRefusal::LoopNotPlanar`]. A cap on a plane neighbour's own
+    /// plane, the cycle a whole hole loop of it, is that loop dropped.
+    PlanarCap,
 }
 
 /// `body` less `faces`, the gap closed by the neighbours (module docs).
@@ -286,6 +323,17 @@ pub fn delete_faces_within(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Deleted>, LocalError> {
+    delete_by(body, faces, reach, Rebuild::Extend, cx)
+}
+
+/// [`delete_faces_within`] with the gap closed as `rebuild` says.
+pub(crate) fn delete_by(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    rebuild: Rebuild,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     for (&f, l) in reach {
@@ -345,7 +393,7 @@ pub fn delete_faces_within(
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
-    let made = plan(&mut work, &gone, reach)
+    let made = plan(&mut work, &gone, reach, rebuild)
         .map_err(lift)
         .and_then(|plan| match apply(body, &gone, &plan, cx) {
             Ok(made) => {
@@ -376,7 +424,9 @@ pub fn delete_faces_within(
             })),
         ) => {
             let mut one = gone.iter().copied();
-            if let (Some(face), None, true) = (one.next(), one.next(), reach.is_empty())
+            let extend = rebuild == Rebuild::Extend;
+            if let (Some(face), None, true, true) =
+                (one.next(), one.next(), reach.is_empty(), extend)
                 && let Some(done) =
                     crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
             {
@@ -619,6 +669,7 @@ fn plan(
     work: &mut Work<'_, '_>,
     gone: &BTreeSet<FaceId>,
     reach: &BTreeMap<FaceId, Length>,
+    rebuild: Rebuild,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
     let bounds = bounds(work, gone)?;
@@ -642,6 +693,9 @@ fn plan(
             .filter(|(_, q)| *q == p)
             .map(|(f, _)| *f)
             .collect();
+        if rebuild == Rebuild::PlanarCap {
+            capped(work, &faces, cycles)?;
+        }
         let added = close(work, &faces, cycles, reach, &mut plan)?;
         let mut hull = *nth(&added.parts, 0)?;
         for p in &added.parts {
@@ -1310,6 +1364,57 @@ impl Reach {
 }
 
 /// Plans the closure of one piece into `plan`; returns what it adds.
+/// A planar cap's check (the pin's `planar_cap_rebuild`, `blend/feature_executive.rs`): each
+/// cycle lies in a plane, shown on its edges' control hulls within the intersection tolerance
+/// ([`scx_curve::plane_of`], the pin's own planarity proof), and is a whole hole loop of a
+/// plane neighbour. Such a cycle lies in the neighbour's plane (its edges are the
+/// neighbour's), so the cap is that plane over the hole: the loop drop that [`close`] makes.
+///
+/// The pin makes the cap a face of its own and leaves it beside the neighbour (one plane in
+/// two faces); scx's loop drop gives the neighbour the capped ground.
+fn capped(work: &Work<'_, '_>, faces: &[FaceId], cycles: &[Vec<Bound>]) -> Result<(), LocalError> {
+    let body = work.body;
+    let piece = || faces.to_vec();
+    let mut own = true;
+    for c in cycles {
+        let mut pieces = Vec::with_capacity(c.len());
+        for b in c {
+            let u = bound_use(body, b)?;
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            if let EdgeShape::Curve {
+                curve, interval, ..
+            } = &edge.geometry().shape
+            {
+                pieces.push((curve, *interval));
+            }
+        }
+        match scx_curve::plane_of::plane_of(&pieces, work.tol) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(DeleteRefusal::LoopNotPlanar { faces: piece() }.into()),
+            Err(PlaneError::NoHull { .. } | PlaneError::Overflow) => {
+                return Err(DeleteUnsupported::PlanarCap { faces: piece() }.into());
+            }
+            Err(_) => return Err(LocalDefect::Boundary.into()),
+        }
+        let first = *nth(c, 0)?;
+        let face = body
+            .face(first.face)
+            .ok_or_else(|| absent(first.face.into()))?;
+        let whole = face
+            .record()
+            .loops
+            .get(first.lp)
+            .is_some_and(|l| l.uses.len() == c.len())
+            && c.iter().all(|x| x.face == first.face && x.lp == first.lp);
+        own &= whole && matches!(face.surface(), Surface::Plane(_));
+    }
+    if own {
+        Ok(())
+    } else {
+        Err(DeleteUnsupported::PlanarCap { faces: piece() }.into())
+    }
+}
+
 fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],

@@ -24444,6 +24444,51 @@ Area port (blend-removal), the first slice of PT1700 under ruling (a): the pin's
 
 **Sampled.** None new. **Solidcore bugs.** None (the 757.4995 was a recording slip, not a pin bug).
 
+## blend-removal port slice 5 as built (2026-12-05): the feature executive's turns and planar caps (PT1700)
+
+Area port (blend-removal), PT1700 under ruling (a): the pin's `FeatureExecutive::do_defeature` and its `PlanarCap` rebuild go into `delete_faces`' design. There is still one closure; the executive is a driver over it.
+
+**What changed.**
+- **`scx_local::defeature`.** Each `Feature` is a set of faces plus a `Rebuild`.
+  - Features come off in the order given, each from the body the ones before it left. The changes compose with `Changes::then`.
+  - A feature whose deletion is refused stays in the body. It is reported as a `Skipped` item (index, round 0, cause the refusal): the pin's `KeptFeature` and its limit.
+  - When none comes off, the call is refused with the first kept feature's refusal.
+  - Unsupported, defects and the stop flag end the call. The input is read only, so the base is as it was; the pin puts back a snapshot.
+- **`Rebuild::PlanarCap`** (the pin's `planar_cap_rebuild`), checked in `delete`'s plan by `capped`.
+  - Each gap cycle must be shown planar on its edges' control hulls within the intersection tolerance (`scx_curve::plane_of`, the pin's planarity proof). Otherwise the call refuses with the new `DeleteRefusal::LoopNotPlanar`.
+  - A planar cycle that is a whole hole loop of a plane neighbour lies in that plane, so the cap is the loop dropped. The pin makes the cap a face of its own beside the neighbour; scx gives the neighbour the capped ground.
+  - A cap that would be a new face is the new `DeleteUnsupported::PlanarCap`. So is a cycle whose edges have no hull.
+  - The wedge fallback is for the extending rebuild only.
+
+**Not ported.**
+- Features found from a seed face and loop edges (`add_feature_with_edges`, `collect_faces`).
+- The separated feature body and its rebuild type.
+- The base extension distance with its `ExtensionRefused` and `ExtensionWithinTolerance` limits. These are SMLib vertex-tolerance artifacts; a design is proposed to the coordinator.
+- Annular joint closures inside one call, and crossing base patches (`join_patches`).
+- Planar caps as new faces.
+
+**Mapping.**
+- `take_off`, `add_feature`, `rebuild_brep` and `planar_cap_rebuild`: partial.
+- `do_defeature`, `kept_feature_refusal` and `limit_of`: replaced, by `scx_local::defeature`, `Feature`, `Rebuild` and `delete::capped`.
+
+**Tests.**
+- New `scx-local` `tests/defeature.rs`:
+  - two holes capped, and in turn by extension;
+  - a kept feature and its cause;
+  - the first refusal when none comes off;
+  - no features;
+  - the stop flag;
+  - `LoopNotPlanar` on a corner round;
+  - `PlanarCap` unsupported on a chamfer.
+- Replay cases now replayed through `defeature`:
+  - `a_feature_whose_cap_cannot_be_built_is_kept_and_named`: match-truth at the pin's enclosure 757.4995, the notch kept;
+  - both `LoopNotPlanar` cases on `box_with_large_fillet`: refused-by-name;
+  - `a_kept_feature_names_its_limit`: one kept;
+  - `a_cancelled_defeature_leaves_the_base`: stopped.
+- Four new steps run the pin's `remove_two` (the blocked and the free groove in one call, either order). They match the pin's volumes and face counts (7 and 13), with the blocked feature kept.
+- Removed: none.
+
+**Sampled.** None new. **Solidcore bugs.** None.
 ## nurbs port slice 17 as built
 
 The pin's curve extensions by a distance and to a parameter (`crv_adv::p1::Curve::extend_by_dist_at_depth`,
