@@ -35628,6 +35628,22 @@ Also dropped on the coordinator's word: a port of geom/ops `bore_copies` (relate
 
 **Tests.** None: this slice touches no code. **Sampled.** None. **solidcore bugs.** None.
 
+## area-blend-roll2 slice 2 as built (12-05): a partial roll between two planes is their exact cylinder (PF1171)
+
+- Cause (profiled, perf with DWARF stacks): on the L step with the slanted rim (PF1157), the partial roll's main run marched on the centre spine (`trace::on_centre` from `end_on_faces`, the pin's `c3_trace_start`). That spine is a fitted NURBS curve, so `geom::analytic_rail` (which wants a line or circle spine) found no closed-form rails, and the run between the two planes went through a certified net (`Blend::to_nurbs_across`, about 100 ms). The roll-on piece onto the rim's cylinder also took a net (about 110 ms). Together the two nets were 54% of the op.
+- Fix: `trace::centre_is_edge_line` decides up front from the surface kinds. Where both supports are planes and the edge is a line, the centre curve is the edge's line moved, so the edge's own spine has the same normal planes and stations. The run is then marched from the end section on that spine (`station_from` at `end_on_faces`'s parameter), and its blend is the exact cylinder, so geom builds the face on the round (`on_round`), with no net. The roll-on piece's net, now on the line spine, takes 16 ms instead of 110.
+- Same route as the pin: it still traces from the end section, and only the spine changes, to an identical one. Volumes unchanged to 4e-11 (2->4 r2: 1655.93226436 vs truth 1655.932264).
+- Op-only cost, instructions:u, best of 3, one pinned core, same host:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 2->4 r2 | 4.800 G | 0.789 G | 1.486 G |
+| 2.5->3.5 r2 | 4.715 G | 0.723 G | 0.956 G |
+| 2->4 r1 | 0.232 G | 0.232 G | - |
+| 2->4 r1.5 (pin refuses) | 0.722 G | 0.722 G | refuses |
+
+- Not changed: a plane and a cylinder, or any pair with no line centre curve, still traces on the centre spine.
+- Tests: `tangent_rollover::a_partial_roll_between_two_planes_is_their_exact_cylinder` (2->4 and 2.5->3.5 r2: exactly one radius-2 cylinder face). No test removed.
 ## PF806 as built (12-05)
 
 **Was.** `faces_cross` decides whether an intersection branch follows a shared edge by sampling. `followed` takes 9 evenly spaced samples, an eighth of the part apart, and bounds nothing between them. A crossing that leaves the edge and comes back between two neighbouring samples was taken to follow the edge, and was cut away unsearched. This was so on main and after PF805.
