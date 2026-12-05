@@ -351,6 +351,62 @@ impl Rules {
         };
         (sag <= self.chord * (1.0 + SLACK)).then(|| held(sag))
     }
+
+    /// Whether the side from corner `i` to corner `j` of the triangle `c` alone breaks a bound
+    /// of [`Rules::bound`] that every triangle on it is held to, read so that a third corner
+    /// can only add to it: longer than the edge length asked, or past the chord by its own sag
+    /// (on a round surface over half its length, within a triangle's enclosing radius; on a
+    /// ruled one over its own angle span, which a triangle's span holds, at the larger of its
+    /// corners' radii where the third corner lies within that span, as every point refining
+    /// puts inside then does, else at the smaller). No point inside a triangle on such a side
+    /// brings the triangle within its bounds: a boundary side is cut instead (PF713, a curved
+    /// edge sampled within the chord by its own bound and past it by the face's).
+    fn side_fails(&self, c: &Corners, i: usize, j: usize) -> bool {
+        let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
+        let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
+            return false;
+        };
+        let long = (b.1 - a.1).length_squared();
+        if let Some(e) = self.edge
+            && long > e * e * (1.0 + SLACK)
+        {
+            return true;
+        }
+        let sag = match self.kind {
+            Kind::Ruled { r0, slope, .. } => {
+                if a.2 || b.2 {
+                    return false;
+                }
+                let (pa, pb) = (self.u.angle(a.0.x), self.u.angle(b.0.x));
+                let span = (pb - pa).abs();
+                if span.is_nan() {
+                    return false;
+                }
+                if span >= PI {
+                    return true;
+                }
+                let (ra, rb) = ((r0 + slope * a.0.y).abs(), (r0 + slope * b.0.y).abs());
+                let within = !third.2 && {
+                    let pk = self.u.angle(third.0.x);
+                    pa.min(pb) <= pk && pk <= pa.max(pb)
+                };
+                let rho = if within { ra.max(rb) } else { ra.min(rb) };
+                let s = sin(0.25 * span);
+                2.0 * rho * s * s
+            }
+            Kind::Round { rho, pinch, .. } => {
+                let r2 = long / 4.0;
+                if pinch || r2.is_nan() {
+                    return false;
+                }
+                if r2 >= rho * rho {
+                    return true;
+                }
+                r2 / (rho + sqrt(rho * rho - r2))
+            }
+        };
+        sag > self.chord * (1.0 + SLACK)
+    }
 }
 
 /// A triangle within its bounds.
@@ -1085,8 +1141,9 @@ pub(crate) fn curved_face(
         }
     };
     let bound: &dyn Fn(&Corners) -> Option<Held> = if rules.ask.is_set() { &sized } else { &plain };
+    let side = |c: &Corners, i: usize, j: usize| rules.side_fails(c, i, j);
     refine(
-        mesh, face, s, scale, chord, bound, rules.zone, fallback, budget, stop,
+        mesh, face, s, scale, chord, bound, &side, rules.zone, fallback, budget, stop,
     )
 }
 
@@ -1230,6 +1287,7 @@ pub(crate) fn refine(
     scale: (f64, f64),
     chord: Length,
     bound: &dyn Fn(&Corners) -> Option<Held>,
+    side: &SideFails<'_>,
     zone: f64,
     fallback: Option<&dyn Fn(&mut Points)>,
     budget: &mut Budget,
@@ -1258,6 +1316,8 @@ pub(crate) fn refine(
     let mut shaped = 0;
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
+    let mut cuts: Vec<[u32; 2]> = Vec::new();
+    let mut boundary: Option<Vec<[u32; 2]>>;
     // Read only of a face with a pole ([`along_ruling`]).
     let size = if s.pole.contains(&true) {
         s.at.iter().fold(0.0, |m: f64, p| {
@@ -1290,9 +1350,10 @@ pub(crate) fn refine(
     // Every triangle held to the chord, then, when shaped, a round of shaping points and the
     // chord again, until a round adds none. Then the folds, and all of it again for the points
     // mending them moved.
-    loop {
+    'mesh: loop {
         loop {
             stop.check()?;
+            boundary = None;
             s.xy.clear();
             s.xy.extend(
                 s.uv.iter()
@@ -1334,8 +1395,38 @@ pub(crate) fn refine(
                             leaning.push(*t);
                         }
                     }
-                    _ => added.push(centroid(c.uv)),
+                    _ => {
+                        // A boundary side that fails alone holds the triangle out whatever is
+                        // put inside: it is cut instead of a point added.
+                        let mut held = false;
+                        let on = boundary.get_or_insert_with(|| boundary_sides(s));
+                        let [t0, t1, t2] = *t;
+                        for (i, j, p, q) in [(0, 1, t0, t1), (1, 2, t1, t2), (2, 0, t2, t0)] {
+                            if on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                                && side(&c, i, j)
+                                && let Some(k) = crate::shape::cuttable(s, p, q, zone)
+                            {
+                                cuts.push(k);
+                                held = true;
+                            }
+                        }
+                        if !held {
+                            added.push(centroid(c.uv));
+                        }
+                    }
                 }
+            }
+            // While the edges may be cut, the run is made again on those sides halved, this
+            // face meshed as it is till then, as for a fold against the boundary.
+            if !cuts.is_empty() {
+                if !s.cut_folds {
+                    return Err(defect(TessDefect::Refinement { face: id }));
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                s.splits
+                    .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
+                break 'mesh;
             }
             if added.is_empty() {
                 if s.apart.is_empty() || !split_apart(s, &tris, surface).ok_or_else(lost)? {
@@ -1507,6 +1598,28 @@ pub(crate) fn refine(
     mesh.chord_bound
         .push((id, chord.max(Length::from_mm(worst))));
     Ok(())
+}
+
+/// Whether the side from corner `i` to corner `j` of a triangle holds it out of its face's
+/// bounds whatever point is put inside it, so that a boundary side there is cut instead.
+pub(crate) type SideFails<'a> = dyn Fn(&Corners, usize, usize) -> bool + 'a;
+
+/// The boundary segments `s` gives once (a crease's are given twice), sorted, each lower
+/// index first.
+fn boundary_sides(s: &Points) -> Vec<[u32; 2]> {
+    let mut segments: Vec<[u32; 2]> = s
+        .segments
+        .iter()
+        .map(|&[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    segments.sort_unstable();
+    let mut once = Vec::with_capacity(segments.len());
+    for g in segments.chunk_by(|a, b| a == b) {
+        if let [one] = g {
+            once.push(*one);
+        }
+    }
+    once
 }
 
 /// Whether the triangle `c`, its longest side `longest`, joins a pole to two points of one
