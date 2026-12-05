@@ -38157,6 +38157,25 @@ Branch `area-pf17-1` (pf16's WIP finished). Ruled 12-05: three constant-law roun
 - **Cost.** case-cost 51e38df0 vs 1d9dfce8 (fillets, booleans, blend_replay; 980 cases): total 4559.7 G both sides, ratio 1.000, no case over threshold. The two newly built cases are constructed inputs with no pin case file; their op is the radius asks' own route (the corner test asserts the same body as the three radius asks). Pin op not measured.
 - **sampled:** none. **retries:** none (checked the diff: no fallback; the law/radius choice is made up front from the law's values). **slow-downs:** none measured (case-cost ratio 1.000). **solidcore bugs:** `constant-law-corner-coons-patch`.
 
+## offset-exec3 (second run) port slice 3 as built (12-05): empty cone lenses; a corner breakout the pin refuses too
+
+Pin probe of the empty lens (`empty_lens::lens`, `eliminate_empty_lenses`) on a cylinder r10 h20 whose top rim is cut by a second solid, shelled closed by d in 0.5 to 3:
+
+| cutter | pin | scx before | scx now |
+|---|---|---|---|
+| cone, material inside (radius 119.5 - z/2 about x = 100) | builds every d | refused TopologyChanges from d = 2 | matches the pin (to 1e-9) at every d |
+| torus tube, material inside (major 300, minor 100) | builds every d | matches | matches |
+| ball r14.5 about (-20, 0, 30), material outside | builds 0.5, refuses from 1 (LoopGapUncertified) | builds every d, true (quadrature of the closed form) | same |
+| cone, material outside (radius 10.5 + z/2 about x = -30) | builds every d | refused TopologyChanges | refused (left) |
+
+`scx_offset::lens::round_lens` now also reads a cone with material inside. Its reach is the level `rho - t tan(alpha)`: the distance from the axis less the radius's growth along it. That level is convex like the distance, its sublevel sets are the solid cones inside one nappe, and an offset by d moves it by `d sqrt(1 + tan^2 alpha)`. `Ring::far` is exact for a circle square to the axis and a bound otherwise. `far` keeps reading faces on their edges by convexity, and a sphere face as its ball.
+
+`crossing_loops::cut_wall`, with a meet past the walls' other edges: the test case is a square frustum (sides x, y <= 25 - 0.3 z) with a blind hole r1.2 at (7.5, 7.5). With its top moved up 6, the hole is carried out across the corner. The pin refuses it (LoopsCross Unmerged), as scx does (TopologyChanges naming the top), so there is nothing to port. Both build the top moved by -4 and +4 (86152.936639473 and 95920.585492104, equal to the closed form).
+
+Tests: `offset_topology::a_cone_cut_rim_lens_shelled_past_its_offset_goes` (fails on main), `offset_topology::a_ball_cut_rim_lens_with_its_material_outside_shells`, `crossing_loops::a_hole_carried_out_across_a_frustums_corner_is_refused_as_the_pin_refuses`.
+
+retries: none. slow-downs: none (one more surface kind read in closed form). sampled: none. solidcore bugs: none new; the pin's refusal of the ball lens with material outside is a pin refusal, not a wrong result.
+
 ## retry-fix2 slice 1 as built (12-05): scx-mass integration retry recorded (PF1222 G5)
 
 Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the pin holds each piece to the face's scale up front) stays, as ruled after retry-fix1, and now reports itself.

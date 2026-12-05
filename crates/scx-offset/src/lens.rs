@@ -489,16 +489,23 @@ fn plane_lens(
     empty.then_some(Side::Plane { n, height })
 }
 
-/// The side of the lens `f` on a sphere or a cylinder with its material inside, moved by
-/// `asks`, where its offset is empty: its neighbours' meet is a circle ([`meet_circle`])
+/// The side of the lens `f` on a sphere, a cylinder or a cone with its material inside, moved
+/// by `asks`, where its offset is empty: its neighbours' meet is a circle ([`meet_circle`])
 /// reaching farther than the face's radius from its centre or axis, and within the moved
-/// radius once moved (within the resolution), each read in closed form ([`Ring::far`]).
-/// `None` for other faces, and where the circle's reach is only bounded.
+/// radius once moved (within the resolution), each read in closed form ([`Ring::far`]). A
+/// cone's reach is its level `ρ - t tan α` (the distance from the axis less the radius's
+/// growth along it: the radius at the frame's origin on the cone), and its offset by `δ` is
+/// the level `r + δ √(1 + tan² α)`. `None` for other faces, and where the circle's reach is
+/// only bounded.
 fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> Option<Side> {
     let (about, radius) = match f.surface() {
         Surface::Sphere(s) => (About::Point(s.frame().origin()), s.radius().mm()),
         Surface::Cylinder(c) => (
             About::Line(c.frame().origin(), c.frame().z().as_vec()),
+            c.radius().mm(),
+        ),
+        Surface::Cone(c) => (
+            About::Cone(c.frame().origin(), c.frame().z().as_vec(), c.slope()),
             c.radius().mm(),
         ),
         _ => return None,
@@ -507,9 +514,15 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
     let away = match f.surface() {
         Surface::Sphere(s) => s.sense().sign(),
         Surface::Cylinder(c) => c.sense().sign(),
+        Surface::Cone(c) => c.sense().sign(),
         _ => return None,
     } * out_sign(f);
-    let moved = radius + asked(asks, f.id());
+    // A cone's level moves by the offset over the cosine of its half-angle.
+    let stretch = match about {
+        About::Cone(_, _, k) => (1.0 + k * k).sqrt(),
+        About::Point(_) | About::Line(..) => 1.0,
+    };
+    let moved = radius + asked(asks, f.id()) * stretch;
     if away <= 0.0 || moved <= tol {
         return None;
     }
@@ -526,15 +539,19 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
     })
 }
 
-/// A centre or an axis (a point and a unit direction) that a round lens's surface is about.
+/// A centre or an axis (a point and a unit direction) that a round lens's surface is about,
+/// or a cone's axis with the slope `tan α` of its radius along it.
 #[derive(Clone, Copy, Debug)]
 enum About {
     Point(Point3),
     Line(Point3, Vec3),
+    Cone(Point3, Vec3, f64),
 }
 
 impl About {
-    /// The distance of `p` from it.
+    /// The distance of `p` from it; for a cone, its level `ρ - k t` (`ρ` the distance from
+    /// the axis, `t` the height along it), convex as the distance is, its sublevel sets the
+    /// solid cones inside one nappe.
     fn from(self, p: Point3) -> f64 {
         match self {
             About::Point(o) => (p - o).length(),
@@ -542,6 +559,7 @@ impl About {
                 let v = p - q;
                 (v - w * w.dot(v)).length()
             }
+            About::Cone(q, w, k) => About::Line(q, w).from(p) - k * w.dot(p - q),
         }
     }
 }
@@ -561,9 +579,23 @@ impl Ring {
     /// `√((|v·e| + r)² + (v·m)²)` for `v = c - q` and `e = m × w`. For any other axis an
     /// upper bound: the distance squared is the sum of the squares along `a = w × m` (unit)
     /// and `b = w × a`, each at most `(|v·u| + r |u⊥m|)²`.
+    ///
+    /// For a cone, the level's greatest value: along `m` the height is fixed, so it is the
+    /// axis's reach less `k t` at the centre; otherwise a bound, the axis's reach plus the
+    /// greatest of `-k t` round the circle, `-k t_c + |k| r |w⊥m|`.
     fn far(self, about: About) -> (f64, bool) {
         let Ring { c, m, r } = self;
         match about {
+            About::Cone(q, w, k) => {
+                let (reach, exact) = self.far(About::Line(q, w));
+                let t = w.dot(c - q);
+                if w.is_parallel_to(m, EFF_ZERO_RAD) {
+                    return (reach - k * t, exact);
+                }
+                let wm = w.dot(m);
+                let across = (1.0 - wm * wm).max(0.0).sqrt();
+                (reach - k * t + k.abs() * r * across, false)
+            }
             About::Point(o) => {
                 let v = c - o;
                 let h = v.dot(m);
@@ -627,7 +659,16 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
                 most = most.max(reach);
             }
         }
-        Surface::Sphere(s) => most = about.from(s.frame().origin()) + s.radius().mm(),
+        Surface::Sphere(s) => {
+            let (o, r) = (s.frame().origin(), s.radius().mm());
+            most = match about {
+                // The axis's reach plus the greatest of `-k t` over the ball.
+                About::Cone(q, w, k) => {
+                    About::Line(q, w).from(o) + r - k * w.dot(o - q) + k.abs() * r
+                }
+                About::Point(_) | About::Line(..) => about.from(o) + r,
+            };
+        }
         Surface::Nurbs(s) => {
             let positive = s
                 .weights()
@@ -655,7 +696,8 @@ fn refused(lens: FaceId) -> OffsetError {
 enum Side {
     /// A plane: its outward normal `n` and its moved height along it.
     Plane { n: Vec3, height: f64 },
-    /// A sphere or cylinder with its material inside: within `radius` of `about`.
+    /// A sphere, cylinder or cone with its material inside: within `radius` of `about` (for
+    /// a cone, at a level at most `radius`).
     Round { about: About, radius: f64 },
 }
 
