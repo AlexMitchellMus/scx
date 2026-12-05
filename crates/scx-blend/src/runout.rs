@@ -592,7 +592,8 @@ pub(crate) fn own_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_bre
 /// ahead of it along the edge's way out (row PF541: a rail far off a sharp edge crosses
 /// the end face's surface as far off the vertex, and Insert continues the side edge to it,
 /// `extend_past`). A crossing behind the vertex is on the edge's own side, no continuation
-/// of it, and a straight edge's is its line's: both refused as no crossing, as before.
+/// of it, and a straight edge's is its line's, left to the exact routes: both refused as no
+/// crossing, as before.
 #[allow(clippy::too_many_arguments)]
 fn past_vertex(
     body: &Brep,
@@ -612,8 +613,10 @@ fn past_vertex(
     if off.length() <= reach {
         return Ok(t);
     }
-    // a straight side edge written as a spline runs on as its line: its run-out past the
-    // vertex keeps its route as before (the straight crossing is BL35s Open)
+    // a straight side edge written as a spline (scx's own guard, not the pin's): its faces
+    // continued meet along its line, which the exact route builds where they are planes
+    // written as splines, blended as planes after the run-out (row PF835); the marched
+    // continuation, sampled, is kept for a curved edge, which has no exact route
     if curve.as_line().is_some() {
         return Err(Missed::NoCrossing);
     }

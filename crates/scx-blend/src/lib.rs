@@ -96,6 +96,7 @@ mod geom;
 mod handoff;
 mod insert;
 pub mod keep_edge;
+mod keep_features;
 mod law_corner;
 mod law_split;
 mod leave;
@@ -141,6 +142,7 @@ pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
 pub use fit::FIT_BASIS;
 pub use geom::{BlendFace, Crest, FaceEnd, FaceRail, GeomError, Lens, Rib, Spoke, faces};
 pub use insert::{Blended, InsertError, MadeFace, MadeFill, NoItems, blend, blend_with};
+pub use keep_features::KeepError;
 pub use leave::{Leave, leaves};
 pub use mixed::{
     ConcaveNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint, ThreeTwoStep,

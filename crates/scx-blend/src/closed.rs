@@ -141,6 +141,9 @@ pub(crate) struct Rims<'a> {
     asked: Vec<EdgeId>,
     /// The sides of asked edges that roll over onto the face beyond (row `PF80`).
     rolled: Vec<crate::tangent_roll::RolledOver>,
+    /// The ends of asked edges the plan settles by its roll-on to an End (row `PF1002`): an
+    /// End at a smooth vertex, each edge with the vertex ([`Rims::to_ends`]).
+    to_ends: Vec<(EdgeId, VertexId)>,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -187,6 +190,7 @@ impl<'a> Rims<'a> {
             faces: body.faces().map(|f| (f.id(), OnceLock::new())).collect(),
             asked: Vec::new(),
             rolled: Vec::new(),
+            to_ends: Vec::new(),
         }
     }
 
@@ -202,6 +206,27 @@ impl<'a> Rims<'a> {
             .iter()
             .find(|r| r.edge == e && r.off == face)
             .map(|r| r.onto)
+    }
+
+    /// These rims with the ends of asked edges the plan settles by its roll-on to an End.
+    pub(crate) fn rolling_to(mut self, ends: Vec<(EdgeId, VertexId)>) -> Self {
+        self.to_ends = ends;
+        self
+    }
+
+    /// At `e`'s start and end, whether the plan settles the end by its roll-on to an End
+    /// (the pin's `end_past_tangent_edge`): a march toward it that stalls after a rail left
+    /// its face runs out there (the pin's #2406). Neither for an edge not asked.
+    pub(crate) fn to_ends(&self, e: EdgeId) -> [bool; 2] {
+        let Some(edge) = self.body.edge(e) else {
+            return [false; 2];
+        };
+        [edge.start().id(), edge.end().id()].map(|v| self.to_ends.contains(&(e, v)))
+    }
+
+    /// Whether the plan settles `e`'s end at `v` by its roll-on to an End.
+    pub(crate) fn rolls_to_end(&self, e: EdgeId, v: VertexId) -> bool {
+        self.to_ends.contains(&(e, v))
     }
 
     /// These rims with the plan's asked edges.
