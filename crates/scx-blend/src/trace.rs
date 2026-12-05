@@ -2093,7 +2093,17 @@ fn march_run<R: Reach>(
     let first = match tracer.blend.station_from(tm, seeds) {
         Ok(first) => first,
         Err(cause) => {
-            let refused = TraceError::Station { edge: e, cause };
+            // no section found at all: a ball wider than a face by its definition is named
+            // (the pin's `ball_wider_than_a_face_along_the_edge`)
+            let refused = match wider_than_a_face(tracer, reading.faces, seeds, &size, &section) {
+                Some((face, offset, fits)) => TraceError::TooTight {
+                    edge: e,
+                    face,
+                    offset,
+                    fits,
+                },
+                None => TraceError::Station { edge: e, cause },
+            };
             let Some(nears) = again else {
                 return Err(refused);
             };
@@ -2634,6 +2644,66 @@ fn arriving(dir: f64) -> Approach {
 fn worst(span: &RailSpan) -> f64 {
     let [a, b] = span.bound();
     a.max(b)
+}
+
+/// Where a constant round's ball is wider than one of its faces by the face's definition,
+/// that face, the ball's radius and the face's radius, the lesser where both are (the pin's
+/// `ball_wider_than_a_face_along_the_edge`, `narrower_than_the_ball_by_definition` and
+/// `BlendQuadric::narrower_than_a_ball`): a sphere, or a torus by its tube, with the ball's
+/// centre (from the foot at `seeds`, along the normal on the support's side) past its centre
+/// or its tube's circle by more than the tolerance. Such a face curves toward the ball by one
+/// over its radius at every point, so no ball of that radius touches it without cutting into
+/// it, and one of a radius below the face's fits. `None` for any other face or size, for a
+/// ball on the outer side, and for one no wider than the face (as wide collapses its offset,
+/// judged elsewhere). The pin reads a surface of revolution that is a sphere or a torus too;
+/// here a procedural face is not judged.
+fn wider_than_a_face(
+    tracer: &Tracer<'_>,
+    faces: [FaceId; 2],
+    seeds: [Point2; 2],
+    size: &DefSize,
+    section: &Section,
+) -> Option<(FaceId, f64, f64)> {
+    let (DefSize::Constant(r), Section::Circle) = (size, section) else {
+        return None;
+    };
+    let r = r.mm();
+    let mut least: Option<(FaceId, f64, f64)> = None;
+    for ((s, uv), face) in tracer.blend.supports().iter().zip(seeds).zip(faces) {
+        let surface = s.surface();
+        let Some(n) = surface.normal(uv, ABOVE) else {
+            continue;
+        };
+        let p = surface.point(uv);
+        let off = n.as_vec() * (s.side().sign() * r);
+        // the face's centre (a sphere's, or the nearest point of a torus's tube circle) and
+        // its radius
+        let (centre, radius) = match surface {
+            Surface::Sphere(x) => (x.frame().origin(), x.radius().mm()),
+            Surface::Torus(x) => {
+                let f = x.frame();
+                let d = p - f.origin();
+                let flat = d - f.z().as_vec() * d.dot(f.z().as_vec());
+                let rho = flat.length();
+                if !(rho > 0.0) {
+                    continue;
+                }
+                (f.origin() + flat * (x.major().mm() / rho), x.minor().mm())
+            }
+            _ => continue,
+        };
+        let to = centre - p;
+        let gap = to.length();
+        if !(gap > 0.0) {
+            continue;
+        }
+        // how far the ball's centre lies toward the face's centre: past it by more than the
+        // tolerance where wider
+        if off.dot(to) / gap - radius > tracer.tol && least.is_none_or(|(_, _, w)| radius < w) {
+            least = Some((face, r, radius));
+        }
+    }
+    least
 }
 
 /// The largest principal curvature of `surface` at `uv` toward `to` (positive where the
