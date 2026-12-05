@@ -414,3 +414,67 @@ fn an_ell_prism_rounded_by_one_then_two_is_rounded_by_three() {
     assert_eq!(twice.body.faces().len(), thrice.body.faces().len());
     assert_eq!(twice.body.edges().len(), thrice.body.edges().len());
 }
+
+/// The pin's #13685 washer: revolved about the frame's y axis from (2, -1), (4, -1), (4, 1),
+/// (2, 1), (1, 0) (radius, height), a convex section. Its hole is two cones meeting at an
+/// inner ridge, a circle of radius 1 at height 0, whose tube folds past an outset of 1.
+fn washer() -> Brep {
+    revolved(&[[2.0, -1.0], [4.0, -1.0], [4.0, 1.0], [2.0, 1.0], [1.0, 0.0]])
+}
+
+/// The solid revolved a whole turn about the frame's y axis from the section `pts`
+/// (radius, height).
+fn revolved(pts: &[[f64; 2]]) -> Brep {
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    scx_make::revolve(
+        &region,
+        &plain(),
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The washer outset whole past its ridge's radius is the solid within the distance of it,
+/// the hole closed about the ridge, where the pin refuses the ridge's tube (#13685's
+/// `TubeFolds`). Truth: the section is convex, so the 2-D dilation is the section, a
+/// rectangle out of each edge and a sector at each vertex; clipped at the axis (the ridge's
+/// sector crosses it past 1) and swept by Pappus, the volume is 2 pi times the moment of the
+/// clipped dilation about the axis (the sectors' clipped parts integrated in angle,
+/// Simpson's rule at 2e5 steps). Short of the ridge, at 0.75, likewise.
+#[test]
+fn a_washer_outset_past_its_ridges_radius_closes_its_hole() {
+    let w = washer();
+    let faces: Vec<FaceId> = w.faces().map(scx_brep::Face::id).collect();
+    for (d, want) in [
+        (0.75, 230.645_040_643_397_44),
+        (1.1, 319.121_084_295_660_24),
+        (1.25, 361.250_344_221_307_5),
+        (1.3, 375.885_141_205_570_96),
+    ] {
+        // Volume and class only: the section route's body does not yet write
+        // (`scx_record::encode` has no record for one of its surfaces), so the second
+        // run's bytes are not compared.
+        let done = round(&w, &all(&faces, d)).unwrap();
+        close(vol(&done.body), want);
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}
+
+/// A solid cylinder of radius 1 and height 1 outset by 3: its rims' tubes face away from
+/// the axis and never fold (the pin's #13685 `a_tube_facing_away_from_its_edges_centre_never_folds`).
+/// Truth by Pappus: the section's dilation, clipped at the axis, has moment `29 + 9 pi / 2`
+/// about it (the two end slabs, the outer slab and two quarter discs of radius 3).
+#[test]
+fn a_cylinders_rim_tubes_facing_away_from_the_axis_never_fold() {
+    let c = revolved(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let faces: Vec<FaceId> = c.faces().map(scx_brep::Face::id).collect();
+    rounded(&c, &all(&faces, 3.0), 2.0 * PI * (29.0 + 4.5 * PI));
+}

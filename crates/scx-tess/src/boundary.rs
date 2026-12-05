@@ -24,6 +24,9 @@
 //!   part of its loop inside out by more than the chord is not put in, so edges that cross at
 //!   an angle stay refused. A curved face has no pinch: its node, off the surface, would have
 //!   the faces on that edge meet otherwise than along it.
+//! - **A sample on a chord.** A sample of one curve (not a vertex) lies on another's chord,
+//!   strictly inside it, though the chords do not cross: the chord is cut on its curve at the
+//!   sample's projection (the pin's `tangle::events`, its end events).
 //!
 //! What a face needs is read from the polylines of one round and put in for all faces at once,
 //! so neither the faces' order nor the edges' changes it. A face with anything else amiss is
@@ -366,6 +369,7 @@ fn faults(
     };
     let mut crossings = Vec::new();
     let mut inside = Vec::new();
+    let mut touching = Vec::new();
     for [i, j] in close(s, zone.mm()) {
         let (Some(a), Some(b)) = (s.get(i), s.get(j)) else {
             continue;
@@ -386,6 +390,7 @@ fn faults(
         if inside.len() > before {
             continue;
         }
+        touching.extend(nodes_on(a, b, wire, vertices, zone));
         if let Some(at) = crossing(a, b) {
             // One proved to have no mend ends it, before any is proved to have one.
             if near(a, b, at, zone) {
@@ -414,6 +419,7 @@ fn faults(
             }
         }
     }
+    cuts.extend(touching);
     if !inside.is_empty() {
         inside.sort_by(|a, b| a.1.order(&b.1));
         inside.dedup_by(|a, b| a.1.order(&b.1) == Ordering::Equal);
@@ -423,6 +429,70 @@ fn faults(
         cuts.extend(inside.iter().map(|(_, c)| *c));
     }
     Ok(Some(cuts))
+}
+
+/// How far off the line of a chord, as a fraction of its squared length times [`STRADDLE`], a
+/// point is still on it (the pin's `tangle::on`).
+const ON_LINE: f64 = 1e3;
+
+/// The pin's `tangle::STRADDLE`: the fraction of a chord's squared length, times [`ON_LINE`],
+/// within which a point lies on its line.
+const STRADDLE: f64 = 1e-10;
+
+/// The cuts that part two chords where a sample of one curve (not a vertex of the body: a vertex
+/// on an edge is a touch, not a near miss) lies on the other's chord, strictly inside it, though
+/// the chords do not cross: the chord it lies on is cut on its curve at the sample's projection
+/// (the pin's `tangle::events`, its `end` events). Not where the chords end on one node (they
+/// meet there and nowhere else), run along one line (a seam's two uses), or the sample is within
+/// the zone of the chord's ends in space (a cut there would be a rounding from that node, and
+/// the mesh would weld the two).
+fn nodes_on(a: &Side<'_>, b: &Side<'_>, wire: &Mesh, vertices: usize, zone: Length) -> Vec<Cut> {
+    if a.ends.iter().any(|e| b.ends.contains(e)) {
+        return Vec::new();
+    }
+    let at = |i: u32| wire.positions.get(i as usize).copied();
+    let mut out = Vec::new();
+    for (x, y) in [(a, b), (b, a)] {
+        if along(x.uv, y.uv) {
+            continue;
+        }
+        for (&node, q) in y.ends.iter().zip(y.uv) {
+            if node as usize >= vertices
+                && let Some(f) = on(x.uv, q)
+                && let Some(p) = at(node)
+                && x.ends
+                    .iter()
+                    .all(|&e| at(e).is_some_and(|c| (c - p).length() > zone.mm()))
+                && let Some(cut) = x.cut(f)
+            {
+                out.push(cut);
+            }
+        }
+    }
+    out
+}
+
+/// The fraction along the chord `ab` of the projection of `q`, where `q` lies on the chord,
+/// within [`ON_LINE`] times [`STRADDLE`] of its squared length off its line, strictly between
+/// its ends (the pin's `tangle::on`).
+fn on([a, b]: [Point2; 2], q: Point2) -> Option<f64> {
+    let (d, w) = (b - a, q - a);
+    let len2 = d.x * d.x + d.y * d.y;
+    if len2.partial_cmp(&0.0) != Some(Ordering::Greater) {
+        return None;
+    }
+    let off = (d.x * w.y - d.y * w.x).abs();
+    let along = (d.x * w.x + d.y * w.y) / len2;
+    (off <= ON_LINE * STRADDLE * len2 && 0.0 < along && along < 1.0).then_some(along)
+}
+
+/// Whether both ends of `other` lie on the line of `chord`, within [`on`]'s measure (the pin's
+/// `tangle::along`).
+fn along([a, b]: [Point2; 2], other: [Point2; 2]) -> bool {
+    let d = b - a;
+    let len2 = d.x * d.x + d.y * d.y;
+    let off = |q: Point2| (d.x * (q.y - a.y) - d.y * (q.x - a.x)).abs();
+    len2 > 0.0 && other.iter().all(|q| off(*q) <= ON_LINE * STRADDLE * len2)
 }
 
 /// The pairs of segments whose boxes, grown by `reach`, meet: a sweep in `x`.
@@ -810,6 +880,57 @@ mod tests {
             // The round's crossing is found in its own places.
             assert_eq!(curved > 0, core::ptr::eq(text, rail), "{curved}");
         }
+    }
+
+    /// The pin's `tangle::events` end events: a sample of one curve on the chord of another is
+    /// put on that curve, at its projection; not a vertex of the body, a chord it ends, a chord
+    /// along the same line, or a sample within the zone of the chord's end.
+    #[test]
+    fn a_sample_on_another_curves_chord_cuts_it_there() {
+        let line =
+            Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let mut wire = Mesh::default();
+        // Nodes 0 and 1 are vertices of the body; 2.. are samples.
+        for x in [0.0, 2.0, 5.0, 1.0, 1.5, 0.5] {
+            wire.positions.push(Point3::new(x, 0.0, 0.0));
+        }
+        let side = |line_no: usize, ends: [u32; 2], uv: [[f64; 2]; 2]| Side {
+            line: line_no,
+            segment: 0,
+            ends,
+            uv: uv.map(|p| Point2::new(p[0], p[1])),
+            sense: Sense::Forward,
+            curve: &line,
+            over: [0.0, 1.0],
+            ring: 0,
+            from: 0,
+        };
+        let zone = Length::from_mm(1e-3);
+        let a = side(0, [0, 1], [[0.0, 0.0], [2.0, 0.0]]);
+        // Its sample 3 at (1, 0) is on `a`, strictly inside; its other end is off it.
+        let b = side(1, [3, 4], [[1.0, 0.0], [1.5, 1.0]]);
+        let cuts = nodes_on(&a, &b, &wire, 2, zone);
+        assert_eq!(cuts.len(), 1);
+        assert_eq!((cuts[0].line, cuts[0].segment, cuts[0].at), (0, 0, 0.5));
+        assert_eq!(cuts[0].vertex, None);
+        // The same either way round.
+        assert_eq!(nodes_on(&b, &a, &wire, 2, zone), cuts);
+        // A vertex of the body is a touch, not a near miss.
+        assert_eq!(nodes_on(&a, &b, &wire, 4, zone), vec![]);
+        // Chords that end on one node meet there and nowhere else.
+        let c = side(2, [1, 3], [[2.0, 0.0], [1.0, 0.0]]);
+        assert_eq!(nodes_on(&a, &c, &wire, 2, zone), vec![]);
+        // A chord along the same line, as a seam's two uses are.
+        let d = side(3, [5, 4], [[0.5, 0.0], [1.5, 0.0]]);
+        assert_eq!(nodes_on(&a, &d, &wire, 2, zone), vec![]);
+        // Off the line by more than the pin's measure.
+        let off = side(5, [3, 4], [[1.0, 1e-6], [1.5, 1.0]]);
+        assert_eq!(nodes_on(&a, &off, &wire, 2, zone), vec![]);
+        // A sample within the zone of the chord's end in space would be welded to it.
+        let mut near = wire.clone();
+        near.positions[3] = Point3::new(1e-4, 0.0, 0.0);
+        let e = side(4, [3, 4], [[1e-4, 0.0], [1.5, 1.0]]);
+        assert_eq!(nodes_on(&a, &e, &near, 2, zone), vec![]);
     }
 
     /// The pin's `inside_out`: a loop that runs out past its chord from `(0, 0)` to `(10, 0)` and

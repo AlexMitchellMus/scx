@@ -15,6 +15,9 @@
 //!    are, under the caller's budget. Each place left is one meeting at the curves' nearest
 //!    approach there.
 //!
+//! An overlap found is then tried with [`Curve::proved_together`]; one it does not prove is
+//! sampled ([`Meetings::owed`]).
+//!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
 //! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
 //! pin's WR-647 touch and conic certificates): each place then holds one meeting. Two ways
@@ -23,6 +26,7 @@
 //! fits of one curve) is given as one point.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 
@@ -84,6 +88,11 @@ pub struct Meetings {
     /// touch or cross at a small angle where neither is proved to come near the other in one
     /// run ([`Curve::one_run`]): they were then searched for.
     pub proved: bool,
+    /// What an overlap owes, `None` when every overlap is proved to keep both curves within
+    /// the reach of each other ([`Curve::proved_together`]). An overlap is found from samples
+    /// (module docs); one the certified tubes do not prove is sampled and owes
+    /// [`Owed::MeetingOverlapSampled`].
+    pub owed: Option<Owed>,
 }
 
 /// A curve over its range.
@@ -521,9 +530,15 @@ impl Curve {
             .into_iter()
             .map(|x| Meeting::Point { t: x.t, gap: x.gap })
             .collect();
+        let mut owed = None;
         for [x, y] in overlaps {
             let (low, high) = (x.t[1].min(y.t[1]), x.t[1].max(y.t[1]));
             if let (Some(a), Some(b)) = (Extent1d::new(x.t[0], y.t[0]), Extent1d::new(low, high)) {
+                if owed.is_none()
+                    && !self.proved_together(&a, other, &b, reach, &[], search.budget, stop)?
+                {
+                    owed = Some(Owed::MeetingOverlapSampled);
+                }
                 meets.push(Meeting::Overlap {
                     over: [a, b],
                     reversed: y.t[1] < x.t[1],
@@ -535,6 +550,7 @@ impl Curve {
         Ok(Meetings {
             meets,
             proved: sure,
+            owed,
         })
     }
 }
