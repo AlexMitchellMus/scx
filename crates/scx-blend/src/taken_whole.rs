@@ -198,7 +198,7 @@ pub(crate) fn taken_whole(
     Ok(taken
         .then_some(least)
         .flatten()
-        .map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
+        .map(|(fits, edge)| InsertError::too_large(edge, fits)))
 }
 
 /// The ball asked edge `e` rolls under `ask` (the pin's `rolls_a_ball`): a round's, or a
@@ -369,7 +369,7 @@ pub(crate) fn corners_take(
             least = Some((named, e));
         }
     }
-    Ok(least.map(|(fits, edge)| InsertError::TooLarge { edge, fits }))
+    Ok(least.map(|(fits, edge)| InsertError::too_large(edge, fits)))
 }
 
 /// The direction `u` of a corner's ball centre from vertex `v` per unit radius (the pin's

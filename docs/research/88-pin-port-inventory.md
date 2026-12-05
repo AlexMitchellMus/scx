@@ -30110,3 +30110,23 @@ The pin tests' `trace_quadric_piece` and `corner_with_cylinders` checks come wit
 **Cost.** `perf stat -e instructions:u`, release, one process per existing `path_sweep` test, main against this branch: total -0.004% (5.15e11 both). Every case is within +-0.7%, which is run-to-run noise. No case grows with its station count.
 
 **Sampled.** None new: the free-form route stays `Owed::PathSkin`. **Solidcore bugs.** None new (#1450 is fixed in the pin by its option).
+
+
+## blend-session2 port slice 2 as built (12-05): where a fit's bound is (#24997)
+
+**Scope.** The face and point the pin's `FaceFit` (`largest_size_on_its_faces`) and `BandFit` (`creation_bands_meet`) carry, which the app prints with a too-large refusal. scx's `InsertError::TooLarge` named the edge and the size only.
+
+**Built.**
+- `InsertError::TooLarge` gains `site: Option<FitSite>`, with `FitSite { face, at: Option<Point3> }` (exported). Every site makes it by `InsertError::too_large(edge, fits)` (no site) or `too_large_at(edge, fits, site)`, so no site builds the struct by hand.
+- `fit::largest_size_on_its_faces` returns the face and the boundary point where the size is least (the golden-section station), as the pin's `FaceFit`. `faces_fit` names it.
+- `bands_fit`: bands met by the search of radii (`bands_meet_at`) name their shared face and no point, as the pin's `BandFit` there. Chamfer bands on a shared plane name the face and the point where the bands touch: `planar_bands::BandContact` keeps the contact point (`at`) it already checks on the face.
+- No site: the corner fits (`apart_fit`, `corner::too_large`) and the faces taken whole (`taken_whole`, `corners_take`), which the pin's fits do not place either.
+- **Departure.** For planar bands the pin replaces the contact point by `calculate_an_internal_point` of the face, an arbitrary interior point. scx names the contact point, which is on the face (checked as the pin's `sample_off_face`) and is where the bands meet.
+
+**Rows moved.** None: the corpus counts name the refusal, not its site.
+
+**Tests.** `too_large::a_fit_names_the_face_and_point_where_the_bands_meet` (new): on the 30 x 2 x 10 wall, two chamfers 1.5 name the top face at y = 1; two rounds 1.5 name the top face and no point. `fit::tests` (new): one round 3 on that wall, sized by `largest_size_on_its_faces`, fits 2 on the top face at a point of its far edge (y = 0). (scx builds that round by rolling over the far edge, so the refusal path is reached only after a failed trim; no small case reaches it.) Patterns of four tests take `..` for the new field. No tests removed.
+
+**Cost.** No new work: the face and point are values the fits already found.
+
+Sampled: none. Solidcore bugs: none.

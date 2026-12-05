@@ -97,12 +97,13 @@ pub(crate) struct CornerBand {
     line: Option<(Point3, Vec3, f64)>,
 }
 
-/// Where two bands meet: the scale of the asks at which they touch, and whether they
-/// overlap at the asked size.
+/// Where two bands meet: the scale of the asks at which they touch, whether they overlap at
+/// the asked size, and the point of their face where they touch.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BandContact {
     pub(crate) scale: f64,
     pub(crate) overlapping: bool,
+    pub(crate) at: Point3,
 }
 
 /// One chamfer's band on a planar face (the pin's `Band`).
@@ -615,12 +616,12 @@ pub(crate) fn contact(
     if let (Some(la), Some(lb)) = (line_of(a.curve), line_of(b.curve)) {
         let cross = family::cross(&family::vector(la.1), &family::vector(lb.1));
         if !cross.iter().all(|c| c.sign() == 0) {
-            let Some((found, at)) =
+            let Some(found) =
                 opposing::retained_contact(body, &a, &b, blended, corners, as_scale, budget, stop)?
             else {
                 return Ok(None);
             };
-            return on_face(body, a.face, at, found, budget, stop);
+            return on_face(body, a.face, found, budget, stop);
         }
     }
     let tol = a.tol.max(b.tol);
@@ -669,26 +670,25 @@ pub(crate) fn contact(
     on_face(
         body,
         a.face,
-        at,
         BandContact {
             scale: named,
             overlapping,
+            at,
         },
         budget,
         stop,
     )
 }
 
-/// `found` where `at` is on `face` (the pin's `sample_off_face` check of the contact).
+/// `found` where its point is on `face` (the pin's `sample_off_face` check of the contact).
 fn on_face(
     body: &Brep,
     face: FaceId,
-    at: Point3,
     found: BandContact,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<BandContact>, InsertError> {
-    Ok(face_holds(body, face, at, budget, stop)?.then_some(found))
+    Ok(face_holds(body, face, found.at, budget, stop)?.then_some(found))
 }
 
 /// Whether `p` is on `face` ([`scx_bodyq::face_contains`]); a face it cannot place is not.
@@ -1858,7 +1858,7 @@ mod opposing {
     }
 
     /// Where two opposing straight bands meet on their face (the pin's
-    /// `opposing::retained_contact`), with the point its witness lies at.
+    /// `opposing::retained_contact`), at the point its witness lies at.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn retained_contact(
         body: &Brep,
@@ -1869,7 +1869,7 @@ mod opposing {
         as_scale: bool,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(BandContact, Point3)>, InsertError> {
+    ) -> Result<Option<BandContact>, InsertError> {
         let (Some(prep_a), Some(prep_b)) = (
             prepare(body, a, blended, budget, stop)?,
             prepare(body, b, blended, budget, stop)?,
@@ -1932,13 +1932,11 @@ mod opposing {
         if !named.is_finite() {
             return Ok(None);
         }
-        Ok(Some((
-            BandContact {
-                scale: named,
-                overlapping,
-            },
+        Ok(Some(BandContact {
+            scale: named,
+            overlapping,
             at,
-        )))
+        }))
     }
 
     #[cfg(test)]

@@ -33,7 +33,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Side;
 use scx_surface::{Surface, SurfaceError};
 
-use crate::insert::InsertError;
+use crate::insert::{FitSite, InsertError};
 
 /// The basis of every fit named here: the pin's searches at stations, which a meeting
 /// between two stations escapes. Owed: an enclosure of the touching radius.
@@ -298,8 +298,7 @@ pub(crate) fn ball_gap(
 /// rail leaves its face. `kind` says what is sized, `own` the blend's own size of that kind
 /// (the search runs to twice it, the fork's 5e8c9c1; twenty times for a chord), `ratio` its
 /// offsets' ratio ([`FitKind::Scale`]) or `[1, 1]`. `None` where no boundary point bounds it.
-/// The pin also names the face and the boundary point where it is least (#24997); scx's
-/// [`InsertError::TooLarge`] carries the edge and the size only.
+/// With the size, where it is least (#24997): the face and the point of its boundary.
 ///
 /// # Errors
 ///
@@ -313,7 +312,7 @@ pub(crate) fn largest_size_on_its_faces(
     ratio: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<f64>, InsertError> {
+) -> Result<Option<(f64, FitSite)>, InsertError> {
     let Some(blended) = body.edge(edge) else {
         return Ok(None);
     };
@@ -323,7 +322,7 @@ pub(crate) fn largest_size_on_its_faces(
         FitKind::Chord => 20.0 * own,
         FitKind::Scale => 2.0,
     };
-    let mut found: Option<f64> = None;
+    let mut found: Option<(f64, FitSite)> = None;
     for (rail, &face) in ball.faces.iter().enumerate() {
         let Some(f) = body.face(face) else {
             continue;
@@ -342,9 +341,11 @@ pub(crate) fn largest_size_on_its_faces(
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
+            let at = |s: f64| {
+                curve.point(interval.min() + (interval.max() - interval.min()) * s.clamp(0.0, 1.0))
+            };
             let mut size_at = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
-                let q = curve
-                    .point(interval.min() + (interval.max() - interval.min()) * s.clamp(0.0, 1.0));
+                let q = at(s);
                 Ok(
                     match ball_through(ball, rail, q, max, ratio, budget, stop)? {
                         Some(through) if kind == FitKind::Chord => through.chord,
@@ -353,9 +354,13 @@ pub(crate) fn largest_size_on_its_faces(
                     },
                 )
             };
-            let (least, _) = least_along(&mut size_at, budget)?;
-            if least.is_finite() && found.is_none_or(|f| least < f) {
-                found = Some(least);
+            let (least, s) = least_along(&mut size_at, budget)?;
+            if least.is_finite() && found.is_none_or(|(f, _)| least < f) {
+                let site = FitSite {
+                    face,
+                    at: Some(at(s)),
+                };
+                found = Some((least, site));
             }
         }
     }
@@ -590,3 +595,6 @@ pub(crate) fn bands_meet_at(
     // lie past where the bands touch, so the size named would not build
     Ok(Some(lo))
 }
+
+#[cfg(test)]
+mod tests;
