@@ -29858,6 +29858,25 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 15 (2026-12-05): an open sheet's corner (PF542, #24959)
+
+**The refusal.** A vertical corner of an open square tube (an 80 × 80 × 10 block with its caps removed) was refused at every size. The rails leave their walls across the top and bottom free edges, and the leave read skips a free edge because it has no face across. So the overflow found no crossing (`Unsettled NoCrossing`). The pin classes such a vertex as an open corner (`FilletCornerKind::Open`, `BlendEnd::Open`). There the rails end on the free edges next to the blended edge, and the fillet's end is a free edge between them.
+
+**As built (one path, beside the other ends):**
+- The plan gives an end vertex with a free edge (one fin) `EndKind::Open`, before the other end tests. Its rails read no crossing there, the same way a bridged end reads none.
+- Geom stops both rails at the vertex's spine parameter, the same way a smooth vertex's cap does. It then checks that each rail's point there lies on a free edge of its support within the run's reach (`open_on_free_edges`). If so, the section is the end (`FaceEnd::Open`).
+- Insert makes that section an edge of the round alone. The vertex's other edges are re-ended at the section's ends, as at any corner, and the vertex goes.
+- Where the free edges leave the section, the pin's end is a curve interpolated in the round's uv between the two rail ends, along the free edges' tangents (`calc_fillet_end`). scx does not build that end and refuses it as `GeomError::OpenOffSection`.
+- An oversize chamfer whose rails overflow at an open end is refused as too large, at the rail's fit on its own faces. The pin trims no crease there either; it refuses at `largest_size_on_its_faces`.
+
+**Results.** The three `sheet_tube.rs` tests that were ignored now pass, to the pin's exact areas:
+- the bevel's area is `d·√2·10`, at d = 2, 5, 9 and 20, for both equal distances and two distances;
+- the round of r = 5 adds a quarter cylinder;
+- the 85 chamfer refuses `TooLarge`;
+- the square tube alone builds the same.
+
+The closed circular tube gathered into the same sheet never enters the blend.
+
 ## blend-corner-ends slice 14 (2026-12-05): a rail leaving partway onto a round (PF1143), and the end.rs roll-over rows
 
 **The wrong body.** A prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r` meets the slanted round's seam on the bottom face before the back face once `r` is past `4 - 2·√116/10 = 1.84593…`, the point where that seam reaches the back. At `r = 3`, scx built a plain round on the bottom's extension (571.458…, 8 faces). The pin refuses it: `TooLarge { size 1.8359340815462108, RailLeavesFace }`.
