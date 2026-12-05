@@ -5022,3 +5022,53 @@ fn a_seam_that_ends_beside_a_joint_of_a_helixs_pieces_is_not_taken_to_meet_the_n
         );
     }
 }
+
+/// Pin `seat_torus_seams`: a whole torus (radii 10 and 2) as one face bounded by its two
+/// seams, written away from where the torus starts: the circle round the axis at tube angle
+/// 0.7 rad and the circle round the tube at longitude 1 rad, from their shared vertex. The
+/// face is the whole torus, as with seams at its start. Truth: the volume, 2 pi^2 R r^2.
+#[test]
+fn a_torus_bounded_by_seams_off_its_start_is_the_whole_torus() {
+    let (big, small, u0, w0) = (10.0, 2.0, 1.0, 0.7);
+    let mut w = W::default();
+    let radial = [fmath::cos(u0), fmath::sin(u0), 0.0];
+    let along = [-fmath::sin(u0), fmath::cos(u0), 0.0];
+    let scale = |a: V, k: f64| [a[0] * k, a[1] * k, a[2] * k];
+    let add = |a: V, b: V| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let (cw, sw) = (fmath::cos(w0), fmath::sin(w0));
+    let p = add(scale(radial, big + small * cw), [0.0, 0.0, small * sw]);
+    let v = w.vertex(p);
+    let ring = w.circle(
+        [0.0, 0.0, small * sw],
+        [0.0, 0.0, 1.0],
+        radial,
+        big + small * cw,
+    );
+    let tube = w.circle(
+        scale(radial, big),
+        neg(along),
+        add(scale(radial, cw), [0.0, 0.0, sw]),
+        small,
+    );
+    let eu = w.add(format!("EDGE_CURVE('',#{v},#{v},#{ring},.T.)"));
+    let ev = w.add(format!("EDGE_CURVE('',#{v},#{v},#{tube},.T.)"));
+    let uses = [
+        w.oe(eu, true),
+        w.oe(ev, true),
+        w.oe(eu, false),
+        w.oe(ev, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let torus = w.add(format!(
+        "TOROIDAL_SURFACE('',#{a},{},{})",
+        real(big),
+        real(small)
+    ));
+    let face = w.face(&[bound], torus, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ring',#{shell})"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 1, 2, 1]);
+    near(vol(&s), 2.0 * PI * PI * big * small * small);
+}
