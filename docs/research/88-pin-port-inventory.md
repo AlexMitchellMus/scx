@@ -32224,3 +32224,37 @@ Sampled: none. Solidcore bugs: none.
 
 Sampled: none. Solidcore bugs: none.
 
+
+### blend-feet port slice 34 as built (12-05): weld beads on a ball, a cone and a torus (pin parity, tests only)
+
+**Probe.** The pin's `beads` was run on a 60 square plate (top z = 0), legs 2, flat, convex 0.5 and concave 0.5, with each of:
+- a ball of radius 10 half sunk in the plate;
+- a cone standing in it, radius 12 at z = -5 to 4 at z = 15, so the joint has radius 10;
+- a torus lying in it, major radius 15, minor 4, centre 2 above the top, taking the outer joint of radius `15 + √12`.
+
+scx runs the same cases, and needed no code change.
+
+**Ball and cone.** Every built bead is a solid. Each volume is within 1e-4 of the pin's and within 5e-4 of Pappus (the net holds to 0.01 mm).
+
+| Case | scx | Pin | Pappus |
+|---|---|---|---|
+| ball, flat | 128.35833 | 128.36644 | 128.36804 |
+| ball, convex | 198.46465 | 198.46458 | 198.46469 |
+| cone, flat | 121.565355 | 121.565384 | 121.565389 |
+| cone, convex | 197.423104 | 197.423100 | 197.423107 |
+| cone, concave | 47.303265 | 47.303262 | 47.303267 |
+
+The concave bead on the ball is past its bound, and both refuse it. scx names a fit of 0.4874983 and the pin 0.4875387. The closed form `(c/2) tan(β/2)` at the ball's toe is 0.4875388. Both fits lie under it; scx's enclosure is the wider of the two.
+
+**Torus.** Both refuse every bead the same way:
+- flat: `NotCertified { halvings: 4, stations: 8 }`;
+- convex and concave: `ArcOnSupport`. A torus's sections are not convex, so neither kernel proves the arc off it.
+
+**Tests.** In `scx-weld` `bead.rs`:
+- added `beads_on_a_ball_and_a_cone_are_their_sections_turned` and `beads_on_a_torus_are_refused_as_the_pin_refuses`;
+- `on_plate` is split into `plate_with` and `joint_at`, which takes any joint radius. `foot_circle` is folded into `joint_at`.
+- None removed.
+
+**Cost** (instructions:u). scx's ball and cone test is 55.9G for the whole test; the pin's ops alone are 271.9G (0.21x). The torus test is 0.20G against the pin's 0.97G.
+
+**Mapping.** `ProofSupport::of`: the note now records the sphere and cone parity tests. The cylinder or cone form route is still owed. **Sampled.** None. **Solidcore bugs.** None. The pin's volumes are below Pappus by up to 1.3e-5 relative (ball, flat), within its fit.
