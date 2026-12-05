@@ -236,6 +236,10 @@ pub enum SetbackWhy {
     /// the small ball sweeps about the large round's axis would be a spindle torus, whose
     /// tube crosses the axis (row `BL13`).
     SpindleTorus,
+    /// Rounds that run to zero at the vertex (an end where their faces meet tangentially, or
+    /// a law's zero) leave rails on a face they share that are not proved apart there: they
+    /// would need a corner between them, however narrow (row PF1255).
+    RailsNotApart,
 }
 
 impl fmt::Display for SetbackWhy {
@@ -250,6 +254,7 @@ impl fmt::Display for SetbackWhy {
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
+            Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
         })
     }
 }

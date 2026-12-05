@@ -37,6 +37,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::Curve;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{BlendError, LawRound, Measure, Section, linear};
@@ -246,8 +247,8 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
 ///
 /// # Errors
 ///
-/// [`InsertError::ViaSetback`] of [`SetbackWhy::SizeNotRadius`], the corner of two rounds of
-/// laws, where the cones are not proved apart.
+/// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the cones are not
+/// proved apart.
 pub(crate) fn apart_at_zeros(
     body: &Brep,
     plan: &Plan,
@@ -280,12 +281,22 @@ pub(crate) fn apart_at_zeros(
 
 /// Whether the rails of `f` and `g` on each face they share leave `v` in cones with no
 /// direction in common; `None` where that is not read.
+///
+/// The cones are measured in the plane of the two edges' tangents at `v`. Where the edges run
+/// straight on through each other (a mitre's joint split where its faces are tangent, row
+/// PF1255) there is no such plane: each shared face is curved there, and a rail's hull
+/// projected on its tangent plane folds back over the apex once the rail turns round the
+/// face. The cones are then read in the face's parameter plane ([`uv_cone`]), the edges
+/// half a turn apart there too.
 fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option<bool> {
     let p = body.vertex(v)?.point();
     let least = body.resolution().approx().mm();
     let (a, b) = (leaving(body, f.edge(), v)?, leaving(body, g.edge(), v)?);
-    let n = a.cross(b).normalized()?.as_vec();
-    let between = fmath::atan2(a.cross(b).length(), a.dot(b));
+    let plane = match a.cross(b).normalized() {
+        Some(n) => Some((n.as_vec(), fmath::atan2(a.cross(b).length(), a.dot(b)))),
+        None if a.dot(b) < 0.0 => None,
+        None => return None,
+    };
     // the least and greatest angle of a rail's hull from `x`, turning about `m`
     let cone = |rail: &FaceRail, x: Vec3, m: Vec3| -> Option<[f64; 2]> {
         let ends = [rail.over().min(), rail.over().max()];
@@ -295,17 +306,23 @@ fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option
             _ => return None,
         };
         let y = m.cross(x);
-        Some(
+        Some(widest(
             hull.iter()
                 .map(|&q| q - p)
                 .filter(|d| d.length() > least)
-                .map(|d| fmath::atan2(d.dot(y), d.dot(x)))
-                .fold([0.0, 0.0], |[lo, hi], t| [t.min(lo), t.max(hi)]),
-        )
+                .map(|d| fmath::atan2(d.dot(y), d.dot(x))),
+        ))
     };
     for r in f.rails() {
         for s in g.rails().iter().filter(|s| s.face() == r.face()) {
-            let ([a0, a1], [b0, b1]) = (cone(r, a, n)?, cone(s, b, -n)?);
+            let ([a0, a1], [b0, b1], between) = match plane {
+                Some((n, between)) => (cone(r, a, n)?, cone(s, b, -n)?, between),
+                None => (
+                    uv_cone(body, r, a, 1.0, p)?,
+                    uv_cone(body, s, b, -1.0, p)?,
+                    core::f64::consts::PI,
+                ),
+            };
             let inner = a1 + b1 < between - ANGLE_SLACK;
             let outer = -a0 - b0 < core::f64::consts::TAU - between - ANGLE_SLACK;
             if !(inner && outer) {
@@ -314,6 +331,71 @@ fn rails_apart(body: &Brep, v: VertexId, f: &BlendFace, g: &BlendFace) -> Option
         }
     }
     Some(true)
+}
+
+/// The least and greatest of `angles`, and 0 (the edge's own direction).
+fn widest(angles: impl Iterator<Item = f64>) -> [f64; 2] {
+    angles.fold([0.0, 0.0], |[lo, hi], t| [t.min(lo), t.max(hi)])
+}
+
+/// The least and greatest angle, on its support's parameter plane, of `rail`'s directions
+/// from its end at `p` (its end nearer `p`) to its points, from the edge's direction `x`
+/// there (read into the plane through the surface's first partials), turning by `turn` (1
+/// or -1). The chart maps the face one to one, so cones apart there are apart on the face,
+/// and a linear map keeps the edges' directions opposite. The rail is read by the spans of
+/// its 3-D curve: a span away from the end by the pcurve's enclosure of its points, the
+/// span at the end by the enclosure of its derivative (every chord from the end is a mean of
+/// it). `None` where a box holds the end or a derivative box holds 0, or where the surface
+/// has no tangent plane at the end.
+fn uv_cone(body: &Brep, rail: &FaceRail, x: Vec3, turn: f64, p: Point3) -> Option<[f64; 2]> {
+    let surface = body.face(rail.face())?.surface();
+    let [t0, t1] = [rail.over().min(), rail.over().max()];
+    let off = |t: f64| (rail.curve().point(t) - p).length();
+    let at_start = off(t0) <= off(t1);
+    let pc = rail.on_support();
+    let apex = pc.point(if at_start { t0 } else { t1 });
+    let jet = surface.jet::<1>(apex, [Approach::Above, Approach::Above]);
+    let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    // x = du su + dv sv, by the first fundamental form
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (xu, xv) = (x.dot(su), x.dot(sv));
+    let det = e * g - f * f;
+    if !(det > 0.0 && det.is_finite()) {
+        return None;
+    }
+    let (du, dv) = ((g * xu - f * xv) / det, (e * xv - f * xu) / det);
+    let angle = |wu: f64, wv: f64| fmath::atan2(turn * (du * wv - dv * wu), du * wu + dv * wv);
+    // the angles of a box's corners, `None` where it holds the origin (a box's directions
+    // lie between its corners'; one across the far direction reads wider, never narrower)
+    let corners = |[u, v]: [Ivl; 2]| -> Option<[f64; 4]> {
+        if u.lo <= 0.0 && 0.0 <= u.hi && v.lo <= 0.0 && 0.0 <= v.hi {
+            return None;
+        }
+        Some([(u.lo, v.lo), (u.lo, v.hi), (u.hi, v.lo), (u.hi, v.hi)].map(|(a, b)| angle(a, b)))
+    };
+    let mut breaks = vec![t0];
+    if let Curve::Nurbs(n) = rail.curve() {
+        breaks.extend(n.knots().iter().copied().filter(|&k| k > t0 && k < t1));
+        breaks.dedup();
+    }
+    breaks.push(t1);
+    let last = breaks.len().checked_sub(2)?;
+    let mut angles = Vec::with_capacity(4 * breaks.len());
+    for (i, w) in breaks.windows(2).enumerate() {
+        let [lo, hi] = [*w.first()?, *w.last()?];
+        let at_end = if at_start { i == 0 } else { i == last };
+        let corners = if at_end {
+            let d = pc.enclose_jet_over(lo, hi).d[0];
+            // a chord toward the end is the derivative's mean, reversed
+            let s = if at_start { 1.0 } else { -1.0 };
+            corners([d.x * Ivl::from(s), d.y * Ivl::from(s)])?
+        } else {
+            let q = pc.enclose_over(lo, hi);
+            corners([q.x - Ivl::from(apex.x), q.y - Ivl::from(apex.y)])?
+        };
+        angles.extend(corners);
+    }
+    Some(widest(angles.into_iter()))
 }
 
 /// The angle two rails' cones must keep between them, in radians: the rounding of the angles.
@@ -393,12 +475,12 @@ fn turn_at(body: &Brep, asks: &[BlendAsk], v: VertexId) -> bool {
             .all(|&i| asks.get(i).is_some_and(crate::law_turn::analytic_round))
 }
 
-/// The corner of two rounds of laws at `v`, which is not built.
+/// The corner at `v` of rounds whose rails are not proved apart, which is not built.
 fn not_apart(v: VertexId) -> InsertError {
     InsertError::ViaSetback {
         vertex: v,
         event: CornerEvent::End(EndKind::Vanishes),
-        why: SetbackWhy::SizeNotRadius,
+        why: SetbackWhy::RailsNotApart,
     }
 }
 
