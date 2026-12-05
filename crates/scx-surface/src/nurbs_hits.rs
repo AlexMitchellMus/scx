@@ -500,6 +500,14 @@ fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
     x.iter().zip(y).all(|(a, b)| a.lo >= b.lo && a.hi <= b.hi)
 }
 
+/// `k` met with `y`, or `None` where they do not meet: a box proved over a box wider than
+/// `y` answers only for the part in `y` ([`Search::foot_at`]).
+fn held_in(k: [Ivl; 2], y: [Ivl; 2]) -> Option<[Ivl; 2]> {
+    let [ku, kv] = k;
+    let [yu, yv] = y;
+    Some([meet_opt(ku, yu)?, meet_opt(kv, yv)?])
+}
+
 /// Whether `x` and `y` meet.
 fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool {
     x.iter().zip(y).all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
@@ -1300,9 +1308,17 @@ impl<'a> Search<'a> {
 
     /// A tight box about the foot in `y` of the point at `t`, from `hint`.
     ///
-    /// Where the curve's feet run along a parameter line, `y` is as narrow there as its
-    /// rounding, and no proof closes inside it. The last try is over `y` and the box about
-    /// Newton's foot together: the one foot in that is the one in `y`.
+    /// Three boxes, in a fixed order, each holding the foot the caller proved in `y`: the box
+    /// about Newton's foot where it lies in `y`, then `y` itself tightened
+    /// ([`Self::foot_tight`]), then the hull of the two. Where the curve's feet run along a
+    /// parameter line, `y` is as narrow there as its rounding and no proof closes inside it,
+    /// which the hull is for. Refinement, not a retry (rf2 ruling, 12-05):
+    /// 1. every box gets the same certified Krawczyk test ([`Self::foot_over`]), with no
+    ///    looser terms;
+    /// 2. the boxes are stated up front and bounded: three, the tightening at most
+    ///    `TIGHTEN_STEPS`;
+    /// 3. the answer never leaves `y`: the hull's proved box is met with `y`, and one that
+    ///    misses it is refused ([`held_in`]).
     fn foot_at(&self, job: &Job, y: [Ivl; 2], t: f64, hint: [f64; 2]) -> Option<[Ivl; 2]> {
         let ts = Ivl::from(t);
         let about = self.newton_foot(job, t, hint).map(|r| {
@@ -1317,7 +1333,8 @@ impl<'a> Search<'a> {
             .or_else(|| self.foot_tight(job, y, ts))
             .or_else(|| {
                 let ([bu, bv], [yu, yv]) = (about?, y);
-                self.foot_over(job, [bu.hull(yu), bv.hull(yv)], ts)
+                let k = self.foot_over(job, [bu.hull(yu), bv.hull(yv)], ts)?;
+                held_in(k, y)
             })
     }
 
@@ -1461,6 +1478,14 @@ impl<'a> Search<'a> {
             } else if self.clear_of(job, &x, &e) || self.at_pole(job, &x) {
                 continue;
             } else {
+                // The feet of `T` proved over up to three boxes, in a fixed order: the two of
+                // `foot_boxes`, then on small boxes the one about the feet's path. Refinement,
+                // not a retry (rf2 ruling, 12-05): 1. each box gets the same certified
+                // Krawczyk test (`foot_tight`), with no looser terms; 2. the boxes are stated
+                // up front and bounded (two, the path box only below `FOOT_PATH_FLOORS`
+                // floors); 3. the answer never leaves the patch's clip: feet are kept only
+                // where `k` meets `U x V` here, and the pending analysis drops a foot box
+                // that misses `job.clip` (`Search::feet`).
                 let found = self
                     .foot_boxes(job, &x)
                     .into_iter()
@@ -2427,5 +2452,29 @@ impl BranchSolver<Item, NoObject, 1> for Search<'_> {
             tree: 0,
             order: ChildOrder::Given,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A foot box proved over a box wider than `y` answers only inside `y` (rf2 ruling
+    /// condition 3, [`Search::foot_at`]'s hull box): met with `y` where it overlaps, refused
+    /// where it lies outside.
+    #[test]
+    fn a_foot_proved_over_a_wider_box_never_answers_outside_y() {
+        let y = [Ivl::new(0.0, 1.0), Ivl::new(2.0, 3.0)];
+        let inside = [Ivl::new(0.25, 0.5), Ivl::new(2.5, 2.75)];
+        assert_eq!(held_in(inside, y), Some(inside));
+        let across = [Ivl::new(0.75, 1.5), Ivl::new(1.5, 2.25)];
+        assert_eq!(
+            held_in(across, y),
+            Some([Ivl::new(0.75, 1.0), Ivl::new(2.0, 2.25)])
+        );
+        let outside = [Ivl::new(1.25, 1.5), Ivl::new(2.5, 2.75)];
+        assert_eq!(held_in(outside, y), None);
+        let below = [Ivl::new(0.25, 0.5), Ivl::new(1.0, 1.5)];
+        assert_eq!(held_in(below, y), None);
     }
 }

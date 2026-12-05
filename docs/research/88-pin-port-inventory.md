@@ -38298,6 +38298,22 @@ Branch `area-retry-fix2-1`. scx's own integration retry chain (no pin twin: the 
 - Tests: scx-mass `far::a_measure_made_by_the_retry_owes_scx_retry` (a sphere at 1e9 owes ScxRetry on volume and mass; at the origin it owes nothing). The edge retry, the mesh and finger-joint notes and the STEP field have no constructed case (test-gaps.md).
 - sampled: none. retries: the PF1222 chain, now tagged (face.rs `retried`, edge.rs second attempt), no new retry. slow-downs: none added (one Option per face). solidcore bugs: none.
 
+## retry-fix2 slice 2 as built (12-05): G8 ruled refinement, scx-check and G10 retries recorded (PF1225, PF1227)
+
+Branch `area-retry-fix2-2` (on slice 1). All sites are scx's own (no pin twin).
+- Ruled refinement, not a retry (coordinator 12-05, option C: same certified Krawczyk test on every box, no looser terms; growth by a stated, bounded rule; the answer never leaves what the caller asked for). Each doc comment now states the three conditions:
+  - scx-algo `krawczyk_region` (`Growth::Every`, then `Growth::Out`): the root is `K(Y) ∩ Y`. Test `an_out_widened_root_stays_in_the_box_it_was_proved_in`.
+  - scx-surface nurbs_hits `Search::foot_at` (Newton box, `y` tightened, then the hull): the hull's proved box is now met with `y`, and one missing `y` is refused (`held_in`; before, it could answer outside `y`). Test `a_foot_proved_over_a_wider_box_never_answers_outside_y`.
+  - nurbs_hits `search_range` (the two `foot_boxes`, then `foot_path` on small boxes): feet are kept only where `k` meets `U x V`, and `feet` drops boxes off `job.clip`. Covered by the existing clip check, so no new test.
+  - scx-deform morph/enclose.rs `krawczyk_foot` (`unique_box` at 1/16, 1/64, 1/256 of the domain, then the root's region): the domain and root check is factored out as `serves_root`. Test `a_wide_box_never_leaves_the_domain_or_the_root`.
+- Recorded `Owed::ScxRetry` through the sink:
+  - scx-check `Signs::of`: the change from the prior certificate was refused or left the sign open (`FromPrior::Undecided`), so the shell is certified whole. Owed on the shell. Test `since::a_decided_change_owes_no_retry` (negative only).
+  - scx-make loft `loft_within`: InsideOut, then `Way::Back`.
+  - scx-cadir read `region`: `Gaps::Closing`, faces built alone and sewn.
+  - scx-mesh mixed `split`: a cut kept after an earlier hole's cut failed. A nested split that is later discarded still leaves its note, so this can over-report, never under-report.
+  - scx-deform `Edges::image`: the curve's map-frame enclosure was refused, so the world box is used. Owed on the edge.
+  - scx-local seams `back`: the turn back or its finish was refused, so the turned seams are kept. `back` now takes `&mut Cx`.
+- sampled: none. retries: no new retry; the sites above are now tagged or ruled refinement. slow-downs: none added (flags and one interval meet); case-cost below. solidcore bugs: none.
 ## blend-trace2 port slice 1 as built (12-05)
 
 PF1230, part (a) and (b). The cubic-wall block's round, then its front arc edge rounded 1 or 0.5 (the pin builds 1756.263867473248 / 1757.051483515603).

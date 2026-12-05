@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
 use scx_brep::{Brep, Changes, Face, FaceId};
+use scx_num::cert::Owed;
 use scx_surface::Surface;
 
 /// A body with its asked faces' seams turned clear of their loops.
@@ -97,7 +98,7 @@ pub(crate) fn clear(body: &Brep, replaced: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Op
 
 /// `done`, the replacement on `cleared`'s body, with the faces it kept turned back to their
 /// input seams, and its changes composed with the turn's and the turn back's.
-pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &Cx<'_>) -> Done<C> {
+pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<C> {
     let Done {
         body,
         changes,
@@ -106,15 +107,22 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &Cx<'_>) -> Done<C> {
     let changes = cleared.changes.then(changes, &body, |o| o);
     let mut draft = body.edit();
     // A face the writer refuses on its input surface keeps the turned seam, as does one
-    // whose moved loop now crosses its input seam.
-    if !turn_back(&mut draft, &cleared.turned, cx.doc).is_ok_and(|b| !b.back.is_empty()) {
-        return Done::new(body, changes, report);
-    }
-    match draft.finish(cx.doc) {
-        Ok((made, more)) => {
-            let changes = changes.then(more, &made, |o| o);
-            Done::new(made, changes, report)
+    // whose moved loop now crosses its input seam. Owed::ScxRetry (PF1227, G10) where a
+    // refusal is read so: scx's own fallback (the pin turns seams back only in shell_seams):
+    // the turn back was refused and the body keeps the turned seams, which move no point.
+    match turn_back(&mut draft, &cleared.turned, cx.doc) {
+        Ok(b) if !b.back.is_empty() => {}
+        Ok(_) => return Done::new(body, changes, report),
+        Err(_) => {
+            cx.scratch.owe(Owed::ScxRetry, None);
+            return Done::new(body, changes, report);
         }
-        Err(_) => Done::new(body, changes, report),
+    }
+    if let Ok((made, more)) = draft.finish(cx.doc) {
+        let changes = changes.then(more, &made, |o| o);
+        Done::new(made, changes, report)
+    } else {
+        cx.scratch.owe(Owed::ScxRetry, None);
+        Done::new(body, changes, report)
     }
 }

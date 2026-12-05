@@ -57,7 +57,7 @@ use scx_brep::{
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -487,6 +487,9 @@ struct Edges<'m> {
     aim: f64,
     images: Vec<Option<EdgeImage>>,
     grows: Vec<f64>,
+    /// The edges whose stretch bound fell back to their world box ([`Edges::image`]), each
+    /// owing [`Owed::ScxRetry`].
+    owed: Vec<(Owed, EdgeId)>,
 }
 
 impl Edges<'_> {
@@ -564,9 +567,22 @@ impl Edges<'_> {
             }
             EdgeShape::Collapsed => None,
         };
-        let grow = own
-            .or_else(|| edge.bounding_box().and_then(|b| self.map.stretch(&b)))
-            .ok_or_else(|| refuse(Why::MeetsAxis))?;
+        let grow = if let Some(own) = own {
+            own
+        } else {
+            let world = edge
+                .bounding_box()
+                .and_then(|b| self.map.stretch(&b))
+                .ok_or_else(|| refuse(Why::MeetsAxis))?;
+            // Owed::ScxRetry (PF1227, G10): scx's own fallback, which the pin does not have:
+            // the curve's enclosure in the map's frame was refused, and the looser world box's
+            // stretch bounds it instead. (A collapsed edge has no curve: its world box is its
+            // route, chosen up front.)
+            if matches!(g.shape, EdgeShape::Curve { .. }) {
+                self.owed.push((Owed::ScxRetry, id));
+            }
+            world
+        };
         let accuracy = match fitted {
             Some((_, bound)) => widened(g.accuracy.as_ref(), grow, self.zone, bound),
             None => scaled(g.accuracy.as_ref(), grow, self.zone),
@@ -1004,6 +1020,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         aim: res.approx().mm(),
         images: Vec::new(),
         grows: vec![1.0; body.edge_slots()],
+        owed: Vec::new(),
     };
     edges.images.resize_with(body.edge_slots(), || None);
     let mut faces = Vec::with_capacity(body.faces().len());
@@ -1207,6 +1224,9 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| DeformError::Defect(DeformDefect::Finish(Box::new(u.cause))))?;
+    for (owed, edge) in edges.owed {
+        cx.scratch.owe(owed, Some(Entity::Edge(edge)));
+    }
     Ok(Done::new(out, changes, Report::empty(budget.used())))
 }
 

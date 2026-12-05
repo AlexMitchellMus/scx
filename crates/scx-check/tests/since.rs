@@ -172,3 +172,22 @@ fn freed_shell_and_region_slots_keep_the_tables_the_same() {
     assert!(since.shells_same && since.regions_same, "{since:?}");
     scoped(&after, &base).unwrap();
 }
+
+/// A shell whose change from its prior certificate decides its sign owes nothing: the
+/// whole-volume fallback (`Owed::ScxRetry`, PF1225) runs only where the change is refused or
+/// leaves the sign open.
+#[test]
+fn a_decided_change_owes_no_retry() {
+    let doc = Document::default();
+    for k in [Kind::Block, Kind::Torus, Kind::Cavity] {
+        let base = kind(k);
+        full(&base).unwrap();
+        let same = finish_in(base.edit(), &doc).unwrap();
+        let owed = run(&same, |cx| {
+            let mark = cx.scratch.owed_mark();
+            contract_since(&same, &base, cx, Contacts::Refused).unwrap();
+            cx.scratch.take_owed(mark)
+        });
+        assert!(owed.is_empty(), "{k:?}: {owed:?}");
+    }
+}
