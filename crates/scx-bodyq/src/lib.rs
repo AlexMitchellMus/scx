@@ -158,7 +158,10 @@ pub use contact::{
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use convex_along::{ConvexAlong, convex_along};
 pub use curvature::{Principal, principal_curvatures};
-pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
+pub use cylinder_wall::{
+    WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
+    line_along_axis, wall_frame,
+};
 pub use edge_chain::{EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
@@ -179,9 +182,9 @@ pub use joint::{
     leaving, pose_moved, turn_at,
 };
 pub use measure::{
-    ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT, SquareFaceLevel,
-    classify_with_normals, distance_across_surface, edge_points, face_normal_at, face_plane_normal,
-    face_square_level, levels_along, material_sides_at,
+    AxisSpan, ClassifiedPoint, EDGE_POINTS_MAX, MaterialSides, NormalFace, SQUARE_TILT,
+    SquareFaceLevel, classify_with_normals, coaxial_overlap, distance_across_surface, edge_points,
+    face_normal_at, face_plane_normal, face_square_level, levels_along, material_sides_at,
 };
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};

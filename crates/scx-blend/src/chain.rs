@@ -2,8 +2,6 @@
 //! The chain of edges a trace runs along, and the side of each face the ball lies on (the
 //! knife-edge rule), read from the geometry.
 
-use std::sync::Arc;
-
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -332,15 +330,18 @@ fn direction_swing(curve: &Curve, t: f64, side: Approach, speed: f64) -> (f64, f
 enum Joint {
     /// The curves run on, parallel to rounding.
     Straight,
-    /// Only a fitted edge's faces say they run on ([`fitted_joint`], row PF840).
+    /// Only a fitted edge's faces say they run on ([`fitted_joint`], row PF840), in a chain
+    /// with no blend asked: blended, such a joint turns ([`Joint::Turned`], row PF1001).
     Fitted,
     /// A blended chain turns there within the pin's tangency tolerance ([`Turns`]): the two
     /// runs join at one section (row PF979).
     Turned,
 }
 
-/// How `next` runs on from `prev` at their joint: parallel, then as a fitted edge's faces
-/// say, then, blended, turned within [`TANGENCY_TOL`]; `None` where it does not run on.
+/// How `next` runs on from `prev` at their joint: parallel, then, unblended, as a fitted
+/// edge's faces say, then, blended, turned within [`TANGENCY_TOL`] (the pin's
+/// `sm_TestG1Continuity`, a fitted joint's 2e-4 rad among them: row PF1001); `None` where it
+/// does not run on.
 fn continues(
     body: &Brep,
     prev: Link,
@@ -355,7 +356,7 @@ fn continues(
     if a.parallel(b) {
         return Ok(Some(Joint::Straight));
     }
-    if fitted_joint(body, prev, next, [a.unit, b.unit]).is_some() {
+    if !turns.blended && fitted_joint(body, prev, next, [a.unit, b.unit]).is_some() {
         return Ok(Some(Joint::Fitted));
     }
     Ok((turns.joint(a, b) == Some(true)).then_some(Joint::Turned))
@@ -429,77 +430,6 @@ fn turns(c: &NurbsCurve<3>, over: [f64; 2]) -> bool {
     let clamped =
         k.get(p) == k.first() && k.len().checked_sub(p + 1).and_then(|i| k.get(i)) == k.last();
     over == [d.min(), d.max()] && clamped && c.points().len() >= 4
-}
-
-/// `e`'s curve as the spine of its run: where the chain runs on over a joint its fitted
-/// curve turns at ([`fitted_joint`]), that end turned onto the joint's direction, so both
-/// runs' sections there lie in one plane. `beside` are the links across its first and last
-/// parameter's joints. `None` where no end is turned.
-///
-/// Only the end's second control point moves, by the fit's own error in direction times
-/// its distance from the end. The spine places the ball's stations and nothing else: the
-/// centre is held by the two supports, so the surface is the same.
-pub(crate) fn turned_spine(
-    body: &Brep,
-    e: EdgeId,
-    beside: [Option<EdgeId>; 2],
-) -> Result<Option<Curve>, TraceError> {
-    let (curve, over) = curve_of(body, e)?;
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let Curve::Nurbs(c) = curve else {
-        return Ok(None);
-    };
-    if !turns(c, over) {
-        return Ok(None);
-    }
-    let mut points = c.points().to_vec();
-    let last = points.len() - 1;
-    let mut turned = false;
-    for (at_end, n) in [false, true].into_iter().zip(beside) {
-        let Some(n) = n.filter(|n| *n != e) else {
-            continue;
-        };
-        let other = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
-        let v = if at_end {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
-        // along the chain from `e` across the joint
-        let own = Link {
-            edge: e,
-            forward: at_end,
-        };
-        let next = Link {
-            edge: n,
-            forward: other.start().id() == v,
-        };
-        let a = chain_tangent(body, own, true)?;
-        let b = chain_tangent(body, next, false)?;
-        if a.parallel(b) {
-            continue;
-        }
-        let Some(d) = fitted_joint(body, own, next, [a.unit, b.unit]) else {
-            continue;
-        };
-        let (i, j) = if at_end { (last, last - 1) } else { (0, 1) };
-        if let (Some(p), Some(q)) = (points.get(i).copied(), points.get_mut(j)) {
-            let p = Point3::from(p);
-            let arm = (Point3::from(*q) - p).dot(d);
-            *q = (p + d * arm).to_array();
-            turned = true;
-        }
-    }
-    if !turned {
-        return Ok(None);
-    }
-    let c = NurbsCurve::new(
-        c.knot_vector().clone(),
-        points,
-        c.weights().map(<[f64]>::to_vec),
-    )
-    .map_err(|_| TraceError::NoEdge { edge: e })?;
-    Ok(Some(Curve::Nurbs(Arc::new(c))))
 }
 
 /// Whether the joint at `vertex` turns ([`Joint::Turned`]), where it runs on; else
@@ -1253,52 +1183,17 @@ mod tests {
         }
     }
 
-    /// The spine of the fitted edge's run leaves the joint along the line: one control
-    /// point moves, by the fit's error over its leg, and nothing else does. A corner, an
-    /// exact edge and a run with no link beside it keep their curves.
+    /// A blended chain takes a fitted edge's joint as the pin does, a turn within its
+    /// tangency tolerance that both runs reach in one section (row `PF1001`, the pin's Join);
+    /// unblended, the edge's faces still say it runs on straight (row `PF840`).
     #[test]
-    fn only_the_fitted_end_of_a_spine_is_turned_and_by_the_fit_alone() {
+    fn a_blended_chain_turns_at_a_fitted_joint_and_an_unblended_one_runs_on() {
         let (body, line, arc, v) = fitted_bar(0.0);
-        let first = body.edge(arc).unwrap().start().id() == v;
-        let beside = if first {
-            [Some(line), None]
-        } else {
-            [None, Some(line)]
-        };
-        let Some(Curve::Nurbs(spine)) = turned_spine(&body, arc, beside).unwrap() else {
-            unreachable!("the fitted end is turned");
-        };
-        let (Curve::Nurbs(was), [a, b]) = curve_of(&body, arc).unwrap() else {
-            unreachable!("the edge is a spline");
-        };
-        let moved: Vec<f64> = was
-            .points()
-            .iter()
-            .zip(spine.points())
-            .map(|(a, b)| (Point3::from(*a) - Point3::from(*b)).length())
-            .collect();
-        let at = if first { 1 } else { moved.len() - 2 };
-        for (i, d) in moved.iter().enumerate() {
-            if i == at {
-                assert!((d - FIT * LEG).abs() < 1.0e-9, "{d}");
-            } else {
-                assert!(*d == 0.0, "point {i} moved {d}");
-            }
-        }
-        let (t, side) = if first {
-            (a, Approach::Above)
-        } else {
-            (b, Approach::Below)
-        };
-        let (_, [d]) = spine.jet::<1>(t, side).unwrap();
-        let d = Vec3::from(d);
-        assert!(d.cross(Vec3::X).length() <= 1.0e-14 * d.length());
-
-        let kept = |b: &Brep, e, beside| turned_spine(b, e, beside).unwrap().is_none();
-        assert!(kept(&body, arc, [None, None]));
-        assert!(kept(&body, line, [Some(arc), Some(arc)]));
-        let (corner, _, arc, _) = fitted_bar(1.0e-4);
-        assert!(kept(&corner, arc, beside));
+        let plain = Chain::new(&body, &[line, arc]).unwrap();
+        assert_eq!(plain.links().len(), 2);
+        assert!(!plain.turns_at(v));
+        let rolled = Chain::rolled(&body, &[line, arc], Some(Length::from_mm(2.0))).unwrap();
+        assert!(rolled.turns_at(v));
     }
 
     /// A net face is read as the face it is: with the top stored as a net that is the plane

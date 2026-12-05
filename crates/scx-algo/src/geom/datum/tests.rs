@@ -426,6 +426,61 @@ fn a_non_finite_coordinate_is_refused() {
     );
 }
 
+/// The pin's `error/datum.rs` tests: each datum refusal has its kind. A
+/// reference along the axis and a point behind a cone's apex have no datum (refused); an
+/// arc length that does not solve is a valid input scx cannot certify (unsupported, where the
+/// pin called all three degenerate). Every cause has its own stable name.
+#[test]
+fn each_datum_refusal_reads_back_with_its_kind_and_name() {
+    for e in [
+        DatumError::ReferenceAlongAxis,
+        DatumError::BehindApex,
+        DatumError::ParallelPlanes,
+    ] {
+        assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    }
+    assert_eq!(
+        DatumError::PastEnd { fraction: 1.5 }.kind(),
+        ErrorKind::Refused
+    );
+    assert_eq!(DatumError::NotStraight.kind(), ErrorKind::Refused);
+    let all = [
+        DatumError::ParallelPlanes,
+        DatumError::ParallelLines,
+        DatumError::LineParallelToPlane,
+        DatumError::LineSquareToPlane,
+        DatumError::CoincidentPoints,
+        DatumError::CollinearPoints,
+        DatumError::PointOnAxis,
+        DatumError::NotCoplanar,
+        DatumError::NotStraight,
+        DatumError::NotCircular,
+        DatumError::NoAxis,
+        DatumError::NoCentre,
+        DatumError::NotAnalytic,
+        DatumError::PastEnd { fraction: 2.0 },
+        DatumError::ReferenceAlongAxis,
+        DatumError::BehindApex,
+        DatumError::LengthBelowFloor {
+            asked: 1e-9,
+            floor: 1e-6,
+        },
+        DatumError::LengthNotEnclosed { asked: 1e-9 },
+        DatumError::ArcLengthNotSolved,
+        DatumError::NoDirection,
+        DatumError::NoPoints,
+        DatumError::ChainNotConnected { after: 1 },
+        DatumError::NoPieces,
+        DatumError::NotFinite,
+        DatumError::TooFewPoints,
+    ];
+    let mut names: Vec<&str> = all.iter().map(DatumError::name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all.len());
+    assert!(all.iter().all(|e| !e.to_string().is_empty()));
+}
+
 /// Three planes through the origin whose normals pass every tilt decision (no pair parallel,
 /// the third not parallel to the first two's line) while their determinant is 7e-13: below
 /// the kernel's `EFF_ZERO`, which a second decision in `intersect_three_planes` would refuse.

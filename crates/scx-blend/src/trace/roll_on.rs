@@ -51,7 +51,9 @@ pub(crate) struct Crossing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Toward {
     /// The chain's join at the crossing's vertex (row `BL47b`): the piece is marched to the
-    /// edge's end there, both rails on their faces, where the next link's section takes it on.
+    /// run's own end there, both rails on their faces, where the next link's section takes it on
+    /// (at a turned joint the section of the run's spine that holds the next link's ball, row
+    /// `PF1001`).
     Join,
     /// The run's own end past the crossing's vertex, where the chain ends (row `PF1002`: an
     /// End at a smooth vertex; a free end): the piece is marched to the edge's end there, the
@@ -149,9 +151,11 @@ fn march_piece(
     let (_, edge_t) = curve_of(body, e)?;
     let kept_end = pick(&run.ends(), keep).get(at.end).copied();
     let limit = match at.to {
-        // the run's rail on the shared face runs on to the join: the ball crosses there whole
+        // the run's rail on the shared face runs on to the join: the ball crosses there whole,
+        // and the piece runs to the run's end, the join's section (row PF1001: at a turned joint
+        // not the edge's end, but the section holding the next link's ball)
         Toward::Join if kept_end == Some(TraceEnd::Join { vertex: at.vertex }) => {
-            edge_t.get(at.end).copied()
+            run.lims.get(at.end).copied()
         }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
         // End's plane, square to the edge at its end, where the cap cuts both

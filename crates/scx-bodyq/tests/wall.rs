@@ -1302,3 +1302,106 @@ fn a_drafted_wall_holds_the_wedge_behind_both_faces() {
     };
     assert!(wall_holds(&bad, &[p(0.0, 0.0, 0.0)], mm(0.0)).is_err());
 }
+
+// PF114 (#24713): the wall-coordinate helpers of a profile wrapped onto a wall that a cut
+// bounds (the pin's `surface::cylinder_wall` tests, re-derived by hand).
+
+#[test]
+fn the_angle_about_an_axis_runs_from_radial_towards_tangent() {
+    let (z, x, y, o) = (
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+        v(0.0, 1.0, 0.0),
+        p(0.0, 0.0, 0.0),
+    );
+    let a = scx_bodyq::angle_about(p(0.0, 2.0, 5.0), o, z, x, y);
+    assert!((a - core::f64::consts::FRAC_PI_2).abs() < 1e-15);
+    let a = scx_bodyq::angle_about(p(-3.0, 0.0, -1.0), o, z, x, y);
+    assert!((a - core::f64::consts::PI).abs() < 1e-15);
+    assert_eq!(scx_bodyq::height_along(p(0.0, 2.0, 5.0), o, z), 5.0);
+}
+
+#[test]
+fn lines_along_and_circles_round_an_axis_are_told_within_coincidence() {
+    let (z, o, n) = (v(0.0, 0.0, 1.0), p(0.0, 0.0, 0.0), near(20.0));
+    let c = n.coincidence().mm();
+    let along = |a: Point3, b: Point3| scx_bodyq::line_along_axis(a, b, z, &n).unwrap();
+    assert!(along(p(1.0, 1.0, 0.0), p(1.0, 1.0, 4.0)));
+    // off by half the coincidence at its far end, and by twice it
+    assert!(along(p(1.0, 1.0, 0.0), p(1.0 + 0.5 * c, 1.0, 4.0)));
+    assert!(!along(p(1.0, 1.0, 0.0), p(1.0 + 2.0 * c, 1.0, 4.0)));
+    assert!(!along(p(1.0, 1.0, 0.0), p(2.0, 1.0, 4.0)));
+    // a zero or non-finite axis is no direction
+    assert!(scx_bodyq::line_along_axis(o, p(5.0, 0.0, 3.0), v(0.0, 0.0, 0.0), &n).is_err());
+    assert!(scx_bodyq::line_along_axis(o, p(5.0, 0.0, 3.0), v(f64::NAN, 0.0, 1.0), &n).is_err());
+    let circle = |at: [f64; 3], up: [f64; 3], r: f64| {
+        let f = Frame::new(
+            p(at[0], at[1], at[2]),
+            v(up[0], up[1], up[2]),
+            v(1.0, 0.0, 0.0),
+        )
+        .or_else(|| {
+            Frame::new(
+                p(at[0], at[1], at[2]),
+                v(up[0], up[1], up[2]),
+                v(0.0, 1.0, 0.0),
+            )
+        })
+        .unwrap();
+        scx_curve::Circle::new(f, mm(r), scx_num::frame::Sense::Forward).unwrap()
+    };
+    let round = |c: &scx_curve::Circle, r: f64| scx_bodyq::circle_round_axis(c, o, z, mm(r), &n);
+    assert!(round(&circle([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], 2.0), 2.0));
+    assert!(round(&circle([0.0, 0.0, 3.0], [0.0, 0.0, -1.0], 2.0), 2.0));
+    // centre off the axis, another radius, or a tilted plane
+    assert!(!round(&circle([1.0, 0.0, 3.0], [0.0, 0.0, 1.0], 2.0), 2.0));
+    assert!(!round(&circle([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], 5.0), 2.0));
+    let t = core::f64::consts::FRAC_1_SQRT_2;
+    assert!(!round(&circle([0.0, 0.0, 3.0], [0.0, t, t], 2.0), 2.0));
+    assert!(!round(&circle([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], 2.0), 0.0));
+}
+
+#[test]
+fn a_slanted_cut_of_a_wall_unrolls_to_a_cosine() {
+    // The plane z = x + 1 across the wall of radius 2 about z: the ellipse centred (0, 0, 1)
+    // with radii 2 sqrt 2 along (1, 0, 1) / sqrt 2 and 2 along y. On the wall at angle phi,
+    // x = 2 cos phi, so z = 1 + 2 cos phi: zc 1, p 2, q 0.
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let (z, x, y, o, n) = (
+        v(0.0, 0.0, 1.0),
+        v(1.0, 0.0, 0.0),
+        v(0.0, 1.0, 0.0),
+        p(0.0, 0.0, 0.0),
+        near(10.0),
+    );
+    let ellipse = |at: [f64; 3], xa: Vec3, ya: Vec3, a: f64, b: f64| {
+        let f = Frame::new(p(at[0], at[1], at[2]), xa.cross(ya), xa).unwrap();
+        scx_curve::Ellipse::new(f, mm(a), mm(b), scx_num::frame::Sense::Forward).unwrap()
+    };
+    let cut = ellipse([0.0, 0.0, 1.0], v(s, 0.0, s), y, 2.0 * 2f64.sqrt(), 2.0);
+    let w = scx_bodyq::ellipse_on_wall(&cut, o, z, x, y, mm(2.0), &n).unwrap();
+    assert!((w.zc - 1.0).abs() < 1e-14 && (w.p - 2.0).abs() < 1e-14 && w.q.abs() < 1e-14);
+    assert!((w.height(0.0) - 3.0).abs() < 1e-14);
+    // The wave's box over its middle crest and to its trough: 1 + 2 cos(x / 2) peaks at
+    // x = 0 (3) and is lowest at x = 2 pi (-1).
+    let b = w.bounds(-1.0, 1.0);
+    assert!((b[3] - 3.0).abs() < 1e-14 && (b[2] - w.height(1.0)).abs() < 1e-14);
+    let b = w.bounds(0.5, 2.0 * core::f64::consts::PI + 0.5);
+    assert!(
+        (b[2] + 1.0).abs() < 1e-14
+            && b[3]
+                == w.height(0.5)
+                    .max(w.height(0.5 + 2.0 * core::f64::consts::PI))
+    );
+    // a whole turn or more holds both extremes
+    let b = w.bounds(0.3, 40.0);
+    assert!((b[2] + 1.0).abs() < 1e-14 && (b[3] - 3.0).abs() < 1e-14);
+    // a circle the wall does not hold, or one off the axis, is refused
+    let wide = ellipse([0.0, 0.0, 0.0], x, y, 3.0, 2.0);
+    assert!(scx_bodyq::ellipse_on_wall(&wide, o, z, x, y, mm(2.0), &n).is_none());
+    let off = ellipse([0.5, 0.0, 1.0], v(s, 0.0, s), y, 2.0 * 2f64.sqrt(), 2.0);
+    assert!(scx_bodyq::ellipse_on_wall(&off, o, z, x, y, mm(2.0), &n).is_none());
+    for r in [f64::NAN, f64::INFINITY, 0.0, -2.0] {
+        assert!(scx_bodyq::ellipse_on_wall(&cut, o, z, x, y, mm(r), &n).is_none());
+    }
+}

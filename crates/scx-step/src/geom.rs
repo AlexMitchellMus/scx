@@ -31,8 +31,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
-    Cylinder, Definition, Plane, Sphere, Surface, SurfaceError, Torus, Written, recognize,
-    recognize_written,
+    Cylinder, Definition, Plane, Sphere, SpindlePart, Surface, SurfaceError, Torus, TorusPart,
+    Written, recognize, recognize_written,
 };
 
 use crate::import::{GeomCause, Waits};
@@ -344,8 +344,7 @@ pub(crate) fn surface(
             basis, distance, ..
         } => offset(basis, *distance, rec),
         // The horn torus: the outer part of a degenerate torus whose radii are equal, the
-        // surface the writer gives a horn torus. A spindle torus (`major < minor`) and the
-        // inner part (`select_outer` false) still wait.
+        // surface the writer gives a horn torus.
         geom::Surface::DegenerateTorus {
             position,
             major_radius,
@@ -355,10 +354,91 @@ pub(crate) fn surface(
             Torus::horn(placed(position)?, mm(*minor_radius), Sense::Forward)
                 .map_err(surface_err)?,
         )),
-        geom::Surface::DegenerateTorus { .. } => Err(NotMade::Waits(Waits::DegenerateTorus)),
+        // A tube that does not reach its axis is the ring torus whichever part is selected.
+        geom::Surface::DegenerateTorus {
+            position,
+            major_radius,
+            minor_radius,
+            ..
+        } if *minor_radius < major_radius.abs() => surface(
+            &geom::Surface::Torus {
+                position: *position,
+                major_radius: *major_radius,
+                minor_radius: *minor_radius,
+            },
+            rec,
+        ),
+        // A spindle torus's apple (`select_outer`) or lemon, exactly: the revolution of its
+        // tube's arc on that side of the axis (PF1067). The lemon of a horn torus is a point,
+        // refused.
+        geom::Surface::DegenerateTorus {
+            position,
+            major_radius,
+            minor_radius,
+            select_outer,
+        } => {
+            let part = if *select_outer {
+                TorusPart::Apple
+            } else {
+                TorusPart::Lemon
+            };
+            let made = SpindlePart::new(
+                &placed(position)?,
+                mm(*major_radius),
+                mm(*minor_radius),
+                part,
+            )
+            .map_err(surface_err)?;
+            exact(spindle(&made)?)
+        }
         geom::Surface::RectangularTrimmed { .. } => Err(NotMade::Waits(Waits::TrimmedSurface)),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
+}
+
+/// The surface of a spindle torus's part: its revolution's exact NURBS form over the part
+/// (the form the gaps and the pole seams read; a procedural surface waits at the gaps),
+/// periodic round the axis.
+fn spindle(part: &SpindlePart) -> Result<Surface, NotMade> {
+    let n = part.to_nurbs().map_err(surface_err)?.with_periods();
+    Ok(Surface::Nurbs(std::sync::Arc::new(n)))
+}
+
+/// Whether `s` is a `TOROIDAL_SURFACE` whose tube reaches its axis (`minor >= |major|`): a
+/// spindle torus, which is the apple or the lemon by the side of its axis a face on it is on
+/// ([`spindle_at`]). A near-sphere and the horn torus are made from the surface alone first.
+pub(crate) fn sided(s: &geom::Surface) -> bool {
+    matches!(s, geom::Surface::Torus { major_radius, minor_radius, .. }
+        if *minor_radius >= major_radius.abs())
+}
+
+/// The part of the spindle torus `s` ([`sided`]) that `side`, a point of a face on it, lies
+/// on (the pin's `torus_revolved`: the face's boundary says which part it is on, PF1067);
+/// `None` for another surface.
+///
+/// # Errors
+///
+/// The part's refusal: a ring torus, a side point at an apex or as near one part as the
+/// other.
+pub(crate) fn spindle_at(s: &geom::Surface, side: Point3) -> Option<Result<Surface, NotMade>> {
+    let geom::Surface::Torus {
+        position,
+        major_radius,
+        minor_radius,
+    } = s
+    else {
+        return None;
+    };
+    Some(placed(position).and_then(|frame| {
+        SpindlePart::at(
+            &frame,
+            Length::from_mm(*major_radius),
+            Length::from_mm(*minor_radius),
+            side,
+        )
+        .map_err(surface_err)
+        .and_then(|p| spindle(&p))
+    }))
 }
 
 /// An `OFFSET_SURFACE` whose basis is made exactly as an analytic kind (directly, or as an
@@ -744,8 +824,9 @@ mod tests {
                 SurfaceError::SelfIntersecting { .. }
             )))
         ));
-        // SP9: a degenerate torus of equal radii, outer part, is the horn torus, exactly;
-        // a spindle (major < minor) or the inner part still waits.
+        // SP9: a degenerate torus of equal radii, outer part, is the horn torus, exactly; a
+        // spindle (major < minor) is its part's revolution, exactly (PF1067); the inner part
+        // of a horn is a point, refused; a ring is the ring torus whichever part.
         let degenerate = |major, select_outer| geom::Surface::DegenerateTorus {
             position,
             major_radius: major,
@@ -756,12 +837,23 @@ mod tests {
         assert!(matches!(&s, Surface::Torus(t) if t.pole().is_some()
             && t.major().mm() == 2.0 && t.minor().mm() == 2.0));
         assert_eq!(dev, None);
-        for bad in [degenerate(1.5, true), degenerate(2.0, false)] {
-            assert!(matches!(
-                surface(&bad, &mut rec),
-                Err(NotMade::Waits(Waits::DegenerateTorus))
-            ));
+        for select_outer in [true, false] {
+            let (s, dev) = surface(&degenerate(1.5, select_outer), &mut rec).unwrap();
+            assert!(matches!(&s, Surface::Nurbs(_)), "{s:?}");
+            assert_eq!(dev, None);
+            let (s, dev) = surface(&degenerate(3.0, select_outer), &mut rec).unwrap();
+            assert!(
+                matches!(&s, Surface::Torus(t) if t.pole().is_none()),
+                "{s:?}"
+            );
+            assert_eq!(dev, None);
         }
+        assert!(matches!(
+            surface(&degenerate(2.0, false), &mut rec),
+            Err(NotMade::Bad(GeomCause::Surface(
+                SurfaceError::Degenerate { .. }
+            )))
+        ));
         // An ordinary cone and torus are not recognitions.
         let cone = geom::Surface::Cone {
             position,

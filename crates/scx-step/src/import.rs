@@ -41,8 +41,6 @@ pub enum Waits {
     Extrusion,
     /// An `OFFSET_SURFACE` face (SP6).
     OffsetSurface,
-    /// A `DEGENERATE_TOROIDAL_SURFACE` face.
-    DegenerateTorus,
     /// A `RECTANGULAR_TRIMMED_SURFACE` face.
     TrimmedSurface,
     /// A surface kind not listed here.
@@ -71,7 +69,6 @@ impl Waits {
             Self::Revolution => "step_waits_revolution",
             Self::Extrusion => "step_waits_extrusion",
             Self::OffsetSurface => "step_waits_offset_surface",
-            Self::DegenerateTorus => "step_waits_degenerate_torus",
             Self::TrimmedSurface => "step_waits_trimmed_surface",
             Self::OtherSurface => "step_waits_other_surface",
             Self::Seamless => "step_waits_seamless",
