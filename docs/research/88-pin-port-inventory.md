@@ -29858,6 +29858,34 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 12 (2026-12-05): the torus-side rounds build (PF1136)
+
+Slice 10 routed both Ends of the arc-walled block's front round to their caps. The rounds then stopped at the rib with `RibNeedsGeneral`.
+
+**The cause.** The section piece was not clipped. The round's own net was too short:
+- The End is a `Square` end (row PF973): the cap is on the plane square to the edge.
+- The net was built over the rails' leave parameters (`along`).
+- The cap plane's cut of the round bulges past `along` near the torus rail. At `c = 0`, r 1, the general trace left the net's domain at `u = along.min`, `v = 0.9952`, short of the rail end at `v = 1`.
+- The run's spans were already traced past `along` to the run's limit, so `trace::past_end` had nothing more to march, and the net stayed at `along`.
+
+**The fix.** It landed on main with PF1087 (b) while this slice was in hand. A `Square` end runs the net ahead, and where `run_on` marches nothing, the net covers the run's own spans as far as the pin's extension, half the run's span (`spans_on`). This slice's own fix was the same idea without the half-span cap. It was dropped on rebase.
+
+**Results against the pin** (r 1, r 0.5; each a solid):
+
+| c | scx | pin |
+|---|---|---|
+| 0 | 1756.046429834599, 1756.835573258252 | 1756.046429831446, 1756.835573258348 |
+| 1 | 1557.958155048299, 1558.891705885133 | 1557.958155047649, 1558.891705886627 |
+| 3 | 1165.748785231700, 1167.119156178265 | 1165.748785233005, 1167.119156179866 |
+
+All agree to within 1.4e-12 relative.
+
+**Mass at 1e-12.** At `c > 0`, the mass integrator's step control does not settle on the trimmed torus face at a relative accuracy of 1e-12 (`StepControl`), except at c 3 r 0.5. It does settle at 1e-11 and coarser, to the same value. The face's edges lie on the torus within 4e-8, and their pcurves are smooth. This is a limit of scx-mass, not of the body. The test reads the volumes at 1e-11.
+
+**The grazing gap.** Without the half-span cap (this slice's first fix), c 1 r 1 still refused. The cap plane meets the net at a grazing angle near the torus rail end: `x` varies about 2e-5 over `v` 0.97 to 1.0. The general trace returned two branches with a gap of 0.037 mm between them, both ends at `u = 1.04100018`. With main's capped net the case builds, so the gap is latent (scx-ssi).
+
+**Test.** `run_out.rs a_smooth_end_beside_a_torus_routes_to_its_cap` checks the pin's volumes and the solid class at every `c`.
+
 ## blend-corner-ends slice 10 (2026-12-05): lean-0 case 2 routed to its cap
 
 This is the second lean-0 case at an End at a smooth vertex. The next edge leaves the vertex along the cap's plane (`lean` zero) and is not in the plane. On the arc-walled block at `c = 0`, that edge is the top's circle on the torus.
