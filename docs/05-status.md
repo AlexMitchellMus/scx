@@ -568,7 +568,7 @@ place leaves that table in the change that does.
 
 ### `ReachSampled`
 
-- Proof owed: the interval bound of the reach at each corner and beside a new NURBS or torus surface (the pin's `reach.rs`, `reach/net.rs`, `reach/quadric.rs`), and the lower bound of the length across from the control rows.
+- Proof owed: the interval bound of the reach at each corner and beside a new NURBS or torus surface (the pin's `reach.rs`, `reach/net.rs`, `reach/quadric.rs`). (The length across a side of the continued box, the pin's `shortest_across`, is bounded from the control rows as the pin bounds it: no longer owed.)
 - Pin method: `solidcore::offset::offset_executive::reach::local_extension_reach` (`solidcore-offset/src/offset/offset_executive/reach.rs:2939`)
 - Sites: 1: `scx-surface/src/extend.rs (MARGIN_BASIS)`
 - Cases: none
