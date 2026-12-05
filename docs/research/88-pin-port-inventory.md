@@ -36723,3 +36723,22 @@ A three-edge vertex blend's patch is not unique, so this is a design difference 
 
 None removed.
 
+
+## offset-exec1 port slice 1 as built (12-05): the ball about a cone's apex (WR-531 vertex caps)
+
+Branch `area-offset-exec1-1`. Pin: `p2::OffsetExecutive::do_extended_offset`, its vertex-cap loop (fork WR-531, test `wr_531_shell_drilled_hole_tip`).
+
+**The gap.** A vertex where one face closes on itself to a point (a cone's apex: a drilled hole's tip, a pointed cone's top) has no edges whose offsets meet there. The pin's extended solid offset caps it with the sphere of the offset distance about the point (`build_offset_of_vertex`, `make_cap_face`), tangent to the moved cone along the circle the apex's normals sweep out. scx ran the moved cone on to its own apex, a sharp tip `d / sin a` past the old one. Probe on main: the pin's drilled box (40 x 40 x 20, hole r 3 drilled 10 deep, 118 degree tip) shelled 2 inward built 9325.18974 open at the top (truth with the ball 9324.99035) and 10608.11011 open at x = 0 (truth 10607.91072); the r 3 h 4 cone offset whole by 1 built 174.53293 (truth 174.25367).
+
+**Built.** `scx_offset::apex::capped`, run on the solid offset's result by `shell` (direct and Boolean routes) and `offset_sheet` (both seam branches), `Join::Extend` only:
+- an apex is a vertex of an asked cone face whose every edge is a collapsed edge or a seam of that face alone (the pin: the vertex's one edge; an open face's apex is skipped, as the pin's open-dome rule);
+- the old apex's foot on the moved cone (`Cone::closest`) is a circle on the face's nappe exactly when the cone moved away from its axis; when it moved toward it the foot is the apex, which lies inside the ball, and nothing is capped;
+- the moved face is cut by the plane of that circle (`scx_boolean::split_faces`), and the piece holding the apex is put on the ball about the old apex (radius |d|, facing as the moved cone): its apex goes to the ball's pole, each straight seam to the ball's meridian arc, and its pcurves are written exactly. Exact throughout: the circle is a parallel of the moved cone, the ball's centre the old apex.
+- a circle that does not lie inside the moved face (a cone shorter than the cap) refuses `TopologyChanges` naming the cone; not met by any test.
+`offset_faces` does not cap: it is the pin's local operation, which builds no vertex offsets (the moved cone runs to its own apex, unchanged).
+
+| pin | scx |
+|---|---|
+| `p2::do_extended_offset` (vertex caps, WR-531) | ported: `scx_offset::apex::capped`; the row stays partial for its other pieces (empty lenses, collapsed faces, crossing loops, step gaps) |
+
+**Tests** (`crates/scx-offset/tests/shell_drilled_tip.rs`): `a_drilled_holes_tip_shells_with_a_ball_cap` (the pin's WR-531 test ported: both openings, closed-form volume to 1e-9, one sphere face of radius 2 about the exact tip, checker Solid; the pin checks a sphere of radius 2 about the tip within the vertex tolerance and a clean level-2 check), `a_pointed_cone_grown_whole_caps_its_apex_with_a_ball` (offset_sheet +1: frustum plus cap closed form), `a_pointed_cone_shrunk_or_its_faces_moved_keeps_a_sharp_apex` (offset_sheet -1/2 and offset_faces +1 keep the closed-form sharp cone). Nothing removed.
