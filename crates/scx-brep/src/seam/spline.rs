@@ -26,9 +26,15 @@
 //! by the exact writer. Every other pcurve of the face moves by whole periods
 //! ([`shifted`](crate::pcurve::shifted)) and keeps its recorded bound. Every id is kept.
 //!
+//! **A rim of two arcs** (a notch breaks it; [`Region::Features`], as PF610 for a cylinder).
+//! Where the seam ends between two arcs of one `v` iso line, its end slides along them: each
+//! arc becomes the moved net's iso line from its far end to the new place, one grown and the
+//! other shrunk. The notch's edges are in the gap's hull; a new place off the two arcs is
+//! [`SeamError::Crossing`]. [`Region::Loops`] refuses such a face, as for a cylinder.
+//!
 //! **Refused** ([`SeamError::SeamShape`]): a face with more than one seam edge, a seam
-//! that ends on anything but such a rim (a broken rim, a pole), and a net closed in `v` too.
-//! A pcurve the new seam would cross is [`SeamError::Crossing`].
+//! that ends on anything but such rims (a notch's wall, a pole), and a net closed in `v`
+//! too. A pcurve the new seam would cross is [`SeamError::Crossing`].
 //!
 //! **Back.** [`turn_back`](super::turn_back) restores each record the move wrote, bit for
 //! bit, where the face's uses are as the move left them.
@@ -83,12 +89,31 @@ struct At {
     k: usize,
 }
 
-/// A rim the seam ends on: its edge, the `v` of its iso line, and whether it runs with `u`.
+/// A rim the seam ends on: the `v` of its iso line and its pieces at the seam's end.
 struct Rim {
+    v: f64,
+    pieces: Vec<Piece>,
+}
+
+/// A piece of a rim: its edge and use, whether the edge runs with `u`, and which side of the
+/// seam it lies on.
+struct Piece {
     edge: EdgeId,
     at: At,
-    v: f64,
     with_u: bool,
+    side: Side,
+}
+
+/// Where a rim's piece lies about the seam, in `u` read from the old seam at the domain's
+/// start.
+#[derive(Clone, Copy)]
+enum Side {
+    /// A closed rim, round the whole period.
+    Whole,
+    /// An arc from its far end, at this `u` below the seam, up to the seam.
+    Below(f64),
+    /// An arc from the seam up to its far end, at this `u` above it.
+    Above(f64),
 }
 
 /// A face's edges sorted for the move.
@@ -106,17 +131,24 @@ fn geom(rec: &FaceRecord, at: At) -> Option<&UseGeom> {
         .map(|u| &u.geom)
 }
 
-/// The `v` of a horizontal line pcurve, and whether it runs with `u`.
-fn iso_v(g: &UseGeom) -> Option<(f64, bool)> {
+/// A horizontal line pcurve: its line and interval.
+fn iso_line(g: &UseGeom) -> Option<(&Line2, Extent1d)> {
     match g {
         UseGeom::Pcurve {
             curve: Curve2::Line(l),
-            ..
-        } if l.direction().y == 0.0 && l.direction().x != 0.0 => {
-            Some((l.origin().y, l.direction().x > 0.0))
-        }
+            interval,
+        } if l.direction().y == 0.0 && l.direction().x != 0.0 => Some((l, *interval)),
         _ => None,
     }
+}
+
+/// Which rims the move may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rims {
+    /// Closed rims only ([`Region::Loops`]).
+    Closed,
+    /// Those, and a rim broken at the seam's end into two arcs ([`Region::Features`]).
+    Broken,
 }
 
 /// The face's layout ([`Wrap`]), refusing what the move cannot carry (module docs). `edges`
@@ -124,7 +156,9 @@ fn iso_v(g: &UseGeom) -> Option<(f64, bool)> {
 fn wrap(
     read: &FaceRead,
     rec: &FaceRecord,
+    c: &Closed,
     face: FaceId,
+    rims: Rims,
     edges: impl Iterator<Item = (EdgeId, [VertexId; 2])>,
 ) -> Result<Wrap, SeamError> {
     let mut uses: Vec<(EdgeId, At)> = Vec::new();
@@ -156,35 +190,87 @@ fn wrap(
         return Err(shape(seam.id));
     }
     let all: Vec<(EdgeId, [VertexId; 2])> = edges.collect();
-    let rim_at = |v: VertexId| -> Result<Rim, SeamError> {
-        let mut at_v = all
-            .iter()
-            .filter(|(id, ends)| *id != seam.id && ends.contains(&v));
-        let Some(&(id, ends)) = at_v.next() else {
-            return Err(shape(seam.id));
-        };
-        if at_v.next().is_some() || ends != [v, v] {
-            return Err(shape(id));
-        }
+    let one_use = |id: EdgeId| {
         let mut on_face = uses.iter().filter(|(e, _)| *e == id);
-        let (Some(&(_, at)), None) = (on_face.next(), on_face.next()) else {
-            return Err(shape(id));
-        };
-        let (rv, with_u) = geom(rec, at).and_then(iso_v).ok_or_else(|| shape(id))?;
-        Ok(Rim {
-            edge: id,
-            at,
-            v: rv,
-            with_u,
-        })
+        match (on_face.next(), on_face.next()) {
+            (Some(&(_, at)), None) => Ok(at),
+            _ => Err(shape(id)),
+        }
+    };
+    let rim_at = |v: VertexId| -> Result<Rim, SeamError> {
+        let at_v: Vec<_> = all
+            .iter()
+            .filter(|(id, ends)| *id != seam.id && ends.contains(&v))
+            .collect();
+        match at_v[..] {
+            [&(id, ends)] if ends == [v, v] => {
+                let at = one_use(id)?;
+                let (l, _) = geom(rec, at).and_then(iso_line).ok_or_else(|| shape(id))?;
+                Ok(Rim {
+                    v: l.origin().y,
+                    pieces: vec![Piece {
+                        edge: id,
+                        at,
+                        with_u: l.direction().x > 0.0,
+                        side: Side::Whole,
+                    }],
+                })
+            }
+            [&(a, ea), &(b, eb)] if rims == Rims::Broken && ea[0] != ea[1] && eb[0] != eb[1] => {
+                let mut v_rim = None;
+                let mut pieces = Vec::new();
+                for (id, ends) in [(a, ea), (b, eb)] {
+                    let at = one_use(id)?;
+                    let (l, ivl) = geom(rec, at).and_then(iso_line).ok_or_else(|| shape(id))?;
+                    if v_rim.is_some_and(|w| w != l.origin().y) {
+                        return Err(shape(id));
+                    }
+                    v_rim = Some(l.origin().y);
+                    let (near, far) = if ends[1] == v {
+                        (ivl.max(), ivl.min())
+                    } else {
+                        (ivl.min(), ivl.max())
+                    };
+                    let (un, uf) = (l.point(near).x, l.point(far).x);
+                    // Read from the old seam at the domain's start: whole periods off.
+                    let off = ((c.start - un) / c.period).round() * c.period;
+                    let uf = uf + off;
+                    let side = if uf < c.start {
+                        Side::Below(uf)
+                    } else {
+                        Side::Above(uf)
+                    };
+                    pieces.push(Piece {
+                        edge: id,
+                        at,
+                        with_u: l.direction().x > 0.0,
+                        side,
+                    });
+                }
+                let below = pieces.iter().filter(|p| matches!(p.side, Side::Below(_)));
+                if below.count() != 1 {
+                    return Err(shape(a));
+                }
+                Ok(Rim {
+                    v: v_rim.ok_or_else(|| shape(a))?,
+                    pieces,
+                })
+            }
+            [&(id, _), ..] => Err(shape(id)),
+            [] => Err(shape(seam.id)),
+        }
     };
     let rims = [rim_at(seam.ends[0])?, rim_at(seam.ends[1])?];
-    if rims[0].edge == rims[1].edge || rims[0].v == rims[1].v {
+    if rims[0].v == rims[1].v {
         return Err(shape(seam.id));
     }
+    let ours: Vec<EdgeId> = rims
+        .iter()
+        .flat_map(|r| r.pieces.iter().map(|p| p.edge))
+        .collect();
     let rest = uses
         .iter()
-        .filter(|(e, _)| *e != seam.id && *e != rims[0].edge && *e != rims[1].edge)
+        .filter(|(e, _)| *e != seam.id && !ours.contains(e))
         .copied()
         .collect();
     Ok(Wrap {
@@ -218,7 +304,12 @@ pub(super) fn room(
     if !matches!(region, Region::Loops | Region::Features) {
         return Err(SeamError::ClosedBSpline { face });
     }
-    let w = wrap(read, rec, face, edges)?;
+    let rims = if *region == Region::Features {
+        Rims::Broken
+    } else {
+        Rims::Closed
+    };
+    let w = wrap(read, rec, c, face, rims, edges)?;
     let tol = SPAN_TOL * c.period;
     let mut hull = Hull::new();
     for &(_, at) in &w.rest {
@@ -272,7 +363,14 @@ pub(super) fn turn(
         })?
         .record()
         .clone();
-    let w = wrap(&read, &rec, face, draft.edges().map(|e| (e.id(), e.ends())))?;
+    let w = wrap(
+        &read,
+        &rec,
+        c,
+        face,
+        Rims::Broken,
+        draft.edges().map(|e| (e.id(), e.ends())),
+    )?;
     let net_err = |cause| SeamError::Spline { face, cause };
     let moved = c
         .net
@@ -361,43 +459,76 @@ pub(super) fn turn(
         }
         for rim in rims {
             let iso = moved.iso(ParamAxis::V, rim.v).map_err(net_err)?;
-            let err = || SeamError::SeamShape {
-                face,
-                edge: rim.edge,
-            };
-            let (curve, interval, dir) = if rim.with_u {
-                (iso, Extent1d::new(t, t + period), 1.0)
-            } else {
-                (iso.reversed(), Extent1d::new(-(t + period), -t), -1.0)
-            };
-            let interval = interval.ok_or_else(err)?;
-            let before = draft
-                .edge(rim.edge)
-                .and_then(|e| e.shape().cloned())
-                .ok_or(SeamError::Pending { edge: rim.edge })?;
-            if let Some(e) = draft.edge(rim.edge) {
-                for f in e.fins().map(|f| f.face) {
-                    if f != face && !neighbours.contains(&f) {
-                        neighbours.push(f);
+            for piece in &rim.pieces {
+                let err = |edge| SeamError::Crossing { face, edge };
+                // The piece's new `u` span in `[t, t + L]`.
+                let into = |u: f64| u + ((t - u) / period).ceil() * period;
+                let (lo, hi) = match piece.side {
+                    Side::Whole => (t, t + period),
+                    Side::Below(far) => {
+                        let lo = into(far);
+                        let above = rim.pieces.iter().find_map(|p| match p.side {
+                            Side::Above(u) => Some(u),
+                            _ => None,
+                        });
+                        // The new seam must lie on the two arcs: past this one's far end,
+                        // short of the other's, read the same way round from it.
+                        if !above.is_some_and(|u| lo > t && u - far > t + period - lo) {
+                            return Err(err(piece.edge));
+                        }
+                        (lo, t + period)
+                    }
+                    Side::Above(far) => {
+                        let hi = into(far);
+                        if !(hi > t && hi < t + period) {
+                            return Err(err(piece.edge));
+                        }
+                        (t, hi)
+                    }
+                };
+                let shape_err = || SeamError::SeamShape {
+                    face,
+                    edge: piece.edge,
+                };
+                let (curve, interval, dir) = if piece.with_u {
+                    (iso.clone(), Extent1d::new(lo, hi), 1.0)
+                } else {
+                    (iso.reversed(), Extent1d::new(-hi, -lo), -1.0)
+                };
+                let interval = interval.ok_or_else(shape_err)?;
+                let before = draft
+                    .edge(piece.edge)
+                    .and_then(|e| e.shape().cloned())
+                    .ok_or(SeamError::Pending { edge: piece.edge })?;
+                if let Some(e) = draft.edge(piece.edge) {
+                    for f in e.fins().map(|f| f.face) {
+                        if f != face && !neighbours.contains(&f) {
+                            neighbours.push(f);
+                        }
                     }
                 }
+                edges.push((
+                    piece.edge,
+                    before,
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(Arc::new(curve)),
+                        interval,
+                    },
+                ));
+                let pc = line(
+                    Point2::new(0.0, rim.v),
+                    Vec2::new(dir, 0.0),
+                    face,
+                    piece.edge,
+                )?;
+                writes.push((
+                    piece.at,
+                    UseGeom::Pcurve {
+                        curve: pc,
+                        interval,
+                    },
+                ));
             }
-            edges.push((
-                rim.edge,
-                before,
-                EdgeShape::Curve {
-                    curve: Curve::Nurbs(Arc::new(curve)),
-                    interval,
-                },
-            ));
-            let pc = line(Point2::new(0.0, rim.v), Vec2::new(dir, 0.0), face, rim.edge)?;
-            writes.push((
-                rim.at,
-                UseGeom::Pcurve {
-                    curve: pc,
-                    interval,
-                },
-            ));
         }
     }
     let now = Surface::Nurbs(Arc::new(moved));

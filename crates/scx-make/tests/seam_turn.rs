@@ -644,3 +644,105 @@ fn a_closed_spline_walls_seam_moves_clear_of_a_hole() {
         Ok(SeamRoom::Clear { .. })
     ));
 }
+
+/// The spline cylinder ([`spline_cylinder`]) less a notch r 0.6 x 2 in its top rim at each of
+/// `at` degrees.
+fn notched_spline(at: &[f64]) -> (Brep, scx_brep::FaceId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let (mut b, face) = spline_cylinder();
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for a in at {
+        let (s, c) = scx_num::fmath::sin_cos(a.to_radians());
+        let frame = Frame::new(
+            Point3::new(5.0 * c, 5.0 * s, 3.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let notch = scx_make::cylinder(&frame, Length::from_mm(0.6), Length::from_mm(2.0), &mut cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &notch, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+    }
+    (b, face)
+}
+
+/// #19691: a closed B-spline wall's seam that ends between two arcs of a notched rim slides
+/// along them clear of the notch, either way round, as a cylinder's does (PF610). The arcs
+/// become the moved net's iso lines meeting at the new place; every id stays, the body stays
+/// valid with the same measures, and the move back leaves no change. [`Region::Loops`]
+/// still refuses such a face.
+#[test]
+fn a_closed_spline_walls_seam_on_a_notched_rim_slides_clear_and_back() {
+    for at in [
+        vec![10.0],
+        vec![-10.0],
+        vec![10.0, -25.0],
+        vec![10.0, 180.0],
+    ] {
+        let what = format!("notches at {at:?}");
+        let (b, face) = notched_spline(&at);
+        assert!(
+            matches!(
+                seam_room(&b, face, &Region::Loops),
+                Err(SeamError::SeamShape { .. })
+            ),
+            "{what}"
+        );
+        let room = seam_room(&b, face, &Region::Features).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(matches!(room, SeamRoom::Turn { .. }), "{what}: {room:?}");
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        // The seam, the bottom rim and the top rim's two arcs.
+        assert_eq!(t.edges().len(), 4, "{what}");
+        let (turned, _) = d
+            .finish_checking_all(&doc())
+            .unwrap_or_else(|u| panic!("{what}: {}", u.cause));
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&measure(&b).unwrap(), &measure(&turned).unwrap(), 0.0, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let ids = |b: &Brep| {
+            let edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+            let vertices: Vec<_> = b.vertices().map(scx_brep::Vertex::id).collect();
+            (edges, vertices)
+        };
+        assert_eq!(ids(&b), ids(&turned), "{what}");
+        assert!(
+            matches!(
+                seam_room(&turned, face, &Region::Features),
+                Ok(SeamRoom::Clear { .. })
+            ),
+            "{what}"
+        );
+        let mut d = b.edit();
+        let t = turn_seam(&mut d, face, &room, &doc()).unwrap();
+        assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap().back, vec![face]);
+        let (_, changes) = d.finish_checking_all(&doc()).unwrap();
+        assert!(changes.is_empty(), "{what}: {changes:?}");
+    }
+}
+
+/// #19691: a move that would carry a closed B-spline wall's seam end past the two arcs it
+/// ends between (from the notch at 10 degrees round to the one at -25, the half turn lies
+/// on the rim's other arc) is refused, and the draft is left as it was.
+#[test]
+fn a_closed_spline_walls_seam_is_not_slid_past_its_arcs() {
+    use scx_brep::seam::Gap;
+    let (b, face) = notched_spline(&[10.0, -25.0]);
+    let room = SeamRoom::Turn {
+        by: 0.5,
+        gap: Gap::WHOLE,
+    };
+    let mut d = b.edit();
+    let refused = turn_seam(&mut d, face, &room, &doc()).unwrap_err();
+    assert!(matches!(refused, SeamError::Crossing { .. }), "{refused}");
+    assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
+}
