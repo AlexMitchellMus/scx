@@ -24697,3 +24697,26 @@ The pin's `local_operation` gives a lone lamina face its new surface directly (`
   - `continued_planes`.
 
 No tests were removed.
+
+## brep port slice 22 as built (2026-12-05): a lone sheet carried onto a plane parallel within the resolution, plane or flat net
+
+Slice 18 carried a lone plane sheet face only when the given plane's normal matched its own to the bit, and a face on a flat NURBS net was still refused at its open edges (`NonManifold`). A plane parallel within rounding is the more correct answer, and now it carries (coordinator, 12-05).
+
+**Built** (`scx_local::replace::lone_lift`, used by `lone_sheet_carry`).
+- "Parallel" now means within the resolution over the face's extent, proved in rounded interval arithmetic (`scx_num::interval::Ivl`, the `*_ulp` operations).
+  - The heights of the face's points along the given normal are enclosed. For a plane face this is the surface axes' tilts over the face's uv box, which is the tilt times the face's size. For a net it is the control points' heights; the surface is a convex blend of them.
+  - The carry is `t` along the normal, chosen at the middle of that spread. It is taken only when every carried point is proved within the zone of the given plane.
+  - The face's normal must be proved within a right angle of the given normal: a plane's axis, or a net's normal at the middle of its domain.
+- The face then lies on the given plane.
+- The pin proves exact parallelism with determinants on the given frame's axes. Its `moved_surface_on_own_frame` and `net_moved_translation` keep the face's own plane or net moved along the normal. The geometry is the same within the resolution.
+
+**Tests** (scx-local `replace`):
+- `a_lone_sheet_face_on_a_flat_net_moves_onto_a_parallel_plane` (moved by 2.5 and by -1). The corners are exact on the plane, the face is on the given plane, and the area stays 12.
+- `a_lone_sheet_face_on_a_curved_or_turned_net_is_refused`. A net raised at its middle is still refused `NonManifold`, and so is a flat net given the plane turned over.
+- `a_lone_sheet_face_given_a_plane_parallel_within_rounding_moves_onto_it` covers both the plane face and the net face.
+  - A plane leaning by 1e-13 carries, with each corner within the zone of the given plane.
+  - A plane leaning by 1e-3 over the 4 x 3 face is refused.
+
+**Ledger.**
+- `local_operation::net_moved_translation` is ported at `lone_lift`. The pin moves the net for any face. For a face that is not lone, scx's replace meets its edges again from the given plane, which gives the same geometry.
+- The slice-18 rows `moved_surface_on_own_frame` and `own_plane_moved_origin` now also follow the within-resolution test.
