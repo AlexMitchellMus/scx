@@ -35362,6 +35362,24 @@ Row `PF1144` past r* (the pin's #20314 `two_overflowing_rounds_meeting_at_a_corn
 - Certified test not built in this slice: it needs a span enclosure of the section on the face rolled off plus a certified box-against-trim classification, neither of which the plan has today outside the trace; the trace on that face is what the partial route already runs, so the cheap form would be a second trace. Left to the Owed tag.
 - Pin mapping: `tangent_rollover::sides_wholly_off -> scx_blend::tangent_roll::off_all_along` (whole; Sampled under RollSections).
 - Tests: `tangent_rollover::the_whole_length_roll_owes_its_sections_proof` (the basis names the kind and the pin method). No test removed. Behaviour unchanged (no code path changed), so no case-cost and no CI beyond the lint gate.
+## offset-finish2 port slice 1 as built (12-05): chamfers closed on the way on bodies of planes (PF70 #24440)
+
+**Was.** `passes::squeezed` (the pin's `first_closing` / `closes_at` passes) ran only off the winding route's domain (`planar::takes`). On a body of planes the extended join's refusal went to the winding route, which resolves the move made in one step: the chamfer planes stay where they are and are extended. A pocket floor raised 130 past its chamfers and its rim built a frustum of the extended chamfer planes (25 842 000 against the pin's 18 816 000: a wrong body). A block top lowered past its chamfers refused `TopologyChanges`: the empty-lens step took each chamfer as a strip whose neighbours' meet falls below it and deleted it alone, and the deletion of one chamfer of four mitred ones refused.
+
+**Built.**
+- `passes::squeezed` reads the events on every body whose asked faces are planes moved by one distance (the pin's `move_faces` route); the winding route then sees only the body the last pass moves.
+- `passes::first_closing` returns every face closing at the first height, within the two faces' slacks, and they go in one deletion, as the pin's pass squeezes every face that closes there.
+- `lens::empty` skips a face that `passes::closes` reads as closing beside the asked planes; the passes take it. A lens beside curved moved faces (the dome rim cut) is unchanged.
+
+**Mapping.** `first_closing` -> `scx_offset::passes::first_closing` (whole: all faces at the first height); `move_by` -> replaced by `passes::squeezed` (now on bodies of planes too). Ledger notes updated.
+
+**Tests** (`tests/chamfers_consumed.rs`, the pin's seven #24440 tests from `offset/tests.rs`, all ported): four, one and two chamfers consumed (built on main too), block top lowered (refused on main), step raised past its upper top, floor past chamfers and rim (wrong body on main), floor and step together, floor short of its chamfers. The scx-offset suite passes (468).
+
+**Cost** (release, whole test, instructions:u best of 3 on one core, main box; the setup is the same on both sides): four chamfers 176.1M -> 173.7M, one 51.5M -> 49.6M, two 95.0M -> 93.4M, lowered 183.7M (refused) -> 186.5M (built), step 8.31M -> 8.34M, past the rim 176.2M (wrong) -> 175.8M, floor and step 180.57M -> 180.60M, short 173.43M -> 173.42M. case-cost 6ddbdcced vs 6c84fb30f: ratio 1.000, no case over threshold.
+
+sampled: none. solidcore bugs: none (the pin is right on all seven; main scx was wrong on the rim case).
+
+**Addendum (12-05).** A landing (`passes::landing`) is a merge only where the staying plane faces the way the moved plane does: a block's top lowered by the block's height onto its bottom is the winding route's collapse (`OffsetError::Collapses`), as before the passes ran on bodies of planes (difftest `block-top-moves-in-10-no-room`, pin `NoRoom`); test `a_block_top_lowered_onto_its_bottom_collapses`. PF70 #17892 (`tests/shell_round_to_hole.rs`): the pin's closed-form test of the rounded box with a hole shelled open at its top. r 3 builds to the closed form through `bridge::shell_bridged`. r 3.5 and r 4 are ignored: the open top is unasked, so the round is asked apart from its supports (`BlendWhy::Distance`), and the bridge's closed-top shell refuses (`WallsTouch` where the top pinches at the hole's touch point at r 3.5, `TopologyChanges` naming the round and the hole at r 4). The pin builds 866.317646007 and 863.932065608, which match the closed form. Left open.
 
 
 ## ops port slice 21 as built (2026-12-05, area-ops3-3): the 3-2-1 datum alignment
