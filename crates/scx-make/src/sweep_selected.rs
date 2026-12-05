@@ -620,17 +620,22 @@ fn turned_surface(
                     Torus::new(frame(hc)?, mm(rc.abs()), c.radius(), Sense::Forward)
                         .map_err(MakeError::from)?,
                 )
-            } else if a.0 > zone && b.0 > zone {
+            } else if [a.0, b.0].iter().all(|&x| x > zone || x.abs() <= zone) {
                 // A spindle torus's arc: its circle crosses the axis outside the arc (inside
                 // it, the arc's nearest point is refused above). The Revolution of the arc's
                 // exact NURBS form at the form's own parameter, so the arc's pcurve on it is
-                // its angle line (row PF1180). An end on the axis (a pole) is not built.
+                // its angle line (row PF1180). An end on the axis is a pole where the
+                // Revolution reads it as one ([`poles_held`]); the circle crosses the axis
+                // there, so the arc leaves it at an angle.
                 let form = curve.nurbs_form(interval).map_err(MakeError::from)?;
                 let domain = form.curve.domain();
-                return revolution_surface(
-                    Revolution::new(&Curve::Nurbs(form.curve), domain, origin, axis),
-                    e,
-                );
+                let rev = Revolution::new(&Curve::Nurbs(form.curve), domain, origin, axis);
+                if let Ok(rev) = &rev
+                    && !poles_held(rev, [a.0, b.0].map(|x| x.abs() <= zone), domain)
+                {
+                    return Err(off);
+                }
+                return revolution_surface(rev, e);
             } else {
                 return Err(off);
             }
@@ -646,9 +651,12 @@ fn turned_surface(
 /// or a curve no plane through the axis holds where [`turns_once`] proves it. A skew line is refused where it passes within the zone of the axis. Another curve is
 /// built where every control point of its form lies within the zone of the half-plane
 /// `radial`, `across` and farther than the zone from the axis (its weights positive, the
-/// curve lies in their hull, so in the half-plane and clear of the axis); refused where an
-/// end or the middle lies past the axis; otherwise not built (an end on the axis, a pole,
-/// or a form whose hull reaches the axis, [`SweepSolidUnsupported::TurnedEdge`]).
+/// curve lies in their hull, so in the half-plane and clear of the axis), or where an end
+/// lies within the zone of the axis and the inner control points farther than the zone (a
+/// pole, the curve crossing the axis there, held by [`poles_held`]); refused where an end or
+/// the middle lies past the axis; otherwise not built (a form whose hull reaches the axis
+/// inside, a tangent touch, or an end the surface does not read as its pole,
+/// [`SweepSolidUnsupported::TurnedEdge`]).
 #[allow(clippy::too_many_arguments)]
 fn revolved(
     e: EdgeId,
@@ -694,10 +702,42 @@ fn revolved(
                 e,
             );
         }
-        let mut near = f64::INFINITY;
-        for c in form.points() {
-            near = near.min((Point3::new(c[0], c[1], c[2]) - origin).dot(radial));
+        // The distance of each control point from the axis along `radial`; an end within
+        // the zone of the axis may be a pole (below).
+        let r: Vec<f64> = form
+            .points()
+            .iter()
+            .map(|c| (Point3::new(c[0], c[1], c[2]) - origin).dot(radial))
+            .collect();
+        let last = r.len().saturating_sub(1);
+        let inner = r
+            .get(1..last)
+            .unwrap_or_default()
+            .iter()
+            .fold(f64::INFINITY, |m, &x| m.min(x));
+        let ends = [r.first(), r.last()].map(|x| x.copied().unwrap_or(f64::NAN));
+        // An end on the axis is a pole the curve crosses the axis at (the pin's revolution
+        // of a B-spline edge with an end on the axis, its side curve dropped as degenerate):
+        // the inner control points clear of the axis keep the curve off it between its ends
+        // and its tangent at the pole, towards the next control point, off the axis. It is
+        // built where the revolution reads that end as its pole (`Revolution::poles`), so
+        // the face's collapsed edge there is the surface's own.
+        let poles = ends.map(|x| x.abs() <= zone);
+        if positive
+            && poles.contains(&true)
+            && inner > zone
+            && ends.iter().all(|&x| x > zone || x.abs() <= zone)
+        {
+            let domain = form.domain();
+            let rev = Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis);
+            if let Ok(rev) = &rev
+                && !poles_held(rev, poles, domain)
+            {
+                return Err(off());
+            }
+            return revolution_surface(rev, e);
         }
+        let near = ends.into_iter().fold(inner, f64::min);
         if !positive || near <= zone {
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
             let past = [p, middle, q]
@@ -709,6 +749,17 @@ fn revolved(
         Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis)
     };
     revolution_surface(rev, e)
+}
+
+/// Whether each end of the generator's `domain` that `on` marks as on the axis (its start,
+/// its end) is a pole of `rev` ([`Revolution::poles`]: the surface's own test, so the face's
+/// collapsed edge there is where the surface collapses). An end within the zone of the axis
+/// that the surface does not read as its pole is not built.
+fn poles_held(rev: &Revolution, on: [bool; 2], domain: Extent1d) -> bool {
+    let at = rev.poles();
+    on.into_iter()
+        .zip([domain.min(), domain.max()])
+        .all(|(pole, v)| !pole || at.iter().any(|q| q.v == v))
 }
 
 /// The procedural surface of a built [`Revolution`], its refusals by the edge `e`.

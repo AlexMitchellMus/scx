@@ -36736,3 +36736,22 @@ None removed.
 sampled: none. retries: none (diff checked for retry shapes). slow-downs: not measured for this slice: replay and docs only, no kernel code changed.
 
 **Slice 1 cost, measured after its merge** (case-cost 2fa223568 vs 591ead2b6, 980 cases): total 4543.3 -> 4543.8 Ginstr, ratio 1.000; no built case over 1.2x. One flag: `blend_hollow a_round_past_an_inside_round_is_refused_as_breaking_through#r30` (refused both sides) 0.0222 -> 0.0228 G, 1.025x. Its built siblings r18 (1.012x) and r25 (1.011x) rise by the same ~0.0006 G, which looks like a per-process constant, not `split_lumps`; the cause was not traced. Work `split_lumps` adds to every `scx_local::delete`: one union-find pass over the faces' loop vertices per solid shell (it pays for a body that is one piece too). Slice 1's retries: none.
+
+## sweep-surf1 port slice 1 as built (12-05): a turned curve's end on the axis is a pole
+
+**Pin.** `RotationalSweepGeometry::edge_sweep_higher` revolves any B-spline edge that misses the axis (`create_rot_srf`); an end on the axis gives a side curve that `is_degenerate` drops, so the face closes to a point there. scx (`sweep_selected::revolved`) refused an in-plane curve with any control point within the zone of the axis as `TurnedEdge`, and the spindle branch of `turned_surface` refused an arc with an end on the axis the same way.
+
+**Port.** `revolved`, in-plane branch: where an end's control point is within the zone of the axis and every inner control point farther than the zone, the curve crosses the axis at that end (its tangent there runs to the next control point, off the axis; the curve lies in the hull, so it stays off the axis between its ends). The Revolution of the NURBS form is built, and the end must be a pole of that Revolution by its own test (`Revolution::poles`, through the new `poles_held`), so the face's collapsed edge (already written by `attach_edge`/`rim`) is where the surface collapses. An end near the axis that the surface does not read as its pole stays `TurnedEdge`. A spindle arc (`turned_surface`, PF1180's branch) takes either or both ends on the axis by the same rule: a lemon. No new constant: the zone and the surface's pole rule.
+
+**Mapping.** `edge_sweep_higher -> scx_make::sweep_selected::turned_surface + revolved (partial: a curve no plane through the axis holds with an end on the axis (turns_once wants every control point clear, and the meridian certificate's rho^2 sign spline vanishes at a pole), a tangent touch at the pole, a folded meridian (bug:meridian-crossing-turned-into-a-folded-surface))`. The ledger note also records that the spindle torus is built (surf5 slice 1).
+
+**Tests** (scx-make `sweep_selected`), every truth a closed form or Pappus:
+- `an_ellipse_turned_about_its_own_axis_sweeps_a_spheroid_with_two_poles`: the prism's half-ellipse rim (semi-axes 3 and 2) a quarter turn about its major axis: a quarter of the prolate spheroid, `2 pi b^2 (1 + a asin(e)/(b e)) / 4`.
+- `an_ellipse_turned_about_a_line_through_its_end_sweeps_a_revolution_with_a_pole`: about the line through `(3, 0, 4)` along `(1, 1, 0)`; Pappus by Simpson quadrature.
+- `a_spindle_arc_with_its_ends_on_the_axis_turns_to_a_lemon_face`: the radius-2 cap above `y = 1` about `y = 1`: `(pi/2)(4 sqrt 3 - 4 pi/3)`.
+- `an_ellipse_tangent_to_the_axis_at_its_end_is_named`: the same rim about `x = 3`, tangent there: still `TurnedEdge`.
+The pin's own `edge_sweeps` tests are lines only (already covered by the slice 21 tests). No test removed.
+
+**Cost.** No corpus (fillets, blend_replay, booleans) reaches `sweep_selected`, so case-cost is skipped. The cases that build now were refused before.
+
+sampled: none. retries: none. slow-downs: none known (one pole check on the new branch only); not measured: no corpus case. solidcore bugs: none.
