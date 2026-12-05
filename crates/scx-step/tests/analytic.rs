@@ -2383,12 +2383,13 @@ fn surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics() {
     near(vol(&s), 4.0 / 3.0 * PI * 125.0);
 }
 
-/// The pin's frustum of `surfaces_of_revolution_read_as_placed_revolutions` about -z: with
-/// its seam edge the cone's seam use gets an accuracy past its length (`edge_too_short`),
-/// without it the rims find no seam (`step_waits_seamless`). Both build about +z
-/// ([`surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics`]).
+/// The pin's frustum of `surfaces_of_revolution_read_as_placed_revolutions` about -z, with and
+/// without its seam edge (PF1164): the line's revolution is the same cone, of the other sense
+/// (the standard's normal points in, and the face says same_sense .F.). Before, the cone of
+/// the other sense kept its half-angle, so it was the other nappe with a negative radius
+/// over the face: the seam edge's accuracy ran past its length (`edge_too_short`), and the
+/// rims alone found no seam (`step_waits_seamless`).
 #[test]
-#[ignore = "the cone read from a line revolved about -z: seam edge accuracy and rims-only seam"]
 fn a_frustum_revolved_about_its_axis_reversed_builds_its_cone() {
     for seam in [true, false] {
         let s = built(&frustum(seam, true));
@@ -2491,6 +2492,43 @@ fn a_hyperbola_revolved_builds_its_hyperboloid_band() {
     .unwrap()
     .value;
     assert!((v2 - want).abs() <= 1e-6 * want, "{v2} {want}");
+}
+
+/// The cone a line revolves into is the nappe the face is on, in either sense (PF1164): at
+/// each rim of the [`frustum`] about +z (forward) and about -z (reversed), the cone's own
+/// radius at the rim's height, `r + k v` with `v` along the frame's `z` times the sense, is the
+/// rim's distance from the axis, positive. The other nappe gives the negated radius there.
+#[test]
+fn a_revolved_line_is_the_cone_of_positive_radius_over_its_face_in_both_senses() {
+    for down in [false, true] {
+        let s = built(&frustum(true, down));
+        let cone = s
+            .body
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Cone(c) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("down {down}: no cone"));
+        let want = if down {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        assert_eq!(cone.sense(), want, "down {down}");
+        let z = cone.frame().z().as_vec() * cone.sense().sign();
+        for (rim, radius) in [
+            (Point3::new(5.0, 0.0, 0.0), 5.0),
+            (Point3::new(3.0, 0.0, 4.0), 3.0),
+        ] {
+            let v = (rim - cone.frame().origin()).dot(z);
+            let rho = cone.radius().mm() + cone.slope() * v;
+            assert!(
+                (rho - radius).abs() <= 1e-9,
+                "down {down}: radius {rho} at {rim:?}, want {radius}"
+            );
+        }
+    }
 }
 
 /// The closed-form volume of [`a_spline_revolved_builds_its_solid_of_revolution`].

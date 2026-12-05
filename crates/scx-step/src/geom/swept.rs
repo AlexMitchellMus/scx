@@ -707,8 +707,15 @@ fn revolve(
                 let z = if h < 0.0 { -v } else { v };
                 let frame = Frame::new(apex, z, default_ref(z)).ok_or_else(placement)?;
                 let angle = fmath::atan2(tilt, along.abs());
+                // The cone of the other sense runs `v` the other way along the axis, so its
+                // half-angle is negated with it: the same nappe, opening along `z` from the
+                // apex, with a positive radius (a cone of the other sense and the same angle
+                // is the other nappe, its radius negative over the face).
                 let s = oriented(
-                    |sense| Cone::new(frame, Length::ZERO, angle, sense).map(Surface::Cone),
+                    |sense| {
+                        Cone::new(frame, Length::ZERO, angle * sense.sign(), sense)
+                            .map(Surface::Cone)
+                    },
                     at,
                     iso,
                     rec,
