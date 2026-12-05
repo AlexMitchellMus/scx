@@ -95,8 +95,8 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{
-    Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic, loops_hold,
-    replace_open,
+    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
+    loops_hold, replace_open,
 };
 use crate::roof::roof_draft;
 
@@ -405,6 +405,7 @@ pub fn draft_faces(
     let known = Known {
         carry: None,
         given: wall::given_edges(body, &leans, &draft),
+        finish: Finish::Oriented,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
@@ -433,21 +434,25 @@ pub fn draft_faces(
         .copied()
         .filter(|&f| crate::crossing::loops_cross(&replaced.body, f))
         .collect();
-    let (replaced, caps) =
-        match crate::crossing::resolve_crossing_loops(&replaced.body, &touched, cx)? {
-            Some(r) => {
-                // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
-                let caps: Vec<Surface> = crossed
-                    .iter()
-                    .filter(|&&f| !crate::crossing::loops_cross(&r.body, f))
-                    .filter_map(|&f| r.body.face(f).map(|x| x.surface().clone()))
-                    .collect();
-                let changes = replaced.changes.then(r.changes, &r.body, |o| o);
-                let work = replaced.report.work.saturating_add(r.report.work);
-                (Done::new(r.body, changes, Report::empty(work)), caps)
-            }
-            None => (replaced, Vec::new()),
-        };
+    let (replaced, caps) = match crate::crossing::resolve_crossing_loops(
+        &replaced.body,
+        &touched,
+        &BTreeSet::new(),
+        cx,
+    )? {
+        Some(r) => {
+            // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
+            let caps: Vec<Surface> = crossed
+                .iter()
+                .filter(|&&f| !crate::crossing::loops_cross(&r.body, f))
+                .filter_map(|&f| r.body.face(f).map(|x| x.surface().clone()))
+                .collect();
+            let changes = replaced.changes.then(r.changes, &r.body, |o| o);
+            let work = replaced.report.work.saturating_add(r.report.work);
+            (Done::new(r.body, changes, Report::empty(work)), caps)
+        }
+        None => (replaced, Vec::new()),
+    };
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.

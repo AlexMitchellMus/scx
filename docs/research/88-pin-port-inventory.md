@@ -34091,3 +34091,41 @@ Branch `area-step-asm2-6` (finishes step-asm's `area-step-asm-6`). Test and ledg
   - `seam_edge`, `band_seam` and `add_seams` notes: partial only for the Revolved kind (slice 7). `complete_slits`, `meridian_slit` and `torus_slit` notes updated for rational arcs.
 - **Tests.** New in tp_step: `a_slit_written_as_a_rational_spline_arc_bounds_its_whole_closed_surface`. It covers an arc round a ring torus's tube, one round its top, and part of a sphere's meridian, each with both senses. Volume within 1e-9, no findings. Removed: none.
 - Costs: no code changed, so no case-cost run. Sampled: none. Solidcore bugs: none.
+
+### offset-finish port slice 1 as built (12-05): crossing loops that the pin builds (#865, solidcraft#18278, solidcore#3329)
+
+**What the pin does.** `resolve_crossing_loops_of_face` rebuilds an offset plane face whose loops cross. It works on the offset temporary, the offset faces built one by one and joined, which passes through itself. A region that the loops wind round the other way is handled in one of three ways. If it lies under an opening, or the offset opens nothing, it is kept as the cavity's floor turned over (fork 1b016ca `floor_is_cavity`). If it lies within a wall (solidcore#3329, `under_an_opening` false), it is dropped, and each wall across it is carried on past it by a strip on its own surface (`extend_walls_across`, `wall_strip`); the merge then cuts the walls where they meet. Lenses whose walls leave on one side are cut along their meet (`cut_passing_walls`, `cut_wall`).
+
+**What scx did on main.**
+- #865 (plate with one or two holes) and the #18278 ring on r5 built.
+- The #18278 ring on r2.15 was a defect: `Finish(Orientation(Inward))`. The temporary winds its volume negative, and `replace_core` checked its orientation before the crossing was resolved.
+- #3329 (a round boss off a cylinder's axis, its foot rounded past the moved side, shelled open at the top) was refused with `TopologyChanges`. Two causes:
+  - The round's offset is tangent to the floor's along the lens. `lens_kind`'s first-order lean is 0 there, so it gave up.
+  - With the lean read, the walls leave on opposite sides. `Lens::Turned` would have kept the lens as floor, 0.0103 mm³ short of the closed form: the sliver inside the side's wall.
+
+**What scx does now.**
+- `scx_local::replace_faces_crossing` (used by `scx_offset::join` only) is the offset's replacement.
+  - `replace_faces`, `replace_faces_crossing` and `replace_faces_given` share one core, `replace_judged`. The caller picks the finish mode (`Finish::Oriented` or `Finish::Crossing`).
+  - Under `Crossing`, a draft whose plane face's loops cross (`crossing::draft_loops_cross`, decided up front from the plane faces, with no orient-then-fall-back) is finished unoriented. The body remembers this, so the resolver's edit is finished whole and oriented. Where the loops are not resolved, the gate refuses typed (`TopologyChanges`).
+  - `replace_faces`, `replace_faces_given`, draft and the edit stages finish oriented as before.
+- `crossing::lens_kind` reads a wall tangent to the face by its bend (`bend_side`). This is the sign of the second-order rise along the outward normal, on the wall's uv line in the into-wall direction. It is evaluated in `Jet2` interval arithmetic through the kind's ring evaluator (cylinder, cone, sphere, torus). It is used only if the enclosure excludes 0. Otherwise, and for NURBS or procedural walls, the lens is not built and the gate refuses typed.
+- **Walled lens** (the pin's `under_an_opening` false): the walls leave on opposite sides and every wall was moved by the offset (`resolve_crossing_loops` takes the moved faces; `scx_offset::join` passes its asks, a draft passes none, as the pin asks a draft no such question). The lens becomes a `Lens::Cut` with each wall's side.
+  - `meet` looks for the section run on each side, held on the region of the wall that leaves the face there. The other wall is taken past its edge on its own surface (`extend_walls_across`). The meet must be found on exactly one side; on both or neither, the lens is not built.
+  - A hanging edge of the carried wall (a seam ending inside the lens) is carried on along its own curve to the meet's junction (`carried_to`), not cut off.
+  - The rest is `cut_wall`'s reroute: each wall's run through the lens is replaced by the meet.
+
+**Differences from the pin.**
+- The pin's rule (walled only when the offset opens faces) becomes "every wall across the lens is moved". For a shell this is the pin's rule, since its opened faces are the faces not asked. A whole or partial offset with every wall moved is walled in scx; the pin judges it by `floor_is_cavity`'s point. The pin's own comment gives the reason this is right: where every stretch bounds an offset wall, those walls pass through each other and the region lies within them. No scx-offset test changed its result (442 pass).
+- The pin carries a strip as wide as the wall. scx takes the walls' surfaces themselves, so the meet is exact, not bounded by the strip.
+
+**Tests** (`scx-offset` `tests/holed_plate.rs`, ported from the pin's `issue_865_whole_offset_of_holed_plate.rs` and `fork_1b016ca_cavity_floor_under_opening.rs`):
+- `a_holed_plate_offset_whole_is_its_closed_form`: #865 with one hole and with an uncut second hole, 1e-9.
+- `a_ring_of_holes_whose_offsets_close_round_an_island_shells_closed`: r5, 1e-9.
+- `a_ring_of_holes_whose_offsets_cover_the_outer_loop_keeps_the_island`: r2.15. The whole offset is refused typed at the loop gate (`TopologyChanges`, never a defect or an unoriented body), and the shell builds to the closed form (1e-9). On main this was a defect.
+- `a_round_past_a_curved_wall_meets_it`: #3329, the pin's integrated volume (Simpson, 200 000 steps, 1e-8), and no vertex inside the side's wall. On main this was refused with `TopologyChanges`.
+- Not ported: the pin's unmerged-mode tests (`crossing_loops_without_the_merge_are_refused` and the L-sheet unmerged and thickened variants). scx has no unmerged mode.
+- The drafted boss (`a_drafted_boss_shelled_open_at_its_top_drops_the_region_under_no_opening`) still passes. It now takes the walled lens on the join, before the `by_terms` route.
+
+**Ledger.** `resolve_crossing_loops_of_face` is now ported. `cut_wall` stays partial: meets past other wall edges are left. Earlier in this slice, ledger-only and approved: `reach::local_extension_reach` and `corner` are ported (Sampled, ReachSampled), `extended_by_margin` is replaced (the natural continuation, ruled 12-05), and `empty::collapsed` and `remove` are not-needed. `under_an_opening`, `extend_walls_across` and `wall_strip` still say replaced by `by_terms`. They are not this builder's keys; the suggested target is `scx_local::crossing` (walled lens).
+
+sampled: none new (`bend_side` is certified). solidcore bugs: none.
