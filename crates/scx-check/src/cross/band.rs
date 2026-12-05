@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The band beside a creased shared edge (row `PF945`, the `cross` module doc, "The band").
+//! The bands beside shared edges (rows `PF945`, `PF1176`; the `cross` module doc, "The band").
 //!
 //! Two faces that meet at a crease along one shared edge lie within the coincidence of each
 //! other over a strip either side of it, about `allowed / sin theta` wide for the crease angle
@@ -10,7 +10,10 @@
 //! asked: each face's box less a band of width `w` along the edge, against the other face's
 //! box as the rim strips cut it; the band of the first against the second less its band; and
 //! the two bands against each other, which this module proves hold no point of both faces
-//! deeper than the allowance into either.
+//! deeper than the allowance into either. Faces that share several such edges (two walls
+//! between two connectors) get a pair of bands along each: the first face less all its
+//! bands is asked against the second, and each of its bands against the second less that
+//! edge's band.
 //!
 //! **The proof.** The edge's pcurve on each face is a line of constant `u` (or `v`) at the
 //! side of the face's box (to its enclosure's rounding, `off`, which the slack below carries
@@ -33,6 +36,22 @@
 //! equal parts; a band no count settles is not taken, and the pair is asked whole as
 //! before. The choice is made from the geometry before anything is intersected, never
 //! after a refusal.
+//!
+//! **Flat ends** (row `PF1176`). Where the crease closes to a smooth joint at an end of the
+//! edge (loft walls meeting at a corner of one section and tangentially at a smooth one), or
+//! the whole edge is a smooth joint, `tau`, `alpha` and `beta` lie in one tangent plane and
+//! the determinant reaches zero. The bands' sides still decide it: `s` and `s'` are not
+//! signed but both run into the bands, so for `w` across the edge's tangent between `alpha`
+//! and `-beta` (proved on its sides by interval arithmetic), `s (w . alpha) + s' (-w . beta)`
+//! is at most `|w| e` plus `|t - t'|` times `|w . tau|`, and `|t - t'|` is bounded along the
+//! tangent by `s`, `s'` and `e` again ([`sided`]). This holds at any angle between the faces
+//! but a fold, so smooth joints are banded too, as wide as at the smoothest crease. A pair of
+//! pieces takes the smaller of the two bounds each proves.
+//!
+//! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
+//! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
+//! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
+//! the edge's ends (their rounding).
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -181,9 +200,10 @@ fn axes() -> [Vec3; 3] {
     ]
 }
 
-/// The two faces' bands along their one shared edge when it is a crease whose pcurves are
-/// sides of the faces' boxes and the bands are proved (module doc); `None` otherwise, and
-/// the pair is asked whole. `boxes` are the faces' uv boxes, `accs` their accuracies in mm.
+/// The two faces' bands along each edge they share whose pcurves are sides of the faces'
+/// boxes and whose bands are proved (module doc), in the order of `shared`; an edge with no
+/// band is left to the pair's asks. `boxes` are the faces' uv boxes, `accs` their
+/// accuracies in mm.
 pub(super) fn banded(
     body: &Brep,
     faces: [Face<'_>; 2],
@@ -192,25 +212,41 @@ pub(super) fn banded(
     allowed: f64,
     accs: [f64; 2],
     budget: &mut Budget,
+) -> Vec<[Band; 2]> {
+    shared
+        .iter()
+        .filter_map(|&e| band_of(body, faces, boxes, e, allowed, accs, budget))
+        .collect()
+}
+
+/// The two faces' bands along the shared edge `e` when it is a crease or a smooth joint whose
+/// pcurves are sides of the faces' boxes and the bands are proved; `None` otherwise.
+fn band_of(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    boxes: [Extent2d; 2],
+    e: EdgeId,
+    allowed: f64,
+    accs: [f64; 2],
+    budget: &mut Budget,
 ) -> Option<[Band; 2]> {
-    let [e] = shared else {
-        return None;
-    };
-    let edge = body.edge(*e)?;
+    let edge = body.edge(e)?;
     if edge.fins().len() != 2 {
         return None;
     }
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    let theta = crate::crease(edge, body.resolution().zone().mm())?;
-    let reach = APART * allowed / fmath::sin(theta);
+    // At a smooth joint the faces part at second order; the band there is as wide as at the
+    // smoothest crease, a choice of method like `APART` (the proof holds at any width).
+    let theta = crate::parting(edge, body.resolution().zone().mm())?;
+    let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
     for ((face, bx), acc) in faces.into_iter().zip(boxes).zip(accs) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
-            if u.edge().id() == *e {
+            if u.edge().id() == e {
                 found = Some(u);
             }
         }
@@ -278,10 +314,11 @@ pub(super) fn banded(
         });
     }
     let [a, b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
+    let closed = edge.ends()[0] == edge.ends()[1];
     let sides = [a, b];
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES {
-        if proved(curve, (t0, t1), &sides, n, allowed, budget)? {
+        if proved(curve, (t0, t1), closed, &sides, n, allowed, budget)? {
             return Some(sides.map(|s| s.band));
         }
         n *= 2;
@@ -294,6 +331,7 @@ pub(super) fn banded(
 fn proved(
     curve: &Curve,
     (t0, t1): (f64, f64),
+    closed: bool,
     sides: &[Side<'_>; 2],
     n: usize,
     allowed: f64,
@@ -366,10 +404,12 @@ fn proved(
                 Extent2d::from_bounds(lo, c0, hi, c1)?
             };
             let bx = s.surface.box_over(uv)?;
+            // The partial into the band, from its side toward its far side.
             let mut d = [Ivl::from(0.0); 3];
             for (dk, axis) in d.iter_mut().zip(axes()) {
                 let a = s.surface.along(axis, uv)?;
-                *dk = if s.band.across == 0 { a.du } else { a.dv };
+                let du = if s.band.across == 0 { a.du } else { a.dv };
+                *dk = if s.band.high { -du } else { du };
             }
             let slack = (Ivl::from(over) * Ivl::from(speed) + Ivl::from(s.off)).hi;
             for c in [bx.min(), bx.max()] {
@@ -385,6 +425,14 @@ fn proved(
     }
     // The rounding of the images and the edge, far past what their evaluation leaves.
     let rounding = 64.0 * f64::EPSILON * (1.0 + far);
+    // A closed edge's ends, apart by their rounding.
+    let gap = if closed {
+        (curve.enclose_over(t1, t1) - curve.enclose_over(t0, t0))
+            .norm()
+            .hi
+    } else {
+        0.0
+    };
     let up = 1.0 + 16.0 * f64::EPSILON;
     let [pa, pb] = &pieces;
     for p in pa {
@@ -393,21 +441,50 @@ fn proved(
                 continue;
             }
             budget.charge(1).ok()?;
-            let tau = curve.enclose_jet_over(p.t.0.min(q.t.0), p.t.1.max(q.t.1)).d[0];
-            let det = tau.dot(p.across.cross(q.across)).mig();
-            if det.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-                return Some(false);
-            }
+            // The edge between the two pieces' parameters: on a closed edge across its start
+            // where that way is shorter (a ring's pieces either side of where it starts),
+            // `C(t) - C(t')` is then the spread times the hull of `C'` over the two arcs,
+            // plus the ends' gap.
+            let (s0, s1) = (p.t.0.min(q.t.0), p.t.1.max(q.t.1));
+            let (lo, hi) = if p.t.0 <= q.t.0 {
+                (p.t, q.t)
+            } else {
+                (q.t, p.t)
+            };
+            let round = (t1 - hi.0) + (lo.1 - t0);
+            let (tau, dt, seam) = if closed && round < s1 - s0 {
+                let (x, y) = (
+                    curve.enclose_jet_over(hi.0, t1).d[0],
+                    curve.enclose_jet_over(t0, lo.1).d[0],
+                );
+                (x.hull(y), round, gap)
+            } else {
+                (curve.enclose_jet_over(s0, s1).d[0], s1 - s0, 0.0)
+            };
             let e = (Ivl::from(sides[0].acc)
                 + Ivl::from(sides[1].acc)
                 + Ivl::from(p.slack)
                 + Ivl::from(q.slack)
-                + Ivl::from(rounding))
+                + Ivl::from(rounding)
+                + Ivl::from(seam))
             .hi;
             let (ta, na, nb) = (tau.norm().hi, p.across.norm().hi, q.across.norm().hi);
             let grow = |x: Ivl| x.hi * up;
-            let ka = grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(nb) / Ivl::from(det));
-            let kb = grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(na) / Ivl::from(det));
+            // Cramer's rule where `[tau alpha beta]` is proved independent (module doc).
+            let det = tau.dot(p.across.cross(q.across)).mig();
+            let cramer = (det.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)).then(|| {
+                (
+                    grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(nb) / Ivl::from(det)),
+                    grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(na) / Ivl::from(det)),
+                )
+            });
+            // The bands' sides, where the faces meet flat (module doc, "Flat ends").
+            let sided = sided(tau, p.across, q.across, e, dt).map(|(a, b)| (a * up, b * up));
+            let (ka, kb) = match (cramer, sided) {
+                (Some(c), Some(d)) => (c.0.min(d.0), c.1.min(d.1)),
+                (Some(k), None) | (None, Some(k)) => k,
+                (None, None) => return Some(false),
+            };
             let da =
                 grow(Ivl::from(ka) * Ivl::from(na) + Ivl::from(sides[0].acc) + Ivl::from(p.slack));
             let db =
@@ -420,9 +497,87 @@ fn proved(
     Some(true)
 }
 
+/// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
+/// from the bands' sides alone (module doc, "Flat ends"); `None` where the directions into
+/// the bands are not proved on opposite sides of a plane through the edge's tangent.
+///
+/// `alpha` and `beta` enclose the partials into the bands, `tau` the edge's tangent over both
+/// pieces' parameters, which differ by at most `dt`, and `e` bounds the rest. A point of both
+/// is `C(t) + s alpha = C(t') + s' beta + eps` with `s, s' >= 0` and `|eps| <= e`, so
+/// `(t - t') tau = s' beta - s alpha + eps`. For `w` across the edge's tangent at the middle,
+/// between `alpha` and `-beta`, `s (w . alpha) + s' (-w . beta) = w . eps - (t - t') (w . tau)`:
+/// both terms on the left are nonnegative. `|t - t'|` is at most `dt`, and along the tangent
+/// `T` at the middle it is at most `(s |alpha . T| + s' |beta . T| + e) / (tau . T)`; the
+/// second keeps the bound first order in `e`, the first holds where the tangent turns.
+fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> Option<(f64, f64)> {
+    let mid = |v: Vec3<Ivl>| Vec3::new(v.x.mid(), v.y.mid(), v.z.mid());
+    let t = mid(tau).normalized()?.as_vec();
+    let off = |v: Vec3<f64>| {
+        (v - t * v.dot(t))
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+    };
+    let w = (off(mid(alpha))? - off(mid(beta))?).map(Ivl::from);
+    let (ma, mb) = (w.dot(alpha).lo, -w.dot(beta).hi);
+    if !(ma > 0.0 && mb > 0.0) {
+        return None;
+    }
+    let (ma, mb) = (Ivl::from(ma), Ivl::from(mb));
+    let (e, g, wn) = (
+        Ivl::from(e),
+        Ivl::from(w.dot(tau).mag()),
+        Ivl::from(w.norm().hi),
+    );
+    // `|t - t'| <= dt`.
+    let r = wn * e + Ivl::from(dt) * g;
+    let mut k = ((r / ma).hi, (r / mb).hi);
+    // `|t - t'|` along the tangent at the middle.
+    let ti = t.map(Ivl::from);
+    let c = tau.dot(ti).lo;
+    if c > 0.0 {
+        let c = Ivl::from(c);
+        let (a, b) = (
+            Ivl::from(alpha.dot(ti).mag()),
+            Ivl::from(beta.dot(ti).mag()),
+        );
+        let r = e * (wn + g / c);
+        let (ca, cb) = ((ma - g * a / c).lo, (mb - g * b / c).lo);
+        if ca > 0.0 && cb > 0.0 {
+            k.0 = k.0.min((r / Ivl::from(ca)).hi);
+            k.1 = k.1.min((r / Ivl::from(cb)).hi);
+        }
+    }
+    (k.0.is_finite() && k.1.is_finite()).then_some(k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bands' sides bound a smooth joint and a crease to the slack `e` (a smooth joint to
+    /// `e` itself, the determinant there being zero), and give nothing at a fold.
+    #[test]
+    fn the_bands_sides_bound_a_smooth_joint_and_not_a_fold() {
+        let v = |x: f64, y: f64, z: f64| Vec3::new(Ivl::from(x), Ivl::from(y), Ivl::from(z));
+        let tau = v(0.0, 2.0, 0.0);
+        let e = 1e-7;
+        let (x, minus_x, z) = (v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+        assert_eq!(tau.dot(x.cross(minus_x)).mig(), 0.0);
+        let (a, b) = sided(tau, x, minus_x, e, 0.5).unwrap_or_else(|| unreachable!());
+        assert!(a <= e * (1.0 + 1e-12) && b <= e * (1.0 + 1e-12), "{a} {b}");
+        let (a, b) = sided(tau, x, z, e, 0.5).unwrap_or_else(|| unreachable!());
+        let root2 = 2f64.sqrt() * (1.0 + 1e-12);
+        assert!(a <= root2 * e && b <= root2 * e, "{a} {b}");
+        assert!(sided(tau, x, x, e, 0.5).is_none());
+        // Along the edge the tangent turns: the spread in `t` no longer bounds alone.
+        let turned = Vec3::new(
+            Ivl::from(-0.1).hull(Ivl::from(0.1)),
+            Ivl::from(2.0),
+            Ivl::from(0.0),
+        );
+        let (a, _) = sided(turned, x, minus_x, e, 0.5).unwrap_or_else(|| unreachable!());
+        assert!(a < 1e-6, "{a}");
+    }
 
     /// The band and the rest of a box meet at the band's far side, to the bit, on either side.
     #[test]

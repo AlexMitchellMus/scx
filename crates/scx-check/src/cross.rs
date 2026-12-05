@@ -48,7 +48,7 @@
 //! period of, where the box is cut to one period (it is an outward enclosure, longer by its
 //! rounding). A face wholly in its strips has nothing deeper to cross with.
 //!
-//! **The band** (row `PF945`). Two faces that meet at a crease along their one shared edge
+//! **The band** (rows `PF945`, `PF1176`). Two faces that meet at a crease along a shared edge
 //! lie within the coincidence of each other over a strip about `allowed / sin theta` wide,
 //! far wider than the narrow strip, and there the general intersector's seed solve finds no
 //! isolated root and sweeps the strip's side to the resolution. When the edge's pcurve on
@@ -58,7 +58,9 @@
 //! point of both faces in them lies within the allowance of a face's boundary, so none
 //! crosses. Then the first face less its band is asked against the second as the strips cut
 //! it, and the first's band against the second less its band, and the answers are read as
-//! one. Pairs whose bands are not proved, and every other pair, are asked whole.
+//! one. A smooth joint, and a crease that closes to one at an end, is banded too, proved from
+//! the bands' sides (`band`, "Flat ends"); faces sharing several edges get bands along each.
+//! Pairs whose bands are not proved, and every other pair, are asked whole.
 //!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
@@ -423,21 +425,22 @@ fn pair(
             // A face wholly within its strips scores within them everywhere.
             return Ok(());
         };
-        // The band beside a crease (module doc): the two bands are proved apart, so each
-        // face less its band is asked against the other as the strips cut it, and the
-        // first's band against the second less its band. Decided before anything is asked.
+        // The bands beside shared edges (module doc): each edge's two bands are proved
+        // apart, so the first face less all its bands is asked against the other as the
+        // strips cut it, and each band of the first against the second less that edge's band.
+        // Decided before anything is asked.
         let accs_mm = accs.map(|acc| acc.length().mm());
+        let bands = band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget);
+        let rest = bands
+            .iter()
+            .try_fold(ia_box, |bx, [band_a, _]| band_a.beyond(bx));
         let asked: Vec<(Extent2d, Extent2d)> =
-            match band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget) {
-                Some([band_a, band_b]) => [
-                    band_a.beyond(ia_box).map(|x| (x, ib_box)),
-                    band_a.within(ia_box).zip(band_b.beyond(ib_box)),
-                ]
+            rest.map(|x| (x, ib_box))
                 .into_iter()
-                .flatten()
-                .collect(),
-                None => vec![(ia_box, ib_box)],
-            };
+                .chain(bands.iter().filter_map(|[band_a, band_b]| {
+                    band_a.within(ia_box).zip(band_b.beyond(ib_box))
+                }))
+                .collect();
         let mut all = Vec::with_capacity(asked.len());
         for (ea, eb) in asked {
             let t = general::intersect(
