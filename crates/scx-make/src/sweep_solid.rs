@@ -540,40 +540,40 @@ impl fmt::Display for SweepSolidError {
             Self::Refused(SweepSolidRefusal::NothingSelected) => {
                 write!(f, "sweep_selected: no face, edge or vertex is selected")
             }
-            Self::Refused(SweepSolidRefusal::NotInBody { entity }) => {
-                write!(f, "sweep_selected: {entity:?} is not in the body")
+            Self::Refused(SweepSolidRefusal::NotInBody { .. }) => {
+                write!(f, "sweep_selected: a selected entity is not in the body")
             }
-            Self::Refused(SweepSolidRefusal::IntoBody { face, depth }) => write!(
+            Self::Refused(SweepSolidRefusal::IntoBody { depth, .. }) => write!(
                 f,
-                "sweep_selected: face {face:?} is slid {depth} mm into its own body"
+                "sweep_selected: a selected face is slid {depth} mm into its own body"
             ),
-            Self::Refused(SweepSolidRefusal::InItsPlane { face, drift }) => write!(
+            Self::Refused(SweepSolidRefusal::InItsPlane { drift, .. }) => write!(
                 f,
-                "sweep_selected: face {face:?} moves at most {drift} mm out of its own plane and sweeps no volume"
+                "sweep_selected: a selected face moves at most {drift} mm out of its own plane and sweeps no volume"
             ),
-            Self::Refused(SweepSolidRefusal::OntoBody { edge, outward }) => write!(
+            Self::Refused(SweepSolidRefusal::OntoBody { outward, .. }) => write!(
                 f,
-                "sweep_selected: edge {edge:?} is slid into the body or along its face (outward {outward} mm)"
+                "sweep_selected: a selected edge is slid into the body or along its face (outward {outward} mm)"
             ),
-            Self::Refused(SweepSolidRefusal::OnAxis { vertex }) => write!(
+            Self::Refused(SweepSolidRefusal::OnAxis { .. }) => write!(
                 f,
-                "sweep_selected: vertex {vertex:?} is on the turn's axis and sweeps no edge"
+                "sweep_selected: a selected vertex is on the turn's axis and sweeps no edge"
             ),
             Self::Unsupported(SweepSolidUnsupported::SelectionMotion) => write!(
                 f,
                 "sweep_selected: only a slide or a turn sweeps a selection"
             ),
-            Self::Unsupported(SweepSolidUnsupported::OffMeridian { face }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::OffMeridian { .. }) => write!(
                 f,
-                "sweep_selected: face {face:?} is turned about an axis outside its plane, not swept yet"
+                "sweep_selected: a selected face is turned about an axis outside its plane, not swept yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::TurnedEdge { edge }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::TurnedEdge { .. }) => write!(
                 f,
-                "sweep_selected: edge {edge:?} is turned; an open edge's surface of revolution is not built yet"
+                "sweep_selected: a selected edge is turned; an open edge's surface of revolution is not built yet"
             ),
-            Self::Unsupported(SweepSolidUnsupported::SlidEdge { edge }) => write!(
+            Self::Unsupported(SweepSolidUnsupported::SlidEdge { .. }) => write!(
                 f,
-                "sweep_selected: edge {edge:?} is slid other than as a line or a circle along its axis, not built yet"
+                "sweep_selected: a selected edge is slid other than as a line or a circle along its axis, not built yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::Pipe { .. }) => write!(
                 f,
