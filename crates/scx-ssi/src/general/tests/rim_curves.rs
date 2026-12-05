@@ -367,7 +367,8 @@ fn a_crossing_along_a_knot_line_is_marched_from_the_corners() {
         let [a, b] = along_knot(&f);
         let (proved, sampled) = both(&a, &b);
         assert!(proved.is_err(), "{proved:?}");
-        assert_eq!(sampled.unwrap().1, Some(Owed::BoundaryCurve));
+        // The sheet is flat: its fitted form (degree 1) answers before the sides' step.
+        assert_eq!(sampled.unwrap().1, Some(Owed::FittedForm));
     }
 }
 
@@ -405,24 +406,57 @@ fn a_proved_answer_is_kept() {
     }
 }
 
-/// Where `intersect` refuses and the sides answer, the answer is the sides' and owes
-/// `BoundaryCurve`.
+/// Where `intersect` refuses and a side is flat (a NURBS sheet with a form of degree 1), the
+/// pair is traced against that fitted form first and owes `FittedForm`: the shared side as one
+/// curve from corner to corner, and for the saddle the answer `intersect` gives for the same
+/// geometry with an analytic floor (the field path's: no touch where the saddle's side rests
+/// on the floor). The sides' step, after it, answers each with one curve or touch.
 #[test]
-fn a_refused_pair_owes_the_boundary_curve() {
+fn a_refused_pair_with_a_flat_side_owes_the_fitted_form() {
     for f in frames() {
-        for [a, b] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
-            let (proved, sampled) = both(&a, &b);
-            assert!(proved.is_err(), "{proved:?}");
-            let (t, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::BoundaryCurve));
+        let [a, b] = beside(&f, [0.0, 0.0, 8.0]);
+        let (proved, sampled) = both(&a, &b);
+        assert!(proved.is_err(), "{proved:?}");
+        let (t, owed) = sampled.unwrap();
+        assert_eq!(owed, Some(Owed::FittedForm));
+        let [br] = t.branches.as_slice() else {
+            panic!("{t:?}");
+        };
+        ends_at(br, place(&f, [0.0; 3]), place(&f, [10.0, 0.0, 0.0]), TOL);
+        let [s, fl] = saddle(&f, 2.0, 1.0);
+        let (proved, sampled) = both(&s, &fl);
+        assert!(proved.is_err(), "{proved:?}");
+        let (t, owed) = sampled.unwrap();
+        assert_eq!(owed, Some(Owed::FittedForm));
+        let plane = Surface::Plane(Plane::new(f));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let within = res().approx();
+        let analytic = intersect(
+            &s.0,
+            &s.1,
+            &plane,
+            &fl.1,
+            ACC,
+            res(),
+            within,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert_eq!(
+            (t.branches.len(), t.touches.len()),
+            (analytic.branches.len(), analytic.touches.len())
+        );
+        for [p, q] in [beside(&f, [0.0, 0.0, 8.0]), saddle(&f, 2.0, 1.0)] {
+            let t = ask(&p, &q).unwrap();
             assert_eq!(t.branches.len() + t.touches.len(), 1);
         }
     }
 }
 
 /// A trough that touches the floor along a line inside both has no answer from the sides: they
-/// only say where that line starts. The call's answer is the tangent curve pass's
-/// (tests/tangent.rs).
+/// only say where that line starts. The call's answer is traced against the floor's fitted
+/// form (degree 1), before the tangent curve pass (tests/tangent.rs).
 #[test]
 fn the_sides_have_no_answer_for_a_line_inside_both() {
     let f = &frames()[0];
@@ -437,7 +471,7 @@ fn the_sides_have_no_answer_for_a_line_inside_both() {
     assert!(ask(&trough, &fl).is_none());
     let (proved, sampled) = both(&trough, &fl);
     assert!(proved.is_err(), "{proved:?}");
-    assert_eq!(sampled.unwrap().1, Some(Owed::TangentTrace));
+    assert_eq!(sampled.unwrap().1, Some(Owed::FittedForm));
 }
 
 /// The budget and the stop end the step as they end `intersect`: no answer is tried past them.

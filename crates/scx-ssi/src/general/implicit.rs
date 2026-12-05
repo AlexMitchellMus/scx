@@ -23,31 +23,54 @@
 //! `eta = |M M^T - I|` (the largest entry, enclosed), the two lie within [`Implicit::shift`]
 //! of each other in space ([`Implicit::shift`] has the argument).
 
-use scx_algo::bernstein::Bounded;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
+use super::algebraic::Fitted;
 use super::axial::Axial;
 use super::net::{Net, scale_inexact, up};
 
 /// The canonical shape, in local coordinates.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Shape {
     Plane,
-    Cylinder { r: f64 },
-    Cone { r: f64, k: f64 },
-    Sphere { r: f64 },
-    Torus { big: f64, small: f64 },
+    Cylinder {
+        r: f64,
+    },
+    Cone {
+        r: f64,
+        k: f64,
+    },
+    Sphere {
+        r: f64,
+    },
+    Torus {
+        big: f64,
+        small: f64,
+    },
+    /// A form fitted to a NURBS patch (row PT600), in coordinates `y / length` (the frame
+    /// is the world's, moved to the fit's centre); `shift` is the distance its zero set is
+    /// taken to lie within of the patch, sampled (`Owed::FittedForm`).
+    Fitted {
+        form: Arc<Fitted>,
+        shift: f64,
+    },
 }
 
 /// The implicit form of an analytic surface: a canonical shape in the kind's frame (module
 /// docs). [`Implicit::value`] and [`Implicit::grad`] enclose `f_used` and its gradient over a
 /// box in space; its zero set lies within [`Implicit::shift`] of the kind's surface.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Implicit {
     origin: [f64; 3],
     /// The rows `X`, `Y`, `Z` of `M`.
@@ -59,30 +82,30 @@ pub struct Implicit {
 
 impl Implicit {
     /// The form as an [`Axial`]: a cylinder or cone about its frame's sensed z row, a sphere
-    /// about its origin; `None` for a plane or a torus.
+    /// about its origin; `None` for a plane, a torus or a fitted form.
     #[must_use]
     pub fn axial(&self) -> Option<Axial> {
         let [ox, oy, oz] = self.origin;
         let [zx, zy, zz] = self.rows[2];
         let (origin, axis) = (Vec3::new(ox, oy, oz), Vec3::new(zx, zy, zz));
-        match self.shape {
-            Shape::Cylinder { r } => Some(Axial::Cone {
+        match &self.shape {
+            &Shape::Cylinder { r } => Some(Axial::Cone {
                 origin,
                 axis,
                 radius: r,
                 slope: 0.0,
             }),
-            Shape::Cone { r, k } => Some(Axial::Cone {
+            &Shape::Cone { r, k } => Some(Axial::Cone {
                 origin,
                 axis,
                 radius: r,
                 slope: k,
             }),
-            Shape::Sphere { r } => Some(Axial::Sphere {
+            &Shape::Sphere { r } => Some(Axial::Sphere {
                 centre: origin,
                 radius: r,
             }),
-            Shape::Plane | Shape::Torus { .. } => None,
+            Shape::Plane | Shape::Torus { .. } | Shape::Fitted { .. } => None,
         }
     }
 }
@@ -144,12 +167,46 @@ impl Implicit {
         })
     }
 
-    /// The degree `k` of the form: 1 for a plane, 2 for a quadric, 4 for a torus.
-    pub(crate) const fn degree(&self) -> usize {
-        match self.shape {
+    /// The form `form` fitted to `s` over `e` (row PT600): its zero set lies
+    /// within a sampled distance of the patch (the patch's largest `|F|` the fit met over the
+    /// least `|grad F|` at a 9 by 9 grid of the patch's points), which [`Self::shift`] adds.
+    /// Only the Sampled tier takes it (`Owed::FittedForm`).
+    pub(crate) fn fitted(form: Fitted, s: &Surface, e: &Extent2d) -> Option<Self> {
+        let mut least = f64::INFINITY;
+        let mut size = 0.0_f64;
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = Point2::new(
+                    e.x_min() + (e.x_max() - e.x_min()) * f64::from(i) / 8.0,
+                    e.y_min() + (e.y_max() - e.y_min()) * f64::from(j) / 8.0,
+                );
+                let p = s.point(uv);
+                let (f, g, terms) = form.value([p.x, p.y, p.z]);
+                least = least.min(g);
+                size = size.max(terms).max(f.abs());
+            }
+        }
+        let shift = form.residual * size / least;
+        let center = form.center;
+        (shift.is_finite() && least > 0.0).then(|| Self {
+            origin: center,
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            shape: Shape::Fitted {
+                form: Arc::new(form),
+                shift,
+            },
+            eta: 0.0,
+        })
+    }
+
+    /// The degree `k` of the form: 1 for a plane, 2 for a quadric, 4 for a torus, the fit's
+    /// for a fitted one.
+    pub(crate) fn degree(&self) -> usize {
+        match &self.shape {
             Shape::Plane => 1,
             Shape::Cylinder { .. } | Shape::Cone { .. } | Shape::Sphere { .. } => 2,
             Shape::Torus { .. } => 4,
+            Shape::Fitted { form, .. } => form.degree,
         }
     }
 
@@ -170,19 +227,19 @@ impl Implicit {
         let (lx, ly, lz) = (local(mx)?, local(my)?, local(mz)?);
         let sq = |b: &Bounded| b.mul(b).ok();
         let radial = || sq(&lx)?.add(&sq(&ly)?).ok();
-        let g = match self.shape {
+        let g = match &self.shape {
             Shape::Plane => lz,
-            Shape::Cylinder { r } => {
+            &Shape::Cylinder { r } => {
                 let r2 = r * r;
                 radial()?
                     .sub(&scale_inexact(&sq(&w)?, r2, gamma(1) * r2))
                     .ok()?
             }
-            Shape::Cone { r, k } => {
+            &Shape::Cone { r, k } => {
                 let rho = w.scale(r).add_scaled(&lz, k).ok()?;
                 radial()?.sub(&sq(&rho)?).ok()?
             }
-            Shape::Sphere { r } => {
+            &Shape::Sphere { r } => {
                 let r2 = r * r;
                 radial()?
                     .add(&sq(&lz)?)
@@ -190,7 +247,7 @@ impl Implicit {
                     .sub(&scale_inexact(&sq(&w)?, r2, gamma(1) * r2))
                     .ok()?
             }
-            Shape::Torus { big, small } => {
+            &Shape::Torus { big, small } => {
                 let w2 = sq(&w)?;
                 let c = big * big - small * small;
                 let c_err = gamma(2) * (big * big + small * small);
@@ -204,6 +261,7 @@ impl Implicit {
                 let t = scale_inexact(&rad.mul(&w2).ok()?, four, gamma(1) * four);
                 sq(&s)?.sub(&t).ok()?
             }
+            Shape::Fitted { form, .. } => composed(form, [&lx, &ly, &lz, &w])?,
         };
         g.is_finite().then_some(g)
     }
@@ -218,7 +276,11 @@ impl Implicit {
     /// `eta <= 1e-6` the length is below `4 eta rho` (the other way is the same argument).
     #[must_use]
     pub fn shift(&self, rho: f64) -> f64 {
-        up(4.0 * self.eta * rho) * 3.0
+        let fit = match &self.shape {
+            Shape::Fitted { shift, .. } => *shift,
+            _ => 0.0,
+        };
+        up(up(4.0 * self.eta * rho) * 3.0 + fit)
     }
 
     /// The largest distance from the origin to a point of `b`, an upper bound.
@@ -258,10 +320,10 @@ impl Implicit {
     /// The gradient of `f0` at the local `y`, enclosed.
     fn local_gradient(&self, [y1, y2, y3]: [Ivl; 3]) -> Vec3<Ivl> {
         let two = Ivl::from(2.0);
-        match self.shape {
+        match &self.shape {
             Shape::Plane => Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(1.0)),
             Shape::Cylinder { .. } => Vec3::new(two * y1, two * y2, Ivl::from(0.0)),
-            Shape::Cone { r, k } => {
+            &Shape::Cone { r, k } => {
                 let k = Ivl::from(k);
                 Vec3::new(
                     two * y1,
@@ -270,7 +332,7 @@ impl Implicit {
                 )
             }
             Shape::Sphere { .. } => Vec3::new(two * y1, two * y2, two * y3),
-            Shape::Torus { big, small } => {
+            &Shape::Torus { big, small } => {
                 let (bi, si) = (Ivl::from(big), Ivl::from(small));
                 let c = bi * bi - si * si;
                 let s = y1 * y1 + y2 * y2 + y3 * y3 + c;
@@ -282,6 +344,7 @@ impl Implicit {
                     four * s * y3,
                 )
             }
+            Shape::Fitted { form, .. } => form.interval_gradient([y1, y2, y3]),
         }
     }
 
@@ -306,19 +369,20 @@ impl Implicit {
             Ivl::new(p.lo.max(m * m * (1.0 - gamma(2))), p.hi)
         };
         let radial = sq(y1) + sq(y2);
-        match self.shape {
+        match &self.shape {
             Shape::Plane => y3,
-            Shape::Cylinder { r } => radial - Ivl::from(r) * Ivl::from(r),
-            Shape::Cone { r, k } => {
+            &Shape::Cylinder { r } => radial - Ivl::from(r) * Ivl::from(r),
+            &Shape::Cone { r, k } => {
                 let rho = Ivl::from(r) + Ivl::from(k) * y3;
                 radial - rho * rho
             }
-            Shape::Sphere { r } => radial + sq(y3) - Ivl::from(r) * Ivl::from(r),
-            Shape::Torus { big, small } => {
+            &Shape::Sphere { r } => radial + sq(y3) - Ivl::from(r) * Ivl::from(r),
+            &Shape::Torus { big, small } => {
                 let (bi, si) = (Ivl::from(big), Ivl::from(small));
                 let s = radial + sq(y3) + bi * bi - si * si;
                 s * s - Ivl::from(4.0) * bi * bi * radial
             }
+            Shape::Fitted { form, .. } => form.interval([y1, y2, y3]),
         }
     }
 
@@ -415,4 +479,43 @@ impl Implicit {
         let m = 1.0 + 2.0 * self.eta;
         Some((up(n.hi * m), (n.lo / m) * (1.0 - gamma(4))))
     }
+}
+
+/// `W^k F(H / W)` over a net, `F` a fitted form, from the local coordinates `H - c W` and `W`
+/// (the frame the world's): each homogeneous monomial built a coordinate at a time, each of
+/// one degree from one of the degree below, in [`Bounded`] arithmetic with the fit's
+/// coefficients taken as exact (the form is the one the field is of).
+fn composed(form: &Fitted, [lx, ly, lz, w]: [&Bounded; 4]) -> Option<Bounded> {
+    let inv = 1.0 / form.length;
+    let err = gamma(1) * inv;
+    let base = [
+        scale_inexact(lx, inv, err),
+        scale_inexact(ly, inv, err),
+        scale_inexact(lz, inv, err),
+        w.clone(),
+    ];
+    let mut level: BTreeMap<[usize; 4], Bounded> =
+        BTreeMap::from([([0; 4], Bounded::exact(Bernstein2::constant(1.0)))]);
+    for _ in 0..form.degree {
+        let mut next = BTreeMap::new();
+        for (e, b) in &level {
+            let last = e.iter().rposition(|&x| x > 0).unwrap_or(0);
+            for (i, c) in base.iter().enumerate().skip(last) {
+                let mut raised = *e;
+                *raised.get_mut(i)? += 1;
+                next.insert(raised, b.mul(c).ok()?);
+            }
+        }
+        level = next;
+    }
+    let k = form.degree;
+    let mut sum: Option<Bounded> = None;
+    for (&[a, b, c], &coef) in form.monomials.iter().zip(&form.coef) {
+        let term = level.get(&[a, b, c, k.checked_sub(a + b + c)?])?;
+        sum = Some(match sum {
+            None => term.scale(coef),
+            Some(s) => s.add_scaled(term, coef).ok()?,
+        });
+    }
+    sum
 }
