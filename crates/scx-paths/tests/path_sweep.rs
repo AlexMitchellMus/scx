@@ -315,16 +315,6 @@ fn what_a_free_form_path_refuses_is_named() {
     ])
     .unwrap();
     let flat = plane(Point3::ORIGIN, Vec3::Z);
-    // A line at an angle after the span: a corner.
-    let cornered = PointPath {
-        pieces: vec![
-            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
-            PathPiece::Polyline(vec![p3(4.0, 0.0, 9.0), p3(4.0, 5.0, 9.0)]),
-        ],
-    };
-    let e = sweep(&circle(0.5), &flat, &cornered, Shape::PLAIN).unwrap_err();
-    assert_eq!(e, PathSweepCause::Corner { join: 0 });
-    assert_eq!(e.name(), "corner");
     // A closed path that closes at a corner: up a line, then a span back down to its start,
     // arriving at an angle.
     let back = SpaceBezier::cubic([
@@ -342,6 +332,25 @@ fn what_a_free_form_path_refuses_is_named() {
     };
     let e = sweep(&circle(0.5), &flat, &looped, Shape::PLAIN).unwrap_err();
     assert_eq!(e, PathSweepCause::Corner { join: 1 });
+    assert_eq!(e.name(), "corner");
+    // A run between two corners shorter than the mitres at its ends take: up, a short span
+    // across, down again.
+    let across = SpaceBezier::cubic([
+        p3(0.0, 0.0, 10.0),
+        p3(0.1, 0.0, 10.0),
+        p3(0.2, 0.0, 10.0),
+        p3(0.3, 0.0, 10.0),
+    ])
+    .unwrap();
+    let hairpin = PointPath {
+        pieces: vec![
+            PathPiece::Polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 10.0)]),
+            PathPiece::Segs(vec![PathSeg::Bezier(across)]),
+            PathPiece::Polyline(vec![p3(0.3, 0.0, 10.0), p3(0.3, 0.0, 0.0)]),
+        ],
+    };
+    let e = sweep(&circle(0.5), &flat, &hairpin, Shape::PLAIN).unwrap_err();
+    assert_eq!(e.name(), "mitres_meet", "{e:?}");
     // The plane not square to the start.
     let e = sweep(
         &circle(0.5),
@@ -538,4 +547,121 @@ fn a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube() {
     let report = scx_check::check(&body, cx, scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(report.class, scx_check::Class::Solid);
+}
+
+/// The body is one valid solid.
+fn solid(body: &Brep) {
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let cx = &mut plain.cx(&d);
+    let report = scx_check::check(body, cx, scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
+}
+
+/// A free-form span, then a line at a right angle to it: two runs meeting on a mitre. A
+/// profile whose centroid is on the path sweeps `area * length` through a mitre (what the
+/// outer side gains the inner side loses), so the volumes are those of the straightened path.
+#[test]
+fn a_corner_between_free_form_runs_is_mitred() {
+    let span = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 3.0),
+        p3(2.0, 0.0, 6.0),
+        p3(4.0, 0.0, 9.0),
+    ])
+    .unwrap();
+    let path = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Polyline(vec![p3(4.0, 0.0, 9.0), p3(4.0, 5.0, 9.0)]),
+        ],
+    };
+    let l = polyline_length(&path);
+    let start = plane(Point3::ORIGIN, Vec3::Z);
+    let (body, basis, _) = sweep(&circle(0.5), &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&body);
+    near(volume(&body), PI * 0.25 * l, 1e-6, "circle");
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let (body, _, _) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    solid(&body);
+    near(volume(&body), l, 1e-6, "square");
+    // A hollow profile: the hole's tube stitched to the caps as the outer one's.
+    let hollow = Region::new(
+        square(0.5),
+        vec![vec![Segment::circle(
+            Point2::new(0.0, 0.0),
+            0.25,
+            Sense::Reversed,
+        )]],
+        doc().resolution(),
+    )
+    .unwrap();
+    let (body, _, _) = sweep(&hollow, &start, &path, Shape::PLAIN).unwrap();
+    solid(&body);
+    near(volume(&body), (1.0 - PI * 0.0625) * l, 1e-3, "hollow");
+}
+
+/// A closed loop in a plane with a free-form side and corners: a 10 by 10 square started
+/// halfway along a side, its last side a straight span. Each corner is a mitre; the loop
+/// closes on its smooth start.
+#[test]
+fn a_closed_path_with_corners_mitres_each() {
+    let side = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(2.0, 0.0, 0.0),
+        p3(3.0, 0.0, 0.0),
+        p3(5.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    let path = PointPath {
+        pieces: vec![
+            PathPiece::Polyline(vec![
+                p3(5.0, 0.0, 0.0),
+                p3(10.0, 0.0, 0.0),
+                p3(10.0, 0.0, 10.0),
+                p3(0.0, 0.0, 10.0),
+                p3(0.0, 0.0, 0.0),
+            ]),
+            PathPiece::Segs(vec![PathSeg::Bezier(side)]),
+        ],
+    };
+    let start = plane(p3(5.0, 0.0, 0.0), Vec3::X);
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let (body, _, _) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    solid(&body);
+    near(volume(&body), 40.0, 1e-6, "square");
+    let (body, _, _) = sweep(&circle(0.5), &start, &path, Shape::PLAIN).unwrap();
+    solid(&body);
+    near(volume(&body), PI * 0.25 * 40.0, 1e-3, "circle");
+}
+
+/// An end scale through a corner: the open ends capped at their own scales.
+#[test]
+fn a_corner_with_an_end_scale_caps_each_end_at_its_scale() {
+    let span = SpaceBezier::cubic([
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 2.0),
+        p3(0.0, 0.0, 3.0),
+        p3(0.0, 0.0, 5.0),
+    ])
+    .unwrap();
+    let path = PointPath {
+        pieces: vec![
+            PathPiece::Segs(vec![PathSeg::Bezier(span)]),
+            PathPiece::Polyline(vec![p3(0.0, 0.0, 5.0), p3(5.0, 0.0, 5.0)]),
+        ],
+    };
+    let start = plane(Point3::ORIGIN, Vec3::Z);
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let grown = Shape {
+        end_scale: 1.5,
+        ..Shape::PLAIN
+    };
+    let (body, _, _) = sweep(&sq, &start, &path, grown).unwrap();
+    solid(&body);
+    // the area grows as (1 + u / 2)^2 over the length 10
+    let want = 10.0 * (1.5 * 1.5 * 1.5 - 1.0) / (3.0 * 0.5);
+    near(volume(&body), want, 1e-2, "scaled");
 }

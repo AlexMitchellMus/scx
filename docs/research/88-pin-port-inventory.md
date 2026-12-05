@@ -28712,6 +28712,26 @@ by Pappus and split. Ledger: `profile_end_is_fixed` replaced by `walls::split_to
 `sweep_scale` stays partial for the closed free-form paths and tangent-jump corners
 (PF921, local-make).
 
+## local-make port slice 24 as built (2026-12-05): corners between free-form runs (PF921)
+
+`scx_paths::sweep_point_path` sweeps a region along a free-form path with corners, where it refused `PathSweepCause::Corner`. A joint is a corner by the exact sweep's one rule, `scx_make::is_smooth_joint`, for the profile's reach (`scx_make::profile_reach`) times its largest scale. The closing join of a closed path stays `Corner { join: last }`.
+
+- **Departure from the pin.** The pin's curve sweep skins the one B-spline through the corner, rounding it (`sweep_scale` has no mitre). Here the walls meet on the corner's mitre, as the exact sweep's do along lines and arcs.
+- **The mitre.** `scx_make::placement_at_corner` (new, the exact sweep's `law` with the corner) places the section half turned and stretched by `Corner::stretch` onto the bisecting plane. `scx_surface::frames::corner_turn` (new, split out of `meet`) gives the corner and its whole and half rotations. The frame chain keeps the arriving and the leaving station at a corner, with the leaving frame turned by the whole rotation; a closed path's closing turn is spread over both.
+- **Runs.** The path is cut at its corners. Each run is lofted as a sheet (`loft_sheet`) from its start or mitre to its next mitre or end. Neighbouring runs share the one mitre section, so their sheets' edges are one.
+- **Ramps.** The mitre moves each profile point along the path from the square section at the corner, affinely in the point. Square stations within `RAMP` (2) times the largest such move are slid the same way, less the farther they are, so each row of the skin reaches the mitre at an even pace. Why 2: a row's slide falls by at most the largest move over `RAMP` times that move, so it changes at most half as fast as the path runs, and every row runs at between half and one and a half times the path's speed. None turns back. With 1 a row could stop where its slide ends; more than 2 only spreads the slide over more stations. Without this a cubic row through an uneven step turns back (the check's `Folds`). On a straight run the slid sections stay on the walls, so the volumes there are exact. A run shorter than its two ends' moves is `Refusal::MitresMeet` (the exact sweep's refusal, the run's first segment as the piece).
+- **Sections.** Each loop is placed in rational form: a circle's NURBS form in the profile plane with its control points carried by the section's affine map. Every section of a loop then shares knots and weights, and the loft pairs images of one profile point (a stretched circle's own ellipse starts its angle elsewhere).
+- **One joining route.** Every loop's sheets of every run, and an open path's two end caps (`scx_make::sheet`, the region scaled by the end scale), are stitched into one solid by `scx_stitch::stitch(Want::Solid)`. The closed route of slice 23 uses it too, so a hole's tube round a closed path is a cavity of the solid, not a Boolean. An open path with no corner keeps the loft and Boolean route. `PathSweepCause::Cap` names a scaled cap region that is not a region.
+- **Mapping.**
+  - `construct::curve_sweep`: partial, corners mitred (a departure). Left: a closed path's closing corner.
+  - `cornered::*`, `smooth_runs`: unchanged (the exact sweep's).
+- **Tests.** `crates/scx-paths/tests/path_sweep.rs`, judged by area times length (a mitre on a profile centred on the path gains on the outer side what it loses on the inner):
+  - `a_corner_between_free_form_runs_is_mitred`: a span, then a line at a right angle. Circle and square to 1e-6, a square with a round hole to 1e-3, each a valid Solid.
+  - `a_closed_path_with_corners_mitres_each`: a 10 by 10 square loop started mid-side with a straight span side. Square to 1e-6, circle to 1e-3.
+  - `a_corner_with_an_end_scale_caps_each_end_at_its_scale`: end scale 1.5 through a corner.
+  - `what_a_free_form_path_refuses_is_named`: the span-then-line corner refusal is gone, replaced by a hairpin whose middle run is shorter than its mitres (`mitres_meet`).
+
+**Sampled.** Unchanged: `Owed::PathSkin`. The slide of the ramped stations on a curved run is part of the skin between stations. **Solidcore bugs.** None new.
 ## bodyq port slice 15 as built (2026-12-05): the washer's exact truth and the sampled seam reading
 
 **Washer truth (#13685).** BR27 ported the pin's tube certificate (`tangent_edge::{tube_regularity, tube_run, tube_bounds}` as `scx_bodyq::tube::tube_regularity`) and added the washer outset to scx-offset `tests/offset_round.rs`, with volumes recorded from scx. This slice replaces those constants with the exact volume (`washer_outset`). Within `d` of a solid of revolution is, in each half-plane through the axis, within `d` of the section or its mirror. The section is convex, so its dilation is the section, a rectangle per edge and a sector per vertex. Below `sqrt(2)` only the ridge's sector crosses the axis, and the mirror of the crossing part lies inside it, so Pappus over the dilation less the crossing segment is exact. scx is within 2.1e-15 (relative) of it at 0.75, 1.1, 1.25 and 1.3.

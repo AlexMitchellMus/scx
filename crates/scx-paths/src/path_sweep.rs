@@ -17,9 +17,10 @@
 //!   turn plus the twist, between `MIN_SKIN_STATIONS` and `MAX_SKIN_STATIONS`, evenly in arc
 //!   length, every joint of the path included. Each is placed by the sweep's own shape laws
 //!   (`scx_make::placement_at`: orientation, twist, end scale).
-//! - **The walls** are the loft through the placed sections (`scx_make::loft::loft`), whose
-//!   certificate bounds the skin's distance from each section; the holes of the region are
-//!   lofted the same way and subtracted in one Boolean each.
+//! - **The walls** of an open path with no corner are the loft through the placed sections
+//!   (`scx_make::loft::loft`), whose certificate bounds the skin's distance from each
+//!   section; the holes of the region are lofted the same way and subtracted in one Boolean
+//!   each.
 //! - **A closed path** (its end within the zone of its start; the pin's `ends_meet` and
 //!   `sweep_ends_coincide`) must close smoothly, or its closing join is a
 //!   [`PathSweepCause::Corner`]. Its last section must come back onto its first: the frame
@@ -30,8 +31,24 @@
 //!   `Refusal::ClosedTurned` (the pin has no such law here; its stitch would leave those ends
 //!   free). The last section is then the first one, each loop's tube the
 //!   sheet lofted round through them (`scx_make::loft::loft_sheet`, which closes a sheet whose
-//!   last section is its first) and sewn into a solid (`scx_stitch::sew`, the pin's
-//!   `stitch_faces`), and no caps.
+//!   last section is its first) and stitched into a solid as below, with no caps.
+//! - **A corner** is a joint the exact sweep's rule reads as one
+//!   (`scx_make::is_smooth_joint` for the profile's reach at its largest scale): the walls
+//!   meet on the corner's mitre, as along lines and arcs (`scx_make::placement_at_corner`,
+//!   the section half turned and stretched by `Corner::stretch` onto the bisecting plane, a
+//!   circle becoming an ellipse). The path is cut into runs at its corners, each lofted as a
+//!   sheet from mitre to mitre (`loft_sheet`). The mitre moves each profile point along the
+//!   path from the square section at the corner, by an amount affine in the point (at most
+//!   the scaled reach times `tan(angle / 2)`); the square stations within [`RAMP`] times
+//!   that of the corner are slid the same way, less the farther they are, so each row of the
+//!   skin reaches the mitre at an even pace (on a straight run the slid sections stay on the
+//!   walls). A run shorter than its two ends' slides would fold and is
+//!   `Refusal::MitresMeet`; a run shorter than their ramps ramps over less. The runs share their mitre
+//!   sections, so their sheets' edges are one, and every loop's sheets, with the open path's
+//!   two end caps (`scx_make::sheet`), are stitched into one solid (`scx_stitch::stitch`, the
+//!   pin's `stitch_faces`). The pin does not mitre here: its curve sweep skins the one
+//!   B-spline through the corner, rounding it (a departure, 04 12-05). A closed path's
+//!   closing join that is a corner stays [`PathSweepCause::Corner`].
 //!
 //! The answer is [`Basis::Sampled`] with [`Owed::PathSkin`]: nothing bounds the integrated
 //! frame's drift or the skin between stations (the pin's sweep returns no bound either).
@@ -42,19 +59,21 @@
 //! | `build::sweep_with` -> `smlib_sweep` -> `smlib_sweeps::sweep` along lines and arcs | `scx_make::sweep` (exact) |
 //! | `smlib_sweeps::sweep` along a free-form path: `Brep::sweep_placed` -> `sweep::joined`, `create_curve_sweep_with_placements`, `prepare_curve_sweep`, `create_sweep_scale` | the free-form route above, Sampled [`Owed::PathSkin`] |
 //! | the curve sweep's closed-path stitch (`curve_swept`'s `stitch_faces`, `sweep_ends_coincide`, `path_leaves_its_start`) | the closed route above |
-//! | a corner between free-form runs (`smooth_runs`, `cornered`) | [`PathSweepCause::Corner`] (Open, 88 `PT41c` as built) |
+//! | a corner between free-form runs (`smooth_runs`, `cornered`; `create_sweep_scale` skins through it) | the mitred runs above (a departure); a closed path's closing corner [`PathSweepCause::Corner`] (Open) |
 //! | guide rails on a free-form path (`smlib_sweeps::sweep_controlled`) | [`PathSweepCause::Rails`] (Open) |
 
 use core::f64::consts::TAU;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PatchSide, PathFrame,
-    Refusal, Shape, Station, placement_at,
+    Placement, Refusal, Shape, Station, corner_turn, is_smooth_joint, placement_at,
+    placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
@@ -62,11 +81,13 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Region, Segment};
-use scx_stitch::{StitchError, Want, sew};
+use scx_nurbs::NurbsCurve;
+use scx_planar::{PlanarError, Region, Segment};
+use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
 
 use crate::error::Caused;
@@ -77,6 +98,10 @@ use crate::space_path::PathSeg;
 pub const MAX_PATH_SEGMENTS: usize = 1000;
 /// Double-reflection steps between neighbouring stations.
 pub const SUBSTEPS: usize = 8;
+/// How far past its own slide a mitre's ramp reaches (module docs): over twice the slide,
+/// every row of the skin runs at between half and one and a half times the path's speed, so
+/// none turns back.
+const RAMP: f64 = 2.0;
 /// Samples of a free-form span's tangent for its turn (the station count).
 const TURN_SAMPLES: usize = 64;
 /// The degree of a closed path's tube across its sections (the solid loft's, `loft`'s
@@ -91,9 +116,8 @@ pub enum PathSweepCause {
     Path(PathCause),
     /// The path has this many segments: none, or more than [`MAX_PATH_SEGMENTS`].
     Segments(usize),
-    /// A free-form path turns by a corner at this join (segment `join` to `join + 1`, the
-    /// last segment to the first where a closed path closes): the mitred runs of the pin's
-    /// curve sweep are not built for free-form runs.
+    /// A closed free-form path turns by a corner where it closes (the last segment, `join`,
+    /// to the first): mitred runs that start and end on a mitre are not built.
     Corner {
         /// The join.
         join: usize,
@@ -108,8 +132,11 @@ pub enum PathSweepCause {
     Make(MakeError),
     /// Subtracting a hole's sweep failed.
     Boolean(BooleanError),
-    /// Sewing a closed path's tube into a solid failed.
+    /// Stitching a closed or cornered path's sheets into a solid failed.
     Stitch(StitchError),
+    /// An open cornered path's end cap: the region scaled by the end scale is not a region
+    /// at the resolution.
+    Cap(PlanarError),
 }
 
 impl Caused for PathSweepCause {
@@ -122,6 +149,7 @@ impl Caused for PathSweepCause {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
+            Self::Cap(e) => e.kind(),
         }
     }
 
@@ -136,6 +164,7 @@ impl Caused for PathSweepCause {
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Stitch(e) => e.name(),
+            Self::Cap(e) => e.name(),
         }
     }
 }
@@ -203,39 +232,53 @@ pub fn sweep_point_path(
     let PathFrame::Shaped(shape) = frame else {
         return Err(PathSweepCause::Rails);
     };
-    let zone = doc.resolution().zone().mm();
-    let walk = Walk::new(&segs, zone)?;
-    let mut stations = walk.stations(plane, shape, zone)?;
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let reach = profile_reach(region);
+    let walk = Walk::new(&segs, res, reach * shape.end_scale.max(1.0))?;
+    let mut runs = walk.stations(plane, shape, zone, reach)?;
     let loops: Vec<&[Segment]> = core::iter::once(region.outer().segments())
         .chain(region.holes().iter().map(scx_planar::Loop::segments))
         .collect();
     if walk.closed {
-        close(&mut stations, &loops, zone)?;
+        close(&mut runs, &loops, zone)?;
     }
+    let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
+    let body = if let ([run], false) = (runs.as_slice(), walk.closed) {
+        lofted(region, run, cx, budget)?
+    } else {
+        stitched(region, &runs, &loops, walk.closed, cx, budget)?
+    };
+    Ok(Made {
+        body,
+        faces: PathSwept {
+            basis: Some(Basis::Sampled {
+                owed: Owed::PathSkin,
+            }),
+            stations,
+        },
+    })
+}
+
+/// An open path with no corner: each loop's tube the loft through the sections, the holes'
+/// subtracted from the outer one's.
+fn lofted(
+    region: &Region,
+    run: &[Placed],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, PathSweepCause> {
     let mut tube = |segments: &[Segment], cx: &mut Cx<'_>| -> Result<Brep, PathSweepCause> {
-        if walk.closed {
-            let sections = stations
-                .iter()
-                .map(|(f, k, _)| sides(f, *k, segments))
-                .collect::<Result<Vec<_>, _>>()?;
-            let sheet = cx
-                .metered(budget, |cx| {
-                    loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
-                })?
-                .body;
-            let sewn = cx
-                .metered(budget, |cx| sew(&sheet, Want::Solid, cx))
-                .map_err(PathSweepCause::Stitch)?;
-            Ok(sewn.done.body)
-        } else {
-            let sections = stations
-                .iter()
-                .map(|(f, k, _)| Ok(Section::new(*f, scaled(segments, *k)?)))
-                .collect::<Result<Vec<_>, PathSweepCause>>()?;
-            Ok(cx
-                .metered(budget, |cx| loft(&sections, &Loft::new(), cx))?
-                .body)
-        }
+        let sections = run
+            .iter()
+            .map(|p| {
+                let (f, k) = p.square()?;
+                Ok(Section::new(f, scaled(segments, k)?))
+            })
+            .collect::<Result<Vec<_>, PathSweepCause>>()?;
+        Ok(cx
+            .metered(budget, |cx| loft(&sections, &Loft::new(), cx))?
+            .body)
     };
     let mut body = tube(region.outer().segments(), cx)?;
     for hole in region.holes() {
@@ -244,15 +287,69 @@ pub fn sweep_point_path(
             .map_err(PathSweepCause::Boolean)?
             .body;
     }
-    Ok(Made {
-        body,
-        faces: PathSwept {
-            basis: Some(Basis::Sampled {
-                owed: Owed::PathSkin,
-            }),
-            stations: stations.len(),
-        },
-    })
+    Ok(body)
+}
+
+/// A closed path, or one with corners (module docs): each loop's sheet lofted along each run,
+/// the runs meeting on their shared mitre sections, an open path's ends capped, all stitched
+/// into one solid (a hole's tube round a closed path is a cavity of it).
+fn stitched(
+    region: &Region,
+    runs: &[Vec<Placed>],
+    loops: &[&[Segment]],
+    closed: bool,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, PathSweepCause> {
+    let mut sheets = Vec::with_capacity(loops.len() * runs.len() + 2);
+    for segments in loops {
+        for run in runs {
+            let sections = run
+                .iter()
+                .map(|p| sides(p, segments))
+                .collect::<Result<Vec<_>, _>>()?;
+            let sheet = cx.metered(budget, |cx| {
+                loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+            })?;
+            sheets.push(sheet.body);
+        }
+    }
+    if !closed {
+        let ends = [
+            runs.first().and_then(|r| r.first()),
+            runs.last().and_then(|r| r.last()),
+        ];
+        for end in ends {
+            let end = end.ok_or(PathSweepCause::Station)?;
+            sheets.push(cap(region, end, cx)?);
+        }
+    }
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    let stitched = cx
+        .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
+        .map_err(PathSweepCause::Stitch)?;
+    Ok(stitched.done.body)
+}
+
+/// The planar face closing an open path's end: the region placed at its (square) section.
+fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweepCause> {
+    let (f, k) = end.square()?;
+    let placed = if k == 1.0 {
+        region.clone()
+    } else {
+        let holes = region
+            .holes()
+            .iter()
+            .map(|h| scaled(h.segments(), k))
+            .collect::<Result<Vec<_>, _>>()?;
+        Region::new(
+            scaled(region.outer().segments(), k)?,
+            holes,
+            cx.doc.resolution(),
+        )
+        .map_err(PathSweepCause::Cap)?
+    };
+    Ok(sheet(&[placed], &f, cx)?.body)
 }
 
 /// `segments` scaled by `k` about the plane's origin.
@@ -293,16 +390,22 @@ fn scaled(segments: &[Segment], k: f64) -> Result<Vec<Segment>, PathSweepCause> 
         .collect()
 }
 
-/// A free-form path's segments with their lengths, and whether it ends where it starts.
+/// A free-form path's segments with their lengths, its corners, and whether it ends where it
+/// starts.
 struct Walk<'a> {
     segs: &'a [PathSeg],
     lengths: Vec<f64>,
     total: f64,
+    /// The joins (segment `j` to `j + 1`) that are corners, in order.
+    corners: Vec<usize>,
     closed: bool,
 }
 
 impl<'a> Walk<'a> {
-    fn new(segs: &'a [PathSeg], zone: f64) -> Result<Self, PathSweepCause> {
+    /// The walk of `segs`, its joints read for a section reaching at most `reach`
+    /// (`scx_make::is_smooth_joint`, the exact sweep's rule).
+    fn new(segs: &'a [PathSeg], res: Resolution, reach: f64) -> Result<Self, PathSweepCause> {
+        let zone = res.zone().mm();
         let lengths: Vec<f64> = segs
             .iter()
             .map(|s| s.length().ok_or(PathCause::Interval))
@@ -311,13 +414,15 @@ impl<'a> Walk<'a> {
         if !(total > 0.0 && total.is_finite()) {
             return Err(PathCause::Interval.into());
         }
+        let unit = |t: Vec3| t.normalized().ok_or(PathCause::Interval);
+        let mut corners = Vec::new();
         for (join, w) in segs.windows(2).enumerate() {
             let [a, b] = w else { continue };
             let (Some((_, ta)), Some((tb, _))) = (a.tangents(), b.tangents()) else {
                 return Err(PathCause::Interval.into());
             };
-            if (ta - tb).length() > G1_TANGENTS {
-                return Err(PathSweepCause::Corner { join });
+            if !is_smooth_joint(unit(ta)?, unit(tb)?, reach, res) {
+                corners.push(join);
             }
         }
         let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
@@ -328,7 +433,7 @@ impl<'a> Walk<'a> {
             let (Some((t0, _)), Some((_, t1))) = (first.tangents(), last.tangents()) else {
                 return Err(PathCause::Interval.into());
             };
-            if (t1 - t0).length() > G1_TANGENTS {
+            if !is_smooth_joint(unit(t1)?, unit(t0)?, reach, res) {
                 return Err(PathSweepCause::Corner {
                     join: segs.len() - 1,
                 });
@@ -338,6 +443,7 @@ impl<'a> Walk<'a> {
             segs,
             lengths,
             total,
+            corners,
             closed,
         })
     }
@@ -356,8 +462,8 @@ impl<'a> Walk<'a> {
         Err(PathCause::Interval.into())
     }
 
-    /// The joints' fractions, after the start.
-    fn joints(&self) -> impl Iterator<Item = f64> + '_ {
+    /// The joints' fractions, after the start: joint `j` ends segment `j`.
+    fn joints(&self) -> Vec<f64> {
         self.lengths
             .iter()
             .scan(0.0, |run, l| {
@@ -365,6 +471,7 @@ impl<'a> Walk<'a> {
                 Some(*run / self.total)
             })
             .take(self.lengths.len().saturating_sub(1))
+            .collect()
     }
 
     /// The tangent's turn (radians): arcs in closed form, spans by sampled tangents.
@@ -390,14 +497,16 @@ impl<'a> Walk<'a> {
             .sum()
     }
 
-    /// The section frames and scales at the stations, with their fractions of the path
-    /// (module docs).
+    /// The sections at the stations, in runs between the corners (module docs): each run's
+    /// last section the mitre its next run starts on, the square stations near a mitre slid
+    /// towards it ([`Walk::ramp`]). `reach` is the profile's, unscaled.
     fn stations(
         &self,
         plane: &Frame,
         shape: &Shape,
         zone: f64,
-    ) -> Result<Vec<(Frame, f64, f64)>, PathSweepCause> {
+        reach: f64,
+    ) -> Result<Vec<Vec<Placed>>, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
         let offset = plane.origin().distance(p0);
@@ -414,83 +523,269 @@ impl<'a> Walk<'a> {
             MAX_SKIN_STATIONS
         }
         .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
+        let joints = self.joints();
         let mut at: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
-        at.extend(self.joints());
+        at.extend(joints.iter().copied());
         at.sort_by(f64::total_cmp);
         at.dedup();
 
-        // The frame chain: the reference axis r carried by double reflection, and round a
-        // closed path its closing turn spread over the path (module docs).
+        // The frame chain: the reference axis r carried by double reflection, turned at a
+        // corner by the corner's rotation (the arriving and the leaving station both kept),
+        // and round a closed path its closing turn spread over the path (module docs).
         let mut r = plane.x().as_vec();
         let (mut x, mut t) = (p0, t0v);
         let mut prev = 0.0;
-        let mut chain = Vec::with_capacity(at.len());
+        let mut chain = Vec::with_capacity(at.len() + self.corners.len());
+        let mut mitres = Vec::with_capacity(self.corners.len());
+        let unit = |v: Vec3| v.normalized().ok_or(PathSweepCause::Station);
         for &u in &at {
+            let corner = self
+                .corners
+                .iter()
+                .find(|&&j| joints.get(j) == Some(&u))
+                .copied();
+            // a corner's tangents are its segments' own: the arc-length walk may round onto
+            // the leaving segment there
+            let tangent = |i: usize, end: bool| {
+                self.segs
+                    .get(i)
+                    .and_then(PathSeg::tangents)
+                    .map(|(a, b)| if end { b } else { a })
+                    .ok_or(PathCause::Interval)
+            };
+            let turn = corner
+                .map(|join| -> Result<_, PathCause> {
+                    let at = self.segs.get(join).ok_or(PathCause::Interval)?.end();
+                    Ok((join, (at, tangent(join, true)?), tangent(join + 1, false)?))
+                })
+                .transpose()?;
             for j in 1..=SUBSTEPS {
                 let f = prev + (u - prev) * (j as f64 / SUBSTEPS as f64);
-                let (x1, t1) = self.at(f)?;
+                let (x1, t1) = match turn {
+                    Some((_, end, _)) if j == SUBSTEPS => end,
+                    _ => self.at(f)?,
+                };
                 (r, x, t) = (reflect(r, x, t, x1, t1).unwrap_or(r), x1, t1);
             }
             prev = u;
             chain.push(CurveStation {
                 param: u,
                 at: x,
-                tangent: t.normalized().ok_or(PathSweepCause::Station)?,
-                normal: r.normalized().ok_or(PathSweepCause::Station)?,
+                tangent: unit(t)?,
+                normal: unit(r)?,
             });
+            if let Some((join, _, leaving)) = turn {
+                let (corner, whole, half) =
+                    corner_turn(unit(t)?, unit(leaving)?, x, join + 1).map_err(MakeError::from)?;
+                mitres.push((chain.len() - 1, corner, half));
+                (r, t) = (whole.apply(r), leaving);
+                chain.push(CurveStation {
+                    param: u,
+                    at: x,
+                    tangent: unit(t)?,
+                    normal: unit(r)?,
+                });
+            }
         }
         if self.closed {
             spread_closing(&mut chain);
         }
-        let mut out = Vec::with_capacity(chain.len());
-        for c in chain {
-            let u = c.param;
-            let station = Station {
+        let place = |c: &CurveStation, tangent: UnitVec3, normal: Vec3| {
+            Ok::<_, PathSweepCause>(Station {
                 at: c.at,
-                tangent: c.tangent,
-                turn: frame_rotation((t0, plane.x().as_vec()), (c.tangent, c.normal.as_vec()))
+                tangent,
+                turn: frame_rotation((t0, plane.x().as_vec()), (tangent, normal))
                     .ok_or(PathSweepCause::Station)?,
+            })
+        };
+        let square = |c: &CurveStation| -> Result<Placed, PathSweepCause> {
+            let station = place(c, c.tangent, c.normal.as_vec())?;
+            let placed = placement_at(&station, plane.z(), shape, (p0, t0), c.param)?;
+            Ok(Placed::of(&placed, plane, c.param, c.tangent.as_vec()))
+        };
+        let mut runs = vec![Vec::new()];
+        let mut slides: Vec<[Option<Slide>; 2]> = vec![[None, None]];
+        let mut skip = false;
+        for (i, c) in chain.iter().enumerate() {
+            if core::mem::take(&mut skip) {
+                continue;
+            }
+            let Some((_, corner, half)) = mitres.iter().find(|(m, _, _)| *m == i) else {
+                runs.last_mut()
+                    .ok_or(PathSweepCause::Station)?
+                    .push(square(c)?);
+                continue;
             };
-            let placed = placement_at(&station, plane.z(), shape, (p0, t0), u)?;
-            let mx = placed.apply(plane.x().as_vec());
-            let my = placed.apply(plane.y().as_vec());
-            let origin = placed.place(plane.origin());
-            let f = Frame::new(origin, mx.cross(my), mx).ok_or(PathSweepCause::Station)?;
-            let k = mx.length();
-            out.push((f, k, u));
+            // the leaving station is the mitre's too
+            skip = true;
+            let leaving = chain.get(i + 1).ok_or(PathSweepCause::Station)?;
+            let bisector = unit(half.apply(c.tangent.as_vec()))?;
+            let station = place(c, bisector, half.apply(c.normal.as_vec()))?;
+            let placed =
+                placement_at_corner(&station, corner, plane.z(), shape, (p0, t0), c.param)?;
+            let mitre = Placed::of(&placed, plane, c.param, bisector.as_vec());
+            let arriving = Slide::onto(&square(c)?, &mitre, reach);
+            let left = Slide::onto(&square(leaving)?, &mitre, reach);
+            runs.last_mut().ok_or(PathSweepCause::Station)?.push(mitre);
+            if let Some(ends) = slides.last_mut() {
+                ends[1] = Some(arriving);
+            }
+            runs.push(vec![mitre]);
+            slides.push([Some(left), None]);
         }
-        Ok(out)
+        for (run, ends) in runs.iter_mut().zip(slides) {
+            self.ramp(run, ends)?;
+        }
+        Ok(runs)
+    }
+
+    /// Slides the square stations of `run` near its mitres onto them (module docs): a station
+    /// `d` from a mitre whose slide reaches at most `most`, within `z = RAMP most` of it, is
+    /// slid `1 - d / z` of the way. Refused (`Refusal::MitresMeet`, the run's first segment
+    /// as the piece) where the slides of its two ends reach across the run, whose walls
+    /// would fold; the ramps are shortened to fit a shorter run.
+    fn ramp(&self, run: &mut [Placed], [a, b]: [Option<Slide>; 2]) -> Result<(), PathSweepCause> {
+        let (Some(first), Some(last)) = (run.first().copied(), run.last().copied()) else {
+            return Err(PathSweepCause::Station);
+        };
+        let length = (last.u - first.u) * self.total;
+        let most = |s: Option<Slide>| s.map_or(0.0, |s| s.most);
+        let need = most(a) + most(b);
+        if need >= length {
+            let piece = self.joints().iter().take_while(|&&j| j <= first.u).count();
+            return Err(MakeError::Refused(Refusal::MitresMeet { piece }).into());
+        }
+        let ramp = if need > 0.0 {
+            RAMP.min(length / need)
+        } else {
+            RAMP
+        };
+        let n = run.len();
+        for p in run.iter_mut().take(n.saturating_sub(1)).skip(1) {
+            let from_ends = [(p.u - first.u) * self.total, (last.u - p.u) * self.total];
+            for (slide, d) in [a, b].into_iter().zip(from_ends) {
+                let Some(slide) = slide else { continue };
+                let z = ramp * slide.most;
+                if d < z {
+                    *p = p.slid(&slide, 1.0 - d / z);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How far a mitre moves the profile along the path from the square section at its corner:
+/// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slide {
+    off: f64,
+    sx: f64,
+    sy: f64,
+    most: f64,
+}
+
+impl Slide {
+    /// The slide from the `square` section onto the `mitre`, along the square one's tangent,
+    /// for a profile reaching `reach` from its origin.
+    fn onto(square: &Placed, mitre: &Placed, reach: f64) -> Self {
+        let t = square.along;
+        let (off, sx, sy) = (
+            (mitre.origin - square.origin).dot(t),
+            (mitre.x - square.x).dot(t),
+            (mitre.y - square.y).dot(t),
+        );
+        Self {
+            off,
+            sx,
+            sy,
+            most: off.abs() + reach * fmath::hypot(sx, sy),
+        }
+    }
+}
+
+/// A section placed at a station: the profile's point `q` goes to `origin + x q.x + y q.y`
+/// (`x`, `y` square and of one length `k` but at a mitre, which stretches them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placed {
+    origin: Point3,
+    x: Vec3,
+    y: Vec3,
+    /// The fraction of the path's arc length.
+    u: f64,
+    /// The path's unit tangent there (at a mitre, the bisector).
+    along: Vec3,
+}
+
+impl Placed {
+    fn of(placement: &Placement, plane: &Frame, u: f64, along: Vec3) -> Self {
+        Self {
+            origin: placement.place(plane.origin()),
+            x: placement.apply(plane.x().as_vec()),
+            y: placement.apply(plane.y().as_vec()),
+            u,
+            along,
+        }
+    }
+
+    /// The section slid `by` of `slide` along its tangent: still an affine image of the
+    /// profile, and on a straight run still on the walls.
+    fn slid(self, slide: &Slide, by: f64) -> Self {
+        let t = self.along;
+        Self {
+            origin: self.origin + t * (slide.off * by),
+            x: self.x + t * (slide.sx * by),
+            y: self.y + t * (slide.sy * by),
+            ..self
+        }
+    }
+
+    /// Where the profile's point `q` goes.
+    fn at(&self, q: Point2) -> Point3 {
+        self.origin + self.x * q.x + self.y * q.y
+    }
+
+    /// A square section's frame and scale.
+    fn square(&self) -> Result<(Frame, f64), PathSweepCause> {
+        let f =
+            Frame::new(self.origin, self.x.cross(self.y), self.x).ok_or(PathSweepCause::Station)?;
+        Ok((f, self.x.length()))
+    }
+
+    /// The map of the profile's plane (`x`, `y` of the world) onto the section.
+    fn map(&self) -> Result<Affine, PathSweepCause> {
+        let z = self
+            .x
+            .cross(self.y)
+            .normalized()
+            .ok_or(PathSweepCause::Station)?;
+        Ok(Affine::from_axes(self.x, self.y, z.as_vec(), self.origin))
     }
 }
 
 /// Brings a closed path's last section onto its first (module docs): the profile, placed on
 /// the closed frame by the laws, must come back within `zone` of itself, or it is
 /// `Refusal::ClosedTurned`. The last station is then the first.
-fn close(
-    stations: &mut [(Frame, f64, f64)],
-    loops: &[&[Segment]],
-    zone: f64,
-) -> Result<(), PathSweepCause> {
-    let (Some(&first), Some(&last)) = (stations.first(), stations.last()) else {
+fn close(runs: &mut [Vec<Placed>], loops: &[&[Segment]], zone: f64) -> Result<(), PathSweepCause> {
+    let (Some(&first), Some(&last)) = (
+        runs.first().and_then(|r| r.first()),
+        runs.last().and_then(|r| r.last()),
+    ) else {
         return Err(PathSweepCause::Station);
     };
     let off = gap(&first, &last, loops)?;
     if off > zone {
         return Err(MakeError::Refused(Refusal::ClosedTurned { off }).into());
     }
-    if let Some(end) = stations.last_mut() {
+    if let Some(end) = runs.last_mut().and_then(|r| r.last_mut()) {
         *end = first;
     }
     Ok(())
 }
 
 /// The farthest a point that fixes a loop segment (its ends, its centre, a circle's start) lies
-/// at station `b` from where it lies at station `a`.
-fn gap(
-    a: &(Frame, f64, f64),
-    b: &(Frame, f64, f64),
-    loops: &[&[Segment]],
-) -> Result<f64, PathSweepCause> {
+/// at section `b` from where it lies at section `a`.
+fn gap(a: &Placed, b: &Placed, loops: &[&[Segment]]) -> Result<f64, PathSweepCause> {
     let mut off: f64 = 0.0;
     for segments in loops {
         for s in *segments {
@@ -505,38 +800,57 @@ fn gap(
                 _ => return Err(PathSweepCause::Segment),
             };
             for q in points {
-                off = off.max(world(a, q).distance(world(b, q)));
+                off = off.max(a.at(q).distance(b.at(q)));
             }
         }
     }
     Ok(off)
 }
 
-/// The profile point `q` at a station: scaled by its `k` about the plane's origin, in its frame.
-fn world((f, k, _): &(Frame, f64, f64), q: Point2) -> Point3 {
-    f.origin() + (f.x().as_vec() * q.x + f.y().as_vec() * q.y) * *k
-}
-
-/// A loop placed at a station in space, as the curves of a lofted sheet's section, each
-/// running the way the segment does.
-fn sides(f: &Frame, k: f64, segments: &[Segment]) -> Result<Vec<PatchSide>, PathSweepCause> {
-    let at = (*f, k, 0.0);
-    let to = |q: Point2| world(&at, q);
-    let z = f.z().as_vec();
-    let circle = |centre: Point2, from: Point3, radius: f64, sense: Sense, span: f64| {
-        let c = to(centre);
-        let frame = Frame::new(c, z, from - c).ok_or(PathSweepCause::Station)?;
-        let curve = Circle::new(frame, Length::from_mm(radius * k), sense)
-            .map_err(|e| PathSweepCause::Make(e.into()))?;
+/// A loop placed at a section in space, as the curves of a lofted sheet's section, each
+/// running the way the segment does: the profile's lines and circles in its plane carried by
+/// the section's map, so a mitre's stretch makes a circle an ellipse (in rational form).
+fn sides(p: &Placed, segments: &[Segment]) -> Result<Vec<PatchSide>, PathSweepCause> {
+    let map = p.map()?;
+    let make = |e: CurveError| PathSweepCause::Make(e.into());
+    let flat = |q: Point2| Point3::new(q.x, q.y, 0.0);
+    // A circle's rational form in the profile's plane, its control points carried by the
+    // map (exact for an affine map, the weights kept): every section's form of a loop shares
+    // its knots and weights, so the loft pairs the images of one profile point (a circle's
+    // own image under a stretch is an ellipse whose angle starts elsewhere).
+    let circle = |centre: Point2, from: Point2, radius: f64, sense: Sense, span: f64| {
+        let frame = Frame::new(
+            flat(centre),
+            Vec3::new(0.0, 0.0, 1.0),
+            flat(from) - flat(centre),
+        )
+        .ok_or(PathSweepCause::Station)?;
+        let local = Circle::new(frame, Length::from_mm(radius), sense).map_err(make)?;
         let interval = Extent1d::new(0.0, span).ok_or(PathSweepCause::Station)?;
-        Ok(PatchSide::new(Curve::Circle(curve), interval))
+        let form = Curve::Circle(local).nurbs_over(interval).map_err(make)?;
+        let points = form
+            .points()
+            .iter()
+            .map(|&[x, y, z]| {
+                let q = map.apply(Point3::new(x, y, z));
+                [q.x, q.y, q.z]
+            })
+            .collect();
+        let weights = form.weights().map(<[f64]>::to_vec);
+        let placed = NurbsCurve::new(form.knot_vector().clone(), points, weights)
+            .map_err(|e| make(CurveError::Nurbs(e)))?;
+        Ok(PatchSide::new(
+            Curve::Nurbs(Arc::new(placed)),
+            form.domain(),
+        ))
     };
     segments
         .iter()
         .map(|s| match *s {
             Segment::Line { start, end } => {
-                let (a, b) = (to(start), to(end));
-                let line = Line::new(a, b - a).map_err(|e| PathSweepCause::Make(e.into()))?;
+                let line = Line::new(flat(start), flat(end) - flat(start))
+                    .and_then(|l| l.transformed(&map))
+                    .map_err(make)?;
                 let interval = Extent1d::new(0.0, 1.0).ok_or(PathSweepCause::Station)?;
                 Ok(PatchSide::new(Curve::Line(line), interval))
             }
@@ -550,7 +864,7 @@ fn sides(f: &Frame, k: f64, segments: &[Segment]) -> Result<Vec<PatchSide>, Path
                 let ccw = fmath::atan2(u.x * w.y - u.y * w.x, u.x * w.x + u.y * w.y);
                 let along = if sense == Sense::Forward { ccw } else { -ccw };
                 let span = if along <= 0.0 { along + TAU } else { along };
-                circle(centre, to(start), u.length(), sense, span)
+                circle(centre, start, u.length(), sense, span)
             }
             Segment::Circle {
                 centre,
@@ -558,7 +872,7 @@ fn sides(f: &Frame, k: f64, segments: &[Segment]) -> Result<Vec<PatchSide>, Path
                 sense,
             } => circle(
                 centre,
-                to(Point2::new(centre.x + radius, centre.y)),
+                Point2::new(centre.x + radius, centre.y),
                 radius,
                 sense,
                 TAU,
