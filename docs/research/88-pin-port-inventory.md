@@ -31427,6 +31427,26 @@ None removed.
 **Cost.** None on any pair with an analytic field side, since its domain states its periods. For a fitted NURBS field side: 14 points per parameter, once per trace and once per overlap test.
 
 Sampled: FittedForm (137), no new site. Solidcore bugs: none.
+
+## ssi port slice 14 as built (12-05): the corpus scorer holds a touch claim to the surfaces
+
+Branch `area-ssi-14`, on `area-ssi-13`. Scorer only (`scx-ssi` `tests/corpus/score.rs`); no kernel change, no ledger rows.
+
+**Was.** A branch where the surfaces touch carries `CurveBound::ToSurfaces(d)`: the curve lies within `d` of each surface. It makes no claim about its distance to the true curve, which a contact of order 2 fixes across it only to about the square root of the tolerance. The scorer read every bound as a distance to the truth's curve. So the tangent curves of the y23 cases scored `BAD CERT`, on a claim the answer does not make.
+
+**Built.** For a `ToSurfaces` claim, the scorer measures the samples' largest distance from the two surfaces (inversions within each extent) and holds the claim to that. A `ToIntersection` claim is still held to the truth's curve. How far the curve lies from the truth is still judged by `h_out` against the accuracy (`INACCURATE`).
+
+**Corpus.**
+- Sampled: 88 of 113, up from 86. `y23_t2_ex1_tangent_line` and `y23_t6_ex1_tangent_line` pass.
+- `y23_t2_ex2_tangential_curve` and `y23_t2_ex4_tangential_curve_saddle` are now `INACCURATE`: their curves are 1.3e-5 and 1.1e-5 from the truth, about the square root of the tolerance, as a contact allows.
+- `y23_t6_ex2_tangential_arc` is still `BAD CERT`, now on the surfaces. Its samples lie farther from the surfaces than its claim of 1.7e-7, and 3e-3 from the truth. That is a wrong certificate on the Sampled tier, recorded in the ssi handoff for follow-up.
+- Certified: 80, unchanged.
+
+**Tests.** `a_certificate_that_claims_too_much_is_bad` (`tests/corpus/main.rs`) now also asks two things of a touch claim 2e-6 off the truth's curve. Where the surfaces are seen within its bound it passes, and where they are seen past it the claim is bad. None removed.
+
+**Cost.** None in the kernel. The scorer adds two inversions per sample of a touch branch.
+
+Sampled: none new. Solidcore bugs: none.
 ## blend-session3 port slice 1 as built (2026-12-05): kept features on rim rounds and concave edges (PF1076)
 
 **Scope.** Part of PF1076, the keep_features geometry owed by "blend-session port slice 1 as built". The Boolean route of slice 1 is unchanged; `keep_features::ahead` reads two more kinds of band.
