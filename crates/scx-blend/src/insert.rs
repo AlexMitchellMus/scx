@@ -1103,36 +1103,14 @@ fn blend_clean(
     if let Some(on) = crate::split_support::ahead(body, asks, opts, &mut budget, cx)? {
         return crate::split_support::blend_merged(on, opts, &mut budget, cx);
     }
-    let before = cx.scratch.charged();
-    let first = blend_placed(body, asks, opts, cx);
-    // an end refused as crowded or as running out, where a closed face's own seam ends:
-    // blended once more with such seams turned away, on what the first blend left of the
-    // budget, and if that is refused too the first refusal stands (row `PF915`)
-    let Err(
-        InsertError::Crowded { vertex }
-        | InsertError::ViaSetback {
-            vertex,
-            why: SetbackWhy::Crowded,
-            ..
-        }
-        | InsertError::Corner {
-            vertex,
-            kind: CornerKind::End(EndKind::RunsOut),
-        },
-    ) = first
-    else {
-        return first;
-    };
-    let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx) else {
-        return first;
-    };
-    let mut budget = cx.budget();
-    budget.charge(cx.scratch.charged().saturating_sub(before))?;
-    let spent = budget.used();
-    match cx.metered(&mut budget, |cx| blend_off(off, opts, spent, cx)) {
-        Err(e) if !matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => first,
-        done => done,
+    // a closed face's own seam that ends at an asked edge's end where the end would be refused
+    // with it in place: turned clear first, decided from the body (row `PF915`)
+    if let Some(vertex) = crate::seam_pieces::seam_end_to_turn(body, asks, cx)?
+        && let Some(off) = crate::seam_pieces::off_crowded_ends(body, asks, opts, vertex, cx)
+    {
+        return blend_off(off, opts, 0, cx);
     }
+    blend_placed(body, asks, opts, cx)
 }
 
 /// The blend of a body with seams turned off its asks, `work` spent before, its changes told
