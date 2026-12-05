@@ -34271,3 +34271,16 @@ Left: an edge on a procedural revolution that is neither a parallel nor a copy o
 solidcore bug: the pin own test reads a 2.5-inward offset of the 9x4 extruded ellipse, past its least radius of curvature 16/9 (docs/12 `step-offset-past-curvature`); scx refuses it (`SelfIntersecting`).
 
 Tests: scx-step `an_offset_of_an_extruded_ellipse_is_its_certified_offset`, `an_offset_of_a_revolved_spline_is_the_revolution_of_its_offset_meridian` (swept_truth), `a_side_on_an_offset_of_a_revolved_spline_is_built`, `a_face_on_an_offset_of_an_extruded_spline_is_built` (analytic).
+### fillet-corner port slice 10 as built (12-05): Nx1 ends past tangent side edges (#1474, WR-593)
+
+**Scope.** Two of the pin's Nx1-end cases (`fillet_corner/topology/nx1_end.rs`, the tangent side-edge skip WR-457/WR-499/WR-593) checked in scx against closed forms. No code changed; no ledger status moves (the rows' open parts, curved end faces and multi-neighbour ends, are not what these reach).
+
+**#1474.** A block 40 x 30 x 5 with a cylinder r 10.5 on its top, axis on the front edge so half overhangs; the concave arc rounded R 2. scx builds it: a solid whose ends lie on the front plane `y = 0` (vertices at radius 12.5 on the top and 2 up the cylinder), volume Pappus's over the half turn to 1e-9, 9493.126688044. The pin builds the same volume; its body has 10 faces, 23 edges and 15 vertices, scx's 12, 26 and 16 (scx's cylinder keeps its own seam and cap split; the shape is the same).
+
+**WR-593.** The stadium peg (bar 2R x L with round ends, R 5, L 20, H 10, and a cylinder R on its round end, H..2H), the concave half circle rounded r 2: at its ends the bar's flat sides run tangent into the cylinder. scx builds 8 faces, 3581.98372351129, against the pin's pinned 3581.9837235113023 (agreeing to 3e-15) and against the truth, the half-turn sweep trimmed by the side planes `y = +-R`, `int (pi - 2 acos(R / rho)) rho h(rho) d rho` over the section, taken by composite Simpson after `t = -r cos(phi)` (which leaves the integrand smooth), to 1e-9.
+
+**Tests.** Added `nx1_overhang::round_ends_on_the_front_face_plane` and `nx1_overhang::a_concave_arc_between_tangent_sides_rounds_to_the_trimmed_sweep`. None removed. The pin's residue variant (a 1e-10 sketch residue in the bar's outline) is not ported here.
+
+**Cost.** Tests only; no op or case cost.
+
+Sampled: none. Solidcore bugs: none.
