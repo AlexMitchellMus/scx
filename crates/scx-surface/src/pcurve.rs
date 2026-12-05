@@ -450,7 +450,8 @@ pub fn pcurve_standing(
     let ts = samples(over);
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
-        let pc = iso_line(c, s, points[0], over, tol).ok_or(no_form)?;
+        let periodic = |a: ParamAxis| s.period(a).is_some();
+        let pc = iso_line(c, s, periodic, points[0], over, tol).ok_or(no_form)?;
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
@@ -465,10 +466,22 @@ pub fn pcurve_standing(
         return Ok((pc, fit));
     }
     // A NURBS curve on a procedural surface's net iso curve (a screw wall's row, which the
-    // closed form of a wall and a coaxial cylinder gives): that line, when it lifts onto the
-    // curve through the definition; otherwise no closed form, as before.
+    // closed form of a wall and a coaxial cylinder gives; a revolution's generator, the row at
+    // `u = 0` and `u = 1` of its turn): that line, when it lifts onto the curve through the
+    // definition; otherwise no closed form, as before. The periods are the surface's: its net
+    // is clamped over one turn and has none of its own (row PF1135).
     if let (Curve::Nurbs(c), Surface::Procedural(s)) = (curve, surface)
-        && let Some(pc) = iso_line(c, s.net(), points[0], over, tol)
+        && let Some(pc) = iso_line(
+            c,
+            s.net(),
+            |a| match a {
+                ParamAxis::U => s.domain().u.period().is_some(),
+                ParamAxis::V => s.domain().v.period().is_some(),
+            },
+            points[0],
+            over,
+            tol,
+        )
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -479,6 +492,20 @@ pub fn pcurve_standing(
     if let Surface::Procedural(s) = surface
         && let Some(pc) = on_revolution(curve, s, &points, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
+    // A copy of the revolution's own generator, turned to a fixed angle (its seam at the
+    // period's end among them): `u` fixed, `v` the generator's parameter (row PF1135).
+    if let Surface::Procedural(s) = surface
+        && let Some((pc, fit)) = meridians(curve, s, over)
+            .into_iter()
+            .flatten()
+            .find_map(|pc| {
+                lifted(&pc, curve, surface, &ts, &points, tol)
+                    .ok()
+                    .map(|fit| (pc, fit))
+            })
     {
         return Ok((pc, fit));
     }
@@ -838,6 +865,7 @@ fn samples(over: Extent1d) -> [f64; SAMPLES] {
 fn nurbs_iso(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
+    periodic: impl Fn(ParamAxis) -> bool,
     start: Point3,
     over: Extent1d,
     tol: f64,
@@ -871,7 +899,7 @@ fn nurbs_iso(
         match (on(axis, sides.min()), on(axis, sides.max())) {
             // On both sides: the cut of a closed surface. With its period the two are copies of
             // one line, as a cylinder's, and the loop's writer moves a use by whole periods.
-            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            (Some(pc), Some(_)) if periodic(axis) => return Some(pc),
             // Without one, the face's loop decides the side, not the curve: left to the fit.
             (Some(_), Some(_)) => return None,
             (Some(pc), None) | (None, Some(pc)) => return Some(pc),
@@ -1081,11 +1109,12 @@ const ISO_BUDGET: u64 = 1_000_000;
 fn iso_line(
     curve: &NurbsCurve<3>,
     surface: &NurbsSurface<3>,
+    periodic: impl Fn(ParamAxis) -> bool + Copy,
     start: Point3,
     over: Extent1d,
     tol: f64,
 ) -> Option<Curve2> {
-    if let Some(pc) = nurbs_iso(curve, surface, start, over, tol) {
+    if let Some(pc) = nurbs_iso(curve, surface, periodic, start, over, tol) {
         return Some(pc);
     }
     let back = Extent1d::new(-over.max(), -over.min())?;
@@ -1096,7 +1125,7 @@ fn iso_line(
     if !held {
         return None;
     }
-    match nurbs_iso(&curve.reversed(), surface, start, back, tol)? {
+    match nurbs_iso(&curve.reversed(), surface, periodic, start, back, tol)? {
         Curve2::Line(l) => {
             let v = l.direction();
             Line2::new(l.origin(), Vec2::new(-v.x, -v.y))
@@ -1535,6 +1564,134 @@ fn on_revolution(
         Curve::Line(l) => turned_generator(l, r, points, window),
         _ => None,
     }
+}
+
+/// The pcurves a copy of a revolution's own generator may have (row PF1135): the generator
+/// turned to the fixed `u` of the angle that takes it onto the curve, `v` the generator's
+/// parameter. The caller's lifting check decides among them.
+///
+/// - A NURBS curve on a NURBS generator: `v` affine in `t`, the curve's own parameter, or
+///   the curve's interval run over the generator's range either way (a seam written over
+///   its own domain). The angle is the azimuth from the generator's point to the curve's
+///   at the middle of the interval.
+/// - A circle or ellipse on a conic generator: `v` the turn parameter of the generator's
+///   angle `start + s t` (an [`AngleLine2`] along `v`), the angle that turns the
+///   generator's plane onto the curve's (or the half turn more), and `start` and `s` read
+///   from the curve's points turned back onto the generator. Of the angle's turns the one
+///   whose `v` lies in the generator's range is kept, so a copy past the range is not
+///   taken for one inside it.
+fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 3] {
+    let mut out = [None, None, None];
+    let Definition::Revolution(r) = s.definition() else {
+        return out;
+    };
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    let radial = |w: Vec3| w - z * w.dot(z);
+    let azimuth = |a: Vec3, b: Vec3| fmath::atan2(z.dot(a.cross(b)), a.dot(b));
+    let window = s.domain();
+    let range = r.range();
+    let (t0, t1) = (over.min(), over.max());
+    // A `v` in the generator's range (to rounding): past it the closed form runs on, and a
+    // point there may be the turned copy of one inside.
+    let reach = 1e-9 * (range.max() - range.min());
+    let inside = |v: f64| (range.min() - reach..=range.max() + reach).contains(&v);
+    match (curve, r.generator()) {
+        (Curve::Nurbs(_), Generator::Nurbs(_)) => {
+            let tm = 0.5 * (t0 + t1);
+            let maps = [
+                (t0, t1),
+                (range.min(), range.max()),
+                (range.max(), range.min()),
+            ];
+            for (slot, (v0, v1)) in out.iter_mut().zip(maps) {
+                let rate = (v1 - v0) / (t1 - t0);
+                if !(inside(v0) && inside(v1)) {
+                    continue;
+                }
+                let g = radial(s.point(Point2::new(0.0, v0 + rate * (tm - t0))) - o);
+                let p = radial(curve.point(tm) - o);
+                if g.normalized().is_none() || p.normalized().is_none() {
+                    continue;
+                }
+                let u = in_window(TURN.parameter(azimuth(g, p)), window.u);
+                *slot = Line2::new(Point2::new(u, v0 - rate * t0), Vec2::new(0.0, rate))
+                    .ok()
+                    .map(Curve2::Line);
+            }
+        }
+        (Curve::Circle(_) | Curve::Ellipse(_), Generator::Conic { origin, a, b }) => {
+            let (oe, ae, be) = match curve {
+                Curve::Circle(c) => {
+                    let (f, rr) = (c.frame(), c.radius().mm());
+                    (
+                        f.origin(),
+                        f.x().as_vec() * rr,
+                        f.y().as_vec() * (rr * c.sense().sign()),
+                    )
+                }
+                Curve::Ellipse(e) => {
+                    let f = e.frame();
+                    (
+                        f.origin(),
+                        f.x().as_vec() * e.semi_x().mm(),
+                        f.y().as_vec() * (e.semi_y().mm() * e.sense().sign()),
+                    )
+                }
+                _ => return out,
+            };
+            let (ng, ne) = (radial(a.cross(b)), radial(ae.cross(be)));
+            if ng.normalized().is_none() || ne.normalized().is_none() {
+                return out;
+            }
+            // The generator's angle of a point: `q - origin = a cos + b sin`, by the normal
+            // equations (`a` and `b` need not be square).
+            let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+            let det = aa * bb - ab * ab;
+            if det.abs() <= f64::EPSILON * aa * bb {
+                return out;
+            }
+            let angle = |q: Point3| {
+                let w = q - origin;
+                let (wa, wb) = (w.dot(a), w.dot(b));
+                fmath::atan2((aa * wb - ab * wa) / det, (bb * wa - ab * wb) / det)
+            };
+            let edge = |t: f64| oe + ae * fmath::cos(t) + be * fmath::sin(t);
+            let phi = azimuth(ng, ne);
+            // A quarter of the interval at most (a whole turn's middle is ambiguous).
+            let tq = t0 + 0.25 * (t1 - t0).min(PI);
+            for (slot, phi) in out.iter_mut().zip([phi, phi + PI]) {
+                let u = in_window(TURN.parameter(phi), window.u);
+                let (c, sn) = TURN.trig::<0>(u, Approach::Above).value;
+                let back = |p: Point3| {
+                    let w = p - o;
+                    let rw = radial(w);
+                    o + w + rw * (c - 1.0) - z.cross(rw) * sn
+                };
+                let (th0, thq) = (angle(back(edge(t0))), angle(back(edge(tq))));
+                let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+                let sense = if d >= 0.0 {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                let start = th0 - sense.sign() * t0;
+                // The turn of the angle whose `v` at the interval's middle is nearest the
+                // range (the turn parameter grows by one a turn).
+                let vm = TURN.parameter(start + sense.sign() * 0.5 * (t0 + t1));
+                let mid = 0.5 * (range.min() + range.max());
+                let start = start - (vm - mid).round() * TAU;
+                let v = |t: f64| TURN.parameter(start + sense.sign() * t);
+                if !(inside(v(t0)) && inside(v(t1))) {
+                    continue;
+                }
+                *slot = AngleLine2::new(TURN, AngleAxis::V, start, sense, u, 0.0)
+                    .ok()
+                    .map(Curve2::AngleLine);
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// The generator parameters a rim at height `h` and radius `rho` about the axis may be at:
@@ -3029,5 +3186,95 @@ mod tests {
         for c in [off, chord] {
             assert!(pcurve_of(&c, &s, span(0.0, 1.0), res(1e-9)).is_err());
         }
+    }
+
+    /// A NURBS generator's own edge on its revolution (row PF1135): the net's rows at `u = 0`
+    /// and `u = 1` are both the generator; the net is clamped over the turn, so the period is
+    /// the surface's, and the edge is the line `u = 0`. The turned copy is the row at a
+    /// quarter.
+    #[test]
+    fn a_nurbs_generator_on_its_revolution_is_the_line_at_u_zero() {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let pts = vec![
+            [3.0, 0.0, 4.0],
+            [3.0, 2.0, 4.0],
+            [0.0, 2.0, 4.0],
+            [-3.0, 2.0, 4.0],
+            [-3.0, 0.0, 4.0],
+        ];
+        let c = NurbsCurve::new(k, pts, Some(vec![1.0, w, 1.0, w, 1.0])).unwrap();
+        let g = Curve::Nurbs(Arc::new(c));
+        let r = Revolution::new(&g, span(0.0, 2.0), Point3::new(0.0, -1.0, 4.0), Vec3::X).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        let pc = exact(&g, &s, span(0.0, 2.0), 10.0);
+        let Curve2::Line(l) = pc else {
+            panic!("{pc:?}")
+        };
+        assert_eq!((l.origin().x, l.direction().x), (0.0, 0.0));
+        let Surface::Procedural(p) = &s else {
+            unreachable!()
+        };
+        let turned = Curve::Nurbs(Arc::new(p.net().iso(ParamAxis::U, 0.25).unwrap()));
+        let pc = exact(&turned, &s, span(0.0, 2.0), 10.0);
+        assert!(
+            matches!(pc, Curve2::Line(l) if l.origin().x == 0.25),
+            "{pc:?}"
+        );
+    }
+
+    /// The generator's seam written over a domain of its own (a STEP B-spline over `[0, 1]`
+    /// on a generator over `[0, 2]`): the line `u = 0` with `v` running twice as fast
+    /// (row PF1135).
+    #[test]
+    fn a_generator_seam_over_its_own_domain_is_a_line_at_u_zero() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let pts = vec![
+            [3.0, 0.0, 4.0],
+            [3.0, 2.0, 4.0],
+            [0.0, 2.0, 4.0],
+            [-3.0, 2.0, 4.0],
+            [-3.0, 0.0, 4.0],
+        ];
+        let wts = Some(vec![1.0, w, 1.0, w, 1.0]);
+        let net = |k: Vec<f64>| {
+            let k = KnotVector::new(2, k).unwrap();
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(k, pts.clone(), wts.clone()).unwrap(),
+            ))
+        };
+        let g = net(vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+        let r = Revolution::new(&g, span(0.0, 2.0), Point3::new(0.0, -1.0, 4.0), Vec3::X).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        let seam = net(vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]);
+        let pc = exact(&seam, &s, span(0.0, 1.0), 10.0);
+        let Curve2::Line(l) = pc else {
+            panic!("{pc:?}")
+        };
+        assert_eq!(l.origin().x, 0.0);
+        assert!((l.direction().y - 2.0).abs() < 1e-12, "{l:?}");
+    }
+
+    /// An ellipse generator's copies on its revolution (row PF1135): the generator itself
+    /// and its quarter-turned copy over part of its range are angle lines along `v` at
+    /// `u = 0` and `u = 1/4`; the copy run past the generator's range is not on the face's
+    /// surface and has no closed form.
+    #[test]
+    fn an_ellipse_generators_copies_are_angle_lines_along_v() {
+        let f = Frame::new(Point3::new(3.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let e = Curve::Ellipse(Ellipse::new(f, mm(1.0), mm(2.0), Sense::Forward).unwrap());
+        let r = Revolution::new(&e, span(0.0, FRAC_PI_2), Point3::ORIGIN, Vec3::Z).unwrap();
+        let s = Surface::Procedural(Procedural::new(r).unwrap().into());
+        let u_of = |pc: &Curve2| match pc {
+            Curve2::AngleLine(l) => l.point(0.7).x,
+            _ => panic!("{pc:?}"),
+        };
+        let pc = exact(&e, &s, span(0.0, FRAC_PI_2), 5.0);
+        assert!(u_of(&pc).abs() < 1e-12, "{pc:?}");
+        let fq = Frame::new(Point3::new(0.0, 3.0, 0.0), -Vec3::X, Vec3::Y).unwrap();
+        let q = Curve::Ellipse(Ellipse::new(fq, mm(1.0), mm(2.0), Sense::Forward).unwrap());
+        let pc = exact(&q, &s, span(0.2, 1.0), 5.0);
+        assert!((u_of(&pc) - 0.25).abs() < 1e-12, "{pc:?}");
+        assert!(pcurve_of(&q, &s, span(FRAC_PI_2 + 0.2, 3.0), res(1e-9)).is_err());
     }
 }

@@ -45,6 +45,7 @@ use scx_brep::{
     Brep, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide,
     Operand, ShellId, VertexId, VertexRecord,
 };
+use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Budget;
@@ -55,7 +56,10 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{
+    Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
+    Torus,
+};
 
 use crate::MakeError;
 use crate::revolve::{Turn, revolve};
@@ -430,7 +434,7 @@ fn onto_body(body: &Brep, edge: Edge<'_>, v: Vec3, zone: f64) -> Result<(), Swee
 
 /// The surface of revolution a turned edge sweeps, its axis the turn's: a plane, cylinder or
 /// cone for a line, a sphere or torus for a circular arc, either in a plane through the axis
-/// (the pin's analytic revolutions). Refused where the edge meets the axis past its ends
+/// (the pin's analytic revolutions); for a skew line or another curve, [`revolved`]. Refused where the edge meets the axis past its ends
 /// (the pin's `RotOnCurve`).
 fn turned_surface(
     e: EdgeId,
@@ -461,6 +465,20 @@ fn turned_surface(
         let d = x - origin;
         (d.dot(radial), d.dot(axis))
     };
+    let skew = matches!(curve, Curve::Line(_))
+        && ((p - origin).dot(across).abs() > zone || (q - origin).dot(across).abs() > zone);
+    if skew || !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        return revolved(
+            e,
+            curve,
+            interval,
+            [p, q],
+            origin,
+            axis,
+            [radial, across],
+            zone,
+        );
+    }
     let (a, b) = (rh(p), rh(q));
     if a.0 < -zone || b.0 < -zone {
         return Err(meets);
@@ -473,9 +491,6 @@ fn turned_surface(
     let mm = Length::from_mm;
     Ok(match curve {
         Curve::Line(_) => {
-            if (p - origin).dot(across).abs() > zone || (q - origin).dot(across).abs() > zone {
-                return Err(off);
-            }
             if (a.0 - b.0).abs() <= zone {
                 Surface::Cylinder(
                     Cylinder::new(frame(a.1)?, mm(0.5 * (a.0 + b.0)), Sense::Forward)
@@ -533,6 +548,73 @@ fn turned_surface(
         }
         _ => return Err(off),
     })
+}
+
+/// The exact surface of revolution ([`Revolution`]) of a turned edge that is not a line or a
+/// circular arc in a plane through the axis: a line skew to the axis (a hyperboloid's
+/// patch), or any other curve in a plane through the axis, read as its NURBS form over the
+/// edge's interval (the pin's `CreateSurfOfRevolution` of the edge's B-spline, here exact).
+/// A skew line is refused where it passes within the zone of the axis. Another curve is
+/// built where every control point of its form lies within the zone of the half-plane
+/// `radial`, `across` and farther than the zone from the axis (its weights positive, the
+/// curve lies in their hull, so in the half-plane and clear of the axis); refused where an
+/// end or the middle lies past the axis; otherwise not built (an end on the axis, a pole,
+/// or a form whose hull reaches the axis, [`SweepSolidUnsupported::TurnedEdge`]).
+#[allow(clippy::too_many_arguments)]
+fn revolved(
+    e: EdgeId,
+    curve: &Curve,
+    interval: Extent1d,
+    [p, q]: [Point3; 2],
+    origin: Point3,
+    axis: Vec3,
+    [radial, across]: [Vec3; 2],
+    zone: f64,
+) -> Result<Surface, SweepSolidError> {
+    let meets = || SweepSolidError::Refused(SweepSolidRefusal::MeetsAxis { edge: e });
+    let off = || SweepSolidError::Unsupported(SweepSolidUnsupported::TurnedEdge { edge: e });
+    let rev = if let Curve::Line(_) = curve {
+        // The nearest the segment comes to the axis: `w + s d` square to the axis, `s` in
+        // `[0, 1]`.
+        let flat = |v: Vec3| v - axis * v.dot(axis);
+        let (w, d) = (flat(p - origin), flat(q - p));
+        let dd = d.dot(d);
+        let s = if dd > 0.0 {
+            (-w.dot(d) / dd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if (w + d * s).length() <= zone {
+            return Err(meets());
+        }
+        Revolution::new(curve, interval, origin, axis)
+    } else {
+        let form = curve.nurbs_over(interval).map_err(|_| off())?;
+        let positive = form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));
+        let mut near = f64::INFINITY;
+        for c in form.points() {
+            let d = Point3::new(c[0], c[1], c[2]) - origin;
+            if d.dot(across).abs() > zone {
+                return Err(off());
+            }
+            near = near.min(d.dot(radial));
+        }
+        if !positive || near <= zone {
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            let past = [p, middle, q]
+                .into_iter()
+                .any(|x| (x - origin).dot(radial) < -zone);
+            return Err(if past { meets() } else { off() });
+        }
+        let domain = form.domain();
+        Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis)
+    };
+    let surface = rev.and_then(Procedural::new).map_err(|e| match e {
+        ProceduralError::Generator { .. } => off(),
+        ProceduralError::OnAxis => meets(),
+        e => SweepSolidError::from(MakeError::from(SurfaceError::Procedural(e))),
+    })?;
+    Ok(Surface::Procedural(Arc::new(surface)))
 }
 
 /// Whether the angle `t`, taken modulo a turn, lies in `interval` more than `margin` from

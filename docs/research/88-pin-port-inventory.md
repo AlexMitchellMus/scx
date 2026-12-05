@@ -33248,6 +33248,26 @@ The pin's `round_jets`, ported in full.
 - Cost: case-cost (fillets, blend_replay, booleans; 980 cases) main 1c922ed01 against the branch: 4848.5 / 4848.1 Ginstr, ratio 1.000, no case over threshold. The new read runs only where `recognize` gives no cylinder or torus for a NURBS face held on at both ends, so cases that refused before.
 - Sampled: `closed::still::focal::along` (the 17 stations of the face's bending along the edge) and `focal::still` (the 16 steps of the great circle on the face), `Owed::FocalSampled` (139). Pin methods: `fillet_exact` `edge_match`, `bending_toward_ball`, `focal_offset`, `ball_on_face_along_arc`.
 - Solidcore bugs: none.
+## blend-corners5 port slice 2 as built (12-05): the mitre beside an elliptic or spline wall
+
+- **Where.** `scx_blend::turn::mixed_round_turn` is a new route predicate in `corner.rs`'s
+  `planar` closure. It takes a turn of a cylinder or torus round and a circle-section net
+  round that share one plane support and whose side rails leave at one point. `net_mitre`
+  then meets the two faces, the net first and the analytic round read on its own surface,
+  as it already does for a net beside an analytic chamfer. The pin's route is
+  `fillet_geom::p4::calc_nx2_vert_fillet_x_fillet`, whatever the two faces are. Before,
+  scx refused this turn `BL14g` ("a round is not between two planes along a line").
+- **Results** (the D bosses of slice 1, `TurnChoice::Mitre`). Ellipse: scx
+  16768.432736854415, pin 16768.433235707122, 11 faces on both. Cubic: scx
+  16333.569925027379, pin 16333.570966346220, 11 faces on both. Each is within 1e-7
+  relative of the pin's volume and above the swept turn's. The rib is the march's on both
+  kernels, so neither volume is exact.
+- **Cost** (instructions:u, op only, best of 3, one core, main box). Ellipse: scx 11.94 G,
+  pin 8.80 G (1.36x). Cubic: scx 9.23 G, pin 5.28 G (1.75x), over the 1.5x bar; see docs/13
+  ("The mitre of a cylinder and a spline net"). Both were refused before.
+- **Tests.** `swept_turn::a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres`.
+- **Sampled.** No new kind: the ribs are `Owed::RibTangentEnd` (the march's tangent end,
+  as for two nets). **Solidcore bugs.** None.
 
 
 ## blend-session4 port slice 1 as built (2026-12-05): partly covered concave-band bosses kept, cuts under a concave fill refused by name (PF1076)
@@ -33453,3 +33473,70 @@ Sampled: none. Solidcore bugs: none.
   - `rails_cross::a_cusp_on_a_net_s_refusal_names_its_rib` becomes `a_cusp_on_a_cylinder_s_net_rolls_over_as_on_the_cylinder`. The NURBS peg was refused with `RibTrace`; it now rolls over to the analytic peg's volume (within 1e-6 relative) at r 1 and 2. The removed test proved the refusal of a tangent-end rib on a net. That refusal still stands for nets that are no quadric.
 
 **Not done here.** The ledger keys `fillet_exact::class` `quadric_of_surface` and `from_surface_at_depth` are marked ported but lack these branches in their own module. scx now routes both through `stand_in` for blends. Item 2 of the queue (the D prism far mitre) was already on main as PF1128 (blend-corners4-2).
+
+## blend-removal port slice 19 as built (12-05): a ring's reach in pieces (PF1129), fitted seam tests, chain rows
+
+**Gap (PF1129).** The pin's `wr605_ring_fillet_fixtures.rs` `nurb_fillet`: a B-spline round r 1/5 runs round a closed B-spline profile between the extrusion's wall and z = 0. Deleting it (face 18), scx refused `PatchIntersectsFace` in the plan, before anything was built. The pin builds it, with one face fewer and about 0.17 of volume taken away. Two faces were named, each for a coarse box test:
+- A sphere face, whose vertices lie on both sides of an extended carrier but whose surface keeps out of the round's box.
+- Block faces inside a corner of the one box round the whole ring: the box of a curved ring holds a lot of space the ring never comes near.
+
+**Fix** (coordinator ruling (a) and fix (1), 12-05), in scx-local `delete.rs`:
+- `misses_boxes` replaces `beyond`. A plane with every corner of every reached box strictly on one side, or a sphere or cylinder with them all strictly inside, cannot meet the patch there. In the meets loop it clears a face against the reach (`reached`: the hull, or the zones when the reach is in pieces). In `patch_meets` it clears a face against a ring's pieces only. Over one coarse box, the exclusion would only move a refusal to unsupported: the sleeve over a groove (`issue_3218_defeature_limits.rs` `a_sleeve_blocks_one_groove...`) is refused naming the sleeve's r 7 wall, whose surface misses the box. The real block is the lip's planes, which are neighbours and so outside the gate (test-gaps BRM19b). Clearing the wall there left a later closure's box crossing it, giving `MeetsOtherFaces`, and the executive stopped: three rows got worse (`blocked_alone`, `both_blocked_first`, `both_free_first`).
+- `ring_pieces`: a ring's reach is cut into pieces along it. Each piece is a Bezier patch of a deleted face's exact NURBS image (its knot spans), its control net's box grown as `gap_box` grows it, together with the box of the new closed edge's arc between the feet of the patch's corners (`enclose_arc`, which splits an arc running past the curve's domain end). A NURBS patch lies in its control points' hull, and the arc holds the new edge's part, so the premise of the whole box (what a neighbour gains between a rail and the new edge lies in their boxes) holds piece by piece. Spoke growths are kept as their own pieces. `Reach` gains `fine` (the parts hold the deleted faces too). With pieces, the gap boxes (`gaps`) stay the deleted faces' own, and the swallowed-face test (`PatchEnclosesFace`) takes a box inside a gap box as well as inside a piece. Without that, a cavity straddling two pieces (`a_cavity_in_the_removed_bevel...#cavity_z0.25`) went from refused to unsupported.
+- The pieces are fixed by the geometry, decided up front: no retry. `RING_PIECES` = 64 caps their number. Past it, consecutive patches are taken together into each piece, which is never coarser than the one box. Where a face has no such image, or a piece's feet span half the closed edge or more, the one box is used, as before.
+
+**Deviation from the ruling, for review.** The ruling asked for a typed refusal past the cap. Grouping was built instead: a refusal there would refuse rings that build today under the one box, and a grouped piece is still a subset of that box, so no case gets worse.
+
+**Replay.** `wr605_ring_fillet_fixtures.rs::nurb_fillet_ring_fillet_removal_takes_material_away` goes from differs (`refused_Refused:Delete:PatchIntersectsFace_PF1129`) to match-pin (`volume_below_the_input_s`). The case's `_PF1129` mapping is removed. defillet stays match-truth. Every other row of the 94 is unchanged.
+
+**Tests.**
+- New scx-blend `tests/removal_far_faces.rs`:
+  - `a_ring_round_beside_a_ball_crossing_its_floor_far_off_comes_off`: a ball r 5 less a bore r 9/2, with a boss r 2 whose root is rounded 1/5. The ball's face crosses the floor's plane and the boss's cylinder far from the round. Deleting the round gives a solid with the sharp cup's face count and volume, to 1e-9. Before the fix: refused `PatchIntersectsFace` (the ball's face).
+  - `a_ring_round_with_a_lump_inside_its_reach_is_refused`: a cube of side 1/20, a second lump inside the round's ball, really lies in a piece. The deletion still refuses and names a cube face.
+- `tests/seam_spline.rs` (queue item 2):
+  - `a_ring_round_beside_a_fitted_spline_seam_comes_off`: the domed post's sphere seam respelled as a cubic interpolating 33 points of the meridian (centripetal, as an exporter fits it), at turns 0 and 1.5. Its control points lie in the half-plane, so `seam_iso` takes it. Volume `96 pi + 52 pi / 3` to 1e-9.
+  - `a_spline_seam_off_the_half_plane_keeps_its_own_curve`: the inner points are moved 1e-3 across the half-plane, along the sphere. It is refused `GapDoesNotClose { why: NoMeet }`, as the exact spline was before slice 18.
+
+**Ledger.** Ten chain rows, from a branch-by-branch read of the pin's `chain.rs` and `chain_edit.rs` against scx's delete: `delete_fillet_faces`, `validate_chain`, `Band::read`, `Band::plan`, `sharp_corner`, `check_connected`, `retained_sides`, `side_parameter`, `side_edit` and `remove_chain` go from partial to replaced (`scx_local::delete`), each note naming the scx counterpart. The pin's chain-shape refusals (`NotFourEdges`, `RailsNotBetweenTwoFaces`, `NotOneTangentChain`, `UnsupportedSharpSpine`, `CornerNeedsFittedIntersection`, `SideEdgeNotStraight`) are pin limits scx does not keep: scx closes any deleted set's gap cycles. The empty, repeated and seven-of-eight selections refuse by name as the pin does, and every replayed chain row is match-truth.
+
+**Cost** (instructions:u, one pinned core, best of 2 or 3)
+- The 13 existing ring removal tests (scx-blend `removal_reach`, `remove_nurbs`, `ring_end`, and the exact `seam_spline` case; test profile): 83.014G before, 83.018G after. Only `a_ring_on_a_nurbs_top_comes_off_to_the_sharp_cylinder` moves, 1.000G to 1.003G; the rest are unchanged to four digits. The pieces cost one patch box and four feet per Bezier patch of the deleted faces.
+- case-cost (fillets, blend_replay and booleans corpora): no case over the threshold, on the first form of this change (box exclusion in `patch_meets` over any reach, gap boxes the pieces). The final form does no more work than that.
+- nurb_fillet, the op alone (the replay case run with the op minus without it, release): the pin builds in 67.1M. scx refused in 193.6M before, and builds in 2206M now, 33 times the pin. The profile is the build's certification of the extended B-spline geometry (`scx_surface::gap::compose` judging, interval products, `Bernstein::mul_within`, `scx_nurbs_surface::enclose`, `nurbs_invert`), not the pieces. It is recorded in docs/13; the follow-up row is owed.
+
+**Sampled.** None: the pieces and the box exclusions are certified. **Solidcore bugs.** None.
+## brepmake port slice 5 as built (12-05): edge_sweep_higher's B-spline revolution, and the edge blends checked
+
+**Built** (`scx-make/src/sweep_selected.rs`, `revolved`). The pin's `edge_sweep_higher` turns an edge to `CreateSurfOfRevolution` of its B-spline. Here the edge turns to the exact procedural `Revolution`:
+- a line skew to the axis (a hyperboloid's patch), refused where the segment passes within the zone of the axis;
+- any other curve in a plane through the axis: the Revolution of its exact NURBS form over the edge's interval. Every control point must lie within the zone of the half-plane and farther than the zone from the axis (positive weights, so the curve lies in their hull). It is refused where an end or the middle lies past the axis, and otherwise not built (`TurnedEdge`: an end on the axis, or a hull reaching it).
+Lines and circular arcs in a plane through the axis keep their analytic surfaces. The face's loops take exact pcurves: the rims and skew lines by PF1135 (slice 4), the NURBS generator by its net row.
+
+**Also in scx-surface.** A NURBS curve on a procedural surface's net row now reads the surface's periods. A revolution's net is clamped over its turn, so the generator matched both the `u = 0` and `u = 1` rows. With no period that was "left to the fit", which refuses procedural faces. `iso_line`/`nurbs_iso` take the periods from the caller: the NURBS surface's own, or the procedural domain's. This also reaches the screw: the coil's common part with a leaning rod now takes its trimming curves' pcurves and goes on to shell placement, where scx-mass refuses the screw wall's volume sign (`ProceduralGap`) by name instead of the earlier `Pcurve` refusal (`screw_boolean::the_coil_unites_with_a_leaning_rod` updated).
+
+**Meridian arm (coordinator, for io4).** `scx_surface::pcurve::meridians`: a copy of the revolution's own generator turned to a fixed angle (the seam at the period's end among them). A NURBS copy is a `Line2` at fixed `u`, with `v` affine in `t`: its own parameter, or its interval run over the generator's range either way, as a STEP seam written over its own domain is. A circle or ellipse copy of a conic generator is an `AngleLine2` along `v` (the turn parameter of the generator's angle). Each is checked by the lifting check and by `v` staying in the generator's range, since past the range the closed form runs on, and a turned copy of an inside point would otherwise pass.
+
+**Departure.** A curve that no plane through the axis holds stays `TurnedEdge`. The pin revolves it. Here its meridian image `(h(t), rho(t))` would first have to be proved one-to-one, or the surface folds onto itself. That proof is left with ledger key `RotationalSweepGeometry::edge_sweep_higher` (partial). A spindle torus is left too.
+
+**Test fix.** The WIP's hyperboloid closed form used Pappus, which holds only for a generator in a plane through the axis. The truth is `pi/2 * 2 * int_5^10 sqrt(50 + 2 w^2) dw` (the area element `rho |D_perp|`). It agrees with a midpoint quadrature of `|S_u x S_v|` to 2e-8, and scx's face area matches it to 1e-13.
+
+**Edge blends checked against the pin** (item 3 of the queue):
+- `brep::p1::create_edge_edge_blend` -> replaced by `scx_make::sheet_blend::blend_edges` (blend flags 1-3) and `scx_make::ruled::ruled` (flag 0). It is the pin's curve-to-curve G1/G2/G3 surface blend between two face edges (`Surface::create_blend_surface`, already mapped to `section_blend`, PT68), not a rolling-ball blend. Each side leaves its face outward toward the other, which is the pin's binormal rule. The stations pair end to nearer end, which is the pin's flag-0 guess (flags 1 and 2 force the pairing, an app option). Not needed: the `BlendEndType` cusps, which no pin caller sets (`DerivSurfDefinition` defaults to `NoCusp`), and the ruled rails' knot dampening (SMLib conditioning; scx's ruled is exact).
+- `brep::p1::create_corner_blend` -> replaced by `scx_make::patch::coons` / `n_sided_tangent` (PT47) over ordered `PatchSide`s (`chain_side`). The pin's walk of an unordered chain grows the match tolerance up to a hundredfold, a tolerance raise that is not ported. Its one non-test pin caller, the offset's gap fill, is replaced in scx-offset.
+
+**Tests.**
+- scx-make `sweep_selected`: `an_edge_skew_to_the_axis_sweeps_a_hyperboloid_patch` (area against the corrected closed form, volume 1000); `an_ellipse_turned_about_a_line_in_its_plane_sweeps_its_revolution` (area by Pappus quadrature, volume kept); `what_is_not_swept_yet_is_named` (a half ellipse about an upright axis beside it is `TurnedEdge`).
+- scx-surface: `a_nurbs_generator_on_its_revolution_is_the_line_at_u_zero` (the generator and its quarter-turn copy).
+- The pin has no test of `edge_sweep_higher`'s B-spline branch (test-gaps line).
+
+sampled: none. solidcore bugs: none.
+
+## brepmake3 port slice 1 as built (12-05): N_CreateSweepScale helpers decided (ledger only)
+
+The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and `N_FillNSidedHole`), whose parents are already mapped (`sweep_scale` ported to `scx_make::sweep::sweep`, `fill_n_sided_hole` to `scx_make::patch::n_sided`), are decided:
+- `upright_z`, `after_start` -> replaced by `scx_make::sweep::law`, the `Orientation::Direction` arm (`frame_at`, then `fi f0^T`). The pin's `MIN_UP_ACROSS` (1e-3) is SolidCraft's least sine, which scx's caller passes as `least_sine`; a tangent within it is `LawFault::AlongDirection`.
+- `Net::make_compatible`, `rescale` -> replaced by `scx_make::patch::n_sided::patch`. scx builds each corner patch as one Hermite net over unit-interval Bezier curves, so there are no knot vectors to merge, and the cross derivatives take the neighbours' end derivatives directly (`tangent_field`, `set_end`).
+- Not needed: `rf`, `mt`, `first_knot`, `last_knot`, `deriv1`, `prev`, `next` (the pin's bounds-checked indexing and cyclic index helpers); `frame_matrix` (array packing); `frame_subsampling` (the polyline sampling of the trajectory for the frame chain: scx places the profile in closed form at its stations); `weight_section` (weighting sections by a rational trajectory before skinning: scx's walls are exact kinds or the procedural path sweep, with no skin of weighted sections).
+- `create_sweep_scale_traced` stays partial (`scx_paths::path_sweep::sweep_point_path`, Sampled PathSkin): its certified frame and skin bounds are still owed.
+
+No code changes, no tests. sampled: none. solidcore bugs: none.
