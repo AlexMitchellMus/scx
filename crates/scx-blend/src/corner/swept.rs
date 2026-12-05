@@ -97,6 +97,15 @@ pub enum SweptRefusal {
         /// The torus's arc across the turn.
         arc: Length,
     },
+    /// A round's edge is shorter than the radius and its far end is another corner of the
+    /// blend: that corner's trim may pass the swept section, so the turn is not swept (the
+    /// pin's Auto mitres the notched loop, `s3267-round-notched-top-loop-auto-turn`).
+    ShortRound {
+        /// The short round's edge.
+        edge: EdgeId,
+        /// The distance between its ends.
+        length: Length,
+    },
 }
 
 impl SweptRefusal {
@@ -159,6 +168,11 @@ impl fmt::Display for SweptRefusal {
                 "a swept turn is built where its torus spans more than the section tolerance \
                  across the turn (here {}: the turn is too near straight)",
                 arc.mm()
+            ),
+            Self::ShortRound { length, .. } => write!(
+                f,
+                "a swept turn is built where each round runs at least its radius to the next                  corner (here {} long)",
+                length.mm()
             ),
         }
     }
@@ -300,7 +314,36 @@ pub(crate) fn classify(
             arc: Length::from_mm(arc),
         });
     }
+    for e in [e1, e2] {
+        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() - tol) {
+            return Err(SweptRefusal::ShortRound {
+                edge: e,
+                length: Length::from_mm(length),
+            });
+        }
+    }
     Ok(())
+}
+
+/// The distance between the ends of round edge `e` from `v`, where it is under `least`
+/// and the far end is a corner of the blend (another asked edge meets it there): that
+/// corner's trim reaches back along the rail by up to the radius, past this turn's section.
+fn short_round(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    v: scx_brep::VertexId,
+    least: f64,
+) -> Option<f64> {
+    let [s, t] = body.edge(e)?.ends();
+    let far = if s == v { t } else { s };
+    let (a, z) = (body.vertex(v)?, body.vertex(far)?);
+    let length = (z.point() - a.point()).length();
+    let corner = z
+        .edges()
+        .any(|o| o.id() != e && size_of(plan, asks, o.id()).is_some());
+    (length < least && corner).then_some(length)
 }
 
 /// The rail ends of face end `x` after its trim, by face.

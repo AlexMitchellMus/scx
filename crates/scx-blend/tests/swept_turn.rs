@@ -288,3 +288,61 @@ fn a_d_boss_base_swept_turns_a_torus_round_into_a_cylinder_round() {
         assert!(rel(v, want) < 1e-9, "{turn:?}: {v}, want {want}");
     }
 }
+
+/// The stress corpus's notched loop (`s3267-round-notched-top-loop-auto-turn`): a 60 x 40
+/// x 25 block, a 4.8 x 4.8 notch 12.5 deep centred on its top's +y edge, the top's outer loop
+/// rounded `r = 2.8`. The notch's side edges are 2.4 long, shorter than the radius, so a
+/// swept turn at the notch's inner upright edges leaves their rounds no room beside the
+/// mitre at the rim. Auto refuses that turn up front (`SweptRefusal::ShortRound`) and takes
+/// the mitre at every corner, the pin's answer and the case's closed form
+/// `59856 - 204.8 r^2 (1 - pi/4) + 8 r^3 (5/6 - pi/4)`. Without that refusal the swept
+/// build fails at the notch (`blend_corner_solve`); no blend is tried twice.
+#[test]
+fn a_turn_beside_a_round_shorter_than_its_radius_is_mitred_by_auto() {
+    let b = op(
+        &bx([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+        &bx([-2.4, 17.6, 12.5], [4.8, 4.8, 13.0]),
+        BooleanOp::Subtract,
+    );
+    let at = [
+        [0.0, -20.0, 25.0],
+        [30.0, 0.0, 25.0],
+        [-30.0, 0.0, 25.0],
+        [-16.2, 20.0, 25.0],
+        [16.2, 20.0, 25.0],
+        [0.0, 17.6, 25.0],
+        [-2.4, 18.8, 25.0],
+        [2.4, 18.8, 25.0],
+    ];
+    let r = 2.8;
+    let blend = |turn| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            turn,
+            ..BlendOptions::default()
+        };
+        blend_with(&b, &round(edges_at(&b, &at), r), &opts, &mut cx)
+    };
+    // swept asked: the block's own corners, convex rounds at convex upright edges, have no
+    // room for a ball
+    let e = blend(TurnChoice::Swept).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::TurnRefused {
+                why: SweptRefusal::NoRoom { concave: false, .. },
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let done = blend(TurnChoice::Auto).unwrap().done.body;
+    sound(&done);
+    assert!(tori(&done).is_empty());
+    assert_eq!(done.faces().count(), 18);
+    let want = 59856.0 - 204.8 * r * r * A + 8.0 * r * r * r * M;
+    assert!(rel(vol(&done), want) < 1e-9, "{}", vol(&done));
+    assert!(rel(want, 59519.84660669563) < 1e-12);
+}

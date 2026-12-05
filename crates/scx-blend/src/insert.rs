@@ -110,7 +110,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy,
-    TurnChoice, TurnKind, classify,
+    TurnKind, classify,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -1661,43 +1661,26 @@ fn blend_seams(
     }
 }
 
-/// [`blend_with`] of `asks` as asked.
+/// [`blend_with`] of `asks` as asked. `Auto`'s turns are chosen up front, at each corner
+/// ([`crate::corner::classify`]): a turn the swept construction cannot finish is refused
+/// there and takes the mitre's routes (row `PT8b`), so no blend is tried twice.
 fn blend_asks(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let mut choice = Choice::default();
-    match blend_turned(body, asks, opts, cx, &mut choice) {
-        // Auto (row PT8b): a turn the swept construction does not finish is mitred, as the
-        // pin's Auto gives the mitred body there (its notched-loop case, a swept turn whose
-        // short neighbour round's rail is trimmed past its section); a defect only, so a
-        // refusal by name stands, and the mitre's own failure is the answer. Only where a
-        // turn was swept (row PF505): with none, the mitre's routes are the same, and so is
-        // its answer
-        Err(e)
-            if opts.turn == TurnChoice::Auto && e.kind() == ErrorKind::Defect && choice.swept =>
-        {
-            let mitre = BlendOptions {
-                turn: TurnChoice::Mitre,
-                ..opts.clone()
-            };
-            blend_turned(body, asks, &mitre, cx, &mut Choice::default())
-        }
-        done => done,
-    }
+    blend_turned(body, asks, opts, cx)
 }
 
-/// [`blend_with`] with the turns as `opts` asks, no Auto fallback.
+/// [`blend_with`] with the turns as `opts` asks.
 fn blend_turned(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
-    match blend_once(body, asks, opts, cx, choice) {
+    match blend_once(body, asks, opts, cx) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
@@ -2331,7 +2314,6 @@ fn others_then_trimmed(
     off: usize,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    choice: &mut Choice,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
     let Some(round) = plan.chains().get(off) else {
@@ -2363,7 +2345,7 @@ fn others_then_trimmed(
             });
         }
     }
-    let first = match blend_once(body, &others, opts, cx, choice) {
+    let first = match blend_once(body, &others, opts, cx) {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::Unsupported => return Ok(None),
         Err(e) => return Err(e),
@@ -2514,22 +2496,6 @@ fn across_seams(
     }
 }
 
-/// What a blend's attempt noted for the attempts after it: whether a turn was routed swept
-/// ([`TurnKind::Swept`]), which [`TurnChoice::Auto`] mitres again where its blend fails.
-#[derive(Debug, Clone, Default)]
-struct Choice {
-    swept: bool,
-}
-
-impl Choice {
-    /// Notes whether `routes` sweep a turn.
-    fn note_routes(&mut self, routes: &[(VertexId, CornerRoute)]) {
-        self.swept |= routes
-            .iter()
-            .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)));
-    }
-}
-
 /// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
 /// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
 /// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
@@ -2576,10 +2542,9 @@ fn blend_once(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    choice: &mut Choice,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
-    let done = blend_metered(body, asks, opts, cx, choice, &mut budget);
+    let done = blend_metered(body, asks, opts, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     done
 }
@@ -2590,7 +2555,6 @@ fn blend_metered(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    choice: &mut Choice,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
@@ -2601,7 +2565,6 @@ fn blend_metered(
         crate::plan::plan(body, asks, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
     let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
     let routes = route(body, &plan, asks, opts);
-    choice.note_routes(&routes);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
@@ -2645,7 +2608,7 @@ fn blend_metered(
             Rolled::Refused(why) => refused = why,
         }
     }
-    match passes(body, &plan, &routes, asks, opts, cx, choice, budget) {
+    match passes(body, &plan, &routes, asks, opts, cx, budget) {
         // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
         // leaves it: blended on the body with the two faces one (the second pass, and the same
         // chain asked as its own later feature)
@@ -2672,7 +2635,7 @@ fn on_edited(
     cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx, &mut Choice::default())?;
+    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx)?;
     let changes = first.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, budget.used() + done.report.work);
     Ok(Blended {
@@ -2692,7 +2655,6 @@ fn passes(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-    choice: &mut Choice,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
@@ -2708,7 +2670,6 @@ fn passes(
                 let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
                     .map_err(InsertError::Plan)?;
                 let routes = route(body, &plan, asks, opts);
-                choice.note_routes(&routes);
                 if routes
                     .iter()
                     .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
@@ -2734,9 +2695,7 @@ fn passes(
                 // row BL63d: the same round with other chains apart from it: they are blended
                 // first, then the round is trimmed on that body
                 if let Some(off) = off_among(body, plan, &e) {
-                    return match others_then_trimmed(
-                        body, plan, asks, off, opts, cx, choice, budget,
-                    )? {
+                    return match others_then_trimmed(body, plan, asks, off, opts, cx, budget)? {
                         Some(b) => Ok(b),
                         None => Err(e),
                     };
@@ -2827,7 +2786,6 @@ fn passes(
                 .map_err(InsertError::Plan)?;
         }
         let r = route(&at, &p, &part, opts);
-        choice.note_routes(&r);
         if let Some((vertex, _)) = r
             .iter()
             .find(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))

@@ -30856,3 +30856,20 @@ The pin's turned fit is 6e-5 short (docs/12 `blend-separate-ends-turned-fit-shor
 No tests removed. Cost: no library code changed.
 
 **Sampled.** None. **Solidcore bugs.** `blend-separate-ends-turned-fit-short` (new).
+
+## blend-corners3 port slice 3 as built (12-05): Auto chooses the swept turn up front
+
+**Before.** `TurnChoice::Auto` chose at each corner with `swept::classify`. It also kept a whole-blend retry (PT8b step 5): if a blend with a swept turn failed with a defect, the whole blend was run again as Mitre. Only one corpus row needed the retry, `s3267-round-notched-top-loop-auto-turn#2`. With the retry off, it lands worse (`blend_corner_solve`); every scx-blend test and every blend_replay row is unchanged.
+
+**Built.**
+- New refusal `SweptRefusal::ShortRound { edge, length }`, the last check in `swept::classify`. It fires when a turn round's edge, measured end to end, is shorter than the radius, and its far end is another corner of the blend (another asked edge meets it there). That corner's trim reaches back along the rail by up to the radius, so it may pass this turn's section. Under Auto the corner takes the mitre's routes.
+- The whole-blend retry and its `Choice` record are removed from `insert.rs`. Auto now decides only at the corner, and no blend is run twice.
+- The pin's own mechanism for the notched loop was not found (PT8b's Open). This is a geometric rule that reaches the pin's outcome.
+
+**Tests.** `swept_turn` `a_turn_beside_a_round_shorter_than_its_radius_is_mitred_by_auto` uses the s3267 body: Auto builds with no tori and 18 faces, at the closed form 59519.84660669563 to 1e-9. Swept asked is refused at the block's own convex corners (NoRoom). In the corpus, s3267#2 still builds to truth.
+
+**Mapping.** `classify_swept` -> `swept::classify`, which adds `ShortRound`. The pin has no such line; its Auto gives the mitred body there.
+
+No tests removed. Cost: on s3267#2 the swept attempt and the retry are gone (see the case-cost line in the hand-back).
+
+**Sampled.** None. **Solidcore bugs.** None.
