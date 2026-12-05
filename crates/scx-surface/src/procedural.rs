@@ -82,6 +82,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
+use crate::Pole;
 use crate::approximate::{ApproximateError, Ended};
 use crate::blend::NetError;
 use crate::edit::{UvMap, similar};
@@ -855,6 +856,26 @@ impl Revolution {
     #[must_use]
     pub fn generator(&self) -> Generator {
         self.profile.generator()
+    }
+
+    /// The poles: each end of the generator's range whose point lies on the axis, within
+    /// `1e-9 (1 + |d|)` of it for its distance `|d|` from the axis's origin (solidcore's
+    /// `axis` of a placed revolution); the pole is that point's foot on the axis, where the
+    /// line of `u` at that `v` collapses. Lowest `v` first.
+    #[must_use]
+    pub fn poles(&self) -> Vec<Pole> {
+        let range = self.profile.range;
+        [range.min(), range.max()]
+            .into_iter()
+            .filter_map(|v| {
+                let d = self.profile.point(v, v) - self.origin;
+                let h = d.dot(self.axis.as_vec());
+                (self.radial(d).length() <= 1e-9 * (1.0 + d.length())).then_some(Pole {
+                    v,
+                    point: self.origin + self.axis.as_vec() * h,
+                })
+            })
+            .collect()
     }
 
     /// The part of `w` square to the axis.

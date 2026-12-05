@@ -22,7 +22,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
-use scx_curve::{ChartKind, Circle, Curve, Curve2, Line, OnChart};
+use scx_curve::arcs::Arcs;
+use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -32,9 +33,11 @@ use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
-use scx_surface::{PcurveError, Pole, Sphere, Surface, pcurve_of};
+use scx_surface::{
+    Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
+};
 use std::sync::Arc;
 
 use super::{Assembler, EdgeIn, Result, reversed};
@@ -69,15 +72,121 @@ fn with(p: Point2, k: usize, c: f64) -> Point2 {
     }
 }
 
-/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one, and each end in
-/// `v` of a NURBS surface closed round `u` that is one point).
+/// The turn of a procedural revolution's `u` (`scx_surface`'s `TURN`: one period of `u` is a
+/// whole turn, in quarter arcs).
+const TURN: Arcs = Arcs::turn(1.0);
+
+/// A direction this close to square (as the cosine of the angle) or two lengths this close
+/// (relative) are taken as exactly so: rounding of the numbers, not a shape (as the reader's
+/// `swept::FLAT`).
+const FLAT: f64 = 16.0 * f64::EPSILON;
+
+/// The surface's poles (a sphere's two, a cone's apex, a horn torus's one, each end in `v` of
+/// a NURBS surface closed round `u` that is one point, and each end of a revolution's
+/// generator on its axis).
 fn poles(surface: &Surface) -> Vec<Pole> {
     match surface {
         Surface::Sphere(s) => s.poles().to_vec(),
         Surface::Cone(c) => vec![c.pole()],
         Surface::Torus(t) => t.pole().into_iter().collect(),
         Surface::Nurbs(n) => nurbs_poles(surface, n),
+        Surface::Procedural(_) => revolution(surface).map_or_else(Vec::new, Revolution::poles),
         _ => Vec::new(),
+    }
+}
+
+/// The procedural revolution `surface` is (the pin's placed revolution, `Kind::Revolved`).
+fn revolution(surface: &Surface) -> Option<&Revolution> {
+    match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some(r),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `(cos, sin)` of the turn at `u`: exact on a quarter line (`4 u` whole), where a
+/// revolution's seams lie, so a meridian there is its generator turned without rounding.
+fn turn_at(u: f64) -> (f64, f64) {
+    let q = 4.0 * u;
+    if q == q.round() && q.is_finite() {
+        match (q as i64).rem_euclid(4) {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            2 => (-1.0, 0.0),
+            _ => (0.0, -1.0),
+        }
+    } else {
+        TURN.trig::<0>(u, Approach::Above).value
+    }
+}
+
+/// The meridian of revolution `r` at `u` from `v0` to `v1` (the pin's `meridian` and
+/// `turned`): its generator turned about the axis by the turn at `u` ([`turn_at`]),
+/// on the generator's own parameter (a conic's angle, the turn parameter's angle), run the
+/// other way ([`Curve::reversed`]) where `v1` is below `v0`. A NURBS generator's control
+/// points are turned (its weights kept), a line's point and direction, a conic's centre and
+/// semi-diameters (square ones only: a circle or an ellipse in its own axes).
+fn meridian(r: &Revolution, u: f64, v0: f64, v1: f64) -> Option<(Curve, Extent1d)> {
+    let (c, s) = turn_at(u);
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    let turn = |w: Vec3| {
+        let rw = w - z * w.dot(z);
+        w + rw * (c - 1.0) + z.cross(rw) * s
+    };
+    let at = |p: Point3| o + turn(p - o);
+    let (curve, t0, t1) = match r.generator() {
+        Generator::Nurbs(n) => {
+            let pts = n
+                .points()
+                .iter()
+                .map(|q| {
+                    let p = at(Point3::new(q[0], q[1], q[2]));
+                    [p.x, p.y, p.z]
+                })
+                .collect();
+            let m = NurbsCurve::new(
+                n.knot_vector().clone(),
+                pts,
+                n.weights().map(<[f64]>::to_vec),
+            )
+            .ok()?;
+            (Curve::Nurbs(Arc::new(m)), v0, v1)
+        }
+        Generator::Line { origin, direction } => (
+            Curve::Line(Line::new(at(origin), turn(direction)).ok()?),
+            v0,
+            v1,
+        ),
+        Generator::Conic { origin, a, b } => {
+            let (a, b) = (turn(a), turn(b));
+            let (la, lb) = (a.length(), b.length());
+            if a.dot(b).abs() > FLAT * la * lb {
+                return None;
+            }
+            let frame = Frame::new(at(origin), a.cross(b), a)?;
+            let k = if (la - lb).abs() <= FLAT * la.max(lb) {
+                Curve::Circle(Circle::new(frame, Length::from_mm(la), Sense::Forward).ok()?)
+            } else {
+                Curve::Ellipse(
+                    Ellipse::new(
+                        frame,
+                        Length::from_mm(la),
+                        Length::from_mm(lb),
+                        Sense::Forward,
+                    )
+                    .ok()?,
+                )
+            };
+            (k, TURN.angle(v0), TURN.angle(v1))
+        }
+        _ => return None,
+    };
+    if t0 < t1 {
+        Some((curve, Extent1d::new(t0, t1)?))
+    } else {
+        Some((curve.reversed(), Extent1d::new(-t0, -t1)?))
     }
 }
 
@@ -170,6 +279,12 @@ struct Seam {
 fn seam_curve(surface: &Surface, p0: Point2, p1: Point2) -> Option<(Curve, Extent1d)> {
     if let Surface::Nurbs(n) = surface {
         return nurbs_seam(n, p0, p1);
+    }
+    if let Some(r) = revolution(surface) {
+        // Along `v` only: a revolution's seams are its meridians.
+        return (p0.x == p1.x && p0.y != p1.y)
+            .then(|| meridian(r, p0.x, p0.y, p1.y))
+            .flatten();
     }
     let (a, z) = (surface.point(p0), surface.point(p1));
     if let Surface::Cylinder(_) | Surface::Cone(_) = surface {
@@ -1571,7 +1686,8 @@ impl Assembler<'_> {
             surface,
             Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
         ) && !matches!(surface, Surface::Torus(t) if t.pole().is_some()
-        ) {
+        ) && revolution(surface).is_none()
+        {
             return Ok(None);
         }
         let Some(la) = lifted.get(a) else {
@@ -1608,6 +1724,40 @@ impl Assembler<'_> {
             return self.once_start(
                 surface, la, a, pole, side, frame, blocked, pers, points, work,
             );
+        }
+        if revolution(surface).is_some() {
+            // A revolution's seam lies on the quarter line at its generator (the pin's
+            // `pole_seam` from `seam_start` at 0): a vertex of the loop there, else the loop
+            // split where it crosses it.
+            let Some(pu) = pers[0] else { return Ok(None) };
+            let Some((u, t, pa)) = self.on_line(surface, la, 0, 0.0, pu, pers, work) else {
+                return Ok(None);
+            };
+            let (edge, start) = (u.edge, u.start);
+            let span = (pole.v - pa.y) * side;
+            if span <= 0.0 || Self::blocked(lifted, 0, pa.x, pa.y, side, span, pers) {
+                return Ok(None);
+            }
+            let Some((curve, interval)) = seam_curve(surface, pa, with(pa, 1, pole.v)) else {
+                return Ok(None);
+            };
+            let va = match t {
+                None => start,
+                Some(t) => match self.vertex_at(edge, t)? {
+                    Some(v) => v,
+                    None => return Ok(None),
+                },
+            };
+            let vb = self.pole_vertex(pole.point, points)?;
+            return Ok(Some(Seam {
+                a: Some(a),
+                va,
+                b: None,
+                vb,
+                curve,
+                interval,
+                owed: None,
+            }));
         }
         for u in &la.uses {
             let Some(pa) = u.first() else { continue };
@@ -2006,6 +2156,31 @@ impl Assembler<'_> {
             )? {
                 return Ok(Some(seam));
             }
+        }
+        // On a revolution, the pin's `band_seam` `Kind::Revolved`: the meridian on the first
+        // quarter line no other loop reaches, both loops starting there (split where they have
+        // no vertex on it); a quarter line's meridian is the generator turned exactly.
+        if revolution(surface).is_some() {
+            if k != 0 {
+                return Ok(None);
+            }
+            for q in 0..4u8 {
+                if let Some(seam) = self.band_at_line(
+                    surface,
+                    lifted,
+                    [a, b],
+                    0,
+                    0.25 * f64::from(q) * pk,
+                    side,
+                    pers,
+                    work,
+                    [None; 2],
+                    None,
+                )? {
+                    return Ok(Some(seam));
+                }
+            }
+            return Ok(None);
         }
         // First a vertex of the second loop on the iso line through a vertex of the first: within
         // the zone of it, or within the vertex's own distance from the surface of its foot (the
