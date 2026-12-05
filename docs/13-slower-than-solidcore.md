@@ -1086,6 +1086,18 @@ the rational periodic net (`Bernstein2::mul_within`, `nurbs_invert`, rational te
 nothing of its own. The same body waited before, so no built case got slower. A spline-profile prism costs 15.8M
 against the pin's 40.5M. Post-parity: PF1142.
 
+### Sliver pieces traced to node squares (ssi5 slice 1, 2026-12-05)
+
+Found on 2026-12-05 (ssi5 port slice 1, PF1148), **measured, for a ruling.** The order-independent field-side choice
+makes the r1.5 the net side of the 012-loft-ribs pad pairs in both operand orders. Its extent passes a net knot by
+0.0028, so a sliver piece lies between the crossing node (on the knot) and the rim. Its squares keep the piece's 1200:1
+shape through the quadtree, so taking the node to node squares (diagonal within half the tolerance) needs 1024 node
+squares and 1971 graph squares in that piece. booleans 012-loft-ribs-joined-to-a-rounded-pad: 1.78G on main, 3.86G
+on the branch (on a test-profile build of the branch 5.16G, and 2.74G with main's operand order); 4092-loft-ribs-rounded-pad-union-panics 1.86G to
+3.94G. Both are built on main and on the branch. Fix: split only a square's long side in `zeros` when its sides
+differ by more than twice in space (a quadtree over anisotropic pieces). Not tried: it changes the core's square
+keys and every trace's squares.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
@@ -1269,3 +1281,7 @@ Follow-up: a PF row (asked of the coordinator).
   pinch, or the slit alone closed by `torus_slit`, the search does not settle within the tests' budget (both tests
   stay ignored).
 - Tried: nothing in the seam pass; the cost is in `scx_surface::gap`, outside this area.
+- **Fixed (PF1152, STEP assembly port slice 10, 12-05).** The torus's distance is also taken through the
+  curve's coordinates in a plane through the axis, smooth where a meridian meets it (research 88, "STEP assembly
+  port slice 10 as built"). On one host: meridian and parallel 1621G -> 1.27G, void in a cube 407G -> 0.20G, the
+  spike 646G -> 0.39G; all now below the pin. The two ignored tests build.

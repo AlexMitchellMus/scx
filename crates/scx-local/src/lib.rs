@@ -61,8 +61,8 @@ mod wedge;
 
 pub use crossing::{Resolved, resolve_crossing_loops};
 pub use cvs::{
-    FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, TiedEdge, face_net, move_face_cvs,
-    move_face_net, tied_points,
+    FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,
+    TiedEdge, face_net, move_face_cvs, move_face_net, rebuild_face, tied_points,
 };
 pub use defeature::{Feature, Separated, defeature, separate};
 pub use delete::{

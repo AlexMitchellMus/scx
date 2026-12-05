@@ -116,6 +116,10 @@ pub(crate) struct CurvedEnd {
     /// The edge's room (module docs): its certified length less the far end's claim and the
     /// fit margin.
     pub room: f64,
+    /// How far along the edge from its far end the far corner's rounds' rails cut the round,
+    /// part of the far end's claim on `room` (zero where the claim is an asked setback, or
+    /// none): `room` is then the round's rail reach (the pin's `gather_ends`, #13647).
+    pub cut: f64,
     /// The edge curve's parameters at the vertex and at the setback.
     pub run: [f64; 2],
     /// The edge's point at the setback.
@@ -357,11 +361,50 @@ struct Ring {
 /// The corner beside curved faces, about its vertex: `None` where every face at it is a
 /// plane, or the corner is not in this module's terms (module docs).
 fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
+    let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
+        return None;
+    };
+    if !corner.others().is_empty() {
+        return None;
+    }
+    ring_of(body, plan, asks, corner, bend)
+}
+
+/// A far corner beside curved faces whose rounds' rails cut a round ending there ([`claim`];
+/// the pin's rail reach, `gather_ends`, #13647): its blended edges as rounds and its other
+/// edges as rounds of radius zero, whose rails are the edges themselves, as [`clearing`]
+/// takes a sharp edge between planes. `None` as [`ring`], or where the rounds there are not
+/// of one convexity.
+fn far_ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Ring> {
+    let bend = match corner.kind() {
+        CornerKind::Meet { bend: Some(bend) } => bend,
+        CornerKind::Turn => {
+            let mut bends = corner.blended().iter().map(|&e| super::bend_of(plan, e));
+            let first = bends.next()??;
+            if !bends.all(|b| b == Some(first)) {
+                return None;
+            }
+            first
+        }
+        _ => return None,
+    };
+    ring_of(body, plan, asks, corner, bend)
+}
+
+/// [`ring`] and [`far_ring`]: the corner's blended edges as rounds of their asks' radii, its
+/// other edges (none at a [`ring`]) as rounds of radius zero.
+fn ring_of(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    bend: Bend,
+) -> Option<Ring> {
     let v = corner.vertex();
     let at = body.vertex(v).map(scx_brep::Vertex::point)?;
     let mut ids: Vec<FaceId> = Vec::new();
     let mut fins: Vec<(EdgeId, [FaceId; 2])> = Vec::new();
-    for &e in corner.blended() {
+    for &e in corner.blended().iter().chain(corner.others()) {
         let edge = body.edge(e)?;
         let f: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         let &[f0, f1] = f.as_slice() else {
@@ -377,11 +420,8 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
     let surface = |f: FaceId| body.face(f).map(|x| plan.surface_of(f, x.surface()));
     ids.iter()
         .find(|&&f| !surface(f).is_some_and(|s| matches!(s, Surface::Plane(_))))?;
-    let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
-        return None;
-    };
     let n = fins.len();
-    if n < 3 || !corner.others().is_empty() || ids.len() != n {
+    if n < 3 || ids.len() != n {
         return None;
     }
     let mut sides = Vec::with_capacity(n);
@@ -402,9 +442,14 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
     }
     let mut rounds = Vec::with_capacity(n);
     for (e, [f0, f1]) in fins {
-        let ask = ask_of(plan, asks, e)?;
-        let (Section::Circle, Size::Radius(r)) = (ask.section, &ask.size) else {
-            return None;
+        let radius = if corner.others().contains(&e) {
+            0.0
+        } else {
+            let ask = ask_of(plan, asks, e)?;
+            let (Section::Circle, Size::Radius(r)) = (ask.section, &ask.size) else {
+                return None;
+            };
+            r.mm()
         };
         let edge = body.edge(e)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -418,7 +463,7 @@ fn ring(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<
         rounds.push(Round {
             edge: e,
             faces: [index(f0)?, index(f1)?],
-            radius: r.mm(),
+            radius,
             curve: curve.clone(),
             interval: *interval,
             forward: a == v,
@@ -643,8 +688,8 @@ impl Ring {
 }
 
 /// The far end's claim on round `e`'s edge from the vertex `v` (module docs): the setback
-/// asked at the far vertex, else the far corner's least along the edge (zero where it has
-/// none).
+/// asked at the far vertex, else the far corner's least along the edge, where its rounds'
+/// rails cut `e`'s round (zero where it has none).
 fn claim(
     body: &Brep,
     plan: &Plan,
@@ -652,23 +697,57 @@ fn claim(
     opts: &BlendOptions,
     e: EdgeId,
     far: VertexId,
-) -> f64 {
+) -> Claim {
     if let Some(d) = opts.asked(e, far) {
-        return d.mm();
+        return Claim::Asked(d.mm());
     }
     let Some(c) = plan.corners().iter().find(|c| c.vertex() == far) else {
-        return 0.0;
+        return Claim::Cut(0.0);
     };
     let tol = body.resolution().approx().mm();
-    match ring(body, plan, asks, c) {
-        Some(r) => r
-            .least(tol)
-            .and_then(|l| {
-                let k = r.rounds.iter().position(|x| x.edge == e)?;
-                l.get(k).copied()
-            })
-            .unwrap_or(0.0),
-        None => clearing(body, plan, asks, c.blended(), e, far).map_or(0.0, |c| c.least),
+    let least_of = |r: Ring| {
+        r.least(tol).and_then(|l| {
+            let k = r.rounds.iter().position(|x| x.edge == e)?;
+            l.get(k).copied()
+        })
+    };
+    let cut = match ring(body, plan, asks, c) {
+        Some(r) => least_of(r).unwrap_or(0.0),
+        None => match clearing(body, plan, asks, c.blended(), e, far) {
+            Ok(c) => c.least,
+            // a far corner beside a curved face with an edge left sharp (a mitre's): where
+            // its rounds' rails cut this round, as the pin's rail reach (#13647)
+            Err(_) => far_ring(body, plan, asks, c)
+                .and_then(least_of)
+                .unwrap_or(0.0),
+        },
+    };
+    Claim::Cut(cut)
+}
+
+/// The far end's claim on a round's edge ([`claim`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Claim {
+    /// The setback asked at the far vertex.
+    Asked(f64),
+    /// How far along the edge from the far vertex the far corner's rounds' rails cut the
+    /// round (zero where they do not).
+    Cut(f64),
+}
+
+impl Claim {
+    const fn mm(self) -> f64 {
+        match self {
+            Self::Asked(d) | Self::Cut(d) => d,
+        }
+    }
+
+    /// The far cut, zero for an asked setback.
+    const fn cut(self) -> f64 {
+        match self {
+            Self::Asked(_) => 0.0,
+            Self::Cut(d) => d,
+        }
     }
 }
 
@@ -710,9 +789,8 @@ pub(crate) fn curved_setbacks(
             return Ok(None);
         };
         let length = length.lower;
-        let room = length
-            - claim(body, plan, asks, opts, e, far)
-            - ROOM_MARGIN * crate::chain::accuracy(body, edge);
+        let claim = claim(body, plan, asks, opts, e, far);
+        let room = length - claim.mm() - ROOM_MARGIN * crate::chain::accuracy(body, edge);
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
             Some(d) if !(d.mm() >= least * (1.0 - 1e-12)) => {
@@ -762,6 +840,7 @@ pub(crate) fn curved_setbacks(
             along,
             rails,
             room,
+            cut: claim.cut(),
             run: [round.start(), t],
             point,
         });

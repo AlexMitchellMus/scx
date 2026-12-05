@@ -205,7 +205,7 @@ pub(super) fn trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
-    if field_side([a, b], [ae, be]).is_some() {
+    if field_side([a, b], [ae, be], 0.0).is_some() {
         return Ok(None);
     }
     let order = if key(b, be) < key(a, ae) {

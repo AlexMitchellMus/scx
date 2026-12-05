@@ -422,7 +422,9 @@ const fn is_high(side: Boundary) -> bool {
 }
 
 /// `n` continued past side `side` of its face box `dom` by `distance` as `how` says, a
-/// mirror or a ruled span ([`super::extend_by_distance`] for `how` other than Natural).
+/// mirror or a ruled span ([`super::extend_by_distance`] for `how` other than Natural), the
+/// length across measured at the middle of `measured`'s side (`dom` but for a piece of the
+/// surface, [`super::extend_by_distance_at`]).
 ///
 /// # Errors
 ///
@@ -431,6 +433,7 @@ const fn is_high(side: Boundary) -> bool {
 pub(super) fn by_distance(
     n: &NurbsSurface<3>,
     dom: Extent2d,
+    measured: Extent2d,
     side: Boundary,
     distance: f64,
     how: ContinueAs,
@@ -472,7 +475,7 @@ pub(super) fn by_distance(
         let Some(x) = &m.0 else {
             return Ok(None);
         };
-        match x.surface.length_across_side(&dom, side, REL) {
+        match x.surface.length_across_side(&measured, side, REL) {
             Ok(b) => Ok(Some(b)),
             // past the measure's leaf budget: no measurement, as a leaf not converged
             Err(AcrossError::Leaves) => Ok(None),

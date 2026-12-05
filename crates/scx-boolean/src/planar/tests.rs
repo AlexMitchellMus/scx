@@ -57,9 +57,10 @@ fn sheet_of(faces: Vec<(Vec<Segment>, Vec<Vec<Segment>>)>, frame: &Frame, doc: &
         .map(|(o, h)| Built {
             region: Region::new(o, h, res(doc)).unwrap(),
             faces: Pair::default(),
+            basis: None,
         })
         .collect();
-    sheet(&built, &Pair::default(), frame, *doc).unwrap().0
+    sheet(&built, &Pair::default(), &[], frame, *doc).unwrap().0
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64, doc: &Document) -> Brep {

@@ -22,12 +22,12 @@ use scx_surface::Surface;
 /// is not on a plane, or an edge is other than a line, a circle or an ellipse arc
 /// ([`use_segment`]).
 pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
-    one_segment_a_use(plane_use_pieces(face)?)
+    one_segment_a_use(plane_use_pieces(face, None)?)
 }
 
 /// [`plane_loops`] of a face of a draft: `None` also where a use's end is not in it.
 pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Segment>>> {
-    one_segment_a_use(pieces_with(face, |u| {
+    one_segment_a_use(pieces_with(face, None, |u| {
         let (a, b) = (u.start()?, u.end()?);
         Some((u.edge()?.shape()?, [a.point(), b.point()], a.id() == b.id()))
     })?)
@@ -48,9 +48,9 @@ fn one_segment_a_use(pieces: Vec<Vec<Vec<Segment>>>) -> Option<Vec<Vec<Segment>>
 /// Face `face`'s loops as plane segments, outer first, for a region check only: as
 /// [`plane_loops`], but a polynomial NURBS edge of degree at most 3 is read as its Bezier
 /// spans, several segments for the one use.
-pub(crate) fn plane_region_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
+pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
     Some(
-        plane_use_pieces(face)?
+        plane_use_pieces(face, Some(tol))?
             .into_iter()
             .map(|lp| lp.into_iter().flatten().collect())
             .collect(),
@@ -59,9 +59,11 @@ pub(crate) fn plane_region_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 
 /// Each use of each loop of plane face `face` as its plane segments: one for a line, a circle
 /// or an ellipse arc ([`use_segment`]), a polynomial NURBS edge's Bezier spans over the edge's
-/// interval. `None` when the face is not on a plane or an edge is of another kind.
-fn plane_use_pieces(face: Face<'_>) -> Option<Vec<Vec<Vec<Segment>>>> {
-    pieces_with(face, |u| {
+/// interval; with `arcs`, a rational quadratic NURBS edge proved within `arcs` of a circle's
+/// arc ([`Curve::as_arc`]) as that arc. `None` when the face is not on a plane or an edge is
+/// of another kind.
+fn plane_use_pieces(face: Face<'_>, arcs: Option<f64>) -> Option<Vec<Vec<Vec<Segment>>>> {
+    pieces_with(face, arcs, |u| {
         let (a, b) = (u.start(), u.end());
         Some((u.edge().shape(), [a.point(), b.point()], a.id() == b.id()))
     })
@@ -71,6 +73,7 @@ fn plane_use_pieces(face: Face<'_>) -> Option<Vec<Vec<Vec<Segment>>>> {
 /// closed read by `ends`.
 fn pieces_with<'a, S: Stage>(
     face: Face<'a, S>,
+    arcs: Option<f64>,
     ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool)>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
     let Surface::Plane(pl) = face.surface() else {
@@ -86,7 +89,14 @@ fn pieces_with<'a, S: Stage>(
                 return None;
             };
             let piece = if let Curve::Nurbs(n) = curve {
-                nurbs_spans(n, *interval, u.sense(), fr)?
+                match arcs {
+                    Some(tol) if n.is_rational() => {
+                        let (circle, _) = curve.as_arc(*interval, tol)?;
+                        let arc = Curve::Circle(circle);
+                        vec![use_segment(&arc, u.sense(), points, closed, fr)?]
+                    }
+                    _ => nurbs_spans(n, *interval, u.sense(), fr)?,
+                }
             } else {
                 vec![use_segment(curve, u.sense(), points, closed, fr)?]
             };

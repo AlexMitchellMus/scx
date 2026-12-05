@@ -5,7 +5,10 @@
 //! read from the pin; its `body_by_a_plane`, `body_missed_by_the_tool`,
 //! `a_sheet_is_not_split_into_two_bodies`, `body_by_a_tool_ending_inside_is_refused`,
 //! `the_body_stays_as_it_was`, `body_by_an_l_sheet` and `by_a_sheet_refuses` are ported,
-//! and corpus 4654's body split by its own face extended.
+//! and corpus 4654's body split by its own face extended. Quadric tools (the pin's
+//! `by_closed_tool`, #14214): its `a_sheet_is_not_split_by_a_whole_sphere` and the kernel's
+//! `a_cylinder_through_a_sphere_splits_by_its_face_into_core_and_ends` (on the axis and across
+//! it) are ported, each side against its closed form.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -31,7 +34,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Sphere, Surface, SurfaceKind};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceKind, Torus};
 use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
@@ -372,19 +375,19 @@ fn refusals() {
         cut(&sheet, &Tool::Surface(&x)).unwrap_err(),
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid))
     );
-    // A curved surface waits.
-    let round = Surface::Sphere(
-        Sphere::new(
-            frame([0.0; 3], [0.0, 0.0, 1.0]),
+    // A horn torus waits (a sphere, once refused here, is split below).
+    let horn = Surface::Torus(
+        Torus::horn(
+            frame([5.0; 3], [0.0, 0.0, 1.0]),
             Length::from_mm(4.0),
             Sense::Forward,
         )
         .unwrap(),
     );
     assert_eq!(
-        cut(&body, &Tool::Surface(&round)).unwrap_err(),
+        cut(&body, &Tool::Surface(&horn)).unwrap_err(),
         BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
-            SurfaceKind::Sphere
+            SurfaceKind::Torus
         )))
     );
     // A solid is no sheet; a face the sheet lacks.
@@ -587,4 +590,157 @@ fn a_sheet_that_ends_inside_or_misses_does_not_divide() {
         [0.0, 0.0, 1.0],
         1.0,
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Quadric tools: the solid the surface bounds, its cells behind or in front.
+
+fn sphere_at(o: [f64; 3], r: f64, sense: Sense) -> Surface {
+    Surface::Sphere(Sphere::new(frame(o, [0.0, 0.0, 1.0]), Length::from_mm(r), sense).unwrap())
+}
+
+fn cylinder_along(o: [f64; 3], z: [f64; 3], r: f64, sense: Sense) -> Surface {
+    Surface::Cylinder(Cylinder::new(frame(o, z), Length::from_mm(r), sense).unwrap())
+}
+
+/// The part of a rod of radius `r` inside a ball of radius `big` on its axis:
+/// `4 pi / 3 (big^3 - (big^2 - r^2)^(3/2))`.
+fn core_in_ball(r: f64, big: f64) -> f64 {
+    let rest = big * big - r * r;
+    4.0 * PI / 3.0 * (big * big * big - rest * rest.sqrt())
+}
+
+#[test]
+fn a_rod_through_a_sphere_splits_into_core_and_ends() {
+    // The kernel's `a_cylinder_through_a_sphere_splits_by_its_face_into_core_and_ends`
+    // (#14214): a rod r 5 along z, z in [-30, 30], through a ball r 15 on its axis; and the
+    // same rod across the ball's axis, its poles outside the rod.
+    let doc = Document::default();
+    let core = core_in_ball(5.0, 15.0);
+    let rod_volume = PI * 25.0 * 60.0;
+    for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+        let o = [-30.0 * axis[0], -30.0 * axis[1], -30.0 * axis[2]];
+        let rod = cylinder(
+            &frame(o, axis),
+            Length::from_mm(5.0),
+            Length::from_mm(60.0),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let ball = sphere_at([0.0; 3], 15.0, Sense::Forward);
+        let s = cut(&rod, &Tool::Surface(&ball)).unwrap();
+        sound(&rod, &s);
+        // The normal points out of the ball: the core is behind, the two ends in front.
+        assert_eq!((s.back.len(), s.front.len()), (1, 2), "axis {axis:?}");
+        close(side_volume(&s.done.body, &s.back), core);
+        close(side_volume(&s.done.body, &s.front), rod_volume - core);
+        // The sphere turned inside out: the sides swap.
+        let inward = sphere_at([0.0; 3], 15.0, Sense::Reversed);
+        let t = cut(&rod, &Tool::Surface(&inward)).unwrap();
+        sound(&rod, &t);
+        close(side_volume(&t.done.body, &t.front), core);
+    }
+}
+
+#[test]
+fn a_sheet_is_not_split_by_a_whole_sphere() {
+    // The pin's test of the same name (#14214): the body is checked first.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let s = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let sheet = run(|cx| section(&body, &s, cx)).unwrap().body;
+    let ball = sphere_at([5.0, 5.0, 5.0], 3.0, Sense::Forward);
+    assert_eq!(
+        cut(&sheet, &Tool::Surface(&ball)).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid))
+    );
+}
+
+#[test]
+fn a_closed_tool_wholly_inside_or_outside_the_body() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    // A ball inside the box: a void of the front, the ball the back.
+    let ball = sphere_at([5.0; 3], 3.0, Sense::Forward);
+    let s = cut(&body, &Tool::Surface(&ball)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 36.0 * PI);
+    close(side_volume(&s.done.body, &s.front), 1000.0 - 36.0 * PI);
+    // A ball holding the box, or clear of it: the body whole on one side.
+    let around = sphere_at([5.0; 3], 20.0, Sense::Forward);
+    let s = cut(&body, &Tool::Surface(&around)).unwrap();
+    sound(&body, &s);
+    assert_eq!((s.front.len(), s.back.len()), (0, 1));
+    let clear = sphere_at([40.0; 3], 3.0, Sense::Forward);
+    let s = cut(&body, &Tool::Surface(&clear)).unwrap();
+    sound(&body, &s);
+    assert_eq!((s.front.len(), s.back.len()), (1, 0));
+}
+
+#[test]
+fn a_box_by_a_cylinder_and_a_cone() {
+    let doc = Document::default();
+    let body = cuboid([0.0, 0.0, -2.0], [10.0, 10.0, 10.0], doc);
+    let whole = 1200.0;
+    // A cylinder r 3 along z through the box: the core behind, the rest in front.
+    let wall = cylinder_along([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], 3.0, Sense::Forward);
+    let s = cut(&body, &Tool::Surface(&wall)).unwrap();
+    sound(&body, &s);
+    assert_eq!((s.back.len(), s.front.len()), (1, 1));
+    close(side_volume(&s.done.body, &s.back), 9.0 * PI * 12.0);
+    // Its axis reversed and the normal turned in: the core in front.
+    let turned = cylinder_along([5.0, 5.0, 0.0], [0.0, 0.0, -1.0], 3.0, Sense::Reversed);
+    let s = cut(&body, &Tool::Surface(&turned)).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.front), 9.0 * PI * 12.0);
+    // A cone, apex (5, 5, 0) inside the box, opening up at slope 1/4: the nappe out to the top
+    // z = 10, radius 2.5, holds pi (1/4)^2 10^3 / 3.
+    let cone = Surface::Cone(
+        Cone::new(
+            frame([5.0, 5.0, 0.0], [0.0, 0.0, 1.0]),
+            Length::from_mm(0.0),
+            scx_num::fmath::atan(0.25),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let s = cut(&body, &Tool::Surface(&cone)).unwrap();
+    sound(&body, &s);
+    assert_eq!((s.back.len(), s.front.len()), (1, 1));
+    close(
+        side_volume(&s.done.body, &s.back),
+        PI * 0.0625 * 1000.0 / 3.0,
+    );
+    close(
+        side_volume(&s.done.body, &s.front),
+        whole - PI * 0.0625 * 1000.0 / 3.0,
+    );
+}
+
+#[test]
+fn a_box_by_a_ring_torus() {
+    let doc = Document::default();
+    let ring = |o: [f64; 3]| {
+        Surface::Torus(
+            Torus::new(
+                frame(o, [0.0, 0.0, 1.0]),
+                Length::from_mm(6.0),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    let full = 2.0 * PI * PI * 6.0 * 4.0;
+    // Wholly inside: the ring behind, a void of the front.
+    let body = cuboid([-10.0; 3], [10.0; 3], doc);
+    let s = cut(&body, &Tool::Surface(&ring([0.0; 3]))).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), full);
+    // Cut at its equator by the box's top: half the ring behind.
+    let body = cuboid([-10.0, -10.0, -10.0], [10.0, 10.0, 0.0], doc);
+    let s = cut(&body, &Tool::Surface(&ring([0.0; 3]))).unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), full / 2.0);
 }
