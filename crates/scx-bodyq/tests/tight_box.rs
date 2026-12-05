@@ -303,6 +303,57 @@ fn a_sphere_is_boxed_without_a_search() {
     assert!(budget.used() <= 100, "{} units", budget.used());
 }
 
+/// The pin's `sphere_faces_keep_the_box_of_every_entity_without_re_solving_edges` (#24861,
+/// merged as #24893): a whole sphere tilted about x by 18, 25 and 89 degrees keeps its
+/// closed-form box, and no face search runs for it: a tilted sphere's poles and seam lie off
+/// the box's sides, so the closed form must not lean on them. Each tilt is boxed in the same
+/// work as the upright sphere. A cut ball whose cut is tilted keeps the cut circle's side.
+#[test]
+fn a_tilted_sphere_is_boxed_to_its_closed_form_without_a_search() {
+    let doc = Document::default();
+    let r = 5.0;
+    for deg in [0.0_f64, 18.0, 25.0, 89.0] {
+        let (s, c) = fmath::sin_cos(-deg.to_radians());
+        let tilt = frame([0.0, 0.0, 0.0], [0.0, -s, c], [1.0, 0.0, 0.0]);
+        let body = scx_testkit::bodies::made::sphere(&tilt, Length::from_mm(r), &doc)
+            .unwrap()
+            .body;
+        assert_tight(
+            &format!("sphere tilted {deg}"),
+            &body_box(&body),
+            [-r, -r, -r, r, r, r],
+            2.0 * zone(&body),
+        );
+        let stop = Stop::new();
+        let mut scratch = Scratch::new();
+        let mut budget = Budget::unlimited();
+        for f in body.faces() {
+            tight_box_charged(
+                &body,
+                Entity::Face(f.id()),
+                &mut scratch,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+        }
+        assert!(budget.used() <= 100, "tilt {deg}: {} units", budget.used());
+    }
+    // A cut ball turned so its cut faces +z: the top is the cut's plane, `d`.
+    let d = 3.0;
+    let up = frame([0.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let body =
+        scx_testkit::bodies::made::cut_sphere(&up, Length::from_mm(r), Length::from_mm(d), &doc)
+            .unwrap()
+            .body;
+    assert_tight(
+        "cut ball facing +z",
+        &body_box(&body),
+        [-r, -r, -r, r, r, d],
+        2.0 * zone(&body),
+    );
+}
+
 /// The cut ball's sphere face holds the sphere's `+y` point in neither its region nor its
 /// boundary: it is the centre of the cut, level on both its `u` and `v` lines with a vertex
 /// or piece end, which the boundary ray test now tells by an oblique ray (research 74 §55e).
