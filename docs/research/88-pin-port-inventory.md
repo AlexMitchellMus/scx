@@ -32876,3 +32876,29 @@ Sampled: the fit is the existing `Owed::FitSize` (`fit::FIT_BASIS`); `rolls_thro
 - **`edge_parameter` -> replaced** by the form's own map (`FormMap::from_form`). **`split_edge` -> duplicate** of `Assembler::split`. **`remove_loop` -> replaced** by `add_seam`, which removes the joined loops and puts the merged loop first.
 - **Revolved seams blocked.** `axis`, `turned`, `meridian`, and the `Kind::Revolved` parts of `band_seam` and `pole_seam`, are reached only on a `SURFACE_OF_REVOLUTION` on no quadric. In the reader such a face waits `Waits::Revolution` before assembly, since `geom::swept::revolution` gets no box from it. A vase (a quadratic spline profile turned between two circles, with or without its seam edge) waits there on main. These rows stay partial until the reader builds the procedural surface.
 - Sampled: none. Solidcore bugs: none.
+
+## brepmake port slice 4 as built (12-05): PF1135, exact pcurves on a procedural revolution
+
+`edge_sweep_higher` (slice 5) turns a skew line or another curve to its exact procedural `Revolution`. Writing that face's loops needs exact pcurves for its generator and its rims, and `pcurve_standing` had none for a line or a circle on a procedural surface: the exact writer said `NeedsFit`, and the fitter refuses procedural faces.
+
+**Choice.** The handoff gave two options: (a) closed forms in `scx_surface::pcurve` for curves on a procedural revolution, or (b) building the revolved sheet's rims as NURBS arcs in the turn parameter, so the net's `iso_line` applies. (a) is taken:
+- Exact and in one implementation. A rim is the `parallel` that cylinders, cones, spheres and tori already use: an `AngleLine2` whose arc map is the turn parameter (`Arcs::turn(1)`, the revolution's `u`). It covers any part of the turn in one pcurve, so no quarter-arc pieces and no Möbius-mapped arc are needed. (b) would need per-quarter NURBS rim edges and would differ from the analytic neighbours, which share their vertices as circles.
+- Every caller gets it. It sits in `pcurve_standing`, so `Draft::exact_loops` (scx-brep), scx-step's imported surfaces of revolution, the offset's revolved surfaces and any later maker all see the same answer. (b) would help only the maker that wrote NURBS rims.
+- It changes nothing that built before. The arm runs only for a line or a circle on a procedural revolution, which had no closed form until now, and the lifting check decides as for every closed form.
+
+**Built** (`crates/scx-surface/src/pcurve.rs`):
+- `on_revolution`: for a circle about the axis, the generator parameters it may sit at (`rim_params`). These are the range's ends (a revolved sheet's rims) and, for a line generator, the exact roots (the height's root for a generator steeper than it is wide, else the radius's two roots). Each candidate is taken where the generator's point has the circle's height and radius within the tolerance. Then `parallel` runs with axes whose `x` is that point's radial direction (where `u` is 0: a skew generator's points start at different azimuths).
+- `turned_generator`: a line on a revolution of a line is the generator turned by one angle. The angle is the azimuth from the generator direction's radial part to the line's (two candidates, half a turn apart), or, for a steep generator, from the generator's point to the line's at one height. The line, turned back by the turn's own cosine and sine, gives `v0` and the rate. The candidate nearest the generator is kept, and the lifting check decides.
+- A conic's or NURBS generator's rims inside its range have no closed root here. They stay `NoClosedForm` as before; the revolved sheets `sweep_selected` makes have rims only at the range's ends.
+
+**Mapping.** None: PF1135 is scx's own row (no pin function; the pin writes degree-1 spline pcurves in a radian uv).
+
+**Tests** (unit, `pcurve::tests`):
+- `a_rim_of_a_revolution_is_an_angle_line_over_any_part_of_the_turn`: a skew line about a tilted axis; rims at both range ends and one inside, both senses, three start angles, intervals across the seam and past a turn;
+- `a_turned_generator_line_of_a_revolution_is_a_line_at_fixed_u`: four `u` values, either direction, three parameter speeds;
+- `a_steep_generator_turned_reads_its_angle_from_the_height`: a steep generator and one square to the axis (a flat ring), lines and rims;
+- `an_ellipse_generators_rims_are_angle_lines_at_its_ends`;
+- `curves_off_a_revolution_have_no_closed_form`: a circle off the surface, and a chord across two `u` values.
+Each checks the lift to 1e-12 of the size at 101 parameters.
+
+sampled: none. solidcore bugs: none.
