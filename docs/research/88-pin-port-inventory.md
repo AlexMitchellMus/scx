@@ -36054,3 +36054,28 @@ sampled: no new site; the cut uses the existing rib-march tangent-end site (Owed
 | 2, 2, 6, 3, 0 builds | 15871.2M | 15871.2M (unchanged) |
 
 sampled: `scx-surface` blend/net.rs `Blend::balls_fold` (the scan station or floor middle that folds, and `fold_onset`), `Owed::BallsFold` as before. Cases: the two fold laws above. The certified first fold was measured at 40x (above). solidcore bugs: none.
+
+
+## ops-blend2 port slice 1 as built (2026-12-05, area-ops-blend2-1): split by NURBS and procedural tools
+
+**Pin route.** The pin's `split_body` and `cut_face` (`O/split.rs:423`, `:140`) take any tool surface as `sheet_on` makes it: one face over the tool's domain, which a slice divides the body by (or which cuts the faces). A tool that ends inside the body only nicks it (`None`), and a cut that ends inside a face stops short.
+
+**scx.** `scx_boolean::split` and `split_faces` take a NURBS or procedural `Tool::Surface` as the sheet of its whole domain (`iso_tool::sheet`). `split` then goes through `by_sheet` with the sheet's one face naming the sides, so in front is the side of the surface's normal, as for a plane. `split_faces` treats it as it treats any made sheet. The face carries the surface as given. Its edges and pcurves are iso-lines of the surface's exact NURBS image: the surface itself for a NURBS surface, and `Surface::to_nurbs` over the domain, in the same uv, for a procedural surface. A tool ending inside the body is `SplitRefusal::DoesNotDivide` (the pin's `None`), and a cut ending inside a face is `ToolStopsShort`, as before.
+
+**One writer (ruled 12-05, coordinator, option a).** scx-make depends on scx-boolean, so scx-make's NURBS face writer (`face_nurbs`: the iso-line face, the seamed whole-domain tube or torus, poles as collapsed edges) moved down to `scx_brep::iso_face::iso_sheet`, with its own typed `IsoFaceError`. scx-make's `nurbs_sheet`/`face` call it and map the errors to the same `MakeError`s as before (behaviour unchanged; scx-make's tests run). The split tool uses the same writer.
+
+**Crossing NURBS sections (`split_faces`).** Two tools' sections on a face meet where one came from a plane: the closed forms took a line or a conic only, so the pin's strips (sections of a cubic face, NURBS curves) waited as `SplitUnsupported::Crossing`. A NURBS section now meets a tool plane by `spline_roots`: in it where every control point is (its hull), none where `Curve::plane_crossings` proves none, else the ends on the plane and, where one crossing is proved between ends on opposite sides, that root by halving. An unproved count still waits.
+
+**Left (`SplitUnsupported::Surface`).** A tool closed in a parameter (a whole-turn tube as NURBS or a procedural extrusion): its sheet's seam is one edge used twice, which the sheet route does not cut by (`iso_face::closed`, proved from the end iso-curves). A horn torus: its pole lies inside the face, so its sheet needs two faces. Also a procedural kind with no exact image (sweep, in-volume, offset, blend, `ProceduralError::Inexact`), and a domain with no end in a direction.
+
+**Tests.**
+- Pin `a_spline_sheet_is_cut_by_strips_inside_it`: ported (scx-make `split_spline_face`; four plane-strip sheets cut a square out of a cubic NURBS face; counts [2, 8, 8] and the areas add up, as in the pin).
+- Pin corpus `corpus_split_along_plane_of_a_face` (3447), `corpus_split_body_by_its_own_face_extended` (4654) and `corpus_split_cup_by_extended_spline_surface` (3830): ported in scx-difftest `t_split_cases` (case files copied into ops-data). Both sides' volume and area are checked against the rig's (3830's volume against the pin's own). Counts are not compared, because two rig counts are taken after a later merge.
+- New closed-form tests:
+  - scx-boolean `split`: a box by a flat NURBS patch (600/400 and the half-space oracle); a patch ending inside does not divide; a box by half a NURBS cylinder split as by the whole quadric cylinder (to 1e-6); a box by a procedural wall (an extruded line, 400/600); a whole-turn NURBS tube and an extruded circle refused as `SplitUnsupported::Surface`.
+  - `split_faces`: a top face cut by an upright NURBS patch (40/60), and the same patch stopping short.
+- None removed.
+
+**Found, not fixed.** A curved tool sheet that ends inside the body (part of a NURBS cylinder about a line inside the box) gives `BooleanDefect::Build` from `by_sheet` instead of `SplitRefusal::DoesNotDivide` (a flat one is refused right); reported for a PF row.
+
+**Sampled.** None (`spline_roots`' halving finds a root whose count is proved; it is not a sampled decision). **Solidcore bugs.** None.
