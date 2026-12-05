@@ -28537,6 +28537,33 @@ from 0 to 1, and the same bits under a swap. No test is removed.
 Sampled. The strip's line, `Owed::TangentTrace`, proof owed: a curve of contacts of order 4
 (the tangent pass's own Owed), pin method: none (the pin answers two touches). Solidcore bugs.
 `flat-contact-misread` updated: scx is right on the line, sampled.
+
+## blend-corners port slice 8 as built (2026-12-05)
+
+The pin's D prism with curved setbacks (a cylinder r 10 cut flat at x = 4, the chord edge
+rounded r 2 and the arc edge r 3): the far vertex (4, -sqrt 84, 10), where the two rounds turn
+across the sharp flat/cylinder edge, was refused `ViaSetback { Turn(Mitre), NotPlanar }`. It now
+builds (6 faces, solid), its volume within 1e-7 relative of the integrated truth
+`7 D(10,4) + int_7^10 D(10 - w_t(z), 4 - w_c(z)) dz`, `D(R,a)` the disc less its segment.
+
+- **A torus round cut off its axis** (`scx_blend::turn::exact_side_turn`, `Cut::Marched`):
+  the deeper round runs on, cut by the shallower round's side plane. `side_cut` has a closed
+  form only for a cylinder, or a torus whose axis lies in the plane; the torus off its axis was
+  refused. It is now the pin's march of the round and the side face (`corner::side_march`, the
+  pin's `rib_march::between`), sampled, `Owed::SideFaceTurn`; the rail stops where it first
+  meets the side face (`first_meeting`, isolated hits). Pin: `calc_fillet_int_side_face` (the
+  rail and cut met by SMLib intersection, any surface).
+- **The other order for a sliver**: when the marched cut leaves the vertex within reach of the
+  shallow round's side rail end, the order is swapped (the near-ties on the upright arcs).
+- **Cylinder and torus apart** (`corner::mitre`): a cylinder and torus round whose side ends
+  are apart go to `exact_mitre` (and so `exact_side_turn`), not `plane_mitre`, which needs them
+  to close at one point. `exact_turn` also takes a flat shared support whose torus round is cut
+  by the cylinder's side plane.
+
+Tests added: `arc_upright_turn::the_d_prism_chord_and_arc_turn_across_the_upright`,
+`arc_upright_turn::a_torus_cut_off_its_axis_is_marched`. Removed, on purpose:
+`arc_upright_turn::a_torus_cut_off_its_axis_is_refused` (it proved the refusal; the same cases
+now build and are judged against truth).
 ## offset port slice 17 as built (2026-12-05): an empty lens across a neighbour's seam
 
 **Before.** A rim cut across a cylinder's seam made a lens of three edges: the seam's top vertex split the ellipse arc on the cylinder. `scx_offset::lens::lens_of` needed two edges, and `scx_local::delete::lens::close` refused a vertex inside a run (`NeighbourCount { count: 2 }`), so the offset was refused `TopologyChanges`.
