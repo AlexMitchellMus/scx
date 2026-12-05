@@ -2800,6 +2800,12 @@ fn sections(
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
+    // Two planar faces crossing inside a coincident pair: the crossing is no feature.
+    if matches!(c.curve, Curve::Line(_))
+        && crate::strip_crossing::inside_coincident_pair(oa.face, ob.face, reach)
+    {
+        return Ok(());
+    }
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     let on_curve = Cuts::new(&c.curve, &c.span);
     let at_points = near.iter().filter_map(|&i| merged(points, i));
