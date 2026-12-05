@@ -37424,3 +37424,15 @@ Branch `area-offset-exec2-2` (on slice 1). Pin: `shell_seams::placement_with`, i
 Checks: test and ledger only; `cargo clippy -p scx-offset --all-targets -- -D warnings` and `cargo fmt --check` pass; CI not run (no kernel code changed).
 retries: none. slow-downs: none; not measured: test-only, no kernel code changed.
 sampled: none. solidcore bugs: none.
+
+## area-blend-roll5 slice 2 as built (12-05): a partial roll onto a NURBS face beyond (PF1157 test gap)
+
+**Was.** A round that rolls part way along its edge over a smooth seam onto the face beyond (row PF1157) was built only where the march left that rail's crossing unread (`NoCrossing`), which `plan::onto_ends`' mid gate then traced to the run's end. With the rim round of `slanted_step` written as NURBS (the same point set), the march read the smooth crossing itself; the plan then sent it to `roll_on`, which has no next link at the chain's end and refused it (`TraceError::RollOn`), answered as `TooLarge` at the strip's fit (0.98).
+
+**The pin.** The pin's recovery after the trace (`Recovery::segments`) splits the rail at its tangent hit and retraces on the face beyond, whether or not the hit was read in the trace: one route for both.
+
+**Now.** `plan::read_onto_ends`: a smooth crossing the march read, part way along the link (`mid_link`), whose face beyond holds the ball (`holds_ball`), at an end no other link meets, has its piece rolled on to the run's end (`trace::roll_on_to_end`, `Toward::End`), the same piece `onto_ends` traces. A piece the march does not build whole is left to `roll_on` as before (chained roll-on or its refusal).
+
+**Mapping.** `Recovery::segments` (ported) -> also `scx_blend::plan::read_onto_ends` for crossings read in the trace.
+
+**Tests.** Added `tangent_rollover::a_round_past_a_slanted_strip_rolls_part_way_onto_a_nurbs_rim` (both slants, volume against the independent `partial_roll_truth` to 1e-7). None removed. The other PF1157 gaps (both ends of one edge, a chain rolling part way) are still open.
