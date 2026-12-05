@@ -23172,6 +23172,28 @@ Mapping:
 Tests (`pair_zeros_truth.rs`, closed forms): `skew_segments_cross_once_in_view`, `a_circle_crosses_a_line_twice_in_view`, `segments_overlapping_in_view_are_a_stretch`, `segments_seen_from_an_eye_meet_on_one_ray`, `segments_turned_together_about_an_axis`, and bad views, eyes, normals and axes in `bad_equations_are_refused`. The pin has no unit tests of the projected intersects. None removed.
 
 sampled: none. solidcore bugs: none.
+
+## curve port slice 21 as built
+
+A ledger slice: the pin's curve/curve intersector (`GlobalCurveIntersect`, `curve/curve/p8.rs`, and its helpers in p1 to p6) was ledgered `PT410` with the note that scx had no general curve/curve intersector. It now has one, `Curve::meetings`, and the pin's steps map onto its own:
+
+| pin | `Curve::meetings` |
+|---|---|
+| the coincidence check (`GlobalCoincidenceChecker`, `SimpleCoincidenceChecker`, the split of a closed curve in three and `merge_split_solutions`) | overlaps: every end and break of either curve dropped on the other, the stretch between two drops within the reach checked along this curve; a closed curve's seam is named both ways instead of split |
+| the span-pair solve, `filter_solution`, `local_curve_intersect`, `find_additional_cc_tangent_guess`, `refine_cc_solutions` | places found by halving the two curves' pieces against each other, joined, and one nearest approach per place by damped Newton from 9 starts |
+| `decide_combine`, `identical_solutions`, `cull_ranges_near_points`, `cull_spurious_points` | by construction: overlaps whose ends are one contact are joined, a place holding an overlap end is that end, and a point within the reach of a kept one along both curves is the same meeting |
+| `classify_ranges`, `classify_intersecting_range_solution`, `drop_ranges_of_tangencies` | overlaps start and stop only at the curves' ends and breaks, and one no longer than a place is a point, so a tangency's flank is never a range |
+| `move_contacts_to_curve_ends` (WR-455), `crosses_a_range` | a point near an end moves to it where the end is within the reach (`Search::snapped`); a contact that runs on further is an overlap to the end |
+| `contacts_seen_through_tolerance` (WR-647) | a touch is one place and one point; it is proved alone by `Curve::one_run` (slice 19) |
+| `local_curve_solve` (both), `CcIntersectEnfo` | `pair_extreme`, `pair_zeros`, `pair_least` over the whole ranges |
+| `CpGlobalSolver::may_contain_answers` | `point_solve`'s certified zeros of `Property::Foot` |
+| `plane_global_curve_intersect` | the certified zeros of `Property::Plane` |
+
+`curve_solve_newton` is now ported: its last operation, `SurfaceProjectedIntersect`, has one caller, `surface_drop_curve`'s boundary breaks, which is replaced by `scx_surface` `fit_pcurve` and `drop_curve`.
+
+Left (the `global_curve_intersect` rows and `analytic_curve_intersect` stay `partial`): coplanar circles, or a circle and a line in its plane, that overlap past touching by less than the contact tolerance are one point at the touch in the pin (#15049, WR-787). `meetings` gives one point there too when the overlap is within the reach, but at a crossing, not at the touch.
+
+No code changes, so no tests and no cost. sampled: none. solidcore bugs: none.
 ## local-make port slice 7 as built (12-04): a loft to a point with a tangent tip (PF91, #24502)
 
 The pin's `loft_to_point_tangent` (ops) and `point_dome::dome_wall_net` are now
