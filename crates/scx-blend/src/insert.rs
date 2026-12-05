@@ -7490,6 +7490,9 @@ impl Insert<'_> {
         tb: &TurnedBack,
         cut: &OnFace,
     ) -> Result<EdgeId, InsertError> {
+        if let Some(n) = tb.along {
+            return self.cap_rolled_back(v, tb, n, cut);
+        }
         let bad = InsertError::Rib { vertex: v };
         let [a, b] = self.draft.edge(cut.0).ok_or_else(|| bad.clone())?.ends();
         let point = |b: &Draft, id: VertexId| b.vertex(id).map(scx_brep::Vertex::point);
@@ -7545,6 +7548,131 @@ impl Insert<'_> {
         let [on_s, on_p]: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
         self.close_gap_with(tb.support, &[(id, on_s, unit)])?;
         self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, unit)])?;
+        Ok(id)
+    }
+
+    /// A rail rolled onto the face `X` beyond its support that ends inside it at corner `v`
+    /// (the pin's `rolled_rail_turns_back`, #15767 case 1, [`crate::turned_back::RolledBack`]):
+    /// the roll has let go of the side edge `E` and the face rolled off, and kept `W` and the
+    /// end face's edge `n` (`N`) between `X` and the end face `P`. The cap edge runs from the
+    /// rail's end `R` along `N`'s curve continued back past `W` (the pin's `turned_back_arc`:
+    /// it leaves `W` against `N`'s own tangent there, whatever angle it sweeps), and closes
+    /// `X`'s gap alone and `P`'s with the cut `cut` to `R`. A line, circle or other analytic
+    /// curve continues as itself (a closed one the way round that leaves `W` away from `N`); a
+    /// NURBS curve as its end piece ([`Self::continued`]). The cap's id.
+    fn cap_rolled_back(
+        &mut self,
+        v: VertexId,
+        tb: &TurnedBack,
+        n: EdgeId,
+        cut: &OnFace,
+    ) -> Result<EdgeId, InsertError> {
+        let bad = InsertError::Rib { vertex: v };
+        let [a, b] = self.draft.edge(cut.0).ok_or_else(|| bad.clone())?.ends();
+        let point = |d: &Draft, id: VertexId| d.vertex(id).map(scx_brep::Vertex::point);
+        let (pa, pb) = (
+            point(&*self.draft, a).ok_or_else(|| bad.clone())?,
+            point(&*self.draft, b).ok_or_else(|| bad.clone())?,
+        );
+        let (r, pr) = if (pa - tb.point).length() <= (pb - tb.point).length() {
+            (a, pa)
+        } else {
+            (b, pb)
+        };
+        if (pr - tb.point).length() > self.reach {
+            return Err(bad);
+        }
+        let geom = self
+            .draft
+            .edge(n)
+            .ok_or_else(|| bad.clone())?
+            .geometry()
+            .clone();
+        let EdgeShape::Curve { curve, interval } = &geom.shape else {
+            return Err(bad);
+        };
+        // W at N's start or end
+        let at_start = match geom.ends {
+            [s, e] if s == tb.far && e != tb.far => true,
+            [s, e] if e == tb.far && s != tb.far => false,
+            _ => return Err(bad),
+        };
+        let end = if at_start {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let surface = |d: &Draft, g: FaceId| {
+            d.face(g)
+                .map(|x| x.record().surface.clone())
+                .ok_or(InsertError::Loop { face: g })
+        };
+        let (sx, sp) = (
+            surface(&*self.draft, tb.support)?,
+            surface(&*self.draft, tb.end_face)?,
+        );
+        let mut budget = Budget::unlimited();
+        let (id, [on_x, on_p], over) = if matches!(curve, Curve::Nurbs(_)) {
+            self.continued(
+                n,
+                tb.far,
+                r,
+                curve,
+                interval,
+                end,
+                pr,
+                [&sx, &sp],
+                &mut budget,
+            )?
+            .ok_or_else(|| bad.clone())?
+        } else {
+            let foot = match curve.invert_within(pr, None, &mut budget, self.stop) {
+                Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Err(bad),
+            };
+            if !(foot.distance <= self.reach) {
+                return Err(bad);
+            }
+            // away from N: below its start, or above its end, within one turn of a closed
+            // curve
+            let mut at = foot.at;
+            if let ParamDomain::Periodic { period, .. } = curve.domain() {
+                at = if at_start {
+                    end - (end - at).rem_euclid(period)
+                } else {
+                    end + (at - end).rem_euclid(period)
+                };
+            }
+            let (over, ends) = if at_start {
+                (Extent1d::new(at, end), [r, tb.far])
+            } else {
+                (Extent1d::new(end, at), [tb.far, r])
+            };
+            let over = over
+                .filter(|o| o.length() > 0.0)
+                .ok_or_else(|| bad.clone())?;
+            let mut on = Vec::with_capacity(2);
+            for (g, s) in [(tb.support, &sx), (tb.end_face, &sp)] {
+                on.push(
+                    pcurve_of(curve, s, over, self.res)
+                        .map_err(|_| InsertError::Loop { face: g })?,
+                );
+            }
+            let on: [Curve2; 2] = on.try_into().map_err(|_| bad.clone())?;
+            let id = self.draft.add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: curve.clone(),
+                    interval: over,
+                },
+                ends,
+            ))?;
+            self.draft.derive(id, Origin::Edge(n))?;
+            (id, on, over)
+        };
+        self.close_gap_with(tb.support, &[(id, on_x, over)])?;
+        self.close_gap_with(tb.end_face, &[cut.clone(), (id, on_p, over)])?;
         Ok(id)
     }
 

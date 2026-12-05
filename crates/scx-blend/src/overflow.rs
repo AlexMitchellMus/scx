@@ -284,6 +284,12 @@ pub struct Roll {
     ends: Vec<(FaceId, EdgeId)>,
     /// The rounded edge's end vertices, where the trims' new ends are made.
     at: [VertexId; 2],
+    /// Per end, whether the rail rolled onto the face across ends inside it, its end face's
+    /// edge `N` there turning back at the far vertex (the pin's `rolled_rail_turns_back`,
+    /// [`crate::turned_back::rolled_turns_back`]): that far vertex stays and `N` is not
+    /// re-ended; the insert's cap edge from the rail's end runs along `N`'s curve continued
+    /// back to it.
+    turned: [bool; 2],
     /// The closed form's round and face; `None` for a traced roll.
     closed: Option<(Blend, BlendFace)>,
 }
@@ -370,9 +376,10 @@ impl OverflowPlan {
     pub(crate) fn reends(&self) -> Vec<(EdgeId, VertexId, VertexId)> {
         let mut out = Vec::with_capacity(2 * self.rolls.len());
         for r in &self.rolls {
-            for ((u, w), v) in r.trims.iter().zip(r.far_ends.iter().copied()).zip(r.at) {
+            let at = r.trims.iter().zip(r.far_ends.iter().copied()).zip(r.at);
+            for (((u, w), v), turned) in at.zip(r.turned) {
                 // two strips joined at `v` share the edge between their faces across
-                if !out.contains(&(*u, w, v)) {
+                if !turned && !out.contains(&(*u, w, v)) {
                     out.push((*u, w, v));
                 }
             }
@@ -412,8 +419,8 @@ impl OverflowPlan {
                     draft.remove_edge(x);
                 }
             }
-            for w in r.far_ends.iter().copied() {
-                if !vertices.contains(&w) {
+            for (w, turned) in r.far_ends.iter().copied().zip(r.turned) {
+                if !turned && !vertices.contains(&w) {
                     vertices.push(w);
                     draft.remove_vertex(w);
                 }
@@ -615,6 +622,7 @@ pub fn plan_overflow(
                 .filter_map(|(g, s)| g.map(|g| (g, s)))
                 .collect(),
             at: strip.v,
+            turned: strip.turned,
             closed: None,
         });
     }
@@ -646,6 +654,8 @@ struct StripAt {
     u: [EdgeId; 2],
     g: [Option<FaceId>; 2],
     onto: FaceId,
+    /// Per end, whether the rail rolled onto `onto` turns back there ([`Roll::turned`]).
+    turned: [bool; 2],
 }
 
 /// What the roll is refused for, or the error it stops on.
@@ -813,6 +823,7 @@ impl At<'_> {
         let mut t = [None; 2];
         let mut u = [e; 2];
         let mut g = [None; 2];
+        let mut turned = [false; 2];
         for (k, (v, (s, w))) in [(v0, (s0, w0)), (v1, (s1, w1))].into_iter().enumerate() {
             let c = self.plan.corner(v);
             let next = self.faces_of(s).into_iter().find(|f| *f != off);
@@ -850,8 +861,31 @@ impl At<'_> {
                 let (true, Some(tk)) = (ok, tk) else {
                     return Ok(Err(RollWhy::Crowded { vertex: v }));
                 };
-                let es = why!(self.three(w));
-                let uk = why!(self.at(&es, &[s, far], w));
+                // a rail rolled onto the face across that turns back at `w` (the pin's
+                // `rolled_rail_turns_back`): `u` is the end face's edge `N` there, and `w`
+                // may hold the face across's own seam too, which stays with it
+                let back = crate::turned_back::rolled_turns_back(
+                    self.body,
+                    self.plan.rolled_over(),
+                    e,
+                    onto,
+                    v,
+                )
+                .filter(|b| b.side == s && b.far == w);
+                let uk = if let Some(b) = back {
+                    let es = why!(self.edges_at(w));
+                    let own_seam = |x: EdgeId| self.faces_of(x).iter().all(|f| *f == onto);
+                    if es.iter().filter(|&&x| !own_seam(x)).count() != 3 {
+                        return Ok(Err(RollWhy::Crowded { vertex: w }));
+                    }
+                    if let Some(slot) = turned.get_mut(k) {
+                        *slot = true;
+                    }
+                    b.along
+                } else {
+                    let es = why!(self.three(w));
+                    why!(self.at(&es, &[s, far], w))
+                };
                 let bounds = |x: EdgeId| self.faces_of(x).contains(&next);
                 if !(bounds(tk) && bounds(uk)) {
                     return Ok(Err(RollWhy::NotStrip { face: off }));
@@ -892,6 +926,7 @@ impl At<'_> {
             u,
             g,
             onto,
+            turned,
         }))
     }
 
@@ -940,10 +975,19 @@ impl At<'_> {
             u,
             g,
             onto,
+            turned,
         } = why!(self.strip()?);
         let ([Some(t0), Some(t1)], [Some(g0), Some(g1)]) = (t, g) else {
             return Ok(Err(RollWhy::Chain));
         };
+        // a turned-back end is a traced roll's (row PF80), never the closed form's
+        if let Some(&w) = [w0, w1]
+            .iter()
+            .zip(turned)
+            .find_map(|(w, t)| t.then_some(w))
+        {
+            return Ok(Err(RollWhy::Crowded { vertex: w }));
+        }
         let (t, g) = ([t0, t1], [g0, g1]);
         // the feet: the ball's centre is `rr` off both planes on their sides
         let tm = span.mid();
@@ -1117,6 +1161,7 @@ impl At<'_> {
             trims: u.to_vec(),
             ends: vec![(g0, s0), (g1, s1)],
             at: [v0, v1],
+            turned: [false; 2],
             closed: Some((
                 blend,
                 BlendFace {
@@ -1459,6 +1504,7 @@ impl At<'_> {
             trims: Vec::new(),
             ends: Vec::new(),
             at: [v0, v0],
+            turned: [false; 2],
             closed: Some((
                 blend,
                 BlendFace {
