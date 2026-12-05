@@ -424,3 +424,64 @@ fn a_profile_with_a_short_cubic_extrudes_to_a_valid_solid() {
     );
     truths(&r, &plain(), [0.0, 1.0], 1e-8);
 }
+
+/// The kind of each outer wall, in loop order.
+fn wall_kinds(m: &Made<ExtrudeFaces>) -> Vec<&'static str> {
+    m.faces.walls[0]
+        .iter()
+        .map(|&w| match m.body.face(w).unwrap().surface() {
+            Surface::Plane(_) => "plane",
+            Surface::Cylinder(_) => "cylinder",
+            Surface::Nurbs(_) => "nurbs",
+            _ => "other",
+        })
+        .collect()
+}
+
+/// A cubic whose control points lie on its chord, running forward, is that line: its wall
+/// a plane (PF1126; the pin reads it so in `prism/read.rs`, and rounds it to a cylinder).
+/// The 30 by 20 rectangle extrudes to 6000 over 10.
+#[test]
+fn a_collinear_cubic_extrudes_as_a_plane() {
+    let r = region(
+        vec![
+            Segment::cubic(p(0.0, 0.0), p(10.0, 0.0), p(20.0, 0.0), p(30.0, 0.0)),
+            Segment::line(p(30.0, 0.0), p(30.0, 20.0)),
+            Segment::line(p(30.0, 20.0), p(0.0, 20.0)),
+            Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+        ],
+        vec![],
+    );
+    let m = truths(&r, &plain(), [0.0, 10.0], 1e-12);
+    assert_eq!(wall_kinds(&m), ["plane"; 4]);
+    close(volume(&m.body, Point3::ORIGIN), 6000.0, 1e-12);
+}
+
+/// An ellipse arc of ratio one is the circular arc between its ends: its wall a cylinder
+/// (PF1126; the pin reads a rational conic on a circle so). A 10 by 10 square with a
+/// half disc of radius 5 on its right: 100 + 25 pi / 2, times 10.
+#[test]
+fn a_circular_ellipse_arc_extrudes_as_a_cylinder() {
+    let r = region(
+        vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::ellipse(
+                p(10.0, 5.0),
+                Vec2::new(0.0, -5.0),
+                1.0,
+                [p(10.0, 0.0), p(10.0, 10.0)],
+                Sense::Forward,
+            ),
+            Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ],
+        vec![],
+    );
+    let m = truths(&r, &plain(), [0.0, 10.0], 1e-12);
+    assert_eq!(wall_kinds(&m), ["plane", "cylinder", "plane", "plane"]);
+    close(
+        volume(&m.body, Point3::ORIGIN),
+        10.0 * (100.0 + 12.5 * PI),
+        1e-12,
+    );
+}

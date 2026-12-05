@@ -32162,3 +32162,32 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 - PF57's second half (#24203, a network cross curve) is local-make's PF1056.
 - sampled: none.
 - solidcore bugs: none.
+## PF1126 slice 1 as built (12-05): a profile reads its straight cubics and circular ellipse arcs as lines and arcs
+
+**Before.** The pin reads every planar sheet back through `prism/read.rs` before it extrudes it. A span proved on its chord becomes a `Line` (so a plane wall), and a rational span proved on a circle becomes an `Arc` (so a cylinder wall). scx took a `Segment::Cubic` or `Segment::Ellipse` as given and made a NURBS wall, so a round on it had no exact form:
+- a collinear cubic's top edge was refused (`Geom RunOut`);
+- a ratio-1 ellipse arc's round was a 538-span net, 9.4x the pin's op cost.
+The ledger called the read "replaced by find_profiles", but no scx path did it.
+
+**Built.** `Segment::exact_form(zone)`. `Region::new` applies it to each general segment once the loop is closed, keeping the ends, so every consumer (extrude, prism, taper, revolve, sheet) takes it in one place.
+- A cubic becomes its chord when the chord is longer than the zone and `scx_curve::Curve::line_within` holds within the zone. That is the one line test of a curve: every control point within the zone of the chord, its position along it never falling back by more.
+- An ellipse arc becomes the circular arc between its ends, the same way round, when `|a| |1 - ratio|` plus its rounding is within the zone. A scx ellipse carries its own axes, so no curve test is needed. A whole ellipse stays one.
+- A polynomial cubic is never tried as an arc, as in the pin.
+- A rational circular conic reaches scx only as an import curve (io3's circle read) or through sketch projection's own classifiers. A sketch region states it as an arc or an ellipse arc.
+
+**Tests.**
+- `general_segments` `a_cubic_on_its_chord_is_read_as_the_line`: on the chord, and within the resolution, it is the line; bowed ten resolutions, it stays the cubic; run back along the chord, it stays the cubic.
+- `general_segments` `a_circular_ellipse_arc_is_read_as_the_arc`: ratio 1 becomes the arc; ratio 0.999 stays the ellipse.
+- `extrude_general` `a_collinear_cubic_extrudes_as_a_plane`: four plane walls, volume 6000.
+- `extrude_general` `a_circular_ellipse_arc_extrudes_as_a_cylinder`: a cylinder wall, volume `10 (100 + 12.5 pi)`, to 1e-12.
+- `scx-taper` `general` `a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners` changed: the pin's own stadium (#23378, #23598), whose cubics lie within `3e-7` of their chords, was refused `Seam` at the cubic-arc kinks; its cubics are now read as their lines, as the pin reads them, and it builds the line stadium's offset volume to 1e-7 (the tangent-corrected case below it is unchanged).
+
+**Mapping.**
+- `prism::read::line_span` -> `scx_planar::Segment::exact_form` (partial, through `Curve::line_within`).
+- `prism::read::circle_span`, `arc` -> `Segment::exact_form` (partial: an ellipse arc's axes, not a rational span's residual).
+- `read_pieces` -> partial.
+- `arc_before_line` -> not needed: no scx general segment is both.
+
+No tests removed.
+
+**Sampled.** None. **Solidcore bugs.** None.
