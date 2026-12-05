@@ -272,10 +272,9 @@ fn wall_split(b: &Brep, deg: f64) -> Brep {
 /// faces is a corner, the fork's 63c7962). The round builds up to the radius whose rail ends
 /// at 120 degrees, `r120 = (3 sin 40 - 2 cos 40) / (1 - sin 40 / 2)`, less the part's
 /// resolution (the pin's and the fork's named fit, 0.583942733779), and is refused past it.
-/// The pin refuses 1.5 as `OverflowsSideEdge` naming that fit; scx refuses it as a run-out
-/// End it has no route for (`Corner`), the plan seeing the rail leave onto the wall's other
-/// piece: the named fit is owed (row PF1095, the run-out shape taking a rail across a real
-/// edge's vertex).
+/// Past it the wall's rail stops on the split's edge without leaving its face, past the
+/// side edge's far end: the End is refused as `OverflowsSideEdge` naming that fit, decided
+/// from the topology and the trace's end (row PF1095).
 #[test]
 fn tilt_40_wall_split_short_of_the_rail_end_refused() {
     let a = 40.0_f64.to_radians();
@@ -295,15 +294,13 @@ fn tilt_40_wall_split_short_of_the_rail_end_refused() {
     assert!(report.list.is_empty(), "{report:?}");
     for r in [r120 + 1e-4, 1.5] {
         let err = at(r).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                InsertError::Corner {
-                    kind: scx_blend::CornerKind::End(scx_blend::EndKind::RunsOut),
-                    ..
-                }
-            ),
-            "{r}: {err:?}"
-        );
+        let InsertError::Geom {
+            cause: GeomError::OverflowsSideEdge { fits, .. },
+            ..
+        } = err
+        else {
+            panic!("{r}: {err:?}");
+        };
+        assert!((fits - 0.583_942_733_779).abs() <= 1e-9, "{r}: {fits}");
     }
 }

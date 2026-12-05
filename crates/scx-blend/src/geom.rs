@@ -1639,6 +1639,19 @@ fn ready(
         };
         let reach = 4.0 * tol + run.bound();
         for (k, (r, traced)) in runs.iter_mut().zip(run.ends()).enumerate() {
+            // a rail stopped on a real edge past its side edge's far end: not continued across
+            // it, the End of mixed convexity refused naming its fit (row PF1095)
+            if let Some(&t_v) = tv.get(end)
+                && crate::runout::overflows_real_edge(body, plan, v, e, k, f)
+            {
+                let refused = GeomError::RunOut { edge: e, face: f };
+                return Err(
+                    match end_fit(body, run, (e, k, f, v), t_v, |_| Ok(true), budget, stop) {
+                        Ok(found) => found.unwrap_or(refused),
+                        Err(m) => fit_missed(m, refused),
+                    },
+                );
+            }
             let (Some(TraceEnd::RunsOut { t: reached }), Some(&t_v), Some(&inner)) =
                 (traced.get(end), tv.get(end), r.get(1 - end))
             else {
