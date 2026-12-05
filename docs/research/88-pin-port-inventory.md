@@ -28281,6 +28281,27 @@ shape.
 - sampled: none new (the NURBS cases keep their existing Owed tags: CoincidentPatches,
   CoincidentRange).
 - solidcore bugs: none.
+## blend-solver port slice 11 as built
+
+**Scope.** The extrusion arm of the pin's `spline_seam_in_gap` (blend/chain_seams.rs, through `surface::spline_seam::spline_seam_at`): a closed face on the extrusion of a closed B-spline generator has its seam placed in the widest gap of its loops and moved there, as slice 6 did for a closed NURBS face (#19691).
+
+**main.** `seam/spline.rs` read only `Surface::Nurbs`. An extruded wall fell through to `seam_frame` and was refused `NotClosed`: the extrusion's domain carries no period.
+
+**Built.**
+- `seam::spline::closed` also reads a procedural extrusion with a B-spline generator over its whole domain (`extrusion_net`): the generator's points at both ends of `v`, degree 1 across, with its weights. This is the extrusion's exact net at the same `uv` (the form `Extrusion::seam_moved` moves). The extrusion's own domain carries no period, so the net gets the one `NurbsSurface::with_period` proves (clamped knots, end iso lines one curve). A line or conic generator, or a piece of a generator, is not read.
+- `turn` reads the gap and writes the seam, rims and pcurves from the net, as for a NURBS face. The face's surface becomes `Surface::seam_moved` (the extrusion made again on the moved generator), so it stays procedural. The moved net's iso lines are the extrusion's at the same `uv`.
+
+**Fixture.** Built directly as the procedural surface (`Extrusion::new` on the B-spline wall's `v = 0` iso line), the form a `SURFACE_OF_LINEAR_EXTRUSION` would import as. STEP cannot give it: the import (`scx_step` `swept::extrusion`) waits on a B-spline profile (`Waits::Extrusion`), and the writer writes a procedural face's net in its place. A hand-written `.stp` would therefore not reach this arm.
+
+**Results.** `seam_turn.rs`, two new tests on the extruded wall. `an_extruded_spline_walls_seam_moves_in_the_parameter_and_back`: the room is `Clear`, the seam turned a quarter round, the surface still procedural, the ids kept, the vertices at (0, 5), and the move back leaves no change. `an_extruded_spline_walls_seam_on_a_notched_rim_slides_clear_and_back`: the four notch layouts slide clear and back, as on the NURBS wall. The check leaves the radial order at the procedural face's edges undecided (`Enclosure`) on the input body already. So on the extruded wall, `same_wall` asks for no findings, no more undecided than the input, and volume and area within the mass errors, instead of `valid`/`measure`.
+
+**Costs.** Counted with temporary prints, not committed. Over the fillets corpus and the blend replays, `closed` is called 35 times and builds no extrusion net (no extruded face reaches it), so no corpus body changes. `closed` builds the net only for a procedural extrusion with a B-spline generator; every other surface returns as before.
+
+**Ledger.** `spline_seam_in_gap` stays partial: the extrusion arm is built; left are a seam ending on a notch's wall and the pin's chain-only gap. `calc_edge_on_tangent_seam` stays partial, with its target corrected from `corner::end_chain` to `scx_blend::insert::Insert::continued` (PT11h). Left there: a line or conic seam, which `extend_past` does not read.
+
+**Sampled.** None new.
+
+**Solidcore bugs.** None.
 
 ## brep port slice 28 as built (2026-12-05): an edge's side along a direction, mapped (`tangent_edge::side_along`)
 
