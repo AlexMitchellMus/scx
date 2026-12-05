@@ -25,23 +25,23 @@ delete_face.rs::filling_across_faces_on_two_surfaces_remakes_their_pcurves#pcurv
 delete_face.rs::issue1557_delete_closed_fillet_ring_keeps_the_floor match-truth -
 delete_face.rs::two_grooves_beside_one_strip_both_fill match-truth -
 delete_face.rs::unclosable_gap_refusal_omits_internal_brep_text refused-by-name Refused:Delete:GapDoesNotClose:OuterBoundary
-feature_executive/generated::all_faces_defillet differs refused_Refused:EveryFace
-feature_executive/generated::all_faces_filleted_box differs refused_Refused:EveryFace
+feature_executive/generated::all_faces_defillet refused-on-purpose pin-every-face-empty-base_Refused:EveryFace
+feature_executive/generated::all_faces_filleted_box refused-on-purpose pin-every-face-empty-base_Refused:EveryFace
 feature_executive/generated::attributes_add_by_faces_extrusion unsupported not-replayed-attributes
 feature_executive/generated::attributes_inner_loop_extrusion unsupported not-replayed-attributes
 feature_executive/generated::attributes_rebuild_fillets_defillet unsupported not-replayed-attributes
 feature_executive/generated::attributes_restore_defillet unsupported not-replayed-attributes
 feature_executive/generated::defeature_twice_defillet unsupported not-replayed-2_defeature_calls
-feature_executive/generated::empty_edges_defillet differs refused_Refused:EveryFace
+feature_executive/generated::empty_edges_defillet refused-on-purpose pin-every-face-empty-base_Refused:EveryFace
 feature_executive/generated::empty_faces_defillet unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::empty_loops_defillet unsupported not-replayed-a_feature_of_no_loops
 feature_executive/generated::ext_dist_-1.0_box_with_large_fillet match-pin pin_volume
-feature_executive/generated::ext_dist_0.001_box_with_large_fillet differs refused_Refused:Delete:InsufficientReach
-feature_executive/generated::ext_dist_0.0_box_with_large_fillet differs volume_2e-1
-feature_executive/generated::ext_dist_0.5_box_with_large_fillet differs refused_Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_0.001_box_with_large_fillet refused-by-name Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_0.0_box_with_large_fillet refused-by-name Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_0.5_box_with_large_fillet refused-on-purpose pin-extension-from-stored-extent_Refused:Delete:InsufficientReach
 feature_executive/generated::ext_dist_10.0_box_with_large_fillet match-pin pin_volume
 feature_executive/generated::ext_dist_1000000.0_box_with_large_fillet match-pin pin_volume
-feature_executive/generated::ext_dist_1e-09_box_with_large_fillet differs refused_Refused:Delete:InsufficientReach
+feature_executive/generated::ext_dist_1e-09_box_with_large_fillet refused-on-purpose pin-extension-from-stored-extent_Refused:Delete:InsufficientReach
 feature_executive/generated::fillet_each_cyl_on_box_w_fillet match-pin pin_volume
 feature_executive/generated::fillet_each_fillet1019 unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::fillet_each_filleted_box match-pin pin_volume
@@ -75,10 +75,10 @@ feature_executive/generated::rb_03_box_with_large_fillet_6 unsupported not-repla
 feature_executive/generated::rb_03_defillet_8 unsupported not-replayed-rebuild_0_3_owed_PF1184
 feature_executive/generated::rb_03_filleted_box_9 unsupported not-replayed-rebuild_0_3_owed_PF1184
 feature_executive/generated::rb_11_box_with_large_fillet_6 refused-by-name Refused:Delete:LoopNotPlanar
-feature_executive/generated::rb_11_defillet_8 differs error_Defect:Finish:Structure:ShellNotConnected
+feature_executive/generated::rb_11_defillet_8 match-pin pin_volume
 feature_executive/generated::rb_11_filleted_box_9 refused-by-name Refused:Delete:LoopNotPlanar
 feature_executive/generated::rb_13_box_with_large_fillet_6 refused-by-name Refused:Delete:LoopNotPlanar
-feature_executive/generated::rb_13_defillet_8 differs error_Defect:Finish:Structure:ShellNotConnected
+feature_executive/generated::rb_13_defillet_8 match-pin pin_volume
 feature_executive/generated::rb_13_filleted_box_9 refused-by-name Refused:Delete:LoopNotPlanar
 feature_executive/generated::rb_22_box_with_large_fillet_6 unsupported not-replayed-rebuild_2_2_owed_PF1184
 feature_executive/generated::rb_22_defillet_8 unsupported not-replayed-rebuild_2_2_owed_PF1184
@@ -90,9 +90,9 @@ feature_executive/generated::restore_after_failed_rebuild_defillet unsupported n
 feature_executive/generated::restore_before_defeature_defillet match-pin pin_volume
 feature_executive/generated::restore_redefeature_box_with_large_fillet unsupported not-replayed-2_defeature_calls
 feature_executive/generated::single_face_box_with_large_fillet_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_box_with_large_fillet_1 differs built_where_the_pin_refuses
+feature_executive/generated::single_face_box_with_large_fillet_1 match-truth truth_volume
 feature_executive/generated::single_face_box_with_large_fillet_2 unsupported Unsupported:Delete:NeighbourCount
-feature_executive/generated::single_face_box_with_large_fillet_3 differs built_where_the_pin_refuses
+feature_executive/generated::single_face_box_with_large_fillet_3 match-truth truth_volume
 feature_executive/generated::single_face_box_with_large_fillet_4 unsupported Unsupported:Delete:NeighbourCount
 feature_executive/generated::single_face_box_with_large_fillet_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_box_with_large_fillet_6 match-pin pin_volume
@@ -165,9 +165,9 @@ feature_executive/upstream::extended_surface_7_LShape_I differs refused_Refused:
 feature_executive/upstream::extended_surface_7_LShape_I_feat_rb0 unsupported not-replayed-rebuild_2_0_owed_PF1184
 feature_executive/upstream::extended_surface_7_LShape_I_feat_rb2 unsupported not-replayed-rebuild_2_2_owed_PF1184
 feature_executive/upstream::extended_surface_8_LShape_II differs refused_Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/upstream::extended_surface_9_Platte unsupported input_fe-platte_build_body record did not build at a face
-feature_executive/upstream::extended_surface_9_Platte_feat_rb0 unsupported input_fe-platte_build_body record did not build at a face
-feature_executive/upstream::extended_surface_9_Platte_feat_rb2 unsupported input_fe-platte_build_body record did not build at a face
+feature_executive/upstream::extended_surface_9_Platte unsupported input_fe-platte_build_pcurve_body record did not build at a face
+feature_executive/upstream::extended_surface_9_Platte_feat_rb0 unsupported input_fe-platte_build_pcurve_body record did not build at a face
+feature_executive/upstream::extended_surface_9_Platte_feat_rb2 unsupported input_fe-platte_build_pcurve_body record did not build at a face
 feature_executive/upstream::multi_feature_adv_extrusion match-pin pin_volume
 feature_executive/upstream::multi_feature_extrusion match-pin pin_volume
 feature_executive/upstream::multi_rebuild_0_extrusion unsupported not-replayed-2_defeature_calls

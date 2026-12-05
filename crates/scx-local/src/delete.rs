@@ -5745,6 +5745,8 @@ fn apply(
     draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
+    // caps on separate rims can leave the body in lumps (the pin's PlanarCap, PF1196)
+    draft.split_lumps().map_err(LocalDefect::Full)?;
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;

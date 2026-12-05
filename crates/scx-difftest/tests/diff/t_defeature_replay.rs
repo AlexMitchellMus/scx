@@ -75,6 +75,8 @@ enum Out {
     MatchPin(String),
     Refused(String),
     Differs(String),
+    /// scx refuses where the pin builds, on purpose (ruled; the docs/12 slug and scx's cause).
+    OnPurpose(String),
     Unsupported(String),
 }
 
@@ -85,6 +87,7 @@ impl Out {
             Self::MatchPin(w) => ("match-pin", w),
             Self::Refused(w) => ("refused-by-name", w),
             Self::Differs(w) => ("differs", w),
+            Self::OnPurpose(w) => ("refused-on-purpose", w),
             Self::Unsupported(w) => ("unsupported", w),
         };
         format!("{c} {}", if w.is_empty() { "-" } else { w })
@@ -610,7 +613,7 @@ fn converted_with_edges(name: &str) -> R<(Brep, Vec<FaceId>, Vec<EdgeId>)> {
         scx_import_sc::record::Brep::from_value(&tree).map_err(|e| input(format!("record_{e}")))?;
     let doc = Document::default();
     let built = scx_import_sc::build::build(&r, &doc, &mut Budget::unlimited(), &Stop::new())
-        .map_err(|e| input(format!("build_{e}")))?;
+        .map_err(|e| input(format!("build_{}_{e}", e.name())))?;
     let faces: Vec<FaceId> = j["faces"]
         .as_array()
         .ok_or_else(|| input("faces".to_owned()))?
@@ -2570,8 +2573,54 @@ fn fe_u(v: &serde_json::Value, key: &str, default: u64) -> u64 {
     v[key].as_u64().unwrap_or(default)
 }
 
-/// One golden script ([`executive_fixture_cases`]).
+/// Golden scripts the pin builds and scx refuses on purpose (ruled 12-05), each with its
+/// docs/12 slug:
+/// - the pin's extension distance runs from the surface's stored SMLib extent, here the
+///   pre-fillet 10 x 10 planes, so any distance closes the r = 8 gap; scx's reach is growth
+///   from the gap's edges, which must be 8;
+/// - taking every face off leaves no neighbour to close the gap: the pin returns an empty
+///   base, scx refuses `EveryFace`.
+const FE_ON_PURPOSE: &[(&str, &str)] = &[
+    (
+        "ext_dist_1e-09_box_with_large_fillet",
+        "pin-extension-from-stored-extent",
+    ),
+    (
+        "ext_dist_0.5_box_with_large_fillet",
+        "pin-extension-from-stored-extent",
+    ),
+    ("all_faces_defillet", "pin-every-face-empty-base"),
+    ("all_faces_filleted_box", "pin-every-face-empty-base"),
+    ("empty_edges_defillet", "pin-every-face-empty-base"),
+];
+
+/// Golden scripts the pin refuses where scx builds, with the true base volume: the 10 x 10 x 10
+/// box with an r = 8 round, less the 2 mm flat beside the round (top or side), closed by the
+/// round's cylinder running on to the far plane: 10 (20 + F(8) - F(-2)) with
+/// F(u) = (u sqrt(64 - u^2) + 64 asin(u / 8)) / 2. The pin refuses both (TangentNeighbours,
+/// NotEnclosed by 20).
+const FE_TRUTH: &[(&str, f64)] = &[
+    ("single_face_box_with_large_fillet_1", 860.972_173_143_980_4),
+    ("single_face_box_with_large_fillet_3", 860.972_173_143_980_4),
+];
+
+/// One golden script ([`executive_fixture_cases`]), with the ruled differences
+/// ([`FE_ON_PURPOSE`], [`FE_TRUTH`]).
 fn executive_fixture(c: &serde_json::Value) -> R<Out> {
+    let name = c["name"].as_str().unwrap_or("");
+    let out = executive_fixture_run(c, FE_TRUTH.iter().find(|t| t.0 == name).map(|t| t.1))?;
+    let Some((_, slug)) = FE_ON_PURPOSE.iter().find(|p| p.0 == name) else {
+        return Ok(out);
+    };
+    Ok(match out {
+        Out::Differs(w) if w.starts_with("refused_") => {
+            Out::OnPurpose(format!("{slug}_{}", &w["refused_".len()..]))
+        }
+        o => o,
+    })
+}
+
+fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
     let pin = &c["pin"];
     if let Some(why) = pin["skipped"].as_str() {
         return Ok(Out::Unsupported(format!(
@@ -2598,7 +2647,9 @@ fn executive_fixture(c: &serde_json::Value) -> R<Out> {
         match o["op"].as_str().unwrap_or("") {
             "set_base_rb" => set_base = o["t"].as_u64(),
             "set_feature_rb" => set_feat = o["t"].as_u64(),
-            "set_base_ext_dist" => reach = o["d"].as_f64().filter(|&d| d > 0.0),
+            // a negative distance is the pin's automatic one (twice the loop's box), scx's
+            // default; zero lets no neighbour grow (the pin refuses it as not positive)
+            "set_base_ext_dist" => reach = o["d"].as_f64().filter(|&d| d >= 0.0),
             _ => {}
         }
     }
@@ -2687,8 +2738,10 @@ fn executive_fixture(c: &serde_json::Value) -> R<Out> {
             None => feature,
         });
     }
+    // the pin records the calls, not the setters: its outcomes pair with the other ops
     let call = ops
         .iter()
+        .filter(|o| !o["op"].as_str().unwrap_or("").starts_with("set_"))
         .zip(pin["ops"].as_array().into_iter().flatten())
         .find(|(o, _)| o["op"] == "defeature")
         .map(|(_, p)| p);
@@ -2701,7 +2754,9 @@ fn executive_fixture(c: &serde_json::Value) -> R<Out> {
     {
         return Ok(Out::Differs(format!("kept_{}_not_{kept}", scx_kept.len())));
     }
-    let want = if refuses {
+    let want = if let Some(v) = truth {
+        Want::vol(v).note("truth_volume")
+    } else if refuses {
         Want::refuses()
     } else {
         let Some(v) = pin["base_volume"].as_f64() else {

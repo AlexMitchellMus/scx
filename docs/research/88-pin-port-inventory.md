@@ -36566,6 +36566,28 @@ retries: none. sampled: none. solidcore bugs: none.
 ## blend reach 3 slice 4 as built (12-05): PF1192 noted on the tangent-seam row
 - Ledger only: the line or conic seam that `calc_edge_on_tangent_seam` still leaves (`Insert::continued` reads only a NURBS seam) is filed under PF1192, beside the stepped-pair rows. The plan is in the coordinator's blend-reach handoff.
 - sampled: none. solidcore bugs: none. retries: none. slow-downs: none.
+## blend-misc10 port slice 1 as built (12-05): feature_executive differs triaged (PF1195 part 1), lumps after a cap (PF1196)
+
+**Replay pairing fixed.** The pin records only the calls (`defeature`, `restore`) in its outcome list, not the setters. `t_defeature_replay` paired them with every input op, so in each `ext_dist_*` script the defeature call read no outcome: refusals were read as builds and builds were checked against the pin's unchanged volume. The calls are now paired with the non-setter ops (checked over all 149 scripts). A base extension distance of 0 is now a reach of 0 (no neighbour grows; the pin refuses 0 as not positive). A negative distance is still the pin's automatic one, scx's default.
+
+**Rows moved (149 feature_executive scripts).** match-pin 27 -> 29, match-truth 0 -> 2, refused-by-name 33 -> 35, refused-on-purpose (new category) 0 -> 5, differs 15 -> 4, unsupported 74.
+- `ext_dist_0.001`, `ext_dist_0.0`: refused-by-name (`InsufficientReach`; the pin refuses `ExtensionWithinTolerance` and not-positive).
+- `ext_dist_1e-09`, `ext_dist_0.5`: refused-on-purpose, `bug:pin-extension-from-stored-extent` (ruling bm10 Q1 (a)). The pin extends each surface from its stored SMLib extent (the pre-fillet planes), scx's reach is growth from the gap's edges (8 here).
+- `all_faces_defillet`, `all_faces_filleted_box`, `empty_edges_defillet`: refused-on-purpose, `bug:pin-every-face-empty-base` (ruling bm10 Q2 (a)).
+- `single_face_box_with_large_fillet_{1,3}`: match-truth, 860.9721731439804, the closed form in `bug:tangent-strip-removal-refused`. The pin refuses both (TangentNeighbours, NotEnclosed).
+- `rb_{11,13}_defillet_8`: match-pin (8.628318530717959) by PF1196 below.
+
+**PF1196: a solid shell in pieces after a delete.** Planar caps on the two rims of the boss's foot round (the pin's `PlanarCap` rebuild) leave the block and the boss above the round apart. The pin returns the two lumps; scx's delete finish refused them as a Defect (`ShellNotConnected`). New `scx_brep::Draft::split_lumps`: the faces of each solid region's material shell are joined through shared vertices, as the finish check joins them. Each piece after the first gets a new solid region, material shell and void shell, the void shell in the region the old one bounded. Shells with wires or lone vertices, sheet faces, and pieces whose void sides are not one shell of a space are left to the check. `scx_local::delete` calls it after the heal, before the finish. A body that is one piece pays one union-find pass over the faces' vertices.
+
+**Left (differs 4; Platte unsupported 3), each a PF row (blend-misc10):**
+- `fillet_each_torii_fillet` (PF1198): `Defect Pcurves:Winds`. A continued neighbour's loop winds round a periodic surface and needs a seam (scx-brep `pcurve.rs` `Winds`), raised as a Defect from the delete's pcurve writing.
+- `fillet_group_torii_fillet_b_rb23` (PF1199): `Defect Surface:Undecided` ("no curve at a vertex was found to meet a surface there").
+- `extended_surface_{7,8}_LShape_{I,II}` (PF1200): `GapDoesNotClose NoMeet` where the pin closes the gap with surfaces extended by 2x the loop's box. Not yet traced to its closure site.
+- Platte (3 scripts, PF1201): `scx_import_sc` refuses the record at face 13, `Pcurve(PastReach { edge 52, gap 2.694e-5 })`. The record's edge lies 2.7e-5 off its face, past the pcurve reach.
+
+**Tests.** Added `scx-brep` `draft::lumps::tests` (`faces_that_share_no_vertex_become_two_lumps`, `faces_joined_at_a_vertex_stay_one_lump`, `a_sheet_is_left_as_it_is`). The replay rows above are re-blessed. Removed: none.
+
+sampled: none. retries: none. solidcore bugs: `pin-extension-from-stored-extent`, `pin-every-face-empty-base` (differences by choice), `tangent-strip-removal-refused` (closed-form truth), added to docs/12.
 ## fillet-corner port slice FC10-1 as built (12-05): a round on two end faces, one curved
 
 **Pin.** `finish_nx1_end` (fillet_corner/topology/nx1_end.rs): at a multi-neighbour end whose two side edges are both cliffs, the end face is the side face whose surface holds the other side edge (`face_holds_edge`, its coincidence check on the extended surface); then `edge_leaves_in_face`, then the first. The cap lies on that face's surface.
