@@ -47,7 +47,7 @@ use super::{
 use crate::fill::{FillError, defect};
 
 /// The certificate's halvings (the pin's `GRAPH_DEPTH`).
-const DEPTH: usize = 6;
+pub(crate) const DEPTH: usize = 6;
 /// The setback patches' degree across, `2 k + 1` at order 1.
 const ACROSS: usize = 3;
 /// The degree tried first, and the greatest.

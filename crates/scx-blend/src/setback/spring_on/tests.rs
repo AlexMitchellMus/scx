@@ -151,3 +151,141 @@ fn springs_with_no_corner_region_are_refused() {
         Some(SpringWhy::Frame | SpringWhy::HalfTurn)
     ));
 }
+
+/// A function of a point.
+type Field<T> = Box<dyn Fn(Point3) -> T>;
+
+/// A homogeneous Bezier curve's homogeneous value at `t`.
+fn hom_at(h: &[[f64; 4]], t: f64) -> [f64; 4] {
+    let mut work = h.to_vec();
+    for k in (1..work.len()).rev() {
+        for i in 0..k {
+            work[i] = core::array::from_fn(|c| (1.0 - t) * work[i][c] + t * work[i + 1][c]);
+        }
+    }
+    work[0]
+}
+
+/// The spring's halves (the curved graph fill's columns): the first from P, the second from
+/// Q, both ending at the base point; each on its face to 1e-12 of `size` (17 stations); the
+/// face's partials along each span its tangent plane there (projectively: `T - w_T X` normal
+/// to the face, to 1e-12 of `|T|`) and are independent.
+#[test]
+fn spring_halves_lie_on_their_face_with_its_tangent_partials() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let origin = Point3::new(0.0, 0.0, 0.0);
+    let theta = |s: f64| 0.3 + 0.6 * s;
+    let plane = SpringFace::Plane {
+        point: Point3::new(0.0, 0.0, 2.0),
+        normal: z,
+    };
+    let flat = |s: f64| {
+        let t = theta(s);
+        Point3::new(10.0 * fmath::cos(t), 10.0 * fmath::sin(t), 2.0)
+    };
+    let d = 1e-6;
+    let flat_t = |s: f64| unit(flat(s + d) - flat(s - d)).unwrap();
+    let cylinder = CurvedFace::Round {
+        origin,
+        axis: z,
+        radius: 10.0,
+        slope: 0.0,
+    };
+    let cone = CurvedFace::Round {
+        origin,
+        axis: z,
+        radius: 0.0,
+        slope: 0.5,
+    };
+    let sphere = CurvedFace::Sphere {
+        centre: origin,
+        radius: 10.0,
+    };
+    let h = |s: f64| 2.0 + s + 0.5 * s * (1.0 - s);
+    let hc = |s: f64| 6.0 + 2.0 * s + 0.5 * s * (1.0 - s);
+    let ball = |s: f64| {
+        let (t, f) = (theta(s), 0.2 + 0.3 * s + 0.2 * s * (1.0 - s));
+        Point3::new(
+            10.0 * fmath::cos(f) * fmath::cos(t),
+            10.0 * fmath::cos(f) * fmath::sin(t),
+            10.0 * fmath::sin(f),
+        )
+    };
+    let ball_t = |s: f64| unit(ball(s + d) - ball(s - d)).unwrap();
+    let ends = |rho: &dyn Fn(f64) -> f64, h: &dyn Fn(f64) -> f64| {
+        let (p, tp) = on_revolution(rho, theta, h, 0.0);
+        let (q, tq) = on_revolution(rho, theta, h, 1.0);
+        (p, tp, q, tq)
+    };
+    let cases: [(SpringFace, (Point3, Vec3, Point3, Vec3)); 4] = [
+        (plane, (flat(0.0), flat_t(0.0), flat(1.0), flat_t(1.0))),
+        (SpringFace::Curved(cylinder), ends(&|_| 10.0, &h)),
+        (SpringFace::Curved(cone), ends(&|z| 0.5 * z, &hc)),
+        (
+            SpringFace::Curved(sphere),
+            (ball(0.0), ball_t(0.0), ball(1.0), ball_t(1.0)),
+        ),
+    ];
+    for (face, (p, tp, q, tq)) in cases {
+        let (dist, normal): (Field<f64>, Field<Vec3>) = match face {
+            SpringFace::Plane { point, normal } => (
+                Box::new(move |x| (x - point).dot(normal)),
+                Box::new(move |_| normal),
+            ),
+            SpringFace::Curved(c) => (
+                Box::new(move |x| distance(c, x)),
+                Box::new(move |x| match c {
+                    CurvedFace::Round {
+                        origin,
+                        axis,
+                        slope,
+                        ..
+                    } => {
+                        let y = x - origin;
+                        let radial = unit(y - axis * y.dot(axis)).unwrap();
+                        unit(radial - axis * slope).unwrap()
+                    }
+                    CurvedFace::Sphere { centre, .. } => unit(x - centre).unwrap(),
+                }),
+            ),
+        };
+        let halves = spring_halves(face, p, tp, q, tq).unwrap();
+        let pt = |h: [f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        assert!(
+            pt(halves[0].curve[0]).distance(p) <= 1e-12 * 10.0,
+            "{face:?}"
+        );
+        assert!(
+            pt(halves[1].curve[0]).distance(q) <= 1e-12 * 10.0,
+            "{face:?}"
+        );
+        let (b0, b1) = (
+            pt(*halves[0].curve.last().unwrap()),
+            pt(*halves[1].curve.last().unwrap()),
+        );
+        assert!(b0.distance(b1) <= 1e-12 * 10.0, "{face:?}");
+        for half in &halves {
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                let x = pt(hom_at(&half.curve, t));
+                assert!(dist(x).abs() <= 1e-12 * 10.0, "{face:?}: off at {i}");
+                let n = normal(x);
+                let tangents = half.partials.clone().map(|p| {
+                    let h = hom_at(&p, t);
+                    Vec3::new(h[0] - h[3] * x.x, h[1] - h[3] * x.y, h[2] - h[3] * x.z)
+                });
+                for v in tangents {
+                    assert!(
+                        v.dot(n).abs() <= 1e-12 * v.length(),
+                        "{face:?}: a partial leaves the face at {i}"
+                    );
+                }
+                let span = tangents[0].cross(tangents[1]).length();
+                assert!(
+                    span > 1e-6 * tangents[0].length() * tangents[1].length(),
+                    "{face:?}: partials dependent at {i}"
+                );
+            }
+        }
+    }
+}

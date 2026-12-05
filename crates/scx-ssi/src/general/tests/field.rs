@@ -939,7 +939,7 @@ fn a_patch_touching_at_a_corner_is_one_point() {
 
 /// The slack is the coincidence in the plane's uv: a gap under it is a touch and one over it
 /// nothing; a reach into the extent under it is a touch, and over it an overlap with width,
-/// which a patch not affine in its uv is refused for.
+/// which a patch not affine in its uv shares in both faces (PF686; it was refused before).
 #[test]
 fn the_slack_tells_a_touch_from_a_gap_and_an_overlap() {
     let r = zone().mm();
@@ -947,7 +947,9 @@ fn the_slack_tells_a_touch_from_a_gap_and_an_overlap() {
     assert_eq!(at(1.0 + 1.1 * r), Some(Vec::new()));
     assert_eq!(one(at(1.0 + 0.9 * r))[0].len(), 2);
     assert_eq!(one(at(1.0 - 0.9 * r))[0].len(), 2);
-    assert_eq!(at(1.0 - 1.1 * r), None);
+    let deeper = quad(1.0 - 1.1 * r, [-0.5, 0.5], FAR, None);
+    let at = beside_region(&deeper, rect(-1.0, -1.0, 1.0, 1.0));
+    assert!(at.iter().any(|[p, q]| q.y == 0.0 && p.y < 1.0), "{at:?}");
 }
 
 /// The patch within the slack of the side may run past the stretch of its own side by the
@@ -1012,10 +1014,35 @@ fn a_weight_not_positive_is_not_read_by_its_hull() {
     }
 }
 
-/// A patch with a curved side that overlaps the extent with width is refused (PF686): its
+/// The points beside the region a patch in the plane `z = 0` shares with it over `fe`, each
+/// on the plane and on the patch, the same bits in both operand orders.
+fn beside_region(patch: &(Surface, Extent2d), fe: Extent2d) -> Vec<[Point2; 2]> {
+    let plane = (flat([0.0; 3]), fe);
+    let run = |pair: [(Surface, Extent2d); 2]| {
+        let t = trace(&pair, &mut Budget::unlimited()).unwrap();
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        match t.coincident.as_slice() {
+            [SharedRegion::InBothFaces(at)] => at.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let ab = run([plane.clone(), patch.clone()]);
+    let ba: Vec<[Point2; 2]> = run([patch.clone(), plane])
+        .into_iter()
+        .map(|[a, b]| [b, a])
+        .collect();
+    assert_eq!(ab, ba, "the operand order");
+    ab
+}
+
+/// A patch with a curved side that overlaps the extent with width lies in the plane over its
+/// whole extent, so the two share every place inside both faces (PF686, the pin's
+/// `coincide::boundary`): the answer names a point of each side that bounds the region, the
+/// patch's bulged side (`v = 0`, inside the extent from `y = 0.5` to 1) and the extent's
+/// side `y = 1` (across the patch from `x = -0.5` to 0.5), each within the slack. Before PF686 it was refused: its
 /// overlap is no polygon.
 #[test]
-fn a_curved_patch_that_overlaps_is_refused() {
+fn a_curved_patch_that_overlaps_shares_the_region_in_both_faces() {
     let bulged = in_plane(
         &[
             [[-0.5, 1.0], [-0.5, 2.0]],
@@ -1024,7 +1051,60 @@ fn a_curved_patch_that_overlaps_is_refused() {
         ],
         None,
     );
-    assert_eq!(parts(&bulged), None);
+    let fe = rect(-1.0, -1.0, 1.0, 1.0);
+    let at = beside_region(&bulged, fe);
+    let (patch, ne) = &bulged;
+    let plane = flat([0.0; 3]);
+    let on_side = |q: Point2, e: &Extent2d| {
+        [
+            q.x - e.x_min(),
+            e.x_max() - q.x,
+            q.y - e.y_min(),
+            e.y_max() - q.y,
+        ]
+        .iter()
+        .any(|d| d.abs() <= 2.0 * zone().mm())
+    };
+    for &[on_plane, on_patch] in &at {
+        assert!(fe.contains_point(on_plane, 1e-12) && ne.contains_point(on_patch, 1e-12));
+        assert!(
+            dist(plane.point(on_plane), patch.point(on_patch)) <= ACC,
+            "{at:?}"
+        );
+        assert!(on_side(on_plane, &fe) || on_side(on_patch, ne), "{at:?}");
+    }
+    // The bulged side, at its middle sample, and the extent's side `y = 1` inside the patch
+    // (within the slack of it, where a lattice line leaves the extent).
+    let bulge = at
+        .iter()
+        .any(|[p, q]| q.y == 0.0 && (p.y - 0.5).abs() <= 1e-9);
+    let top = at
+        .iter()
+        .any(|[p, _]| (p.y - 1.0).abs() <= 2.0 * zone().mm() && p.x.abs() < 0.5);
+    assert!(bulge && top, "{at:?}");
+}
+
+/// The same patch clear of the extent by 0.3, where the hull of its control points still
+/// reaches into it: no side's samples lie inside the other extent, so nothing is claimed and
+/// the pair keeps its refusal (as before PF686).
+#[test]
+fn a_curved_patch_clear_of_an_extent_its_hull_reaches_is_still_refused() {
+    let bulged = in_plane(
+        &[
+            [[-0.5, 1.0], [-0.5, 2.0]],
+            [[0.0, 0.0], [0.0, 2.0]],
+            [[0.5, 1.0], [0.5, 2.0]],
+        ],
+        None,
+    );
+    let plane = (flat([0.0; 3]), rect(-1.0, -1.0, 1.0, 0.2));
+    for pair in [
+        [plane.clone(), bulged.clone()],
+        [bulged.clone(), plane.clone()],
+    ] {
+        let r = trace(&pair, &mut Budget::unlimited());
+        assert!(matches!(r, Err(SsiError::Unresolved { .. })), "{r:?}");
+    }
 }
 
 // --- the rim ----------------------------------------------------------------------------
