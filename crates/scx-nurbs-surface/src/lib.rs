@@ -98,7 +98,7 @@ pub mod sweeps;
 mod sweeps_tests;
 mod toward;
 
-pub use across::{Across, AcrossError};
+pub use across::{Across, AcrossError, SideDiameter};
 pub use bernstein::BernsteinForm;
 pub use collapse::{Collapse, ON_RANGE_SLACK, OntoKnots, PoleNormal, RATIONAL_BOUND_LEVELS};
 pub use compatible::CompatibleSurfaces;
