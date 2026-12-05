@@ -30481,7 +30481,7 @@ Tests:
 - `geom` unit `a_rational_circle_written_unclamped_is_read_clamped_on_its_domain` (from the pin's `a_circle_written_with_unclamped_knots_is_a_circle`, solidcore#3401): the nine-point rational circle on knots -0.25..1.25 is read clamped on `[0, 1]`, its end points at the circle's start, on its circle to 1e-12 at 65 samples.
 - No tests removed.
 
-**Cost.** One continuation and cut per unclamped curve end as it is read (a few blossoms per end); a clamped curve costs one check of its end knots and nothing else.
+**Cost.** One continuation and cut per unclamped curve end as it is read (a few blossoms per end); a clamped curve costs one check of its end knots and nothing else. `tp_step` as a whole (instructions:u, one core, three runs each, the new tests left out): slice 2 2120354230881, 2120644114715, 2121842687064; slice 3 2120010355734, 2120900156105, 2119852783480. Medians -0.03%, within run-to-run noise.
 
 **Sampled.** None. **Solidcore bugs.** None.
 
