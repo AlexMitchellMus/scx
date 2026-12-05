@@ -9,6 +9,8 @@
 //! - a line along a ruling of a bilinear patch gives one overlap over the ruling;
 //! - a line along a straight span of a patch's boundary overlaps it with no search, rational
 //!   or not; one off the boundary, or a boundary outside the face's extent, is no overlap;
+//! - a line on a patch up to a crease overlaps it to the crease; one through the crease alone
+//!   crosses there once (PF1075);
 //! - a circle crossing the sphere gives its two crossings;
 //! - a circle beside the sphere at one distance all round is clear of it within a budget that
 //!   holds only if boxes are dropped along the surface's normal (N1a);
@@ -801,4 +803,41 @@ fn a_line_out_of_the_plane_or_a_bent_patch_is_searched_as_before() {
         !matches!(&got, Ok(h) if h.iter().any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))),
         "{got:?}"
     );
+}
+
+/// A ruled sheet over the polyline `(0, -3), (0, 4), (5, 7)` swept along `z` over `[0, 10]`
+/// (degree 1 in `u`, a crease at `u = 1`), its first patch on the plane `x = 0`.
+fn creased_sheet() -> NurbsSurface<3> {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [[0.0, -3.0], [0.0, 4.0], [5.0, 7.0]]
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 10.0]])
+        .collect();
+    NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap()
+}
+
+/// PF1075: a line on the sheet's first patch up to its crease leaves the surface there as at
+/// the extent's edge, so it overlaps the patch from the extent's edge (or its own end) to the
+/// crease, where it read as a tangent point at the turn; a line through the crease alone,
+/// across both patches, is one crossing there.
+#[test]
+fn a_line_on_a_patch_up_to_its_crease_overlaps_it_to_the_crease() {
+    let s = Surface::from(creased_sheet());
+    let se = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    // (0, t, 1): on the first patch for t in [-3, 4].
+    let c = line([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (ce, lo) in [((-5.0, 10.0), -3.0), ((0.0, 10.0), 0.0)] {
+        let got = hits(&c, &Extent1d::new(ce.0, ce.1).unwrap(), &s, &se).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+            panic!("{ce:?}: {got:?}");
+        };
+        assert!((t.min() - lo).abs() <= 4.0 * TOL, "{t:?}");
+        assert!((t.max() - 4.0).abs() <= 4.0 * TOL, "{t:?}");
+    }
+    // (t, 4, 1): through the crease, square to the first patch and oblique to the second.
+    let c = line([0.0, 4.0, 1.0], [1.0, 0.0, 0.0]);
+    let got = points(&hits(&c, &Extent1d::new(-2.0, 2.0).unwrap(), &s, &se).unwrap());
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].0.abs() <= 4.0 * TOL, "{got:?}");
 }
