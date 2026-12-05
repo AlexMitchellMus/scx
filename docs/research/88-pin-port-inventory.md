@@ -27427,6 +27427,23 @@ So `Brep::lumps` stays true after a removal, and the pin's one-region form is no
 **Also mapped: `p6::nest_closed_shells_as_cavities`, replaced** (target `scx_make::revolve`). The pin's full-turn rotational sweep makes every closed shell a solid of its own, then nests a solid lying inside another as that one's cavity (WR-442). scx's `revolve` builds the profile's holes as void regions at once, so a whole turn of a profile with holes is the solid with its cavities by construction. scx-make `tests/revolve.rs`, `a_profile_with_holes_sweeps_their_walls_inward`, holds this: the outside, the solid and two voids, with mass by Pappus.
 
 **Tests.** None added or removed. **Sampled.** None. **Solidcore bugs.** None.
+## offset-gaps port slice 2 as built (2026-12-05): step walls built by the replacement (WR-530)
+
+**Scope.** The pin's WR-530 addendum (`offset_geometry_creation::is_step_across_edge`, `create_step_wall`): a local operation that moves one of two faces of one plane along its normal leaves them parallel and apart, and a wall between their edges closes the body. scx built this only for bodies of planes, by the winding-number route (`scx_offset::planar`); any other body was refused `TopologyChanges` (a split block top with a drilled hole, for example).
+
+**Built.** `scx_local::replace::step`, decided in `Work::plan` before the vertices are placed and built in `replace_core` with the caps. A changed straight edge between two faces that were one plane (no line between the old planes, both within tolerance at the edge's ends) and are now parallel and more than tolerance apart gets a step:
+- The wall is the plane through the old edge and the faces' normal: the pin's ruled wall between the two offset edges, in closed form, since both rails are the old line moved along the normal.
+- The edge stays on the first face, on its new plane. A new edge runs on the second face's plane. Each end joins exactly three edges (the step edge and one on each face, both on one third face, a plane). That end splits into the corner on the first face's plane (the old vertex) and the corner on the second's (a new vertex), each three planes meeting. A new edge joins them between the side and the wall.
+- The wall's normal comes from its loop. Every point is closed form: no sampled sites.
+- Ends that a step places are not read again by the split (LO15) or by the flip/squeeze (slice 1): each geometry has exactly one decider.
+
+**Route.** The pin makes the wall in its offset geometry and closes its ends in its step-gap pass. scx puts it where its other small topology edits live (caps, flips, apex splits), so offsets and moves share one implementation. Bodies of planes now take this route too, before the planar fallback, and give the same bodies.
+
+**Tests**, new `scx-offset/tests/offset_step_walls.rs`, from the pin's `wr_530_local_operation_step_walls.rs`. The split blocks are 40 x 30 x 10 split at 20 (up 2: 13200) and 60 x 40 x 20 split at 30 (up and down 1: 49200, 46800). Each also has a blind hole (r2, 3 deep, `12 pi`) under the unmoved piece, so the replacement builds it. All are checked against closed-form volume, Solid and face count. The holed ones were refused `TopologyChanges` before.
+
+**Not built here.** Curved rails (an arc edge between coplanar faces, cylinder-to-cylinder steps), an end with a fourth edge (the pin's `split_edges_at_step_corners`, its imprinted-piece case), and WR-530's boss wall beside a torus round (refused in the pin too).
+
+**Ledger.** `is_step_across_edge` and `create_step_wall` now target `scx_local::replace::step` (partial: straight edges between planes).
 
 ## blend-session port slice 1 as built (2026-12-05): features kept in a round's band (PT202)
 
