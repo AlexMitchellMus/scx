@@ -150,10 +150,8 @@ fn strip_cases(width: f64, d: f64, regions: usize) -> Vec<String> {
 /// intersection, A less B box A (the pin's
 /// `wr_614_strip_union_is_one_solid_and_intersection_empty_across_offsets`, which takes in
 /// its `wr_614_all_booleans_at_1e5_and_5e6`). The crossing is inside the coincident pair, so
-/// no section. Not yet here, each refused with a defect: the pin's offset 1e-5 (the reach
-/// itself, where the corners' distances are not proved within it) and its wider box (A 12
-/// along x, its face going on past the crossing, which stays: its ends and B's corner are one
-/// contact point, the pin's `strip_contacts`).
+/// no section. Not yet here: the pin's offset 1e-5 (the reach itself, where the corners'
+/// distances are not proved within it), refused with a defect.
 #[test]
 fn a_strip_union_is_one_solid_and_its_intersection_empty_across_offsets() {
     let failed: Vec<String> = [9e-6, 7.4e-6, 5e-6, 3e-6, 2e-6, 1.5e-6, 1.2e-6]
@@ -174,5 +172,37 @@ fn below_the_collapse_offsets_the_union_is_two_touching_solids() {
         .into_iter()
         .flat_map(|(width, d)| strip_cases(width, d, 2))
         .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The wider A (12 along x): its face y = 20 goes on past the crossing, which is an exit and
+/// stays. At each end of it, the crossing's end and the end of B's corner edge on A's edge
+/// are one place, and the crossing ends where it meets A's edge. The union is one valid
+/// solid of 11 faces, 27 edges and 18 vertices, of `192 + 64 - overlap` to 1e-6, at the
+/// pin's offsets from 9e-6 down to 2.5e-6 and at 1.5e-6 (the pin's
+/// `wr_614_wider_protruding_box_keeps_exit_crossing` and
+/// `wr_614_wider_box_union_is_one_solid_and_intersection_empty_across_offsets`, their
+/// unions). Not yet here: the intersection is a two-faced wedge thinner than the reach (the
+/// pin's "one edge or two" makes it empty), A less B keeps the wedge's faces (8 faces where
+/// the pin has 6), and the offset 1e-5 is refused.
+#[test]
+fn a_wider_box_union_keeps_the_exit_crossing_across_offsets() {
+    let mut failed = Vec::new();
+    for d in [9e-6, 7.45e-6, 7.4e-6, 5e-6, 3e-6, 2.5e-6, 1.5e-6] {
+        let want = 12.0 * SIDE * SIDE + SIDE * SIDE * SIDE - overlap(d);
+        match run(&a_box(12.0), &b_box(d), BooleanOp::Union) {
+            Err(e) => failed.push(format!("d {d}: {e}")),
+            Ok(u) => {
+                let v = volume(&u);
+                if counts(&u) != [11, 27, 18] || solids(&u) != 1 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "d {d}: union {:?}, {} solids, volume {v} (want {want})",
+                        counts(&u),
+                        solids(&u)
+                    ));
+                }
+            }
+        }
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

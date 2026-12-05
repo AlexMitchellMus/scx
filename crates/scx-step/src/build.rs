@@ -10,7 +10,7 @@
 //! is given with them.
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -18,6 +18,7 @@ use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
 use scx_stitch::open_edges;
+use scx_surface::Surface;
 
 use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
@@ -275,6 +276,31 @@ impl Reading<'_> {
         )
     }
 
+    /// The part of the spindle torus `read` that a face bounded by `loops` and `points` is
+    /// on: the first of its boundary's points (each edge's middle, then its ends) that tells
+    /// the parts apart; the last refusal (the surface's own, made alone) where none does.
+    fn spindle(
+        &self,
+        read: &scx_p21::part42::geom::Surface,
+        loops: &[BoundSpec],
+        points: &[VertexId],
+        mut refused: NotMade,
+    ) -> core::result::Result<Surface, NotMade> {
+        let sides = loops
+            .iter()
+            .flat_map(|l| l.uses.iter())
+            .flat_map(|&(e, _)| self.asm.edge_points(e))
+            .chain(points.iter().filter_map(|&v| self.asm.vertex_point(v)));
+        for side in sides {
+            match geom::spindle_at(read, side) {
+                Some(Ok(s)) => return Ok(s),
+                Some(Err(n)) => refused = n,
+                None => break,
+            }
+        }
+        Err(refused)
+    }
+
     /// A face's surface and bounds, in the file's senses about the face's normal (turned
     /// where an `ORIENTED_FACE` reverses it).
     fn face(
@@ -291,8 +317,12 @@ impl Reading<'_> {
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
         let read = self.reader.surface(surface).map_err(|x| x.within(id))?;
-        let (surf, deviation) = geom::surface(&read, rec).map_err(|n| made(surface, n))?;
-        if let Some(deviation) = deviation {
+        // A spindle torus is the part its face is on: made once the face's edges are read.
+        let alone = match geom::surface(&read, rec) {
+            Err(n) if geom::sided(&read) => Err(n),
+            m => Ok(m.map_err(|n| made(surface, n))?),
+        };
+        if let Ok((surf, Some(deviation))) = &alone {
             self.asm.note(Note::Recognized {
                 face: id,
                 deviation: deviation.mm(),
@@ -301,7 +331,7 @@ impl Reading<'_> {
                 face: id,
                 surface,
                 built_on: surf.clone(),
-                deviation,
+                deviation: *deviation,
             });
         }
         let mut loops = Vec::with_capacity(bounds.len());
@@ -351,6 +381,12 @@ impl Reading<'_> {
             }
             loops.push(BoundSpec { uses, outer });
         }
+        let surf = match alone {
+            Ok((surf, _)) => surf,
+            Err(refused) => self
+                .spindle(&read, &loops, &points, refused)
+                .map_err(|n| made(surface, n))?,
+        };
         Ok(FaceSpec {
             entity: id,
             shell,

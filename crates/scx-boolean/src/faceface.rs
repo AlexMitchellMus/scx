@@ -1071,6 +1071,25 @@ impl<'a> Cuts<'a> {
     }
 }
 
+/// Whether `p` is a vertex of one side on an edge of the other that `q` lies on too: an
+/// edge's end beside where `q` meets that edge.
+fn end_on_one_edge(p: &Point, q: &Point) -> bool {
+    let [pa, pb] = &p.on;
+    let [qa, qb] = &q.on;
+    [(pa, pb, qb), (pb, pa, qa)]
+        .into_iter()
+        .any(|(own, ps, qs)| {
+            own.iter().any(|a| matches!(*a, On::Vertex(_)))
+                && ps.iter().any(|a| {
+                    let On::Edge { edge, .. } = *a else {
+                        return false;
+                    };
+                    qs.iter()
+                        .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
+                })
+        })
+}
+
 /// How far off a curve, in units of a point's distance from both surfaces, a cut is looked
 /// for where the surfaces cross at an angle ([`oblique_cut`]): to surfaces meeting at about
 /// 7 degrees.
@@ -2816,20 +2835,37 @@ fn sections(
     };
     // A speck at no merged point is no loop: it stays one open piece, refused if kept.
     let closed = closed && !speck;
+    let mut oblique: Vec<(f64, usize)> = Vec::new();
     for &i in near.iter().filter(|_| !speck) {
         let Some(p) = merged(points, i) else {
             continue;
         };
         budget.charge(1)?;
         let d = reach + p.gap;
-        let t = match on_curve.at(p.at, d) {
-            Some(t) => Some(t),
-            None => oblique_cut(of, &on_curve, p.at, d, budget, stop)?,
-        };
-        if let Some(t) = t {
+        if let Some(t) = on_curve.at(p.at, d) {
             cuts.push((t, i));
+        } else if let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)? {
+            oblique.push((t, i));
         }
     }
+    // A point cut only obliquely, a vertex of one side on an edge of the other where a point
+    // on the curve cuts it already, stands beside that cut: the curve meets the edge once
+    // there, the piece between the two is no longer than the reach and would end the curve
+    // at either. The one on the curve is where curve and edge meet, so it is the cut (the
+    // pin's strip contact at a crossing's end: the crossing's end and the end of the edge
+    // bounding the strip, on the other side's edge, are one place).
+    oblique.retain(|&(t, i)| {
+        let at = c.curve.point(t);
+        let Some(p) = merged(points, i) else {
+            return true;
+        };
+        !cuts.iter().any(|&(u, j)| {
+            merged(points, j).is_some_and(|q| {
+                c.curve.point(u).distance(at) <= reach + q.gap && end_on_one_edge(p, q)
+            })
+        })
+    });
+    cuts.extend(oblique);
     // A closed B-spline's end is its start: a cut found at (or within rounding of) the
     // end is the cut at the start, else the piece across the closing point would run on
     // past the domain (73 §27).

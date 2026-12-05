@@ -23,6 +23,8 @@
 //!   along a NURBS trajectory the carried frame, its rate and the cross tangent (R10K6).
 //! - [`spine_skin`]: profiles placed on a spine's frames and skinned, with the spine's
 //!   derivatives at the ends or every profile (R10K5).
+//! - [`skinned`]: the pin's skinned surface through sections, free, on rails or along a
+//!   spine, with derivative strips at its ends and the sections' knot maps.
 //! - Inversion: each analytic kind's `closest` (a [`Closest`]: one foot or a set) and
 //!   `invert` against a uv domain ([`Inversion`] of a [`Foot`]) are closed forms and the
 //!   global nearest; [`Surface::invert`] adds a NURBS surface's, a certified search over its
@@ -136,6 +138,7 @@ mod recognize;
 mod revolution;
 pub mod ruled_strip;
 mod same;
+pub mod skinned;
 mod sphere;
 mod spindle;
 pub mod spine_skin;
