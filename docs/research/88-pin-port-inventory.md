@@ -33503,3 +33503,13 @@ Lines and circular arcs in a plane through the axis keep their analytic surfaces
 - The pin has no test of `edge_sweep_higher`'s B-spline branch (test-gaps line).
 
 sampled: none. solidcore bugs: none.
+
+## brepmake3 port slice 1 as built (12-05): N_CreateSweepScale helpers decided (ledger only)
+
+The 14 partial helper rows of `nurbs::srf_adv::p6` (pin `N_CreateSweepScale` and `N_FillNSidedHole`), whose parents are already mapped (`sweep_scale` ported to `scx_make::sweep::sweep`, `fill_n_sided_hole` to `scx_make::patch::n_sided`), are decided:
+- `upright_z`, `after_start` -> replaced by `scx_make::sweep::law`, the `Orientation::Direction` arm (`frame_at`, then `fi f0^T`). The pin's `MIN_UP_ACROSS` (1e-3) is SolidCraft's least sine, which scx's caller passes as `least_sine`; a tangent within it is `LawFault::AlongDirection`.
+- `Net::make_compatible`, `rescale` -> replaced by `scx_make::patch::n_sided::patch`. scx builds each corner patch as one Hermite net over unit-interval Bezier curves, so there are no knot vectors to merge, and the cross derivatives take the neighbours' end derivatives directly (`tangent_field`, `set_end`).
+- Not needed: `rf`, `mt`, `first_knot`, `last_knot`, `deriv1`, `prev`, `next` (the pin's bounds-checked indexing and cyclic index helpers); `frame_matrix` (array packing); `frame_subsampling` (the polyline sampling of the trajectory for the frame chain: scx places the profile in closed form at its stations); `weight_section` (weighting sections by a rational trajectory before skinning: scx's walls are exact kinds or the procedural path sweep, with no skin of weighted sections).
+- `create_sweep_scale_traced` stays partial (`scx_paths::path_sweep::sweep_point_path`, Sampled PathSkin): its certified frame and skin bounds are still owed.
+
+No code changes, no tests. sampled: none. solidcore bugs: none.
