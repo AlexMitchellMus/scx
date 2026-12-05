@@ -16,15 +16,20 @@
     clippy::float_cmp
 )]
 
+use core::f64::consts::PI;
+
 use scx_blend::{BlendAsk, BlendOptions, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
 use scx_local::blend::{Recognised, identify};
-use scx_num::budget::Stop;
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, OffsetSheetsError, Route, offset_sheets, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -164,4 +169,162 @@ fn a_tight_corner_patch_reads_as_a_round() {
         }
         assert_eq!(found, chains);
     }
+}
+
+fn accuracy() -> RelAccuracy {
+    RelAccuracy::new(1e-10).unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    volume(b, accuracy(), &mut scratch, &mut Budget::unlimited(), &stop)
+        .unwrap()
+        .value
+}
+
+fn surface_area(b: &Brep) -> f64 {
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    area(b, accuracy(), &mut scratch, &mut Budget::unlimited(), &stop)
+        .unwrap()
+        .value
+}
+
+/// The plane face the part stands on.
+fn bottom(b: &Brep) -> FaceId {
+    let f: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.uses().all(|u| u.start().point().z.abs() < 1e-9)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(f.len(), 1);
+    f[0]
+}
+
+/// The part shelled by `t` (inward where negative), open at its bottom: a solid, and its
+/// volume.
+fn wall(b: &Brep, t: f64) -> f64 {
+    let open = bottom(b);
+    let s = with_cx(|cx| shell(b, &[open], mm(t), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("shell {t}: {e:?}"))
+        .body;
+    let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid, "shell {t}");
+    vol(&s)
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
+
+/// The pin's `tight_corner_filleted_parts_shell_in_both_directions`: both parts shelled 1 in
+/// and out, open at the bottom, are solids whose walls are within 1e-4 of the rounded
+/// boxes' closed forms with every radius moved by the wall (the tight corners differ), whose
+/// two walls' mean is the closed form of the Steiner formula with the Gauss-Bonnet term
+/// (`A + 6 - 2 pi / 3` for the pocket, `A + 2 pi / 3` for the box, `A` the closed part's
+/// area), and whose corners' departures from the closed forms match between the two parts
+/// (two concave corners against four convex ones, the normal turned).
+#[test]
+fn tight_corner_parts_shell_in_both_directions() {
+    let quarter = 1.0 - 0.25 * PI;
+    let v_concave = |lx: f64, ly: f64, lz: f64, px: f64, py: f64, pz: f64, r: f64, big: f64| {
+        let base = lx * ly * lz - px * py * pz + 2.0 * pz * quarter * r * r;
+        let straight = (px + 2.0 * py - 4.0 * big) * quarter * big * big;
+        let corners = 2.0 * (big / 3.0) * (big * big - quarter * r * r);
+        base + straight + corners
+    };
+    let vk0 = v_concave(40.0, 20.0, 20.0, 20.0, 10.0, 10.0, 2.0, 5.0);
+    let vk = [
+        vk0 - v_concave(38.0, 18.0, 19.0, 22.0, 10.0, 10.0, 3.0, 6.0),
+        v_concave(42.0, 22.0, 21.0, 18.0, 10.0, 10.0, 1.0, 4.0) - vk0,
+    ];
+    let v_convex = |lx: f64, ly: f64, lz: f64, r: f64, big: f64| {
+        let base = lx * ly * lz - 4.0 * lz * quarter * r * r;
+        let straight = (2.0 * (lx + ly) - 8.0 * big) * quarter * big * big;
+        let corners = 4.0 * (big / 3.0) * (big * big - quarter * r * r);
+        base - straight - corners
+    };
+    let vc0 = v_convex(40.0, 20.0, 20.0, 2.0, 5.0);
+    let vc = [
+        vc0 - v_convex(38.0, 18.0, 19.0, 1.0, 4.0),
+        v_convex(42.0, 22.0, 21.0, 3.0, 6.0) - vc0,
+    ];
+
+    let pocket = concave();
+    let whole = vol(&pocket);
+    let kw = [wall(&pocket, -1.0), wall(&pocket, 1.0)];
+    for (w, v) in kw.iter().zip(vk) {
+        assert!(0.0 < *w && *w < whole);
+        assert!(rel(*w, v) < 1e-4, "{w} against {v}");
+    }
+    let steiner = surface_area(&pocket) - 40.0 * 20.0 + 6.0 - (2.0 / 3.0) * PI;
+    let mean = 0.5 * (kw[0] + kw[1]);
+    assert!(rel(mean, steiner) < 1e-6, "{mean} against {steiner}");
+
+    let rounded = convex();
+    let whole = vol(&rounded);
+    let cw = [wall(&rounded, -1.0), wall(&rounded, 1.0)];
+    for (w, v) in cw.iter().zip(vc) {
+        assert!(0.0 < *w && *w < whole);
+        assert!(rel(*w, v) < 1e-4, "{w} against {v}");
+    }
+    let floor = 40.0 * 20.0 - 4.0 * quarter * 4.0;
+    let steiner = surface_area(&rounded) - floor + (2.0 / 3.0) * PI;
+    let mean = 0.5 * (cw[0] + cw[1]);
+    assert!(rel(mean, steiner) < 1e-6, "{mean} against {steiner}");
+
+    // Two concave corners against four convex ones, the normal turned.
+    let (k_in, k_out) = (kw[0] - vk[0], kw[1] - vk[1]);
+    let (c_in, c_out) = (cw[0] - vc[0], cw[1] - vc[1]);
+    assert!(
+        (k_in - 0.5 * c_out).abs() < 1e-3,
+        "{k_in} against {}",
+        0.5 * c_out
+    );
+    assert!(
+        (k_out - 0.5 * c_in).abs() < 1e-3,
+        "{k_out} against {}",
+        0.5 * c_in
+    );
+}
+
+/// The pin's `tight_corner_face_offsets_in_both_directions`: a tight-corner patch copied out
+/// at 0 is the same patch on both parts, an open sheet that checks clean. Offset across its
+/// pole (at -0.5 and 0.5) the patch is a defined offset, whose edges need curves on it: that
+/// is refused by name until row PF1107 fits them (the pin's `offset_surface_rail`), when
+/// this test takes the pin's area checks (the two areas bracket the copy's; concave at -0.5
+/// matches convex at 0.5 and the other way round).
+#[test]
+fn tight_corner_face_offsets_in_both_directions() {
+    let mut base = Vec::new();
+    for b in [concave(), convex()] {
+        let patch = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap()
+            .id();
+        let sheet = |d: f64| with_cx(|cx| offset_sheets(&b, &[(patch, mm(d))], 0.01, cx));
+        let made = sheet(0.0).unwrap();
+        assert!(!made.closed);
+        let body = made.done.body;
+        let found = with_cx(|cx| scx_check::check(&body, cx, Scope::Import).unwrap());
+        assert_eq!(found.class, Class::Sheet);
+        assert!(found.list.is_empty(), "{:?}", found.list);
+        let at0 = surface_area(&body);
+        assert!(at0 > 1.0, "{at0}");
+        base.push(at0);
+        for d in [-0.5, 0.5] {
+            assert!(
+                matches!(
+                    sheet(d),
+                    Err(OffsetSheetsError::NeedsEdgeCurves { face, route: Route::Defined })
+                        if face == patch
+                ),
+                "offset {d}"
+            );
+        }
+    }
+    assert!(rel(base[0], base[1]) < 1e-7, "{base:?}");
 }

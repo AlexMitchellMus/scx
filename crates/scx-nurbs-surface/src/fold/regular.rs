@@ -32,7 +32,7 @@
 //! | `RegularityForms::{new, certified, middle, quarters}` at `d = 0` | `Forms` |
 //! | `own_frame`, `reduced_normal_bounded` | `own_frame`, `reduced_normal` |
 //! | `MAX_REGULARITY_PATCHES` | [`MAX_REGULARITY_PATCHES`] |
-//! | `detect_pole`, `RegularityForms::new_pole` | none: not certified (Owed `LEAVE-POLE`) |
+//! | `detect_pole`, `RegularityForms::new_pole` | none yet: not certified (row `PF1106`) |
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3};
 use scx_num::certified::gamma;
