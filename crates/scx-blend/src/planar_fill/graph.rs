@@ -164,10 +164,10 @@ struct Domain {
 }
 
 /// The corner's frame: the axis and two directions square to it.
-struct Frame {
-    e: Vec3,
-    a1: Vec3,
-    a2: Vec3,
+pub(crate) struct Frame {
+    pub e: Vec3,
+    pub a1: Vec3,
+    pub a2: Vec3,
 }
 
 /// The G1 fill of the rounds and planes of `sides`, in their cycle (module docs), within
@@ -241,7 +241,7 @@ pub(crate) fn graph_fill(
             return Err(refuse(PlanarFillRefusal::MayFold));
         };
         let (gm, g) = energy(&patches, e, unknowns, &origin, &directions)?;
-        let rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions)?;
+        let rows = SectorRows::new(&patches, &curv, &kernel, &origin, &directions, 1.0)?;
         // dual_qp fails only on dimensions or a table read past its end, both fixed by the
         // construction above; an infeasible or stalled programme is an outcome
         let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
@@ -329,7 +329,7 @@ fn rail(side: &FillSide, faces: [&FacePlane; 2], tolerance: f64) -> Result<Rail,
 }
 
 /// The frame of the axis `e` (the pin's choice of `a1`: the axis least along `e`).
-fn frame(e: Vec3) -> Result<Frame, FillError> {
+pub(crate) fn frame(e: Vec3) -> Result<Frame, FillError> {
     let mut a1 = Vec3::new(1.0, 0.0, 0.0);
     if e.y.abs() < e.x.abs() && e.y.abs() <= e.z.abs() {
         a1 = Vec3::new(0.0, 1.0, 0.0);
@@ -345,7 +345,7 @@ fn frame(e: Vec3) -> Result<Frame, FillError> {
 }
 
 impl Frame {
-    fn in_plane(&self, v: Vec3) -> P2 {
+    pub(crate) fn in_plane(&self, v: Vec3) -> P2 {
         [v.dot(self.a1), v.dot(self.a2)]
     }
 }

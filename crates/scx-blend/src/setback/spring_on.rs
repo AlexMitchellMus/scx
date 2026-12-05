@@ -261,8 +261,6 @@ pub(crate) fn spring_on(
 
 /// A spring's homogeneous Bernstein coefficients `(w X, w)` and the parameter-plane parabola
 /// `(su, sv)` it is mapped from, in `plane`'s frame.
-// used by the curved graph fill (next slice)
-#[cfg_attr(not(test), allow(dead_code))]
 struct SpringNet {
     plane: FacePlane,
     su: [f64; 3],
@@ -350,8 +348,6 @@ fn spring_net(
 
 /// A face at a setback corner, as its spring and its partials are made on it: a plane, or a
 /// curved face.
-// used by the curved graph fill (next slice)
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SpringFace {
     /// The plane through `point` of the unit `normal`.
@@ -386,8 +382,6 @@ pub(crate) struct SpringHalf {
 /// degree 2; a curved face's [`spring_on`]'s), split at its middle into its halves from `p`
 /// and from `q`, each with the face's partials along it (the pin's `spring_curve`'s
 /// `from_p` and `from_q`).
-// used by the curved graph fill (next slice)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spring_halves(
     face: SpringFace,
     p: Point3,
@@ -491,8 +485,6 @@ fn parabola(
 
 /// How a face's partials along a parameter-plane parabola are made (the pin's
 /// `FacePlane::partials`).
-// used by the curved graph fill (next slice)
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 enum Partials {
     /// A plane's two directions.
@@ -501,8 +493,6 @@ enum Partials {
     Curved(FacePlane),
 }
 
-// used by the curved graph fill (next slice)
-#[cfg_attr(not(test), allow(dead_code))]
 impl Partials {
     /// The partials along the parabola `(cu, cv)`.
     fn along(self, cu: [f64; 3], cv: [f64; 3]) -> Result<[Vec<[f64; 4]>; 2], SpringWhy> {

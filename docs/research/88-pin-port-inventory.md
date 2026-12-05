@@ -30558,3 +30558,91 @@ b27 edge 28, slice 1 → this slice: the size named (cutoff less the fit margin)
 **Tests.** `t_past_end::a_round_partly_between_the_ends_starts_where_a_section_is_proved` now asserts the `RollOn` (seam x = 3, z = 7.5, face the plane z = 7.5) for the four radii. New: `t_past_end::a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once`. The pin's b27 build tests (`the_size_the_past_an_end_refusal_names_builds`, `a_round_partly_between_the_ends_is_not_refused_past_an_end`, `a_round_whose_rail_end_is_off_its_face_by_the_rails_tolerance_builds_its_end_cap`, `a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap`, `an_irregular_ball_refusal_names_the_past_an_end_size_when_that_is_smaller`) wait for (b)'s build. `a_round_whose_balls_bend_back_between_the_ends_is_not_refused_past_an_end` (oblique cut bar) is not yet ported. Removed: none.
 
 **Sampled:** none. **Solidcore bugs:** none.
+
+## blend-setback port slice 4c-2b as built (12-05): the curved graph fill, built and grown
+
+The rest of slice 4c-2. Corners beside curved faces now take the curved graph G1 fill. It
+replaces the n-sided patch and its after-the-fact certificate (slice 3).
+
+- **The fill** (`planar_fill::curved::fill::curved_fill`; pin `curved.rs` `graph_g1_curved`,
+  lines 1032-2176) follows the pin's order:
+  - the frame about the rails' ends (`Strict` factor `1 + |o| / size`);
+  - the rounds' geometric rows and each round's `k` (`round_row_k`, with `line_spine`);
+  - the spring halves on each face (`spring_halves`), matched to their rounds
+    (`match_side`), and the faces' curvature bounds on the convex side;
+  - the setback patches: degree `Nc = max(half degrees) + 3` across and
+    `qv = max(q + 1, d, 5)` along. Columns 1 and `qv - 1` are G1 to the face by
+    construction (Hahn's alpha, beta, gamma, the rest least squares nudged `1e-9`). The
+    fixed columns' heights are linear conditions on the interior map.
+  - the energy: Gauss rows plus `fairness_rows`, `2 B'B` nudged `1e-12` of its trace;
+  - ruling (a)'s sector rows, held `1e-12` times the corner's factor inside
+    (`SectorRows::new` takes the factor; the planar fill passes 1);
+  - `dual_qp` at `1e-13`, degrees 3 to 9.
+- **Certified** as the pin does it, with every sign decided outside its own rounding
+  (ruling (b)):
+  - `o` one-signed;
+  - beside a face with `k < 0`, `no_more_concave` (wide products);
+  - else `s C11`, `s C22` and the discriminant not negative;
+  - then `net_monotone` (with the margin turn bound under `margin`);
+  - containment by the exact implicit forms (`certify::inside`, slice 3's
+    `containment_curved`) where the pin tests control points (`net_contained`, which is
+    weaker).
+- **Jets in closed form** (`fill::round_jets`; the coordinator approved this 12-05). The
+  section is its ball's arc, and the round sweeps it rigidly along its spine, so its jets
+  are closed form:
+  - along a line: `-w along`, and zero;
+  - about a circle of axis `a` through `A`: `(s / S) a x (X - w A)` and
+    `(1 / S^2) a x (a x (X - w A))`, where `S` is the feet's mean distance from the axis.
+
+  This needs the faces symmetric about the spine: planes along a line or square to the
+  axis; cylinders along the line or coaxial; cones and spheres about the axis. Otherwise
+  the jets are refused, typed `CurvedFillWhy::SpineNotSymmetric`. The pin reads them from
+  the round's NURBS. New typed refusals: `RailEndsCoincide`, `NoSpring { face, why }`,
+  `ConeApex { face }` and `SpineNotSymmetric { round }`.
+- **Growth** (`fill::grown_fill` with the curved corner; pin `grow_curved` and
+  `Growth::trial`):
+  - the fill at the rule's setbacks first;
+  - where that is `NotCertified`, the setbacks grow on the thousandths grid up to 2 (twice
+    first, then bisection, `search_scale`);
+  - each trial's fill is certified with the rounding margin (#2243);
+  - the trial's fill is kept: its nets are the plain build's, and only its certificate is
+    stricter.
+
+  Not ported, left on the `grow_curved` row:
+  - `springs_on_faces` after the growth;
+  - the asked-setback refusal that names the setback that builds. Asked setbacks are
+    refused `NotCertified`, as between planes.
+- **Removed on purpose:** slice 3's certificate of the n-sided fill (`certify`,
+  `bends_one_way`, `zero_side`, `about`, `from_top`) and its five refusals (`ConcaveFace`,
+  `Span`, `TurnsBack`, `Outside`, `Bent`). Nothing builds that fill beside curved faces
+  now. Tests removed:
+  - `a_convex_quarter_cylinder_bends_one_way` proved `bends_one_way`, now gone;
+  - `zero_side_zeroes_that_side` proved `zero_side`, now gone;
+  - `d_prism_blend_pass_refuses_a_fill_not_certified` proved the `Bent { patch 0 }`
+    refusal, which no longer happens;
+  - `d_prism_fill_is_g1_beside_the_cylinder` is replaced by the stronger test below.
+- **The D prism.**
+  - The corner at `V` builds: 6 faces, at the origin and at 1e3.
+  - The blend pass now stops later, at the mitre of the chord's and the arc's rounds at
+    the top's other end beside the cylinder (`InsertError::Mitre`, `Untraced`). scx does
+    not trace that mitre yet. The pin builds the whole prism.
+- **Cost** (instructions:u, one pinned core, best of 3, the op minus setup):
+  - pin, the whole blend op on the D prism (3 rounds, the corner, the far mitre; release,
+    opt-level 3): 18.55 G;
+  - scx, the corner's fill (test profile, opt-level 2): 4.31 G;
+  - scx, the blend pass up to the mitre refusal: 4.37 G.
+
+  So scx is at most 0.24 of the pin before the mitre. Planar corners do no new work. The
+  only addition on their path is one `ring` check on the n-sided route, which returns at
+  once when no face is curved.
+- **Tests:**
+  - `closed_form_round_jets_follow_their_rails`: each foot's derivative lies along the
+    setbacks' closed-form rail tangent, with speed `rho / S`, and its curvature is `1 / rho`
+    or 0;
+  - `circular_rounds_beside_a_cylinder_take_the_curved_graph_fill`: 6 faces, and the
+    margin build gives identical surfaces;
+  - `d_prism_fill_is_the_certified_curved_graph_fill`;
+  - `d_prism_blend_pass_builds_its_curved_corner`;
+  - `a_raised_row_is_the_same_curve` and `a_moved_face_moves_its_points`.
+
+**Sampled.** None. **Solidcore bugs.** None recorded.
