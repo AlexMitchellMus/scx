@@ -26,7 +26,7 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Boosts, Curve};
 use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -34,7 +34,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::Approach;
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
 use scx_surface::{
     Cone, Cylinder, Definition, Extrusion, Plane, Procedural, ProceduralError, Revolution, Sphere,
@@ -126,7 +126,7 @@ const HYPERBOLA_STEP: f64 = 1.0;
 const PROBES: [f64; 8] = [-1.0, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0];
 
 /// Most hyperbola pieces (the pin's `MAX_PIECES`): a longer profile is refused.
-const MAX_PIECES: usize = 64;
+const MAX_PIECES: u32 = 64;
 
 /// `asinh x`, `ln(|x| + sqrt(x^2 + 1))` signed.
 fn asinh(x: f64) -> f64 {
@@ -242,56 +242,27 @@ fn open(c: &Curve) -> Option<(Frame, Open)> {
 /// or hyperbola profile): a parabola its quadratic Bezier on its own parameter (the pin's
 /// `parabola_spline`), a hyperbola rational quadratic pieces of at most [`HYPERBOLA_STEP`]
 /// each, knots at their ends' parameters (`hyperbola_spline`), each piece the curve's own
-/// form ([`Curve::nurbs_form`]). A hyperbola of more than [`MAX_PIECES`] pieces is refused,
+/// form ([`Boosts::spline`]). A hyperbola of more than [`MAX_PIECES`] pieces is refused,
 /// as the pin's is.
 fn open_nurbs(c: &Curve, range: Extent1d) -> Result<Curve, NotMade> {
-    let (t0, t1) = (range.min(), range.max());
-    let bad = || refused(ProceduralError::Range { min: t0, max: t1 });
-    let n = match c {
-        Curve::Parabola(_) => 1,
-        Curve::Hyperbola(_) => {
-            let n = ((t1 - t0) / HYPERBOLA_STEP).ceil();
-            if !(n.is_finite() && n <= MAX_PIECES as f64) {
-                return Err(bad());
-            }
-            (n as usize).max(1)
-        }
-        _ => return Err(bad()),
+    let bad = || {
+        refused(ProceduralError::Range {
+            min: range.min(),
+            max: range.max(),
+        })
     };
-    let dt = (t1 - t0) / n as f64;
-    let mut knots = vec![t0; 3];
-    let (mut points, mut weights) = (Vec::with_capacity(2 * n + 1), Vec::with_capacity(2 * n + 1));
-    for i in 0..n {
-        let ta = t0 + dt * i as f64;
-        let tb = if i + 1 == n { t1 } else { ta + dt };
-        let piece = Extent1d::new(ta, tb).ok_or_else(bad)?;
-        let form = c.nurbs_form(piece).map_err(super::curve_err)?.curve;
-        // One quadratic Bezier: three points, weighted or not.
-        let (&[p0, p1, p2], w) = (form.points(), form.weights()) else {
-            return Err(bad());
-        };
-        let [w0, w1, w2] = match w {
-            Some(&[w0, w1, w2]) => [w0, w1, w2],
-            Some(_) => return Err(bad()),
-            None => [1.0; 3],
-        };
-        if i == 0 {
-            points.push(p0);
-            weights.push(w0);
+    match c {
+        Curve::Parabola(_) => c
+            .nurbs_form(range)
+            .map(|f| Curve::Nurbs(f.curve))
+            .map_err(super::curve_err),
+        Curve::Hyperbola(h) => {
+            let pieces = Boosts::covering(range, HYPERBOLA_STEP, MAX_PIECES).ok_or_else(bad)?;
+            let n = pieces.spline(h).map_err(super::curve_err)?;
+            Ok(Curve::Nurbs(Arc::new(n)))
         }
-        points.extend([p1, p2]);
-        weights.extend([w1, w2]);
-        knots.extend(if i + 1 == n {
-            [tb; 3].to_vec()
-        } else {
-            vec![tb; 2]
-        });
+        _ => Err(bad()),
     }
-    let rational = weights.iter().any(|&w| w != 1.0);
-    let k = KnotVector::new(2, knots).map_err(|e| super::curve_err(CurveError::from(e)))?;
-    let n = NurbsCurve::new(k, points, rational.then_some(weights))
-        .map_err(|e| super::curve_err(CurveError::from(e)))?;
-    Ok(Curve::Nurbs(Arc::new(n)))
 }
 
 /// The eight corners of `bx`.
@@ -736,8 +707,15 @@ fn revolve(
                 let z = if h < 0.0 { -v } else { v };
                 let frame = Frame::new(apex, z, default_ref(z)).ok_or_else(placement)?;
                 let angle = fmath::atan2(tilt, along.abs());
+                // The cone of the other sense runs `v` the other way along the axis, so its
+                // half-angle is negated with it: the same nappe, opening along `z` from the
+                // apex, with a positive radius (a cone of the other sense and the same angle
+                // is the other nappe, its radius negative over the face).
                 let s = oriented(
-                    |sense| Cone::new(frame, Length::ZERO, angle, sense).map(Surface::Cone),
+                    |sense| {
+                        Cone::new(frame, Length::ZERO, angle * sense.sign(), sense)
+                            .map(Surface::Cone)
+                    },
                     at,
                     iso,
                     rec,

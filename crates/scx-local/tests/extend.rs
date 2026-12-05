@@ -467,13 +467,6 @@ fn patch(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Brep {
         .body
 }
 
-fn unsupported_curve(err: &LocalError) -> bool {
-    matches!(
-        err,
-        LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Curve(_)))
-    )
-}
-
 /// The quarter cylinder of radius 10 and height 20, its ruling at angle 0 turned out by
 /// `5/10` rad: the area `10·(π/2 + 0.5)·20`, the ruling at angle `-0.5`. Turned by 5 rad the
 /// arcs would close over themselves: refused.
@@ -500,7 +493,7 @@ fn a_ruling_turns_round_its_cylinder() {
 /// A quarter of the cone of radius 10 at height 0 opening at 30 degrees, heights 0 to 10.
 /// The top parallel moved 4 along the generators rises `4·cos 30°`; the area is the quarter
 /// frustum's `(π/4)(r0 + r1)·slant`. The bottom one moved 25 passes the apex (20 down the
-/// generator): refused. A ruling moves by no closed form: unsupported.
+/// generator): refused.
 #[test]
 fn a_cone_s_parallel_moves_along_its_generators() {
     let a = PI / 6.0;
@@ -523,9 +516,34 @@ fn a_cone_s_parallel_moves_along_its_generators() {
     let bottom = edge_through(&b, [0.0, 10.0, 0.0]);
     let err = run(&b, &[bottom], 25.0, Continuation::Natural).unwrap_err();
     assert_eq!(refusal(err), ExtendRefusal::PastCentre(bottom));
+}
+
+/// The quarter cone above, its ruling at angle 0 grown by 2: the pin's box extension, the
+/// length across measured at the side's middle (height 5, radius `rad(5)`), so the face
+/// turns by `2 / rad(5)` and its area is that sector's frustum `(θ/2)(r0 + r1)·slant`. The
+/// new ruling is at the turned angle. Grown 100 (past a whole turn at the middle): refused.
+#[test]
+fn a_cone_s_ruling_turns_by_the_length_across_its_middle() {
+    let a = PI / 6.0;
+    let k = fmath::tan(a);
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, Sense::Forward).unwrap());
+    let b = patch(&cone, [0.0, PI / 2.0], [0.0, 10.0]);
+    let rad = |v: f64| 10.0 + k * v;
     let ruling = edge_through(&b, [rad(5.0), 0.0, 5.0]);
-    let err = run(&b, &[ruling], 1.0, Continuation::Natural).unwrap_err();
-    assert!(unsupported_curve(&err), "{err:?}");
+    let out = natural(&b, ruling, 2.0);
+    let turn = 2.0 / rad(5.0);
+    let want = (PI / 2.0 + turn) / 2.0 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+    assert!(
+        rel(total_area(&out), want) < 1e-12,
+        "{} {want}",
+        total_area(&out)
+    );
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let (c, s) = (fmath::cos(-turn), fmath::sin(-turn));
+    edge_through(&out, [rad(5.0) * c, rad(5.0) * s, 5.0]);
+    let err = run(&b, &[ruling], 100.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// The cap of the sphere of radius 4 above latitude 30 degrees (a seam, a pole) grown by 0.8
@@ -552,11 +570,40 @@ fn a_sphere_s_cap_grows_down_its_meridians() {
     assert_eq!(refusal(err), ExtendRefusal::PastCentre(rim));
 }
 
+/// The sphere of radius 4 between longitudes 0 and π/2 and latitudes 0 and π/3, its
+/// meridian at longitude 0 grown by 1: the pin's box extension, the length across measured
+/// at the side's middle (latitude π/6, on the parallel of radius `4 cos π/6`), so the face
+/// turns by `1 / (4 cos π/6)` and its area is `θ·R²·sin(π/3)`. Grown 100: refused.
+#[test]
+fn a_sphere_s_meridian_turns_by_the_length_across_its_middle() {
+    let r = 4.0;
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let b = patch(&sphere, [0.0, PI / 2.0], [0.0, PI / 3.0]);
+    let at = |lon: f64, lat: f64| {
+        let (cl, sl) = (fmath::cos(lat), fmath::sin(lat));
+        [r * cl * fmath::cos(lon), r * cl * fmath::sin(lon), r * sl]
+    };
+    let meridian = edge_through(&b, at(0.0, 0.4));
+    let out = natural(&b, meridian, 1.0);
+    let turn = 1.0 / (r * fmath::cos(PI / 6.0));
+    let want = (PI / 2.0 + turn) * r * r * fmath::sin(PI / 3.0);
+    assert!(
+        rel(total_area(&out), want) < 1e-12,
+        "{} {want}",
+        total_area(&out)
+    );
+    assert_eq!(counts(&out), counts(&b));
+    assert_eq!(class(&out), Class::Sheet);
+    edge_through(&out, at(-turn, 0.4));
+    let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+}
+
 /// A quarter of the torus of radii 10 and 2, its tube angles 0 to π/4. The parallel at π/4
 /// moved 1 round the tube goes to `π/4 + 0.5` (a cylinder for its wall), the one at 0 moved
 /// 0.6 to `-0.3` (a plane, which meets the torus twice more): the area is
 /// `(π/2)·r·[R w + r sin w]` over the new angles. Moved 12 the meridians would close over
-/// themselves: refused. A meridian moves by no closed form: unsupported.
+/// themselves: refused.
 #[test]
 fn a_torus_s_parallels_move_round_its_tube() {
     let (big, r) = (10.0, 2.0);
@@ -591,9 +638,34 @@ fn a_torus_s_parallels_move_round_its_tube() {
     assert!(rel(total_area(&both), area(-0.3, PI / 4.0 + 0.3)) < 1e-12);
     let err = run(&b, &[upper], 12.0, Continuation::Natural).unwrap_err();
     assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
+}
+
+/// The quarter torus above, its meridian at angle 0 grown by 1: the pin's box extension, the
+/// length across measured at the side's middle (tube angle π/8, on the parallel of radius
+/// `ring(π/8)`), so the face turns by `1 / ring(π/8)` round the axis and its area is
+/// `θ·r·[R w + r sin w]` over the tube angles. Grown 100: refused.
+#[test]
+fn a_torus_s_meridian_turns_by_the_length_across_its_middle() {
+    let (big, r) = (10.0, 2.0);
+    let torus = Surface::Torus(Torus::new(plain(), mm(big), mm(r), Sense::Forward).unwrap());
+    let b = patch(&torus, [0.0, PI / 2.0], [0.0, PI / 4.0]);
+    let ring = |w: f64| big + r * fmath::cos(w);
     let meridian = edge_through(&b, [ring(0.3), 0.0, r * fmath::sin(0.3)]);
-    let err = run(&b, &[meridian], 1.0, Continuation::Natural).unwrap_err();
-    assert!(unsupported_curve(&err), "{err:?}");
+    let out = natural(&b, meridian, 1.0);
+    let turn = 1.0 / ring(PI / 8.0);
+    let w1 = PI / 4.0;
+    let want = (PI / 2.0 + turn) * r * (big * w1 + r * fmath::sin(w1));
+    assert!(
+        rel(total_area(&out), want) < 1e-12,
+        "{} {want}",
+        total_area(&out)
+    );
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let (c, s) = (fmath::cos(-turn), fmath::sin(-turn));
+    edge_through(&out, [ring(0.3) * c, ring(0.3) * s, r * fmath::sin(0.3)]);
+    let err = run(&b, &[meridian], 100.0, Continuation::Natural).unwrap_err();
+    assert!(matches!(refusal(err), ExtendRefusal::Wraps(_)));
 }
 
 /// The J: a square with a cut-out whose lower arm turns up to a tip `(2, 5)-(0, 5)`. The tip

@@ -2383,17 +2383,151 @@ fn surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics() {
     near(vol(&s), 4.0 / 3.0 * PI * 125.0);
 }
 
-/// The pin's frustum of `surfaces_of_revolution_read_as_placed_revolutions` about -z: with
-/// its seam edge the cone's seam use gets an accuracy past its length (`edge_too_short`),
-/// without it the rims find no seam (`step_waits_seamless`). Both build about +z
-/// ([`surfaces_of_revolution_of_a_line_and_a_half_circle_build_their_quadrics`]).
+/// The pin's frustum of `surfaces_of_revolution_read_as_placed_revolutions` about -z, with and
+/// without its seam edge (PF1164): the line's revolution is the same cone, of the other sense
+/// (the standard's normal points in, and the face says same_sense .F.). Before, the cone of
+/// the other sense kept its half-angle, so it was the other nappe with a negative radius
+/// over the face: the seam edge's accuracy ran past its length (`edge_too_short`), and the
+/// rims alone found no seam (`step_waits_seamless`).
 #[test]
-#[ignore = "the cone read from a line revolved about -z: seam edge accuracy and rims-only seam"]
 fn a_frustum_revolved_about_its_axis_reversed_builds_its_cone() {
     for seam in [true, false] {
         let s = built(&frustum(seam, true));
         assert_eq!(counts(&s), [2, 2, 3, 3, 2], "seam {seam}");
         near(vol(&s), PI * 4.0 / 3.0 * (25.0 + 15.0 + 9.0));
+    }
+}
+
+/// A hyperboloid band: the hyperbola `(2 cosh t, 0, sinh t)` revolved about z between the
+/// rims at `t = -1` and `t = 1.5`, the hyperbola from one rim to the other its seam, closed by
+/// the two discs. The pin reads the side as the hyperbola's exact spline of rational quadratic
+/// pieces revolved (`topology::swept`, `hyperbola_spline`); here it is the procedural
+/// revolution of that spline (`scx_curve::Boosts::spline`). Its rims are the height's roots on
+/// the spline, and its seam is `v` the spline's parameter of the hyperbola's own `t`, a
+/// `BoostLine2` (before, no closed form: the face waited for a pcurve fit). The solid is
+/// `pi int r^2 dz = 4 pi int (1 + z^2) dz` between `z = sinh(-1)` and `z = sinh 1.5`. Written
+/// back, the side is its exact net, and the file reads to the same solid.
+#[test]
+fn a_hyperbola_revolved_builds_its_hyperboloid_band() {
+    let (t0, t1) = (-1.0_f64, 1.5_f64);
+    let at = |t: f64| [2.0 * fmath::cosh(t), 0.0, fmath::sinh(t)];
+    let mut w = W::default();
+    let (pb, pt) = (at(t0), at(t1));
+    let (vb, vt) = (w.vertex(pb), w.vertex(pt));
+    // x along +x, y = axis x ref = (0, -1, 0) x (1, 0, 0) = +z.
+    let place = w.axis([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let k = w.add(format!("HYPERBOLA('',#{place},2.,1.)"));
+    let kb = w.circle([0.0, 0.0, pb[2]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], pb[0]);
+    let kt = w.circle([0.0, 0.0, pt[2]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], pt[0]);
+    let cb = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let ct = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let seam = w.add(format!("EDGE_CURVE('',#{vb},#{vt},#{k},.T.)"));
+    let (o, z) = (w.pt([0.0; 3]), w.dir([0.0, 0.0, 1.0]));
+    let axis = w.add(format!("AXIS1_PLACEMENT('',#{o},#{z})"));
+    let surface = w.add(format!("SURFACE_OF_REVOLUTION('',#{k},#{axis})"));
+    let ring = [(cb, true), (seam, true), (ct, false), (seam, false)];
+    let oes: Vec<u64> = ring.iter().map(|&(e, o)| w.oe(e, o)).collect();
+    let bound = w.bound(&oes, true, true);
+    let side = w.face(&[bound], surface, true);
+    let ob = w.oe(cb, false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0, 0.0, pb[2]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(ct, true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, pt[2]], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('band',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    let (z0, z1) = (pb[2], pt[2]);
+    let want = 4.0 * PI * ((z1 - z0) + (z1 * z1 * z1 - z0 * z0 * z0) / 3.0);
+    let v = vol(&s);
+    assert!((v - want).abs() <= 1e-6 * want, "{v} {want}");
+    // The seam's two uses are boost lines.
+    let boosts = s
+        .body
+        .faces()
+        .flat_map(|f| f.uses().collect::<Vec<_>>())
+        .filter(|u| {
+            matches!(
+                u.geom(),
+                UseGeom::Pcurve {
+                    curve: scx_curve::Curve2::BoostLine(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(boosts, 2);
+    // Written back (the side as its exact net) and read again, the same solid.
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_step::write::Body {
+        name: "band",
+        body: &s.body,
+    };
+    let w = scx_step::write::write_bodies(
+        "part",
+        &[body],
+        &scx_step::write::WriteOptions::default(),
+        &mut cx,
+    )
+    .unwrap();
+    let ex = parse(&w.text).unwrap().exchange;
+    let imp = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let again = &imp.built[0];
+    assert!(again.findings.list.is_empty(), "{:?}", again.findings.list);
+    let v2 = volume(
+        &again.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v2 - want).abs() <= 1e-6 * want, "{v2} {want}");
+}
+
+/// The cone a line revolves into is the nappe the face is on, in either sense (PF1164): at
+/// each rim of the [`frustum`] about +z (forward) and about -z (reversed), the cone's own
+/// radius at the rim's height, `r + k v` with `v` along the frame's `z` times the sense, is the
+/// rim's distance from the axis, positive. The other nappe gives the negated radius there.
+#[test]
+fn a_revolved_line_is_the_cone_of_positive_radius_over_its_face_in_both_senses() {
+    for down in [false, true] {
+        let s = built(&frustum(true, down));
+        let cone = s
+            .body
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Cone(c) => Some(*c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("down {down}: no cone"));
+        let want = if down {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        assert_eq!(cone.sense(), want, "down {down}");
+        let z = cone.frame().z().as_vec() * cone.sense().sign();
+        for (rim, radius) in [
+            (Point3::new(5.0, 0.0, 0.0), 5.0),
+            (Point3::new(3.0, 0.0, 4.0), 3.0),
+        ] {
+            let v = (rim - cone.frame().origin()).dot(z);
+            let rho = cone.radius().mm() + cone.slope() * v;
+            assert!(
+                (rho - radius).abs() <= 1e-9,
+                "down {down}: radius {rho} at {rim:?}, want {radius}"
+            );
+        }
     }
 }
 

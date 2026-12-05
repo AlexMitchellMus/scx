@@ -106,9 +106,11 @@ enum Move {
 ///   plane, [`SweepSolidUnsupported::Edge`] for an edge neither a line nor a circle, and
 ///   the prism's or the revolve's errors ([`SweepSolidError::Make`]).
 /// - For an edge: [`SweepSolidRefusal::OntoBody`], [`SweepSolidRefusal::MeetsAxis`],
-///   [`SweepSolidUnsupported::SlidEdge`] for one slid other than as a line or a circle along
-///   its axis, [`SweepSolidUnsupported::TurnedEdge`] for one turned other than as a line or
-///   an arc in a plane through the axis, its face's pcurves' errors
+///   [`SweepSolidUnsupported::SlidEdge`] for one slid other than as a line, a circle along
+///   its axis or a curve proved to run one way across the slide,
+///   [`SweepSolidUnsupported::TurnedEdge`] for one turned other than as a line or arc in a
+///   plane through the axis, a skew line, or a curve proved to turn into a surface meeting
+///   each parallel once, its face's pcurves' errors
 ///   ([`SweepSolidError::Make`]), and [`SweepSolidError::Boolean`] where its face cannot be
 ///   ordered among the others at the edge (one that meets them there to second order).
 /// - For a vertex: [`SweepSolidRefusal::OnAxis`].
@@ -398,7 +400,7 @@ fn check_edge(body: &Brep, e: EdgeId, step: Move, zone: f64) -> Result<EdgeSweep
     let ends = [edge.start().point(), edge.end().point()];
     let surface = match step {
         Move::Slide(v) => {
-            let surface = slid_surface(curve, ends, v, zone)?.ok_or(
+            let surface = slid_surface(curve, *interval, ends, v, zone)?.ok_or(
                 SweepSolidError::Unsupported(SweepSolidUnsupported::SlidEdge { edge: e }),
             )?;
             onto_body(body, edge, v, zone)?;
@@ -416,9 +418,11 @@ fn check_edge(body: &Brep, e: EdgeId, step: Move, zone: f64) -> Result<EdgeSweep
 }
 
 /// The surface a slid edge sweeps: a plane for a line, a cylinder for a circle slid along
-/// its axis; `None` for any other.
+/// its axis, the exact NURBS extrusion of another curve where [`slid_form`] proves it;
+/// `None` for any other.
 fn slid_surface(
     curve: &Curve,
+    interval: Extent1d,
     [p, q]: [Point3; 2],
     v: Vec3,
     zone: f64,
@@ -434,8 +438,42 @@ fn slid_surface(
                 Cylinder::new(*c.frame(), c.radius(), Sense::Forward).map_err(MakeError::from)?,
             ))
         }
-        _ => None,
+        _ => slid_form(curve, interval, [p, q], v, zone),
     })
+}
+
+/// The exact NURBS surface `C(u) + t v`, `t` in `[0, 1]`, swept by a curve slid other than
+/// as a line or a circle along its axis (the pin's `edge_sweep_higher` extrusion, here of
+/// the curve's exact NURBS form over the edge, [`NurbsSurface::translational`]). Built where
+/// the curve, seen along `v`, runs strictly one way across `d`, its chord less the chord's
+/// part along `v` ([`monotone_along`]): `d . C'` never vanishes, so no tangent lies along `v`
+/// (the surface is regular) and no line along `v` meets the curve twice (the surface does
+/// not cross itself). `None` otherwise: a closed curve, a curve that turns back across `d`,
+/// or one whose chord lies along the slide.
+fn slid_form(
+    curve: &Curve,
+    interval: Extent1d,
+    [p, q]: [Point3; 2],
+    v: Vec3,
+    zone: f64,
+) -> Option<Surface> {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let form = curve.nurbs_over(interval).ok()?;
+    if !form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) {
+        return None;
+    }
+    let chord = q - p;
+    let across = chord - v * (chord.dot(v) / v.dot(v));
+    let len = across.length();
+    if !scx_num::certified::above(len, zone)
+        || !monotone_along(&form, across * (1.0 / len), Point3::ORIGIN)
+    {
+        return None;
+    }
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+    let path = NurbsCurve::new(knots, vec![[0.0; 3], [v.x, v.y, v.z]], None).ok()?;
+    let surface = scx_nurbs_surface::NurbsSurface::translational(&form, &path).ok()?;
+    Some(Surface::Nurbs(Arc::new(surface)))
 }
 
 /// The pin's `EdgeSweptOntoBody`: an edge between two planar faces of a solid slid with no
@@ -685,16 +723,10 @@ fn revolution_surface(
 /// - **Clear of the axis.** The control points less their part along the axis lie more than
 ///   `zone` along one direction (the sum of their unit directions); the curve lies in their
 ///   hull, so farther than `zone` from the axis.
-/// - **Its height strictly monotone.** The height along the axis is `h = N / W`, `N` the
-///   axis's dot with the homogeneous points less `W` times the origin's; `h'` has the sign
-///   of the spline `N' W - N W'` (`N'` alone for a polynomial curve), which its B-spline
-///   coefficients enclose. All of them past their rounding on one side prove `h' != 0`: the
-///   meridian image `(distance, h)` is one-to-one and regular, so `rot(u) C(v)` is a regular
-///   surface meeting each parallel once.
-///
-/// A derivative that jumps at a knot, or a height that turns back, is not proved.
+/// - **Its height strictly monotone** along the axis ([`monotone_along`]): the meridian image
+///   `(distance, h)` is then one-to-one and regular, so `rot(u) C(v)` is a regular surface
+///   meeting each parallel once.
 fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
-    use scx_nurbs::NurbsCurve;
     let flat = |c: &[f64; 3]| {
         let v = Point3::new(c[0], c[1], c[2]) - origin;
         v - axis * v.dot(axis)
@@ -713,9 +745,18 @@ fn turns_once(form: &scx_nurbs::NurbsCurve<3>, origin: Point3, axis: Vec3, zone:
     let Some(d) = unit(sum) else {
         return false;
     };
-    if !form.points().iter().all(|c| flat(c).dot(d) > zone) {
-        return false;
-    }
+    form.points().iter().all(|c| flat(c).dot(d) > zone) && monotone_along(form, axis, origin)
+}
+
+/// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along
+/// the unit `d` is proved strictly monotone. `h = N / W`, `N` the dot of `d` with the
+/// homogeneous points less `W` times the origin's; `h'` has the sign of the spline
+/// `N' W - N W'` (`N'` alone for a polynomial curve), which its B-spline coefficients
+/// enclose. All of them past their rounding on one side prove `h' != 0`. A derivative that
+/// jumps at a knot, or a height that turns back, is not proved.
+fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> bool {
+    use scx_nurbs::NurbsCurve;
+    let axis = d;
     let count = form.points().len();
     let weights = form
         .weights()
