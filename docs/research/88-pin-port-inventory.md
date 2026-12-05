@@ -32162,3 +32162,44 @@ PF57's first half (pin #17969 and #13714: a ruled extension's rounding bounded c
 - PF57's second half (#24203, a network cross curve) is local-make's PF1056.
 - sampled: none.
 - solidcore bugs: none.
+
+## brepmake port slice 2 as built (12-05): sweep ends back to back (#25022)
+
+The pin's #25022 (#24777): a sweep whose path comes back onto the profile's plane, heading the way it set out, less than the profile's width from its start, leaves its two caps in one plane facing opposite ways. Swept in one piece, both caps covered the area they share, so two faces bounded nothing there (scx_check did not flag them). A cut with such a tool failed in the pin's boolean. scx's plain sweep built the same body on main: the right volume, but an area that counted the shared triangle on both caps (12.436125 against the truth 12.421192 on the pin's strip case).
+
+**Built.** `scx_make::sweep`'s plain route now goes through the new `sweep/ends.rs`:
+- `plain` keeps the one-piece walls (`walls::build`) in each of these cases: a closed path, a path of one piece, a path with a corner, or a path whose ends do not share area.
+- Otherwise it cuts the path at the joint in its middle (`Path::alike` keeps the path's G1 rule). The tail starts in the frame the plain placement gives at the joint. Each stretch goes through `plain` again, and the two are united with `scx_boolean::boolean` (Union). This is the pin's `swept_open` route.
+- `ends_share_area` is the pin's `sections_back_to_back`. Its tests:
+  - the end normal points the start's way;
+  - every corner of the profile's box, carried to the end, lies within the zone of the start plane (the height is affine, so the corners bound it);
+  - the profile, carried into the start plane by the end's in-plane turn and shift, shares area with itself (`scx_planar::regions_overlap`, LP3-C's port of the pin's `regions_overlap`, exact for lines, arcs and circles, the plain sweep's segments).
+- `SweepFaces` is carried across the union by `Changes`:
+  - the head's faces keep their ids, or go to their merge survivor;
+  - the tail's faces go to the faces created from them, or to the survivor that took them in;
+  - the start cap is the head's and the end cap the tail's (`None` if the other cap covers it entirely);
+  - the radial wall of the two half circles in the pin's case merges into one face, and both pieces name it.
+- New causes (a stop is `Stopped` in both):
+  - `Unsupported::EndsJoin(BooleanError)` keeps the Boolean's kind;
+  - `Unsupported::EndsOverlap(RegionBooleanError)` keeps the planar cause's kind;
+  - `Unsupported::EndsWallLost { piece }` names a wall with no face left after the union.
+
+**Departure.** A path with a corner keeps the one-piece sweep. The pin mitres the runs at each corner (`cornered`), and only a run reaches `swept_open`. scx's walls mitre the whole path in one build, so a cornered path that comes back onto its start plane is still built in one piece (test-gaps line).
+
+**Mapping.**
+- `prism::profile::sections_back_to_back` -> `scx_make::sweep::ends::ends_share_area` (whole; `Region2::of_loops` and `Region2::placed` are not needed, because scx's Region carries its loops and the placement is applied in place).
+- `prism::profile::chord_meets_box` -> replaced by `scx_planar::regions_overlap` (a chord-and-box test of the pin's overlap search; scx decides the overlap by the certified arrangement).
+- `solidcore_ops::sweep::ends_back_to_back` -> replaced (a forwarder at the zone; `scx_make::sweep` decides it inside).
+
+**Tests.**
+- Ported from `smlib_sweeps_tests.rs`, in `scx-make/tests/sweep_back_to_back.rs`:
+  - `a_sweep_ending_back_to_back_on_its_start_bounds_one_solid` (arcs 1 and 2; volume and area against the closed forms to 1e-9; both caps named planar faces);
+  - `a_sweep_whose_ends_lie_apart_in_one_plane_is_swept_in_one_piece`;
+  - `a_cut_swept_back_onto_its_start_cuts_the_whole_curve` (the strip less the tool, 27.854492662).
+- Ported from `prism/tests.rs`: `a_section_drawn_twice_in_one_plane_lies_back_to_back_where_the_two_share_area`, as a unit test in `ends.rs`. Its `tol = 0` and open-loop cases are not portable: the zone is the document's, and a Region is always closed.
+- Already covered:
+  - `regions_overlap_decides_pieces_inside_the_box_of_a_slanted_edge`, by scx_planar's boolean tests;
+  - `a_region_is_read_from_its_loops_segments_in_order`, not needed because there is no flat segment list in scx;
+  - `ends_back_to_back_share_area_only_where_the_section_overlaps_itself` (solidcore-ops), by the unit test.
+
+sampled: none. solidcore bugs: none (the pin fixed its own).
