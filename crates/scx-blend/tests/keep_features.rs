@@ -542,8 +542,8 @@ fn a_band_clear_of_a_boss_leaves_it() {
 
 /// A 20 x 10 cylinder, its top rim rounded r 3, with a feature on the top inside the ring
 /// r 17..20 the round takes (PF1076, a rim round; the pin keeps a hole there but loses its
-/// void, and refuses a boss as `RoundNotSewn`): one sound solid, the same twice; its volume
-/// and face count.
+/// void, `bug:kept-hole-in-rim-band-loses-void`, and refuses a boss as `RoundNotSewn`): one
+/// sound solid, the same twice; its volume and face count.
 fn rim_rounded_with(feature: &Brep, how: BooleanOp) -> (f64, usize) {
     let b = op(&cylinder([0.0; 3], UP, 20.0, 10.0), feature, how);
     let e = pick_on_rim(&b, 20.0, 10.0);
@@ -677,7 +677,7 @@ fn fill_over_disc() -> f64 {
 
 /// A boss in a concave round's band stands through the round: the step, the round's fill and
 /// the boss above it. The pin's figure is the step and its fill alone (the boss is lost; a
-/// concave round only adds material).
+/// concave round only adds material; `bug:concave-band-boss-lost`).
 #[test]
 fn a_boss_in_a_concave_round_s_band_stands_through_it() {
     let boss = cylinder([20.0, 12.0, 20.0], UP, 0.5, 2.0);

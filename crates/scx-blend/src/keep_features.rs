@@ -198,6 +198,34 @@ pub(crate) fn ahead(
             else {
                 continue;
             };
+            // so a concave edge reads its contact only with a loop whose first rim edge is
+            // concave (a boss's) on a face of the edge: a cut keeps main's cost to its refusal
+            if bend == Bend::Concave {
+                let mut boss_loop = false;
+                for f in [fa.face, fb.face] {
+                    let Some(face) = body.face(f) else { continue };
+                    for l in face.loops() {
+                        if boss_loop || l.uses().any(|u| asked.contains(&u.edge().id())) {
+                            continue;
+                        }
+                        let Some(first) = l.uses().next() else {
+                            continue;
+                        };
+                        boss_loop = crate::plan::character(
+                            body,
+                            first.edge().id(),
+                            size,
+                            &mut budget,
+                            cx.stop,
+                        )
+                        .map_err(InsertError::Plan)?
+                            == Character::Sharp(Bend::Concave);
+                    }
+                }
+                if !boss_loop {
+                    continue;
+                }
+            }
             let read = crate::trace::contact(
                 body,
                 edge,
