@@ -29858,6 +29858,42 @@ The row stays partial. On a body with a curved face, a split face is still refus
 - `solidcore::blend::blend_corner::end::refuse_end_past_side_edge -> scx_blend::runout::past_side_fit + GeomError::PastSideEdge (ported)`
 - `solidcore::blend::blend_corner::end::fit_of_end_past_side_edges -> scx_blend::geom::end_fit + runout::past_side_fit (ported)`
 
+## blend-corner-ends slice 14 (2026-12-05): a rail leaving partway onto a round (PF1143), and the end.rs roll-over rows
+
+**The wrong body.** A prism on the quadrilateral (0, 0), (8, 0), (4, 10), (0, 10), its slanted bottom edge rounded 2, then its left bottom edge rounded `r`. The bottom rail at `x = r` meets the slanted round's seam on the bottom face before the back face once `r` is past `4 - 2·√116/10 = 1.84593…`, the point where that seam reaches the back. At `r = 3`, scx built a plain round on the bottom's extension (571.458…, 8 faces). The pin refuses it: `TooLarge { size 1.8359340815462108, RailLeavesFace }`.
+
+**The cause.** The rail crosses the seam onto a round that is tangent to its plane, so it has a double root that no sign test proves. The plan's first pass reads no smooth crossings, so no leave was read. Geom's uncertified end branch then cut the round by the end face as if the rail had reached it.
+
+**The fix (one path, beside the existing ones):**
+- Where an end face's leave is missing and the rail's trace stopped short of its end vertex (beyond the trace's bound plus four of the edge's accuracies), geom reads the plane's line or circle across its fence (`leave::leave_partway`). These are the same fences the NURBS path reads always. Each fence gives the side of the rail's foot from the seam on the plane.
+- Where the face beyond turns toward the ball, the end is refused as `GeomError::MidRun`: the ball would cut into that face and must roll over onto it.
+- `insert::blend_turned` refuses `MidRun`, a plan `RollOn` and an `Unrolled { Folds }` as `TooLarge` at the rail's fit on its own faces. This is the pin's `refuse_rollover_past_its_fit`.
+
+**What the coordinator's step 1 would have broken.** Refusing every mid-run boundary would have broken `ledge.rs` (closed-form truth to 1e-11) and 6 corpus cases the pin builds. Reading plane fences in every leave read would have broken 19 replay cases and 25 tests, among them #2656's upright that runs on into the earlier round. Those rails also leave partway, but onto a face that turns away from the ball, or at a smooth vertex, and the end face's cut is correct there. The turn test is what separates the two.
+
+**Results (scx vs pin):**
+
+| r | scx | pin |
+|---|---|---|
+| 1.5 | 585.926128612294 | 585.926128612294 |
+| 1.8 | 583.801570429929 | 583.801570429929 |
+| 1.8359340815462108 | 583.521184649809 | 583.521184649809 |
+| 3, 4 | TooLarge 1.8359340851 | TooLarge 1.8359340815 |
+
+- The named sizes differ by 3.6e-9: scx's face fit is a search.
+- `tangent_rollover.rs`'s convex round larger than the rim beyond now refuses `TooLarge` 1.99 and 0.99, as the pin does (probed). Before, it was `Unrolled { Folds }`.
+
+**Re-map.** The 12 end.rs rows that pointed at a stale `corner::end_chain` now name their scx sites:
+- **The #15767 roll-over family** (`rail_rolls_on_past_side_edge`, its walk, `end_section_rolls_over`/`_rolled_over_at`, `side_edgeuse_across_rolled_edge`, `other_rail_end`): ported, MEASURED.
+  - A whole-length roll is handled by `tangent_roll` (`run_out a_rail_rolled_past_its_side_edge_ends_on_the_face_beyond`, the pin's volumes at 8 sizes).
+  - A partial roll is refused at the pin's size (above).
+- **`proven_or_main`**: not needed.
+- **`runs_on_across_seam`** maps to `insert::runs_on_across_seams`.
+- **`ends_in_tangent_edge`** maps to `plan::at_smooth`.
+- **`create_end_cap_patch`** maps to `Inserter::add_cap`.
+- **`classify_rail_end` and `rail_end_on_surfaces`**: replaced by certified leaves.
+- **`calc_end_edge_geom`**: stays partial, re-targeted.
+
 ## blend-corner-ends slice 13 (2026-12-05): a round ending in an earlier round (#2364)
 
 The pin's `end_face_runs_on_past_side_edge` lets an End take no single end face where the end face G runs on tangentially past the side edge's far end into a face H that also bounds the rail's face. The global merge then cuts the round on G and H as one smooth surface. scx had no test for this case.
