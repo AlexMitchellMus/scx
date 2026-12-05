@@ -29,9 +29,14 @@
 //! want (`vec_to_inside`), and moved onto the end it is within the tolerance of when that
 //! end is wanted (`sm_SnapSolToSpecifiedEndpoint`).
 //!
-//! The pin's other operations (curve against curve, `ProjectedIntersect`,
-//! `RotatedProjectedIntersect`, `PerspectiveIntersect`, `SignedPivotMinimize`,
-//! `ProjectedTangentThroughPoint` as a point solve) are not answered here.
+//! | `SignedPivotMinimize` (pivot `opt_vectors[1]`, normal `opt_vectors[0]`, side `opt_vectors[2]`) | [`PointQuery::Pivot`]: the points as far from the pivot as the point, seen along the normal, on the side, by the angle turned from the point about the pivot; the least first |
+//! | `ProjectedTangentThroughPoint` (view `opt_vectors[0]`) | [`PointQuery::TangentThrough`]: the points whose tangent, seen along the view, passes through the point |
+//!
+//! The pin's curve against curve operations are [`Curve::pair_zeros`] and its kin. Its
+//! `ProjectedIntersect`, `RotatedProjectedIntersect` and `PerspectiveIntersect` have no
+//! point form of their own: given a point, the pin's point solve falls through to its
+//! distance foot. Seen along a view or from an eye, the point's line is
+//! [`PointQuery::Ray`].
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -86,6 +91,28 @@ pub enum PointQuery {
         /// The farthest, not the nearest.
         farthest: bool,
     },
+    /// The points as far from `pivot` as `at`, seen along `normal`, whose offset from the
+    /// pivot does not point against `side` (a zero `side` takes all), each valued by the
+    /// angle turned about `normal` from `at` to it, in `[-π, π]`; the least first
+    /// (`SignedPivotMinimize`).
+    Pivot {
+        /// The point.
+        at: Point3,
+        /// The point turned about.
+        pivot: Point3,
+        /// The axis turned about, and the view.
+        normal: UnitVec3,
+        /// The side of the pivot the answers lie on.
+        side: Vec3,
+    },
+    /// The points whose tangent, seen along `view`, passes through `at`
+    /// (`ProjectedTangentThroughPoint`).
+    TangentThrough {
+        /// The point.
+        at: Point3,
+        /// The direction of the view.
+        view: UnitVec3,
+    },
 }
 
 /// Which points of a [`PointQuery::Directed`] are asked.
@@ -106,7 +133,8 @@ pub struct PointAnswer {
     pub at: Zero,
     /// Its value at the answer's middle: the distance from the point; for a ray the place
     /// along it; for [`PointQuery::Directed`] the signed distance seen along the view; for
-    /// [`PointQuery::Projected`] the distance seen along the view.
+    /// [`PointQuery::Projected`] and [`PointQuery::TangentThrough`] the distance seen along
+    /// the view; for [`PointQuery::Pivot`] the angle turned.
     pub value: f64,
 }
 
@@ -148,7 +176,7 @@ impl Curve {
     ///
     /// Those of [`Curve::property_zeros`]; [`PropertyError::Tolerance`] for a distance asked
     /// that is not finite; [`PropertyError::Parallel`] for a directed query whose view and
-    /// direction are parallel.
+    /// direction are parallel, and for a pivot query whose point lies on the axis.
     pub fn point_solve(
         &self,
         over: Extent1d,
@@ -236,6 +264,51 @@ impl Curve {
                     (w - view.as_vec() * w.dot(view.as_vec())).length()
                 };
                 Ok(extreme(self, all, seen, farthest, tol))
+            }
+            PointQuery::Pivot {
+                at,
+                pivot,
+                normal,
+                side,
+            } => {
+                let n = normal.as_vec();
+                let across = |p: Point3| {
+                    let w = p - pivot;
+                    w - n * w.dot(n)
+                };
+                let from = across(at);
+                let radius = from.length();
+                if !(radius > 0.0 && radius.is_finite()) {
+                    return Err(PropertyError::Parallel);
+                }
+                let cylinder = Property::Cylinder {
+                    center: pivot,
+                    axis: normal,
+                    radius,
+                };
+                let zeros = self.property_zeros(over, cylinder, tol, budget, stop)?;
+                let mut all: Vec<PointAnswer> = zeros
+                    .into_iter()
+                    .filter_map(|z| {
+                        let to = self.point(mid(&z)) - pivot;
+                        let turned = n.ccw_angle_between(from, to).ok()?;
+                        (to.dot(side) >= 0.0).then_some(PointAnswer {
+                            at: z,
+                            value: turned,
+                        })
+                    })
+                    .collect();
+                all.sort_by(|x, y| mid(&x.at).total_cmp(&mid(&y.at)));
+                // the tolerance, a length, as a turn at the radius
+                Ok(ordered(all, |a| a.value, false, tol / radius))
+            }
+            PointQuery::TangentThrough { at, view } => {
+                let through = Property::TangentThrough { at, normal: view };
+                let zeros = self.property_zeros(over, through, tol, budget, stop)?;
+                Ok(valued(self, zeros, |c, t| {
+                    let w = c.point(t) - at;
+                    (w - view.as_vec() * w.dot(view.as_vec())).length()
+                }))
             }
         }
     }
