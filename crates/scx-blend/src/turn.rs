@@ -59,6 +59,7 @@ use scx_surface::{
 };
 
 use crate::corner::{At, CornerError};
+use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
 
@@ -614,7 +615,9 @@ pub(crate) fn rib_on_net(
 /// Solves the turn mitre at `v` of two net faces `[a, b]` (the module docs): the nets'
 /// intersection, from the crossing of their rails on the shared support to the point where
 /// their side rails leave across the sharp edge, ends both faces as their one rib; each
-/// rail is trimmed to its end of it.
+/// rail is trimmed to its end of it. Answers the proof owed where the rib is the march's
+/// after the intersector declined ([`traced_or_marched`]: [`Owed::ScxRetry`], RD48), for the
+/// caller to note on its operation; `None` otherwise.
 ///
 /// # Errors
 ///
@@ -634,7 +637,7 @@ pub(crate) fn net_mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), CornerError> {
+) -> Result<Option<Owed>, CornerError> {
     // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
     // is read on its own surface over its face's box (SolidCraft #19691)
     let [a, b] = if face(all, a)?.exact.is_some() {
@@ -675,17 +678,23 @@ pub(crate) fn net_mitre(
         row_a,
         x,
     };
-    let Mitre {
-        curve,
-        over,
-        on: [on_a, on_b],
-        ts: [ts_a, ts_b],
-        sampled,
+    let Retried {
+        value:
+            Mitre {
+                curve,
+                over,
+                on: [on_a, on_b],
+                ts: [ts_a, ts_b],
+                sampled,
+            },
+        retried,
     } = match section_pair(body, [fa, fb], [a0, b0], x, budget, stop)? {
         // the pin's order: two circle-section rounds on one plane take the section mitre,
         // proved or refused (#23151); the others, the intersector
-        Some((sections, from)) => section_mitre(&nets, &sections, from, reach, res, budget, stop)?
-            .map_err(|reason| CornerError::SectionMitre { reason })?,
+        Some((sections, from)) => Retried::clean(
+            section_mitre(&nets, &sections, from, reach, res, budget, stop)?
+                .map_err(|reason| CornerError::SectionMitre { reason })?,
+        ),
         None => traced_or_marched(&nets, reach, res, budget, stop)?,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
@@ -729,7 +738,7 @@ pub(crate) fn net_mitre(
             };
         }
     }
-    Ok(())
+    Ok(retried)
 }
 
 /// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
@@ -791,7 +800,8 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
 ///   ([`Owed::SideFaceTurn`]).
 ///
 /// The small round ends on the mitre alone; the large one on the mitre and the cut
-/// ([`FaceEnd::SideCut`]).
+/// ([`FaceEnd::SideCut`]). Answers the proof owed where the mitre is the march's after the
+/// intersector declined ([`traced_or_marched`]: [`Owed::ScxRetry`], RD48); `None` otherwise.
 ///
 /// # Errors
 ///
@@ -810,7 +820,7 @@ pub(crate) fn net_side_turn(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), CornerError> {
+) -> Result<Option<Owed>, CornerError> {
     // the net first, as [`net_mitre`] reads them
     let [a, b] = if face(all, a)?.exact.is_some() {
         [b, a]
@@ -862,12 +872,16 @@ pub(crate) fn net_side_turn(
         row_a,
         x,
     };
-    let Mitre {
-        curve,
-        over,
-        on: [on_a, on_b],
-        ts: [ts_a, ts_b],
-        sampled,
+    let Retried {
+        value:
+            Mitre {
+                curve,
+                over,
+                on: [on_a, on_b],
+                ts: [ts_a, ts_b],
+                sampled,
+            },
+        retried,
     } = traced_or_marched(&nets, reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
@@ -968,22 +982,34 @@ pub(crate) fn net_side_turn(
             *e = new_end;
         }
     }
-    Ok(())
+    Ok(retried)
 }
 
 /// [`traced_mitre`], or where the intersector declines, [`marched_mitre`].
+///
+/// Retry, declared (RD48, PF1205; scx's own, [`Owed::ScxRetry`]): a [`CornerError::Trace`]
+/// from the intersector falls back to the march. The pin's `srf_srf_intersection`
+/// (`fillet_geom/p2.rs`) holds the same two methods in the other order, the march first and
+/// the intersector where it fails; scx keeps the certified intersector first (12-05 ruling).
+/// A mitre found by the march is handed up owing [`Owed::ScxRetry`] (the caller holding `cx`
+/// notes it on the operation, [`crate::retried`]); one found by the intersector owes none.
 fn traced_or_marched(
     n: &Nets<'_>,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Mitre, CornerError> {
+) -> Result<Retried<Mitre>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
-            marched_mitre(n, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))
+            let marched =
+                marched_mitre(n, reach, res, budget, stop)?.ok_or(CornerError::Trace(cause))?;
+            Ok(Retried {
+                value: marched,
+                retried: Some(Owed::ScxRetry),
+            })
         }
-        found => found,
+        found => found.map(Retried::clean),
     }
 }
 

@@ -3767,6 +3767,8 @@ fn once_routed(
     cx: &mut Cx<'_>,
 ) -> Result<Pass, InsertError> {
     let tolerance = cx.doc.resolution().approx();
+    // the proofs owed for retries the corners and caps take on the way (`crate::retried`)
+    let mut retried: Vec<Owed> = Vec::new();
     // each setback corner's fill (row BL14d), or its refusal, before any face is read
     let mut fills = Vec::new();
     for (c, (vertex, route)) in plan.corners().iter().zip(routes) {
@@ -3887,7 +3889,11 @@ fn once_routed(
         match route {
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
                 budget.charge(1)?;
-                corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop).map_err(solve)?;
+                // a nets' mitre the march found after the intersector declined (RD48)
+                retried.extend(
+                    corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?,
+                );
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
                 budget.charge(1)?;
@@ -4018,6 +4024,8 @@ fn once_routed(
             _ => {}
         }
     }
+    // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
+    retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
     if ends == Ends::Judged
         && let Some(o) = crate::end_fits::overflow(body, plan, &all, reach, res, budget, cx.stop)?
     {
@@ -4080,6 +4088,11 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    // the retries the pass's corners and caps took (RD19, RD48, RD50), noted on
+    // the operation only for the pass that is made: the blend records them on its result
+    for owed in retried {
+        cx.scratch.owe(owed, None);
+    }
     Ok(Pass::Made(Box::new((out, changes, made, filled))))
 }
 
