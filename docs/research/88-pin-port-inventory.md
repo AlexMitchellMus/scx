@@ -25016,3 +25016,16 @@ No tests were removed.
 **Sampled.** None: the planes, the cylinder and the certified Boolean.
 
 **Solidcore bugs.** None.
+
+## brep port slice 20 as built (2026-12-05): the Boolean's touching-solid cleanups mapped
+
+Docs only, 3 `brep::p3` keys. These are the fork's cleanups after a Boolean, which scx does not need.
+- `remove_slit_loops_where_solids_touch` (#746) is replaced by `scx_boolean::build::slit`.
+  - The pin removes the zero-area inner loop that a union of solids touching along a curve inside a face leaves (a cylinder resting on a box), then splits the shell.
+  - scx keeps that tangent contact as a slit: an edge of four fins in radial order (research 75 BO31b, D5).
+  - The solids are the same; scx keeps the contact as an edge.
+- `collapse_zero_area_two_edge_faces` (#16640) is replaced by `scx_boolean::guard::thin_at_contacts`.
+  - In scx, stage 4 reads faces tangent within coincidence as touching, so no grazing sliver face is built.
+  - The guard refuses a solid sliver thinner than the resolution and passes a void one.
+- `collapse_zero_area_two_edge_faces_among` (the heal's caller) is replaced by `scx_repair::sliver::slivers`, the heal's certified sliver collapse.
+- `regroup_split_region` stays partial. A bounded region whose shell splits stays one region in scx, where the pin regroups the parts into regions of their own by ray nesting (scx_local::remove module docs).
