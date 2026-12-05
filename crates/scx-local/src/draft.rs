@@ -246,8 +246,9 @@ pub enum DraftUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// The traced section of the drafted face's new surface with a NURBS face did not
-    /// finish, or its certificate is looser than the approximation tolerance.
+    /// The general method's section of the drafted face's new surface with a NURBS face, or
+    /// with an analytic face it has no closed form with, did not finish, or its certificate is
+    /// looser than the approximation tolerance.
     Section {
         /// The drafted face.
         face: FaceId,
@@ -266,13 +267,6 @@ pub enum DraftUnsupported {
         other: FaceId,
         /// The edge.
         edge: scx_brep::EdgeId,
-    },
-    /// The pair's intersection has no closed form here.
-    NoClosedForm {
-        /// The drafted face.
-        face: FaceId,
-        /// The other face.
-        other: FaceId,
     },
     /// The drafted face's new surface is the other face's surface where their boxes meet.
     Coincident {
@@ -1085,8 +1079,31 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
     let ed = df.uv_box().ok_or(LocalCause::NoUvBox(d))?;
     let eg = gf.uv_box().ok_or(LocalCause::NoUvBox(g))?;
     work.calls += 1;
-    let (curves, points) = if nurbs {
-        match work.trace((df.surface(), &ed), (gf.surface(), &eg)) {
+    // An analytic pair with no closed form here meets by the general method, as a pair with a
+    // NURBS side does and as `replace` sections one (row `PF737`: a drafted cone beside a
+    // boss's cylinder off its axis).
+    let closed = if nurbs {
+        Closed::General
+    } else {
+        analytic::intersect(
+            df.surface(),
+            &ed,
+            gf.surface(),
+            &eg,
+            [Accuracy::ZERO; 2],
+            work.res,
+        )
+    };
+    let (curves, points) = match closed {
+        Closed::Solved(Intersection::Pieces { curves, points }) => {
+            (curves, points.iter().map(|p| p.point).collect())
+        }
+        // Wholly or partly one surface (`Mixed`: an extrusion partly in a plane).
+        Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. }) => {
+            return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
+        }
+        Closed::Solved(_) => return Ok(false),
+        _ => match work.trace((df.surface(), &ed), (gf.surface(), &eg)) {
             Ok(Trace::Pieces { pieces, touches }) => (pieces, touches),
             Ok(Trace::Coincident) => {
                 return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
@@ -1100,26 +1117,7 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
                 }
                 .into());
             }
-        }
-    } else {
-        match analytic::intersect(
-            df.surface(),
-            &ed,
-            gf.surface(),
-            &eg,
-            [Accuracy::ZERO; 2],
-            work.res,
-        ) {
-            Closed::Solved(Intersection::Pieces { curves, points }) => {
-                (curves, points.iter().map(|p| p.point).collect())
-            }
-            // Wholly or partly one surface (`Mixed`: an extrusion partly in a plane).
-            Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. }) => {
-                return Err(DraftUnsupported::Coincident { face: d, other: g }.into());
-            }
-            Closed::Solved(_) => return Ok(false),
-            _ => return Err(DraftUnsupported::NoClosedForm { face: d, other: g }.into()),
-        }
+        },
     };
     let on_both = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
         Ok(on_face(work, d, p)? && on_face(work, g, p)?)

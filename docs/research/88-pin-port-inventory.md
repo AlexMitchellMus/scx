@@ -37060,6 +37060,38 @@ on the faces built there. No scx code; PF65's 21937 stays unsupported, as the pi
 - slow-downs: added work. `vertex_images` makes one pass over the body's vertices on every general offset join, with one normal per use at a vertex whose faces are all moved; a vertex with an unmoved face stops at that face. Not measured against main: the case-cost corpora (fillets, blend_replay, booleans) do not reach the offset join, and `pin-cost.sh` covers only fillets and booleans. #23070's pin op is not measured either: the shell corpus is not in scx's copy.
 - sampled: the in-place stored circle stands on `moved_round` (`Owed::MovedRound`, existing tag). No new site.
 - solidcore bugs: none.
+## offset-finish6 slice 2 as built (12-05): PF736 and PF737, drafted sides under mitred rounds and a boss over the side
+
+**PF6 costs (offset-finish5 slice 1, measured afterwards).** These are op-level instructions:u, best of 3 on one pinned core: the run up to and including `shell`, minus the same run stopped just before it, with test-profile binaries. Main before PF6 (148b5cf30) against main after it:
+- #23070 `shell_smooth_vertex`: refused (`Chain`, 43,384M) before, built (99,269M) after. A refused case that now builds is not a slow-down.
+- `pin_move_pm1_2c::a_round_on_a_slanted_rim_shells`: 19,919M before and after (+2.2k).
+- `a_dome_on_a_chamfered_base_shells_open_at_its_bottom`: 166,963M before, 166,964M after (+0.27M).
+
+**PF736, pin probe.** A 60 x 40 x 25 block has its four top edges rounded r 2, mitred at the corners. Some of its sides are drafted 3 degrees, leaning in and out, with and without a boss over the round at x 26.
+- The pin builds 1 side, 2 adjacent sides, 3 sides and 4 sides. Every one equals the sharp block drafted first and rounded after: in, 59182.340143998, 58221.791813468 and 57586.803663897; out, 60480.002892673, 61467.991631013 and 62130.639763754. With the boss, add its volume.
+- The pin refuses two opposite sides (`BlendsNotFollowed`), though the drafted-first truth builds (58533.293906402 in, 61128.619403752 out).
+
+**PF736, built.** Main refused every subset of fewer than four sides with `Blend { Chain }`. `scx_offset::blends::found` and `analytic`, under `Moves::Turned`, now carry the whole chain: a round read from another round of the chain comes off with it, on an asked face or not. The only condition left is that each round leans on the flat that stays. `follow` then remakes the chain on the turned body, which is the body drafted first and rounded after. The pin's `collect` instead takes off only the rounds across a moved face and reblends with the rest in place. That route gives the same volumes on every case the pin builds. scx also builds two opposite sides at the truth, where the pin refuses.
+
+**PF737, pin probe.** A cylinder r 20 x 60 has its top edge rounded r 2, with a boss r 2.4 x 4.8 standing on the top's plane at rho 21 and 22.3. The boss already floats in the input: the round lies 0.09 under its foot at rho 18.6.
+- Leaning in, the pin builds the drafted cylinder and the boss (64173.502784853), two separate pieces. That is the truth: the drafted top's flat ends at rho 14.96.
+- Leaning out, the pin builds two pieces too (87822.857883312, 7 faces). But there the flat runs to rho 21.04, under the boss's foot, so the pieces touch over a face. That is not a valid solid; the truth is one piece with the boss fused onto the top.
+
+**PF737, built.**
+- Main refused both rhos `Draft(NoClosedForm)`. The cause was `scx_local::draft::sections_meet`, the break-through check, which met an analytic pair with no closed form (the drafted cone and the boss's off-axis cylinder). It now sections such a pair by the general method (`Work::trace`), as it already did for a pair with a NURBS side and as `replace` does.
+- `DraftUnsupported::NoClosedForm` is removed, and `Section` now covers both cases.
+- Leaning in builds the pin's body.
+- Leaning out is refused with `DraftRefusal::BreaksThrough`, a typed refusal in place of the pin's two touching pieces. This is recorded as a solidcore bug; the fused body is PF1254 (post-parity).
+
+**Tests.**
+- `draft_standing::some_sides_under_mitred_rounds_draft_as_the_block_drafted_first` covers 1, 2 opposite, 2 adjacent and 3 sides, in and out, with and without the boss, against the drafted-first truth.
+- `draft_standing::a_boss_over_the_side_itself_stays_while_the_side_drafts_in` covers both rhos: leaning in builds to the cylinder's closed form plus the boss, and leaning out is refused with `BreaksThrough`.
+- `draft_standing::a_blocks_mitred_rounds_follow_its_drafted_sides` loses its assertion that 1, 2 and 3 sides are refused `Chain`. This is on purpose: those cases now build, and the new test checks them. No test is removed.
+- The pin PR's own tests are the PF736 and PF737 cases in `offset/tests.rs`, which the two new tests port.
+- retries: none. The chain is carried or not, decided from the body before anything is built. The general section is chosen when the closed form has no answer for the pair, not after a refusal.
+- slow-downs: under a turn, the extra rounds of a carried chain are read once each and remade with it, a case main refused before. A draft whose break-through pair has no closed form now traces it, where main refused.
+- sampled: none new. `Work::trace` takes sampled branches only where `Work::sampled` is set, and the draft's check leaves it `None`.
+- solidcore bugs: `draft-out-floating-boss-touches`. The pin's draft leaves a floating boss touching the drafted top over a face as two pieces (PF737, leaning out).
 ## fillet-corner port slice FC12-1 as built (12-05): a tangent cliff whose wall rail never reaches the cliff (FC11-3)
 
 **Question (FC11-2, ruled 12-05: truth decides).** The pin's `tangent_cliff_join` refuses a tangent cliff whose rim edges are concave (`is_concave_edge`). scx has no such gate.
