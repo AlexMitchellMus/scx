@@ -15,6 +15,7 @@ use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
@@ -272,6 +273,18 @@ impl Surface {
     #[must_use]
     pub fn jet1_over(&self, uv: Extent2d) -> Option<Jet1> {
         self.over_pieces(uv, Patch::jet1, |a, b| a.hull(&b))
+    }
+
+    /// The point and partials to total order 4 over `uv`, as [`Surface::jet_over`] encloses
+    /// them to order 2 ([`Patch::jet4`]), the parts' hull.
+    #[must_use]
+    pub fn jet4_over(&self, uv: Extent2d) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        self.over_pieces(uv, Patch::jet4, |a, b| {
+            SurfaceJet::from_fn(|i, k| match (a.get(i, k), b.get(i, k)) {
+                (Some([a0, a1, a2]), Some([b0, b1, b2])) => [a0.hull(b0), a1.hull(b1), a2.hull(b2)],
+                _ => [Ivl::whole(); 3],
+            })
+        })
     }
 
     /// `each` over the parts of `uv` (module docs: arc breaks, knot lines), joined.
